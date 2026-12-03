@@ -276,6 +276,7 @@ mod autotune;
 mod avatar_align;
 mod debug_settings;
 mod draw_stepping;
+mod far_terrain;
 mod graphics_start;
 mod grid_status;
 mod group_chat_moderation;
@@ -1276,6 +1277,8 @@ pub struct App {
     worldmap_ui: ui::worldmap::WorldMapUi,
     region_tracker_ui: ui::region_tracker::RegionTrackerUi,
     map_tiles: ui::map_tiles::MapTiles,
+    /// Far terrain while it is on (app/far_terrain.rs).
+    far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
     options_ui: ui::options::OptionsUi,
     grids_ui: ui::grids::Manager,
     audio_ui: ui::audio::AudioUi,
@@ -1988,6 +1991,7 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.volumetric_clouds,
     );
     crate::demo::horizon::apply(settings);
+    crate::demo::far_terrain::apply(settings);
     if std::env::var_os("AURORA_DEMO").is_some() && ui::bars::demo::get().graphics_profiles {
         crate::graphics_presets::saved::demo(settings);
     }
@@ -2696,6 +2700,7 @@ impl App {
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
             map_tiles: ui::map_tiles::MapTiles::new(),
+            far_terrain: None,
             options_ui: Default::default(),
             grids_ui: Default::default(),
             audio_ui: Default::default(),
@@ -14183,6 +14188,7 @@ impl App {
                 }
             }
         }
+        let far_terrain = self.far_terrain_frame(studio_view.is_some());
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
@@ -14416,6 +14422,7 @@ impl App {
             hide_sky: self.settings.debug.hidden_types.sky,
             hide_water: self.settings.debug.hidden_types.water,
             curvature: self.settings.planet_radius(),
+            far_terrain,
             look: None,
             look_thumbs: None,
             debris: {
@@ -28590,7 +28597,8 @@ impl App {
         // AURORA_DEMO_HORIZON: level over the void sea, from the free camera
         // (the avatar's camera stays within reach of the avatar, and the
         // horizon is seen from up to 3 km), held until the capture
-        if let Some((eye, target)) = crate::demo::horizon::view()
+        // (AURORA_DEMO_FAR_TERRAIN: over its coast, in the same way)
+        if let Some((eye, target)) = crate::demo::far_terrain::view().or_else(crate::demo::horizon::view)
             && self.camera.initialized()
             && std::env::var_os("AURORA_DEMO_CAM").is_none()
             && self.capture.as_ref().is_some_and(|(frames, _)| !frames.is_empty())

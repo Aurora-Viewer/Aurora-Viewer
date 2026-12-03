@@ -39,6 +39,13 @@ use uuid::Uuid;
 const MAP_BLOCK_SIZE: u32 = 16;
 /// MAP_MAX_SIZE / MAP_BLOCK_SIZE.
 const MAP_BLOCK_RES: u32 = 1024;
+/// Regions of one MapBlockRequest at most (MAX_REQUEST_REGIONS, "Server side
+/// enforced limit", LLWorldMap::updateRegions).
+const MAX_REQUEST_REGIONS: u32 = 64;
+/// The far terrain's blocks: one at most this often, each once an hour. Far
+/// under what the open map asks (every block in view, each minute).
+const AROUND_EVERY: Duration = Duration::from_millis(500);
+const AROUND_UPDATE: Duration = Duration::from_secs(3600);
 /// A block is asked again after this long (BLOCK_UPDATE_TIMER).
 const BLOCK_UPDATE: Duration = Duration::from_secs(60);
 /// Agent counts of a region are refreshed this often (AGENTS_UPDATE_TIMER).
@@ -295,6 +302,10 @@ pub struct WorldMap {
     pub sims: HashMap<(u32, u32), SimInfo>,
     /// Slots known to hold no region.
     pub null_sims: HashSet<(u32, u32)>,
+    /// Raised at each map answer (the far terrain follows it).
+    pub generation: u64,
+    /// The last block asked for the far terrain.
+    around_asked: Option<Instant>,
     blocks: HashMap<(u32, u32), Instant>,
     /// Grid-wide items by type (telehubs/infohubs, land for sale, events).
     pub items: HashMap<u32, Vec<MapItem>>,
@@ -532,6 +543,7 @@ impl WorldMap {
     }
 
     pub fn apply_blocks(&mut self, blocks: Vec<MapBlock>) {
+        self.generation += 1;
         // slots of this reply with no region, named or not: a tracked spot
         // in one of them is invalid (insertRegion)
         let mut no_region = Vec::new();
@@ -667,15 +679,60 @@ impl WorldMap {
                 if fresh {
                     continue;
                 }
-                self.blocks.insert((bx, by), now);
+                self.ask_block((bx, by), now);
+            }
+        }
+    }
+
+    /// LLWorldMap::updateRegions: one block, in requests the server takes
+    /// whole (MAX_REQUEST_REGIONS).
+    fn ask_block(&mut self, (bx, by): (u32, u32), now: Instant) {
+        self.blocks.insert((bx, by), now);
+        let (x, y) = (bx * MAP_BLOCK_SIZE, by * MAP_BLOCK_SIZE);
+        let width = MAP_BLOCK_SIZE.min(MAX_REQUEST_REGIONS);
+        let height = MAX_REQUEST_REGIONS / width;
+        for dy in (0..MAP_BLOCK_SIZE).step_by(height as usize) {
+            for dx in (0..MAP_BLOCK_SIZE).step_by(width as usize) {
                 self.out.push(NetCommand::MapBlockRequest {
-                    min_x: (bx * MAP_BLOCK_SIZE) as u16,
-                    min_y: (by * MAP_BLOCK_SIZE) as u16,
-                    max_x: (bx * MAP_BLOCK_SIZE + MAP_BLOCK_SIZE - 1) as u16,
-                    max_y: (by * MAP_BLOCK_SIZE + MAP_BLOCK_SIZE - 1) as u16,
+                    min_x: (x + dx) as u16,
+                    min_y: (y + dy) as u16,
+                    max_x: (x + (dx + width - 1).min(MAP_BLOCK_SIZE - 1)) as u16,
+                    max_y: (y + (dy + height - 1).min(MAP_BLOCK_SIZE - 1)) as u16,
                     null_sims: false,
                 });
             }
+        }
+    }
+
+    /// The regions within `reach` (regions) of `centre`, for the far terrain:
+    /// the nearest block not known yet, one at a time (`AROUND_EVERY`).
+    pub fn want_around(&mut self, centre: (u32, u32), reach: f32, now: Instant) {
+        if self.around_asked.is_some_and(|t| now.duration_since(t) < AROUND_EVERY) {
+            return;
+        }
+        let size = f64::from(MAP_BLOCK_SIZE);
+        let (cx, cy, reach) = (f64::from(centre.0), f64::from(centre.1), f64::from(reach));
+        let span = |c: f64| {
+            let last = MAP_BLOCK_RES - 1;
+            let at = |v: f64| ((v / size).max(0.0) as u32).min(last);
+            (at(c - reach), at(c + reach))
+        };
+        let ((x0, x1), (y0, y1)) = (span(cx), span(cy));
+        let distance = |(bx, by): (u32, u32)| {
+            let off = |b: u32, c: f64| {
+                let lo = f64::from(b) * size;
+                (lo - c).max(c - (lo + size)).max(0.0)
+            };
+            off(bx, cx).hypot(off(by, cy))
+        };
+        let next = (y0..=y1)
+            .flat_map(|by| (x0..=x1).map(move |bx| (bx, by)))
+            .filter(|b| self.blocks.get(b).is_none_or(|t| now.duration_since(*t) >= AROUND_UPDATE))
+            .filter(|b| distance(*b) <= reach)
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        if let Some(block) = next {
+            self.around_asked = Some(now);
+            self.ask_block(block, now);
         }
     }
 

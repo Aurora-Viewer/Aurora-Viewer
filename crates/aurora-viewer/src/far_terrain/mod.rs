@@ -1,0 +1,860 @@
+//! Far terrain (Preferences › Graphics, Aurora's own, off by default):
+//! distant land past the draw distance, where Firestorm shows fog.
+//!
+//! Standard data only, drawn on this viewer alone: the regions around come
+//! from the world map (MapBlockRequest, `WorldMap::want_around`), their
+//! pictures from the grid's map server (tiles.rs), their heights from the
+//! land received when they were visited (heights.rs); a region never visited
+//! is a plane at sea level. tree.rs chooses the patches, build.rs makes them
+//! in the background, `aurora_render::far_terrain` draws them. It keeps no
+//! region alive and takes no part in the picking.
+
+mod build;
+mod heights;
+pub mod tiles;
+pub mod tree;
+
+pub use heights::{Cell, RegionHeights, SAMPLES, STEP};
+
+use crate::world::World;
+use aurora_render::curvature::horizon_distance;
+use aurora_render::far_terrain::{FarDraw, FarFrame, FarPatch};
+use build::{Job, Known};
+use glam::Vec3;
+use heights::Store;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tiles::{Pixels, TileSource};
+use tree::Key;
+
+/// The real terrain is drawn up to this many times the draw distance
+/// (`Scene::build_lists`).
+const REAL_END: f32 = 1.5;
+/// The crossfade's width before it (m), at most.
+const BAND: f32 = 64.0;
+/// The land's chunks of a 256 m region, along a side.
+const CHUNKS: u32 = 8;
+/// Patches made at once.
+const JOBS: usize = 6;
+/// The camera moves that far (m) before the patches are chosen again.
+const MOVE: f32 = 12.0;
+/// The regions' land is looked over this often, and kept once it has been
+/// still that long.
+const LOOK: Duration = Duration::from_secs(1);
+const STILL: Duration = Duration::from_secs(4);
+/// A picture the map server did not have is asked again after this long.
+const RETRY: Duration = Duration::from_secs(600);
+/// A patch unused that long is let go.
+const UNUSED: Duration = Duration::from_secs(60);
+/// The height (m) over the sea of the land looked for past the horizon of a
+/// curved planet.
+const LAND_OVER_HORIZON: f32 = 40.0;
+
+/// The setting for this launch: `AURORA_FAR_TERRAIN` (km, or 0 for off)
+/// over Preferences, which it leaves as they are. Metres; None: off.
+pub fn wanted(settings: &crate::settings::Settings) -> Option<f32> {
+    static FORCED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let forced = *FORCED.get_or_init(|| {
+        let value = std::env::var("AURORA_FAR_TERRAIN").ok();
+        value
+            .as_deref()
+            .and_then(forced_km)
+            .or_else(|| crate::demo::far_terrain::scenario().map(|s| s.distance_km))
+    });
+    let km = match forced {
+        Some(km) => km,
+        None if settings.far_terrain => settings.far_terrain_km,
+        None => 0.0,
+    };
+    (km > 0.0).then_some(km * 1000.0)
+}
+
+fn forced_km(value: &str) -> Option<f32> {
+    let km = value.trim().parse::<f32>().ok().filter(|v| v.is_finite())?;
+    Some(if km <= 0.0 {
+        0.0
+    } else {
+        km.clamp(*crate::settings::FAR_TERRAIN_KM.start(), *crate::settings::FAR_TERRAIN_KM.end())
+    })
+}
+
+/// What a frame needs to know.
+pub struct Input<'a> {
+    pub eye: Vec3,
+    /// The setting (m).
+    pub distance: f32,
+    /// The draw distance now, while it is still stepping up too (m).
+    pub draw_distance: f32,
+    /// Planet curvature's radius (m).
+    pub radius: Option<f32>,
+    /// The chunks of real terrain of each 256 m square (`Scene::land_chunks`).
+    pub land: &'a HashMap<Cell, [u32; 2]>,
+    /// The grid's name for the heights kept, None when it is not known.
+    pub grid: Option<&'a str>,
+}
+
+/// How far the far terrain goes (m): the setting, and on a curved planet no
+/// farther than what stands over the horizon.
+fn reach(distance: f32, eye: f32, water: f32, radius: Option<f32>) -> f32 {
+    match radius {
+        Some(r) => distance.min(horizon_distance((eye - water).max(2.0), r) + horizon_distance(LAND_OVER_HORIZON, r)),
+        None => distance,
+    }
+}
+
+/// Where the real terrain ends (m from the camera) and the width of the
+/// crossfade before it, all of it past the draw distance itself.
+fn seam(draw_distance: f32) -> (f32, f32) {
+    let start = draw_distance * REAL_END;
+    (start, BAND.min((start - draw_distance) * 0.5))
+}
+
+/// One patch's life.
+struct Node {
+    patch: Option<Arc<FarPatch>>,
+    /// The heights' generation it was last looked at for, and what it was
+    /// made from.
+    looked: u64,
+    made_from: Option<u64>,
+    building: bool,
+    /// Its picture, between its coming and the patch made from it.
+    pixels: Option<Arc<Pixels>>,
+    asked: bool,
+    /// The map server has no picture of it (since when).
+    missing: Option<Instant>,
+    used: Instant,
+}
+
+/// What a patch made in the background answers: its key, the mark of the
+/// regions it was made from, the patch.
+type Made = (u64, Key, u64, Option<FarPatch>);
+
+pub struct FarTerrain {
+    store: Store,
+    tiles: Option<Box<dyn TileSource>>,
+    /// The map server `tiles` asks.
+    server: String,
+    nodes: HashMap<Key, Node>,
+    /// The regions known, and every patch that has one.
+    cells: HashSet<Cell>,
+    with_land: HashSet<Key>,
+    map_generation: Option<u64>,
+    /// The patches with real land.
+    real: HashSet<Key>,
+    real_mark: u64,
+    draws: Arc<Vec<FarDraw>>,
+    /// What `draws` were chosen for.
+    chosen: Option<Chosen>,
+    /// The land received of each region: its revision, since when.
+    seen: HashMap<Cell, (u64, Instant, bool)>,
+    looked: Option<Instant>,
+    next_id: u64,
+    /// Raised when everything starts over: patches made before are dropped.
+    epoch: u64,
+    jobs: usize,
+    tx: crossbeam_channel::Sender<Made>,
+    rx: crossbeam_channel::Receiver<Made>,
+    logged: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Chosen {
+    eye: Vec3,
+    origin: (u32, u32),
+    reach: f32,
+    start: f32,
+    real: u64,
+    map: u64,
+}
+
+impl Chosen {
+    /// Whether `now` asks for another choice.
+    fn stale(&self, now: &Chosen) -> bool {
+        self.eye.distance(now.eye) > MOVE
+            || (self.start - now.start).abs() > 1.0
+            || (self.reach - now.reach).abs() > 64.0
+            || (self.origin, self.real, self.map) != (now.origin, now.real, now.map)
+    }
+}
+
+impl FarTerrain {
+    /// `dir`: the cache store, None keeps nothing on the disk (the demo).
+    pub fn new(dir: Option<std::path::PathBuf>) -> FarTerrain {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        FarTerrain {
+            store: Store::new(dir),
+            tiles: None,
+            server: String::new(),
+            nodes: HashMap::new(),
+            cells: HashSet::new(),
+            with_land: HashSet::new(),
+            map_generation: None,
+            real: HashSet::new(),
+            real_mark: 0,
+            draws: Arc::default(),
+            chosen: None,
+            seen: HashMap::new(),
+            looked: None,
+            next_id: 1,
+            epoch: 0,
+            jobs: 0,
+            tx,
+            rx,
+            logged: None,
+        }
+    }
+
+    /// The pictures come from the map server at `base_url`.
+    pub fn map_server(&mut self, base_url: &str, rt: &tokio::runtime::Handle, http: impl FnOnce() -> reqwest::Client) {
+        let mut url = base_url.trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        if !url.ends_with('/') {
+            url.push('/');
+        }
+        if self.tiles.is_none() || self.server != url {
+            self.start_over();
+            self.tiles = Some(Box::new(tiles::MapServer::new(&url, rt, http())));
+            self.server = url;
+        }
+    }
+
+    /// The pictures come from `source` (the demo's).
+    pub fn set_tiles(&mut self, source: Box<dyn TileSource>) {
+        self.tiles = Some(source);
+    }
+
+    /// Seed a region's heights (the demo's).
+    pub fn put_heights(&mut self, cell: Cell, heights: RegionHeights) {
+        self.store.put(cell, heights);
+    }
+
+    /// Another grid, or turned off: nothing of it is kept but the regions'
+    /// heights on the disk.
+    pub fn start_over(&mut self) {
+        self.tiles = None;
+        self.nodes.clear();
+        self.cells.clear();
+        self.with_land.clear();
+        self.map_generation = None;
+        self.real.clear();
+        self.real_mark = 0;
+        self.draws = Arc::default();
+        self.chosen = None;
+        self.seen.clear();
+        self.epoch += 1;
+    }
+
+    /// Once a frame while on. None: nothing to draw yet.
+    pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {
+        let origin = world.main_origin()?;
+        let now = Instant::now();
+        if self.store.set_grid(input.grid.unwrap_or_default()) {
+            // (the pictures' source stays: `map_server` follows the grid)
+            let tiles = self.tiles.take();
+            self.start_over();
+            self.tiles = tiles;
+        }
+        self.store.update();
+        if input.grid.is_some() {
+            self.keep_land(world, now);
+        }
+        let water = world.main_water_height();
+        let reach = reach(input.distance, input.eye.z, water, input.radius);
+        let (start, band) = seam(input.draw_distance);
+        let global = (
+            (f64::from(origin.0) + f64::from(input.eye.x)).max(0.0),
+            (f64::from(origin.1) + f64::from(input.eye.y)).max(0.0),
+        );
+        world
+            .map
+            .want_around(((global.0 / 256.0) as u32, (global.1 / 256.0) as u32), reach / 256.0, now);
+        self.follow_map(world);
+        self.follow_land(input.land);
+        let mut changed = self.take_made();
+        changed |= self.take_tiles();
+        let wanted = Chosen {
+            eye: input.eye,
+            origin,
+            reach,
+            start,
+            real: self.real_mark,
+            map: self.map_generation.unwrap_or_default(),
+        };
+        if changed || self.chosen.is_none_or(|c| c.stale(&wanted)) {
+            self.chosen = Some(wanted);
+            self.choose(input, &wanted, start - band, water, now);
+        }
+        self.make(water);
+        self.let_go(now);
+        self.log(now);
+        (!self.draws.is_empty()).then(|| FarFrame {
+            draws: self.draws.clone(),
+            start,
+            band,
+            reach,
+            fade: reach * 0.12,
+            water,
+            floor: water - 10.0,
+        })
+    }
+
+    /// The land of the regions around, kept once it is whole and still
+    /// (LayerData: `Region::terrain_revision` counts its patches).
+    fn keep_land(&mut self, world: &World, now: Instant) {
+        if self.looked.is_some_and(|t| now.duration_since(t) < LOOK) {
+            return;
+        }
+        self.looked = Some(now);
+        for (handle, region) in &world.regions {
+            let (x, y) = aurora_net::handle_to_origin(*handle);
+            let cell = (x / 256, y / 256);
+            let revision = region.terrain_revision;
+            let entry = self.seen.entry(cell).or_insert((revision, now, false));
+            if entry.0 != revision {
+                *entry = (revision, now, false);
+            }
+            if entry.2 || now.duration_since(entry.1) < STILL {
+                continue;
+            }
+            let Some(info) = &region.info else { continue };
+            entry.2 = true;
+            let seen = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            if let Some(heights) = RegionHeights::of_region(&region.heightmap, info.water_height, seen) {
+                self.store.put(cell, heights);
+            } else {
+                // not whole yet: looked at again when more comes
+                entry.2 = region.heightmap.size_x != 256;
+            }
+        }
+        self.seen.retain(|cell, _| {
+            world
+                .regions
+                .contains_key(&aurora_net::origin_to_handle(cell.0 * 256, cell.1 * 256))
+        });
+    }
+
+    /// The regions of the world map, and the patches that have one.
+    fn follow_map(&mut self, world: &World) {
+        if self.map_generation == Some(world.map.generation) {
+            return;
+        }
+        self.map_generation = Some(world.map.generation);
+        for (&(x, y), sim) in &world.map.sims {
+            for dy in 0..(sim.size_y / 256).clamp(1, 16) {
+                for dx in 0..(sim.size_x / 256).clamp(1, 16) {
+                    if self.cells.insert((x + dx, y + dy)) {
+                        for level in 1..=tree::LEVELS {
+                            self.with_land.insert(Key::around((x + dx, y + dy), level));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The patches with real land: never drawn as one with their neighbours.
+    fn follow_land(&mut self, land: &HashMap<Cell, [u32; 2]>) {
+        // (the order of a map's entries is not the same from frame to frame)
+        let mark = land.iter().fold(land.len() as u64, |m, (cell, mask)| {
+            let one = (u64::from(cell.0) << 32 | u64::from(cell.1)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let chunks = (u64::from(mask[1]) << 32 | u64::from(mask[0])).wrapping_mul(0xff51_afd7_ed55_8ccd);
+            m.wrapping_add((one ^ chunks).rotate_left(17).wrapping_mul(0xc4ce_b9fe_1a85_ec53))
+        });
+        if mark == self.real_mark {
+            return;
+        }
+        self.real_mark = mark;
+        self.real.clear();
+        for &cell in land.keys() {
+            for level in 2..=tree::LEVELS {
+                self.real.insert(Key::around(cell, level));
+            }
+        }
+    }
+
+    fn take_made(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok((epoch, key, mark, patch)) = self.rx.try_recv() {
+            self.jobs = self.jobs.saturating_sub(1);
+            if epoch != self.epoch {
+                continue;
+            }
+            if let Some(node) = self.nodes.get_mut(&key) {
+                node.building = false;
+                node.made_from = Some(mark);
+                if let Some(patch) = patch {
+                    node.patch = Some(Arc::new(patch));
+                    // (its picture is in the patch; read again from the disk
+                    // if heights come later)
+                    node.pixels = None;
+                    node.asked = false;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn take_tiles(&mut self) -> bool {
+        let mut changed = false;
+        for (key, pixels) in self.tiles.as_mut().map(|t| t.poll()).unwrap_or_default() {
+            if let Some(node) = self.nodes.get_mut(&key) {
+                node.missing = pixels.is_none().then(Instant::now);
+                node.pixels = pixels;
+                node.made_from = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Choose the patches again.
+    fn choose(&mut self, input: &Input, wanted: &Chosen, covered: f32, water: f32, now: Instant) {
+        let mut draws = Vec::new();
+        for root in tree::roots(wanted.origin, wanted.eye, wanted.reach) {
+            self.select(root, input.land, wanted, covered, water, now, &mut draws);
+        }
+        draws.truncate(aurora_render::far_terrain::MAX_PATCHES as usize);
+        self.draws = Arc::new(draws);
+        // the pictures no choice asks for any more are not fetched
+        let nodes = &mut self.nodes;
+        if let Some(tiles) = &mut self.tiles {
+            let gone = tiles.forget(&|key| nodes.get(&key).is_none_or(|n| n.used != now));
+            for key in gone {
+                if let Some(node) = nodes.get_mut(&key) {
+                    node.asked = false;
+                }
+            }
+        }
+    }
+
+    /// Adds what covers `key`; false when something of it is not ready.
+    #[allow(clippy::too_many_arguments)]
+    fn select(
+        &mut self,
+        key: Key,
+        land: &HashMap<Cell, [u32; 2]>,
+        wanted: &Chosen,
+        covered: f32,
+        water: f32,
+        now: Instant,
+        out: &mut Vec<FarDraw>,
+    ) -> bool {
+        if !self.with_land.contains(&key) {
+            return true;
+        }
+        let distance = key.distance(wanted.origin, wanted.eye, water);
+        if distance > wanted.reach {
+            return true;
+        }
+        let near_real = self.real.contains(&key);
+        let split = key.level > 1 && (near_real || key.splits(distance));
+        // (what is coarse comes first, then what is near: a first picture
+        // soon, finer from the camera outwards)
+        let rank = distance - key.size() * 4.0;
+        if !split {
+            if self.want(key, rank, now) {
+                self.push(key, land, wanted, covered, out);
+                return true;
+            }
+            // not there yet: its children, if they were drawn until now
+            if key.level > 1 {
+                for child in key.children() {
+                    if self.nodes.get(&child).is_some_and(|n| n.patch.is_some()) {
+                        self.push(child, land, wanted, covered, out);
+                    }
+                }
+            }
+            return false;
+        }
+        let mark = out.len();
+        let mut whole = true;
+        for child in key.children() {
+            whole &= self.select(child, land, wanted, covered, water, now, out);
+        }
+        if whole || near_real {
+            return true;
+        }
+        // until its children are all there it stands for them
+        if self.want(key, rank, now) {
+            out.truncate(mark);
+            self.push(key, land, wanted, covered, out);
+            return true;
+        }
+        false
+    }
+
+    /// A patch is wanted: whether it is there. Its picture is asked the first time.
+    fn want(&mut self, key: Key, rank: f32, now: Instant) -> bool {
+        let generation = self.store.generation;
+        let node = self.nodes.entry(key).or_insert_with(|| Node {
+            patch: None,
+            looked: 0,
+            made_from: None,
+            building: false,
+            pixels: None,
+            asked: false,
+            missing: None,
+            used: now,
+        });
+        node.used = now;
+        if node.missing.is_some_and(|t| now.duration_since(t) > RETRY) {
+            node.missing = None;
+            node.asked = false;
+        }
+        let stale = node.patch.is_none() || node.looked != generation;
+        if stale
+            && node.patch.is_none()
+            && !node.asked
+            && let Some(tiles) = &mut self.tiles
+        {
+            node.asked = true;
+            tiles.want(key, rank);
+        }
+        node.patch.is_some()
+    }
+
+    fn push(&self, key: Key, land: &HashMap<Cell, [u32; 2]>, wanted: &Chosen, covered: f32, out: &mut Vec<FarDraw>) {
+        let Some(patch) = self.nodes.get(&key).and_then(|n| n.patch.clone()) else {
+            return;
+        };
+        let real = if key.level == 1 { land.get(&(key.x, key.y)).copied() } else { None };
+        let origin = key.corner(wanted.origin);
+        // all of it under real terrain
+        if real == Some([u32::MAX; 2]) {
+            let far = Vec3::new(
+                (origin[0] - wanted.eye.x).abs().max((origin[0] + 256.0 - wanted.eye.x).abs()),
+                (origin[1] - wanted.eye.y).abs().max((origin[1] + 256.0 - wanted.eye.y).abs()),
+                (wanted.eye.z - patch.range[0]).abs().max((wanted.eye.z - patch.range[1]).abs()),
+            );
+            if far.length() + MOVE < covered {
+                return;
+            }
+        }
+        out.push(FarDraw {
+            patch,
+            origin,
+            size: key.size(),
+            real,
+        });
+    }
+
+    /// Make the patches that can be, a few at a time.
+    fn make(&mut self, water: f32) {
+        let generation = self.store.generation;
+        let mut ready: Vec<Key> = Vec::new();
+        for (key, node) in &self.nodes {
+            if node.building || self.jobs + ready.len() >= JOBS {
+                continue;
+            }
+            let answered = node.pixels.is_some() || node.missing.is_some();
+            if (node.patch.is_none() && answered && (node.made_from.is_none() || node.looked != generation))
+                || (node.patch.is_some() && node.looked != generation)
+            {
+                ready.push(*key);
+            }
+        }
+        for key in ready {
+            let Some((cells, mark)) = self.around(key) else {
+                continue;
+            };
+            let Some(node) = self.nodes.get_mut(&key) else { continue };
+            if node.made_from == Some(mark) {
+                // none of its regions changed
+                node.looked = generation;
+                continue;
+            }
+            if node.patch.is_some() && node.pixels.is_none() && node.missing.is_none() {
+                // its picture again, from the disk
+                if !node.asked
+                    && let Some(tiles) = &mut self.tiles
+                {
+                    node.asked = true;
+                    tiles.want(key, 0.0);
+                }
+                continue;
+            }
+            node.looked = generation;
+            node.building = true;
+            let job = Job {
+                id: self.next_id,
+                key,
+                cells,
+                pixels: node.pixels.clone(),
+                water,
+            };
+            self.next_id += 1;
+            self.jobs += 1;
+            let (tx, epoch) = (self.tx.clone(), self.epoch);
+            rayon::spawn(move || {
+                let _ = tx.send((epoch, key, mark, job.run()));
+            });
+        }
+    }
+
+    /// What is known of a patch's regions and those around it, with a mark of
+    /// it all; None while some are still read.
+    fn around(&mut self, key: Key) -> Option<(Vec<Known>, u64)> {
+        let side = i64::from(key.side());
+        let mut out = Vec::with_capacity(((side + 2) * (side + 2)) as usize);
+        let mut mark = 0u64;
+        let mut whole = true;
+        for y in -1..=side {
+            for x in -1..=side {
+                let cell = u32::try_from(i64::from(key.x) + x)
+                    .ok()
+                    .zip(u32::try_from(i64::from(key.y) + y).ok())
+                    .filter(|c| self.cells.contains(c));
+                let known = match cell {
+                    None => Known::default(),
+                    Some(cell) => match self.store.get(cell) {
+                        Some(heights) => Known { region: true, heights },
+                        None => {
+                            whole = false;
+                            continue;
+                        }
+                    },
+                };
+                let one = match &known.heights {
+                    Some(h) => Arc::as_ptr(h) as u64 | 1,
+                    None => u64::from(known.region) * 2,
+                };
+                mark = mark.rotate_left(5).wrapping_mul(0x100_0000_01b3) ^ one;
+                out.push(known);
+            }
+        }
+        whole.then_some((out, mark))
+    }
+
+    fn let_go(&mut self, now: Instant) {
+        if self.nodes.len() > 2 * aurora_render::far_terrain::MAX_PATCHES as usize {
+            self.nodes.retain(|_, n| n.building || now.duration_since(n.used) < UNUSED);
+        }
+    }
+
+    /// Where it stands, every 10 s under `AURORA_PROFILE`.
+    fn log(&mut self, now: Instant) {
+        if std::env::var_os("AURORA_PROFILE").is_none() || self.logged.is_some_and(|t| now.duration_since(t).as_secs() < 10) {
+            return;
+        }
+        self.logged = Some(now);
+        let kept: usize = self
+            .nodes
+            .values()
+            .filter_map(|n| n.patch.as_ref())
+            .map(|p| p.heights.len() * 4 + p.picture.iter().map(|(_, _, d)| d.len()).sum::<usize>())
+            .sum();
+        log::info!(
+            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture",
+            self.cells.len(),
+            self.draws.len(),
+            self.nodes.len(),
+            kept as f64 / 1e6,
+            self.nodes.values().filter(|n| n.patch.is_none() && n.missing.is_none()).count(),
+        );
+    }
+}
+
+/// The 8 x 8 chunks of real terrain of each 256 m square, from a region's
+/// place and its chunks' numbers (`Heightmap::apply_patch`).
+pub fn chunk_masks(corner: Cell, across: u32, chunks: impl Iterator<Item = u32>, out: &mut HashMap<Cell, [u32; 2]>) {
+    for chunk in chunks {
+        let (x, y) = (chunk % across, chunk / across);
+        let mask = out.entry((corner.0 + x / CHUNKS, corner.1 + y / CHUNKS)).or_default();
+        let bit = y % CHUNKS * CHUNKS + x % CHUNKS;
+        mask[(bit / 32) as usize] |= 1 << (bit % 32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aurora_render::far_terrain::PICTURE;
+
+    #[test]
+    fn the_variable_sets_the_distance_or_turns_it_off() {
+        assert_eq!(forced_km("8"), Some(8.0));
+        assert_eq!(forced_km(" 0 "), Some(0.0));
+        assert_eq!(forced_km("-3"), Some(0.0));
+        assert_eq!(forced_km("500"), Some(*crate::settings::FAR_TERRAIN_KM.end()));
+        assert_eq!(forced_km("0.1"), Some(*crate::settings::FAR_TERRAIN_KM.start()));
+        assert_eq!(forced_km("far"), None);
+        assert_eq!(forced_km("NaN"), None);
+    }
+
+    #[test]
+    fn the_crossfade_is_past_the_draw_distance() {
+        for dd in [32.0, 64.0, 128.0, 256.0, 1024.0] {
+            let (start, band) = seam(dd);
+            assert!(band > 0.0 && start - band >= dd, "{dd}: {start} {band}");
+        }
+    }
+
+    #[test]
+    fn a_curved_planet_hides_what_is_past_its_horizon() {
+        assert_eq!(reach(16_000.0, 30.0, 20.0, None), 16_000.0);
+        // the Earth's is past the slider's end, a small planet's is not
+        assert_eq!(reach(16_000.0, 30.0, 20.0, Some(6_371_000.0)), 16_000.0);
+        let small = reach(16_000.0, 30.0, 20.0, Some(1_000_000.0));
+        assert!((small - (4472.1 + 8944.3)).abs() < 1.0, "{small}");
+        assert!(reach(16_000.0, 20.0, 20.0, Some(1_000_000.0)) < small);
+    }
+
+    #[test]
+    fn chunks_are_marked_in_their_256_m_square() {
+        let mut out = HashMap::new();
+        chunk_masks((1000, 1000), 8, [0, 33, 63].into_iter(), &mut out);
+        assert_eq!(out[&(1000, 1000)], [1, 1 << 1 | 1 << 31]);
+        // a 512 m region's chunks go to its four squares
+        let mut out = HashMap::new();
+        chunk_masks((1000, 1000), 16, [0, 8, 8 * 16, 8 * 16 + 8].into_iter(), &mut out);
+        for cell in [(1000, 1000), (1001, 1000), (1000, 1001), (1001, 1001)] {
+            assert_eq!(out[&cell], [1, 0], "{cell:?}");
+        }
+    }
+
+    /// Answers every picture at the next poll.
+    #[derive(Default)]
+    struct Sand(Vec<Key>);
+
+    impl TileSource for Sand {
+        fn want(&mut self, key: Key, _rank: f32) {
+            self.0.push(key);
+        }
+        fn poll(&mut self) -> Vec<tiles::Answer> {
+            let rgba = [196u8, 180, 140, 255].repeat((PICTURE * PICTURE) as usize);
+            let picture = Pixels::new(rgba).map(Arc::new);
+            self.0.drain(..).map(|k| (k, picture.clone())).collect()
+        }
+        fn forget(&mut self, gone: &dyn Fn(Key) -> bool) -> Vec<Key> {
+            let out = self.0.iter().copied().filter(|k| gone(*k)).collect();
+            self.0.retain(|k| !gone(*k));
+            out
+        }
+    }
+
+    const ORIGIN: (u32, u32) = (256_000, 256_000);
+
+    fn far_with(cells: impl Iterator<Item = Cell>) -> FarTerrain {
+        let mut far = FarTerrain::new(None);
+        far.set_tiles(Box::new(Sand::default()));
+        for cell in cells {
+            far.cells.insert(cell);
+            for level in 1..=tree::LEVELS {
+                far.with_land.insert(Key::around(cell, level));
+            }
+        }
+        far
+    }
+
+    /// Frames until nothing changes any more.
+    fn settle(far: &mut FarTerrain, land: &HashMap<Cell, [u32; 2]>, eye: Vec3, reach: f32, draw_distance: f32) {
+        let (start, band) = seam(draw_distance);
+        let input = Input {
+            eye,
+            distance: reach,
+            draw_distance,
+            radius: None,
+            land,
+            grid: None,
+        };
+        far.follow_land(land);
+        for _ in 0..400 {
+            let wanted = Chosen {
+                eye,
+                origin: ORIGIN,
+                reach,
+                start,
+                real: far.real_mark,
+                map: 0,
+            };
+            far.choose(&input, &wanted, start - band, 20.0, Instant::now());
+            far.make(20.0);
+            let changed = far.take_made() | far.take_tiles();
+            if !changed && far.jobs == 0 && far.nodes.values().all(|n| n.patch.is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// How many times the drawn patches cover each region within `reach`.
+    fn cover(far: &FarTerrain) -> HashMap<Cell, u32> {
+        let mut out = HashMap::new();
+        for d in far.draws.iter() {
+            let n = (d.size / 256.0) as i64;
+            let x0 = (i64::from(ORIGIN.0) + d.origin[0] as i64) / 256;
+            let y0 = (i64::from(ORIGIN.1) + d.origin[1] as i64) / 256;
+            for y in 0..n {
+                for x in 0..n {
+                    *out.entry(((x0 + x) as u32, (y0 + y) as u32)).or_default() += 1;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_region_in_reach_is_covered_once() {
+        let all = (980..1020).flat_map(|y| (980..1020).map(move |x| (x, y)));
+        let mut far = far_with(all);
+        let eye = Vec3::new(128.0, 128.0, 60.0);
+        settle(&mut far, &HashMap::new(), eye, 3000.0, 64.0);
+        let cover = cover(&far);
+        assert!(cover.values().all(|&n| n == 1), "a region drawn twice");
+        for y in 990..1010 {
+            for x in 990..1010 {
+                let key = Key { level: 1, x, y };
+                if key.distance(ORIGIN, eye, 20.0) < 2900.0 {
+                    assert_eq!(cover.get(&(x, y)), Some(&1), "{x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn real_land_is_marked_and_never_merged() {
+        let all = (990..1010).flat_map(|y| (990..1010).map(move |x| (x, y)));
+        let mut far = far_with(all);
+        // real land under the camera, and far away (a neighbour kept loaded)
+        let land = HashMap::from([((1000, 1000), [u32::MAX; 2]), ((1008, 1000), [0xff, 0])]);
+        settle(&mut far, &land, Vec3::new(128.0, 128.0, 60.0), 4000.0, 512.0);
+        let at = |cell: Cell| {
+            far.draws
+                .iter()
+                .find(|d| {
+                    let x = (cell.0 * 256) as f32 - ORIGIN.0 as f32 + 128.0 - d.origin[0];
+                    let y = (cell.1 * 256) as f32 - ORIGIN.1 as f32 + 128.0 - d.origin[1];
+                    x > 0.0 && x < d.size && y > 0.0 && y < d.size
+                })
+                .cloned()
+        };
+        assert!(at((1000, 1000)).is_none(), "all of it is real terrain");
+        let kept = at((1008, 1000)).expect("drawn past its real chunks");
+        assert_eq!((kept.size, kept.real), (256.0, Some([0xff, 0])));
+        assert_eq!(at((1005, 1000)).expect("no real land").real, None);
+    }
+
+    #[test]
+    fn a_region_seen_later_takes_its_heights() {
+        let mut far = far_with([(1000, 1000), (1003, 1000)].into_iter());
+        let eye = Vec3::new(128.0, 128.0, 60.0);
+        settle(&mut far, &HashMap::new(), eye, 2000.0, 64.0);
+        let highest = |far: &FarTerrain| far.draws.iter().map(|d| d.patch.range[1]).fold(0.0, f32::max);
+        assert!((highest(&far) - 22.5).abs() < 0.1, "flat land until then");
+        let hills = RegionHeights::new(&[95.0; heights::SAMPLES * heights::SAMPLES], 20.0, 0).expect("heights");
+        far.put_heights((1003, 1000), hills);
+        for _ in 0..50 {
+            settle(&mut far, &HashMap::new(), eye, 2000.0, 64.0);
+            if highest(&far) > 90.0 {
+                return;
+            }
+        }
+        panic!("{}", highest(&far));
+    }
+}

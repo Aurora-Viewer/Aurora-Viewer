@@ -48,9 +48,7 @@ impl FarPatch {
         if heights.len() != SIDE * SIDE || !fits || heights.iter().any(|h| !h.is_finite()) {
             return None;
         }
-        let range = heights
-            .iter()
-            .fold([f32::MAX, f32::MIN], |[lo, hi], &h| [lo.min(h), hi.max(h)]);
+        let range = heights.iter().fold([f32::MAX, f32::MIN], |[lo, hi], &h| [lo.min(h), hi.max(h)]);
         Some(FarPatch {
             id,
             errors: STRIDES.map(|s| level_error(&heights, s)),
@@ -115,9 +113,7 @@ impl FarFrame {
                 return false;
             }
             let chunk = (y * 8.0) as u32 * 8 + (x * 8.0) as u32;
-            let real = d
-                .real
-                .is_some_and(|mask| mask[(chunk / 32) as usize] & (1 << (chunk % 32)) != 0);
+            let real = d.real.is_some_and(|mask| mask[(chunk / 32) as usize] & (1 << (chunk % 32)) != 0);
             // (a little under its highest: what stands on it is not it)
             !real && p.z > self.water + 0.5 && p.z < d.patch.range[1] + 2.0
         })
@@ -133,12 +129,19 @@ fn level_error(heights: &[f32], stride: usize) -> f32 {
     let mut worst = 0.0f32;
     for y in 0..SIDE {
         for x in 0..SIDE {
-            let (x0, y0) = ((x / stride * stride).min(SIDE - 1 - stride), (y / stride * stride).min(SIDE - 1 - stride));
+            let (x0, y0) = (
+                (x / stride * stride).min(SIDE - 1 - stride),
+                (y / stride * stride).min(SIDE - 1 - stride),
+            );
             let (fx, fy) = ((x - x0) as f32 / stride as f32, (y - y0) as f32 / stride as f32);
             let (a, b) = (at(x0, y0), at(x0 + stride, y0));
             let (c, d) = (at(x0, y0 + stride), at(x0 + stride, y0 + stride));
             // the two triangles of the cell, split from south-west to north-east
-            let h = if fx >= fy { a + (b - a) * fx + (d - b) * fy } else { a + (c - a) * fy + (d - c) * fx };
+            let h = if fx >= fy {
+                a + (b - a) * fx + (d - b) * fy
+            } else {
+                a + (c - a) * fy + (d - c) * fx
+            };
             worst = worst.max((at(x, y) - h).abs());
         }
     }
@@ -174,7 +177,14 @@ fn indices() -> (Vec<u16>, [(u32, u32); 4]) {
             for k in (0..last).step_by(stride) {
                 // left to right seen from outside
                 let (l, r) = if edge < 2 { (k, k + stride) } else { (k + stride, k) };
-                out.extend_from_slice(&[hung(edge, l), hung(edge, r), top(edge, r), hung(edge, l), top(edge, r), top(edge, l)]);
+                out.extend_from_slice(&[
+                    hung(edge, l),
+                    hung(edge, r),
+                    top(edge, r),
+                    hung(edge, l),
+                    top(edge, r),
+                    top(edge, l),
+                ]);
             }
         }
         *range = (first as u32, (out.len() - first) as u32);
@@ -523,7 +533,11 @@ impl FarTerrain {
             for level in 0..mips() {
                 let side = (PICTURE >> level).max(1);
                 // (a compressed level is copied in whole blocks)
-                let side = if self.format.is_compressed() { side.next_multiple_of(4) } else { side };
+                let side = if self.format.is_compressed() {
+                    side.next_multiple_of(4)
+                } else {
+                    side
+                };
                 let at = |texture| wgpu::TexelCopyTextureInfo {
                     texture,
                     mip_level: level,
@@ -559,7 +573,9 @@ impl FarTerrain {
             let (bytes, row, size) = if compressed {
                 (blocks, w.div_ceil(4) * 16, (w.next_multiple_of(4), h.next_multiple_of(4)))
             } else {
-                let Some(d) = crate::bc7::decode_level(blocks, *w, *h) else { return };
+                let Some(d) = crate::bc7::decode_level(blocks, *w, *h) else {
+                    return;
+                };
                 decoded = d;
                 (&decoded, w * 4, (*w, *h))
             };
@@ -612,14 +628,7 @@ impl FarTerrain {
 
     /// The pipeline for `key`, made on a thread of its own the first time;
     /// nothing is drawn until it is there.
-    fn follow_pipeline(
-        &mut self,
-        device: &wgpu::Device,
-        layouts: [&wgpu::BindGroupLayout; 3],
-        key: Key,
-        formats: Formats,
-        wait: bool,
-    ) {
+    fn follow_pipeline(&mut self, device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], key: Key, formats: Formats, wait: bool) {
         if self.pipeline.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
@@ -638,11 +647,7 @@ impl FarTerrain {
             self.building = Some((key, rx));
         }
         let Some((_, rx)) = &self.building else { return };
-        let made = if wait {
-            rx.recv().ok()
-        } else {
-            rx.try_recv().ok()
-        };
+        let made = if wait { rx.recv().ok() } else { rx.try_recv().ok() };
         if let Some(pipeline) = made {
             self.pipeline = Some((key, pipeline));
             self.building = None;
@@ -770,7 +775,11 @@ impl FarTerrain {
             let picture: u64 = (0..mips())
                 .map(|l| {
                     let side = u64::from((PICTURE >> l).max(1));
-                    if self.format.is_compressed() { side.next_multiple_of(4).pow(2) } else { side * side * 4 }
+                    if self.format.is_compressed() {
+                        side.next_multiple_of(4).pow(2)
+                    } else {
+                        side * side * 4
+                    }
                 })
                 .sum();
             u64::from(s.capacity) * picture + s.heights.size() + s.nodes.size() + s.visible.size()
@@ -851,7 +860,10 @@ mod tests {
     #[test]
     fn the_levels_cover_the_grid_with_fewer_and_fewer_triangles() {
         let (data, ranges) = indices();
-        assert_eq!(level_triangles(), [32 * 32 * 2 + 4 * 32 * 2, 16 * 16 * 2 + 4 * 16 * 2, 8 * 8 * 2 + 4 * 8 * 2, 2 + 8]);
+        assert_eq!(
+            level_triangles(),
+            [32 * 32 * 2 + 4 * 32 * 2, 16 * 16 * 2 + 4 * 16 * 2, 8 * 8 * 2 + 4 * 8 * 2, 2 + 8]
+        );
         assert!(data.iter().all(|&i| (i as usize) < SIDE * SIDE + 4 * SIDE));
         for (first, count) in ranges {
             // the ground's triangles face up

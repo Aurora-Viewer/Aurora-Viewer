@@ -437,6 +437,9 @@ struct Period {
     gpu_traced: f32,
     /// The volumetric clouds' compute alone (inside g_terrain_sky).
     gpu_clouds: f32,
+    /// The far terrain's draws alone (inside g_objects).
+    gpu_far: f32,
+    far_terrain: (u32, u64),
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
@@ -740,6 +743,8 @@ impl FrameProfile {
         p.gpu_contact += render.gpu_contact.unwrap_or(0.0);
         p.gpu_traced += render.gpu_traced.unwrap_or(0.0);
         p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
+        p.gpu_far += render.gpu_far.unwrap_or(0.0);
+        p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
         p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
@@ -1087,6 +1092,15 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_contact={:.3}", p.gpu_contact / gpu_n);
     // the volumetric clouds' compute alone (inside g_terrain_sky; 0 while off)
     let _ = write!(out, " g_clouds={:.3}", p.gpu_clouds / gpu_n);
+    // the far terrain's draws alone (inside g_objects; 0 while off), its
+    // patches and the video memory it holds
+    let _ = write!(
+        out,
+        " g_far={:.3} far_patches={} far_vram_mb={:.1}",
+        p.gpu_far / gpu_n,
+        p.far_terrain.0,
+        p.far_terrain.1 as f64 / 1e6
+    );
     // the soft sun shadows alone (inside g_effects)
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)

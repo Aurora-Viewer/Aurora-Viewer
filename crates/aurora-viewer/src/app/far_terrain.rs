@@ -1,0 +1,62 @@
+//! Far terrain's place in the frame (far_terrain/): whether it is drawn, and
+//! what it needs to know.
+
+use super::*;
+use crate::far_terrain::{self, Input};
+
+impl App {
+    /// This frame's far terrain, None while it is off or hidden. `studio`:
+    /// the avatar studio's stage, which has no world around.
+    pub(super) fn far_terrain_frame(&mut self, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
+        let distance = far_terrain::wanted(&self.settings).filter(|_| self.in_world());
+        let Some(distance) = distance else {
+            if self.far_terrain.take().is_some() {
+                log::info!("far terrain off");
+            }
+            return None;
+        };
+        // the map's pictures show the places around: under RLVa's rules for
+        // the world map and the minimap (Aurora's own: nothing to compare
+        // with in Firestorm, the strictest of the two)
+        let hidden = studio || self.settings.debug.hidden_types.terrain || !crate::ui::minimap::header_image_shown(&self.world);
+        if hidden {
+            return None;
+        }
+        let far = self.far_terrain.get_or_insert_with(|| {
+            log::info!("far terrain on: {distance:.0} m");
+            let mut far = far_terrain::FarTerrain::new((!self.demo).then(crate::settings::asset_cache_dir));
+            if let Some(scenario) = crate::demo::far_terrain::scenario() {
+                far.set_tiles(Box::new(crate::demo::far_terrain::Painter::new(scenario.slow)));
+                for (cell, heights) in crate::demo::far_terrain::seen() {
+                    far.put_heights(cell, heights);
+                }
+            }
+            Box::new(far)
+        });
+        // (as the map's own tiles: `map_tiles.configure`)
+        let grid = match self.settings.grid {
+            _ if self.demo => None,
+            crate::settings::GridChoice::SecondLife => Some("agni".to_owned()),
+            crate::settings::GridChoice::SecondLifeBeta => Some("aditi".to_owned()),
+            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras()),
+        };
+        if !self.demo
+            && let Some(login) = &self.world.login
+        {
+            let url = crate::grids::map_server(self.world.opensim_extras(), login.raw["map-server-url"].as_str());
+            far.map_server(url, self.net.runtime(), || self.net.caps_http());
+        }
+        let land = self.scene.land_chunks(&self.world);
+        far.update(
+            &mut self.world,
+            &Input {
+                eye: self.camera.position,
+                distance,
+                draw_distance: self.scene.draw_distance,
+                radius: self.settings.planet_radius(),
+                land: &land,
+                grid: grid.as_deref(),
+            },
+        )
+    }
+}

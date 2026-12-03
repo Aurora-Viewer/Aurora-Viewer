@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// Sub-directories managed by the cache. Every folder written through
 /// [`write`] belongs here, or the walks never see it: never trimmed, never
 /// counted.
-pub const DIRS: [&str; 9] = [
+pub const DIRS: [&str; 10] = [
     "tex",
     "mesh",
     "mat",
@@ -23,6 +23,7 @@ pub const DIRS: [&str; 9] = [
     "inventory",
     "sound",
     "settings",
+    "terrain",
     CLIPBOARD_IMAGES,
 ];
 
