@@ -576,8 +576,10 @@ mod tests {
 
     #[test]
     fn development_tools_are_absent_from_a_published_build() {
-        assert!(all_in(true).any(|t| t.id == "T1"));
-        assert!(all_in(false).all(|t| t.id != "T1"));
+        for id in ["T1", "T2"] {
+            assert!(all_in(true).any(|t| t.id == id));
+            assert!(all_in(false).all(|t| t.id != id));
+        }
         assert_eq!(all_in(false).count(), TOOLS.len());
     }
 

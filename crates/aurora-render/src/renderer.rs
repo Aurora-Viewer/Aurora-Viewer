@@ -4606,7 +4606,7 @@ impl Impostors {
 
     /// The pictures are drawn with the scene's own shaders.
     /// `soft`: with the soft shadows' path (`common_shader_for`).
-    pub(crate) fn shader_source(features: wgpu::Features, soft: bool) -> String {
+    fn shader_source(features: wgpu::Features, soft: bool) -> String {
         format!(
             "{}\n{}\n{}",
             common_shader_for(soft),
@@ -5001,6 +5001,8 @@ impl Backend {
     }
 
     fn make(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
+        // (before any module: a reload that lands meanwhile is made again)
+        let reload_seen = crate::shader_reload::promoted();
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let xr_seed = init.xr.as_ref().map(|_| Self::seed_of(&init));
         let second_seed = (!init.external).then(|| Self::seed_of(&init));
@@ -5998,7 +6000,7 @@ impl Backend {
             rr_compiled: rr,
             snapshot_rr_off: None,
             pipeline_workers: Vec::new(),
-            reload_seen: crate::shader_reload::generation(),
+            reload_seen,
             reload_build: None,
             rain_wet: RainWet::default(),
             snow_trail: SnowTrail::default(),
@@ -6345,16 +6347,22 @@ impl Backend {
         // the sample index route when that cannot be made, or when its
         // pipelines are refused
         let mask_module = st.mask_module(device, &src, &[("WATER_CLIP", "1u"), ("BLEND_EARLY_DISCARD", "true")]);
-        let (scene, refused) = crate::gpu_alloc::scoped(device, || build(mask_module.as_ref()));
-        let scene = if refused && mask_module.is_some() {
-            log::warn!("oit stochastic: the sample mask pipelines were refused: the sample index route");
-            build(None)
-        } else {
-            log::info!(
-                "oit stochastic: the {} route",
-                if mask_module.is_some() { "sample mask" } else { "sample index" }
-            );
-            scene
+        // (whatever the index route meets is the caller's to see)
+        let scene = match &mask_module {
+            Some(mask) => match crate::gpu_alloc::scoped_error(device, || build(Some(mask))) {
+                (scene, None) => {
+                    log::info!("oit stochastic: the sample mask route");
+                    scene
+                }
+                (_, Some(_)) => {
+                    log::warn!("oit stochastic: the sample mask pipelines were refused: the sample index route");
+                    build(None)
+                }
+            },
+            None => {
+                log::info!("oit stochastic: the sample index route");
+                build(None)
+            }
         };
         crate::oit_stochastic::Pipes {
             samples,
@@ -9428,7 +9436,9 @@ impl Backend {
         crate::shader_reload::watch_tick();
         let generation = crate::shader_reload::generation();
         // (a lost device makes nothing: the remade renderer reads the files)
-        if generation != self.reload_seen && self.reload_build.is_none() && !self.lost.get() {
+        // (a settings change still compiling would leave it nothing to swap in)
+        let idle = self.reload_build.is_none() && self.pipeline_build.is_none();
+        if generation != self.reload_seen && idle && !self.lost.get() {
             self.reload_seen = generation;
             self.start_shader_reload(generation);
         }
@@ -9600,7 +9610,7 @@ impl Backend {
                         None => Ok(made),
                     }
                 })?;
-                crate::shader_reload::promote(&candidate);
+                crate::shader_reload::promote(&candidate, generation);
                 Ok(made)
             })();
             let _ = tx.send(made);

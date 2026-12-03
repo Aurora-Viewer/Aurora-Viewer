@@ -14437,8 +14437,8 @@ What the inventory must show with these scenarios:
   later from the same files), then compiles on a worker thread the scene's
   pipelines for the MSAA samples, SSR and soft shadows in use, the
   impostors', the water's and the stochastic transparency's when it is on,
-  and swaps them in a later frame (about 200 to 400 ms; the frame does not
-  wait). A pipeline the device refuses (a binding the layouts lack, Metal's
+  and swaps them in a later frame (about 200 to 400 ms, several seconds the first
+  time with the stochastic transparency on; the frame does not wait). A pipeline the device refuses (a binding the layouts lack, Metal's
   compiler) fails the reload the same way. The water keeps its ripples,
   wetness memory and snow trails.
   The log says `shader reload <n>: swapped in in <ms> ms … changed: <files>`, and nearby chat says it in a line. A file that does not

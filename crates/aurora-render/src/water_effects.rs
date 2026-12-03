@@ -484,7 +484,7 @@ impl WaterGpu {
 
     /// Takes reloaded shaders made from its own [`bindings`](Self::bindings);
     /// false (and nothing changed) when it was made again meanwhile (a
-    /// resize), whose shaders already come from the reloaded sources.
+    /// resize): its shaders may be older than the reload.
     pub fn set_shaders(&mut self, from: &WaterBindings, shaders: WaterShaders) -> bool {
         if from.made != self.made {
             return false;

@@ -6,8 +6,8 @@
 //! A request ([`request`]) is taken by every backend at its next frame
 //! (`Backend::poll_shader_reload`): on its pipeline worker it reads the
 //! files once ([`load`]), has naga check every module made from them
-//! ([`validate`]), then compiles the scene's pipelines for the samples, SSR
-//! and soft shadows it draws with, the impostors' and the water's, and
+//! ([`validate`]), then compiles the scene's pipelines for the samples,
+//! G-buffer and soft shadows it draws with, the impostors' and the water's, and
 //! swaps them in at a later frame. A file that does not validate changes
 //! nothing: the error is logged with naga's report, the old pipelines stay,
 //! and [`take_outcome`] gives the interface a short notice.
@@ -42,6 +42,8 @@ static FROM_CHECKOUT: AtomicBool = AtomicBool::new(false);
 static WATCH: AtomicBool = AtomicBool::new(false);
 /// Reloads asked for so far; each backend keeps the last one it took.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The newest of them whose files validated: what a backend made now draws.
+static PROMOTED: AtomicU64 = AtomicU64::new(0);
 
 /// The checkout's text of the last reload that validated: what any module
 /// made later reads (a settings change, the stochastic transparency turned
@@ -89,15 +91,10 @@ pub fn set_development_build(on: bool) {
     }
 }
 
-/// Whether this build can reload its shaders (the Dev Toolbox lists T2).
-pub fn available() -> bool {
-    DEVELOPMENT.load(Ordering::Relaxed)
-}
-
 /// Asks every renderer to read its shaders from the checkout again. False
 /// (nothing asked) in a published build.
 pub fn request() -> bool {
-    if !available() {
+    if !DEVELOPMENT.load(Ordering::Relaxed) {
         return false;
     }
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -107,6 +104,11 @@ pub fn request() -> bool {
 
 pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
+}
+
+/// The request whose files a module made now reads (0: none yet).
+pub(crate) fn promoted() -> u64 {
+    PROMOTED.load(Ordering::Relaxed)
 }
 
 /// Whether a module made on this thread now reads the reloadable files
@@ -189,9 +191,14 @@ pub(crate) fn with_candidate<T>(candidate: &Candidate, f: impl FnOnce() -> T) ->
     out
 }
 
-/// The candidate's files become the ones every later module reads.
-pub(crate) fn promote(candidate: &Candidate) {
-    *VALIDATED.lock() = Some(candidate.texts.clone());
+/// The candidate's files become the ones every later module reads, unless
+/// another backend's reload of a newer request came first.
+pub(crate) fn promote(candidate: &Candidate, generation: u64) {
+    let mut validated = VALIDATED.lock();
+    if PROMOTED.fetch_max(generation, Ordering::Relaxed) > generation {
+        return;
+    }
+    *validated = Some(candidate.texts.clone());
     FROM_CHECKOUT.store(true, Ordering::Relaxed);
 }
 
@@ -314,6 +321,10 @@ pub(crate) fn watch_tick() {
         .iter()
         .map(|(file, _)| std::fs::metadata(dir.join(file)).and_then(|m| m.modified()).ok())
         .collect();
+    // (a file being replaced is missing for a moment: the next look has it)
+    if times.iter().any(Option::is_none) {
+        return;
+    }
     let saved = last.as_ref().is_some_and(|(_, before)| *before != times);
     *last = Some((std::time::Instant::now(), times));
     drop(last);

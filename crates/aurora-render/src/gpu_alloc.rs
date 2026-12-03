@@ -298,7 +298,7 @@ pub struct WorkerRefusals {
     oom: AtomicBool,
     invalid: AtomicBool,
     /// The first error a worker's scopes caught, whatever it was.
-    error: std::sync::Mutex<Option<String>>,
+    error: Mutex<Option<String>>,
 }
 
 thread_local! {
