@@ -1863,10 +1863,19 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
         }
     }
+    // What the lighting below leaves out with the same result (common.wgsl
+    // `light_skip`). `plain`: a legacy face without highlights nor
+    // environment, which takes the sun, the sky and the local lights on its
+    // colour alone, and the sun's shadow on its sunlight alone (legacy_light
+    // and legacy_local_spec return before anything else for it). `black`:
+    // such a face of no colour, where each of those terms is a product by
+    // zero whatever its emissive mask (it mixes black with black).
+    let plain = light_skip() && (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PBR)) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
+    let black = plain && all(m.color.rgb == vec3<f32>(0.0));
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
-    if ((rec.flags.x & FLAG_FULLBRIGHT) == 0u) {
+    if ((rec.flags.x & FLAG_FULLBRIGHT) == 0u && !black) {
         caustic_light = m.color.rgb * (1.0-m.unlit) * water_caustics(in.world_pos,m.n);
     }
     var col: vec3<f32>;
@@ -1882,7 +1891,16 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     } else if (classic) {
         let v = normalize(frame.camera_pos.xyz - in.world_pos);
         // softenLightF: scol = max(shadow, emissive)
-        let sh = max(sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy), m.unlit);
+        // (a plain face turned away from the sun, n.l as
+        // ll_classic_sun_ambient works it out, or a black one: the shadow
+        // has no sunlight to dim, min(n.l, shadow) x colour is zero whatever
+        // it is. It is not looked up, as in water_caustics: up to 49 taps
+        // of the shadow map per layer of a stack of blended faces)
+        var shadow = 1.0;
+        if (!(black || (plain && dot(m.n, frame.sun_dir.xyz) <= 0.0))) {
+            shadow = sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
+        }
+        let sh = max(shadow, m.unlit);
         let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
         // softenLightF: (sun + sky + specular + environment + emissive) x
         // final_scale, then the local lights pass, then hazeF
@@ -1890,6 +1908,11 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         if ((rec.flags.x & FLAG_PBR) != 0u) {
             col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
+        } else if (black) {
+            // the sun, the sky and each local light times a colour of zero:
+            // the face keeps its emissive and the haze below
+            col = vec3<f32>(0.0);
+            local = vec3<f32>(0.0);
         } else {
             col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, a);
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
@@ -1903,7 +1926,13 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         hazed = true;
     } else {
         let v = normalize(frame.camera_pos.xyz - in.world_pos);
-        let sh = max(sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy), m.unlit);
+        // (as under a classic sky, n.l as shade_pbr works it out: its legacy
+        // sunlight is colour x n.l x shadow)
+        var shadow = 1.0;
+        if (!(black || (plain && dot(m.n, normalize(frame.sun_dir.xyz)) <= 0.0))) {
+            shadow = sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
+        }
+        let sh = max(shadow, m.unlit);
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = (rec.flags.x & FLAG_PBR) == 0u;

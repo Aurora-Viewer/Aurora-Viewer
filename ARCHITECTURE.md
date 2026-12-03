@@ -778,6 +778,12 @@ sides of single- and double-sided transparent faces.
 `aurora-render/src/blend_tests.rs` rasterizes both windings through the production
 colour and depth fragment cuts, with unclipped, above-water and below-water
 specializations, to keep sidedness and water clipping consistent.
+`aurora-render/src/light_skip_tests.rs` runs the production lighting functions
+with and without the lookups the lighting leaves out where their result is
+multiplied by zero (`light_skip` in `common.wgsl`: a legacy face without shine
+turned away from the sun, or black): both must give the same light, and with a
+normal, a shadow or a colour that is not a finite number the shortcuts must add
+no such value.
 
 Texture imports and material maps share the PNG channel normalization in
 `aurora-assets/src/import_texture.rs`: expand luminance to RGB, retain alpha

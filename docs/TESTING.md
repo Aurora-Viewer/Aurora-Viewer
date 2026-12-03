@@ -5870,7 +5870,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
 | `AURORA_DEMO_OVERDRAW=<n>` | Overdraw test: n rows of opaque walls |
-| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442) |
+| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442); `shells:<layers>`: faint spheres one inside the other (#5563) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
 | `AURORA_ALPHA_FACE_SORT=0\|1` | World/HUD nonrigged alpha face-depth sorting, on by default; 0 retains object-centre sorting for A/B |
 | `AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,size=<m>]` | Streaming stutter test; with `net=`, textures downloaded from a local server |
@@ -5962,6 +5962,15 @@ both open states and the selection count. Capture at frame 620.
   crossed cut-out grass cards over a 26 m disc around (64, 128), in the
   lagoon and on its bank; start at `AURORA_DEMO_POS=70,128` to see the grass
   and its water reflection from any camera direction (#3442).
+  `shells:<layers>[:white]` (1 to 512) nests plain spheres 3 to 5 m in
+  radius, each 5 % opaque, black or white, 9 m ahead of the start view and
+  5.5 m above its ground; start at `AURORA_DEMO_POS=80,100`, an open place
+  (the plaza's own objects stand ahead of the default start): the hardly
+  visible stack of #5563, lit once per layer at each pixel under the exact
+  blend order (`AURORA_BLEND_ORDER=4`).
+  Compare the GPU time of the transparent pass with and without
+  `AURORA_LIGHT_SKIP=off`: black, the lighting has nothing to look up;
+  white, only the sun's shadow of the half turned away from the sun.
 
 - **`AURORA_DEMO_TEXTURES=<n>`**: n small cubes (9000 if the value is
   not a number), each with its own texture, of several sizes (including
@@ -14385,6 +14394,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
+| `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -15579,6 +15589,22 @@ What the inventory must show with these scenarios:
   second in two. With the contact shadows on, their pass copies that depth
   instead of drawing the blended faces a second time. See
   `AURORA_DEMO_BLEND_AO`.
+- **`AURORA_LIGHT_SKIP=off|alt`**: by default the lighting of a legacy face
+  without highlights nor environment (`plain` in `shade_material`,
+  `object.wgsl`) leaves out the lookups whose result it would multiply by
+  zero (`light_skip` in `common.wgsl`): the sun's shadow where the face is
+  turned away from the sun or black, and for a black face the caustics, the
+  occlusion, the indirect light, the probes and the sky's share, with the
+  local lights too under a classic sky. The image is the same; the time
+  shows where blended faces are stacked, each layer of each pixel being
+  lit (#5563: faint black veils, one inside the other). `off`: everything
+  is looked up, as before. `alt`: five seconds each, `off` while the
+  seconds of the clock, divided by five, are even: nothing may change on
+  screen, and with `AURORA_PROFILE=1` the `g_transparent` of the
+  `perf summary` lines goes up and down with them (the lines whose second
+  lies whole in one state give both figures from one session, one place).
+  Main view only: the reflections and the probes' captures always take the
+  shortcuts.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With

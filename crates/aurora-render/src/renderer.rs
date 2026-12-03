@@ -4762,6 +4762,17 @@ fn photo_part(photo_tile: Mat4) -> [f32; 4] {
     [(cx + 1.0) * 0.5 - w * 0.5, (1.0 - cy) * 0.5 - h * 0.5, w, h]
 }
 
+/// Whether this frame's lighting looks everything up, as before
+/// (`AURORA_LIGHT_SKIP`: 0 the shortcuts, 1 none, 2 five seconds each: long
+/// enough for whole `perf summary` lines, one a second, to fall in each).
+fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
+    match mode {
+        1 => true,
+        2 => (now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 5).is_multiple_of(2),
+        _ => false,
+    }
+}
+
 /// Whether this frame uses the receiver bias of before
 /// (`AURORA_SHADOW_BIAS`: 0 the new one, 1 the old one, 2 one second in
 /// two each).
@@ -12990,6 +13001,20 @@ impl Backend {
             Ok("check") => 0x400000,
             _ => 0,
         });
+        // AURORA_LIGHT_SKIP=off|alt: the main view's lighting worked out in
+        // full where it is known to add nothing (a black face, the sun's
+        // shadow of a face turned away from the sun: #5563), as before, or
+        // five seconds in ten: the image must not change, only its cost
+        // (common.wgsl LIGHT_SKIP_OFF, light_skip)
+        static LIGHT_SKIP: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let light_skip = *LIGHT_SKIP.get_or_init(|| match std::env::var("AURORA_LIGHT_SKIP").as_deref().map(str::trim) {
+            Ok("off") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        if light_skip_off_now(light_skip, std::time::SystemTime::now()) {
+            main.light_sets.mode[3] |= 0x800;
+        }
         // AURORA_PROBE_FACE=exact|alt: the main view's surfaces find their
         // probes from their own position, as before (the grain of a wall on
         // the face of a box probe), or one second in two (common.wgsl
@@ -19199,6 +19224,16 @@ mod tests {
         // the top left quarter (its centre at -0.5, 0.5)
         let tile = Mat4::from_cols(Vec4::X * 2.0, Vec4::Y * 2.0, Vec4::Z, Vec4::new(1.0, -1.0, 0.0, 1.0));
         assert!(near(photo_part(tile), [0.0, 0.0, 0.5, 0.5]), "{:?}", photo_part(tile));
+    }
+
+    #[test]
+    fn light_skip_switch_alternates_every_five_seconds() {
+        let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        assert!(!light_skip_off_now(0, at(10)));
+        assert!(light_skip_off_now(1, at(15)));
+        assert!((10..15).all(|s| light_skip_off_now(2, at(s))));
+        assert!((15..20).all(|s| !light_skip_off_now(2, at(s))));
+        assert!(light_skip_off_now(2, at(20)));
     }
 
     #[test]
