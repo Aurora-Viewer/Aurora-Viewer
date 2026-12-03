@@ -96,19 +96,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             footer.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     let size = Vec2::new((ui.available_width() - 16.0) / 3.0, 30.0);
-                    if widgets::action_button_if(
-                        ui,
-                        p,
-                        "copy-filled",
-                        aurora_i18n::tr!("common-save-as"),
-                        ActionKind::Flat,
-                        size,
-                        copy,
-                    )
-                    .clicked()
-                    {
-                        st.copy_name = Some(draft.item.name.clone());
-                    }
+                    // Cancel apart on the left, the two saves together with
+                    // Save, the window's primary action, on the right
                     if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true)
                         .clicked()
                     {
@@ -118,7 +107,20 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                     if widgets::action_button_if(
                         ui,
                         p,
-                        "device-floppy",
+                        "device-floppy-filled",
+                        aurora_i18n::tr!("common-save-as"),
+                        ActionKind::Flat,
+                        size,
+                        copy,
+                    )
+                    .clicked()
+                    {
+                        st.copy_name = Some(draft.item.name.clone());
+                    }
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "device-floppy-filled",
                         aurora_i18n::tr!("common-save"),
                         ActionKind::Primary,
                         size,

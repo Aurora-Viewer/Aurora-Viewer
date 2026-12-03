@@ -3038,7 +3038,8 @@ impl Session<'_> {
                 item,
                 data,
                 copy_name,
-            } => self.save_wearable(request, *item, data, copy_name),
+                rename,
+            } => self.save_wearable(request, *item, data, copy_name, rename),
             NetCommand::CreateInventoryWearable {
                 parent,
                 kind,
