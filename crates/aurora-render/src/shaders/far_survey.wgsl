@@ -18,7 +18,12 @@ fn fs_survey_terrain(in: TerrainOut) -> SurveyOut {
     // (the colour before the light is left in g_albedo)
     let lit = terrain_color(in);
     var out: SurveyOut;
-    out.color = vec4<f32>(select(g_albedo, vec3<f32>(0.0), lit != lit), 1.0);
+    // (alpha 0: a texture still loading, `rez_still_grey`)
+    let rec = records[in.record];
+    let grey = tex_loc.values[4u];
+    let loading = tex_loc.values[rec.tex.x] == grey || tex_loc.values[rec.tex.y] == grey
+        || tex_loc.values[rec.tex.z] == grey || tex_loc.values[rec.tex.w] == grey;
+    out.color = vec4<f32>(select(g_albedo, vec3<f32>(0.0), lit != lit), select(1.0, 0.0, loading));
     out.height = in.world_pos.z;
     return out;
 }
@@ -45,7 +50,7 @@ fn fs_survey_object(in: VsOut) -> SurveyOut {
     var out: SurveyOut;
     let masked = (rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w;
     if (!masked && in.world_pos.z <= base + survey.x) {
-        out.color = vec4<f32>(m.color.rgb, 1.0);
+        out.color = vec4<f32>(m.color.rgb, select(1.0, 0.0, rez_still_grey(rec)));
         out.height = in.world_pos.z;
     } else {
         discard;

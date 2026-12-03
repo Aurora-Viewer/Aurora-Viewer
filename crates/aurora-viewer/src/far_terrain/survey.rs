@@ -27,6 +27,8 @@ const STANDS: f32 = 2.5;
 const FILLED: f32 = 0.65;
 /// How far a block's heights may differ (units).
 const FLAT: u8 = 3;
+/// The most of a square whose textures may still be loading.
+const LOADING: f32 = 0.03;
 /// The quality of the colours kept (JPEG).
 const QUALITY: u8 = 92;
 
@@ -238,8 +240,8 @@ fn standing(base: f32, tops: &[f32]) -> (f32, usize) {
 }
 
 impl Square {
-    /// None when the pictures are not the size asked, or the ground is not
-    /// all there.
+    /// None when the pictures are not the size asked, the ground is not all
+    /// there, or too much of it is still loading.
     pub fn of(picture: &Picture) -> Option<Square> {
         let side = PIXELS as usize;
         let ground = picture.layers.first()?;
@@ -252,6 +254,7 @@ impl Square {
         }
         let mut heights = Vec::with_capacity(side * side);
         let mut rgb = Vec::with_capacity(side * side);
+        let mut loading = 0;
         for p in 0..side * side {
             let base = ground.heights[p].max(picture.water);
             let mut tops = [0.0f32; CUTS.len()];
@@ -260,8 +263,12 @@ impl Square {
             }
             let (height, layer) = standing(base, &tops);
             heights.push(height);
-            let c = &picture.layers[layer].rgba[p * 4..p * 4 + 3];
+            let c = &picture.layers[layer].rgba[p * 4..p * 4 + 4];
+            loading += u32::from(c[3] == 0);
             rgb.push([c[0], c[1], c[2]]);
+        }
+        if loading as f32 > LOADING * (side * side) as f32 {
+            return None;
         }
         // two pixels a metre
         let half = side / 2;
@@ -425,6 +432,12 @@ impl Rounds {
         out
     }
 
+    /// A square came back of no use: later.
+    pub fn put_off(&mut self, place: Place, now: Instant) {
+        self.done.remove(&place);
+        self.in_range.insert(place, now);
+    }
+
     /// A survey came back: the square it is of.
     pub fn back(&mut self, tag: u64, now: Instant) -> Option<Place> {
         let (_, place, _) = self.asked.filter(|(t, _, _)| *t == tag)?;
@@ -528,6 +541,11 @@ mod tests {
         let mut p = picture();
         p.layers[0].heights[7] = -1.0e9;
         assert!(Square::of(&p).is_none(), "land missing");
+        let mut p = picture();
+        for c in p.layers[0].rgba.as_chunks_mut::<4>().0.iter_mut().skip(SIDE * 100) {
+            c[3] = 0;
+        }
+        assert!(Square::of(&p).is_none(), "the land's textures still loading");
     }
 
     #[test]
@@ -602,7 +620,11 @@ mod tests {
         let (_, second) = rounds.next(&around(36, true)).expect("another");
         assert_ne!(second, place);
         // the answer never comes: given up, and asked again
-        assert!(rounds.next(&around(50, true)).is_some());
+        let (third, place) = rounds.next(&around(50, true)).expect("again");
+        // it was still loading: not before it has settled once more
+        assert_eq!(rounds.back(third, start + Duration::from_secs(51)), Some(place));
+        rounds.put_off(place, start + Duration::from_secs(51));
+        assert_ne!(rounds.next(&around(55, true)).map(|n| n.1), Some(place));
         // far up, nothing is in range
         let mut high = around(200, true);
         high.over_sea = 300.0;

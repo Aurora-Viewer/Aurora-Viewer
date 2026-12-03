@@ -63,7 +63,8 @@ pub struct Picture {
 }
 
 pub struct Layer {
-    /// sRGB colours; alpha 0 where nothing was drawn.
+    /// sRGB colours; alpha 0 where nothing was drawn, or where the texture is
+    /// still loading.
     pub rgba: Vec<u8>,
     /// Heights (m), far under everything where nothing was drawn.
     pub heights: Vec<f32>,

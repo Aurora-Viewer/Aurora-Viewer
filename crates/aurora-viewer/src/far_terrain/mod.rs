@@ -147,8 +147,8 @@ pub struct FarTerrain {
     pictures: (std::sync::mpsc::Sender<Picture>, std::sync::mpsc::Receiver<Picture>),
     came: Vec<(Place, Picture)>,
     added: (
-        crossbeam_channel::Sender<(u64, Cell, Option<RegionSurvey>)>,
-        crossbeam_channel::Receiver<(u64, Cell, Option<RegionSurvey>)>,
+        crossbeam_channel::Sender<(u64, Place, Option<RegionSurvey>)>,
+        crossbeam_channel::Receiver<(u64, Place, Option<RegionSurvey>)>,
     ),
     adding: bool,
     tiles: Option<Box<dyn TileSource>>,
@@ -299,11 +299,14 @@ impl FarTerrain {
                 self.came.push((place, picture));
             }
         }
-        while let Ok((epoch, cell, survey)) = self.added.1.try_recv() {
+        while let Ok((epoch, place, survey)) = self.added.1.try_recv() {
             self.adding = false;
-            if let Some(survey) = survey.filter(|_| epoch == self.epoch) {
-                crate::demo::far_terrain::dump(cell, &survey);
-                self.surveys.put(cell, survey);
+            match survey.filter(|_| epoch == self.epoch) {
+                Some(survey) => {
+                    crate::demo::far_terrain::dump(place.0, &survey);
+                    self.surveys.put(place.0, survey);
+                }
+                None => self.rounds.put_off(place, now),
             }
         }
         // (one at a time: each adds to what the one before kept)
@@ -316,7 +319,7 @@ impl FarTerrain {
             let (tx, epoch, seen) = (self.added.0.clone(), self.epoch, unix_now());
             rayon::spawn(move || {
                 let survey = Square::of(&picture).and_then(|new| RegionSurvey::with(old.as_deref(), square, seen, &new));
-                let _ = tx.send((epoch, cell, survey));
+                let _ = tx.send((epoch, (cell, square), survey));
             });
         }
         if !input.survey {
