@@ -926,7 +926,7 @@ mod tests {
         let import = aurora_i18n::tr!("appearance-xml-import-button");
         open(&mut world, &mut state);
         frame(&ctx, &mut world, &mut state, vec![egui::Event::Text(LONG.into())]);
-        let one_row = label(&ctx, &mut world, &mut state, &import).y;
+        let one_row = label(&ctx, &mut world, &mut state, import).y;
         let save: egui::Rect = ctx
             .data(|data| data.get_temp(egui::Id::unique("wearable_save_button")))
             .expect("save button");
@@ -948,7 +948,7 @@ mod tests {
         ));
         assert!(!state.name_edit.editing());
         assert!(
-            label(&ctx, &mut world, &mut state, &import).y > one_row,
+            label(&ctx, &mut world, &mut state, import).y > one_row,
             "the closed title took the buttons' room"
         );
         let Some(aurora_net::NetCommand::SaveWearable { rename, .. }) = state.save(&world, None) else {
