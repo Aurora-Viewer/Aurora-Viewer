@@ -5,6 +5,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/fschathistory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -492,9 +495,13 @@ impl View {
 
     /// Remember a live line of ours appended since the last sync. On a real
     /// frame, with no menu holding the conversation, follow the end again
-    /// (#5590). Someone else's line, a notice, and a line read from a log
-    /// leave the reader where they scrolled. True when this frame should
-    /// put the scroll offset back on the end.
+    /// (#5590), as Firestorm does at the end of
+    /// `FSChatHistory::appendMessage` (indra/newview/fschathistory.cpp):
+    /// "automatically scroll to end when receiving chat from myself"
+    /// (`if (from_me) setCursorAndScrollToEnd()`). Someone else's line, a
+    /// notice, and a line read from a log leave the reader where they
+    /// scrolled. True when this frame should put the scroll offset back on
+    /// the end.
     pub(super) fn note_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock, apply: bool) -> bool {
         self.observe_own_send(lines, clock);
         if !apply || self.paused.is_some() {
