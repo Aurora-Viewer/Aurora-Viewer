@@ -159,6 +159,75 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, conf
     configure_locked(surface, device, config);
 }
 
+/// Windows: makes the surface of a window outside the viewer's (outside.rs)
+/// on the render thread, which destroys it too ([`release`]): Streamline's
+/// interposer notes each Win32 surface's window in a list it does not lock
+/// (its `vkCreateWin32SurfaceKHR` and `vkDestroySurfaceKHR`), so the
+/// windows outside make and destroy theirs on one thread at a time. At
+/// the renderer's end the thread that drops it destroys those left
+/// (outside.rs `Surfaces`), once the render thread is joined. No plugin hooks
+/// the making itself: nothing is let go of here, only around the
+/// swapchain ([`configure_apart`]).
+#[cfg(windows)]
+pub(crate) fn make_apart(make: impl FnOnce() -> Result<wgpu::Surface<'static>, String>) -> Result<wgpu::Surface<'static>, String> {
+    make()
+}
+
+/// [`configure`] for the surface of a window outside the viewer's
+/// (outside.rs). On Windows, Streamline's frame generation, when its plugin
+/// is loaded, is let go of while the swapchain is made: it would take it as
+/// it takes every swapchain the device makes, and it supports one, the
+/// main window's; Reflex's plugin with it, which would follow the window
+/// (dlss.rs `unhook_frame_generation`, #5344). Ok(true): it
+/// was let go of. Err when it could not be: the surface is then left as it
+/// was.
+pub(crate) fn configure_apart(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<bool, String> {
+    let swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(windows)]
+    let apart = crate::dlss::unhook_frame_generation(&swapchain, device)?;
+    configure_locked(surface, device, config);
+    #[cfg(windows)]
+    return Ok(apart.unhooked());
+    #[cfg(not(windows))]
+    {
+        drop(swapchain);
+        Ok(false)
+    }
+}
+
+/// Drops `what`, which holds a surface [`configure_apart`] configured, as
+/// it was made: on Windows with frame generation let go of (and Reflex),
+/// which would otherwise see a swapchain it never made destroyed; on Linux with
+/// sl-ngx's presenter paused (wgpu waits for the device to let the
+/// swapchain go). `device` configured it. Err when frame generation could
+/// not be let go of: `what` is handed back, still alive.
+pub(crate) fn release<T>(what: T, device: &wgpu::Device) -> Result<(), (T, String)> {
+    #[cfg(windows)]
+    {
+        let swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+        let apart = match crate::dlss::unhook_frame_generation(&swapchain, device) {
+            Ok(apart) => apart,
+            Err(why) => return Err((what, why)),
+        };
+        drop(what);
+        if apart.unhooked() {
+            log::info!("window outside: its surface destroyed with DLSS frame generation let go of");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device;
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let _paused = crate::dlss::pause_presenter();
+        drop(what);
+    }
+    Ok(())
+}
+
 /// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
 /// paused, the surface configured (also [`configure_main`]'s).
 fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
@@ -168,7 +237,8 @@ fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: 
     surface.configure(device, config);
 }
 
-/// [`configure`], and whether wgpu took the configuration. A surface whose
+/// [`configure_apart`], and whether wgpu took the configuration (also Err
+/// when frame generation could not be let go of; Ok(true) when it was). A surface whose
 /// first configuration failed must never be drawn: wgpu gives it no error
 /// handler, and `get_current_texture` on it then panics instead of returning
 /// an error (wgpu `CoreSurface::configure` sets the surface's error sink only
@@ -198,16 +268,18 @@ pub(crate) fn try_configure(
     device: &wgpu::Device,
     lost: &crate::device_lost::DeviceLost,
     config: &wgpu::SurfaceConfiguration,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     match lost.poll_with(device, wgpu::PollType::wait_indefinitely()) {
-        None => return Ok(()),
+        None => return Ok(false),
         Some(Err(e)) => log::warn!("the wait before a swapchain: {e}"),
         Some(Ok(_)) => {}
     }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    configure(surface, device, config);
-    match pollster::block_on(refused.pop()) {
-        None => Ok(()),
+    let apart = configure_apart(surface, device, config);
+    let refused = pollster::block_on(refused.pop());
+    let apart = apart?;
+    match refused {
+        None => Ok(apart),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),
     }
 }
