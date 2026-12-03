@@ -17223,4 +17223,6 @@ ao-switches-every = Switches every { $time }
 ao-tile-swimming = Swimming
 ao-tile-water-walk = Walk on water
 toolbar-item-source = Inventory item: { $name }
-toolbar-item-restricted = Only a landmark or an environment you hold with full permissions (copy, modify, transfer) can become a button.
+toolbar-item-place = Looked for by its name in this account’s inventory, in: { $folder }
+toolbar-item-missing = This account has no “{ $name }” in { $folder }.
+toolbar-item-loading = Its folder of the inventory is not loaded yet.

@@ -17232,4 +17232,6 @@ ao-switches-every = Change toutes les { $time }
 ao-tile-swimming = Nage
 ao-tile-water-walk = Marcher sur l’eau
 toolbar-item-source = Élément de l’inventaire : { $name }
-toolbar-item-restricted = Seul un repère ou un environnement que vous possédez avec tous les droits (copier, modifier, transférer) peut devenir un bouton.
+toolbar-item-place = Cherché par son nom dans l’inventaire de ce compte, dans : { $folder }
+toolbar-item-missing = Ce compte n’a pas de « { $name } » dans { $folder }.
+toolbar-item-loading = Son dossier de l’inventaire n’est pas encore chargé.

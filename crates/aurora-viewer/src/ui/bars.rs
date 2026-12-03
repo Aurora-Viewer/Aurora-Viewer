@@ -201,7 +201,7 @@ pub enum BarAction {
     TeleportLandmark(uuid::Uuid),
     /// A click on an inventory item's button (`toolbar::items`): what the
     /// item does, a landmark's teleport or an environment for the agent.
-    InventoryItem(super::toolbar::items::Kind),
+    InventoryItem(String),
     /// A place of the teleport history chosen in the location field's
     /// suggestions (teleportViaLocation: the history does not move).
     TeleportPlace {
@@ -4310,6 +4310,10 @@ pub(crate) fn toolbar_row(
             && !(b.command == "edit_particles" && !toolbar.edit_particles)
             && !(b.command == "stand_up" && !row.seated)
             && (!b.command.starts_with(super::toolbar::commands::PREFIX) || super::toolbar::commands::available(ui.ctx(), &b.command));
+        // an inventory item's button whose item this account does not have
+        // at its place (`toolbar::items::place`)
+        let item_gone = super::toolbar::items::unavailable(ui.ctx(), &b.command);
+        let usable = usable && item_gone.is_none();
         let tip = if badge {
             aurora_i18n::tr!(
                 "ui-bars-unread",
@@ -4343,6 +4347,14 @@ pub(crate) fn toolbar_row(
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("avatar-welcome-unavailable"))
         } else if no_guide {
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("destinations-unavailable"))
+        } else if let Some(found) = item_gone {
+            let settings = super::toolbar::appearance::settings(ui.ctx());
+            format!(
+                "{}
+{}",
+                super::toolbar::label(b),
+                super::toolbar::items::reason(&settings, &b.command, found)
+            )
         } else if !usable {
             match b.command.as_str() {
                 "edit_particles" => format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("particle-editor-menu-tip")),
@@ -4498,8 +4510,8 @@ pub(crate) fn toolbar_row(
                 location_popup::toggle(ui.ctx());
                 continue;
             }
-            if let Some(kind) = super::toolbar::items::target(&b.command) {
-                *action = BarAction::InventoryItem(kind);
+            if super::toolbar::items::is_item(&b.command) {
+                *action = BarAction::InventoryItem(b.command.clone());
                 continue;
             }
             let a = run_command(ui.ctx(), &b.command, panels);

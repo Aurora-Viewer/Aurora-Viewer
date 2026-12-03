@@ -6771,7 +6771,7 @@ both open states and the selection count. Capture at frame 620.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
-| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|refuse` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `refuse` one the bars do not take. |
+| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|place\|missing` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `place` one held without full permissions, `missing` shows the button of an item the inventory does not have. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
@@ -6939,16 +6939,21 @@ and gives them a shortcut (a function key alone works too, a text field having
 the keyboard or not); the right click removes them. `drag` carries the first
 landmark from the middle of the view (frame 700) to the end of the bottom bar
 (720), where the bar shows its place, and lets go of it (760): its button stands
-there. `refuse` carries the same landmark with its modify right taken away, onto
-the bar's last button: the cursor says no, no button is made, and a notice in the
-chat says that only an item held with full permissions becomes one. The bars of
+there. `place` carries the same landmark with its modify right taken away: it
+makes a button too, which names the landmark's folders and name instead of its
+asset ("Edit button…" shows where it is looked for), and teleports as the first.
+`missing` ends the bottom bar with the button of a landmark this inventory does
+not have ("The harbour shop" in Landmarks / Shops): dimmed, its tip says where it
+was looked for, and a click does nothing. The bars of
 the run are the demo's own, kept until it ends and never saved: drag other
 landmarks and environments from the inventory window onto a bar, a block, a drawer
 or another button's face (held there, it makes a drawer of the two); a notecard, a
 folder, several entries or a right-button drag make no button, and locked bars
-take none. Near a bar, the landmark dropped makes its button, not a portal. A
-button names its asset, not its item: it keeps working once its item is deleted,
-and on an account that never had it.
+take none. Near a bar, the landmark dropped makes its button, not a portal. The
+button of an item held with full permissions names its asset, not its item: it
+keeps working once its item is deleted, and on an account that never had it. Any
+other names the item's place, and works on an account that has an item of that
+name in folders of those names.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Buttons and menus" window at frame 300;
 `split-controls` shows the independent status, balance, clock, FPS and three

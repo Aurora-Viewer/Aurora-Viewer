@@ -17885,10 +17885,6 @@ impl App {
         if self.appearance_ui.json.has_confirmation() {
             ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
         }
-        // an inventory item the bars refuse was let go on them
-        if self.toolbar_ui.take_item_refused() {
-            self.toolbar_item_refused();
-        }
         match a.bar {
             BarAction::ImportStreamList => self.import_stream_list(),
             BarAction::ExportStreamList => self.export_stream_list(),
@@ -18031,7 +18027,7 @@ impl App {
                     false,
                 );
             }
-            BarAction::InventoryItem(item) => self.toolbar_item_clicked(item),
+            BarAction::InventoryItem(command) => self.toolbar_item_clicked(&command),
             BarAction::TeleportPlace { region, handle, position } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),

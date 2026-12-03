@@ -17015,4 +17015,6 @@ ao-switches-every = { $time }ごとに切り替え
 ao-tile-swimming = 水泳
 ao-tile-water-walk = 水上歩行
 toolbar-item-source = インベントリのアイテム：{ $name }
-toolbar-item-restricted = ボタンにできるのは、すべての権限（コピー、修正、再販・譲渡）を持つランドマークまたは環境だけです。
+toolbar-item-place = このアカウントのインベントリ内で名前から探します：{ $folder }
+toolbar-item-missing = このアカウントの{ $folder }に「{ $name }」はありません。
+toolbar-item-loading = インベントリのフォルダがまだ読み込まれていません。
