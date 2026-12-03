@@ -6,9 +6,9 @@
 # by a second pair of eyes, whoever wrote it (the team's pull requests are
 # otherwise reviewed by the author's own agent, AGENTS.md section 11).
 #
-# Today this only asks for the review. The ruleset of `main` does not require
-# a code owner's approval yet (require_code_owner_review is off), so a pull
-# request is not blocked by it; HUMANS.md, "Security", says how to turn it on.
+# The ruleset of `main` requires it (require_code_owner_review, on since
+# 2026-12-03): such a pull request stays blocked until a code owner other than
+# its author approves it (HUMANS.md, "Security"; AGENTS.md section 8, step 9).
 
 # CI, release and signing workflows, the composite actions, the Dependabot setup
 /.github/                       @Aurora-Viewer/founders
@@ -29,7 +29,7 @@
 /Cargo.lock                     @Aurora-Viewer/founders
 /rust-toolchain.toml            @Aurora-Viewer/founders
 /crates/*/Cargo.toml            @Aurora-Viewer/founders
-**/build.rs                     @Aurora-Viewer/founders
+/crates/*/build.rs              @Aurora-Viewer/founders
 
 # Packaging, the update policy and the updater that applies it
 /packaging/                     @Aurora-Viewer/founders

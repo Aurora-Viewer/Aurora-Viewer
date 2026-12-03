@@ -648,9 +648,9 @@ as `aurora.previous.log`. Demo sessions have their own logs
   published build does or what the agents are told to do (workflows, scripts,
   the agents' rules, Cargo files, packaging, the updater, the trust store,
   licences) and gives them to the `founders` team: GitHub asks it for a review
-  on every PR that touches them. It is a request, not a lock: the `main`
-  ruleset does not require a code owner's approval, so nothing is blocked.
-  An admin can make it binding in Settings › Rules (the `main` ruleset,
-  "Require review from Code Owners"); AGENTS.md must then say that an agent
-  waits for that approval before it merges. When a path should have a second
-  reader, add it to the file in a PR.
+  on every PR that touches them, and the `main` ruleset requires the approval
+  of a code owner other than the author (Settings › Rules, "Require review
+  from Code Owners", on since 2026-12-03). The agent of a PR that touches an
+  owned path stops before the merge and tells you that it waits; you ask
+  another `founders` member to read the diff and approve it on GitHub. When a
+  path should have a second reader, add it to the file in a PR.
