@@ -336,6 +336,32 @@ pub fn euler_from_rotation(q: Quat) -> Vec3 {
     }
 }
 
+/// The build floater's rotation fields, in degrees: each angle rounded to
+/// 0.05° then put on [0, 360), as LLPanelObject::getState does
+/// (`fmod(ll_round(deg, OBJECT_ROTATION_PRECISION) + 360, 360)`).
+pub fn euler_degrees_shown(q: Quat) -> [f32; 3] {
+    euler_from_rotation(q)
+        .to_array()
+        .map(|a| (round_to(a.to_degrees(), 0.05) + 360.0).rem_euclid(360.0))
+}
+
+/// The Rotate manipulator's readout, in degrees: LLManipRotate::render puts
+/// each angle on [0, 360) first and rounds it after
+/// (`ll_round(fmodf(deg + 360, 360), 0.05)`), so it may read 360.
+pub fn euler_degrees_readout(q: Quat) -> [f32; 3] {
+    euler_from_rotation(q)
+        .to_array()
+        .map(|a| round_to((a.to_degrees() + 360.0).rem_euclid(360.0), 0.05))
+}
+
+/// Whether two Euler angles (radians) differ, a whole turn apart counting as
+/// the same angle: the gimbal-lock answer of [`euler_from_rotation`] spans
+/// two turns, so a rotation and its negated quaternion can read 70° and -290°.
+pub fn angles_differ(a: f32, b: f32) -> bool {
+    let d = (a - b).rem_euclid(std::f32::consts::TAU);
+    d.min(std::f32::consts::TAU - d) > 0.0001
+}
+
 /// The rotation of Euler angles typed in the build floater (radians, X Y Z).
 /// Port of LLQuaternion::setQuat(roll, pitch, yaw)
 /// (indra/llmath/llquaternion.cpp, originally LGPL 2.1), called by
@@ -434,6 +460,41 @@ mod tests {
                 assert!(d.min(360.0 - d) < 0.01, "{deg:?}: {got} vs {want}");
             }
         }
+    }
+
+    #[test]
+    fn the_fields_and_the_readout_wrap_like_firestorm() {
+        let old = Quat::from_euler(
+            glam::EulerRot::ZYX,
+            252.55f32.to_radians(),
+            10f32.to_radians(),
+            278.95f32.to_radians(),
+        );
+        for got in [euler_degrees_shown(old), euler_degrees_readout(old)] {
+            for (got, want) in got.iter().zip([64.6, 69.1, 214.05]) {
+                assert!((got - want).abs() < 0.1, "{got} vs {want}");
+            }
+        }
+        // gimbal lock: the yaw comes back a whole turn away, as 0 in the
+        // fields (round, then wrap) whatever the quaternion's sign
+        let q = rotation_from_euler(Vec3::new(0.0, 90f32.to_radians(), -360f32.to_radians()));
+        for q in [q, -q] {
+            let [x, y, z] = euler_degrees_shown(q);
+            assert!(x == 0.0 && (y - 90.0).abs() < 0.01 && !(0.03..359.97).contains(&z), "{x} {y} {z}");
+            assert!(euler_degrees_shown(q).iter().all(|a| (0.0..360.0).contains(a)));
+        }
+    }
+
+    #[test]
+    fn a_negated_quaternion_in_gimbal_lock_is_not_a_different_angle() {
+        let q = rotation_from_euler(Vec3::new(20f32.to_radians(), 90f32.to_radians(), 50f32.to_radians()));
+        let (a, b) = (euler_from_rotation(q), euler_from_rotation(-q));
+        assert!(
+            !angles_differ(a.z, b.z) && !angles_differ(a.x, b.x) && !angles_differ(a.y, b.y),
+            "{a} {b}"
+        );
+        assert!(angles_differ(0.0, 0.01));
+        assert!(!angles_differ(0.0, std::f32::consts::TAU));
     }
 
     #[test]

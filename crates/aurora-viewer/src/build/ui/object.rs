@@ -687,18 +687,7 @@ pub fn show_transform_arranged(
     let can_move = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Move);
     let can_scale = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Stretch);
     // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890)
-    let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { local_rot } else { wr });
-    let wrap = |a: f32| {
-        let d = (a.to_degrees() / 0.05).round() * 0.05;
-        if d == 0.0 {
-            0.0
-        } else if d < 0.0 {
-            d + 360.0
-        } else {
-            d
-        }
-    };
-    let mut rot = [wrap(x), wrap(y), wrap(z)];
+    let mut rot = crate::build::geom::euler_degrees_shown(if local { local_rot } else { wr });
     let mut pos = if local { local_pos } else { wp - off }.to_array();
     let region = world
         .regions
@@ -974,7 +963,11 @@ fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 
         let reference = first.get_or_insert(values);
         for (row, flags) in mixed.iter_mut().enumerate() {
             for (axis, flag) in flags.iter_mut().enumerate() {
-                *flag |= (reference[row][axis] - values[row][axis]).abs() > 0.0001;
+                *flag |= if row == 2 {
+                    crate::build::geom::angles_differ(reference[row][axis], values[row][axis])
+                } else {
+                    (reference[row][axis] - values[row][axis]).abs() > 0.0001
+                };
             }
         }
     }

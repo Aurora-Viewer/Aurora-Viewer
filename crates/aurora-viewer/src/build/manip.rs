@@ -789,9 +789,7 @@ impl Manip {
                     .and_then(|i| Scene::object_transform(world, i, now, 0))
                     .map(|(_, r, _)| r);
                 // LLManipRotate::render: LLQuaternion::getEulerAngles (#4890)
-                let Vec3 { x, y, z } = super::geom::euler_from_rotation(r.unwrap_or(Quat::IDENTITY));
-                let deg = |v: f32| (v.to_degrees() / 0.05).round() * 0.05;
-                [deg(x), deg(y), deg(z)]
+                super::geom::euler_degrees_readout(r.unwrap_or(Quat::IDENTITY))
             }
             EditMode::Stretch | EditMode::Face | EditMode::Align => (f.bounds.half * 2.0).to_array(),
         };
