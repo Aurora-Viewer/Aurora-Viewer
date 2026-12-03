@@ -1299,6 +1299,11 @@ impl ToolbarUi {
             if !interface && menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-remove")) {
                 self.pending = Some(Edit::Remove(command.into()));
             }
+        } else if command == drawers::INTERFACES {
+            section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+            if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-remove")) {
+                self.pending = Some(Edit::Remove(command.into()));
+            }
         }
         // the block it is, or stands in
         let block = if drawers::is_drawer(command) {
@@ -1601,10 +1606,9 @@ impl ToolbarUi {
     fn apply_edit(&mut self, layout: &Layout, settings: &mut ToolbarSettings, provisional: bool) -> bool {
         let Some(edit) = self.pending.take() else { return false };
         match &edit {
-            // the Interfaces block stays, a drawer, its content its own
-            // (human request, 2026-11-26): only its name, its icon and its
-            // shortcuts change
-            Edit::Remove(command) | Edit::Unfold(_, command) | Edit::Float(_, command, _) if command == drawers::INTERFACES => {
+            // Interfaces can be removed from its own button menu. While
+            // placed, it keeps its automatic content and stays a drawer.
+            Edit::Unfold(_, command) | Edit::Float(_, command, _) if command == drawers::INTERFACES => {
                 return false;
             }
             // "Customize interface" alone is no button any more
