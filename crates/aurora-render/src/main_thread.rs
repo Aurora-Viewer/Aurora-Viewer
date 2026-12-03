@@ -421,6 +421,15 @@ fn keeps_runtime_device(lost: bool, thread_unsure: bool, panicking: bool) -> Opt
     }
 }
 
+static RUNTIME_DEVICE_KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A device of Virtual Desktop's runtime was kept in this process
+/// (`RuntimeDevice::release`), a failed start's too: the runtime is not
+/// loaded again until the next start.
+pub fn runtime_device_kept() -> bool {
+    RUNTIME_DEVICE_KEPT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A device made by Virtual Desktop's OpenXR runtime (VDXR), with its Vulkan
 /// instance and its OpenXR instance (#5440). Every report of such a device
 /// lost ended the viewer with a fast fail (0xC0000409) right after the render
@@ -466,6 +475,7 @@ impl RuntimeDevice {
             return;
         };
         log::warn!("{why}");
+        RUNTIME_DEVICE_KEPT.store(true, std::sync::atomic::Ordering::Relaxed);
         std::mem::forget(self.device);
         std::mem::forget(self.instance);
         std::mem::forget(self.xr);

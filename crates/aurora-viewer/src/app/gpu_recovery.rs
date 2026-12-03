@@ -59,7 +59,9 @@ impl App {
         // the VR runtime only when VR is wanted from the start: `--vr` (the
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
         // never again in a run whose runtime closed (`reopen_without_vr`) or
-        // whose device made by the runtime was lost (`gpu_stall_frame`)
+        // whose device made by the runtime was lost (`gpu_stall_frame`), or
+        // kept by a start that failed (a recovery's first attempt)
+        self.vr_runtime_gone |= aurora_render::runtime_device_kept();
         self.vr_set_up = !self.vr_runtime_gone && (crate::cli::get().vr || self.settings.camera.vr_at_start);
         // DLSS frame generation and Reflex as the settings are now: on
         // Windows, Streamline loads them with the instance or not at all
