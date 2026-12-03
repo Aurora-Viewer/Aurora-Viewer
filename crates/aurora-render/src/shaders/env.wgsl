@@ -2717,6 +2717,12 @@ fn snow_pile(xy: vec2<f32>, surface: f32, lee: f32) -> f32 {
     let z = frame.camera_pos.z;
     let dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
     for (var k = 0; k < 4; k++) {
+        // (a slanted wall is no roof: it rises bit by bit from the ground,
+        // where a roof's edge is a jump to it. Piled under as one, snow lay
+        // in lumps along its foot)
+        let a = rain_surface_height(xy + dirs[k] * 0.14, z) - surface;
+        let b = rain_surface_height(xy + dirs[k] * 0.27, z) - surface;
+        if ((a > 0.12 && a < 0.95) || (b > 0.12 && b < 0.95)) { continue; }
         var near = rain_surface_height(xy + dirs[k] * 0.4, z);
         for (var r = 1; r <= 2; r++) {
             let at = 0.4 * f32(r);
@@ -5201,9 +5207,9 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     }
     if (whole > 2.5) {
         out.home = vec4<f32>(out.world.xy, c.x, 0.0);
-        if (c.x > low.z + 0.15 + 1.2 * distance(xy, low.xy) || c.x < low.z - 0.15) {
-            let lc = snow_mesh_top(low.xy, fade);
+        if (c.x > low.z + 0.03 + 1.1 * distance(xy, low.xy)) {
             let lg = snow_mesh_ground(low.xy);
+            let lc = snow_mesh_top(low.xy, edge * smoothstep(0.55, 0.85, lg.z) * smoothstep(0.707, 0.788, lg.z));
             let by = xy - low.xy;
             let z = low.z - dot(lg.xy, by) / max(lg.z, 0.3);
             out.world = vec3<f32>(xy, z + lc.y + 0.008);
@@ -5346,9 +5352,28 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     // (3: its corners up there take the lowest one's ground, `vs_snow_mesh`):
     // ended by the cells, it stood along every wall in teeth that changed
     // as my avatar walked
-    for (var k = 0u; k < 3u; k++) {
-        let o = (k + 1u) % 3u;
-        if (h[k].y + h[o].y < 1.5 && abs(h[k].x - h[o].x) > max(0.12 + 1.2 * distance(at[k], at[o]), cap)) { return select(0.0, 3.0, s < 0.4); }
+    // Judged from its lowest corner: a steep rise from level ground is a wall
+    // (it goes on into it), or a low step (filled); where the lowest corner
+    // is itself on a steep face, a slanted wall's or past a top's edge, no
+    // snow lies on the triangle.
+    var bottom = 0u;
+    for (var k = 1u; k < 3u; k++) {
+        if (h[k].x < h[bottom].x) { bottom = k; }
+    }
+    for (var n = 1u; n < 3u; n++) {
+        let k = (bottom + n) % 3u;
+        let d = at[k] - at[bottom];
+        let len = length(d);
+        let rise = h[k].x - h[bottom].x;
+        if (h[k].y + h[bottom].y > 1.5 || rise < 0.03 + 1.1 * len) { continue; }
+        // does the slope go on down past the lowest corner, and up past
+        // the other? (an edge does not: level on either side of it)
+        let on = d / max(len, 1e-4) * 0.12;
+        let down = snow_mesh_surface(at[bottom] - on, z);
+        if (down > -1e8 && h[bottom].x - down > 0.08) { return 0.0; }
+        if (rise > cap) { return select(0.0, 3.0, s < 0.4); }
+        let up = snow_mesh_surface(at[k] + on, z);
+        if (up > -1e8 && up - h[k].x > 0.08) { return select(0.0, 3.0, s < 0.4); }
     }
     // 2: all on one surface (along its slope: `first_ground`)
     var one = true;
@@ -5425,6 +5450,9 @@ fn snow_fill(xy: vec2<f32>, z: f32, ground: vec3<f32>, cap: f32) -> vec3<f32> {
             // (a step, not a slope or a rounded hill: those are drawn as they
             // lie, and filled they stood in dimples)
             if (step < 0.03 + 0.6 * max(len - 0.5 * abs(m.x), 0.0)) { continue; }
+            // (level on top: a slanted wall's face goes on rising)
+            let way = vec2<i32>(sign(vec2<f32>(vec2<i32>(i, j))));
+            if (abs(rain_shelter_height_at(c + vec2<i32>(i, j) + way) - h) > 0.08) { continue; }
             let hill = rain_terrain(xy + dm);
             if (hill > -1e8 && abs(h - hill) < 0.1 && abs(z - rain_terrain(xy)) < 0.1) { continue; }
             // (level with the step for a texel past its edge, which is half a
