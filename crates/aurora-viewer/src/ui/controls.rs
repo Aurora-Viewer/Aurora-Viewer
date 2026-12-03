@@ -1358,6 +1358,7 @@ fn pad(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     ];
     let width = 4.0 * PAD_BUTTON + 3.0 * 4.0 + 12.0;
     let drag_id = ui.scope_id().with("movement-pad-press");
+    let mut held = Vec::new();
     for row in rows {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1371,12 +1372,48 @@ fn pad(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
                     Some(b) => format!("{} ({})", tr_key(tip), b.label()),
                     None => tr_key(tip).to_owned(),
                 };
-                if pad_button(ui, p, icon, &tip, binding.as_ref(), drag_id) {
-                    out.held.push(action);
+                if pad_button(ui, p, icon, &tip, binding.as_ref(), action, drag_id) {
+                    held.push(action);
                 }
             }
         });
     }
+    // Forward and Back (and the other opposite pairs) cancel each other.
+    // The button under the pointer wins, so dragging from Forward onto Back
+    // walks backward instead of stopping.
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let marked = |key: &str| {
+        ui.data(|d| d.get_temp::<(u64, Action)>(drag_id.with(key)))
+            .filter(|(at, _)| *at == frame)
+            .map(|(_, action)| action)
+    };
+    out.held.extend(pad_without_opposites(held, marked("origin"), marked("under")));
+}
+
+/// Drop the button the press started on when the pointer is on its opposite.
+fn pad_without_opposites(mut held: Vec<Action>, origin: Option<Action>, under: Option<Action>) -> Vec<Action> {
+    if let (Some(origin), Some(under)) = (origin, under)
+        && pad_opposes(origin, under)
+    {
+        held.retain(|action| *action != origin);
+    }
+    held
+}
+
+/// Opposite directions on the movement pad. Turning while walking is not
+/// one of these: Forward and Turn Left are held together.
+fn pad_opposes(a: Action, b: Action) -> bool {
+    matches!(
+        (a, b),
+        (Action::Forward, Action::Back)
+            | (Action::Back, Action::Forward)
+            | (Action::Left, Action::Right)
+            | (Action::Right, Action::Left)
+            | (Action::StrafeLeft, Action::StrafeRight)
+            | (Action::StrafeRight, Action::StrafeLeft)
+            | (Action::Up, Action::Down)
+            | (Action::Down, Action::Up)
+    )
 }
 
 /// Walk, run, fly (floater_moveview.xml's mode buttons).
@@ -1977,24 +2014,53 @@ fn square_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str) -> bool 
 }
 
 /// One of the movement buttons: its icon, its key in the corner, lit while
-/// held.
-fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Option<&Binding>, drag_id: egui::Id) -> bool {
+/// held. A primary press that starts on a button keeps that button held
+/// until the button is released, including across the gap and outside the
+/// pad, and also holds the pad button currently under the pointer.
+#[derive(Clone, Copy)]
+struct PadPress {
+    frame: u64,
+    origin: egui::Id,
+}
+
+fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Option<&Binding>, action: Action, drag_id: egui::Id) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
     // Continue only a primary press observed on this pad in consecutive frames.
     // A hidden pad may miss a release; a fresh press must start on a visible button.
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let (down, pressed) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed()));
-    let pad_pressed = down
-        && ui.data_mut(|d| {
-            let last = d.get_temp::<u64>(drag_id);
-            let continuing = last == Some(frame) || (!pressed && last.is_some_and(|last| last + 1 == frame));
-            let active = continuing || (pressed && resp.is_pointer_button_down_on() && resp.contains_pointer());
-            if active && last != Some(frame) {
-                d.insert_temp(drag_id, frame);
+    let started_here = pressed && resp.is_pointer_button_down_on() && resp.contains_pointer();
+    let gesture = ui.data_mut(|d| {
+        let last = d.get_temp::<PadPress>(drag_id);
+        let continuing = down && last.is_some_and(|last| last.frame == frame || (!pressed && last.frame + 1 == frame));
+        let gesture = if started_here {
+            Some(PadPress { frame, origin: resp.id })
+        } else if continuing {
+            last.map(|last| PadPress {
+                frame,
+                origin: last.origin,
+            })
+        } else {
+            None
+        };
+        if let Some(gesture) = gesture {
+            d.insert_temp(drag_id, gesture);
+            if gesture.origin == resp.id {
+                d.insert_temp(drag_id.with("origin"), (frame, action));
             }
-            active
-        });
-    let held = pad_pressed && resp.contains_pointer();
+        }
+        if resp.contains_pointer() {
+            d.insert_temp(drag_id.with("under"), (frame, action));
+        }
+        gesture
+    });
+    // A window drawn over a button (a different egui layer) is not the pad.
+    // The gap and the area outside the pad are, so the button the press
+    // started on stays held there.
+    let covered = ui
+        .input(|i| i.pointer.interact_pos())
+        .is_some_and(|pos| ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != ui.layer_id()));
+    let held = !covered && gesture.is_some_and(|gesture| gesture.origin == resp.id || resp.contains_pointer());
     let resp = resp.on_hover_text(tip);
     let fill = if held {
         p.violet
@@ -2386,7 +2452,7 @@ mod tests {
     }
 
     #[test]
-    fn held_movement_pad_switches_to_the_button_under_the_pointer() {
+    fn held_movement_pad_keeps_the_button_the_press_started_on() {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
@@ -2409,13 +2475,14 @@ mod tests {
                     }
                     let drag_id = ui.scope_id().with("movement-pad-test");
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 40.0;
                         ui.horizontal(|ui| {
-                            rects[0] = Rect::from_min_size(ui.cursor().min, Vec2::splat(PAD_BUTTON));
-                            held[0] = pad_button(ui, &p, "arrow-up", "", None, drag_id);
+                            held[0] = pad_button(ui, &p, "arrow-up", "", None, Action::Forward, drag_id);
+                            rects[0] = ui.min_rect();
                         });
                         ui.horizontal(|ui| {
-                            rects[1] = Rect::from_min_size(ui.cursor().min, Vec2::splat(PAD_BUTTON));
-                            held[1] = pad_button(ui, &p, "rotate-2", "", None, drag_id);
+                            held[1] = pad_button(ui, &p, "rotate-2", "", None, Action::Left, drag_id);
+                            rects[1] = ui.min_rect();
                         });
                     });
                     if let Some(rect) = cover {
@@ -2445,14 +2512,26 @@ mod tests {
         frame(moved(start));
         frame(primary(start, true));
         let (_, held) = frame(moved(end));
-        assert_eq!(held, [false, true], "dragging between pad buttons switches the held direction");
+        assert_eq!(held, [true, true], "dragging from forward onto turn keeps both");
+        // Farther apart than egui's interact radius, so the gap is not "on" either button.
+        let gap = egui::pos2(rects[0].center().x, (rects[0].bottom() + rects[1].top()) * 0.5);
+        assert!(
+            gap.y - rects[0].bottom() > 12.0 && rects[1].top() - gap.y > 12.0,
+            "the buttons have a gap between them: {:?} {:?}",
+            rects[0],
+            rects[1]
+        );
+        let (_, held) = frame(moved(gap));
+        assert_eq!(held, [true, false], "the gap keeps the button the press started on");
+        let outside = Pos2::new(350.0, 180.0);
+        let (_, held) = frame(moved(outside));
+        assert_eq!(held, [true, false], "leaving the pad keeps the button the press started on");
         let (_, held) = frame(moved(start));
-        assert_eq!(held, [true, false], "dragging back switches to the original direction");
+        assert_eq!(held, [true, false], "back on the first button, only that button is held");
         frame(primary(start, false));
         let (_, held) = frame(vec![]);
         assert_eq!(held, [false, false], "releasing the mouse stops the movement buttons");
 
-        let outside = Pos2::new(350.0, 180.0);
         frame(moved(outside));
         frame(primary(outside, true));
         let (_, held) = frame(moved(end));
@@ -2475,6 +2554,25 @@ mod tests {
             [false, false],
             "a new press started while the pad was closed"
         );
+    }
+
+    #[test]
+    fn movement_pad_keeps_forward_with_a_turn_and_drops_it_on_the_opposite() {
+        assert_eq!(
+            pad_without_opposites(vec![Action::Forward, Action::Left], Some(Action::Forward), Some(Action::Left)),
+            vec![Action::Forward, Action::Left]
+        );
+        assert_eq!(
+            pad_without_opposites(vec![Action::Forward, Action::Back], Some(Action::Forward), Some(Action::Back)),
+            vec![Action::Back]
+        );
+        assert_eq!(
+            pad_without_opposites(vec![Action::Forward], Some(Action::Forward), None),
+            vec![Action::Forward]
+        );
+        assert!(!pad_opposes(Action::Forward, Action::Left));
+        assert!(pad_opposes(Action::StrafeLeft, Action::StrafeRight));
+        assert!(pad_opposes(Action::Up, Action::Down));
     }
 
     #[test]
