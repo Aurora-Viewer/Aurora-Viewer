@@ -78,10 +78,15 @@ struct Signed {
     policy: Option<Vec<u8>>,
 }
 
-/// How many releases newer than the installed one a check looks at, newest
-/// first, for one whose signatures check out: a release made by hand (or a
-/// Linux archive not uploaded yet) never hides the genuine one below it.
-const CANDIDATES: usize = 3;
+/// The most releases newer than the installed one a check looks at, newest
+/// first, for one whose signatures check out. It is the size of the release
+/// list a request reads (`per_page=100` in [`RELEASES`]), so no signed
+/// release in it is ever out of reach: releases made by hand (anyone with
+/// write access can publish some, with higher numbers than the genuine
+/// ones) never hide it, however many they are. A release with no signature
+/// file costs no download, a forged one two small files, and the check
+/// stops at the first signed release.
+const MAX_INSPECTED: usize = 100;
 
 impl Default for Source {
     fn default() -> Self {
@@ -227,8 +232,13 @@ impl Source {
 
     /// The newest release of `channel` above `current` whose signatures
     /// check out ([`signature`]). A newer one that is not signed, or whose
-    /// signature does not match, is skipped and logged: anyone with write
-    /// access can make a release by hand.
+    /// signature does not match, is skipped and logged, however many there
+    /// are (up to [`MAX_INSPECTED`]): anyone with write access can make
+    /// releases by hand, and a few of them with high numbers must not hide
+    /// the genuine update, nor its signed minimum version. The count of
+    /// skipped releases is logged too, as a warning when nothing signed is
+    /// left to offer. A network error is an error, never a reason to offer
+    /// an older release.
     pub async fn check(&self, current: &str, channel: Channel) -> Result<Option<Release>> {
         let client = self.client()?;
         let releases: Vec<GithubRelease> = serde_json::from_slice(&self.releases(&client).await?)?;
@@ -243,10 +253,22 @@ impl Source {
             .filter(|(v, _)| super::is_newer(&v.to_string(), current))
             .collect();
         newer.sort_by(|a, b| b.0.cmp_precedence(&a.0));
-        for (v, r) in newer.into_iter().take(CANDIDATES) {
+        let found = newer.len();
+        let mut skipped = 0usize;
+        for (v, r) in newer.into_iter().take(MAX_INSPECTED) {
             if let Some(signed) = self.signed(&client, &r).await? {
+                if skipped > 0 {
+                    log::warn!(
+                        "update {}: offered after skipping {skipped} newer release(s) that are not signed with a trusted key",
+                        r.tag_name
+                    );
+                }
                 return self.release(v, r, signed, current).map(Some);
             }
+            skipped += 1;
+        }
+        if skipped > 0 {
+            log::warn!("update: {skipped} newer release(s) skipped ({found} found), none is signed with a trusted key: nothing offered");
         }
         Ok(None)
     }
