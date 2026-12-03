@@ -3529,11 +3529,6 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
             height = mix(height, height * (0.7 + 0.6 * gt.w), near);
         }
     }
-    // Under a low sun each bump turned from full light to none, the field a
-    // patchwork of its red and the sky's blue. Snow lets light through,
-    // which evens out the small bumps: nearer the ground's facing then
-    let low_sun = 1.0 - smoothstep(0.1, 0.5, frame.sun_dir.z);
-    sn = normalize(mix(sn, up_n, 0.5 * low_sun));
     // footprints: the snow pressed down, its walls tilting the facing (a
     // dent about as deep as the snow lies, a few centimetres), the thin
     // snow pressed through to what is under it
@@ -3547,11 +3542,11 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // disturbed: round a print and on its walls the snow is broken up in
     // crumbs and clods ("Rough Snow Surface"), not lying as it fell
     let rough_slot = u32(frame.snow_far.y + 0.5);
-    if (rough_slot > 0u && frame.snow_trail.z > 0.0 && dist < 25.0) {
+    if (rough_slot > 0u && frame.snow_trail.z > 0.0 && dist < 45.0) {
         let tuv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
         if (all(tuv >= vec2<f32>(0.0)) && all(tuv <= vec2<f32>(1.0))) {
             let pushed = textureSampleLevel(snow_trail, lin_clamp, tuv, 0.0).g;
-            let much = clamp(max(pushed * 2.2, pressed * 1.8), 0.0, 1.0) * min(lying, 1.0) * (1.0 - smoothstep(15.0, 25.0, dist));
+            let much = clamp(max(pushed * 2.2, pressed * 1.8), 0.0, 1.0) * min(lying, 1.0) * (1.0 - smoothstep(25.0, 45.0, dist));
             if (much > 0.01) {
                 let rough_lod = max(log2(footprint / (SNOW_ROUGH_TILE / 512.0)), 0.0);
                 var rt = sample_tex_level(rough_slot, xy / SNOW_ROUGH_TILE, rough_lod);
@@ -3578,6 +3573,12 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
             }
         }
     }
+    // Under a low sun each bump turned from full light to none, the field a
+    // patchwork of its red and the sky's blue. Snow lets light through,
+    // which evens out the small bumps: nearer the ground's facing then (a
+    // print's walls less, they are what shows it)
+    let low_sun = 1.0 - smoothstep(0.1, 0.5, frame.sun_dir.z);
+    sn = normalize(mix(sn, up_n, mix(0.55, 0.25, smoothstep(0.05, 0.4, pressed)) * low_sun));
     // a dusting fills the hollows first, then covers the bumps
     let patches = snow_noise(xy * 2.3) * 0.65 + snow_noise(xy * 9.1) * 0.35;
     // (the lumps that decide where a dusting lies at a fixed mip: at the
@@ -3805,7 +3806,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     // how far above the surface the sole or the underside may be: a foot
     // (its sole's height from its collision volume) or a body part (its
     // press already fades as it lifts, scene/snow_trail.rs `BODY_DOWN_HELD`)
-    let above = select(0.45, 0.28, b.w > 0.0);
+    let above = 0.45;
     // (a drag, b.w < 0: a foot's)
     if (surface > -1e8 && (b.x - surface > above || b.x - surface < -0.5)) { out.depth = 0.0; }
     // A body part pressed at least down to its own underside: deep snow
@@ -4723,11 +4724,11 @@ fn snow_pressed_smooth(xy: vec2<f32>) -> f32 {
 // (0..1), yz how fast that changes (per m). The footprints spread over half
 // a metre (binomial weights, 9 cm apart: smoother than a 4 cm or 8 cm cell),
 // so the bank rises wide and soft; the print itself is carved through it.
-fn snow_bank(xy: vec2<f32>) -> vec3<f32> {
+// `gap` m between the weights: wider where the cells are coarse.
+fn snow_bank(xy: vec2<f32>, gap: f32) -> vec3<f32> {
     let extent = frame.snow_trail.z;
     if (extent <= 0.0) { return vec3<f32>(0.0); }
     let weight = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
-    let gap = 0.09;
     var sum = 0.0;
     var slope = vec2<f32>(0.0);
     var push = 0.0;
@@ -4775,7 +4776,7 @@ const SNOW_CARVE_STEP: f32 = 0.015;
 // trench was drawn nearly full from uphill)
 const SNOW_CARVE_STEPS: i32 = 96;
 const SNOW_CARVE_REFINE: i32 = 4;
-const SNOW_CARVE_REACH: f32 = 2.0;
+const SNOW_CARVE_REACH: f32 = 4.5;
 
 // Where the view meets deep snow's surface with the footprints pressed into
 // it, from where it meets the grid's top (`top`, the snow whole there, over
@@ -4793,7 +4794,9 @@ fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>, di
     if (deepest < 0.005 || frame.snow_trail.z <= 0.0) { return top; }
     if (snow_print_at(top.xy) < 0.002) { return top; }
     let d = normalize(top - frame.camera_pos.xyz);
-    // the top's plane, tilted by its facing (on a slope it rises ahead)
+    // the plane of the ground under it (on a slope it rises ahead). By the
+    // top's own facing, a bank's slope was carried on over the trench for
+    // metres, a curved sheet over it like water
     let g = -n.xy / max(n.z, 0.3);
     // how fast the view sinks below it
     let sink = dot(d.xy, g) - d.z;
@@ -4801,8 +4804,7 @@ fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>, di
     if (deepest * snow_print_at(top.xy) <= dip) { return top; }
     let reach = min((deepest - dip) / sink, SNOW_CARVE_REACH);
     let along = max(length(d.xy), 1e-3);
-    let steps = clamp(i32(ceil(reach * along / SNOW_CARVE_STEP)), 4, SNOW_CARVE_STEPS);
-    let step = reach / f32(steps);
+    let steps = clamp(i32(ceil(reach * along * 1.5 / SNOW_CARVE_STEP)), 6, SNOW_CARVE_STEPS);
     // how far above the pressed snow the view is at `t` (below it: < 0)
     let jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
     var lo = 0.0;
@@ -4811,7 +4813,10 @@ fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>, di
     var above_hi = 0.0;
     var hit = false;
     for (var i = 0; i < steps; i++) {
-        let t = min((f32(i) + jitter) * step + step * 0.001, reach);
+        // (steps that lengthen with the distance: where they all met nothing, a
+        // sheet was drawn in mid-air)
+        let u = min((f32(i) + jitter + 0.001) / f32(steps), 1.0);
+        let t = reach * u * (1.0 + 2.0 * u) / 3.0;
         let above = deepest * snow_print_at((top + d * t).xy) - dip - t * sink;
         if (above <= 0.0) {
             hi = t;
@@ -5043,7 +5048,9 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             // a wide, soft bank (`snow_bank`): a rim traced from the print
             // itself was narrower than the cells, caught by some vertices
             // and not others, a row of spikes along every trail
-            let bank = snow_bank(xy) * (1.0 - smoothstep(0.1, 0.2, span));
+            // (as far as the trails show, near enough: gone within 10 m while
+            // they went on, the banks rose and sank round me as I walked)
+            let bank = snow_bank(xy, clamp(span * 0.7, 0.09, 0.22)) * (1.0 - smoothstep(0.35, 0.64, span));
             // (clumped, as powder thrown aside)
             let rise = min(c.y * 0.7, 0.14) * keep;
             let c0 = snow_clumps(xy);
@@ -5326,7 +5333,7 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // the footprints carved into the snow drawn whole (`snow_mesh_carve`):
     // the view's own point on their floor or walls, at its own depth, so
     // the feet standing in them show
-    let at = snow_mesh_carve(in.world, in.base, n, in.clip.xy, in.dip);
+    let at = snow_mesh_carve(in.world, in.base, normalize(in.ground), in.clip.xy, in.dip);
     // (how deep into a trench: its blue floor and walls)
     snow_sunk = clamp((in.world.z + in.dip - at.z) / 0.3, 0.0, 1.0);
     // where it lies by the level ground under it, lit by its own surface

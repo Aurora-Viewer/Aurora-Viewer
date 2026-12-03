@@ -59,6 +59,61 @@ const BODY_DOWN: f32 = 0.2;
 /// lifted (an arm swept through the snow rises and falls a little along
 /// its swing: it left gaps across the fan, ridges between them).
 const BODY_DOWN_HELD: f32 = 0.28;
+/// Up to this above the ground (m) a part still presses what snow it is
+/// sunk into (env.wgsl `vs_snow_print`, down to its underside), however
+/// little it weighs: the snow stands higher than `BODY_DOWN` with the bank
+/// round a body, and a head over it was buried in whole snow.
+const BODY_SUNK: f32 = 0.4;
+const SUNK_PRESS: f32 = 0.021;
+
+/// Where two of the body's parts meet (volumes, or a foot's): pressed too.
+/// The volumes end short of the joints, and a ridge of whole snow was left
+/// across each knee, ankle, elbow, wrist and neck.
+const JOINTS: [(&str, &str); 14] = [
+    ("L_UPPER_LEG", "L_LOWER_LEG"),
+    ("R_UPPER_LEG", "R_LOWER_LEG"),
+    ("L_LOWER_LEG", "L_FOOT"),
+    ("R_LOWER_LEG", "R_FOOT"),
+    ("L_UPPER_ARM", "L_LOWER_ARM"),
+    ("R_UPPER_ARM", "R_LOWER_ARM"),
+    ("L_LOWER_ARM", "L_HAND"),
+    ("R_LOWER_ARM", "R_HAND"),
+    ("CHEST", "L_UPPER_ARM"),
+    ("CHEST", "R_UPPER_ARM"),
+    ("PELVIS", "L_UPPER_LEG"),
+    ("PELVIS", "R_UPPER_LEG"),
+    ("CHEST", "HEAD"),
+    ("CHEST", "PELVIS"),
+];
+/// How hard a joint presses.
+const JOINT_PRESS: f32 = 0.4;
+
+/// The volume that fills the gap between two (their world matrices, unit
+/// spheres scaled): an ellipsoid between their centres, as thick as the
+/// thinner of them.
+fn joint_volume(a: Mat4, b: Mat4) -> Option<Mat4> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let (pa, pb) = (a.w_axis.truncate(), b.w_axis.truncate());
+    let d = pb - pa;
+    let len = d.length();
+    if !(0.02..=1.0).contains(&len) {
+        return None;
+    }
+    let thin = |m: Mat4| {
+        let x = Mat3::from_mat4(m);
+        x.x_axis.length().min(x.y_axis.length()).min(x.z_axis.length())
+    };
+    let r = thin(a).min(thin(b)).clamp(0.03, 0.12);
+    let turn = glam::Quat::from_rotation_arc(Vec3::X, d / len);
+    Some(Mat4::from_scale_rotation_translation(
+        Vec3::new((len * 0.5).max(r), r, r),
+        turn,
+        (pa + pb) * 0.5,
+    ))
+}
+
 /// Under this above the ground (m), a part presses as hard as it can.
 const BODY_RESTING: f32 = 0.03;
 /// A body part presses another print once it has moved this far (m), or
@@ -446,6 +501,24 @@ impl SnowTrails {
                 let spacing = print_spacing(&print);
                 scene.snow_trails.parts.entry(key).or_default().add(print, spacing, &mut pressed);
             }
+            // and the joints between them
+            for (k, (a, b)) in JOINTS.iter().enumerate() {
+                let volume = |name: &str| {
+                    let j = *scene.avatar_lib.rig.names.get(name)?;
+                    Some(model * Mat4::from_cols_array_2d(scene.palettes.get(base + j)?))
+                };
+                let Some(m) = volume(a).zip(volume(b)).and_then(|(a, b)| joint_volume(a, b)) else {
+                    continue;
+                };
+                let key = (o.full_id, (BODY.len() + k) as u8);
+                let held = scene.snow_trails.parts.contains_key(&key);
+                let Some(print) = body_print(m, ground, JOINT_PRESS, held, fallen) else {
+                    continue;
+                };
+                seen_parts.insert(key);
+                let spacing = print_spacing(&print);
+                scene.snow_trails.parts.entry(key).or_default().add(print, spacing, &mut pressed);
+            }
         }
         // what is physical or moving, prim by prim (not worn, not avatars)
         let moving: Vec<usize> = scene
@@ -512,13 +585,13 @@ impl SnowTrails {
 /// it presses, width over length), pressing up to `press`.
 fn body_print(m: Mat4, ground: f32, press: f32, held: bool, fallen: f32) -> Option<[f32; 8]> {
     let down = if held { BODY_DOWN_HELD } else { BODY_DOWN };
-    oval_print(m, ground, down, press, 0.5, fallen)
+    oval_print(m, ground, down, BODY_SUNK, press, 0.5, fallen)
 }
 
 /// The same for a prim that moves (`m`: its half size, rotation and
 /// position), its underside within `OBJECT_DOWN` of the ground below it.
 fn object_print(m: Mat4, ground: f32, fallen: f32) -> Option<[f32; 8]> {
-    oval_print(m, ground, OBJECT_DOWN, OBJECT_PRESS, OBJECT_WIDEST, fallen)
+    oval_print(m, ground, OBJECT_DOWN, 0.0, OBJECT_PRESS, OBJECT_WIDEST, fallen)
 }
 
 /// How hard something presses whose underside is `over` m above the
@@ -529,7 +602,8 @@ fn lifting_press(over: f32, down: f32, press: f32) -> f32 {
     press * (1.0 - t * t * (3.0 - 2.0 * t))
 }
 
-fn oval_print(m: Mat4, ground: f32, down: f32, press: f32, widest: f32, fallen: f32) -> Option<[f32; 8]> {
+/// `sunk`: up to this above the ground it presses `SUNK_PRESS` at least.
+fn oval_print(m: Mat4, ground: f32, down: f32, sunk: f32, press: f32, widest: f32, fallen: f32) -> Option<[f32; 8]> {
     if !m.is_finite() {
         return None;
     }
@@ -539,8 +613,11 @@ fn oval_print(m: Mat4, ground: f32, down: f32, press: f32, widest: f32, fallen: 
     let half_height = (axes.transpose() * Vec3::Z).length();
     let centre = m.w_axis.truncate();
     let under = centre.z - half_height;
-    let weight = lifting_press(under - ground, down, press);
-    if under > ground + down || weight < 0.02 {
+    let mut weight = lifting_press(under - ground, down, press);
+    if under - ground < sunk {
+        weight = weight.max(SUNK_PRESS);
+    }
+    if under > ground + down.max(sunk) || weight < 0.02 {
         return None;
     }
     // seen from above: along its longest level axis, and across it, as far
@@ -594,6 +671,16 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_fills_the_gap_between_two_parts() {
+        // a thigh and a shin along x, 10 cm of gap between their ends
+        let part = |x: f32| Mat4::from_scale_rotation_translation(Vec3::new(0.2, 0.07, 0.07), glam::Quat::IDENTITY, Vec3::new(x, 0.0, 0.07));
+        let m = joint_volume(part(0.0), part(0.5)).expect("a joint");
+        let p = body_print(m, 0.0, JOINT_PRESS, false, 0.0).expect("it presses");
+        assert!((p[0] - 0.25).abs() < 1e-4 && p[3] >= 0.25 - 1e-4, "{p:?}");
+        assert!(joint_volume(part(0.0), part(3.0)).is_none());
+    }
+
+    #[test]
     fn a_part_lifting_off_the_snow_presses_less_and_keeps_on_while_held() {
         // a forearm along x, 4 cm thick, its underside 12 cm up mid-swing
         let arm = |z: f32| {
@@ -603,9 +690,11 @@ mod tests {
         let low = body_print(arm(0.12), 0.0, 0.3, false, 0.0).expect("12 cm up still presses")[6];
         assert!((resting - 0.3).abs() < 1e-4 && low > 0.0 && low < resting * 0.5, "{resting} {low}");
         // 24 cm up: lifted, unless it was pressing already (a swing's rise)
-        assert!(body_print(arm(0.24), 0.0, 0.3, false, 0.0).is_none());
-        assert!(body_print(arm(0.24), 0.0, 0.3, true, 0.0).is_some());
-        assert!(body_print(arm(0.3), 0.0, 0.3, true, 0.0).is_none());
+        // (higher, only the snow it is sunk into, if any)
+        assert_eq!(body_print(arm(0.24), 0.0, 0.3, false, 0.0).expect("sunk")[6], SUNK_PRESS);
+        assert!(body_print(arm(0.24), 0.0, 0.3, true, 0.0).expect("held")[6] >= SUNK_PRESS);
+        assert_eq!(body_print(arm(0.3), 0.0, 0.3, true, 0.0).expect("sunk")[6], SUNK_PRESS);
+        assert!(body_print(arm(0.45), 0.0, 0.3, true, 0.0).is_none());
     }
 
     #[test]
