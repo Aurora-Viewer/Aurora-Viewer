@@ -4497,11 +4497,11 @@ pub fn show(
         // #4756: "Convers…").
     } else if st.contacts {
         // the tear-off button of the multi-floater, for the Contacts tab
-        floater = floater.action("external-link", aurora_i18n::tr!("common-detach"), &mut tear_off);
+        floater = floater.action("detach", "external-link", aurora_i18n::tr!("common-detach"), &mut tear_off);
     } else {
         // Nearby chat can detach even before any IM opens (#995), as
         // can_tear_off in floater_fs_nearby_chat.xml does.
-        floater = floater.action("external-link", aurora_i18n::tr!("common-detach"), &mut detach);
+        floater = floater.action("detach", "external-link", aurora_i18n::tr!("common-detach"), &mut detach);
     }
     popout::share(ctx, &st.popped);
     if style.workspace() {

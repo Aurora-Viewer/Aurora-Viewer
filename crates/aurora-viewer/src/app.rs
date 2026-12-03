@@ -1927,6 +1927,15 @@ fn wanted_opacity(settings: &Settings) -> ui::surface_opacity::Opacity {
     opacity
 }
 
+/// The title bar buttons the windows draw with: the settings' choices,
+/// under `AURORA_TITLE_BUTTONS` in a demo (never saved).
+fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::TitleButtons {
+    if std::env::var_os("AURORA_DEMO").is_some() {
+        return ui::widgets::title_buttons::demo_override(&settings.title_buttons);
+    }
+    settings.title_buttons.clone()
+}
+
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
@@ -2226,6 +2235,7 @@ impl App {
         crate::disable_glass::set(wanted_disable_glass(&settings));
         crate::interface_colors::set(wanted_interface_colors(&settings));
         ui::surface_opacity::set(wanted_opacity(&settings));
+        ui::widgets::title_buttons::publish(&wanted_title_buttons(&settings));
         let skin = Skin::load(&egui_ctx, "aurora", text_scale(&settings));
         apply_chat_text_scale(&egui_ctx, &settings);
         crate::crash::update(&skin.theme, &settings);
@@ -12015,6 +12025,21 @@ impl App {
             self.settings.mark_unnamed_objects || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.spoof));
         // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
         self.world.chat_hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
+        // the title bars' right-click menus: their choices of buttons, saved
+        // and drawn from this frame on, and the Preferences section asked
+        let edits = ui::widgets::title_buttons::take_edits();
+        if !edits.is_empty() {
+            for edit in edits {
+                self.settings.title_buttons.apply(edit);
+            }
+            self.settings.save();
+            ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
+        }
+        if ui::widgets::title_buttons::take_preferences_asked() {
+            self.panels.settings = true;
+            self.options_ui.page = ui::options::Page::Layout;
+            self.options_ui.tab = 0;
+        }
         self.world.inventory_offers.auto_accept = self.settings.auto_accept_inventory;
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
@@ -15025,6 +15050,7 @@ impl App {
             }
             self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
+            ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
             ui::colors::set(&self.settings.colors);

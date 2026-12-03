@@ -695,9 +695,14 @@ impl Previews {
         let default = window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8);
         let pos = work.center() - default * 0.5;
         let body = crate::ui::widgets::Floater::new(PLAYER_WINDOW, title, pos, default)
-            .action("settings-filled", aurora_i18n::tr!("ui-chat-preview-settings"), &mut settings)
-            .action("external-link-filled", &link_tip(&v.link, false), &mut browser)
-            .action("link-filled", &link_tip(&v.link, true), &mut copy_link)
+            .action(
+                "settings",
+                "settings-filled",
+                aurora_i18n::tr!("ui-chat-preview-settings"),
+                &mut settings,
+            )
+            .action("open-browser", "external-link-filled", &link_tip(&v.link, false), &mut browser)
+            .action("copy-link", "link-filled", &link_tip(&v.link, true), &mut copy_link)
             .flush_body()
             .keep_aspect(v.aspect, v.chrome)
             .show(ctx, p, &mut open, |ui| {

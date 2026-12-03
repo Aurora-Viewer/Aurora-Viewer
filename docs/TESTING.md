@@ -7326,6 +7326,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
+| `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
 | `AURORA_DEMO_PERF=compact`, `full`, `network` or `monitor-<section>` | Opens the Performance window: compact, the resource monitor, or one of its sections |
 | `AURORA_DEMO_AUTOTUNE=1\|slow\|once` | The target frame rate (Autotune) running: on the real frames, or on a simulated heavy scene (with `AURORA_DEMO_CROWD=20`), with or without "Continuous" |
 | `AURORA_DEMO_SUITCASE=1` | The question before a Hypergrid teleport that leaves worn items behind |
@@ -9352,6 +9353,16 @@ failure. Grid validation and any paid upload are performed by the human.
   world through the windows' backgrounds, panes, fields and buttons while
   their text, icons and pictures stay solid; click a window then the world
   to see it change between active and inactive.
+- **`AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/compact:0`** (demo
+  mode only): the choice of the title bar buttons for this run, over the
+  saved one, never saved. `<key>:0|1` hides or shows a button in every
+  window, `<kind>/<key>:0|1` in one kind of window (the window's id without
+  its number or uuid parts: `profile`, `script_editor`). The keys:
+  `collapse`, `outside`, `inside`, `help`, `reset`, and the windows' own
+  (`compact`, `widen`, `full-view`, `export`, `pause`, `undo`, `redo`,
+  `settings`, `detach`, `attach`…). What to look for: the buttons gone from
+  the bars, the close cross always there, and every action still in the
+  title bar's right-click menu.
 - **`AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>`**: the
   interface colors for this run, any of the three, as Preferences ›
   Appearance › Skin › Interface colors does, without touching the saved

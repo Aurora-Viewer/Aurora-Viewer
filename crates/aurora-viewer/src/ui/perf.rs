@@ -539,9 +539,14 @@ pub fn show(
         .flush_body()
         .help(aurora_i18n::tr!("monitor-help"))
         .title_state(dot, state)
-        .action("arrows-minimize", aurora_i18n::tr!("ui-perf-compact-version"), &mut compact)
-        .action("file-export", aurora_i18n::tr!("monitor-export"), &mut export)
-        .action(pause_icon, pause_tip, &mut pause);
+        .action(
+            "compact",
+            "arrows-minimize",
+            aurora_i18n::tr!("ui-perf-compact-version"),
+            &mut compact,
+        )
+        .action("export", "file-export", aurora_i18n::tr!("monitor-export"), &mut export)
+        .action("pause", pause_icon, pause_tip, &mut pause);
         floater.min_size = super::monitor::MIN_SIZE;
         floater.show(ctx, p, open, |ui| {
             super::monitor::body(ui, p, monitor, &device, &mut actions);
@@ -570,7 +575,7 @@ pub fn show(
         )
         .fixed()
         .help(aurora_i18n::tr!("ui-perf-the-graph-shows-fps-over-the-last-few-seconds"))
-        .action("arrows-maximize", aurora_i18n::tr!("monitor-open-full"), &mut toggle)
+        .action("full-view", "arrows-maximize", aurora_i18n::tr!("monitor-open-full"), &mut toggle)
         .show(ctx, p, open, |ui| {
             ui.set_width(COMPACT_W);
             headline(ui, p, v.data);
