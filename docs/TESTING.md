@@ -14267,6 +14267,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MEDIA_DEBUG=1` | Media diagnostics |
 | `AURORA_FONT_FALLBACK=0` | Without the system fallback fonts |
 | `AURORA_UI_FONT=<font>`, `AURORA_UI_SCALE=<scale>` | Interface font and scale for this launch, without changing the Preferences |
+| `AURORA_BAR_SCALE=<scale>` | The bars' scale for this launch, beside the windows' (`AURORA_UI_SCALE`) |
 | `AURORA_TEXT_SIZE=<size>` | Text size for this launch, without changing the Preferences |
 | `AURORA_CHAT_TEXT_SIZE=<size>` | Chat text size for this launch, without changing the Preferences |
 | `AURORA_TEXTURE_BUDGET_MB=<n>` | Forces the texture memory budget |
@@ -15598,6 +15599,15 @@ What the inventory must show with these scenarios:
   name, buttons, menu rows) centred alike with every font; the test
   `the_place_island_centres_its_badge_and_texts_with_every_font` measures
   the place island.
+- **`AURORA_BAR_SCALE=<scale>`**: the scale (0.75 to 2) of the bars for
+  this launch (the top bar, the toolbars, the dock, the chat bar and the
+  menus they open), without touching Preferences › Interface › Bar scale.
+  `AURORA_UI_SCALE` alone scales the windows and the bars together, as one
+  interface scale did; with both, the windows take `AURORA_UI_SCALE` and the
+  bars this one. What to look for: the bars' text as sharp as the windows'
+  at every pair (1.5 / 1, 1 / 1.5, 0.75 / 2), their menus and tooltips at
+  the bars' size, opening from their button and staying on the screen, and
+  the windows laid out under the bars' room (`ui::bar_scale`).
 - **`AURORA_TEXT_SIZE=<size>`**: the text size (0.8 to 2, Preferences ›
   Appearance › Text size) of this launch, never saved: to capture any
   scenario at a large text size, for example the Conversations window and

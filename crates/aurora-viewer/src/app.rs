@@ -21129,17 +21129,22 @@ impl App {
                 if !matches!(menu_action, BarAction::None) {
                     a.bar = menu_action;
                 }
-                ui::chat::thumbnails::show(
-                    ui,
-                    &p,
-                    &mut self.world,
-                    &mut self.chat_ui,
-                    &mut self.panels,
-                    &self.avatar_pics,
-                    &self.ui_images,
-                    area,
-                    chrome.top && (!toolbar_settings.composed || toolbar_settings.location("bar_conversations", bar_layout).is_some()),
-                );
+                // the conversations' thumbnails fill a bar's slot: the bars' scale
+                let conversations_top =
+                    chrome.top && (!toolbar_settings.composed || toolbar_settings.location("bar_conversations", bar_layout).is_some());
+                ui::bar_scale::scope(&ctx, || {
+                    ui::chat::thumbnails::show(
+                        ui,
+                        &p,
+                        &mut self.world,
+                        &mut self.chat_ui,
+                        &mut self.panels,
+                        &self.avatar_pics,
+                        &self.ui_images,
+                        ui::bar_scale::to_local(&ctx, area),
+                        conversations_top,
+                    )
+                });
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them

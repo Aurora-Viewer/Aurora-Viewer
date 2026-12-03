@@ -66,6 +66,7 @@ fn state_id() -> Id {
     Id::unique("bar_scale_state")
 }
 
+/// `f` runs under egui's lock: it must not call the context.
 fn with_state<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
     ctx.data_mut(|d| {
         f(d.get_temp_mut_or_insert_with(state_id(), || State {
@@ -148,6 +149,18 @@ pub fn to_screen_coord(ctx: &Context, coord: f32) -> f32 {
 /// that runs now lays out in.
 pub fn to_local(ctx: &Context, rect: Rect) -> Rect {
     if inside(ctx) { scaled(rect, 1.0 / ratio(ctx)) } else { rect }
+}
+
+/// A position laid out in the bars' points, on the screen: where egui
+/// places a popup given a position (it maps a widget's rect itself).
+pub fn to_screen_pos(ctx: &Context, pos: Pos2) -> Pos2 {
+    if inside(ctx) { pos * ratio(ctx) } else { pos }
+}
+
+/// A rect of `layer`, on the screen (through the layer's transform, if it
+/// has one): for a popup anchored by hand to something in a scaled layer.
+pub fn layer_rect_on_screen(ctx: &Context, layer: LayerId, rect: Rect) -> Rect {
+    ctx.layer_transform_to_global(layer).map_or(rect, |to| to.mul_rect(rect))
 }
 
 /// `rect`'s coordinates multiplied by `by`, from the screen's origin.
@@ -280,6 +293,7 @@ fn finish(ctx: &Context, ratio: f32, before: &HashMap<LayerId, usize>) {
     });
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     let screen = ctx.content_rect();
+    let pixels_per_point = ctx.pixels_per_point();
     for (layer, start, end) in grown {
         let rect = ctx.memory(|m| m.area_rect(layer.id));
         let transform = with_state(ctx, |s| {
@@ -295,7 +309,7 @@ fn finish(ctx: &Context, ratio: f32, before: &HashMap<LayerId, usize>) {
             }
             let rect = rect?;
             let corner = *s.corners.entry(layer).or_insert_with(|| nearest_corner(rect, pointer));
-            Some(popup_transform(rect, corner, ratio, screen, ctx.pixels_per_point()))
+            Some(popup_transform(rect, corner, ratio, screen, pixels_per_point))
         });
         let Some(transform) = transform else { continue };
         ctx.set_transform_layer(layer, transform);

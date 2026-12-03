@@ -143,11 +143,12 @@ impl App {
                 .flatten()
                 .rev()
                 .filter_map(|button| ctx.read_response(ui::bars::tool_button_id(&button.command)))
-                .find(|response| response.rect.is_positive())
-                .map(|response| {
+                .map(|response| ui::bar_scale::layer_rect_on_screen(&ctx, response.layer_id, response.rect))
+                .find(|rect| rect.is_positive())
+                .map(|rect| {
                     // refused: held on the last button itself
                     let back = if refuse { 12.0 } else { 3.0 };
-                    response.rect.right_center() - egui::vec2(back, 0.0)
+                    rect.right_center() - egui::vec2(back, 0.0)
                 })
         });
         let pos = match end {

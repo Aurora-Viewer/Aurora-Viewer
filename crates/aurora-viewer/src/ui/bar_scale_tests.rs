@@ -265,3 +265,35 @@ fn coordinates_are_the_screens_outside_the_bars() {
         end_frame(ctx);
     }));
 }
+
+/// A popup egui opens from the bars (an area over the windows they do not
+/// place themselves) is scaled from its corner at the pointer, its text
+/// laid out again too.
+#[test]
+fn a_popup_opened_from_the_bars_grows_from_its_corner() {
+    let ctx = Context::default();
+    set_ratio(&ctx, 2.0);
+    let popup = LayerId::new(Order::Foreground, Id::unique("test_popup"));
+    let mut last = None;
+    for _ in 0..3 {
+        let out = test_output(ctx.run_ui(input(vec![Event::PointerMoved(pos2(95.0, 95.0))]), |ui| {
+            scope(ui.ctx(), || {
+                egui::Area::new(popup.id)
+                    .order(Order::Foreground)
+                    .fixed_pos(pos2(100.0, 100.0))
+                    .show(ui.ctx(), |ui| ui.label("Menu"));
+            });
+            end_frame(ui.ctx());
+        }));
+        last = Some(out);
+    }
+    let shown = ctx.layer_transform_to_global(popup).expect("the popup is scaled");
+    assert_eq!(shown.scaling, 2.0);
+    assert_eq!(shown * pos2(100.0, 100.0), pos2(100.0, 100.0), "its corner at the pointer stays");
+    let text = texts(&last.expect("a frame"))
+        .into_iter()
+        .find(|t| t.galley.text() == "Menu")
+        .expect("the popup's text");
+    let body = ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+    assert_eq!(font_size(&text), body * 2.0);
+}

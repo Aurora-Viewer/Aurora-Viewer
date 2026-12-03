@@ -32,6 +32,11 @@ menu handler. Layout overrides preserve semantic IDs across locales and new comm
 icon picker; menu entries have overrides independent of their toolbar copies. `ui/bars/top.rs` shares the toolbar renderer and drag payload with the
 bottom and side bars. Global toolbar preferences also hold main-menu order and the
 reversible SLURL address-bar visibility.
+`ui/bar_scale.rs` gives the bars a scale of their own beside the windows' (egui's
+zoom): the bars' code runs in scopes whose layers egui scales by the ratio of the two,
+their text laid out again at the size shown so it stays sharp, the popups they open
+grown from their widget; code inside a scope reads the screen and the pointer in the
+bars' own points (`bar_scale::screen`, `pointer`, `layer_at`).
 `ui/bars/chat_bar.rs` makes the nearby-chat input a native toolbar command. A one-time
 migration materializes the implicit field using the active skin. Every placement,
 including the first bottom block, shares chrome slots, bar geometry and the original

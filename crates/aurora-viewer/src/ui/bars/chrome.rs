@@ -517,7 +517,7 @@ fn show_lifted_chat(
     };
     if lift > 0.0 {
         // (the windows keep their title clear of it, as of the islands)
-        crate::ui::layout::island_drawn(ctx, over);
+        crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, over));
     }
     let (out, layer) = egui::Area::new(Id::unique("bars_chat_lift"))
         .order(egui::Order::Middle)
