@@ -1348,8 +1348,8 @@ const TURN_STEP: f32 = 45.0;
 
 /// The avatar turned on the stage, as the zoom: a slider from a half turn
 /// to its right (left end) to a half turn to its left (right end), facing
-/// the camera in the middle; the end buttons turn it a step. As a drag in
-/// the view, it locks the camera. An Aurora addition.
+/// the camera in the middle; the end buttons turn it a step. An Aurora
+/// addition.
 fn turn_slider(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
     ui.spacing_mut().item_spacing.x = 4.0;
     if widgets::icon_button_sized(ui, p, "rotate", aurora_i18n::tr!("shape-studio-turn-left"), true, 32.0) {
@@ -1370,7 +1370,7 @@ fn turn_slider(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
 }
 
 /// The zoom, upright as the wheel over the view: in at the top, out at the
-/// bottom (as far as the whole body); the camera locks on. An Aurora addition.
+/// bottom (as far as the whole body). An Aurora addition.
 fn zoom_slider(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
     ui.spacing_mut().item_spacing.y = 4.0;
     let mut closeness = st.studio.zoom_closeness();
@@ -1404,7 +1404,7 @@ fn zoom_slider(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
 }
 
 /// The camera lock: on, picking a category or a slider no longer moves the
-/// camera (turning or zooming by hand turns it on). An Aurora addition.
+/// camera; only this button turns it on or off. An Aurora addition.
 fn camera_lock(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
     let locked = st.studio.locked;
     let (icon, label, tip) = if locked {
@@ -1494,6 +1494,19 @@ fn camera_pill(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
     {
         st.studio.background = !background;
         st.studio.background_changed = true;
+    }
+    // Aurora addition: the HUDs, hidden while the Studio is open
+    let huds = st.studio.huds;
+    let (icon, tip) = if huds {
+        ("device-desktop-filled", aurora_i18n::tr!("shape-studio-huds-shown-hint"))
+    } else {
+        ("device-desktop-off", aurora_i18n::tr!("shape-studio-huds-hidden-hint"))
+    };
+    if pill_button(ui, p, icon, aurora_i18n::tr!("shape-studio-huds"), huds, huds)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        st.studio.huds = !huds;
     }
 }
 

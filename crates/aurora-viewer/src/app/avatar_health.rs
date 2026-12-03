@@ -98,6 +98,7 @@ impl App {
         // returns before anything when RLVa keeps the avatar seated
         // (RlvActions::canStand): no forced stand, no customise mode.
         self.update_shape_studio_pose();
+        self.update_shape_studio_huds();
         let held = self.world.agent.is_sitting() && self.world.rlva.has("unsit");
         let editing = appearance_editing(self.shape_ui.open, self.shape_ui.studio.active, self.wearable_ui.open)
             && !self.world.agent_id.is_nil()

@@ -349,6 +349,25 @@ impl App {
         self.shape_ui.studio.active && !self.shape_ui.studio.suspended && (self.shape_ui.open || self.shape_ui.studio.returning)
     }
 
+    /// The Studio hides the HUDs while it is open, unless its HUDs switch
+    /// shows them (`Session::huds`). Viewer-side only: the Show HUDs
+    /// setting is not touched, so they come back as they were when the
+    /// Studio closes. A HUD locked by RLVa stays shown, as with Show HUDs.
+    pub(super) fn shape_studio_hides_huds(&self) -> bool {
+        let st = &self.shape_ui.studio;
+        self.shape_ui.open && st.active && !st.suspended && !st.huds && !self.world.rlva_has_locked_hud()
+    }
+
+    /// The HUDs going away for the Studio end a HUD drag, hold or media
+    /// focus once, as hiding them from the menu does.
+    pub(super) fn update_shape_studio_huds(&mut self) {
+        let hide = self.shape_studio_hides_huds();
+        if hide && !self.shape_ui.studio.huds_hidden {
+            self.leave_huds();
+        }
+        self.shape_ui.studio.huds_hidden = hide;
+    }
+
     /// The Shape Studio's pose (MCD Next's UpdateLocalPose, MCDAppearance.cpp),
     /// drawn on our avatar on this viewer only, every frame while the Studio
     /// is open. AO (the default) draws our avatar's own animations; Standard,
@@ -761,8 +780,6 @@ impl App {
             return false;
         }
         s.orbit_deg += dx * 0.35;
-        // turned by hand: the camera stays there
-        s.set_locked(true);
         true
     }
 
@@ -773,7 +790,6 @@ impl App {
             return false;
         }
         s.zoom = (s.zoom * 0.9f32.powf(steps)).clamp(crate::shape_editor::studio::ZOOM_MIN, s.zoom_max);
-        s.set_locked(true);
         true
     }
 
@@ -843,6 +859,10 @@ impl App {
             // Head, zoomed out by the wheel as far as it goes: the whole body
             "zoom-out" => {
                 s.zoom = f32::MAX;
+            }
+            // the HUDs switch on: the worn HUDs (`AURORA_DEMO_HUDS=1`) drawn
+            "huds" => {
+                s.huds = true;
             }
             // a draft of this shape from earlier, offered to continue
             "draft" => {
