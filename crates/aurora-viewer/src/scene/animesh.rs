@@ -588,6 +588,14 @@ impl super::Scene {
                 meshes.push((id, vec![sphere("mChest", Vec3::new(0.0, 0.0, -0.05), radii)]));
             }
         }
+        if demo.soft_mask {
+            // a flat shell around the hips, its texture on the strip whose
+            // alpha fades (`crate::demo::TEX_SOFT_MASK`)
+            meshes.push((
+                crate::demo::SOFT_MASK_MESH,
+                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.17, 0.2, 0.1))],
+            ));
+        }
         for (id, faces) in meshes {
             self.meshes.insert_demo_skin(
                 id,

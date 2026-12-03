@@ -400,6 +400,8 @@ impl App {
                     .and_then(|idx| Some((*self.scene.avatar_complexity.get(id)?, self.scene.too_complex.contains(&idx))));
                 f.render = self.settings.render_exception(id);
                 f.blocked = w.is_avatar_blocked(id);
+                f.voice_muted = w.voice_blocked(id);
+                f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
                 f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
                 f.sound_blocks = w.derender.owner_sound_flags(*id);
                 f.contact_sets = w.contact_sets.set_names();

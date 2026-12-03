@@ -2397,16 +2397,23 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
             } else {
                 usize::MAX
             };
-            let buf = match d {
+            // (a message may stay empty; a set's or an alias's name may not)
+            let (buf, optional) = match d {
                 Dialog::Friendship { message, .. } | Dialog::TeleportRequest { message, .. } | Dialog::OfferTeleport { message, .. } => {
-                    message
+                    (message, true)
                 }
-                Dialog::AddSet(s) => s,
-                Dialog::SetAlias { alias, .. } => alias,
+                Dialog::AddSet(s) => (s, false),
+                Dialog::SetAlias { alias, .. } => (alias, false),
                 _ => unreachable!("dialog without input"),
             };
-            let r = ui.add(egui::TextEdit::singleline(buf).char_limit(limit).desired_width(f32::INFINITY));
-            if r.lost_focus() && widgets::enter_pressed(ui) {
+            let mut field = egui::TextEdit::singleline(buf).char_limit(limit).desired_width(f32::INFINITY);
+            if optional {
+                field = field.hint_text(aurora_i18n::tr!("ui-contacts-message-optional-hint"));
+            }
+            let r = ui.add(field).on_hover_text(aurora_i18n::tr!("ui-contacts-enter-confirms-tip"));
+            // Enter in the field answers as the main button does, whether
+            // the field still holds the focus or has just given it up
+            if (r.has_focus() || r.lost_focus()) && widgets::enter_pressed(ui) {
                 done = Some(true);
             }
         }

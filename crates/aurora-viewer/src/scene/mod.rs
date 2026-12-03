@@ -676,9 +676,17 @@ impl ObjGpu {
 }
 
 /// Pass of a face and whether its glow goes to LL's alpha pool, from the
-/// alpha class and alpha channel of its base texture.
-fn face_mode(f: &FaceDraw, alpha: &[AlphaKind], channel: &[bool]) -> (Pass, bool) {
-    let tex_alpha = alpha.get(f.base_slot as usize).copied().unwrap_or(AlphaKind::Opaque);
+/// alpha class and alpha channel of its base texture. `maskable_object`:
+/// the face's object is neither rigged nor a HUD attachment
+/// (`may_auto_mask`).
+fn face_mode(f: &FaceDraw, alpha: &[AlphaKind], channel: &[bool], maskable_object: bool) -> (Pass, bool) {
+    let detected = alpha.get(f.base_slot as usize).copied().unwrap_or(AlphaKind::Opaque);
+    // a texture whose alpha looks binary is only alpha-tested where LL
+    // would; elsewhere it stays blended, soft edges included
+    let tex_alpha = match detected {
+        AlphaKind::Mask if !may_auto_mask(f, maskable_object) => AlphaKind::Blend,
+        kind => kind,
+    };
     let pass = classify(f, tex_alpha);
     // LLPipeline::getPoolTypeFromTE + canRenderAsMask: a glowing face whose
     // texture has an alpha channel goes to the alpha pool unless its
@@ -686,6 +694,19 @@ fn face_mode(f: &FaceDraw, alpha: &[AlphaKind], channel: &[bool]) -> (Pass, bool
     let has_channel = channel.get(f.base_slot as usize).copied().unwrap_or(false);
     let pool = f.pbr_alpha.is_none() && has_channel && matches!(f.legacy_alpha, None | Some(legacy_mat::alpha_mode::BLEND));
     (pass, pool)
+}
+
+/// Whether a face whose texture alpha is close to binary may be drawn
+/// alpha-tested instead of blended, LLFace::canRenderAsMask (llface.cpp):
+/// never a face of a rigged mesh, nor of a HUD attachment (CoolVL's fix,
+/// kept by Firestorm), nor a glowing face. The rez effect's glow is not the
+/// face's own. The other conditions of that function are met where this
+/// matters: `classify` already blends a face whose color alpha is below 1
+/// or whose legacy material blends, and an explicit mask (legacy or glTF)
+/// is not a detection. A system avatar part follows the avatar pool.
+fn may_auto_mask(f: &FaceDraw, maskable_object: bool) -> bool {
+    let glows = f.glow && !f.rez_glow;
+    f.system.is_some() || (maskable_object && !glows)
 }
 
 /// What the object tests of a frame need (CPU lists).
@@ -1459,6 +1480,16 @@ pub(super) fn object_lod(o: &Object, radius: f32, distance: f32, lod_factor: f32
 /// Prim material code of light sources (material_codes.h LL_MCODE_LIGHT).
 const LL_MCODE_LIGHT: u8 = 7;
 
+/// Alpha cut-off of an alpha-tested face without a material,
+/// LLVolumeGeometryManager::registerFace (llvovolume.cpp). A material
+/// brings its own.
+const NO_MATERIAL_MASK_CUTOFF: f32 = 0.33;
+
+/// Alpha cut-off of the Linden plants: grass (PASS_GRASS in
+/// LLVolumeGeometryManager::registerFace) and trees (LLDrawPoolTree,
+/// lldrawpooltree.cpp).
+const PLANT_MASK_CUTOFF: f32 = 0.5;
+
 fn te_record_base(model: Mat4, f: &TextureFace) -> DrawRecord {
     let shiny = f.shiny();
     let roughness = match shiny {
@@ -1487,7 +1518,7 @@ fn te_record_base(model: Mat4, f: &TextureFace) -> DrawRecord {
         base_color: f.color,
         emissive: [0.0, 0.0, 0.0, f.glow],
         uv_st: [f.scale_s, f.scale_t, f.offset_s, f.offset_t],
-        params: [f.rotation, 0.0, roughness, 0.5],
+        params: [f.rotation, 0.0, roughness, NO_MATERIAL_MASK_CUTOFF],
         tex: [
             aurora_render::textures::WHITE,
             aurora_render::textures::FLAT_NORMAL,
@@ -3801,7 +3832,7 @@ impl Scene {
                     if f.base_slot != slot {
                         continue;
                     }
-                    let (pass, pool) = face_mode(f, alpha, channel);
+                    let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
                     if pass == f.pass && pool == f.glow_pool {
                         continue;
                     }
@@ -3839,7 +3870,8 @@ impl Scene {
     /// Classify freshly built faces of object `idx`: pass, record alpha
     /// mode, GPU face entries, `special`; and note the object as a user of
     /// their texture slots. `neither_rigged_nor_hud` is for the layer ranks
-    /// (`face_layer_rank`): the caller knows it before `g.rigged` is set.
+    /// (`face_layer_rank`) and the alpha mask rule (`may_auto_mask`): the
+    /// caller knows it before `g.rigged` is set.
     fn finish_faces(&mut self, renderer: &mut Renderer, idx: usize, g: &mut ObjGpu, neither_rigged_nor_hud: bool) {
         // (new faces: what the cursor is over may have changed)
         self.pick.changed(idx);
@@ -3859,7 +3891,7 @@ impl Scene {
                 last_slot = Some(f.base_slot);
                 self.slot_users.insert((f.base_slot, idx as u32));
             }
-            let (pass, pool) = face_mode(f, alpha, channel);
+            let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
             f.pass = pass;
             f.glow_pool = pool;
             let mode = f.record_flags();
@@ -4522,6 +4554,9 @@ impl Scene {
                 continue;
             }
             let mut rec = te_record_base(model, &tf);
+            if plant.is_some() {
+                rec.params[3] = PLANT_MASK_CUTOFF;
+            }
             // the OIT tie-break: the object's id and this face
             rec.identity[0] = aurora_render::oit_tie(*o.full_id.as_bytes(), fi as u32);
             rec.identity[1] = idx as u32 + 1;
@@ -8795,9 +8830,63 @@ mod tests {
             ..test_face(Pass::Hidden, false)
         };
         for legacy in [None, Some(legacy_mat::alpha_mode::BLEND), Some(legacy_mat::alpha_mode::NONE)] {
-            assert_eq!(face_mode(&face(legacy), &alpha, &channel).0, Pass::Opaque);
+            assert_eq!(face_mode(&face(legacy), &alpha, &channel, true).0, Pass::Opaque);
         }
-        assert_eq!(face_mode(&face(Some(legacy_mat::alpha_mode::MASK)), &alpha, &channel).0, Pass::Mask);
+        assert_eq!(
+            face_mode(&face(Some(legacy_mat::alpha_mode::MASK)), &alpha, &channel, true).0,
+            Pass::Mask
+        );
+    }
+
+    /// LLFace::canRenderAsMask: a texture whose alpha looks binary is
+    /// alpha-tested on a plain face only. The faces of a rigged mesh or of a
+    /// HUD attachment, and a glowing face, stay blended with their soft
+    /// edges; an explicit mask (legacy or glTF) stays a mask everywhere.
+    #[test]
+    fn soft_alpha_stays_blended_where_ll_never_auto_masks() {
+        let alpha = [AlphaKind::Mask];
+        let channel = [true];
+        let pass = |f: FaceDraw, maskable_object: bool| face_mode(&f, &alpha, &channel, maskable_object).0;
+        let plain = test_face(Pass::Hidden, false);
+        let glowing = test_face(Pass::Hidden, true);
+        assert_eq!(pass(plain, true), Pass::Mask);
+        assert_eq!(pass(FaceDraw { two_sided: true, ..plain }, true), Pass::MaskTwoSided);
+        // rigged or HUD object, glowing face
+        assert_eq!(pass(plain, false), Pass::Blend);
+        assert_eq!(pass(glowing, true), Pass::Blend);
+        // the rez effect's glow is not the face's own
+        assert_eq!(pass(FaceDraw { rez_glow: true, ..glowing }, true), Pass::Mask);
+        // a see-through face color or a blending material blends anyway
+        assert_eq!(pass(FaceDraw { te_alpha: 0.5, ..plain }, true), Pass::Blend);
+        let blending = FaceDraw {
+            legacy_alpha: Some(legacy_mat::alpha_mode::BLEND),
+            ..plain
+        };
+        assert_eq!(pass(blending, true), Pass::Blend);
+        for maskable_object in [true, false] {
+            for f in [plain, glowing] {
+                let legacy_mask = FaceDraw {
+                    legacy_alpha: Some(legacy_mat::alpha_mode::MASK),
+                    ..f
+                };
+                assert_eq!(pass(legacy_mask, maskable_object), Pass::Mask);
+                assert_eq!(pass(FaceDraw { pbr_alpha: Some(2), ..f }, maskable_object), Pass::Mask);
+            }
+        }
+        // a system avatar part follows the avatar pool
+        let skirt = FaceDraw {
+            system: Some(SystemPart::Transparent),
+            ..plain
+        };
+        assert_eq!(pass(skirt, false), Pass::Mask);
+    }
+
+    /// LLVolumeGeometryManager::registerFace: an alpha-tested face without a
+    /// material cuts its alpha at 0.33, not at one half.
+    #[test]
+    fn a_face_without_material_cuts_its_alpha_at_a_third() {
+        let rec = te_record_base(Mat4::IDENTITY, &TextureFace::default());
+        assert_eq!(rec.params[3], 0.33);
     }
 
     /// LLVolumeGeometryManager::rebuildGeom / genDrawInfo: a zero base color

@@ -79,6 +79,14 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("ui-options-reading"), |cx| {
         cx.borrow(Page::Chat, 0, &["chat_toast_seconds"]);
         cx.borrow(Page::Chat, 1, &["im_toast_seconds"]);
+        // what the pointer is over, told in words: the world's tips and
+        // their delay, the inventory's tips and pictures
+        cx.borrow(Page::Layout, 1, &["hover_tips.enabled", "hover_tips.delay"]);
+        cx.borrow(
+            Page::Inventory,
+            0,
+            &["inventory.show_hover_tooltips", "inventory.thumbnail_tooltips"],
+        );
     });
     cx.group(tr!("ui-options-motion"), |cx| {
         cx.toggle(

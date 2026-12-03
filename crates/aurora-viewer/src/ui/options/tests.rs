@@ -2011,6 +2011,10 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-interface-sounds"),
         tr!("voice-show-visualizers"),
         tr!("ui-options-video-subtitles"),
+        tr!("ui-options-hover-tips-show"),
+        tr!("ui-options-hover-tips-delay"),
+        tr!("inventory-hover-tooltips"),
+        tr!("inventory-hover-pictures"),
     ] {
         assert!(shows(key), "{key} on Accessibility");
     }
@@ -2021,6 +2025,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-dof-edit"),
         tr!("voice-show-self"),
         tr!("ui-options-all-interface-colors"),
+        tr!("ui-options-hover-tips-land"),
+        tr!("inventory-folder-colors"),
     ] {
         assert!(!shows(key), "{key} stays on its page");
     }

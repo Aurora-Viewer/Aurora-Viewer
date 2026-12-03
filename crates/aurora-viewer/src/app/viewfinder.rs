@@ -785,23 +785,20 @@ impl App {
         }
     }
 
-    /// The camera pad this frame (`dt` seconds): the free camera's flight
-    /// and look, the eyes' look and focal length in the first person
-    /// view; around the avatar, the rates of the camera keys it holds
-    /// (orbit right, left, over, under, zoom in, out, pan left, right, up,
-    /// down, like `CameraKeys`).
+    /// The camera pad this frame (`dt` seconds): the eyes' look and focal
+    /// length in the first person view; around the avatar, the rates of the
+    /// camera keys it holds (orbit right, left, over, under, zoom in, out,
+    /// pan left, right, up, down, like `CameraKeys`). The free camera takes
+    /// it in `photo_free_move` (`free_pad`).
     pub(super) fn viewfinder_pad(&mut self, dt: f32) -> Option<[f32; 10]> {
         if !self.viewfinder_on() {
             return None;
         }
         let pad = self.snapshots.vf.pad;
         if self.camera.free().is_some() {
-            // Regarder, Glisser (and rise), the rocker forward and back
-            self.controls_free = (egui::Vec2::new(pad.pan.x, -pad.rocker), egui::Vec2::new(pad.orbit.x, -pad.orbit.y));
-            self.snapshots.vf_free_up = -pad.pan.y;
+            // the free camera reads the pad itself (`free_pad`)
             return None;
         }
-        self.snapshots.vf_free_up = 0.0;
         if self.camera.mouselook() {
             // look around (about 90° a second at full tilt), the rocker on
             // the focal length
@@ -1229,6 +1226,57 @@ impl App {
 /// and pan keys' rates: framing wants smaller moves than the keys give.
 const PAD_TURN: f32 = 0.6;
 const PAD_PAN: f32 = 0.4;
+
+/// What the pad gives the free camera, in the axes of the Controls window's
+/// free camera joysticks (`App::controls_free`): `fly` x right, y forward;
+/// `look` x right, y up; `rise` up.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct FreePad {
+    pub fly: Vec2,
+    pub look: Vec2,
+    pub rise: f32,
+}
+
+/// The pad of the Free mode: Look turns the view where it is dragged, Glide
+/// slides the camera sideways and raises or lowers it, and the rocker flies
+/// forward when pushed up, back when pushed down. (The pad's sticks are
+/// right and down positive, its rocker up negative.)
+pub(super) fn free_pad(pad: crate::ui::viewfinder::Pad) -> FreePad {
+    FreePad {
+        fly: Vec2::new(pad.pan.x, -pad.rocker),
+        look: Vec2::new(pad.orbit.x, -pad.orbit.y),
+        rise: -pad.pan.y,
+    }
+}
+
+#[cfg(test)]
+mod free_pad_tests {
+    use super::{FreePad, free_pad};
+    use crate::ui::viewfinder::Pad;
+    use egui::Vec2;
+
+    #[test]
+    fn the_free_pad_looks_glides_and_flies_where_it_is_pushed() {
+        assert_eq!(free_pad(Pad::default()), FreePad::default());
+        // Look dragged right and up: the view turns right and up
+        let look = free_pad(Pad {
+            orbit: Vec2::new(1.0, -0.5),
+            ..Pad::default()
+        });
+        assert_eq!((look.look, look.fly, look.rise), (Vec2::new(1.0, 0.5), Vec2::ZERO, 0.0));
+        // Glide dragged left and down: slides left and sinks, no turn
+        let glide = free_pad(Pad {
+            pan: Vec2::new(-1.0, 0.75),
+            ..Pad::default()
+        });
+        assert_eq!((glide.fly, glide.rise, glide.look), (Vec2::new(-1.0, 0.0), -0.75, Vec2::ZERO));
+        // the rocker pushed up flies forward, down flies back
+        for (rocker, forward) in [(-1.0, 1.0), (0.5, -0.5)] {
+            let fly = free_pad(Pad { rocker, ..Pad::default() });
+            assert_eq!((fly.fly, fly.look, fly.rise), (Vec2::new(0.0, forward), Vec2::ZERO, 0.0));
+        }
+    }
+}
 
 /// The viewfinder's sounds (`snapshot::viewfinder`).
 #[derive(Debug, Clone, Copy)]
