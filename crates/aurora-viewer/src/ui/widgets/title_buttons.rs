@@ -32,7 +32,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, RwLock};
+use std::sync::Mutex;
+#[cfg(not(test))]
+use std::sync::RwLock;
 
 /// Collapse and expand, or the compact and full views of a window that has
 /// both (`Floater::compact_when_minimized`).
@@ -99,7 +101,7 @@ pub struct TitleButtons {
 impl TitleButtons {
     /// Whether the window `id` shows the button `key`.
     pub fn shown(&self, id: &str, key: &str) -> bool {
-        self.window_choice(&window_kind(id), key)
+        self.window_choice(window_kind(id), key)
             .or_else(|| self.all.get(key).copied())
             .unwrap_or(true)
     }
@@ -180,22 +182,34 @@ pub enum Edit {
     ForgetAll,
 }
 
-/// The kind of window an id names: the id without its last parts that
-/// hold a digit, the uuid or number a window of many carries
-/// ("script_editor_<object>_<item>" → "script_editor", "profile-photo-12"
-/// → "profile-photo"). A choice made in one profile is every profile's.
-pub fn window_kind(id: &str) -> String {
+/// The kind of window an id names: the id without the uuids and numbers a
+/// window of many ends with ("script_editor_<object>_<item>" →
+/// "script_editor", "profile-photo-12" → "profile-photo"): the last parts
+/// that are a whole uuid (some of whose groups hold no digit) or that hold
+/// a digit. A choice made in one profile is every profile's.
+pub fn window_kind(id: &str) -> &str {
+    const SEPARATORS: [char; 4] = ['_', '-', ':', '/'];
     let mut end = id.len();
     while end > 0 {
         let head = &id[..end];
-        let start = head.rfind(['_', '-', ':', '/']).map_or(0, |i| i + 1);
+        // a whole uuid, after a separator
+        if let Some(cut) = end.checked_sub(36)
+            && cut > 0
+            && head[..cut].ends_with(SEPARATORS)
+            && uuid::Uuid::try_parse(&head[cut..]).is_ok()
+        {
+            end = cut - 1;
+            continue;
+        }
+        let start = head.rfind(SEPARATORS).map_or(0, |i| i + 1);
         let part = &head[start..];
-        if start == 0 || !part.chars().any(|c| c.is_ascii_digit()) {
+        // (an id that is a uuid alone is not cut into)
+        if start == 0 || !part.chars().any(|c| c.is_ascii_digit()) || uuid::Uuid::try_parse(head).is_ok() {
             break;
         }
         end = start - 1;
     }
-    id[..end].to_owned()
+    &id[..end]
 }
 
 /// The choices the windows draw with this frame, given by the app
@@ -295,12 +309,12 @@ pub fn take_edits() -> Vec<Edit> {
 pub fn saw(id: &str, title: &str, buttons: impl FnOnce() -> Vec<(String, String, String)>) {
     let kind = window_kind(id);
     let Ok(mut seen) = SEEN.lock() else { return };
-    if seen.get(&kind).is_some_and(|s| s.title == title) {
+    if seen.get(kind).is_some_and(|s| s.title == title) {
         return;
     }
     let many = kind != id;
     seen.insert(
-        kind,
+        kind.to_owned(),
         Seen {
             title: title.to_owned(),
             many,
@@ -452,7 +466,7 @@ pub(super) fn menu(ui: &mut egui::Ui, p: &crate::theme::Palette, w: &MenuWindow)
         true,
         |ui| {
             let choices = current();
-            let kind = window_kind(w.id);
+            let kind = window_kind(w.id).to_owned();
             let buttons = w.buttons();
             for (key, icon, label) in &buttons {
                 let shown = choices.shown(w.id, key);
@@ -517,6 +531,17 @@ mod tests {
         assert_eq!(window_kind("inventory_move_to_3"), "inventory_move_to");
         assert_eq!(window_kind("profile-photo-12"), "profile-photo");
         assert_eq!(window_kind("7"), "7", "an id that is all number stays itself");
+        // a uuid some of whose groups are letters only
+        assert_eq!(
+            window_kind("script_editor_deadbeef-cafe-face-abcd-0123456789ab_fedcba98-7654-4321-9abc-0123456789ab"),
+            "script_editor"
+        );
+        assert_eq!(window_kind("gesture_abcdefab-cdef-abcd-efab-cdefabcdefab"), "gesture");
+        assert_eq!(
+            window_kind("deadbeef-cafe-face-abcd-0123456789ab"),
+            "deadbeef-cafe-face-abcd-0123456789ab",
+            "a uuid alone stays itself"
+        );
     }
 
     #[test]
