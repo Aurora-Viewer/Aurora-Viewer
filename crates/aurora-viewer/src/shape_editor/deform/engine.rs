@@ -89,10 +89,82 @@ fn side_sign(rig: &Rig, joint: usize) -> f32 {
     }
 }
 
+/// The joints `taken` (overridden by another worn mesh, such as a mesh
+/// body's own rigging) and their mirrors, by rig index: a pair is avoided
+/// on both sides, so that left and right keep looking alike.
+fn blocked_joints(rig: &Rig, taken: &[usize]) -> Vec<bool> {
+    let mut blocked = vec![false; rig.len()];
+    for &joint in taken {
+        let Some(flag) = blocked.get_mut(joint) else { continue };
+        *flag = true;
+        if let Some(&mirror) = rig
+            .canonical_names
+            .get(joint)
+            .and_then(|n| catalog::mirror(n))
+            .and_then(|m| rig.names.get(&m))
+        {
+            blocked[mirror] = true;
+        }
+    }
+    blocked
+}
+
+/// The joint that carries a blocked limb bone's move instead: the nearest
+/// free bone above it in the same limb, which moves it and everything
+/// under it the same way (a longer leg stretched at the hip when the body
+/// holds the knee). Only the main bones of the arms and legs: None for a
+/// collision volume, a finger, a midline bone or a limb with no free bone
+/// above (the move is then kept on the joint itself).
+fn stand_in(rig: &Rig, joint: usize, blocked: &[bool]) -> Option<usize> {
+    const LIMB: [&str; 8] = ["mShoulder", "mElbow", "mWrist", "mHip", "mKnee", "mAnkle", "mFoot", "mToe"];
+    let limb = |j: usize| {
+        rig.canonical_names.get(j).is_some_and(|n| {
+            let n = n.strip_suffix("Left").or_else(|| n.strip_suffix("Right")).unwrap_or("");
+            LIMB.contains(&n)
+        })
+    };
+    if !limb(joint) {
+        return None;
+    }
+    let mut at = rig.parent[joint];
+    while let Some(p) = at {
+        if !limb(p) {
+            return None;
+        }
+        if !blocked[p] {
+            return Some(p);
+        }
+        at = rig.parent[p];
+    }
+    None
+}
+
 /// The local offset of every joint the values move, before limits.
 pub fn offsets(rig: &Rig, base: &Base, values: &Values) -> Vec<Vec3> {
+    offsets_avoiding(rig, base, values, &[])
+}
+
+/// `offsets`, the joints `taken` by other worn meshes avoided where a
+/// stand-in exists (`stand_in`). When two worn meshes override one joint,
+/// every viewer keeps the one whose mesh asset id is the largest
+/// (LLVector3OverrideMap::findActiveOverride, indra/llcharacter/lljoint.cpp;
+/// `scene/joint_overrides.rs`): a deformer whose random id loses would move
+/// one leg and not the other. An Aurora difference, quietly, at the
+/// author's request (2026-12-04).
+pub fn offsets_avoiding(rig: &Rig, base: &Base, values: &Values, taken: &[usize]) -> Vec<Vec3> {
     let rotations = rest_rotations(rig);
+    let blocked = blocked_joints(rig, taken);
     let mut delta = vec![Vec3::ZERO; rig.len()];
+    let safe = |s: f32| if s.abs() > 1e-4 { s } else { 1.0 };
+    // a world offset in the parent's frame of `joint`, undoing the parent's
+    // scale that world_with applies to a child's position
+    let to_local = |joint: usize, world: Vec3| {
+        let (parent_rot, parent_scale) = match rig.parent[joint] {
+            Some(p) => (rotations[p], base.scale.get(p).copied().unwrap_or(rig.scale[p])),
+            None => (Quat::IDENTITY, Vec3::ONE),
+        };
+        (parent_rot.inverse() * world) / Vec3::new(safe(parent_scale.x), safe(parent_scale.y), safe(parent_scale.z))
+    };
     for slider in catalog::SLIDERS {
         let Some(pair) = values.get(slider.id) else { continue };
         let sides: &[(usize, bool)] = if slider.sided { &[(0, false), (1, true)] } else { &[(0, false)] };
@@ -112,24 +184,29 @@ pub fn offsets(rig: &Rig, base: &Base, values: &Values) -> Vec<Vec3> {
                 };
                 let Some(&joint) = rig.names.get(&name) else { continue };
                 let local = base.local_pos.get(joint).copied().unwrap_or(rig.local_pos[joint]);
+                let along = local * effect.amount * v;
                 let world = match effect.axis {
-                    Axis::Along => {
-                        delta[joint] += local * effect.amount * v;
-                        continue;
+                    Axis::Along => None,
+                    Axis::X => Some(Vec3::X * effect.amount * v),
+                    Axis::Z => Some(Vec3::Z * effect.amount * v),
+                    Axis::Out => Some(Vec3::Y * side_sign(rig, joint) * effect.amount * v),
+                };
+                let stand_in = blocked[joint].then(|| stand_in(rig, joint, &blocked)).flatten();
+                match (stand_in, world) {
+                    (None, None) => delta[joint] += along,
+                    (None, Some(world)) => delta[joint] += to_local(joint, world),
+                    (Some(other), world) => {
+                        // the same move in the world, carried by the stand-in
+                        let world = world.unwrap_or_else(|| {
+                            let (parent_rot, parent_scale) = match rig.parent[joint] {
+                                Some(p) => (rotations[p], base.scale.get(p).copied().unwrap_or(rig.scale[p])),
+                                None => (Quat::IDENTITY, Vec3::ONE),
+                            };
+                            parent_rot * (along * parent_scale)
+                        });
+                        delta[other] += to_local(other, world);
                     }
-                    Axis::X => Vec3::X * effect.amount * v,
-                    Axis::Z => Vec3::Z * effect.amount * v,
-                    Axis::Out => Vec3::Y * side_sign(rig, joint) * effect.amount * v,
-                };
-                // a world offset in the parent's frame, undoing the parent's
-                // scale that world_with applies to a child's position
-                let (parent_rot, parent_scale) = match rig.parent[joint] {
-                    Some(p) => (rotations[p], base.scale.get(p).copied().unwrap_or(rig.scale[p])),
-                    None => (Quat::IDENTITY, Vec3::ONE),
-                };
-                let local_delta = parent_rot.inverse() * world;
-                let safe = |s: f32| if s.abs() > 1e-4 { s } else { 1.0 };
-                delta[joint] += local_delta / Vec3::new(safe(parent_scale.x), safe(parent_scale.y), safe(parent_scale.z));
+                }
             }
         }
     }
@@ -139,7 +216,13 @@ pub fn offsets(rig: &Rig, base: &Base, values: &Values) -> Vec<Vec3> {
 /// The overrides of `values` on the shape `base`, within the safe limits,
 /// past the viewers' threshold, in parent-first order.
 pub fn resolve(rig: &Rig, base: &Base, values: &Values) -> Resolved {
-    let delta = offsets(rig, base, values);
+    resolve_avoiding(rig, base, values, &[])
+}
+
+/// `resolve`, the joints `taken` by other worn meshes avoided
+/// (`offsets_avoiding`).
+pub fn resolve_avoiding(rig: &Rig, base: &Base, values: &Values, taken: &[usize]) -> Resolved {
+    let delta = offsets_avoiding(rig, base, values, taken);
     let mut out = Resolved::default();
     for &joint in &rig.order {
         let mut d = delta[joint];

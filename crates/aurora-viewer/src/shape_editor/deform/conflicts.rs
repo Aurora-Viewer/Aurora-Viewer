@@ -42,6 +42,18 @@ pub fn shared_joints(rig: &Rig, ours: &[(usize, Vec3)], others: &[(Uuid, Arc<Ski
 
 /// The skins of the rigged meshes our avatar wears, except the meshes in
 /// `skip` (our own deformers).
+/// The joints any of `others` overrides, by rig index, sorted.
+pub fn taken_joints(rig: &Rig, others: &[(Uuid, Arc<SkinInfo>)]) -> Vec<usize> {
+    let mut taken: Vec<usize> = others
+        .iter()
+        .flat_map(|(_, skin)| super::mesh::overrides_of(rig, skin))
+        .map(|(joint, _)| joint)
+        .collect();
+    taken.sort_unstable();
+    taken.dedup();
+    taken
+}
+
 pub fn worn_skins(world: &crate::world::World, scene: &crate::scene::Scene, skip: &[Uuid]) -> Vec<(Uuid, Arc<SkinInfo>)> {
     let Some(agent) = world.objects.index_of_uuid(&world.agent_id) else {
         return Vec::new();

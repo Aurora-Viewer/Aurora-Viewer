@@ -1326,7 +1326,7 @@ pub static SLIDERS: &[Slider] = &[
         Butt,
         Butt,
         false,
-        [e("BUTT", X, -0.0878), e("BUTT", Z, -0.0195)],
+        [e("BUTT", X, -0.125), e("BUTT", Z, -0.028)],
         "shape-deform-butt-size",
         "shape-deform-butt-size-tip"
     ),

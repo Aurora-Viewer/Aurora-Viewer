@@ -60,6 +60,10 @@ pub struct Session {
     /// editable: the values serve another body).
     pub ignored: Vec<&'static str>,
     pub conflicts_checked: Option<std::time::Instant>,
+    /// Joints other worn meshes override (a mesh body's own rigging), by
+    /// rig index: the deformer moves a stand-in instead where it can
+    /// (`engine::offsets_avoiding`).
+    pub taken: Vec<usize>,
     /// Other worn meshes whose overrides were written to the log.
     pub logged: Vec<Uuid>,
     /// The last save's outcome, shown under the sliders.
@@ -337,6 +341,7 @@ impl Session {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         params.hash(&mut hasher);
         hash_values(&self.values, &mut hasher);
+        self.taken.hash(&mut hasher);
         let key = hasher.finish() | 1;
         if key == self.computed_key {
             return self.computed.clone();
@@ -349,7 +354,7 @@ impl Session {
             local_pos: &shape.local_pos,
             scale: &shape.scale,
         };
-        let resolved = engine::resolve(rig, &base, &self.values);
+        let resolved = engine::resolve_avoiding(rig, &base, &self.values, &self.taken);
         let fingerprint = engine::fingerprint(rig, &resolved);
         let mut computed = Computed {
             resolved,

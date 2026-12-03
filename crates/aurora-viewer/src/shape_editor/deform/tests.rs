@@ -914,3 +914,53 @@ fn sliders_the_worn_body_does_not_follow_are_found() {
     let hand = *rig.names.get("mWristLeft").expect("wrist");
     assert!(!conflicts::ignored_sliders(&rig, &[hand]).contains(&"arm_length"));
 }
+
+/// A worn mesh body holding the left knee and ankle (the Legacy body's own
+/// rigging, the author's grid test of 2026-12-04): the leg length moves the
+/// hips instead, on both sides alike, and never the held joints; a finger
+/// or a collision volume keeps its own joint.
+#[test]
+fn joints_held_by_the_body_move_a_free_bone_above_on_both_sides() {
+    let rig = rig();
+    let base = Base {
+        local_pos: &rig.local_pos,
+        scale: &rig.scale,
+    };
+    let taken = [joint(&rig, "mKneeLeft"), joint(&rig, "mAnkleLeft")];
+    let leg = values(&[("leg_length", 60.0)]);
+    let free = engine::resolve(&rig, &base, &leg);
+    let held = engine::resolve_avoiding(&rig, &base, &leg, &taken);
+    for name in ["mKneeLeft", "mKneeRight", "mAnkleLeft", "mAnkleRight"] {
+        assert!(position(&held, joint(&rig, name)).is_none(), "{name} left to the body");
+    }
+    let (hl, hr) = (joint(&rig, "mHipLeft"), joint(&rig, "mHipRight"));
+    let (dl, dr) = (
+        position(&held, hl).expect("left hip") - rig.local_pos[hl],
+        position(&held, hr).expect("right hip") - rig.local_pos[hr],
+    );
+    assert!(dl.z < -0.05, "the leg goes down: {dl}");
+    // the SL skeleton itself differs left to right by a few millimetres
+    assert!(
+        (dl.z - dr.z).abs() < 0.006 && (dl.y + dr.y).abs() < 0.006,
+        "both sides alike: {dl} {dr}"
+    );
+    // the whole leg grows by what the knee and ankle would have moved
+    let grown = |r: &Resolved, a: &str| position(r, joint(&rig, a)).map_or(0.0, |p| (p - rig.local_pos[joint(&rig, a)]).length());
+    let free_total = grown(&free, "mKneeLeft") + grown(&free, "mAnkleLeft");
+    assert!((dl.length() - free_total).abs() < 0.01, "{} vs {free_total}", dl.length());
+    // only the knee held: the thigh's part goes to the hip, the shin's stays
+    let knee_only = engine::resolve_avoiding(&rig, &base, &leg, &taken[..1]);
+    assert!(position(&knee_only, hl).is_some() && position(&knee_only, joint(&rig, "mAnkleRight")).is_some());
+    assert!(position(&knee_only, joint(&rig, "mKneeRight")).is_none());
+    // a held collision volume and a held finger keep their own joint
+    let arm = values(&[("upper_arm_bulk", 50.0), ("thumb_length", 50.0)]);
+    let cv_taken = [
+        joint(&rig, "L_UPPER_ARM"),
+        joint(&rig, "mHandThumb2Left"),
+        joint(&rig, "mHandThumb3Left"),
+    ];
+    assert_eq!(
+        engine::resolve_avoiding(&rig, &base, &arm, &cv_taken),
+        engine::resolve(&rig, &base, &arm)
+    );
+}

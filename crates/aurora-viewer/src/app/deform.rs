@@ -69,12 +69,14 @@ impl App {
             .is_none_or(|at| at.elapsed() >= CONFLICT_CHECK);
         if due {
             self.shape_ui.deform.conflicts_checked = Some(std::time::Instant::now());
+            let others = conflicts::worn_skins(&self.world, &self.scene, &meshes);
+            // joints the worn body holds: the deformer moves others instead
+            self.shape_ui.deform.taken = conflicts::taken_joints(&self.world.avatar_lib.rig, &others);
             let computed = if self.shape_ui.deform.enabled {
                 self.shape_ui.deform.compute(&self.world)
             } else {
                 None
             };
-            let others = conflicts::worn_skins(&self.world, &self.scene, &meshes);
             let joints = computed.map_or_else(Vec::new, |c| {
                 conflicts::shared_joints(&self.world.avatar_lib.rig, &c.resolved.joints, &others)
             });
