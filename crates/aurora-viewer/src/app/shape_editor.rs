@@ -830,11 +830,9 @@ impl App {
             "pose-t" => s.pose = crate::shape_editor::pose::Pose::T,
             "pose-standard" => s.pose = crate::shape_editor::pose::Pose::Standard,
             "turn" => s.orbit_deg = 120.0,
-            // the Turn left button pressed twice: the avatar faces its left
-            "turn-left" => {
-                s.turn(45.0);
-                s.turn(45.0);
-            }
+            // the turn slider a quarter to the left: the avatar faces its
+            // left (set, not added: the demo's mode may be applied again)
+            "turn-left" => s.set_turn_angle(90.0),
             // turned by hand on Body, locked, then Head picked: the camera
             // stays on the whole body, turned
             "locked" => {

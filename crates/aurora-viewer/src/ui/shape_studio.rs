@@ -290,7 +290,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             .fixed_pos(Pos2::new(bar.center().x, bar.top() - 8.0))
             .show(ctx, |ui| {
                 widgets::overlay(ui, p, egui::Margin::same(5), |ui| {
-                    ui.horizontal(|ui| turn_buttons(ui, p, st));
+                    ui.horizontal(|ui| turn_slider(ui, p, st));
                 });
             });
     }
@@ -480,6 +480,8 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
                 if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("shape-studio-draft-delete"), true) {
                     delete = Some(i);
                 }
+                // apart, so that a slip does not delete
+                ui.add_space(4.0);
                 if widgets::icon_button(ui, p, "pencil-filled", aurora_i18n::tr!("shape-studio-draft-rename"), true) {
                     rename = Some(i);
                     ui.close();
@@ -1341,31 +1343,28 @@ fn action_bar(
     (changed, held)
 }
 
-/// A click turns the avatar on the stage this far (degrees).
+/// One step of the turn slider's end buttons (degrees).
 const TURN_STEP: f32 = 45.0;
 
-/// Turn left, turn right: the avatar on the stage, a step a click, as a
-/// drag in the view turns it (the camera locks on). An Aurora addition.
-fn turn_buttons(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
+/// The avatar turned on the stage, as the zoom: a slider from a half turn
+/// to its right (left end) to a half turn to its left (right end), facing
+/// the camera in the middle; the end buttons turn it a step. As a drag in
+/// the view, it locks the camera. An Aurora addition.
+fn turn_slider(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
     ui.spacing_mut().item_spacing.x = 4.0;
-    let h = Vec2::new(0.0, 30.0);
-    if widgets::action_button(ui, p, "rotate", aurora_i18n::tr!("shape-studio-turn-left"), ActionKind::Flat, h)
-        .on_hover_text(aurora_i18n::tr!("shape-studio-turn-left-hint"))
-        .clicked()
-    {
+    if widgets::icon_button_sized(ui, p, "rotate", aurora_i18n::tr!("shape-studio-turn-left"), true, 32.0) {
         st.studio.turn(TURN_STEP);
     }
-    if widgets::action_button(
-        ui,
-        p,
-        "rotate-clockwise",
-        aurora_i18n::tr!("shape-studio-turn-right"),
-        ActionKind::Flat,
-        h,
-    )
-    .on_hover_text(aurora_i18n::tr!("shape-studio-turn-right-hint"))
-    .clicked()
-    {
+    let angle = st.studio.turn_angle();
+    ui.spacing_mut().slider_width = 200.0;
+    // the slider runs left to right: its value is the turn to the right
+    let mut right = -angle;
+    ui.add(egui::Slider::new(&mut right, -180.0..=180.0).show_value(false))
+        .on_hover_text(aurora_i18n::tr!("shape-studio-turn-slider-hint"));
+    if right != -angle {
+        st.studio.set_turn_angle(-right);
+    }
+    if widgets::icon_button_sized(ui, p, "rotate-clockwise", aurora_i18n::tr!("shape-studio-turn-right"), true, 32.0) {
         st.studio.turn(-TURN_STEP);
     }
 }

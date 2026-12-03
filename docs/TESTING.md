@@ -12428,7 +12428,7 @@ pose (the avatar's own animations; the Studio sends no customise
 animation), the eyes and eyelids left to the head; `pose-standard`, `pose-a` and `pose-t`
 pick MCD Next's calm stand with a breath, the A pose or the T pose on the
 pose bar for this run (drawn on this viewer only), and the log says
-`shape studio pose: …`. `turn-left` presses the Turn left button (over the action bar) twice: the avatar faces its left, the camera locked. `zoom-out` picks Head and zooms out as far as the wheel goes (the whole body); `draft` keeps a local draft of the shape from an hour ago and the Studio offers to continue it (the demo's drafts stay in memory); `drafts-menu` keeps two drafts, the older renamed "Beach look", and opens the Drafts menu (rename and delete on each row, the date greyed at its end). `drag` sweeps Body Fat
+`shape studio pose: …`. `turn-left` sets the turn slider (over the action bar) a quarter to the left: the avatar faces its left, the camera locked. `zoom-out` picks Head and zooms out as far as the wheel goes (the whole body); `draft` keeps a local draft of the shape from an hour ago and the Studio offers to continue it (the demo's drafts stay in memory); `drafts-menu` keeps two drafts, the older renamed "Beach look", and opens the Drafts menu (rename and delete on each row, the date greyed at its end). `drag` sweeps Body Fat
 and Height from 2 s to 8 s as a hand drags them (a new value every frame, one
 undo step at the end) and logs once a second
 `shape studio drag: … shape changes=… parts drawn unmorphed=… parts kept=…

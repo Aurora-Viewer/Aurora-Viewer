@@ -1030,6 +1030,19 @@ impl Session {
         self.set_locked(true);
     }
 
+    /// How far the avatar is turned to its left on the stage, −180..180
+    /// (degrees; 0: facing the camera).
+    pub fn turn_angle(&self) -> f32 {
+        (self.orbit_deg + 180.0).rem_euclid(360.0) - 180.0
+    }
+
+    /// Turns the avatar to `degrees` to its left (the turn slider), as
+    /// dragging the view does: the camera locks on.
+    pub fn set_turn_angle(&mut self, degrees: f32) {
+        self.orbit_deg = (degrees + 180.0).rem_euclid(360.0) - 180.0;
+        self.set_locked(true);
+    }
+
     /// Locks the camera on what it shows now, or lets it follow the
     /// categories again (from the view as it is, until the next pick).
     pub fn set_locked(&mut self, locked: bool) {
@@ -1094,6 +1107,12 @@ mod tests {
         s.turn(45.0);
         s.turn(-30.0);
         assert!((s.orbit_deg - 60.0).abs() < 1e-4 && s.locked);
+        // the slider reads the turn back, a half turn either way
+        assert!((s.turn_angle() - 60.0).abs() < 1e-4);
+        s.turn(150.0);
+        assert!((s.turn_angle() + 150.0).abs() < 1e-3, "past a half turn it comes round");
+        s.set_turn_angle(-90.0);
+        assert!((s.turn_angle() + 90.0).abs() < 1e-4);
     }
 
     /// MCD test `shape_catalogue_twelve_categories`.
