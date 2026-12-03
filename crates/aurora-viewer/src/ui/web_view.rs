@@ -452,6 +452,10 @@ impl WebView {
                 super::context::request(ui.ctx(), clicked_link_action(url));
                 continue;
             }
+            if let Some(action) = href_link_action(&ev) {
+                super::context::request(ui.ctx(), action);
+                continue;
+            }
             match ev {
                 MediaEvent::NavigateComplete { uri, .. } => {
                     // the first page of a new browser may complete twice
@@ -864,9 +868,61 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     }
 }
 
+/// LLMediaCtrl::handleMediaEvent, MEDIA_EVENT_CLICK_LINK_HREF: a link the
+/// page opens in another window (`target="_blank"`, `window.open`), like the
+/// Marketplace's "See in Second Life". A SLURL or app link first, as clicked
+/// (LLURLDispatcher::dispatch(url, "clicked")), else LLWeb::loadURL with the
+/// target: "_external" in the system browser, any other in the browser of
+/// the user's choice. Firestorm's "_internal" forces its built-in browser;
+/// here it follows the browser choice like any link.
+fn href_link_action(event: &MediaEvent) -> Option<super::context::CtxAction> {
+    let MediaEvent::ClickLinkHref { url, target } = event else {
+        return None;
+    };
+    if url.is_empty() {
+        return None;
+    }
+    Some(match clicked_link_action(url) {
+        super::context::CtxAction::OpenUrl(url) if target == "_external" => super::context::CtxAction::OpenUrlExternal(url),
+        action => action,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
+        href_link_action(&MediaEvent::ClickLinkHref {
+            url: url.into(),
+            target: target.into(),
+        })
+    }
+
+    #[test]
+    fn new_window_links_follow_the_clicked_link_rules() {
+        use super::super::context::CtxAction;
+        // the Marketplace's "See in Second Life": a map SLURL in a new window
+        let place = href("https://maps.secondlife.com/secondlife/Aurora%20Plaza/12/34/56", "_blank");
+        assert!(matches!(place, Some(CtxAction::ShowPlaceInfo(region, pos))
+            if region == "Aurora Plaza" && pos == glam::Vec3::new(12.0, 34.0, 56.0)));
+        // a SLURL is dispatched before the target is looked at
+        let teleport = href("secondlife:///app/teleport/Aurora%20Plaza/12/34/56", "_external");
+        assert!(matches!(teleport, Some(CtxAction::TeleportToPlace(region, _)) if region == "Aurora Plaza"));
+        // a web page: the browser of the user's choice, or the system one
+        assert!(matches!(href("https://example.org/", "_blank"), Some(CtxAction::OpenUrl(url)) if url == "https://example.org/"));
+        assert!(matches!(href("https://example.org/", ""), Some(CtxAction::OpenUrl(_))));
+        assert!(
+            matches!(href("https://example.org/", "_external"), Some(CtxAction::OpenUrlExternal(url)) if url == "https://example.org/")
+        );
+        // nothing to open
+        assert!(href("", "_blank").is_none());
+        let other = MediaEvent::ClickLinkNoFollow {
+            url: "https://example.org/".into(),
+            nav_type: "clicked".into(),
+        };
+        assert!(href_link_action(&other).is_none());
+    }
 
     #[test]
     fn custom_scheme_links_require_a_click_gesture() {
