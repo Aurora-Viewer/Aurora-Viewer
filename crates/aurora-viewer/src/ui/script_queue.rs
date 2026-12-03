@@ -421,12 +421,14 @@ impl Tally {
     }
 }
 
-/// An object of the tree with its buttons: the prims they act on, the
-/// target of its last run and its name.
+/// The buttons of a node: the prims they act on, the target of their last
+/// run and the node's name; `remove`: an object of the tree, with its ✕
+/// (a prim of a linkset has Recompile alone, in line with its linkset's).
 struct Buttons<'a> {
     prims: Vec<uuid::Uuid>,
     compile: CompileTarget,
     name: &'a str,
+    remove: bool,
 }
 
 /// A node of the tree: its header (name, how far, the object's buttons
@@ -458,7 +460,11 @@ fn node(
             }
             draw_badge(ui, p, &t.badge()).on_hover_text(t.status());
             let text = RichText::new(name).size(12.5).color(p.ink);
-            let text = if buttons.is_some() { text.strong() } else { text };
+            let text = if buttons.as_ref().is_some_and(|b| b.remove) {
+                text.strong()
+            } else {
+                text
+            };
             name_rest(ui, |ui| ui.add(egui::Label::new(text).truncate()));
         });
     });
@@ -467,9 +473,17 @@ fn node(
 
 /// An object's ✕ and its split Recompile button, right to left.
 fn object_buttons(ui: &mut egui::Ui, p: &Palette, id: egui::Id, b: &Buttons, t: &Tally, lua_scripts: bool, events: &mut Vec<QueueEvent>) {
-    let remove = aurora_i18n::tr!("script-queue-object-remove", object = b.name.to_string());
-    if widgets::icon_button(ui, p, "x", &remove, true) {
-        events.extend(b.prims.iter().map(|&o| QueueEvent::RemoveObject(o)));
+    if b.remove {
+        let remove = aurora_i18n::tr!("script-queue-object-remove", object = b.name.to_string());
+        if widgets::icon_button(ui, p, "x", &remove, true) {
+            events.extend(b.prims.iter().map(|&o| QueueEvent::RemoveObject(o)));
+        }
+    } else {
+        // the ✕'s room, so that Recompile stands under its linkset's
+        ui.scope(|ui| {
+            ui.set_invisible();
+            widgets::icon_button(ui, p, "x", "", false);
+        });
     }
     let listing = t.listing();
     let open_id = id.with("menu");
@@ -529,6 +543,7 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
         prims: vec![o.id],
         compile: o.compile,
         name: &o.name,
+        remove: true,
     };
     node(
         ui,
@@ -544,7 +559,7 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
 
 /// A linkset of several prims in the window: one object named for its
 /// root, its buttons acting on every prim; under it its prims that have
-/// scripts, each a node of its own, or the root's scripts straight under
+/// scripts, each a node of its own with its own Recompile, or the root's scripts straight under
 /// it when no other prim has any.
 fn linkset(ui: &mut egui::Ui, p: &Palette, r: &Recompile, prims: &[&Object], lua_scripts: bool, events: &mut Vec<QueueEvent>) {
     let root = prims[0].linkset_id();
@@ -560,6 +575,7 @@ fn linkset(ui: &mut egui::Ui, p: &Palette, r: &Recompile, prims: &[&Object], lua
         prims: prims.iter().map(|o| o.id).collect(),
         compile,
         name: &name,
+        remove: true,
     };
     // a prim listed without scripts is left out
     let shown: Vec<&Object> = prims
@@ -581,9 +597,22 @@ fn linkset(ui: &mut egui::Ui, p: &Palette, r: &Recompile, prims: &[&Object], lua
                 for o in shown {
                     ui.push_id(o.id, |ui| {
                         let t = tally(r, &[o]);
-                        node(ui, p, titled(r, &o.name, o.compile), &t, None, lua_scripts, events, |ui, events| {
-                            scripts(ui, p, r, o, events)
-                        });
+                        let buttons = Buttons {
+                            prims: vec![o.id],
+                            compile: o.compile,
+                            name: &o.name,
+                            remove: false,
+                        };
+                        node(
+                            ui,
+                            p,
+                            titled(r, &o.name, o.compile),
+                            &t,
+                            Some(buttons),
+                            lua_scripts,
+                            events,
+                            |ui, events| scripts(ui, p, r, o, events),
+                        );
                     });
                 }
             }
