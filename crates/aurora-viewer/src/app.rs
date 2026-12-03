@@ -195,7 +195,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 mod about;
@@ -717,6 +717,8 @@ pub struct App {
     game_control: game_control::State,
     /// Keys and bindable mouse buttons held down.
     down: HashSet<Input>,
+    /// The main window's own snapshot, independent of detached focus changes.
+    own_modifiers: ModifiersState,
     shift: bool,
     ctrl: bool,
     /// Command held, on macOS only. Keyboard shortcuts treat it as Control
@@ -2330,6 +2332,7 @@ impl App {
             shift: false,
             ctrl: false,
             command: false,
+            own_modifiers: ModifiersState::empty(),
             super_held: false,
             ime_preedit: false,
             screen: Screen::Login,
@@ -27462,11 +27465,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested if !self.exit_windows_hidden => self.frame(event_loop),
             WindowEvent::ModifiersChanged(m) => {
-                self.super_held = m.state().super_key();
-                self.shift = m.state().shift_key();
-                self.ctrl = m.state().control_key();
-                self.alt = m.state().alt_key();
-                self.command = cfg!(target_os = "macos") && m.state().super_key();
+                if !from_outside {
+                    self.own_modifiers = m.state();
+                }
+                self.apply_window_modifiers(m.state());
                 if !self.ctrl || self.alt {
                     self.build.reset_selection_wheel();
                 }
@@ -27477,6 +27479,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();
                 self.focused = true;
+                self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if !self.demo
                     && matches!(self.screen, Screen::Login)
@@ -27491,6 +27494,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                if !from_outside {
+                    self.own_modifiers = ModifiersState::empty();
+                }
                 self.super_held = false;
                 self.ime_preedit = false;
                 self.options_ui.cancel_joystick_capture();

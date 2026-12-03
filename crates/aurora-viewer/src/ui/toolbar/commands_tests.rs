@@ -5285,7 +5285,7 @@ fn the_interfaces_tile_sits_before_the_separator_and_rests_once_placed() {
 /// or a floating block, and its "Edit block…" changes only its name and
 /// its icon (human request, 2026-11-26).
 #[test]
-fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
+fn the_interfaces_block_can_be_removed_directly_and_stays_a_drawer_when_placed() {
     let mut bench = Bench {
         native_top: true,
         screen: Vec2::new(1600.0, 900.0),
@@ -5299,11 +5299,10 @@ fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
         icon: drawers::INTERFACES_ICON.into(),
         tooltip: String::new(),
     };
-    bench.state.pending = Some(Edit::Insert(Bar::Top, toggle, 1));
+    bench.state.pending = Some(Edit::Insert(Bar::Top, toggle.clone(), 1));
     assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
     let layout = Layout::default();
     for edit in [
-        Edit::Remove(drawers::INTERFACES.into()),
         Edit::Unfold(Bar::Top, drawers::INTERFACES.into()),
         Edit::Float(Bar::Top, drawers::INTERFACES.into(), Pos2::new(400.0, 400.0)),
     ] {
@@ -5315,6 +5314,12 @@ fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
     assert!(bench.state.commit(&layout, &mut bench.settings));
     assert_eq!(bench.settings.location(drawers::INTERFACES, &layout), Some(Bar::Top));
     assert_eq!(bench.settings.location("inventory", &layout), None);
+    bench.state.pending = Some(Edit::Remove(drawers::INTERFACES.into()));
+    assert!(bench.state.commit(&layout, &mut bench.settings));
+    assert_eq!(bench.settings.location(drawers::INTERFACES, &layout), None);
+    bench.state.pending = Some(Edit::Insert(Bar::Top, toggle, 0));
+    assert!(bench.state.commit(&layout, &mut bench.settings));
+    assert_eq!(bench.settings.location(drawers::INTERFACES, &layout), Some(Bar::Top));
     let before = bench.settings.drawers[drawers::INTERFACES].clone();
     bench.state.pending = Some(block_window::edit_of(
         &bench.settings,
