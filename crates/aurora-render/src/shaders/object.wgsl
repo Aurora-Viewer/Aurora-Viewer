@@ -1120,7 +1120,9 @@ fn shadow_normal(m: Material) -> vec3<f32> {
 // Aurora Weather: how much snow is on the avatar a record belongs to: in
 // its skeleton's palette (AVATAR_SNOW), a rigged mesh's from its base, a
 // worn prim's from its anchor's skeleton (palettes are PALETTE_STRIDE
-// apart); none for the rest.
+// apart); none for the rest. What hangs from a mover (an object that moves
+// by itself) is anchored too: its slot's entry is cleared when the slot is
+// taken for movers (the viewer's anchors.rs).
 fn avatar_snow(rec: DrawRecord) -> f32 {
     var entry = 0u;
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
