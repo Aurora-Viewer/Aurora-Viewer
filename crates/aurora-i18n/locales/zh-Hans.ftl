@@ -6443,7 +6443,6 @@ controls-pan-tip = 上下左右移动相机：按住并拖动。
 controls-pan = 平移
 controls-object-view = 物件视角
 controls-object-view-tip = 在世界中单击即可将相机聚焦到该处，与按住 Alt 相同。
-controls-reset-view = 返回化身
 controls-shots = 相机预设
 controls-shots-none = 无相机预设
 controls-shot-name = 此相机位置的名称

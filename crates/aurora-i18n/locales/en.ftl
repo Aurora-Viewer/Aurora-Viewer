@@ -7079,7 +7079,6 @@ controls-pan = Pan
 controls-object-view = Object view
 controls-object-view-tip = A click in the world focuses the camera there, as with Alt.
 controls-reset-camera-view = Reset the view: the camera behind the avatar in Rear view, at the default viewing angle
-controls-reset-view = Back to the avatar
 controls-shots = Camera presets
 controls-shots-none = No camera preset
 controls-shot-name = Name of this camera position

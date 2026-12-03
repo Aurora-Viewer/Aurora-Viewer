@@ -6988,7 +6988,6 @@ controls-pan = パン
 controls-object-view = オブジェクトビュー
 controls-object-view-tip = ワールド内をクリックすると、Altと同様にそこへカメラの焦点を合わせます。
 controls-reset-camera-view = ビューをリセット：カメラをアバターの後ろの後方ビューに、標準の視野角で戻します
-controls-reset-view = アバターに戻る
 controls-shots = カメラのプリセット
 controls-shots-none = カメラのプリセットはありません
 controls-shot-name = このカメラ位置の名前

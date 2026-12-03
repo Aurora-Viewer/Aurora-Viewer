@@ -7090,7 +7090,6 @@ controls-pan = Panoramique
 controls-object-view = Vue objet
 controls-object-view-tip = Un clic dans le monde y centre la caméra, comme avec Alt.
 controls-reset-camera-view = Réinitialiser la vue : la caméra derrière l'avatar en vue arrière, à l'angle de vue par défaut
-controls-reset-view = Revenir à l'avatar
 controls-shots = Presets caméra
 controls-shots-none = Aucun preset caméra
 controls-shot-name = Nom de cette position de caméra

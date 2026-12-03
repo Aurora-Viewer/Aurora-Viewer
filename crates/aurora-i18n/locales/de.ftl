@@ -6516,7 +6516,6 @@ controls-pan-tip = Kamera nach oben, unten, links und rechts bewegen: drücken u
 controls-pan = Schwenken
 controls-object-view = Objektansicht
 controls-object-view-tip = Ein Klick in die Welt fokussiert die Kamera dorthin, wie bei Alt.
-controls-reset-view = Zurück zum Avatar
 controls-shots = Kameravoreinstellungen
 controls-shots-none = Keine Kameravoreinstellung
 controls-shot-name = Name dieser Kameraposition

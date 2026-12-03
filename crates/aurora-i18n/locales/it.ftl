@@ -6458,7 +6458,6 @@ controls-pan-tip = Sposta la camera in alto, in basso, a sinistra e a destra: pr
 controls-pan = Sposta
 controls-object-view = Vista dell'oggetto
 controls-object-view-tip = Un clic nel mondo mette a fuoco la camera lì, come con Alt.
-controls-reset-view = Torna all'avatar
 controls-shots = Preset della camera
 controls-shots-none = Nessun preset della camera
 controls-shot-name = Nome di questa posizione della camera

@@ -6486,7 +6486,6 @@ controls-pan-tip = Mueva la cámara hacia arriba, abajo, izquierda y derecha: pu
 controls-pan = Desplazar
 controls-object-view = Vista de objeto
 controls-object-view-tip = Un clic en el mundo enfoca la cámara allí, como con Alt.
-controls-reset-view = Volver al avatar
 controls-shots = Vistas predefinidas
 controls-shots-none = Ninguna vista predefinida
 controls-shot-name = Nombre de esta posición de la cámara

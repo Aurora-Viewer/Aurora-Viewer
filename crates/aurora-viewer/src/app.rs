@@ -10096,6 +10096,9 @@ impl App {
     /// (`reset_camera_all`).
     fn reset_camera_to_rear_view(&mut self) {
         if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            // a view forced by RLVa goes even when the Rear view's settings
+            // do not change (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
+            self.world.rlva.user_chose_camera_view();
             let before = self.settings.camera.clone();
             self.settings.camera.reset_view(&self.settings.camera_views);
             self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
