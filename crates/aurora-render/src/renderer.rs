@@ -168,7 +168,7 @@ pub fn rr_untraced() -> bool {
     RR_UNTRACED.load(std::sync::atomic::Ordering::Relaxed)
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -2332,7 +2332,7 @@ struct FrameGroups {
     /// Own uniforms: [0] water reflection, [1] mirror, [2] probe,
     /// [3]/[4] impostor pictures, [5] HUD, [6] drawn pick, [7] water exterior,
     /// [8] probe irradiance capture.
-    refl: [wgpu::BindGroup; 9],
+    refl: [wgpu::BindGroup; 10],
 }
 
 /// What a frame draws into: the swapchain image, presented, or a photo's
@@ -2536,6 +2536,8 @@ pub(crate) struct Backend {
     clouds_now: bool,
     /// The far terrain, made when it is first drawn and let go once off.
     far_terrain: Option<crate::far_terrain::FarTerrain>,
+    /// Its surveys of the land around (far_survey.rs), with it.
+    far_survey: Option<crate::far_survey::Surveyor>,
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
@@ -2587,7 +2589,7 @@ pub(crate) struct Backend {
     /// The glow was drawn last frame: its image is there for the exposure.
     glow_drawn: bool,
     frame_buffer: wgpu::Buffer,
-    refl_buffers: [wgpu::Buffer; 9],
+    refl_buffers: [wgpu::Buffer; 10],
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
     /// Faces (bit per face) of the probe being captured that have their
@@ -3061,7 +3063,7 @@ pub(crate) struct BackendInit {
     pub small_mappable: bool,
 }
 
-fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 2] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Uint8x4,
@@ -3081,7 +3083,7 @@ fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 3] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x3,
@@ -5785,6 +5787,7 @@ impl Backend {
             mk_frame_buffer("drawn pick uniforms"),
             mk_frame_buffer("water exterior uniforms"),
             mk_frame_buffer("probe irradiance capture uniforms"),
+            mk_frame_buffer("far survey uniforms"),
         ];
         let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots);
 
@@ -6236,6 +6239,7 @@ impl Backend {
             clouds: None,
             clouds_now: false,
             far_terrain: None,
+            far_survey: None,
             rt,
             rt_build: None,
             rt_failed: false,
@@ -8534,7 +8538,7 @@ impl Backend {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         frame_buffer: &wgpu::Buffer,
-        refl_buffers: &[wgpu::Buffer; 9],
+        refl_buffers: &[wgpu::Buffer; 10],
         shadow_view: &wgpu::TextureView,
         probe_shadow_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
@@ -9015,6 +9019,23 @@ impl Backend {
                     &dummies.white,
                     &dummies.black,
                     points,
+                    false,
+                    false,
+                    None,
+                ),
+                mk(
+                    "frame far survey",
+                    &refl_buffers[9],
+                    &dummies.white,
+                    &dummies.black,
+                    &dummies.black,
+                    &dummies.black,
+                    &dummies.depth,
+                    &dummies.depth,
+                    &dummies.black,
+                    &dummies.white,
+                    &dummies.black,
+                    &dummies.white,
                     false,
                     false,
                     None,
@@ -13950,6 +13971,36 @@ impl Backend {
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
+        // the far terrain's survey: straight down, without light nor haze
+        let survey_now = f
+            .far_terrain
+            .as_ref()
+            .and_then(|far| far.survey.clone())
+            .filter(|_| !f.photo_job)
+            .filter(|survey| {
+                self.far_survey
+                    .as_mut()
+                    .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
+            });
+        if let Some(survey) = &survey_now {
+            let half = survey.size * 0.5;
+            let top = survey.range[1] + 2.0;
+            let eye = Vec3::new(survey.corner[0] + half, survey.corner[1] + half, top);
+            let mut cf = f.clone();
+            cf.shadows = false;
+            cf.camera_pos = eye;
+            cf.proj = ortho_reverse_z(half, 0.05, (top - survey.range[0] + 2.0).max(1.0));
+            let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::NEG_Z, Vec3::Y);
+            let mut u = self.frame_uniforms(&cf, view, None, &cascades, &splits);
+            u.misc = [0.0, 0.0, 0.0, 1.0];
+            u.clip_plane = [0.0; 4];
+            u.sky_ll[1] = 0.0;
+            u.fog[3] = 0.0;
+            u.curvature = [0.0; 4];
+            let r = crate::far_survey::PIXELS as f32;
+            u.screen = [r, r, 1.0 / r, 1.0 / r];
+            self.queue.write_buffer(&self.refl_buffers[9], 0, bytemuck::bytes_of(&u));
+        }
         let old_impostor_atlas = self.impostors.prepare(&self.device, lists);
         let n_sprites = lists.impostor_sprites.len();
         if n_sprites > 0 {
@@ -16245,7 +16296,34 @@ impl Backend {
                         f.photo_job,
                     );
             }
-            None => self.far_terrain = None,
+            None => {
+                self.far_terrain = None;
+                self.far_survey = None;
+            }
+        }
+        // ---- a square of the land around, from above (not on a photo)
+        if f.far_terrain.is_some() && !f.photo_job {
+            let surveyor = self
+                .far_survey
+                .get_or_insert_with(|| crate::far_survey::Surveyor::new(&self.device));
+            surveyor.deliver();
+            if let Some(survey) = &survey_now {
+                surveyor.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    survey,
+                    &crate::far_survey::Scene {
+                        frame: &self.groups.refl[9],
+                        records: &self.records_bind_group,
+                        textures: &scene.textures,
+                        vertices: &scene.vertices,
+                        skin: &scene.skin,
+                        indices: &scene.indices,
+                        index_limit,
+                    },
+                );
+            }
         }
         // ---- scene pass A: sky, terrain, opaque, masked
         {
@@ -18842,6 +18920,9 @@ impl Backend {
         self.exposure.after_submit();
         self.histogram.after_submit();
         self.thumbnails.after_submit();
+        if let Some(surveyor) = &mut self.far_survey {
+            surveyor.after_submit();
+        }
         if let Some(fg) = &mut self.frame_gen {
             fg.after_submit();
         }
