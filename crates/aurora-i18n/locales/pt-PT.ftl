@@ -2033,7 +2033,6 @@ keybinds-numpad-2 = + (teclado numérico)
 keybinds-numpad-3 = - (teclado numérico)
 ui-land-dialogs-select = - Selecionar -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit exige um valor entre 1 e 500
-cli-login-requires-three-values = --login exige um nome próprio, um apelido e uma palavra-passe
 cli-unknown-grid = Grid desconhecido para --grid: { $grid } (agni, aditi, o nome de um grid guardado ou um URI de início de sessão)
 keybinds-numpad-4 = . (teclado numérico)
 keybinds-numpad-5 = / (teclado numérico)
@@ -3524,8 +3523,6 @@ common-debug = Depuração
 world-mod-requesting-teleport = A pedir teleporte…
 common-request-teleport = Pedir teleporte
 ui-contacts-ask-to-teleport-you = { "Pedir a " }{ $value0 }{ " que o teleporte?" }
-ui-contacts-message-hint = Mensagem (opcional)
-ui-contacts-enter-to-confirm = Prima Enter para confirmar
 ui-contacts-offer-teleport-to = { "Oferecer a " }{ $value0 }{ " um teleporte para a sua localização com a seguinte mensagem?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -6994,7 +6991,6 @@ ui-options-mouse = Rato
 keybinds-mouse-back = Rato: recuar
 keybinds-mouse-forward = Rato: avançar
 keybinds-mouse = { "Rato " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Por baixo do nome nas etiquetas de nome, ao lado dele no chat
 ui-options-below-the-name-from-green-to-red-based-on = Por baixo do nome, de verde a vermelho conforme o limite de complexidade (como no Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Por baixo do nome, de verde a vermelho conforme o limite de complexidade (como no Legacy Viewer); cinzento para si
 common-subdivide = Subdividir
@@ -9349,7 +9345,6 @@ hud-move-locked = Bloquear o movimento rápido
 hud-local-scale-reset = Repor em 100%
 hud-local-scale-forget = Esquecer o tamanho guardado
 hud-local-scale-help = Mantenha premida a tecla HUD: arraste com o botão esquerdo para mover, use a roda para redimensionar e Shift para passos mais finos. O tamanho fica guardado neste PC, por nome e criador, para esta conta. Ao editar um HUD, a roda sem esta tecla amplia a vista de todos os HUDs.
-cli-help = { "Aurora Viewer\u000A\u000AUtilização: aurora-viewer [--title <texto>] [--fps-limit <fps>] [--vr] [--language <código>] [--grid <nome>]\u000A                          [--login <nome> <apelido> <palavra-passe>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <texto>   Dá um nome a esta janela (\"Aurora Viewer <versão> - <texto>\") e ao seu ficheiro\u000A                    de registo (aurora-<texto>.log, aurora-demo-<texto>.log no modo de demonstração)\u000A  --fps-limit <fps>  Limita este processo a 1..500 FPS sem guardar as preferências\u000A  --language <código>  Substitui o idioma da interface deste processo (" }{ $languages }{ ")\u000A  --grid <nome>    Inicia em agni, aditi, num grid guardado ou num URI de início de sessão (também --loginuri <uri>)\u000A  --login <nome> <apelido> <palavra-passe>  Inicia logo sessão com esta conta\u000A  <slurl>, --url <slurl>  Inicia neste lugar; o que vem a seguir não é lido. Se um viewer\u000A                   já estiver aberto, é ele que o recebe\u000A  --vr             Entra em VR assim que o mundo aparece (headset ligado)\u000A  -V, --version   Mostra a versão compilada do viewer sem o iniciar\u000A  --uninstall      Remove o que o Aurora registou fora das suas pastas (gestor de ligações,\u000A                   armazenamento de credenciais, suplemento do Blender), mostra-o e as pastas que restam, e sai\u000A  -h, --help       Mostra esta ajuda\u000A\u000AAs opções de teste são variáveis de ambiente (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Aconsulte README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Multimédia Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicado!'\" style='font-size:48px;padding:10px 40px'>Clicar</button><br><input placeholder='Escreva aqui' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Cinema da praça</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcela ao lado</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Ao lado</h1></body></html>" }

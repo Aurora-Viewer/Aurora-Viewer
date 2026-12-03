@@ -5870,7 +5870,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
 | `AURORA_DEMO_OVERDRAW=<n>` | Overdraw test: n rows of opaque walls |
-| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442) |
+| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442); `shells:<layers>[:white][:inside]`: faint spheres one inside the other, seen from outside or from within (#5563) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
 | `AURORA_ALPHA_FACE_SORT=0\|1` | World/HUD nonrigged alpha face-depth sorting, on by default; 0 retains object-centre sorting for A/B |
 | `AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,size=<m>]` | Streaming stutter test; with `net=`, textures downloaded from a local server |
@@ -5891,7 +5891,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
 | `AURORA_DEMO_SHEER=1` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300) |
-| `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a skin-tone Mask disc on the groin; soft fringe must stay visible (#1492) |
+| `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
 | `AURORA_DEMO_MASK_ZERO=1` | The holed test panel with a Mask legacy material whose cutoff is 0: drawn whole |
@@ -5962,6 +5962,20 @@ both open states and the selection count. Capture at frame 620.
   crossed cut-out grass cards over a 26 m disc around (64, 128), in the
   lagoon and on its bank; start at `AURORA_DEMO_POS=70,128` to see the grass
   and its water reflection from any camera direction (#3442).
+  `shells:<layers>[:white][:inside]` (1 to 512) nests plain spheres 3 to 5 m in
+  radius, each 5 % opaque, black or white, 9 m ahead of the start view and
+  5.5 m above its ground; start at `AURORA_DEMO_POS=80,100`, an open place
+  (the plaza's own objects stand ahead of the default start): the hardly
+  visible stack of #5563, lit once per layer at each pixel under the exact
+  blend order (`AURORA_BLEND_ORDER=4`).
+  Compare the GPU time of the transparent pass with and without
+  `AURORA_LIGHT_SKIP=off`: black, the lighting has nothing to look up;
+  white, only the sun's shadow of the half turned away from the sun.
+  `inside` puts the stack around the start view instead, hollow, the
+  avatar and its camera within the smallest sphere: every pixel of the
+  screen then crosses every layer, as for someone standing in such a
+  stack, and each pass that draws the blended faces shows its whole cost
+  (`g_ssao` with and without `AURORA_DEPTH_FACE_CULL=off`).
 
 - **`AURORA_DEMO_TEXTURES=<n>`**: n small cubes (9000 if the value is
   not a number), each with its own texture, of several sizes (including
@@ -6089,13 +6103,15 @@ both open states and the selection count. Capture at frame 620.
   through the dress in speckles, wherever its alpha is under one half. The
   default camera looks at our avatar's back.
 - **`AURORA_DEMO_SOFT_MASK=1`** (with or without `AURORA_DEMO_HAIR`): our
-  avatar wears a skin-tone disc on the groin (attach point 53), rigged to
-  `mPelvis`. Its texture classifies as Mask (opaque centre, two-texel soft
-  fringe). The Legacy Viewer never auto-masks rigged faces
-  (`LLFace::canRenderAsMask`), so the fringe stays blended and visible;
-  auto-Mask at cutoff 0.5 would punch it out. Look from below / the side:
-  a solid peach disc with a soft edge, not a hard cutout or a missing
-  attachment (#1492 / Physics Cock Max class).
+  avatar also wears a rigged, skin-toned band around the hips. Its texture
+  is an atlas, opaque above and clear below a strip of five rows whose
+  alpha fades from 0.1 to 0.95 and back across the width; so few texels
+  are half see-through that the texture counts as a mask. The band is
+  mapped onto the strip only. As in Firestorm (`LLFace::canRenderAsMask`),
+  a rigged face is never alpha-tested for its texture alone: the band
+  fades smoothly all around, from nearly clear to nearly opaque. Cut at
+  the mask's threshold instead, it would show as a hard-edged half band,
+  or vanish (#1492). The default camera looks at our avatar's back.
 - **`AURORA_DEMO_MASK_ZERO=1`**: the "Auto: mask" panel of the plaza (round
   holes of alpha 0) gets a Mask legacy material with a cutoff of 0 and the
   hover text "Mask (cutoff 0)". The Legacy Viewer keeps every texel at or
@@ -7326,6 +7342,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
+| `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
 | `AURORA_DEMO_PERF=compact`, `full`, `network` or `monitor-<section>` | Opens the Performance window: compact, the resource monitor, or one of its sections |
 | `AURORA_DEMO_AUTOTUNE=1\|slow\|once` | The target frame rate (Autotune) running: on the real frames, or on a simulated heavy scene (with `AURORA_DEMO_CROWD=20`), with or without "Continuous" |
 | `AURORA_DEMO_SUITCASE=1` | The question before a Hypergrid teleport that leaves worn items behind |
@@ -7416,6 +7433,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CHAT_RANGE=aurora\|compact\|bubbles\|legacy\|lines` | Residents and objects talking from near and from beyond the say range, the far lines dimmed |
 | `AURORA_DEMO_COMPACT_WRAP=1\|compact\|aurora\|bubbles\|legacy` | Long nearby chat lines from long names with tags, to see how the Compact style wraps them |
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
+| `AURORA_CHAT_USERNAMES=0\|1` | Preferences › Chat › "Show usernames in chat" for this launch, nothing saved |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
@@ -7436,6 +7454,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOJI_PICKER=1\|<text>` | Conversations open on the emoji picker, a text in the input field |
 | `AURORA_DEMO_EMOJI_CODES=<text>` | Conversations input holding a text with the keyboard: emoji code suggestions |
 | `AURORA_DEMO_RECENT_EMOJIS=1\|<emojis>` | Recent emojis over the chat fields (under the Conversations field with the Legacy chat style): a full row, or the emojis given |
+| `AURORA_DEMO_EMOJI_TOGGLE=right-click\|arrow\|off` | What shows and hides the recent emojis' row for the run: a right-click on the emoji button, the arrow, or neither |
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
@@ -9266,7 +9285,8 @@ failure. Grid validation and any paid upload are performed by the human.
     row on), `keywords`, `gifs` (Chat › Nearby chat › GIFs,
     its keys explained), `7:voice`, `7:processing`,
     `7:indicators` (Sound and voice › Voice), `13:animations` /
-    `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock).
+    `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock),
+    `layout:title-bars` (Layout › Window title bars).
     `8:<text>` searches the shortcuts (`8:Ctrl`, `8:HUD`).
 
   What to look for: the sidebar's sections, each page's tabs, the rows in
@@ -9350,6 +9370,17 @@ failure. Grid validation and any paid upload are performed by the human.
   world through the windows' backgrounds, panes, fields and buttons while
   their text, icons and pictures stay solid; click a window then the world
   to see it change between active and inactive.
+- **`AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/outside:0`** (demo
+  mode only): the choice of the title bar buttons for this run, over the
+  saved one, never saved. `<key>:0|1` hides or shows a button in every
+  window, `<kind>/<key>:0|1` in one kind of window (the window's id without
+  its number or uuid parts: `profile`, `script_editor`). The keys:
+  `collapse` (an open window's), `expand` (a collapsed bar's), `outside`,
+  `inside`, `help` and `reset`; a window's own buttons always stay. `sync:1` turns on "Sync to every
+  window", which draws every window with the every-window choices alone.
+  What to look for: the buttons gone from the bars, the close cross and
+  each window's own buttons always there, and every action still in the
+  title bar's right-click menu.
 - **`AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>`**: the
   interface colors for this run, any of the three, as Preferences ›
   Appearance › Skin › Interface colors does, without touching the saved
@@ -9964,11 +9995,23 @@ failure. Grid validation and any paid upload are performed by the human.
   the emoji at the caret; a message sent moves its emojis to the front.
   Unset, the row takes no room until a first emoji is sent. Set, the row
   shows even though Preferences › Chat › Show recent emojis is off by
-  default, and the arrow before the emoji buttons (the chat bar's, the
-  Conversations composers') hides and shows it for the run: down while the
-  row is shown, up while it is hidden. Unset, the arrow turns the
-  Preferences switch itself, which is saved. The Legacy bars
+  default, and what turns the row from the fields (a right-click on the
+  emoji buttons of the chat bar and the Conversations composers by
+  default, or the arrow before them: `AURORA_DEMO_EMOJI_TOGGLE` below)
+  hides and shows it for the run; the arrow points down while the row is
+  shown, up while it is hidden. Unset, they turn the Preferences switch
+  itself, which is saved. The Legacy bars
   (`AURORA_DEMO_BARS=legacy`) have no emojis in their field, so no row.
+- **`AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off`**: Preferences ›
+  Chat › Show and hide recent emojis with, for the run; nothing is saved.
+  `right-click` is the default: no arrow, and a right-click on the emoji
+  buttons of the chat bar and both Conversations composers shows and hides
+  the row; their tooltip gains a second line saying what it does now.
+  `arrow` draws the arrow before those emoji buttons. `off` draws no
+  arrow and the right-click does nothing: the row stays as its switch (or
+  `AURORA_DEMO_RECENT_EMOJIS`) says. Without the arrow, the chat bar's
+  field reaches over its place. Pair it with `AURORA_DEMO_RECENT_EMOJIS=1`
+  to see the row come and go.
 - **`AURORA_DEMO_FAVORITE_EMOJIS=<emojis>`**: the favourites of the run:
   first in the row with a small star, and the emoji picker opening on their
   tab (with `AURORA_DEMO_BARS=emoji`). The right-click menu of an emoji in
@@ -10597,6 +10640,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   name in its text and no picture of its own, Nova's two under another:
   two headers. The option shows only with the Aurora style: with
   `compact`, `:on` changes nothing, since each Compact row names its sender.
+- **`AURORA_CHAT_USERNAMES=0|1`**: Preferences › Chat › "Show usernames
+  in chat" for the run, in any build (nothing saved). `0` leaves the
+  username out of every message header, in the nearby chat and every
+  conversation, in the four chat styles: "Jane" instead of "Jane
+  (janedoe)", and no " - janedoe" in the Lines (Legacy) style. The
+  lines, pills and cards over the world, the payment and offer cards of a
+  conversation and the mention and keyword alerts drop it too. A
+  conversation's top bar and the name tags keep it. With Avatars › Names
+  showing no username, the switch changes nothing.
 - **`AURORA_DEMO_CONV=bubbles[:busy|group|local|legacy]`**: the Conversations
   window as a messenger, placed at 700 x 560 px. Without a suffix, the
   conversation with an online friend over two days: their bubbles on the
@@ -14357,9 +14409,13 @@ What the inventory must show with these scenarios:
 | `AURORA_OIT=0`, `1` or `alt` | The stochastic transparency off or on for this launch, whatever the setting "Order of transparent surfaces" says (`stochastic` is the same as `1`); `alt`: on two seconds in three, the setting's order the third |
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
+| `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
+| `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
+| `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -14395,6 +14451,40 @@ What the inventory must show with these scenarios:
   has Ray Reconstruction refused as if Streamline had, so DLSS falls back to
   super resolution and Preferences shows the refusal and Try again.
 
+- **Shader reload: `AURORA_SHADER_RELOAD=1|watch`, Dev Toolbox T2,
+  `AURORA_DEMO_SHADER_RELOAD=<frame>`** (`aurora-render/src/shader_reload.rs`;
+  development builds only, `dev`, `ci`, `debugging`: a published build has
+  neither the tool nor the variable). To test a WGSL change while logged in,
+  without a restart: edit the file in the checkout the viewer was built
+  from, then press **T2** (or run with `AURORA_SHADER_RELOAD=watch`, which
+  reloads within half a second of a save). With `1` or `watch` the files
+  are read from the checkout from the start, unchecked; otherwise the build's
+  copy stays until a reload validates. The renderer reads `common.wgsl`,
+  `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
+  `water_caustics.wgsl` and `water_wake.wgsl` once, puts them together as
+  the build does (`object_shader_source`, `scene_shader_source`, the
+  soft-shadow and early-depth rewrites), has naga validate every module
+  (SSR's, the fog's and the stochastic transparency's too, even off, as they are made
+  later from the same files), then compiles on a worker thread the scene's
+  pipelines for the MSAA samples, SSR and soft shadows in use, the
+  impostors', the water's and the stochastic transparency's when it is on,
+  and swaps them in a later frame (about 200 to 400 ms, several seconds the first
+  time with the stochastic transparency on; the frame does not wait). A pipeline the device refuses (a binding the layouts lack, Metal's
+  compiler) fails the reload the same way. The water keeps its ripples,
+  wetness memory and snow trails.
+  The log says `shader reload <n>: swapped in in <ms> ms … changed: <files>`, and nearby chat says it in a line. A file that does not
+  validate changes nothing: the old pipelines stay, naga's full report goes
+  to the log, and the chat line gives the file and line (`object.wgsl:671:
+  no definition in scope…`). Once a reload has run, every module made later
+  (a settings change) reads the last files that validated. The other
+  shaders (clouds, SSR, post…) keep their baked copy. Do not commit a
+  shader edited only for a test: Cargo bakes the checkout at the next
+  build. Demo check: build, tint the sky in `fs_sky` of `env.wgsl`, run the
+  built executable (not `cargo run`, which would bake the edit) with
+  `AURORA_DEMO=1 AURORA_DEMO_SHADER_RELOAD=800
+  AURORA_CAPTURE_FRAMES=600,1100`: the sky is tinted in the second capture
+  only; break `object.wgsl` too and the second capture keeps the first's
+  look, with the error in chat.
 - **`AURORA_DEMO_VIEWER_STATS=1`** (`aurora_net::viewer_stats`,
   `app/viewer_stats.rs`): on the grid the session posts Linden Lab's viewer
   statistics to the region's `ViewerStats` capability once the agent has
@@ -15520,6 +15610,39 @@ What the inventory must show with these scenarios:
   second in two. With the contact shadows on, their pass copies that depth
   instead of drawing the blended faces a second time. See
   `AURORA_DEMO_BLEND_AO`.
+- **`AURORA_LIGHT_SKIP=off|alt`**: by default the lighting of a legacy face
+  without highlights nor environment (`plain` in `shade_material`,
+  `object.wgsl`) leaves out the lookups whose result it would multiply by
+  zero (`light_skip` in `common.wgsl`): the sun's shadow where the face is
+  turned away from the sun or black, and for a black face the caustics, the
+  occlusion, the indirect light, the probes and the sky's share, with the
+  local lights too under a classic sky. The image is the same; the time
+  shows where blended faces are stacked, each layer of each pixel being
+  lit (#5563: faint black veils, one inside the other). `off`: everything
+  is looked up, as before. `alt`: five seconds each, `off` while the
+  seconds of the clock, divided by five, are even: nothing may change on
+  screen, and with `AURORA_PROFILE=1` the `g_transparent` of the
+  `perf summary` lines goes up and down with them (the lines whose second
+  lies whole in one state give both figures from one session, one place).
+  Main view only: the reflections and the probes' captures always take the
+  shortcuts.
+- **`AURORA_DEPTH_FACE_CULL=off|alt`**: the depth the screen-space
+  occlusion reads (the traced lighting and FSR too: it exists while one of
+  the three is on) holds, besides the solid surfaces, the texels of the
+  blended faces that are opaque to the eye, written by up to three passes
+  over every blended face of the view (renderer.rs, "occlusion depth":
+  the solid texels, from 95 % opaque; the fading ones, from 88 %; the
+  rising ones, from 50 %). A texel's alpha is its texture's times the
+  face's own opacity: by default a face whose own opacity is under the
+  limit of a pass, of which that pass would discard every texel, is left
+  out of it before it is rasterized (`depth_contact_none` in
+  `object.wgsl`): a veil, tinted glass, the layers of a faint stack. The
+  depth written is the same, so is the image; the time shows where such
+  faces cover the screen several times over (#5563). `off`: every blended
+  face is drawn by the three passes, as before. `alt`: five seconds each,
+  `off` while the seconds of the clock, divided by five, are even: nothing
+  may change on screen, and with `AURORA_PROFILE=1` the `g_ssao` of the
+  `perf summary` lines goes up and down with them. Main view only.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With
@@ -16879,7 +17002,7 @@ Experimental water defaults validation (2026-10-19): final `scripts/check.ps1` g
 
 Modes `off`, `low`, `medium`, `high`, `ultra` explicitly select the demo's initial master/quality, overriding the normal disabled default; `medium:underwater` (or another quality with `:underwater`) starts the camera below the surface. The `cycle` mode (also `cycle:window` for the underwater camera) switches the master and each individual effect, cycling all four qualities every 60 frames; its log records each transition. Camera suffixes `:shore` and `:close` inspect grazing reflections/shore breakers and detailed hull/foot contacts; `:foam` inspects close shoreline coverage and reflected highlights, and `:avatar` inspects wading droplets (`:avatar:run` raises horizontal speed to exercise running) (also test with `AURORA_DEMO_TOD=3` for sunset lighting); `:underwater` inspects refracted caustics and bubble lighting. `:caustics` looks down at the lagoon's bed 2 to 4 m under the water, from under it: with `AURORA_DEMO_TOD=5` (midday) the caustics must show no repeating grid, their lines broken up without a period, with faint red and blue fringes. `:glint` looks down 56 degrees at the lagoon from 12 m above it, toward the sun of `AURORA_DEMO_TOD=5` (`:glint-<heading>`: another heading, in degrees from east, 45 by default): the sun's glint on the ripples and the caustics on the bed must be scattered, never set out in rows. `:puddles` looks at the plaza's floor and the ground beside it: with `AURORA_RAIN=1` (after 30 s or so, as the puddles fill) the puddles' ripples must show no grid, and a downpour greys them a little with its splash mist; with `AURORA_SNOW_AFTER` their ice (the weather details). `:rain-sea` looks across the lagoon from 2.5 m above it: with `AURORA_RAIN=1` the downpour roughens and greys the water, its reflections softened; at `AURORA_RAIN=0.3` rings on a clear surface. `:deep-lights` looks down at a floor 48 m under the water line, a warm point light just above it and a pale blue one over a slab 30 m under: the lamps light the floor around them in their own colour (seen through the water's fog, which stays), where before the fix the depth dimmed them as the sunlight and only a faint blue glow was left. `:surface` follows a horizontal swimmer; `:window` looks up through the water at a colored above-water crossbar, and `:window-grazing` inspects internal reflection at shallow angles. `:alpha` (#1678) adds three semi-transparent boxes, green under the water, yellow across its surface and magenta above it: from above (`off:shore:alpha`, `medium:shore:alpha`), the green one and the lower half of the yellow one must be refracted and fogged by the water like the ground around them, never drawn crisp over the surface, while the upper half and the magenta one look as before; from below (`:underwater:alpha`) nothing changes. `:alpha-layers` adds, with its own camera, blended layers stacked under the water, as the animated surfaces of a pond lying in region water: a blue and a yellow sheet tilted opposite ways, crossing along a line, and a red tile under both. From above (`off:alpha-layers`, `medium:alpha-layers`, also with `AURORA_AA=3` for the MSAA path), both sheets must tint the whole area they cover and the red tile must show through them, on both sides of the crossing; before the fix the first sheet drawn cut the other out along the crossing line and hid the tile. The water must still fog and refract them like the ground around. `:alpha-cross` adds, with the same camera, one faint white sheet crossing the water plane, half just under the water and half just above it: the water must keep its fog and its reflection on both sides of the crossing line. Use a dense fog to see it (`AURORA_DEMO_SKY=midday AURORA_DEMO_WATER_EEP=0.5,0.4,0.04,2,0.25,0.648,0.953,32`, without `AURORA_DEMO_TOD`; `off:alpha-cross`, `medium:alpha-cross`, also with `AURORA_AA=3`): before the fix the half under the water was a dark hole in the blue, the bed seen without any fog, cut along the sheet's edge; with `off:alpha-layers` and the same fog, the stacked sheets were such a hole too. Only demo mode reads it. The inspection view stays fixed across frames unless free camera is active; action scenarios retain their own framing. Preferences remain editable. Combine with `AURORA_DEMO_OPTIONS=graphics/3:cogs` for Preferences › Graphics › Reflections and water (Aurora water); `AURORA_AO=gtao:2` for the GTAO integration; `AURORA_PROFILE=1` for CPU/GPU timings. Capture several settled frames: shoreline and pillar foam should persist, the moving hull should leave an expanding wake, immersed avatar motion should emit bubbles, and droplets should fall back into the water. From above, submerged particles enter the refracted scene; below, they are seen directly through water fog. Switch each effect independently, change quality, and disable/enable the master switch: saved choices remain intact, physics and motion do not change. Also test MSAA 4×, SMAA, TAA, a night sky, a region crossing, and a teleport (no stale trails). Grid validation requires the human: boats, scripted objects, attachments, animated/custom avatars and region water at different heights. These effects target native region water, not arbitrary mesh pools.
 
-With `AURORA_DEMO_WATER_SHADERS=1`, an offline viewer loads common/spectrum, scene object/environment, water simulation, swept-wake and caustics WGSL from its own source checkout when pipelines are created. Restart the demo after editing shaders; no build is needed for each visual comparison. This switch is ignored without `AURORA_DEMO`; normal viewers and final acceptance runs use baked shaders. Missing source files fall back to the baked version.
+With `AURORA_DEMO_WATER_SHADERS=1`, an offline viewer loads common/spectrum, scene object/environment, water simulation, swept-wake and caustics WGSL from its own source checkout when pipelines are created. Restart the demo after editing shaders, or reload them in place with Dev Toolbox T2 (development builds, `AURORA_SHADER_RELOAD` in the rendering table); no build is needed for each visual comparison. This switch is ignored without `AURORA_DEMO`; normal viewers and final acceptance runs use baked shaders. Missing source files fall back to the baked version.
 
 Water contact checks: foam must have continuous torn edges without a regular dotted pore pattern, including close views and low quality. Static terrain must not acquire object-contact foam. Walking/running and surface swimming must leave a visible short wake and modest bow spray even with a pose without foot downstrokes. Individual shallow downstrokes add droplets; deeply submerged bodies/limbs create no spray through the surface. Only the head releases air while immersed and moving/entering, at most one packet every 1.25 seconds: two small bubbles at low quality, three at medium, four at high/ultra. The water underside must show the exterior crossbar and sky through a wave-distorted window, with submerged-scene reflection toward grazing angles. Moving a target farther along the same ray after its exit into air must not add underwater fog. Idle avatars emit none. Ripples can remain active with spray and bubbles disabled; switching particle effects must not change displacement. The GPU packs particle emitters separately from particle-free events and honours the shared particle budget.
 

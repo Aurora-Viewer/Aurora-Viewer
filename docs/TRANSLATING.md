@@ -180,7 +180,17 @@ Japanese, beyond the plural:
   The Me menu is 私, as in the official viewer and Alchemy (the Legacy
   Viewer's Japanese interface says アバター there); a hint that names one of
   its items writes 「私」＞「…」.
-  Second Life, L$ and product names (Blender) stay in Latin letters. The
+  Second Life, L$ and product names (Blender) stay in Latin letters.
+  Company and brand names are proper nouns and stay as the English writes
+  them, half width, even where they are abbreviations: NVIDIA, AMD, Intel,
+  Aurora (never ＮＶＩＤＩＡ nor ＡＭＤ). A vendor's technology name is
+  written as the vendor's own Japanese site writes it: NVIDIA's Japanese
+  pages write DLSS, DLAA, Reflex and GeForce RTX in Latin letters, so
+  ja.ftl does too (neither ＤＬＳＳ, Ｒｅｆｌｅｘ nor リフレックス), with a
+  model number in half width (RTX 40). Ray Reconstruction is レイ再構築
+  and Frame Generation フレーム生成, as on those pages. Unlike them, no
+  space separates a Latin name from the Japanese around it
+  (DLSSフレーム生成, Auroraビューア). The
   viewers are Auroraビューア and レガシービューア: "Legacy" is レガシー, as in
   the option labels the Legacy Viewer's Japanese interface already
   translates (昼間（レガシー）).

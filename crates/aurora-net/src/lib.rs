@@ -35,6 +35,7 @@ pub mod god;
 pub mod group_money;
 pub mod groups;
 pub mod home;
+pub mod http_body;
 mod im_reply;
 pub mod inventory;
 pub mod land;
