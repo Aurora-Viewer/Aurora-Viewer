@@ -368,7 +368,7 @@ impl Recovery {
                 .color(p.ink),
         );
         ui.add_space(3.0);
-        ui.label(RichText::new(aurora_i18n::tr!("crash-preview-explanation")).color(p.muted));
+        ui.label(RichText::new(crate::vulpex::crash::explanation()).color(p.muted));
         ui.add_space(10.0);
         ui.label(RichText::new(aurora_i18n::tr!("crash-description")).size(12.5).color(p.muted));
         ui.add_space(3.0);
@@ -408,7 +408,9 @@ impl Recovery {
         ui.add_space(8.0);
         let github = &self.sending.github;
         let small = Vec2::new(0.0, 26.0);
-        if let Some(code) = github.user_code.clone() {
+        if !crate::vulpex::crash::github() && self.sending.body_copied {
+            crate::vulpex::crash::copied(ui, p);
+        } else if let Some(code) = github.user_code.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(aurora_i18n::tr!("crash-github-code")).color(p.muted));
                 ui.label(RichText::new(&code).monospace().size(18.0).strong().color(p.ink));
@@ -461,6 +463,10 @@ impl Recovery {
                 {
                     self.sending.github.cancel_authorization();
                     self.sending.preview = false;
+                }
+                if !crate::vulpex::crash::github() {
+                    self.sending.body_copied |= crate::vulpex::crash::buttons(ui, p, &self.summary.title, &body, described, big);
+                    return;
                 }
                 if connected {
                     let publish = aurora_i18n::tr!("crash-publish");

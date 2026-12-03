@@ -1,0 +1,11 @@
+[package]
+name = "vulpex-brand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Vulpex's identity: name, grid channel, user agent, links, and which of Aurora's services it uses"
+
+[lints]
+workspace = true

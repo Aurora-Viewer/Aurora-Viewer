@@ -10,6 +10,9 @@ publish.workspace = true
 # (DEP_AURORA_VERSION_*), for the Windows resources of aurora-viewer.exe.
 links = "aurora-version"
 
+[dependencies]
+vulpex-brand = { version = "0.1.0", path = "../vulpex-brand" }
+
 [build-dependencies]
 semver = "1"
 

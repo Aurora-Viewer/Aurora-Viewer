@@ -31,6 +31,22 @@ impl Default for Vulpex {
 }
 
 impl App {
+    /// "Report a bug" (login screen, top bar, Help menu) while Vulpex has no
+    /// bug tracker of its own (D4): the version goes to the clipboard for the
+    /// report, and the Vulpex Discord opens when there is one. False when
+    /// `links::NEW_ISSUE` is set: Aurora's route then opens it.
+    pub(super) fn vulpex_report_bug(&self) -> bool {
+        if !crate::links::NEW_ISSUE.is_empty() {
+            return false;
+        }
+        self.copy_version();
+        if !crate::links::DISCORD.is_empty() {
+            log::info!("bug report: opening the Vulpex Discord");
+            self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::DISCORD));
+        }
+        true
+    }
+
     /// Logout: the journal is written out and the session's Combat state,
     /// the maps that drew it and the bridge's Combat data are cleared.
     pub(super) fn vulpex_logout(&mut self) {

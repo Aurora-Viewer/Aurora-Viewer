@@ -486,3 +486,10 @@ combat-feed-section-look = 外観
 combat-feed-section-filters = 表示するキル
 combat-feed-section-contents = 行の内容
 combat-feed-section-position = 位置
+
+# The crash window without GitHub (crates/aurora-viewer/src/vulpex/crash.rs)
+vulpex-crash-preview-explanation = このテキストはコピーするまでこのコンピュータに残ります。Vulpexチームがレポートを読む場所に貼り付けてください。
+vulpex-crash-copy = レポートをコピー
+vulpex-crash-copied = レポートをコピーしました。Vulpexチームに送ってください。
+vulpex-crash-copied-discord = レポートをコピーしました。VulpexのDiscordに貼り付けてください。
+vulpex-open-discord = Discordを開く

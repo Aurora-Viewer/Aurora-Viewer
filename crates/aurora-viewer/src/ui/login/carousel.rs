@@ -1885,7 +1885,12 @@ mod tests {
                 aurora_i18n::tr!("ui-login-news"),
                 crate::ui::login::client_tagline(),
             ] {
-                assert!(text_rect(&output, label).is_some(), "missing {label}");
+                // Vulpex: a link not configured yet has no button (vulpex_brand::links).
+                let website = aurora_i18n::tr!("ui-login-website");
+                let unset = (label == "Discord" && crate::links::DISCORD.is_empty())
+                    || (label == "GitHub" && crate::links::GITHUB.is_empty())
+                    || (label == website && crate::links::WEBSITE.is_empty());
+                assert!(unset || text_rect(&output, label).is_some(), "missing {label}");
             }
             let area = |id| ctx.memory(|m| m.area_rect(egui::Id::unique(id))).expect("login area");
             let version = area("login_version");

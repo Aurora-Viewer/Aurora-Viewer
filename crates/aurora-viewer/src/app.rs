@@ -17739,6 +17739,9 @@ impl App {
     /// template chooser in the browser, in place of the built-in form
     /// (disabled, see main.rs).
     fn open_issue_chooser(&self) {
+        if self.vulpex_report_bug() {
+            return;
+        }
         log::info!("bug report: opening the GitHub issue chooser");
         self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::NEW_ISSUE));
     }

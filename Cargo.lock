@@ -659,6 +659,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "vulpex-brand",
  "webpki-root-certs",
  "x509-parser 0.18.1",
 ]
@@ -740,6 +741,7 @@ name = "aurora-version"
 version = "0.1.0"
 dependencies = [
  "semver",
+ "vulpex-brand",
 ]
 
 [[package]]
@@ -821,6 +823,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-bidi-mirroring",
  "uuid",
+ "vulpex-brand",
  "wayland-client",
  "wayland-protocols",
  "windows",
@@ -7337,6 +7340,10 @@ dependencies = [
  "thiserror 2.0.21",
  "tinyvec",
 ]
+
+[[package]]
+name = "vulpex-brand"
+version = "0.1.0"
 
 [[package]]
 name = "walkdir"

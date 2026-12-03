@@ -2,6 +2,7 @@
 //! Aurora conflicts only on the short hooks left in Aurora's files.
 //!
 //! - `combat`: the Combat 2.0 model, its network messages and its HUD.
+//! - `crash`: the crash window's copy of the report, in place of GitHub.
 //! - `settings`: the upgrades of older Combat settings.
 //! - `ui`: the Combat windows and their pages.
 //! - `app_hooks.rs`, `map_export.rs`, `bridge_hooks.rs` and `minimap_tests.rs`
@@ -13,5 +14,6 @@
 //! `main.rs`) and `crate::ui::combat_*` (re-exported in `ui/mod.rs`).
 
 pub(crate) mod combat;
+pub(crate) mod crash;
 pub(crate) mod settings;
 pub(crate) mod ui;

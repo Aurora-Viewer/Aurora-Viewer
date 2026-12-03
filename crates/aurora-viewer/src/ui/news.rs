@@ -154,7 +154,7 @@ impl Source {
         let loopback = url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
         // The parsed address has no `..` left to climb out of the repository.
         let mut base = String::from(url);
-        if !loopback && !base.starts_with(crate::links::RAW_FILES) {
+        if !loopback && (crate::links::RAW_FILES.is_empty() || !base.starts_with(crate::links::RAW_FILES)) {
             return None;
         }
         if !base.ends_with('/') {
@@ -475,15 +475,19 @@ mod tests {
             ("http://127.0.0.1:8123", "http://127.0.0.1:8123/", true),
             ("http://localhost:8123/news/", "http://localhost:8123/news/", true),
             ("http://[::1]:8123/news", "http://[::1]:8123/news/", true),
-            (
-                " https://raw.githubusercontent.com/Aurora-Viewer/Aurora-Viewer/feat/actualites-md/news ",
-                "https://raw.githubusercontent.com/Aurora-Viewer/Aurora-Viewer/feat/actualites-md/news/",
-                false,
-            ),
         ] {
             let source = Source::test(address).unwrap_or_else(|| panic!("{address}"));
             assert_eq!((source.base.as_str(), source.loopback), (base, loopback));
             assert!(source.cache.is_none());
+        }
+        // Vulpex: another folder of the project's repository once it has one
+        // (vulpex_brand::links::RAW_FILES); until then, never Aurora's.
+        let raw = crate::links::RAW_FILES;
+        if raw.is_empty() {
+            assert!(Source::test("https://raw.githubusercontent.com/Aurora-Viewer/Aurora-Viewer/main/news/").is_none());
+        } else {
+            let source = Source::test(&format!(" {raw}feat/news ")).expect("repository folder");
+            assert_eq!((source.base, source.loopback), (format!("{raw}feat/news/"), false));
         }
         for address in [
             "",
@@ -502,7 +506,10 @@ mod tests {
         ] {
             assert!(Source::test(address).is_none(), "{address}");
         }
-        assert!(crate::links::NEWS_FEED.starts_with(crate::links::RAW_FILES) && crate::links::NEWS_FEED.ends_with('/'));
+        assert!(
+            crate::links::NEWS_FEED.is_empty()
+                || (crate::links::NEWS_FEED.starts_with(crate::links::RAW_FILES) && crate::links::NEWS_FEED.ends_with('/'))
+        );
     }
 
     #[test]

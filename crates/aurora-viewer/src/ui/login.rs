@@ -537,6 +537,9 @@ const LOGO_MIN: f32 = 64.0;
 
 /// Community link with its icon and name; `url` empty = not configured.
 fn link_button(ui: &mut egui::Ui, p: &Palette, icon: &str, name: &str, url: &str) {
+    if url.is_empty() {
+        return;
+    }
     let enabled = !url.is_empty();
     let resp = ui
         .add_enabled_ui(enabled, |ui| {

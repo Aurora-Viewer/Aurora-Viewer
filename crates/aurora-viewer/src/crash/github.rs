@@ -90,7 +90,8 @@ impl Authorization {
 }
 
 fn entry() -> Option<keyring::Entry> {
-    if aurora_updater::test_environment().is_some() {
+    // Vulpex: never Aurora's GitHub authorization (vulpex/crash.rs).
+    if aurora_updater::test_environment().is_some() || !crate::vulpex::crash::github() {
         return None;
     }
     keyring::Entry::new(SERVICE, ACCOUNT)

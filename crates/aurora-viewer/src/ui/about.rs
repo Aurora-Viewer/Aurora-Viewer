@@ -126,7 +126,8 @@ pub struct AboutUi {
 /// build between two tags has none).
 pub fn release_notes(version: &str) -> Option<String> {
     let published = !version.is_empty() && !version.contains('+') && version != "0.0.0";
-    published.then(|| format!("{}/releases/tag/v{version}", crate::links::GITHUB))
+    let releases = vulpex_brand::links::RELEASES;
+    (published && !releases.is_empty()).then(|| format!("{releases}/tag/vulpex-v{version}"))
 }
 
 /// The text "Copy to clipboard" gives: the version, its release page, then
@@ -324,6 +325,9 @@ pub fn build_label() -> &'static str {
 
 /// A link of the banner: a flat button that opens `url` in the browser.
 fn link(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, url: &str) {
+    if url.is_empty() {
+        return;
+    }
     let resp = widgets::action_button(ui, p, icon, label, ActionKind::Flat, Vec2::new(0.0, 26.0)).on_hover_text(url);
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
@@ -503,10 +507,9 @@ mod tests {
 
     #[test]
     fn release_notes_only_for_a_published_version() {
-        assert_eq!(
-            release_notes("0.7.0").as_deref(),
-            Some("https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.7.0")
-        );
+        let releases = vulpex_brand::links::RELEASES;
+        let expected = (!releases.is_empty()).then(|| format!("{releases}/tag/vulpex-v0.7.0"));
+        assert_eq!(release_notes("0.7.0"), expected);
         assert_eq!(release_notes("0.7.0+3.gabcdef123"), None);
         assert_eq!(release_notes("0.0.0"), None);
     }

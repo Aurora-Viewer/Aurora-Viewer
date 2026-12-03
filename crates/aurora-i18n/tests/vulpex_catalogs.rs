@@ -11,7 +11,7 @@ const VULPEX: &[(&str, &str)] = &[
 
 /// Every Vulpex key carries one of these prefixes, none of which Aurora uses,
 /// so a sync with Aurora never brings a key that collides with ours.
-const PREFIXES: &[&str] = &["combat-", "tactical-", "ping-", "allies-", "sharing-", "damage-"];
+const PREFIXES: &[&str] = &["combat-", "tactical-", "ping-", "allies-", "sharing-", "damage-", "vulpex-"];
 
 fn message_ids(source: &str) -> impl Iterator<Item = (usize, &str)> {
     source.lines().enumerate().filter_map(|(number, line)| {

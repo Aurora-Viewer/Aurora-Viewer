@@ -516,3 +516,10 @@ combat-feed-section-look = Look
 combat-feed-section-filters = Which kills
 combat-feed-section-contents = What a line shows
 combat-feed-section-position = Position
+
+# The crash window without GitHub (crates/aurora-viewer/src/vulpex/crash.rs)
+vulpex-crash-preview-explanation = This text stays on this computer until you copy it. Paste it where the Vulpex team reads reports.
+vulpex-crash-copy = Copy the report
+vulpex-crash-copied = Report copied. Send it to the Vulpex team.
+vulpex-crash-copied-discord = Report copied. Paste it in the Vulpex Discord.
+vulpex-open-discord = Open Discord

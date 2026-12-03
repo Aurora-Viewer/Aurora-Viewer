@@ -37,7 +37,7 @@ use uuid::Uuid;
 pub const SL_MAIN_GRID: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 pub const SL_BETA_GRID: &str = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi";
 
-pub const CHANNEL: &str = "Aurora Viewer";
+pub const CHANNEL: &str = vulpex_brand::LOGIN_CHANNEL;
 
 #[derive(Debug, Clone)]
 pub enum StartLocation {

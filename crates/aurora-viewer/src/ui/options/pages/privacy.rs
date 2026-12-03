@@ -296,6 +296,10 @@ pub(super) fn page(cx: &mut Cx) {
             },
         );
     });
+    // Vulpex: none until it has its own.
+    if crate::links::PRIVACY_POLICY.is_empty() {
+        return;
+    }
     // The project's privacy policy, on the website.
     cx.group(tr!("ui-options-your-data"), |cx| {
         let p = cx.p;
