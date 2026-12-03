@@ -2415,24 +2415,27 @@ fn animated_mesh_checkbox_takes_a_whole_linkset_like_the_legacy_panel() {
     // A whole two-prim linkset: one root, its two prims.
     tool.click_select(&mut world, &settings, Some(child), false);
     assert_eq!(tool.sel_prims(&world).len(), 2);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 0, true)));
     // A lone mesh prim.
     tool.click_select(&mut world, &settings, Some(lone), false);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((lone, 0, true)));
     // Two linksets.
     tool.click_select(&mut world, &settings, Some(root), true);
-    assert!(!tool.animated_mesh_editable(&world));
-    // Edit linked: the root prim alone, then the child prim alone.
+    assert_eq!(tool.animated_mesh_root(&world), None);
+    // A plain prim root is eligible and owns the flags in either selection.
+    let root_object = world.objects.get_mut(root).unwrap();
+    root_object.volume.sculpt = None;
+    root_object.extra.extended_mesh_flags = Some(1);
     settings.edit_linked = true;
     tool.click_select(&mut world, &settings, Some(root), false);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 1, true)));
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(!tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 1, true)));
 
     // No modify right on the linkset.
-    let (mut world, mut tool, settings, [_, child, _]) = mesh_linkset_fixture(OBJECT_MOVE);
+    let (mut world, mut tool, settings, [root, child, _]) = mesh_linkset_fixture(OBJECT_MOVE);
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(!tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 0, false)));
 }
 
 #[test]
