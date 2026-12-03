@@ -3,6 +3,7 @@
 //   newview/llglsandbox.cpp, llmath/llmath.h, llmath/llquaternion.cpp,
 //   newview/llmanip.cpp, newview/llmanip.h,
 //   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
+//   newview/llpanelobject.cpp,
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h, llui/llui.cpp,
@@ -336,13 +337,19 @@ pub fn euler_from_rotation(q: Quat) -> Vec3 {
     }
 }
 
+/// `ll_round(val, nearest)` (indra/llmath/llmath.h): halves go up, -0.5
+/// to 0, where `round_to` takes them away from zero.
+fn ll_round(v: f32, nearest: f32) -> f32 {
+    (v * (1.0 / nearest) + 0.5).floor() * nearest
+}
+
 /// The build floater's rotation fields, in degrees: each angle rounded to
 /// 0.05° then put on [0, 360), as LLPanelObject::getState does
 /// (`fmod(ll_round(deg, OBJECT_ROTATION_PRECISION) + 360, 360)`).
 pub fn euler_degrees_shown(q: Quat) -> [f32; 3] {
     euler_from_rotation(q)
         .to_array()
-        .map(|a| (round_to(a.to_degrees(), 0.05) + 360.0).rem_euclid(360.0))
+        .map(|a| (ll_round(a.to_degrees(), 0.05) + 360.0).rem_euclid(360.0))
 }
 
 /// The Rotate manipulator's readout, in degrees: LLManipRotate::render puts
@@ -351,7 +358,7 @@ pub fn euler_degrees_shown(q: Quat) -> [f32; 3] {
 pub fn euler_degrees_readout(q: Quat) -> [f32; 3] {
     euler_from_rotation(q)
         .to_array()
-        .map(|a| round_to((a.to_degrees() + 360.0).rem_euclid(360.0), 0.05))
+        .map(|a| ll_round((a.to_degrees() + 360.0).rem_euclid(360.0), 0.05))
 }
 
 /// Whether two Euler angles (radians) differ, a whole turn apart counting as
@@ -483,6 +490,18 @@ mod tests {
             assert!(x == 0.0 && (y - 90.0).abs() < 0.01 && !(0.03..359.97).contains(&z), "{x} {y} {z}");
             assert!(euler_degrees_shown(q).iter().all(|a| (0.0..360.0).contains(a)));
         }
+    }
+
+    #[test]
+    fn halves_round_up_like_ll_round() {
+        for (v, want) in [(-0.5, 0.0), (-1.5, -1.0), (0.5, 1.0), (1.5, 2.0), (-0.4, 0.0), (-0.6, -1.0)] {
+            assert_eq!(ll_round(v, 1.0), want, "{v}");
+        }
+        // a hair under zero on X reads 0 in the fields
+        let q = rotation_from_euler(Vec3::new((-0.02f32).to_radians(), 0.0, 0.0));
+        assert_eq!(euler_degrees_shown(q), [0.0, 0.0, 0.0]);
+        let q = rotation_from_euler(Vec3::new((-0.075f32).to_radians(), 0.0, 0.0));
+        assert!((euler_degrees_shown(q)[0] - 359.95).abs() < 1e-3);
     }
 
     #[test]
