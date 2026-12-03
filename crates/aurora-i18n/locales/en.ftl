@@ -17359,6 +17359,7 @@ shape-deform-beta = Beta
 shape-deform-beta-tip = Advanced Deformation is new: its sliders may still be tuned, above all for heads. Deformers you saved keep working.
 shape-deform-info-fitted = These sliders move your avatar's joints and, on Fitted Mesh bodies, the body's volumes (fuller, slimmer, more muscular). Aurora saves them in an invisible body deformer, an ordinary rigged mesh object that every viewer shows. Taking it off removes the changes. Bone scale stays with the standard sliders.
 shape-deform-unlock-text = Advanced Deformation allows you to customize your avatar beyond the standard Second Life shape limitations. These additional adjustments are applied through an automatically managed wearable body deformer. Your original shape remains independent, and the deformer can be worn or detached at any time. Aurora automatically manages the creation and updating of your deformer when saving your appearance. Additional asset upload fees may apply.
+shape-deform-notice-hide = Don't show this message again
 shape-deform-unlock-enable = Enable Advanced Deformation
 shape-deform-toggle = Advanced Deformation
 shape-deform-toggle-hint = On: your body deformer is worn when you save. Off: it is taken off when you save; your settings are kept.

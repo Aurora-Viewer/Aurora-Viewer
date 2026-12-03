@@ -569,14 +569,22 @@ type Params = BTreeMap<i32, f32>;
 /// The undo depth (MCD keeps 200 steps).
 const UNDO_DEPTH: usize = 200;
 
+/// The Studio's shared order of steps: the shape's history and the
+/// Advanced Deformation values each keep their own, numbered from this one
+/// counter, so that undo takes back the newest step of either.
+pub fn next_step() -> u64 {
+    static STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// MCD `ShapeEditor`'s history on the shape editor's draft: a drag is one
 /// step (`commit` at its end), undo / redo, revert and the reset of a
 /// category are steps too; "hold to compare" shows the saved shape while
 /// it is held, the edits stay.
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Params>,
-    redo: Vec<Params>,
+    undo: Vec<(u64, Params)>,
+    redo: Vec<(u64, Params)>,
     committed: Option<Params>,
     compare: bool,
 }
@@ -598,43 +606,65 @@ impl History {
             return false;
         }
         let before = std::mem::replace(committed, draft.edited.params.clone());
-        self.push_undo(before);
+        self.push_undo(next_step(), before);
         self.redo.clear();
         true
     }
 
-    fn push_undo(&mut self, params: Params) {
-        self.undo.push(params);
+    fn push_undo(&mut self, step: u64, params: Params) {
+        self.undo.push((step, params));
         if self.undo.len() > UNDO_DEPTH {
             self.undo.remove(0);
         }
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self, draft: &Draft) -> bool {
         !self.undo.is_empty() || self.committed.as_ref().is_some_and(|c| *c != draft.edited.params)
     }
 
+    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
+    /// The place of the newest step undo would take back (`next_step`; an
+    /// edit not committed yet is the newest of all).
+    pub fn undo_top(&self, draft: &Draft) -> Option<u64> {
+        if self.committed.as_ref().is_some_and(|c| *c != draft.edited.params) {
+            return Some(u64::MAX);
+        }
+        self.undo.last().map(|(step, _)| *step)
+    }
+
+    /// The place of the step redo would bring back.
+    pub fn redo_top(&self) -> Option<u64> {
+        self.redo.last().map(|(step, _)| *step)
+    }
+
+    /// Drops the redo steps older than `newest`: a step made since in the
+    /// Advanced Deformation history.
+    pub fn prune_redo(&mut self, newest: u64) {
+        self.redo.retain(|(step, _)| *step > newest);
+    }
+
     pub fn undo(&mut self, draft: &mut Draft) -> bool {
         self.commit(draft);
-        let Some(previous) = self.undo.pop() else {
+        let Some((step, previous)) = self.undo.pop() else {
             return false;
         };
         let now = std::mem::replace(&mut draft.edited.params, previous.clone());
-        self.redo.push(now);
+        self.redo.push((step, now));
         self.committed = Some(previous);
         true
     }
 
     pub fn redo(&mut self, draft: &mut Draft) -> bool {
-        let Some(next) = self.redo.pop() else {
+        let Some((step, next)) = self.redo.pop() else {
             return false;
         };
         let now = std::mem::replace(&mut draft.edited.params, next.clone());
-        self.push_undo(now);
+        self.push_undo(step, now);
         self.committed = Some(next);
         true
     }
@@ -646,7 +676,7 @@ impl History {
             return false;
         }
         let now = std::mem::replace(&mut draft.edited.params, draft.original.params.clone());
-        self.push_undo(now);
+        self.push_undo(next_step(), now);
         self.redo.clear();
         self.committed = Some(draft.edited.params.clone());
         true
@@ -667,7 +697,7 @@ impl History {
             return false;
         }
         let now = std::mem::replace(&mut draft.edited.params, next);
-        self.push_undo(now);
+        self.push_undo(next_step(), now);
         self.redo.clear();
         self.committed = Some(draft.edited.params.clone());
         true

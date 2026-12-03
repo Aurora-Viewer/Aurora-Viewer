@@ -262,3 +262,43 @@ fn the_studio_icons_are_embedded() {
         assert!(crate::ui::icons::embedded(icon), "{icon}");
     }
 }
+
+/// Undo and redo go through the shape's and Advanced Deformation's steps
+/// in the order they were made, whichever tab is shown; a new step drops
+/// the other history's redo.
+#[test]
+fn undo_and_redo_span_the_shape_and_advanced_deformation() {
+    let (_world, mut st) = fixture();
+    st.studio.history.reset(st.draft.as_ref());
+    st.deform.open(uuid::Uuid::from_u128(5), || None);
+    let height = PARAMS.iter().find(|p| p.id == 33).expect("height");
+    let shape_edit = |st: &mut State, value: i32| {
+        let (d, h) = st.studio_parts().expect("draft");
+        core::set(d, height, value);
+        assert!(h.commit(d));
+    };
+    let deform_edit = |st: &mut State, value: f32| {
+        let before = st.deform.values.clone();
+        st.deform.values.set("leg_length", 0, value, true);
+        st.deform.begin_edit(&before);
+        st.deform.end_edit();
+    };
+    let height_now = |st: &State| core::value(st.draft.as_ref().expect("draft"), height);
+    let start = height_now(&st);
+    shape_edit(&mut st, 80);
+    deform_edit(&mut st, 20.0);
+    shape_edit(&mut st, 10);
+    assert!(undo_any(&mut st) && height_now(&st) == 80, "the newest: the shape");
+    assert!(undo_any(&mut st) && st.deform.values.is_neutral(), "then Advanced");
+    assert!(undo_any(&mut st) && height_now(&st) == start, "then the shape again");
+    assert!(!undo_any(&mut st));
+    assert!(redo_any(&mut st) && height_now(&st) == 80);
+    assert!(redo_any(&mut st) && st.deform.values.value("leg_length", 0) == 20.0);
+    assert!(redo_any(&mut st) && height_now(&st) == 10);
+    assert!(!redo_any(&mut st));
+    // undo the shape, then edit Advanced: the shape's redo is gone
+    assert!(undo_any(&mut st));
+    deform_edit(&mut st, 40.0);
+    assert!(!redo_any(&mut st), "an edit since drops the other history's redo");
+    assert!(undo_any(&mut st) && st.deform.values.value("leg_length", 0) == 20.0);
+}

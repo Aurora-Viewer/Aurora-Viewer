@@ -28,8 +28,9 @@ pub fn tabs(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat) -> bool {
         (aurora_i18n::tr!("shape-deform-tab-advanced-beta"), true),
     ];
     if widgets::segmented(ui, p, &mut selected, &options) {
-        if selected == 1 && !st.deform.unlocked() {
-            // the first time: the dialog says what it is, and costs
+        if selected == 1 && st.deform.asks_first() {
+            // the dialog says what it is, and that saving uploads (fees)
+            st.deform.notice_hide = st.deform.store.hide_notice;
             st.deform.unlock_prompt = true;
         } else {
             st.deform.advanced_tab = selected == 1;
@@ -337,7 +338,9 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut State) {
             });
             ui.add_space(6.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-deform-unlock-text")).color(p.ink));
-            ui.add_space(10.0);
+            ui.add_space(8.0);
+            widgets::checkbox(ui, p, &mut st.deform.notice_hide, aurora_i18n::tr!("shape-deform-notice-hide"));
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
                 enable =

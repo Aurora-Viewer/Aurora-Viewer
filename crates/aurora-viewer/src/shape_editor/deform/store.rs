@@ -41,6 +41,9 @@ pub struct Store {
     pub version: u32,
     /// The unlock dialog was accepted once.
     pub unlocked: bool,
+    /// "Don't show this message again" ticked in that dialog: it no longer
+    /// comes back when the Advanced tab is chosen.
+    pub hide_notice: bool,
     /// The global On / Off.
     pub enabled: bool,
     pub symmetry: bool,
@@ -54,6 +57,7 @@ impl Default for Store {
         Self {
             version: VERSION,
             unlocked: false,
+            hide_notice: false,
             enabled: false,
             symmetry: true,
             values: Default::default(),

@@ -17368,6 +17368,7 @@ shape-deform-beta = Bêta
 shape-deform-beta-tip = La déformation avancée est nouvelle : ses curseurs peuvent encore être ajustés, surtout pour la tête. Les déformeurs déjà enregistrés continuent de fonctionner.
 shape-deform-info-fitted = Ces curseurs déplacent les articulations de votre avatar et, sur les corps Fitted Mesh, les volumes du corps (plus ronds, plus minces, plus musclés). Aurora les enregistre dans un déformeur invisible, un objet mesh riggé ordinaire que tous les viewers affichent. Le retirer annule les changements. L’échelle des os reste aux curseurs standard.
 shape-deform-unlock-text = La déformation avancée vous permet de personnaliser votre avatar au-delà des limites de la silhouette standard de Second Life. Ces réglages supplémentaires sont appliqués par un déformeur corporel portable géré automatiquement. Votre silhouette d’origine reste indépendante, et le déformeur peut être porté ou détaché à tout moment. Aurora crée et met à jour votre déformeur automatiquement quand vous enregistrez votre apparence. Des frais de chargement d’asset peuvent s’appliquer.
+shape-deform-notice-hide = Ne plus afficher ce message
 shape-deform-unlock-enable = Activer la déformation avancée
 shape-deform-toggle = Déformation avancée
 shape-deform-toggle-hint = Activée : votre déformeur est porté à l’enregistrement. Désactivée : il est retiré à l’enregistrement ; vos réglages sont conservés.

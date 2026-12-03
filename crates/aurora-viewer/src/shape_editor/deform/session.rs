@@ -48,6 +48,11 @@ pub struct Session {
     /// The unlock dialog is open, and was drawn once already.
     pub unlock_prompt: bool,
     pub unlock_shown: bool,
+    /// The notice was answered since the Studio opened: it comes back on
+    /// the next opening, unless "Don't show this message again" is ticked.
+    pub notice_seen: bool,
+    /// That box, in the dialog.
+    pub notice_hide: bool,
     /// "Preview Advanced Deformation": off shows the body without it.
     pub hide_preview: bool,
     pub saver: Saver,
@@ -64,9 +69,10 @@ pub struct Session {
     pub pending: Option<(Uuid, Values, bool)>,
     /// A Save As name waiting for the deformer steps.
     pub save_as: Option<Option<String>>,
-    /// Undo / redo of the Advanced values, one step per drag or edit.
-    undo: Vec<Values>,
-    redo: Vec<Values>,
+    /// Undo / redo of the Advanced values, one step per drag or edit, each
+    /// with its place in the Studio's shared order (`studio::next_step`).
+    undo: Vec<(u64, Values)>,
+    redo: Vec<(u64, Values)>,
     edit_base: Option<Values>,
     /// Frames into `AURORA_DEMO_ADVANCED_DEFORM` (app/deform.rs).
     pub demo_step: u32,
@@ -117,6 +123,7 @@ impl Session {
         self.active = true;
         self.advanced_tab = false;
         self.unlock_prompt = false;
+        self.notice_seen = false;
         self.hide_preview = false;
         self.status = None;
         self.computed_key = 0;
@@ -138,27 +145,54 @@ impl Session {
         if let Some(before) = self.edit_base.take()
             && before != self.values
         {
-            self.undo.push(before);
+            self.undo.push((crate::shape_editor::studio::next_step(), before));
             self.redo.clear();
         }
     }
 
+    /// The place of the newest step undo would take back (an edit still
+    /// open is the newest of all).
+    pub fn undo_top(&self) -> Option<u64> {
+        if self.edit_base.as_ref().is_some_and(|b| *b != self.values) {
+            return Some(u64::MAX);
+        }
+        self.undo.last().map(|(step, _)| *step)
+    }
+
+    /// The place of the step redo would bring back.
+    pub fn redo_top(&self) -> Option<u64> {
+        self.redo.last().map(|(step, _)| *step)
+    }
+
+    /// Drops the redo steps older than `newest`: a step made since in the
+    /// shape's history.
+    pub fn prune_redo(&mut self, newest: u64) {
+        self.redo.retain(|(step, _)| *step > newest);
+    }
+
     pub fn undo(&mut self) -> bool {
         self.end_edit();
-        let Some(previous) = self.undo.pop() else {
+        let Some((step, previous)) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(std::mem::replace(&mut self.values, previous));
+        self.redo.push((step, std::mem::replace(&mut self.values, previous)));
         true
     }
 
     pub fn redo(&mut self) -> bool {
         self.end_edit();
-        let Some(next) = self.redo.pop() else {
+        let Some((step, next)) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(std::mem::replace(&mut self.values, next));
+        self.undo.push((step, std::mem::replace(&mut self.values, next)));
         true
+    }
+
+    /// Whether the Advanced tab asks first: the first time (the unlock),
+    /// then once per opening of the Studio until "Don't show this message
+    /// again" is ticked.
+    pub fn asks_first(&self) -> bool {
+        !self.store.unlocked || (!self.store.hide_notice && !self.notice_seen)
     }
 
     /// Closing without saving: the values of the last save come back.
@@ -181,8 +215,13 @@ impl Session {
 
     /// The user accepted the unlock dialog: Advanced Deformation is on.
     pub fn unlock(&mut self) {
+        // the first time it turns on; later the notice leaves On / Off be
+        if !self.store.unlocked {
+            self.enabled = true;
+        }
         self.store.unlocked = true;
-        self.enabled = true;
+        self.store.hide_notice = self.notice_hide;
+        self.notice_seen = true;
         self.unlock_prompt = false;
         self.advanced_tab = true;
         self.write_store();
