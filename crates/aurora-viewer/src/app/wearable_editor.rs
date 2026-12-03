@@ -281,10 +281,15 @@ impl App {
         if variant == "save-as" {
             self.wearable_ui.copy_name = Some(aurora_i18n::tr!("wearable-demo-copy").into());
         }
-        if matches!(variant, "rename" | "rename-save") {
-            // typed in the name field; an inventory name, in English when
+        if matches!(variant, "rename" | "rename-edit" | "rename-save") {
+            // typed in the title's field; an inventory name, in English when
             // the translation is not plain ASCII
-            self.wearable_ui.name = Some(crate::text_validation::default_name("wearable-demo-renamed").into());
+            let name = crate::text_validation::default_name("wearable-demo-renamed");
+            self.wearable_ui.name = Some(name.into());
+            if variant == "rename-edit" {
+                // the field still open, its name selected
+                self.wearable_ui.name_edit.begin(name);
+            }
         }
         if variant == "dirty" {
             self.wearable_ui.close_confirmation = true;
