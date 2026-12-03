@@ -52,7 +52,7 @@ const VERSION: &str = "1.44";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
-const PRIVATE_TAGS: [&str; 11] = [
+const PRIVATE_TAGS: [&str; 9] = [
     // The retired IK relay's tags: a bridge made before its removal runs it
     // until `RETIRED_IK_NAME` is deleted from the worn object.
     "<auroraBridgeIK>",
@@ -62,8 +62,6 @@ const PRIVATE_TAGS: [&str; 11] = [
     "<auroraPose>",
     "<auroraPortal>",
     "<auroraMoveLock>",
-    "<auroraCombat>",
-    "<auroraTactical>",
     "<auroraBridgeError>",
     "<auroraBridgeStatus>",
 ];
@@ -76,6 +74,8 @@ const LEGACY_DISCOVERY_CHANNEL: i32 = -184735219;
 const LEGACY_DISCOVERY_AFTER: Duration = Duration::from_secs(10);
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) mod factory;
+#[path = "../vulpex/bridge_hooks.rs"]
+mod vulpex;
 const ROCK: &str = factory::ROCK;
 const SOURCE: &str = include_str!("bridge/bridge.lsl");
 // Read-only services (radar heights, script and object information) run in a
@@ -359,10 +359,7 @@ pub struct Bridge {
     memory_low: Option<u32>,
     pub error: Option<String>,
     pub commands: Vec<NetCommand>,
-    /// Validated Combat 2.0 reports from the current worn bridge. They never
-    /// reach the nearby-chat transcript as raw object protocol.
-    combat_events: crate::combat::wire::Inbox,
-    pub(crate) tactical_events: Vec<(Uuid, String)>,
+    pub(crate) vulpex: vulpex::Traffic,
 }
 
 impl Bridge {
@@ -408,17 +405,6 @@ impl Bridge {
     pub fn query_endpoint(&self) -> Option<Endpoint> {
         self.available().then(|| self.query.clone()).flatten()
     }
-    /// Drain reports received since the application last handled network events.
-    pub fn take_combat_events(&mut self) -> Vec<crate::combat::Event> {
-        self.combat_events.drain()
-    }
-    pub fn take_combat_loss(&mut self) -> u64 {
-        self.combat_events.take_loss()
-    }
-    pub fn clear_combat(&mut self) {
-        self.combat_events = Default::default();
-    }
-
     /// Why the query service (posing requests, script information) is or is
     /// not usable, so a waiting button can say what is wrong. A worn bridge
     /// whose query script stays silent past SILENCE_CHECK (it stopped, or did
@@ -1456,7 +1442,7 @@ impl Bridge {
                 NetEvent::Chat(chat) => {
                     chat.source_type == ChatSourceType::Object
                         && chat.chat_type == ChatType::OwnerSay
-                        && PRIVATE_TAGS.iter().any(|tag| chat.message.starts_with(tag))
+                        && PRIVATE_TAGS.iter().chain(&vulpex::TAGS).any(|tag| chat.message.starts_with(tag))
                 }
                 NetEvent::BridgeReply { .. } => true,
                 _ => false,
@@ -1466,7 +1452,7 @@ impl Bridge {
             NetEvent::Chat(chat)
                 if chat.source_type == ChatSourceType::Object
                     && chat.chat_type == ChatType::OwnerSay
-                    && PRIVATE_TAGS.iter().any(|tag| chat.message.starts_with(tag)) =>
+                    && PRIVATE_TAGS.iter().chain(&vulpex::TAGS).any(|tag| chat.message.starts_with(tag)) =>
             {
                 if chat.owner_id == world.agent_id && chat.message.len() <= 1200 {
                     if chat.message.starts_with("<auroraBridgeQuery>") {
@@ -1486,35 +1472,7 @@ impl Bridge {
                             Err(_) => {}
                         }
                     } else if chat.source_id == self.object {
-                        if self.available()
-                            && chat.message.starts_with("<auroraTactical>")
-                            && world
-                                .worn_attachment(&self.item)
-                                .and_then(|i| world.objects.get(i))
-                                .is_some_and(|o| o.full_id == chat.source_id && Some(o.key.region) == world.main_region)
-                            && let Some(body) = chat
-                                .message
-                                .strip_prefix("<auroraTactical>")
-                                .and_then(|s| s.strip_suffix("</auroraTactical>"))
-                            && let Some((sender, payload)) = body.split_once('|')
-                            && let Ok(sender) = Uuid::parse_str(sender)
-                            && self.tactical_events.len() < 32
-                        {
-                            self.tactical_events.push((sender, payload.to_owned()));
-                        }
-                        if chat.message.starts_with("<auroraCombat>")
-                            && self.available()
-                            && world
-                                .worn_attachment(&self.item)
-                                .and_then(|i| world.objects.get(i))
-                                .is_some_and(|object| object.full_id == chat.source_id && Some(object.key.region) == world.main_region)
-                            && let Some(line) = chat
-                                .message
-                                .strip_prefix("<auroraCombat>")
-                                .and_then(|line| line.strip_suffix("</auroraCombat>"))
-                        {
-                            self.combat_events.receive(line);
-                        }
+                        self.vulpex_chat(world, chat);
                         if chat.message.starts_with("<auroraPose>")
                             && self.available()
                             && world

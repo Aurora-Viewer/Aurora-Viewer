@@ -1,8 +1,8 @@
 //! The building blocks of the Combat window's pages: a titled card, a
 //! switch row, a slider row, a pill, two columns that stack when narrow.
 //! Every tab is made of these, so the window reads as one dashboard.
-use crate::ui::widgets;
 use crate::theme::Palette;
+use crate::ui::widgets;
 use egui::{Color32, RichText, Vec2, vec2};
 
 /// Width from which the cards of a page sit in two columns.

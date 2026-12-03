@@ -2,13 +2,16 @@
 //! Aurora conflicts only on the short hooks left in Aurora's files.
 //!
 //! - `combat`: the Combat 2.0 model, its network messages and its HUD.
+//! - `settings`: the upgrades of older Combat settings.
 //! - `ui`: the Combat windows and their pages.
-//! - `map_export.rs` and `minimap_tests.rs` are children of Aurora modules
-//!   (`app`, `ui::minimap`), attached there with `#[path]`, because they reach
+//! - `app_hooks.rs`, `map_export.rs`, `bridge_hooks.rs` and `minimap_tests.rs`
+//!   are children of Aurora modules (`app`, `world::bridge`, `ui::minimap`),
+//!   attached there with `#[path]`, because they reach
 //!   those modules' private items.
 //!
 //! Aurora's code reaches these through `crate::combat` (re-exported in
 //! `main.rs`) and `crate::ui::combat_*` (re-exported in `ui/mod.rs`).
 
 pub(crate) mod combat;
+pub(crate) mod settings;
 pub(crate) mod ui;

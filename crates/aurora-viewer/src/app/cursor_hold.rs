@@ -289,9 +289,7 @@ impl App {
             self.release_cursor(false);
         }
         let mouselook = capture && focused && !self.exit_prompt.open;
-        let ping_wheel = self
-            .tactical_press
-            .is_some_and(|press| press.wheel(self.settings.maps.tactical.hold_ms));
+        let ping_wheel = self.vulpex_wheel_open();
         let opening = ping_wheel && !self.alt_cursor.wheel;
         match self.alt_cursor.update_ping(mouselook, self.alt && !self.alt_gr_alone(), ping_wheel) {
             Some(AltSwitch::Free) => self.release_cursor(false),
@@ -300,7 +298,7 @@ impl App {
         }
         if opening
             && !self.camera.mouselook()
-            && let Some(press) = self.tactical_press
+            && let Some(press) = self.vulpex.tactical_press
         {
             // A wheel near the window edge is shifted inward. Start its cursor
             // in the dead zone too, rather than selecting a sector by accident.

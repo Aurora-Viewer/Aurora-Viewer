@@ -10,7 +10,7 @@ use aurora_i18n::tr;
 
 impl App {
     pub(super) fn export_marker_map(&mut self, job: ui::combat_editor::ExportJob) {
-        if self.map_export.is_some() {
+        if self.vulpex.map_export.is_some() {
             return;
         }
         let Some(region) = self.world.main() else {
@@ -74,24 +74,24 @@ impl App {
             let _ = tx.send(if done { saved } else { failed });
         });
         match spawned {
-            Ok(_) => self.map_export = Some(rx),
+            Ok(_) => self.vulpex.map_export = Some(rx),
             Err(_) => self.world.system_message(tr!("combat-editor-file-failed")),
         }
     }
 
     /// The worker's word, once the picture is written (or not).
     pub(super) fn poll_map_export(&mut self) {
-        let Some(rx) = &self.map_export else {
+        let Some(rx) = &self.vulpex.map_export else {
             return;
         };
         match rx.try_recv() {
             Ok(text) => {
-                self.map_export = None;
+                self.vulpex.map_export = None;
                 self.world.system_message(text);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.map_export = None;
+                self.vulpex.map_export = None;
                 self.world.system_message(tr!("combat-editor-file-failed"));
             }
         }

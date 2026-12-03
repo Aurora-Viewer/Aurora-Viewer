@@ -1,11 +1,11 @@
 //! The seven tabs of the Combat window, each a dashboard of cards
 //! (`combat_cards`). They edit the settings directly: Combat's settings
 //! live in this window and nowhere else.
+use crate::combat::undo::{self, Undo};
 use crate::ui::combat_cards::{
     Card, asset_row, color_row, columns, field_row, gap, muted, notice_action, percent_row, section, slider_row, switch_row, under,
 };
 use crate::ui::options::{OptionsResult, OptionsUi};
-use crate::combat::undo::{self, Undo};
 use crate::{combat::tactical::Settings as Tactical, settings::Settings, theme::Palette};
 use aurora_i18n::tr;
 use std::time::Instant;

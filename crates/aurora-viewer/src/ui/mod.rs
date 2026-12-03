@@ -41,8 +41,7 @@ pub mod blacklist;
 pub mod board;
 pub mod bumps;
 pub(crate) use crate::vulpex::ui::{
-    combat_allies, combat_annotate, combat_cards, combat_editor, combat_pages, combat_rewards, combat_sharing,
-    combat_window,
+    combat_allies, combat_annotate, combat_cards, combat_editor, combat_pages, combat_rewards, combat_sharing, combat_window,
 };
 pub mod sound_explorer;
 pub mod voice_controls;
