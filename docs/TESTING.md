@@ -9965,10 +9965,12 @@ failure. Grid validation and any paid upload are performed by the human.
   the emoji at the caret; a message sent moves its emojis to the front.
   Unset, the row takes no room until a first emoji is sent. Set, the row
   shows even though Preferences › Chat › Show recent emojis is off by
-  default, and the arrow before the emoji buttons (the chat bar's, the
-  Conversations composers') hides and shows it for the run: down while the
-  row is shown, up while it is hidden. Unset, the arrow turns the
-  Preferences switch itself, which is saved. The Legacy bars
+  default, and what turns the row from the fields (a right-click on the
+  emoji buttons of the chat bar and the Conversations composers by
+  default, or the arrow before them: `AURORA_DEMO_EMOJI_TOGGLE` below)
+  hides and shows it for the run; the arrow points down while the row is
+  shown, up while it is hidden. Unset, they turn the Preferences switch
+  itself, which is saved. The Legacy bars
   (`AURORA_DEMO_BARS=legacy`) have no emojis in their field, so no row.
 - **`AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off`**: Preferences ›
   Chat › Show and hide recent emojis with, for the run; nothing is saved.

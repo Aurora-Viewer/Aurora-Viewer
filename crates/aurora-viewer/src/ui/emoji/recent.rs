@@ -626,8 +626,10 @@ mod tests {
         assert_eq!(recent.in_row().collect::<Vec<_>>(), ['❤', '🔥', '😂']);
     }
 
-    /// The arrow is drawn unless Preferences › Chat turns it off, and hiding
-    /// it leaves the row as the switch says.
+    /// The row is turned by the right click on the emoji button by default,
+    /// by the arrow, or by neither (Preferences › Chat); the emoji button's
+    /// tooltip says what the right click does, and the choice leaves the
+    /// row as its switch says.
     #[test]
     fn the_row_is_turned_by_the_right_click_the_arrow_or_neither() {
         use crate::settings::RecentEmojisToggle;

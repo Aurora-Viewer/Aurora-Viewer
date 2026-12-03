@@ -457,6 +457,43 @@ mod tests {
         assert!(open, "the emoji's menu is open");
         assert!(!block_sections, "without the chat block's settings");
         assert!(!chat.recent_emojis.take_toggle());
+        frame(
+            &mut chat,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for _ in 0..3 {
+            frame(&mut chat, vec![]);
+        }
+
+        // the right click chosen (the default): on the dock too, no arrow,
+        // and the emoji button's right click turns the row, opening no menu
+        // and no picker
+        use crate::settings::RecentEmojisToggle;
+        for control in [RecentEmojisToggle::RightClick, RecentEmojisToggle::Off] {
+            chat.recent_emojis.control = control;
+            for _ in 0..3 {
+                frame(&mut chat, vec![]);
+            }
+            assert!(rect(dock::recent_arrow_id()).is_none(), "{control:?}: no arrow");
+            let smile = rect(egui::Id::unique("chat_island_emoji")).expect("the emoji button").center();
+            frame(&mut chat, vec![egui::Event::PointerMoved(smile)]);
+            frame(&mut chat, vec![click(smile, egui::PointerButton::Secondary, true)]);
+            frame(&mut chat, vec![click(smile, egui::PointerButton::Secondary, false)]);
+            let (open, block_sections) = frame(&mut chat, vec![]);
+            assert_eq!(
+                chat.recent_emojis.take_toggle(),
+                control == RecentEmojisToggle::RightClick,
+                "{control:?}: the right click turns the row"
+            );
+            assert!(!open && !block_sections, "{control:?}: the right click opens no menu");
+            assert!(!chat.bar_emoji_open, "{control:?}: nor the picker");
+        }
     }
 
     /// The windows keep clear of the chat island raised over the dock's row

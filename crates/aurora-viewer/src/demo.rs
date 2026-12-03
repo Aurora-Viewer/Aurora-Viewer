@@ -1479,20 +1479,22 @@ pub fn recent_emojis_on() -> bool {
     std::env::var_os("AURORA_DEMO_RECENT_EMOJIS").is_some()
 }
 
-/// AURORA_DEMO_EMOJI_TOGGLE=arrow|right-click|off: what turns the recent
-/// emojis' row for the run, as Preferences › Chat's choice; nothing saved.
-pub fn emoji_toggle() -> Option<crate::settings::RecentEmojisToggle> {
+/// AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off: what turns the recent
+/// emojis' row for the run, in place of Preferences › Chat's `chosen`;
+/// nothing saved. Read once (asked every frame).
+pub fn emoji_toggle_or(chosen: crate::settings::RecentEmojisToggle) -> crate::settings::RecentEmojisToggle {
     use crate::settings::RecentEmojisToggle;
-    let value = std::env::var("AURORA_DEMO_EMOJI_TOGGLE").ok()?;
-    match value.trim() {
-        "arrow" => Some(RecentEmojisToggle::Arrow),
+    static MODE: std::sync::OnceLock<Option<RecentEmojisToggle>> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("AURORA_DEMO_EMOJI_TOGGLE").ok()?.trim() {
         "right-click" => Some(RecentEmojisToggle::RightClick),
+        "arrow" => Some(RecentEmojisToggle::Arrow),
         "off" => Some(RecentEmojisToggle::Off),
         other => {
             log::warn!("AURORA_DEMO_EMOJI_TOGGLE={other}: unknown");
             None
         }
-    }
+    });
+    mode.unwrap_or(chosen)
 }
 
 /// AURORA_DEMO_RECENT_EMOJIS=1|<emojis>: the row by the chat fields, the

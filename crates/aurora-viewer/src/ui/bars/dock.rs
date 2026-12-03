@@ -509,13 +509,19 @@ pub(super) fn chat_island(
     let on_smile = smile_resp.contains_pointer();
     let hot = smile_resp.hovered() || chat.bar_emoji_open;
     paint_icon(ui, icons, "mood-smile-filled", smile, EMOJI_ICON, slot_ink(p, hot, true));
-    let smile_resp = smile_resp.on_hover_text(chat.recent_emojis.emoji_tip());
+    // the tooltip says what the right click does where the bar has a row,
+    // as the arrow is only drawn there
+    let smile_resp = smile_resp.on_hover_text(if emoji.is_some() {
+        chat.recent_emojis.emoji_tip()
+    } else {
+        aurora_i18n::tr!("ui-chat-emoji").to_owned()
+    });
     if smile_resp.clicked() {
         chat.bar_emoji_open = !chat.bar_emoji_open;
     }
     // its right click turns the recent emojis' row when Preferences › Chat
     // chooses it over the arrow
-    if smile_resp.secondary_clicked() && chat.recent_emojis.right_click_toggles() {
+    if emoji.is_some() && smile_resp.secondary_clicked() && chat.recent_emojis.right_click_toggles() {
         chat.recent_emojis.ask_toggle();
         chat.focus_request = true;
     }
