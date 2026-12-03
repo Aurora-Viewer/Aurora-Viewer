@@ -987,8 +987,11 @@ pub struct Settings {
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
     /// Stops at the left, right and bottom edges of the viewer are off by
-    /// default. Windows may cross those edges with their title bars within
-    /// reach (`ui::layout::Edges`). The top edge always stops them.
+    /// default, as in Firestorm (LLFloaterView::adjustToFitScreen lets a
+    /// floater dragged by the user go partly off screen). Windows may cross
+    /// those edges with their title bars within reach (`ui::layout::Edges`).
+    /// The top edge always stops them. Version 50 turns off the three stops
+    /// a file kept from the former default.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
@@ -998,6 +1001,12 @@ pub struct Settings {
     /// every button shown, as in Firestorm, whose FSHideHelpButtons (off)
     /// hides the help button alone. The close cross is never hidden.
     pub title_buttons: crate::ui::widgets::title_buttons::TitleButtons,
+    /// A window whose title bar is dragged past the viewer's edge becomes a
+    /// window of its own, outside the viewer's (`outside.rs`); off, it
+    /// slides off the screen as in Firestorm, where a floater never leaves
+    /// the viewer. Aurora's own, off; the title bar's button still sends a
+    /// window outside.
+    pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -2380,7 +2389,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 49;
+const SETTINGS_VERSION: u32 = 50;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2870,6 +2879,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
+            windows_tear_off: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -4072,6 +4082,14 @@ impl Settings {
             // the one interface scale became two: the bars start where the
             // windows are, so nothing moves until one of them is changed
             self.bar_scale = self.ui_scale;
+        }
+        if self.settings_version < 50 && self.windows_stop_left && self.windows_stop_right && self.windows_stop_bottom {
+            // the three stops were on by default and every file saved them:
+            // a file still on that former default slides off the screen as
+            // Firestorm does, once; a stop chosen alone stays
+            self.windows_stop_left = false;
+            self.windows_stop_right = false;
+            self.windows_stop_bottom = false;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -6538,6 +6556,29 @@ mod tests {
         };
         lost = lost.sanitized();
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
+    }
+
+    /// Version 50: the three stops of the former default go, once.
+    #[test]
+    fn window_stops_kept_from_the_former_default_are_turned_off_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
+        let all = serde_json::json!({
+            "settings_version": 49,
+            "windows_stop_left": true,
+            "windows_stop_right": true,
+            "windows_stop_bottom": true,
+        });
+        let migrated = read(all.clone());
+        assert_eq!(stops(&migrated), (false, false, false));
+        assert!(!migrated.windows_tear_off);
+        // a stop chosen alone is the user's
+        let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
+        assert_eq!(stops(&read(one)), (false, true, false));
+        // chosen since: kept
+        let mut current = all;
+        current["settings_version"] = serde_json::json!(SETTINGS_VERSION);
+        assert_eq!(stops(&read(current)), (true, true, true));
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice

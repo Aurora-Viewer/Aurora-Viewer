@@ -398,6 +398,23 @@ pub(crate) fn window_edges(ctx: &egui::Context) -> Edges {
     ctx.data(|d| d.get_temp::<Edges>(edges_id())).unwrap_or_default()
 }
 
+fn tear_off_id() -> Id {
+    Id::unique("layout_window_tear_off")
+}
+
+/// Whether a title bar dragged past the viewer's edge sends its window
+/// outside, this frame (`Settings::windows_tear_off`): call it with
+/// `set_window_edges`.
+pub(crate) fn set_window_tear_off(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(tear_off_id(), on));
+}
+
+/// Whether a drag past the edge tears a window off (`set_window_tear_off`).
+/// A context without a policy keeps them inside, as Firestorm does.
+pub(crate) fn window_tear_off(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(tear_off_id())).unwrap_or(false)
+}
+
 /// Per-window exception to the edge stops, retaining the shared title grip.
 pub(crate) fn set_partial_outside(ctx: &egui::Context, id: Id, allowed: bool) {
     ctx.data_mut(|d| d.insert_temp(id.with("partial_outside"), allowed));

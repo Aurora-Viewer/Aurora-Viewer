@@ -7324,6 +7324,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 |---|---|
 | `AURORA_DEMO_WINDOWS=<mode>` | Collapse, move and restore of the inventory title bar |
 | `AURORA_DEMO_WINDOW_EDGES=<l\|r\|b…>` | Screen edges the windows may cross for the run |
+| `AURORA_DEMO_WINDOW_TEAR_OFF=1` | A title bar dragged past the viewer's edge sends its window outside, for the run |
 | `AURORA_DEMO_MINIMIZED=<mode>` | Minimized Conversations: short bar, unread outline, expanded by its toolbar button |
 | `AURORA_DEMO_SNAP=<mode>` | Window snapping: Alt attachment, free move, detachment, grouped move, resize |
 | `AURORA_DEMO_RESIZE=<mode>[,<window>]` | Resize marks of a window: corner or edge hovered, corner or edge dragged or swept in and out |
@@ -8651,7 +8652,7 @@ failure. Grid validation and any paid upload are performed by the human.
   ones, or far past the right, left or bottom edge, and release it there:
   with the islands the windows move over the whole screen, a title left
   under an island comes out below the top row (above the bottom one), and
-  by default every edge stops the window whole on the screen. Capture at
+  an edge whose stop is on keeps the window whole on the screen. Capture at
   `690,760` with `AURORA_FPS_LIMIT=60`.
 - **`AURORA_DEMO_WINDOW_EDGES=<l|r|b…>`**: the left (`l`), right (`r`) or
   bottom (`b`) edge lets the windows cross it for the run (Preferences ›
@@ -8659,6 +8660,11 @@ failure. Grid validation and any paid upload are performed by the human.
   `TITLE_GRIP` (96 points) of the title bar stays on screen, past the bottom
   the whole title bar. With `AURORA_DEMO_WINDOWS=reach-right` (`r`),
   `reach-left` (`l`) or `reach-down` (`b`).
+- **`AURORA_DEMO_WINDOW_TEAR_OFF=1`**: as Preferences › Interface, "Drag a
+  window outside the viewer's window", for the run, not saved: a window
+  whose title bar is dragged past the viewer's edge becomes a window of its
+  own outside the viewer's. Without it (the default, as in Firestorm) the
+  window slides off the screen and stays inside.
 - **`AURORA_DEMO_MINIMIZED=1|expand`**: double-clicks the real title bar of
   Conversations at frames 600–605; the window becomes a bar 200 points wide
   at most, outlined in the accent while messages are unread (the demo group
