@@ -1134,6 +1134,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
+| `AURORA_DEMO_VEHICLE=boating\|flying\|driving[,live]` | The vehicle instruments of that mode, on made-up figures or on the demo's world (see Details) |
 | `AURORA_DEMO_SECOND_CAMERA=face\|body\|back[,w,h]` | The second camera's window open on that framing, at that size (see Details) |
 | `AURORA_DEMO_CROSSHAIR=dot\|cross\|circle\|legacy\|off\|image:<file>` | The mouselook crosshair in that shape for the session (see Details) |
 | `AURORA_DEMO_MOUSELOOK_COMBAT=1` | Mouselook combat aids and target markers on for the session (see Details) |
@@ -1188,6 +1189,16 @@ when unfocused") is ignored during a screenshot.
   the yellow needle and the bearing under the compass follow. `mini`: the
   compact Compass (its layout saved as its Mini button would) opens at
   frame 650 and turns 1° to the right at 750.
+- **`AURORA_DEMO_VEHICLE=boating|flying|driving[,live]`**: the instruments
+  of that mode (wolf menu › Vehicles) over the plaza, on made-up figures
+  that move: a heeling boat over a shoal with another on a collision
+  course, a plane banking towards a hill, a drifting car. The saved choice
+  is not changed until the menu is used. With `live` they read the demo's
+  world: add `AURORA_DEMO_LINK=0,vehicle`, which drives our avatar about
+  from 4 s to 16 s. Look for tiles that do not overlap, each moved by a
+  drag, resized by its edges and hidden by its right-click menu; figures
+  inside their tile; red for shallow water, the land ahead and a collision
+  course.
 - **`AURORA_DEMO_SECOND_CAMERA=face|body|back`**: at frame 300, the second
   camera's window (View › Second camera) opens on that framing, the main
   camera staying behind our avatar (`second camera demo: Face` in the log,

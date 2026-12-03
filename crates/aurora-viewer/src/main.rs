@@ -152,6 +152,7 @@ mod ui_sound;
 mod uninstall;
 mod updater;
 mod url_scheme;
+mod vehicle_hud;
 mod voice;
 #[cfg(target_os = "linux")]
 mod wayland_queue;
