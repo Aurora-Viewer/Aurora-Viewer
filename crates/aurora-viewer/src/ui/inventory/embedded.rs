@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
+//   newview/llviewertexteditor.cpp, newview/llviewertexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inline inventory segments, following LLEmbeddedItemSegment and
 //! LLViewerTextEditor::handleDragAndDrop (Firestorm, LGPL 2.1).
 //! Each attachment occupies one character, so selection, undo and deletion
@@ -341,14 +356,15 @@ pub(super) fn editor(
                 id.with(("attachment", index)),
                 egui::Sense::click_and_drag(),
             );
-            // LLViewerTextEditor::handleMouseUp opens items on a single click.
-            if response.clicked() {
-                result.open = Some(marker);
-            }
             // handleHover begins a drag past the threshold. Only an object
             // has somewhere to go here: the world (dropObject).
-            if response.drag_started() && attachment.item.asset_type == 6 {
+            if super::drag::begins(ui, &response) && attachment.item.asset_type == 6 {
                 result.drag = Some(marker);
+            }
+            // LLViewerTextEditor::handleMouseUp opens items on a single
+            // click, never on the release of a drag.
+            if response.clicked() && !super::drag::dragged_this_press(ui.ctx()) {
+                result.open = Some(marker);
             }
             response
                 .clone()

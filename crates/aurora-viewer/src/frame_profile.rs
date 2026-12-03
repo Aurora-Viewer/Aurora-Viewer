@@ -438,6 +438,7 @@ struct Period {
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
+    gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
     /// g_weather in parts: shelter map, memories, wet ground, drops.
@@ -738,6 +739,7 @@ impl FrameProfile {
         p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
+        p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);
         }
@@ -1053,6 +1055,8 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
+    // DLSS frame generation's work, after the frame's and not in gpu
+    let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
     // the rest of g_effects, beside g_ssao and g_contact
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);

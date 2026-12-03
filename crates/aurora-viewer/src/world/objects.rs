@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawable.cpp, newview/lldrawable.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object store: every prim, mesh and avatar known to the viewer.
 
 use super::edit_echo::{SentEdits, Transform};
@@ -27,10 +43,16 @@ pub const CARRIED_LOCAL_ID: u32 = u32::MAX;
 /// Private namespace for render-only Blender attachments, never a grid handle.
 pub const PREVIEW_REGION: RegionHandle = u64::MAX;
 
+/// Parent chains longer than this are cut: a guard against malformed or
+/// cyclic data, not a real linkset depth (a linkset is flat).
+pub const MAX_PARENT_DEPTH: u8 = 16;
+
 /// Every texture entry of a prim in a `blinn_phong_faces` mask.
 #[cfg(test)]
 const ALL_TES: u64 = (1u64 << aurora_prim::te::MAX_TES) - 1;
 
+#[cfg(test)]
+mod identity_tests;
 mod local_appearance;
 pub use local_appearance::{LocalAppearance, LocalTextureSlot};
 mod local_duplicates;
@@ -60,6 +82,8 @@ pub struct RenderState {
     /// Texture handles held by this object (for refcounting).
     pub textures: Vec<Uuid>,
     pub needs_records: bool,
+    /// Only the Ignore Object bit of existing draw records needs an update.
+    pub click_pick_dirty: bool,
     pub lod: u8,
     pub last_lod_check: u32,
     /// World bounds (render space): center, radius.
@@ -351,6 +375,15 @@ impl Object {
         })
     }
 
+    /// Only Ignore Object is part of the GPU face records.
+    pub fn set_click_action(&mut self, action: u8) {
+        let ignore = crate::interaction::code::IGNORE;
+        if (self.click_action == ignore) != (action == ignore) {
+            self.render.click_pick_dirty = true;
+        }
+        self.click_action = action;
+    }
+
     pub fn apply_full(&mut self, mut u: ObjectUpdate) {
         // Like LLViewerObject::processUpdateMessage
         // (indra/newview/llviewerobject.cpp), retain an existing flexi
@@ -406,7 +439,7 @@ impl Object {
         self.parent_id = u.parent_id;
         self.pcode = u.pcode;
         self.state = u.state;
-        self.click_action = u.click_action;
+        self.set_click_action(u.click_action);
         self.position = u.position;
         self.rotation = u.rotation;
         self.scale = u.scale;
@@ -765,6 +798,8 @@ pub struct ObjectStore {
     pub killed: Vec<Vec<usize>>,
     /// Keys changed without the object being removed (`take_rekeyed`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
+    /// Local ids taken from the object that had them (`displace`).
+    displaced: u32,
     /// Objects changed since the scene last took them, each once.
     touched: ChangeFeed,
     /// By slot: a new object the scene has not synced yet.
@@ -821,6 +856,23 @@ struct HeldPose {
 }
 
 impl ObjectStore {
+    /// At exit: lets go of every object without freeing it, as the system
+    /// takes the memory back when the process ends. Freeing tens of
+    /// thousands of objects one block at a time took up to half a minute
+    /// after a long session (memory Windows had moved out to disk is read
+    /// back to be freed), with the window no longer answering (#2894,
+    /// #3612). Objects save nothing when dropped.
+    pub(crate) fn leak_at_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.slots));
+        std::mem::forget(std::mem::take(&mut self.graveyard));
+        std::mem::forget(std::mem::take(&mut self.by_key));
+        std::mem::forget(std::mem::take(&mut self.by_uuid));
+        std::mem::forget(std::mem::take(&mut self.children));
+        self.free.clear();
+        self.removed_slots.clear();
+        self.count = 0;
+    }
+
     /// The whole prim in Blinn-Phong (the tests' shorthand; the Texture tab
     /// uses `set_blinn_phong_faces` with the faces it edits).
     #[cfg(test)]
@@ -1215,7 +1267,7 @@ impl ObjectStore {
     /// avatar or a link of the chain is unknown.
     fn seat_root(&self, avatar: &Object) -> Option<usize> {
         let mut idx = self.parent_of(avatar)?;
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let o = self.get(idx)?;
             if o.is_avatar() {
                 return None;
@@ -1656,6 +1708,46 @@ impl ObjectStore {
         );
     }
 
+    /// `id` comes under a local id another object has: that one stays, with
+    /// what hangs from it, under a key of the store's own until its region
+    /// sends it again. LLViewerObjectList::processObjectUpdate
+    /// (indra/newview/llviewerobjectlist.cpp) finds an object by its UUID
+    /// and only gives it the local id (`setUUIDAndLocal`): who had it before
+    /// is left alone. An avatar would otherwise take the other's place and
+    /// what it wore, and lose its own (issue #1858).
+    fn displace(&mut self, key: ObjKey, id: &Uuid) {
+        let Some(idx) = self.by_key.get(&key).copied() else {
+            return;
+        };
+        let Some(old) = self.get(idx).filter(|o| !id.is_nil() && o.full_id != *id).map(|o| o.full_id) else {
+            return;
+        };
+        let hanging = self.children_of(&key).len();
+        self.displaced += 1;
+        // (below CARRIED_LOCAL_ID, as many as the session needs)
+        let local_id = CARRIED_LOCAL_ID.wrapping_sub(self.displaced);
+        self.rekey(
+            idx,
+            ObjKey {
+                region: key.region,
+                local_id,
+            },
+        );
+        // (one line each at first: a region may renumber thousands)
+        if self.displaced <= 200 {
+            log::info!(
+                "object {old} loses local id {} to {id} ({hanging} hang from it), {} so far",
+                key.local_id,
+                self.displaced
+            );
+        }
+    }
+
+    /// Objects whose local id another one took (`displace`).
+    pub fn displaced(&self) -> u32 {
+        self.displaced
+    }
+
     /// Insert or update from a full update. Returns the slot index.
     #[cfg(test)]
     pub fn upsert(&mut self, region: RegionHandle, u: ObjectUpdate) -> usize {
@@ -1668,11 +1760,11 @@ impl ObjectStore {
             region,
             local_id: u.local_id,
         };
+        self.displace(key, &u.full_id);
         if let Some(&idx) = self.by_key.get(&key) {
             let parent_changed = self
                 .get(idx)
                 .is_some_and(|o| o.parent_id != u.parent_id || o.parent_region != region);
-            let old_uuid = self.get(idx).map(|o| o.full_id);
             if parent_changed {
                 self.unlink(idx);
             }
@@ -1680,16 +1772,8 @@ impl ObjectStore {
             if parent_changed {
                 self.link(idx);
             }
-            let new_uuid = self.get(idx).map(|o| o.full_id);
-            if let (Some(old), Some(new)) = (old_uuid, new_uuid)
-                && old != new
-            {
-                self.by_uuid.remove(&old);
-                self.blinn_phong_previews.remove(&old);
-                self.by_uuid.insert(new, idx);
-            }
             self.touch(idx);
-            self.apply_local_duplicates(idx, old_uuid != new_uuid);
+            self.apply_local_duplicates(idx, false);
             return idx;
         }
         // The same UUID under another key: the simulator renumbered it, or
@@ -1965,7 +2049,7 @@ impl ObjectStore {
     /// The root of the linkset of `idx`: the prim whose parent is an avatar
     /// (an attachment) or nothing.
     pub fn linkset_root(&self, mut idx: usize) -> usize {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(parent) = self.get(idx).and_then(|o| self.parent_of(o)) else {
                 break;
             };
@@ -1980,7 +2064,7 @@ impl ObjectStore {
     /// A prim of a linkset worn on a HUD point (31–38). The simulator only
     /// sends the HUDs of our own avatar.
     pub fn worn_on_hud(&self, mut idx: usize) -> bool {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(o) = self.get(idx) else {
                 return false;
             };
@@ -2062,8 +2146,10 @@ mod tests {
         assert!(object.visual_scale_at(half).abs_diff_eq(size * 0.15, 1e-5));
         assert_eq!(object.scale, Vec3::splat(2.0));
         update.full_id = Uuid::new_v4();
-        objects.upsert_at(1, update, Some(half), half);
-        assert!(objects.get(index).expect("new object").render.local_fit.is_none());
+        let other = objects.upsert_at(1, update, Some(half), half);
+        assert!(objects.get(other).expect("new object").render.local_fit.is_none());
+        // (the anchor lost its local id, not what it shows)
+        assert_eq!(objects.get(index).expect("anchor").render.local_fit, Some(size));
     }
 
     fn anim(mode: u8, rate: f32) -> TextureAnim {
@@ -2079,6 +2165,26 @@ mod tests {
     }
 
     const SMOOTH_ON: u8 = TextureAnim::ON | TextureAnim::SMOOTH | TextureAnim::LOOP;
+
+    #[test]
+    fn only_entering_or_leaving_ignore_invalidates_click_draw_records() {
+        use crate::interaction::code::{BUY, IGNORE, TOUCH};
+        let mut update = update(1, PRIM, "");
+        update.click_action = TOUCH;
+        let mut object = Object::from_update(1, update.clone());
+        object.material_dirty = false;
+        for (action, dirty) in [(BUY, false), (IGNORE, true), (IGNORE, false), (TOUCH, true)] {
+            object.render.click_pick_dirty = false;
+            object.set_click_action(action);
+            assert_eq!(object.render.click_pick_dirty, dirty);
+            assert!(!object.material_dirty);
+        }
+        update.click_action = IGNORE;
+        object.render.click_pick_dirty = false;
+        object.apply_full(update);
+        assert!(object.render.click_pick_dirty);
+        assert!(!object.material_dirty);
+    }
 
     #[test]
     fn full_update_with_empty_name_values_keeps_previous() {
@@ -2135,7 +2241,7 @@ mod tests {
         assert_eq!(avatar.foot_plane, Some(plane * 2.0));
     }
 
-    fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
+    pub(super) fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
         ObjectUpdate {
             local_id,
             full_id: Uuid::from_u128(local_id as u128),

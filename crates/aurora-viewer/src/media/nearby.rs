@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelnearbymedia.cpp, newview/llpanelnearbymedia.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The nearby media list: every media around (the parcel's, and the media
 //! on each prim face), what the panel under the top bar's media button
 //! shows and changes.

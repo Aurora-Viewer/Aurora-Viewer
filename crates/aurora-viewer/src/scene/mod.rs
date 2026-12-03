@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, llmath/llvolumemgr.cpp,
+//   llmath/v4color.cpp, llprimitive/llmaterial.cpp, llprimitive/llmaterial.h,
+//   llprimitive/llprimitive.h, llprimitive/material_codes.h,
+//   llrender/llglstates.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/llagent.cpp, newview/llagent.h, newview/lldrawable.cpp,
+//   newview/lldrawable.h, newview/lldrawpool.h, newview/lldrawpoolalpha.cpp,
+//   newview/lldrawpoolalpha.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/lldrawpooltree.cpp,
+//   newview/lldrawpooltree.h, newview/llface.cpp, newview/llface.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llspatialpartition.cpp, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewerdisplay.cpp,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertexture.cpp,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
+//   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/pipeline.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! GPU scene synchronisation: geometry cache, per-face draw records,
 //! texture/mesh/material streaming, culling and draw-list building.
 
@@ -107,7 +146,7 @@ use crate::world::terrain::{self, CHUNK_CELLS, Composition};
 use aurora_net::NetClient;
 use aurora_prim::te::TextureFace;
 use aurora_render::gpu_cull::{CullFace, CullObject, FACE_FIRST, GpuCullView, NO_OBJECT, avatar_state, object_flags};
-use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, Renderer, ShadowCaster, flags};
+use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, OutlinePrims, Renderer, ShadowCaster, flags};
 use avatar::AvatarLibrary;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use jobs::{AlphaKind, JobResult, Jobs};
@@ -386,6 +425,9 @@ pub struct FaceDraw {
     pub rez_glow: bool,
     /// Part of a system avatar body: its pass follows the avatar pool.
     pub system: Option<SystemPart>,
+    /// Face of a rigged mesh: its layer rank follows its pass
+    /// (`rigged_layer_rank`). None: any other face.
+    pub layer: Option<RiggedLayer>,
     pub first_person_hidden: bool,
 }
 
@@ -531,6 +573,46 @@ impl ObjGpu {
             self.posed_sphere.unwrap_or((self.center, 2.5))
         } else {
             self.wide.unwrap_or((self.center, self.radius))
+        }
+    }
+
+    fn collect_outline(
+        &self,
+        root: bool,
+        occlude: bool,
+        solid: &mut Vec<DrawCmd>,
+        prims: &mut OutlinePrims,
+        draws: impl Iterator<Item = DrawCmd>,
+    ) {
+        if !occlude
+            || self.faces.iter().any(|f| {
+                matches!(f.pass, Pass::Blend | Pass::Hidden) || (matches!(f.pass, Pass::Mask | Pass::MaskTwoSided) && f.te_alpha < 0.004)
+            })
+        {
+            // Posed or shader-deformed geometry can extend beyond its CPU
+            // culling sphere. Let such a prim have its own viewport.
+            let bounds = if self.rigged
+                || self.is_avatar
+                || self.anchor.is_some()
+                || matches!(
+                    self.geom,
+                    Some(GeomKey::Flexible { .. } | GeomKey::Tree { .. } | GeomKey::Grass { .. })
+                ) {
+                [0.0; 4]
+            } else {
+                // A rezzed, previously skinned mesh may undo a bind transform
+                // that shears the model. sqrt(3) times the longest column is
+                // an upper bound on the stretch of any such transform.
+                let radius = if matches!(self.geom, Some(GeomKey::Mesh { .. })) {
+                    self.radius * 3.0_f32.sqrt()
+                } else {
+                    self.radius
+                };
+                self.center.extend(radius).to_array()
+            };
+            prims.push(root, bounds, draws);
+        } else {
+            solid.extend(draws);
         }
     }
 
@@ -982,6 +1064,10 @@ pub struct Scene {
     /// and what it wears go to `part_faces`, the part kept on its skinned
     /// faces by the frame's `part_joints`.
     pub poser_part: Option<usize>,
+    /// LiveMesh's Fit lab clipping map: the avatars it is drawn on (object
+    /// indices) and the garments' objects; their faces go to `fit_garment`
+    /// and the other skinned faces of those avatars to `fit_body`.
+    pub fit_clip: Option<(HashSet<usize>, HashSet<usize>)>,
     /// Whether the last lists drew any of that avatar's skinned faces (its
     /// body or a rigged mesh): without, the poser keeps the bone outline.
     pub poser_part_skinned: bool,
@@ -1028,6 +1114,8 @@ pub struct Scene {
     /// Bounds of the objects for the hover search, and its kept answer
     /// (hover.rs).
     pick: hover::PickIndex,
+    /// Drawn world volumes with the Ignore Object click action.
+    ignored_draws: FastSet<usize>,
     pub hover: hover::HoverCache,
     /// Our own HUD objects with a geometry, in index order, as
     /// `build_huds` found them for the HUD view of the frame: what a HUD
@@ -1077,16 +1165,18 @@ pub struct Scene {
     /// When the objects a move of their own holds out of the rain's shelter
     /// map come back into it (shelter_hold.rs).
     shelter_holds: shelter_hold::Holds,
-    /// Build tools: selected mesh / sculpted objects drawn as wireframes
-    /// (object index -> root color).
+    /// Detailed Build selection: draw each prim's mesh as a wireframe
+    /// (object index -> root colour).
     pub selection_wire: HashMap<usize, bool>,
+    /// Apply world or HUD scene depth to Build's object highlights.
+    selection_occlusion: bool,
+    /// Outlined prims, including invisible faces (object index -> root color).
+    pub selection_contours: HashMap<usize, bool>,
     /// Four cached levels held only for the mesh currently being inspected.
     inspected_mesh: Option<Uuid>,
     /// Temporary build-tool overrides, never saved or sent to the simulator.
     mesh_lod_overrides: HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: HashMap<crate::world::objects::ObjKey, mesh_inspection::LodReset>,
-    /// Selected prims whose deformed silhouette is prepared with their mesh.
-    pub selection_silhouettes: HashSet<usize>,
     /// Selected texture-entry bits for each prim; all 45 TE slots must fit.
     pub selection_faces: HashMap<usize, u64>,
     /// The faces of `selection_faces` picked in the build tool's Select face
@@ -1102,6 +1192,9 @@ pub struct Scene {
     /// When each skeleton was last posed (an impostor keeps its pose
     /// between pictures).
     posed_at: FastMap<Uuid, Instant>,
+    /// Skeletons another view shows moving (Inspect's 3D): posed every frame,
+    /// however far they are.
+    pub watched: HashSet<Uuid>,
     /// The skeletons posed in this frame, by object index.
     posed_now: FastSet<usize>,
     /// AURORA_SYNC_CHECK: impostor pictures taken, and those taken with a
@@ -1221,7 +1314,8 @@ pub struct Scene {
     pub landmark_results: Vec<aurora_net::FetchResult>,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
-    /// Palette slots handed out since the last upload: their first pose is
+    /// Palette slots handed out since the last upload (a slot of movers
+    /// stays until `palettes` holds it, anchors.rs): their first pose is
     /// also their previous one (`Renderer::seed_palette_slots`).
     palette_fresh: Vec<usize>,
     palette_count: u32,
@@ -1510,17 +1604,67 @@ fn tex_anim_record(
 /// showing bands of the body through a layer, bands that moved with every
 /// rebuild (the transparency overlay's Ctrl+Alt+T rebuilds them all).
 ///
-/// The Legacy Viewer draws a layer whole and in a lasting order, sorted by
-/// skin, material and texture (CompareBatchBreakerRigged,
-/// indra/newview/llvovolume.cpp). Here the skin (a face showing a bake)
-/// stays at rank 0 and every other face of an object takes one rank of 1 to
-/// `LAYER_RANK_MAX`, chosen from its id: a layer covers the skin it lies on,
-/// and two layers that lie on each other keep the same winner everywhere.
-fn rigged_layer_rank(skin_face: bool, object: &Uuid) -> u32 {
-    if skin_face {
-        return 0;
+/// The Legacy Viewer draws the opaque faces first, then the masked ones,
+/// then the blended ones (the pool order of indra/newview/lldrawpool.h), each
+/// at the depth of what is already there (LLGLDepthTest's GL_LEQUAL,
+/// indra/llrender/llglstates.h; the rigged blended faces in
+/// LLDrawPoolAlpha::forwardRender(true), indra/newview/lldrawpoolalpha.cpp):
+/// a masked face lying on an opaque one shows over it, a blended face over
+/// both, whether it shows a bake or not. Inside a pass it draws a layer
+/// whole and in a lasting order, sorted by skin, material and texture
+/// (CompareBatchBreakerRigged, indra/newview/llvovolume.cpp).
+///
+/// The rank follows the passes: 0 the skin (a face showing a bake) drawn
+/// opaque or masked, 1..=2 the opaque layers, 3..=4 the masked ones, 5 the
+/// skin drawn blended, 6..=7 the blended layers. An aux or universal channel
+/// of an add-on (#3461), blended over the add-on's own opaque skin, comes
+/// over it; so does a masked or blended pattern over an opaque coat (#3654).
+/// Inside a pass, the object's id picks the rank (`RiggedLayer::tie`): two
+/// layers that lie on each other keep the same winner everywhere.
+///
+/// One difference is kept: a masked skin stays under an opaque layer lying
+/// on it (#3054), where the Legacy Viewer's later masked pass would show the
+/// skin through the layer.
+fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
+    let tie = u32::from(layer.tie);
+    match pass {
+        Pass::Blend if layer.skin => 5,
+        Pass::Blend => 6 + tie,
+        _ if layer.skin => 0,
+        Pass::Mask | Pass::MaskTwoSided => 3 + tie,
+        Pass::Opaque | Pass::OpaqueTwoSided | Pass::Hidden => 1 + tie,
     }
-    1 + (object.as_u128() % u128::from(flags::LAYER_RANK_MAX)) as u32
+}
+
+/// What the rank of a rigged face is made of (`rigged_layer_rank`), kept on
+/// the face: its pass is only known once its texture's alpha is
+/// (`finish_faces`, `reclassify_slots`), and changes when it arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RiggedLayer {
+    /// The face shows a bake.
+    pub skin: bool,
+    /// 0 or 1, from the object's id: which of the two ranks of its pass.
+    pub tie: u8,
+}
+
+impl RiggedLayer {
+    pub fn new(skin: bool, object: &Uuid) -> Self {
+        Self {
+            skin,
+            tie: (object.as_u128() % 2) as u8,
+        }
+    }
+}
+
+/// Layer rank to write on a face's record once its pass is known: a rigged
+/// face's (`rigged_layer_rank`), or a blended face's of an object that is
+/// neither rigged nor a HUD (`stacked_layer_rank`); `None` leaves the record
+/// as it is (a HUD, a rigged object's face without a layer).
+fn face_layer_rank(f: &FaceDraw, object_auto_mask: bool) -> Option<u32> {
+    match f.layer {
+        Some(layer) => Some(rigged_layer_rank(layer, f.pass)),
+        None => object_auto_mask.then(|| stacked_layer_rank(f.pass, f.te_index)),
+    }
 }
 
 /// Layer rank of a face of an object that is neither rigged nor a HUD
@@ -1568,6 +1712,22 @@ fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
 }
 
 impl Scene {
+    /// At exit, as `ObjectStore::leak_at_exit`: lets go of what a long
+    /// session gathers without freeing it block by block on the main thread
+    /// (during the session these go to the trash thread, #3081). The
+    /// geometries (`GpuGeom`: arena offsets, bounds and the picking copies of
+    /// every resident mesh) and the per-object draw lists are plain memory,
+    /// and the mesh and texture streamers' byte caches too. What holds a GPU
+    /// staging chunk is left to drop normally (the geometries waiting for
+    /// their copy, the uploads, the staging pool): forgetting one would keep
+    /// the device alive while the process ends.
+    pub(crate) fn leak_at_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.geoms));
+        std::mem::forget(std::mem::take(&mut self.gpu));
+        self.meshes.leak_at_exit();
+        self.textures.leak_at_exit();
+    }
+
     /// LLViewHighlightTransparent / LLPipeline::rebuildDrawInfo: invisible
     /// faces need temporary records while the transparency overlay is on.
     /// See indra/newview/llviewermenu.cpp and pipeline.cpp (LGPL 2.1).
@@ -1646,23 +1806,35 @@ impl Scene {
         }
     }
 
-    /// Invisible selected meshes need records for their wireframe, including
-    /// while dragging. They retain Pass::Hidden in all ordinary world passes.
-    pub fn set_wire_selection(&mut self, world: &mut World, selected: HashMap<usize, bool>) {
-        if self.selection_wire == selected {
+    /// Either object highlight needs records even for fully transparent faces.
+    /// Switching styles reuses those records, still hidden in ordinary passes.
+    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>, occlude: bool) {
+        self.selection_occlusion = occlude;
+        if self.selection_wire == wire && self.selection_contours == contours {
             return;
         }
-        for &idx in self.selection_wire.keys().chain(selected.keys()) {
-            let changed = self.selection_wire.contains_key(&idx) != selected.contains_key(&idx);
-            if changed
+        let removed = self
+            .selection_wire
+            .keys()
+            .chain(self.selection_contours.keys())
+            .filter(|&idx| !wire.contains_key(idx) && !contours.contains_key(idx));
+        let added = wire
+            .keys()
+            .chain(contours.keys())
+            .filter(|&idx| !self.selection_wire.contains_key(idx) && !self.selection_contours.contains_key(idx));
+        for &idx in removed.chain(added) {
+            if world
+                .objects
+                .get(idx)
+                .is_some_and(|o| (0..aurora_prim::te::MAX_TES).any(|face| te_invisible(o, face)))
                 && let Some(object) = world.objects.get_mut(idx)
-                && (0..aurora_prim::te::MAX_TES).any(|face| te_invisible(object, face))
             {
                 object.material_dirty = true;
                 object.render.needs_records = true;
             }
         }
-        self.selection_wire = selected;
+        self.selection_wire = wire;
+        self.selection_contours = contours;
     }
 
     /// Invisible selected faces get temporary records for their overlay only.
@@ -1806,6 +1978,7 @@ impl Scene {
             held_at: None,
             photo_marks: Default::default(),
             poser_part: None,
+            fit_clip: None,
             poser_part_skinned: false,
             give_marks: Default::default(),
             rlva_silhouettes: Default::default(),
@@ -1828,6 +2001,7 @@ impl Scene {
             sync_budget: std::time::Duration::from_millis(1),
             geom_trash: Default::default(),
             pick: Default::default(),
+            ignored_draws: Default::default(),
             hover: Default::default(),
             hud_own: Vec::new(),
             exact_tests: Default::default(),
@@ -1847,10 +2021,11 @@ impl Scene {
             mirror_objects: Default::default(),
             shelter_holds: Default::default(),
             selection_wire: Default::default(),
+            selection_occlusion: false,
+            selection_contours: Default::default(),
             inspected_mesh: None,
             mesh_lod_overrides: HashMap::new(),
             mesh_lod_resets: HashMap::new(),
-            selection_silhouettes: Default::default(),
             selection_faces: Default::default(),
             pattern_faces: Default::default(),
             face_pattern: Default::default(),
@@ -1865,6 +2040,7 @@ impl Scene {
             impostors: Default::default(),
             far_avatars: Default::default(),
             posed_at: Default::default(),
+            watched: HashSet::new(),
             posed_now: Default::default(),
             picture_check: (0, 0, None),
             loading: Default::default(),
@@ -2396,8 +2572,31 @@ impl Scene {
 
     // ------------------------------------------------------------ objects
 
+    /// Changing a click action leaves geometry, textures and draw lists intact.
+    fn update_click_records(&mut self, records: &mut aurora_render::arena::RecordStore, idx: usize, action: u8) {
+        let g = &self.gpu[idx];
+        if g.hud || g.is_avatar || g.faces.is_empty() {
+            return;
+        }
+        let ignored = action == crate::interaction::code::IGNORE;
+        let changed = if ignored {
+            self.ignored_draws.insert(idx)
+        } else {
+            self.ignored_draws.remove(&idx)
+        };
+        if changed {
+            for face in &g.faces {
+                if let Some(mut rec) = records.get(face.record).copied() {
+                    rec.set_ignore_object_pick(ignored);
+                    records.set(face.record, rec);
+                }
+            }
+        }
+    }
+
     /// Free the draw records of an object's faces.
     fn drop_faces(&mut self, renderer: &mut Renderer, idx: usize, g: &mut ObjGpu) {
+        self.ignored_draws.remove(&idx);
         for f in g.faces.drain(..) {
             renderer.records.free(f.record);
             self.slot_users.remove(&(f.base_slot, idx as u32));
@@ -2503,6 +2702,20 @@ impl Scene {
         renderer.cull.objects.set(i, CullObject::NONE);
     }
 
+    /// Slots whose texels the renderer could not stage (app/lost_textures.rs):
+    /// the streamer's textures and the scene's own are sent again. Returns
+    /// the slots none of them holds; the streamer's and the snow detail's
+    /// sent again that video memory refused a layer for go to `refused`.
+    pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
+        let mut left = self.textures.send_again(slots, renderer, refused);
+        // (each of these holds two slots, lost together or not)
+        self.banlines.texture_lost(&mut left, renderer);
+        self.snow_detail.texture_lost(&mut left, renderer, refused);
+        self.spinning_cat.texture_lost(&mut left, renderer);
+        left.retain(|&slot| !self.land_overlays.texture_lost(slot));
+        left
+    }
+
     /// Release everything (logout / teleport cleanup).
     pub fn clear(&mut self, renderer: &mut Renderer) {
         self.remote_soles = Default::default();
@@ -2550,6 +2763,7 @@ impl Scene {
         self.sets.clear();
         self.anchors.clear();
         self.hud_roots.clear();
+        self.selection_contours.clear();
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.palette_slots.clear();
@@ -2577,6 +2791,9 @@ impl Scene {
         for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
             self.textures.release(&id);
         }
+        // the snow's own textures, made again on the new renderer (`clear`
+        // keeps them: a logout or a teleport keeps the renderer)
+        self.snow_detail.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -2976,8 +3193,11 @@ impl Scene {
         let iso = &world.photo_isolation;
         let types = self.hidden_types;
         // (hidden, unseen); a HUD is no rendering type: it stays
+        let preview = world.ao_preview().is_some();
         let left_out = |idx: usize, hud: bool| {
-            if !hud && types.hides_object(world, idx) {
+            // the AO preview's skeleton (world/ao_preview.rs): posed for the
+            // preview's stage, drawn nowhere
+            if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
                 return (true, false);
             }
             match isolate::object_view(world, idx) {
@@ -3007,7 +3227,7 @@ impl Scene {
                     renderer.cull.objects.set(idx, g.cull_object(idx));
                 }
             }
-        } else if iso.hides() || types.any_object() || world.avatar_studio {
+        } else if iso.hides() || types.any_object() || world.avatar_studio || preview {
             for &idx in synced {
                 if let Some(g) = self.gpu.get_mut(idx) {
                     (g.hidden, g.unseen) = left_out(idx, g.hud);
@@ -3251,6 +3471,11 @@ impl Scene {
             }
             let rigged = self.gpu.get(idx).is_some_and(|g| g.moves_with_skeleton());
             self.sets.touched(&world.objects, agent, idx, rigged);
+            if let Some(object) = world.objects.get_mut_untracked(idx)
+                && std::mem::take(&mut object.render.click_pick_dirty)
+            {
+                self.update_click_records(&mut renderer.records, idx, object.click_action);
+            }
             // (its click action or flags may have changed)
             self.pick.changed(idx);
         }
@@ -3625,10 +3850,7 @@ impl Scene {
                     // Aurora Weather's foliage, set or cleared with the slot's
                     // verdict (a reused slot's new texture may not be leaves)
                     let leafy = leafy_slot(foliage, alpha, slot);
-                    let foliage_changed = renderer
-                        .records
-                        .get(f.record)
-                        .is_some_and(|r| (r.flags[3] & flags::FOLIAGE != 0) != leafy);
+                    let foliage_changed = renderer.records.get(f.record).is_some_and(|r| r.foliage() != leafy);
                     if pass == f.pass && pool == f.glow_pool && !foliage_changed {
                         continue;
                     }
@@ -3639,16 +3861,17 @@ impl Scene {
                     let mode = f.record_flags();
                     let mode_changed = before != mode;
                     let (record, face) = (f.record, cull_face(f, idx, fi == 0));
-                    // (`object_auto_mask`: neither rigged nor a HUD, the
-                    // objects whose blended faces take a rank of their own)
-                    if (mode_changed || object_auto_mask || foliage_changed)
+                    // (a rank follows the pass: a rigged face's, and a
+                    // blended face's of an object neither rigged nor a HUD)
+                    let rank = face_layer_rank(f, object_auto_mask);
+                    if (mode_changed || rank.is_some() || foliage_changed)
                         && let Some(mut r) = renderer.records.get(record).copied()
                     {
                         r.flags[0] = (r.flags[0] & !(flags::ALPHA_BLEND | flags::ALPHA_MASK)) | mode;
-                        if object_auto_mask {
-                            r.set_layer_rank(stacked_layer_rank(pass, f.te_index));
+                        if let Some(rank) = rank {
+                            r.set_layer_rank(rank);
                         }
-                        r.flags[3] = (r.flags[3] & !flags::FOLIAGE) | if leafy { flags::FOLIAGE } else { 0 };
+                        r.set_foliage(leafy);
                         renderer.records.set(record, r);
                     }
                     renderer.records.set_face(record, face);
@@ -3694,22 +3917,18 @@ impl Scene {
             f.pass = pass;
             f.glow_pool = pool;
             let mode = f.record_flags();
-            // (`object_auto_mask`: neither rigged nor a HUD)
-            let rank = if object_auto_mask {
-                stacked_layer_rank(pass, f.te_index)
-            } else {
-                0
-            };
+            // (a new record has rank 0: only another one is written)
+            let rank = face_layer_rank(f, object_auto_mask).filter(|&rank| rank != 0);
             let leafy = leafy_slot(foliage, alpha, f.base_slot);
-            if (mode != 0 || rank != 0 || leafy)
+            if (mode != 0 || rank.is_some() || leafy)
                 && let Some(mut r) = renderer.records.get(f.record).copied()
             {
                 r.flags[0] = (r.flags[0] & !(flags::ALPHA_BLEND | flags::ALPHA_MASK)) | mode;
-                if object_auto_mask {
+                if let Some(rank) = rank {
                     r.set_layer_rank(rank);
                 }
                 if leafy {
-                    r.flags[3] |= flags::FOLIAGE;
+                    r.set_foliage(true);
                 }
                 renderer.records.set(f.record, r);
             }
@@ -4318,6 +4537,7 @@ impl Scene {
         let old_tex: Vec<Uuid> = std::mem::take(&mut g.tex_ids);
         g.material_ids.clear();
         let wearer = Self::wearer_avatar(world, idx);
+        let ignored = !g.hud && o.click_action == crate::interaction::code::IGNORE;
         let bake_wearer = Self::bake_wearer(world, idx, g.hud);
         let rigged_owner = match g.geom {
             Some(GeomKey::Mesh { id, .. }) => match self.meshes.meta(&id).and_then(|m| m.skin).filter(|s| !s.joint_names.is_empty()) {
@@ -4330,6 +4550,7 @@ impl Scene {
         };
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
+        let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains_key(&idx);
         // a Linden plant: its species texture, alpha-tested at 0.5, whatever
         // its texture entry says
         let plant = plants::plant_face(o);
@@ -4351,7 +4572,7 @@ impl Scene {
                 && self.debug_alpha.is_none()
                 && !self.pass_view
                 && !self.beacon_highlights.contains(&idx)
-                && !self.selection_wire.contains_key(&idx)
+                && !selected_object
                 && selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) == 0
             {
                 // fully transparent face: LL registers it as PASS_ALPHA_INVISIBLE,
@@ -4361,6 +4582,7 @@ impl Scene {
             let mut rec = te_record_base(model, &tf);
             // the OIT tie-break: the object's id and this face
             rec.identity[0] = aurora_render::oit_tie(*o.full_id.as_bytes(), fi as u32);
+            rec.identity[1] = idx as u32 + 1;
             // Linden plants cut at 0.5, not the 0.33 of other faces without a
             // material (LLDrawPoolTree, setMinimumAlpha(0.5))
             if plant.is_some() {
@@ -4368,7 +4590,7 @@ impl Scene {
             }
             // a Linden tree is always foliage (Aurora Weather's leaves)
             if o.is_tree() {
-                rec.flags[3] |= flags::FOLIAGE;
+                rec.set_foliage(true);
             }
             // LLVOVolume: prims of the "light" material are fullbright
             if o.prim_material == LL_MCODE_LIGHT {
@@ -4514,7 +4736,8 @@ impl Scene {
                     legacy_glare = gloss > 0.0 || env > 0.0;
                     rec.spec_color = [lin(spec_rgb[0]), lin(spec_rgb[1]), lin(spec_rgb[2]), 1.0];
                     rec.params[3] = lm.alpha_cutoff as f32 / 255.0;
-                    if lm.diffuse_alpha_mode == legacy_mat::alpha_mode::EMISSIVE {
+                    // (the alpha `classify` reads too, so flag and pass agree)
+                    if emissive_mask_applies(lm.diffuse_alpha_mode, rec.base_color[3]) {
                         rec.flags[0] |= flags::EMISSIVE_MASK;
                     }
                     legacy_alpha = Some(lm.diffuse_alpha_mode);
@@ -4611,8 +4834,15 @@ impl Scene {
                 }
             }
             rec.set_hud_zoom(hud_zoom);
+            rec.set_ignore_object_pick(ignored);
             if !g.hud {
                 rec.flags[3] |= flags::OBJECT_MASK_PICK;
+            }
+            // Alt-focus keeps an emissive mask's clear texels whatever the
+            // face's alpha, also where EMISSIVE_MASK is dropped above
+            // (LLVOVolume::lineSegmentIntersect's `ignore_alpha`).
+            if legacy_alpha == Some(legacy_mat::alpha_mode::EMISSIVE) {
+                rec.flags[3] |= flags::PICK_IGNORES_ALPHA;
             }
             rec.set_world_blend_pick(
                 !g.hud
@@ -4620,9 +4850,6 @@ impl Scene {
                     && matches!(pbr_alpha, None | Some(1))
                     && matches!(legacy_alpha, None | Some(legacy_mat::alpha_mode::BLEND)),
             );
-            if rigged {
-                rec.set_layer_rank(rigged_layer_rank(skin_face, &o.full_id));
-            }
             rec.set_anchor(anchor.map(|a| a.matrix));
             let record = renderer.records.alloc(rec);
             g.faces.push(FaceDraw {
@@ -4650,6 +4877,8 @@ impl Scene {
                 glow_pool: false,
                 rez_glow: false,
                 system: None,
+                // (its rank is written once its pass is known, finish_faces)
+                layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
                 first_person_hidden: false,
             });
         }
@@ -4663,6 +4892,9 @@ impl Scene {
         // just bound so the first classify already skips auto-Mask.
         let object_auto_mask = rigged_owner.is_none() && !g.hud;
         self.finish_faces(renderer, idx, &mut g, object_auto_mask);
+        if ignored && !g.faces.is_empty() {
+            self.ignored_draws.insert(idx);
+        }
         self.gpu[idx] = g;
     }
 
@@ -4721,7 +4953,7 @@ impl Scene {
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
-        for _ in 0..16 {
+        for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
                 return false;
             };
@@ -4765,7 +4997,7 @@ impl Scene {
     }
 
     fn wearer_avatar(world: &World, mut idx: usize) -> Option<(Uuid, usize)> {
-        for _ in 0..16 {
+        for _ in 0..sync_sets::MAX_DEPTH {
             let o = world.objects.get(idx)?;
             if o.is_avatar() {
                 return Some((o.full_id, idx));
@@ -5058,6 +5290,7 @@ impl Scene {
                     glow_pool: false,
                     rez_glow: false,
                     system: Some(SystemPart::of(part.name)),
+                    layer: None,
                     first_person_hidden: matches!(part.name, "head" | "hair" | "eyelashes" | "eye_left" | "eye_right"),
                 });
             }
@@ -5140,6 +5373,7 @@ impl Scene {
     pub fn build_lists(&mut self, renderer: &mut Renderer, view: &CullView, shadows: bool) {
         let t0 = Instant::now();
         self.lists.clear();
+        self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.portal_clipping = !self.portals.planes.is_empty();
         self.last_cull = Some(*view);
         let gpu_mode = renderer.gpu_culling();
@@ -5367,7 +5601,13 @@ impl Scene {
             let selection = &self.selection_wire;
             let captured = |g: &ObjGpu, i: usize| !plan.capture.is_empty() && g.avatar(i).is_some_and(|a| plan.capture.contains_key(&a));
             // the poser's hovered part: its avatar and what it wears
-            let posed = |g: &ObjGpu, i: usize| self.poser_part.is_some() && g.avatar(i) == self.poser_part;
+            let posed = |g: &ObjGpu, i: usize| {
+                (self.poser_part.is_some() && g.avatar(i) == self.poser_part)
+                    || self
+                        .fit_clip
+                        .as_ref()
+                        .is_some_and(|(avatars, _)| g.avatar(i).is_some_and(|a| avatars.contains(&a)))
+            };
             if by_index {
                 // (the pictured avatars and what they wear: read in the
                 // objects, on the frames a picture is taken)
@@ -5378,6 +5618,7 @@ impl Scene {
                         || bits & list_index::SPECIAL != 0
                         || debug
                         || selection.contains_key(&i)
+                        || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5398,6 +5639,7 @@ impl Scene {
                         || g.special
                         || debug
                         || selection.contains_key(&i)
+                        || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5433,8 +5675,10 @@ impl Scene {
         let selection_wire = &self.selection_wire;
         let selection_faces = &self.selection_faces;
         let pattern_faces = &self.pattern_faces;
+        let selection_contours = &self.selection_contours;
         let photo_marks = &self.photo_marks;
         let poser_part = self.poser_part;
+        let fit_clip = self.fit_clip.as_ref();
         let give_marks = &self.give_marks.1;
         // the water's plane while the camera is above it: the blended
         // faces under it are drawn before the water (blend_order::water_sides)
@@ -5462,9 +5706,14 @@ impl Scene {
             debug_red: Vec<DrawCmd>,
             select_root: Vec<DrawCmd>,
             select_child: Vec<DrawCmd>,
+            select_outline_root: Vec<DrawCmd>,
+            select_outline_child: Vec<DrawCmd>,
+            select_outline_prims: OutlinePrims,
             select_faces: Vec<DrawCmd>,
             select_pattern: Vec<DrawCmd>,
             part_faces: Vec<DrawCmd>,
+            fit_garment: Vec<DrawCmd>,
+            fit_body: Vec<DrawCmd>,
             part_skinned: usize,
             debug_blue: Vec<DrawCmd>,
             debug_green: Vec<DrawCmd>,
@@ -5491,9 +5740,14 @@ impl Scene {
             debug_red: Vec::new(),
             select_root: Vec::new(),
             select_child: Vec::new(),
+            select_outline_root: Vec::new(),
+            select_outline_child: Vec::new(),
+            select_outline_prims: OutlinePrims::default(),
             select_faces: Vec::new(),
             select_pattern: Vec::new(),
             part_faces: Vec::new(),
+            fit_garment: Vec::new(),
+            fit_body: Vec::new(),
             part_skinned: 0,
             debug_blue: Vec::new(),
             debug_green: Vec::new(),
@@ -5621,9 +5875,27 @@ impl Scene {
             let face_height = face_place
                 .filter(|_| under_water_plane.is_some())
                 .map(|(model, geom)| (blend_order::FaceHeight::new(model), geom));
+            let face_in_view =
+                |f: &FaceDraw| in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
+            if in_view && let Some(&root) = selection_contours.get(&idx) {
+                let solid = if root {
+                    &mut l.select_outline_root
+                } else {
+                    &mut l.select_outline_child
+                };
+                g.collect_outline(
+                    root,
+                    self.selection_occlusion,
+                    solid,
+                    &mut l.select_outline_prims,
+                    g.faces.iter().filter(|f| face_in_view(f)).map(|f| f.cmd.with_bounds(sc, sr)),
+                );
+            }
+            let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
+            let wire = selection_wire.get(&idx);
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
-                let in_view = in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
+                let in_view = face_in_view(f);
                 let cmd = f.cmd.with_bounds(sc, sr);
                 let pass = f.pass;
                 // blended faces glow in their sorted place; hidden faces do not glow
@@ -5659,14 +5931,12 @@ impl Scene {
                     }
                 }
                 if in_view {
-                    match selection_wire.get(&idx) {
+                    match wire {
                         Some(true) => l.select_root.push(cmd),
                         Some(false) => l.select_child.push(cmd),
                         None => {}
                     }
-                    if face_pattern::has_face(selection_faces, idx, f.te_index)
-                        || ((photo_marks.contains(&idx) || give_marks.contains(&idx)) && pass != Pass::Hidden)
-                    {
+                    if (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
                         l.select_faces.push(cmd);
                     }
                     if face_pattern::has_face(pattern_faces, idx, f.te_index) {
@@ -5679,6 +5949,18 @@ impl Scene {
                     if poser_part.is_some() && avatar == poser_part && pass != Pass::Hidden {
                         l.part_faces.push(cmd);
                         l.part_skinned += usize::from(g.rigged || g.is_avatar);
+                    }
+                    // the Fit lab's map: the garment, and the bodies that
+                    // wear it (the system body and the rigged meshes worn)
+                    if let Some((avatars, garments)) = fit_clip
+                        && pass != Pass::Hidden
+                        && avatar.is_some_and(|a| avatars.contains(&a))
+                    {
+                        if garments.contains(&idx) {
+                            l.fit_garment.push(cmd);
+                        } else if g.rigged || g.is_avatar {
+                            l.fit_body.push(cmd);
+                        }
                     }
                 }
                 if pass == Pass::Hidden {
@@ -5811,9 +6093,14 @@ impl Scene {
             a.debug_yellow.append(&mut b.debug_yellow);
             a.select_root.append(&mut b.select_root);
             a.select_child.append(&mut b.select_child);
+            a.select_outline_root.append(&mut b.select_outline_root);
+            a.select_outline_child.append(&mut b.select_outline_child);
+            a.select_outline_prims.append(&mut b.select_outline_prims);
             a.select_faces.append(&mut b.select_faces);
             a.select_pattern.append(&mut b.select_pattern);
             a.part_faces.append(&mut b.part_faces);
+            a.fit_garment.append(&mut b.fit_garment);
+            a.fit_body.append(&mut b.fit_body);
             a.part_skinned += b.part_skinned;
             a.casters.append(&mut b.casters);
             a.shelter.append(&mut b.shelter);
@@ -5896,6 +6183,8 @@ impl Scene {
         self.lists.select_faces = result.select_faces;
         self.lists.select_pattern = result.select_pattern;
         self.lists.part_faces = result.part_faces;
+        self.lists.fit_garment = result.fit_garment;
+        self.lists.fit_body = result.fit_body;
         self.poser_part_skinned = result.part_skinned > 0;
         self.lists.glow_alpha = result.glow_alpha;
         for (slot, cmd, blend) in result.impostor {
@@ -5911,6 +6200,9 @@ impl Scene {
         self.lists.debug_yellow = result.debug_yellow;
         self.lists.select_root = result.select_root;
         self.lists.select_child = result.select_child;
+        self.lists.select_outline_root = result.select_outline_root;
+        self.lists.select_outline_child = result.select_outline_child;
+        self.lists.select_outline_prims = result.select_outline_prims;
         if gpu_mode {
             self.lists.gpu = Some(GpuCullView {
                 first_person: self.agent_idx.and_then(|own| self.first_person.map(|show| (own as u32, show))),
@@ -6153,7 +6445,7 @@ impl Scene {
                 .unwrap_or(true);
             // Our animation stops drive simulator state even when the camera
             // is looking elsewhere (in particular the pre-jump -> jump).
-            if !near && owner != world.agent_id {
+            if !near && owner != world.agent_id && !self.watched.contains(&owner) {
                 continue;
             }
             // where it looks (LLHUDEffectLookAt::update / calcTargetPosition)
@@ -6231,7 +6523,8 @@ impl Scene {
             motions.aurora_feet = self.ground_avatar_feet;
             motions.look_over_animations = photo_look;
             motions.look_glance = if photo_look { world.look_at.photo.glance } else { 0.0 };
-            motions.preview_bend = if owner == world.agent_id {
+            // (LiveMesh's bend shows on the Fit lab's mannequins too)
+            motions.preview_bend = if owner == world.agent_id || world.is_mannequin(&owner) {
                 self.preview_bend
             } else {
                 anim::PreviewBend::default()
@@ -6277,6 +6570,7 @@ impl Scene {
                 && motions.poser.is_none()
                 && !self.portals.planes.contains_key(&idx)
                 && owner != world.agent_id
+                && !self.watched.contains(&owner)
                 && world.avatar_poses.contains_key(&owner)
                 && let Some(a) = self.far_avatars.get(&idx)
                 && let Some(&at) = self.posed_at.get(&owner)
@@ -6587,8 +6881,9 @@ impl Scene {
                 let o = world.objects.get(idx)?;
                 let (p, r, hud) = Self::object_transform(world, idx, now, 0)?;
                 if o.is_avatar() {
+                    // Preserve the default for a self-target that carries no offset.
                     let off = if obj == source && off.length_squared() < 1e-4 {
-                        Vec3::X
+                        crate::world::lookat::SELF_STARE.as_vec3()
                     } else {
                         off
                     };
@@ -6769,7 +7064,9 @@ impl Scene {
             self.physics.remove(&owner);
             return None;
         };
-        let update = self.body_physics.updates(owner == world.agent_id, position.distance(eye));
+        let update = self
+            .body_physics
+            .updates(owner == world.agent_id || self.watched.contains(&owner), position.distance(eye));
         let mut state = self.physics.remove(&owner).unwrap_or_else(|| body_physics::BodyPhysics::new(now));
         if !update {
             state.hold();
@@ -6787,6 +7084,17 @@ impl Scene {
     pub fn resync_animations(&mut self, now: Instant) {
         use rayon::prelude::*;
         self.motions.par_iter_mut().for_each(|(_, motions)| motions.resync_animations(now));
+    }
+
+    /// Give `to` the joint positions `from` holds (`anim::Controller::
+    /// hold_positions`): the AO window's preview copy takes our deformers.
+    pub fn share_held_positions(&mut self, from: &Uuid, to: &Uuid) {
+        let Some((held, pelvis)) = self.motions.get(from).map(|c| c.held_positions()) else {
+            return;
+        };
+        if let Some(copy) = self.motions.get_mut(to) {
+            copy.hold_positions((&held, pelvis));
+        }
     }
 
     /// "Reset skeleton" of an avatar or an animated object
@@ -6906,6 +7214,20 @@ fn te_invisible(o: &Object, face: usize) -> bool {
     o.visual_texture_face(face).color[3] < 0.004 && o.visual_material(face).is_none()
 }
 
+/// Whether a legacy material's "emissive mask" applies to a face whose
+/// texture-entry alpha is `te_alpha`. A transparent face (alpha below
+/// 0.999) takes the alpha pass with the blend shader whatever the
+/// material's mode, so its texture alpha is opacity again, not glow:
+/// LLVolumeGeometryManager::genDrawInfo (`blinn_phong_transparent` sends
+/// the face to PASS_ALPHA) and LLVolumeGeometryManager::registerFace (the
+/// shader mask of PASS_ALPHA is DIFFUSE_ALPHA_MODE_BLEND's), llvovolume.cpp.
+/// The click pick keeps the material's mode (`legacy_alpha`) and Alt-focus
+/// keeps the face's clear texels (`flags::PICK_IGNORES_ALPHA`), as
+/// LLVOVolume::lineSegmentIntersect ignores the face's alpha there.
+fn emissive_mask_applies(diffuse_alpha_mode: u8, te_alpha: f32) -> bool {
+    diffuse_alpha_mode == legacy_mat::alpha_mode::EMISSIVE && te_alpha >= 0.999
+}
+
 fn classify(f: &FaceDraw, tex_alpha: AlphaKind) -> Pass {
     // fully transparent face, or the transparent texture (unused layers of
     // mesh heads and bodies): nothing to draw. A blended legacy material
@@ -6972,16 +7294,106 @@ fn classify(f: &FaceDraw, tex_alpha: AlphaKind) -> Pass {
 mod layer_rank_tests {
     use super::*;
 
+    const IDS: [Uuid; 5] = [Uuid::nil(), Uuid::from_u128(1), Uuid::from_u128(6), Uuid::from_u128(7), Uuid::max()];
+    const PASSES: [Pass; 6] = [
+        Pass::Opaque,
+        Pass::OpaqueTwoSided,
+        Pass::Mask,
+        Pass::MaskTwoSided,
+        Pass::Blend,
+        Pass::Hidden,
+    ];
+
+    fn rank(skin: bool, id: &Uuid, pass: Pass) -> u32 {
+        rigged_layer_rank(RiggedLayer::new(skin, id), pass)
+    }
+
     #[test]
-    fn the_skin_stays_under_every_worn_layer() {
-        let ids = [Uuid::nil(), Uuid::from_u128(1), Uuid::from_u128(6), Uuid::from_u128(7), Uuid::max()];
-        for id in ids {
-            assert_eq!(rigged_layer_rank(true, &id), 0);
-            let rank = rigged_layer_rank(false, &id);
-            assert!((1..=flags::LAYER_RANK_MAX).contains(&rank), "{id}: {rank}");
-            // the same object keeps its rank on every rebuild
-            assert_eq!(rigged_layer_rank(false, &id), rank);
+    fn every_rank_fits_and_stays_with_its_object() {
+        for id in IDS {
+            for pass in PASSES {
+                for skin in [false, true] {
+                    let r = rank(skin, &id, pass);
+                    assert!(r <= flags::LAYER_RANK_MAX, "{id} {pass:?} skin {skin}: {r}");
+                    // the same object keeps its rank on every rebuild
+                    assert_eq!(rank(skin, &id, pass), r);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn the_skin_stays_under_every_worn_layer_of_its_pass_or_above() {
+        // #3054: an opaque or masked skin under every layer; a blended skin
+        // still under the blended layers
+        for skin_id in IDS {
+            for skin_pass in PASSES {
+                for id in IDS {
+                    for pass in PASSES {
+                        let over = pass == Pass::Blend || skin_pass != Pass::Blend;
+                        if over {
+                            assert!(
+                                rank(false, &id, pass) > rank(true, &skin_id, skin_pass),
+                                "{pass:?} layer {id} over {skin_pass:?} skin {skin_id}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_masked_or_blended_layer_covers_an_opaque_one() {
+        // the Legacy Viewer's passes: opaque, then masked, then blended (#3654)
+        for under in IDS {
+            for over in IDS {
+                for opaque in [Pass::Opaque, Pass::OpaqueTwoSided] {
+                    for later in [Pass::Mask, Pass::MaskTwoSided, Pass::Blend] {
+                        assert!(
+                            rank(false, &over, later) > rank(false, &under, opaque),
+                            "{later:?} {over} / {under}"
+                        );
+                    }
+                }
+                for mask in [Pass::Mask, Pass::MaskTwoSided] {
+                    assert!(rank(false, &over, Pass::Blend) > rank(false, &under, mask), "{over} / {under}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_blended_bake_covers_the_opaque_and_masked_faces_it_lies_on() {
+        // #3461: an add-on's own opaque skin (face 0) and its AUX3 channel
+        // (face 1, blended), two faces of one object lying on each other
+        let aux3 = avatar::BAKES[10].2;
+        let skin = avatar::bake_slot_for(&aux3).is_some();
+        assert!(skin);
+        for id in IDS {
+            for under in [Pass::Opaque, Pass::OpaqueTwoSided, Pass::Mask, Pass::MaskTwoSided] {
+                assert!(rank(skin, &id, Pass::Blend) > rank(false, &id, under), "{id} over {under:?}");
+                // and the body's skin drawn opaque or masked, as before
+                assert!(rank(skin, &id, Pass::Blend) > rank(true, &id, under));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rigged_face_takes_the_rank_of_the_pass_it_gets() {
+        // a bake whose alpha arrives after the face was built (reclassify_slots)
+        let id = Uuid::from_u128(7);
+        let mut face = super::tests::test_face(Pass::Hidden, false);
+        face.layer = Some(RiggedLayer::new(true, &id));
+        assert_eq!(face_layer_rank(&face, false), Some(0));
+        face.pass = Pass::Blend;
+        assert_eq!(face_layer_rank(&face, false), Some(5));
+        // a HUD's face keeps its record's rank; an object's blended face its
+        // number's (stacked_layer_rank)
+        face.layer = None;
+        face.te_index = 3;
+        assert_eq!(face_layer_rank(&face, false), None);
+        assert_eq!(face_layer_rank(&face, true), Some(3));
     }
 
     #[test]
@@ -7010,6 +7422,31 @@ mod layer_rank_tests {
 mod tests {
     use super::*;
     use aurora_net::NetEvent;
+
+    /// At exit the geometries are let go, not freed on the main thread (the
+    /// count would fall back to the test's own copy).
+    #[test]
+    fn the_scene_lets_go_of_its_geometries_at_exit() {
+        let mut scene = Scene::new(std::env::temp_dir(), Arc::new(AvatarLibrary::load()));
+        let geom = Arc::new(GpuGeom {
+            faces: vec![None],
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+            joint_bounds: Vec::new(),
+            pick_faces: Vec::new(),
+        });
+        scene.geom_insert(
+            GeomKey::Mesh {
+                id: Uuid::from_u128(0x2894),
+                lod: 0,
+            },
+            GeomState::Ready(geom.clone()),
+        );
+        assert_eq!(Arc::strong_count(&geom), 2);
+        scene.leak_at_exit();
+        drop(scene);
+        assert_eq!(Arc::strong_count(&geom), 2, "left behind, not freed");
+    }
 
     #[test]
     fn hud_damping_distance_does_not_use_the_world_camera() {
@@ -7477,6 +7914,49 @@ mod tests {
             Scene::object_geom_key(&Object::from_update(1, update), 3),
             Some(GeomKey::Mesh { id: map, lod: 3 })
         );
+    }
+
+    /// Inspect's 3D of someone far away: an impostor keeps its pose between two
+    /// pictures, or past the draw distance, unless it is watched.
+    #[test]
+    fn a_watched_impostor_is_posed_every_frame() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = Uuid::from_u128(0xA6);
+        world.apply(NetEvent::MainRegionChanged { handle: 1 });
+        world.apply(NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![crate::demo::action_avatar(false)],
+        });
+        let far = crate::demo::DEMO_AGENT;
+        let idx = world.objects.index_of_uuid(&far).expect("avatar");
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        scene.palette_base(far);
+        let start = Instant::now();
+        let mut posed = |scene: &mut Scene, ms: u64| {
+            scene.far_avatars.insert(
+                idx,
+                impostors::Far {
+                    idx,
+                    center: Vec3::ZERO,
+                    distance: 50.0,
+                    in_view: false,
+                    silhouette: false,
+                },
+            );
+            scene.update_poses(&mut world, Vec3::ZERO, start + std::time::Duration::from_millis(ms));
+            scene.stats.posed
+        };
+        assert_eq!(posed(&mut scene, 0), 1);
+        assert_eq!(posed(&mut scene, 16), 0, "it keeps its pose");
+        scene.watched.insert(far);
+        assert_eq!([posed(&mut scene, 32), posed(&mut scene, 48)], [1, 1]);
+        // out of the draw distance too
+        scene.gpu.resize_with(idx + 1, Default::default);
+        scene.gpu[idx].center = Vec3::splat(10_000.0);
+        assert_eq!(posed(&mut scene, 64), 1);
+        scene.watched.clear();
+        assert_eq!(posed(&mut scene, 80), 0);
     }
 
     #[test]
@@ -8229,7 +8709,33 @@ mod tests {
             glow_pool: false,
             rez_glow: false,
             system: None,
+            layer: None,
             first_person_hidden: false,
+        }
+    }
+
+    #[test]
+    fn zero_alpha_gltf_mask_keeps_an_independent_outline_while_opaque_keeps_its_solid_outline() {
+        for two_sided in [false, true] {
+            for (pbr_alpha, independent) in [(0, false), (2, true)] {
+                let mut face = FaceDraw {
+                    pbr_alpha: Some(pbr_alpha),
+                    te_alpha: 0.0,
+                    two_sided,
+                    ..test_face(Pass::Opaque, false)
+                };
+                face.pass = classify(&face, AlphaKind::Opaque);
+                let g = ObjGpu {
+                    faces: vec![face],
+                    ..Default::default()
+                };
+                let mut solid = Vec::new();
+                let mut prims = OutlinePrims::default();
+                g.collect_outline(false, true, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
+                assert_eq!(prims.prims.len(), usize::from(independent));
+                assert_eq!(prims.draws.len(), usize::from(independent));
+                assert_eq!(solid.len(), usize::from(!independent));
+            }
         }
     }
 
@@ -8242,6 +8748,21 @@ mod tests {
         let mut usage = Vec::new();
         note_face_usage(&mut usage, &face, 256.0, true);
         assert!(usage.contains(&(source, texture_importance::per_repeats(256.0, 2.0), true)));
+    }
+
+    /// #4517: an emissive mask on a transparent face blends like any
+    /// transparent face (texture alpha = opacity), as in the Legacy Viewer;
+    /// on an opaque face it stays an emissive mask.
+    #[test]
+    fn emissive_mask_is_dropped_on_a_transparent_face() {
+        use legacy_mat::alpha_mode::{BLEND, EMISSIVE, MASK, NONE};
+        assert!(emissive_mask_applies(EMISSIVE, 1.0));
+        assert!(emissive_mask_applies(EMISSIVE, 0.999));
+        assert!(!emissive_mask_applies(EMISSIVE, 0.99));
+        assert!(!emissive_mask_applies(EMISSIVE, 0.5));
+        for other in [NONE, BLEND, MASK] {
+            assert!(!emissive_mask_applies(other, 1.0));
+        }
     }
 
     /// materialF.glsl (blend): a transparent texture under a glossy or shiny

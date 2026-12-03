@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLPreviewNotecard for task inventory: the same document editor, with
 //! object-scoped permissions, downloads and uploads (Firestorm, LGPL 2.1).
 //! The same windows preview a texture, a sound or an animation of an
@@ -238,6 +254,7 @@ impl App {
             if d.state.preview_source.is_some() {
                 d.state.preview_can_edit = allowed;
             }
+            d.state.plays.clone_from(&self.inventory_ui.plays);
             // RLVa's @viewtexture refuses the textures it embeds as well
             d.inventory.rlva_preview_mask = self.world.inventory.rlva_preview_mask;
             if metadata.is_none() {
@@ -274,11 +291,7 @@ impl App {
                 {
                     embedded.push((editor, notecard, marker, copy, object));
                 } else if matches!(action, InvAction::Sound(_) | InvAction::Animation { .. }) {
-                    // the preview's Play buttons: the inventory's own actions,
-                    // and the window remembers what it started
-                    if let InvAction::Animation { asset, local, start } = &action {
-                        d.state.playing = start.then_some((*asset, *local));
-                    }
+                    // the preview's Play buttons: the inventory's own actions
                     forwarded.push(action);
                 }
             }

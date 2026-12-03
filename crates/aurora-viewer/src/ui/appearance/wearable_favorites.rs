@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterwearablefavorites.cpp,
+//   newview/fsfloaterwearablefavorites.h
+//     Copyright (c) 2018 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llinspecttexture.cpp, newview/llstartup.cpp,
+//   newview/llthumbnailctrl.cpp, newview/llthumbnailctrl.h,
+//   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Favorite Wearables window. Port of FSFloaterWearableFavorites
 //! (indra/newview/fsfloaterwearablefavorites.cpp,
 //! floater_fs_wearable_favorites.xml, menu_fs_wearable_favorites.xml) and
@@ -558,7 +575,7 @@ fn list_area(
                 };
                 // the hovered row's Wear button takes the check's place
                 let toggle = (!layout.busy() && ui.rect_contains_pointer(at))
-                    .then(|| items::wear_toggle(world, it, is_worn))
+                    .then(|| items::wear_toggle(world, it, is_worn, None))
                     .flatten();
                 paint_row(ui, p, at, it, texture, is_worn, is_worn && toggle.is_none(), point.as_deref(), face);
                 if response.clicked() || response.secondary_clicked() {
@@ -574,7 +591,7 @@ fn list_area(
                         actions.push(Action::Gesture(vec![it.id], !world.active_gestures.contains(&it.id)));
                     }
                 } else {
-                    items::double_click(response, world, it, is_worn, actions);
+                    items::double_click(response, world, it, is_worn, None, actions);
                     // the same from a button on the hovered row, for those
                     // who would not guess the double click (Aurora's own)
                     if let Some(action) = toggle

@@ -488,7 +488,7 @@ mod tests {
         }
         // a particle is four vec4
         assert_eq!(STRIDE, 4 * 16);
-        assert!(common.contains(&format!("const FLAG_FOLIAGE: u32 = {}u;", crate::types::flags::FOLIAGE)));
+        assert!(common.contains(&format!("const FOLIAGE_MARK: u32 = {}u;", crate::types::DrawRecord::FOLIAGE)));
     }
 
     #[test]

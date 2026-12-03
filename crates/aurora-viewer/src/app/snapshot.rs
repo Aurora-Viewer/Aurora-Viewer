@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagentui.cpp, newview/llagentui.h,
+//   llcharacter/llanimationstates.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, newview/llfloater360capture.cpp,
+//   newview/llfloater360capture.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llfloatersnapshot.cpp,
+//   newview/llfloatersnapshot.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelsnapshotinventory.cpp,
+//   newview/llpanelsnapshotpostcard.cpp, newview/llpanelsnapshotprofile.cpp,
+//   newview/llpostcard.cpp, newview/llpostcard.h,
+//   newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermenufile.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/commands.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos in the app (LLFloaterSnapshot, LLSnapshotLivePreview,
 //! LLViewerWindow::rawSnapshot / saveImageLocal, indra/newview, originally
 //! LGPL 2.1): a photo is a job of one or more frames drawn offscreen at its
@@ -188,6 +216,8 @@ pub(super) struct Snapshots {
     /// What the preview was drawn for (photo size, interface, HUDs).
     preview_for: Option<((u32, u32), bool, bool)>,
     pub(super) preview_wanted: bool,
+    /// The photo window was open last frame (its opening asks a preview).
+    was_open: bool,
     camera: Option<[f32; 7]>,
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
@@ -456,6 +486,7 @@ impl Default for Snapshots {
             preview: None,
             preview_for: None,
             preview_wanted: false,
+            was_open: false,
             camera: None,
             camera_moved: None,
             saving: None,
@@ -545,8 +576,13 @@ impl App {
     /// every character, sets FreezeTime and stops the particles and the
     /// clouds the same way.
     fn photo_freeze_world(&mut self, now: Instant, clock: f32) -> Option<snapshot::Hold> {
+        // (a start and its arrival handled in one frame still count)
+        let teleport = self.world.take_teleport_began() || self.world.teleporting;
         // (the Director's window has the switch too)
-        if !(self.panels.snapshot || self.panels.director) || !self.in_world() {
+        if !freeze_world_kept(self.panels.snapshot || self.panels.director, self.in_world(), teleport) {
+            if self.snapshots.ui.freeze_world && teleport {
+                log::info!("world freeze ended by a teleport");
+            }
             self.snapshots.ui.freeze_world = false;
         }
         // (a 360° snapshot holds the world still while its faces are drawn)
@@ -588,7 +624,10 @@ impl App {
             return Some(frame);
         }
         let textures = &self.scene.textures;
-        let (paused, pending, passes) = (textures.drawing_paused(), textures.pending_in_view(), textures.wants_passes());
+        // (the textures all at their last level wait as the pause does:
+        // gaming mode ends for a photo, its textures load again, #4155)
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
         let occlusion = self.photo_ambient_occlusion() > 0;
         let s = &mut self.snapshots;
         s.capturing = None;
@@ -604,13 +643,15 @@ impl App {
             let waited = job.paused.waiting();
             match job.paused.next(Instant::now(), paused, pending, passes) {
                 PausedPart::Draw if waited => {
-                    log::info!("photo: the 3D drawing resumed, drawn from its first part ({pending} textures in view left)");
+                    log::info!(
+                        "photo: the 3D drawing and the textures are back, drawn from its first part ({pending} textures in view left)"
+                    );
                 }
                 PausedPart::Draw => {}
                 PausedPart::Wait => return None,
                 PausedPart::StartOver => {
                     log::info!(
-                        "photo: the 3D drawing is paused behind, the photo waits for it ({} of {} part(s) drawn, drawn again)",
+                        "photo: the 3D drawing is paused behind or the textures dropped (gaming mode), the photo waits for them ({} of {} part(s) drawn, drawn again)",
                         job.next,
                         job.tiles.len()
                     );
@@ -1500,6 +1541,12 @@ impl App {
             || self.capture_360.busy()
     }
 
+    /// A photo is being drawn in parts, waits between them included
+    /// (`FrameParams::photo_job`).
+    pub(super) fn photo_job_open(&self) -> bool {
+        self.snapshots.job.is_some()
+    }
+
     /// Any photo work that still owns the renderer's snapshot slot: a
     /// part or a preview drawn or awaited, a request out, an answer not yet
     /// taken (a 360° capture waits for all of it).
@@ -1666,7 +1713,7 @@ impl App {
                 self.world.inventory.add_items(vec![item]);
                 // the inventory shows the new photo (upload_done_callback,
                 // openInventoryPanelAndSetSelection)
-                self.panels.inventory = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 self.inventory_ui.show_original(&self.world.inventory, id);
                 self.snapshots.message = Some((aurora_i18n::tr!("photo-uploaded").to_owned(), false));
                 self.snapshots.message_item = Some(id);
@@ -1763,6 +1810,12 @@ impl App {
 
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
+        // every opening (toolbar, menu, shortcut, Phototools…) draws a fresh
+        // preview, as LLFloaterSnapshot::onOpen's updateSnapshot(true); the
+        // preview's own guards (frozen, viewfinder, 360°) still hold it
+        if just_opened(&mut self.snapshots.was_open, self.panels.snapshot) {
+            self.snapshots.preview_wanted = true;
+        }
         if std::mem::take(&mut self.snapshots.to_disk) {
             self.snapshots.quiet = !self.panels.snapshot;
             self.photo_take(renderer, None);
@@ -2024,7 +2077,9 @@ impl App {
                     self.settings.save();
                 }
             }
-            Action::PersonalLighting => self.panels.personal_lighting = true,
+            Action::PersonalLighting => {
+                crate::ui::widgets::open_floater(&self.egui_ctx, "personal_lighting", &mut self.panels.personal_lighting)
+            }
             Action::KeepLight => self.keep_photo_light(),
             Action::Controls => {
                 if !self.panels.camera_controls && !self.panels.movement_controls {
@@ -2036,7 +2091,7 @@ impl App {
             }
             Action::ShowItem => {
                 if let Some(id) = self.snapshots.message_item {
-                    self.panels.inventory = true;
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                     self.inventory_ui.show_original(&self.world.inventory, id);
                 }
             }
@@ -2683,6 +2738,38 @@ LUT_3D_SIZE {n}
         self.panels.snapshot && (self.snapshots.ui.full_frame || self.viewfinder_on())
     }
 
+    /// Ctrl+Shift+S (Action::PhotoWindow) and the menu's Photo. Port of the
+    /// "Take Snapshot" menu item, `Floater.Show` "snapshot" (menu_viewer.xml),
+    /// and of LLFloaterSnapshot::onOpen (indra/newview/llfloatersnapshot.cpp):
+    /// opens the photo window, or brings an open one forward with a fresh
+    /// preview, and never closes it (#4625); the viewfinder is the exception
+    /// ([`photo_shortcut`]). The toolbar button stays a toggle
+    /// ([`Self::photo_window_toggle`]).
+    pub(super) fn photo_window_shortcut(&mut self) {
+        let style = self.photo_style();
+        match photo_shortcut(self.panels.snapshot, style) {
+            PhotoShortcut::Leave => self.panels.snapshot = false,
+            PhotoShortcut::Show => {
+                let id = photo_window_id(style);
+                if self.panels.snapshot {
+                    crate::ui::widgets::bring_floater_front(&self.egui_ctx, id);
+                } else {
+                    crate::ui::widgets::open_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
+                }
+                // (the viewfinder needs none: its view is live)
+                self.snapshots.preview_wanted = true;
+            }
+        }
+    }
+
+    /// The toolbar's Photo button (the snapshot command, `Floater.Toggle`,
+    /// commands.xml): the window of the chosen style, a minimized one
+    /// expanded.
+    pub(super) fn photo_window_toggle(&mut self) {
+        let id = photo_window_id(self.photo_style());
+        crate::ui::widgets::toggle_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
     /// closes, the free camera comes back, the first person view ends, then
@@ -2832,7 +2919,7 @@ LUT_3D_SIZE {n}
         use crate::camera::free::{CLEARANCE, collide};
         let (world, scene) = (&self.world, &self.scene);
         let moved = collide(from, delta, |at, dir, length| {
-            let (hit, _) = scene.selection_pick(world, Some((at, dir)), None, true, false, length);
+            let hit = scene.photo_probe(world, (at, dir), length);
             let mut room = hit.map_or(length, |p| (p - at).dot(dir).clamp(0.0, length));
             if dir.z < 0.0
                 && let Some(land) = world.ground_height(at)
@@ -3126,6 +3213,7 @@ LUT_3D_SIZE {n}
             max_samples: renderer.msaa_supported().iter().copied().filter(|&n| n <= 8).max().unwrap_or(1),
             // (the renderer's measure, else the photo plan's fallback)
             target_bytes: snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, samples) - snapshot::PASS_OUTPUT_BYTES,
+            wide_normals: self.settings.normals_high(),
         };
         let memory = self.photo_memory(renderer);
         snapshot::quality::plan(memory, user, screen, current, may_raise)
@@ -3518,6 +3606,56 @@ pub(super) fn env_view<'a>(
     }
 }
 
+/// What Ctrl+Shift+S does to the photo mode ([`App::photo_window_shortcut`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhotoShortcut {
+    /// Open the window, or bring it forward with a fresh preview.
+    Show,
+    /// Leave the viewfinder.
+    Leave,
+}
+
+/// The Legacy and Panel windows only open, as the Legacy Viewer's
+/// `Floater.Show`. The viewfinder (the Aurora style) is a full-screen mode
+/// with a live view and no preview to refresh: the key that entered it
+/// leaves it, as M does mouselook.
+fn photo_shortcut(open: bool, style: crate::settings::PhotoWindowStyle) -> PhotoShortcut {
+    if open && style == crate::settings::PhotoWindowStyle::Aurora {
+        PhotoShortcut::Leave
+    } else {
+        PhotoShortcut::Show
+    }
+}
+
+/// Whether "Freeze the world" stays on this frame: only while the Photo or
+/// Director window is open in-world, and never through a teleport.
+/// LLAgent::setTeleportState (indra/newview/llagent.cpp, originally LGPL
+/// 2.1) hides the snapshot floater when a teleport starts or moves on while
+/// FreezeTime is on, and hiding it sets FreezeTime off
+/// (LLFloaterSnapshotBase::onClose, indra/newview/llfloatersnapshot.cpp,
+/// originally LGPL 2.1): Firestorm never arrives frozen. Here the switch
+/// alone goes off and the windows stay open; our frozen avatar would
+/// otherwise stay held where it left.
+fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool {
+    window_open && in_world && !teleport
+}
+
+/// `open` rose since the last frame; `was` follows it.
+fn just_opened(was: &mut bool, open: bool) -> bool {
+    let opened = open && !*was;
+    *was = open;
+    opened
+}
+
+/// The floater of a photo window style: the Legacy one has its own.
+fn photo_window_id(style: crate::settings::PhotoWindowStyle) -> &'static str {
+    if style == crate::settings::PhotoWindowStyle::Legacy {
+        crate::ui::snapshot::CLASSIC_WINDOW
+    } else {
+        crate::ui::snapshot::WINDOW
+    }
+}
+
 /// A picture shared with another reader (the photo window's panorama),
 /// handed to the texture encoder without a copy.
 struct SharedRgba(std::sync::Arc<Vec<u8>>);
@@ -3525,5 +3663,55 @@ struct SharedRgba(std::sync::Arc<Vec<u8>>);
 impl AsRef<[u8]> for SharedRgba {
     fn as_ref(&self) -> &[u8] {
         &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::PhotoWindowStyle;
+
+    /// Ctrl+Shift+S opens the windowed photo styles and keeps them open
+    /// (#4625); only the viewfinder is left by it.
+    #[test]
+    fn photo_shortcut_opens_and_never_closes_a_photo_window() {
+        for style in [PhotoWindowStyle::Legacy, PhotoWindowStyle::Panel, PhotoWindowStyle::Aurora] {
+            assert_eq!(photo_shortcut(false, style), PhotoShortcut::Show, "{style:?} closed");
+        }
+        assert_eq!(photo_shortcut(true, PhotoWindowStyle::Legacy), PhotoShortcut::Show);
+        assert_eq!(photo_shortcut(true, PhotoWindowStyle::Panel), PhotoShortcut::Show);
+        assert_eq!(photo_shortcut(true, PhotoWindowStyle::Aurora), PhotoShortcut::Leave);
+    }
+
+    /// "Freeze the world" holds only while the Photo or Director window is
+    /// open in-world, and a teleport switches it off (LLAgent::
+    /// setTeleportState hides the snapshot floater while FreezeTime is on).
+    #[test]
+    fn a_teleport_switches_the_frozen_world_off() {
+        assert!(freeze_world_kept(true, true, false));
+        assert!(!freeze_world_kept(true, true, true), "teleport");
+        assert!(!freeze_world_kept(false, true, false), "windows closed");
+        assert!(!freeze_world_kept(true, false, false), "not in-world");
+    }
+
+    /// Only the frame the window opens asks a preview (#4625: the toolbar's
+    /// opening refreshes it too).
+    #[test]
+    fn photo_window_opening_is_seen_once() {
+        let mut was = false;
+        assert!(!just_opened(&mut was, false));
+        assert!(just_opened(&mut was, true));
+        assert!(!just_opened(&mut was, true), "still open");
+        assert!(!just_opened(&mut was, false));
+        assert!(just_opened(&mut was, true), "opened again");
+    }
+
+    /// The Legacy style's window is its own floater: the toolbar and the
+    /// shortcut expand that one when it is minimized.
+    #[test]
+    fn photo_window_id_follows_the_style() {
+        assert_eq!(photo_window_id(PhotoWindowStyle::Legacy), crate::ui::snapshot::CLASSIC_WINDOW);
+        assert_eq!(photo_window_id(PhotoWindowStyle::Panel), crate::ui::snapshot::WINDOW);
+        assert_eq!(photo_window_id(PhotoWindowStyle::Aurora), crate::ui::snapshot::WINDOW);
     }
 }

@@ -54,12 +54,29 @@ fn publish_with(path: &Path, bytes: &[u8], durable: bool) -> std::io::Result<()>
     publish_if(path, bytes, durable, || true).map(|_| ())
 }
 
+/// [`publish`] with the file's bytes written by `write`, straight into the
+/// temporary file: for a file too large to hold whole a second time (the
+/// inventory cache, sealed as it is written). Nothing is published when
+/// `write` fails.
+pub fn publish_from(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    publish_from_if(path, false, write, || true).map(|_| ())
+}
+
 fn publish_if(path: &Path, bytes: &[u8], durable: bool, still: impl FnOnce() -> bool) -> std::io::Result<bool> {
+    publish_from_if(path, durable, |file| file.write_all(bytes), still)
+}
+
+fn publish_from_if(
+    path: &Path,
+    durable: bool,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    still: impl FnOnce() -> bool,
+) -> std::io::Result<bool> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let temporary = parent.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
     let result = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         if durable {
             file.sync_data()?;
         }

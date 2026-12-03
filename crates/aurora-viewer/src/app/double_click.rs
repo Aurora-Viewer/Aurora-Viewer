@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewerinput.cpp, newview/llviewermenu.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The double click on the ground (src/autopilot.rs): walk, run or
 //! teleport to the point clicked, as the Legacy Viewer's `walk_to` / `teleport_to`
 //! double-click bindings do (LLToolPie::walkToClickedLocation and
@@ -624,8 +638,7 @@ impl App {
                 teleport_if_stuck: matches!(mode.as_str(), "stuck-teleport" | "stuck-denied"),
             };
             if mode == "stuck-denied" {
-                self.settings.rlva_enabled = true;
-                self.world.rlva_configure(true);
+                self.rlva_demo_switch(true);
                 self.rlva_demo_message("@tploc=n,tplocal:0=n".into());
             }
             self.on_ctx_action(if matches!(mode.as_str(), "go" | "go-flight" | "go-flight-late") {

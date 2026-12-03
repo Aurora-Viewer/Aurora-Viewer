@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h,
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llinventorybridge.cpp,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, llui/llnotifications.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Marketplace listings" window: LLFloaterMarketplaceListings and
 //! LLPanelMarketplaceListings (Firestorm indra/newview/
 //! llfloatermarketplacelistings.cpp), the marketplace entries of the folder
@@ -55,6 +71,7 @@ pub enum Action {
     Paste {
         change: Mutation,
         cut: bool,
+        editor: Uuid,
     },
     /// A Marketplace page, in the Marketplace window.
     OpenMarketplace(String),
@@ -116,6 +133,7 @@ enum Confirm {
         cut: bool,
         prompt: Prompt,
         // Dialog redraws clone Confirm; share the potentially large row order.
+        editor: Uuid,
         after_delete: Option<std::sync::Arc<super::inventory::DeleteSelection>>,
     },
     Paste {
@@ -138,6 +156,9 @@ impl Confirm {
 #[derive(Default)]
 pub struct ListingsUi {
     pub open: bool,
+    /// A question or a window of an inventory command shown in it: it
+    /// expands when minimized, at its next frame (`widgets::open_floater`).
+    shown: bool,
     pub data: MarketplaceData,
     tab: usize,
     filter: String,
@@ -288,9 +309,10 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 impl ListingsUi {
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
-    pub fn open(&mut self) -> bool {
+    pub fn open(&mut self, ctx: &egui::Context) -> bool {
         log::info!("marketplace listings window opened");
-        self.open = true;
+        // shown again, a minimized window expands (LLFloaterReg::showInstance)
+        super::widgets::open_floater(ctx, WINDOW, &mut self.open);
         self.data.initialize()
     }
 
@@ -321,8 +343,11 @@ impl ListingsUi {
         if !self.open {
             return actions;
         }
+        if std::mem::take(&mut self.shown) {
+            super::widgets::open_floater(ctx, WINDOW, &mut self.open);
+        }
         panel.begin();
-        self.expanded.extend(panel.reveal());
+        self.expanded.extend(panel.take_reveal());
         let work = super::layout::work_area(ctx);
         let size = DEFAULT_SIZE.min(work.size() - Vec2::splat(2.0 * super::layout::GAP)).max(MIN_SIZE);
         let default = Rect::from_min_size((work.center() - size * 0.5).round(), size);
@@ -422,6 +447,7 @@ impl ListingsUi {
             widgets::tabs(ui, p, &mut self.tab, &labels);
             ui.add_space(6.0);
             let count = self.listings_tree(ui, p, icons, inv, worn, root, panel, actions);
+            panel.drop_hidden_reveal();
             self.footer(ui, p, inv, worn, root, home, panel, count, actions);
             return;
         }
@@ -568,6 +594,10 @@ impl ListingsUi {
                 panel.state.selected = Some(id);
                 panel.state.selection.clear();
                 panel.state.selection.insert(id);
+                // its name opens for editing once it exists, as Firestorm's
+                // setNeedsAutoRename after createNewCategory here; a paste or
+                // a drop into the listings never does (#5375)
+                panel.state.new_folders.insert(id);
             }
             // onAuditButtonClicked: the whole listings, nothing changed
             if widgets::icon_button(ui, p, "clipboard-text-filled", aurora_i18n::tr!("marketplace-listings-audit"), true) {
@@ -643,6 +673,7 @@ impl ListingsUi {
             })
             .inner;
         if !renaming {
+            panel.scroll_revealed(ui, id, &response);
             panel.drag_source(ui, id, true, &response);
             panel.interact(ui, inv, id, &response);
             if response.double_clicked() {
@@ -959,7 +990,11 @@ impl ListingsUi {
                             self.data.associate_listing(inv, folder, source, id);
                         }
                         Confirm::Inventory {
-                            change, cut, after_delete, ..
+                            change,
+                            cut,
+                            editor,
+                            after_delete,
+                            ..
                         } => {
                             if let Some(selection) = after_delete {
                                 actions.push(Action::Delete(Box::new(super::inventory::DeleteRequest {
@@ -967,7 +1002,7 @@ impl ListingsUi {
                                     selection: std::sync::Arc::unwrap_or_clone(selection),
                                 })));
                             } else {
-                                actions.push(Action::Paste { change, cut });
+                                actions.push(Action::Paste { change, cut, editor });
                             }
                         }
                         Confirm::Paste { to, ids, copy, .. } => self.paste_inventory(inv, worn, protected, to, &ids, copy, true, actions),
@@ -1158,9 +1193,22 @@ mod tests {
         inv
     }
 
+    /// Me › Marketplace listings expands the minimized window
+    /// (LLFloaterReg::showInstance → LLFloater::openFloater).
+    #[test]
+    fn the_listings_shown_again_expand() {
+        let ctx = egui::Context::default();
+        let mut ui = ListingsUi::default();
+        ui.open(&ctx);
+        assert!(ui.open);
+        crate::ui::widgets::minimize_floater(&ctx, WINDOW);
+        ui.open(&ctx);
+        assert!(crate::ui::widgets::floater_expand_asked(&ctx, WINDOW));
+    }
+
     fn merchant(inv: &Inventory) -> ListingsUi {
         let mut ui = ListingsUi::default();
-        assert!(ui.open());
+        assert!(ui.open(&egui::Context::default()));
         let mut slm = demo::DemoSlm::new(demo::Mode::Merchant);
         ui.data.set_status(slm.merchant());
         let root = mp::root(inv).unwrap();
@@ -1170,6 +1218,52 @@ mod tests {
             ui.data.apply(inv, root, &request, reply, std::time::Instant::now());
         }
         ui
+    }
+
+    /// A listing revealed (pasted) waits for a frame that draws the tree:
+    /// kept while the listings load, dropped once the tree is drawn without
+    /// its row (another tab), so the list does not jump to it later.
+    #[test]
+    fn a_revealed_listing_waits_for_the_tree_and_is_dropped_off_its_tab() {
+        let mut inv = demo_inventory();
+        let mut loading = ListingsUi::default();
+        let ctx = egui::Context::default();
+        loading.open(&ctx);
+        let mut listed_tab = merchant(&inv);
+        listed_tab.tab = TABS.iter().position(|t| *t == Tab::Listed).expect("Listed tab");
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::load(&ctx, None);
+        let mut prefs = super::super::inventory::InventoryPreferences::default();
+        let facts = super::super::inventory::Facts::default();
+        let mut state = super::super::inventory::InventoryUi::default();
+        state.show_created(&inv, demo::LANTERN);
+        let mut frame = |listings: &mut ListingsUi, state: &mut super::super::inventory::InventoryUi| {
+            let mut panel = Panel {
+                state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                listings.show(ui.ctx(), &p, &icons, &mut inv, &HashSet::new(), None, &mut panel);
+            }));
+            // the reveal left, and whether the lantern's row was drawn
+            (panel.revealed(), panel.drew(demo::LANTERN))
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                frame(&mut loading, &mut state),
+                (Some(demo::LANTERN), false),
+                "kept while the listings load"
+            );
+        }
+        // the lantern was never associated: not on the Listed tab, so not
+        // drawn (not scrolled to), and its reveal dropped
+        assert_eq!(frame(&mut listed_tab, &mut state), (None, false), "dropped off its tab");
     }
 
     #[test]
@@ -1226,30 +1320,33 @@ mod tests {
         // doToSelected asks before "rename" and "properties" too
         let change =
             crate::world::inventory::actions::patch(&inv, item, aurora_llsd::llsd_map! { "name" => "Renamed" }).expect("name edit");
-        assert!(ui.guard_inventory_change(&inv, change, false, false).is_none());
+        let origin = Uuid::from_u128(102);
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_none());
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Inventory {
                 prompt: Prompt::ActiveChange,
+                editor,
                 ..
-            })
+            }) if editor == origin
         ));
         assert!(ui.open);
         ui.confirm = None;
         let change = crate::world::inventory::actions::patch(&inv, item, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
-        assert!(ui.guard_inventory_change(&inv, change, false, false).is_none());
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_none());
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Inventory {
                 prompt: Prompt::ActiveChange,
+                editor,
                 ..
-            })
+            }) if editor == origin
         ));
         // the same edits outside an active listing go through
         let idle = Uuid::from_u128(8_400_101);
         let change =
             crate::world::inventory::actions::patch(&inv, idle, aurora_llsd::llsd_map! { "name" => "Renamed" }).expect("name edit");
-        assert!(ui.guard_inventory_change(&inv, change, false, false).is_some());
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_some());
     }
 
     #[test]
@@ -1413,7 +1510,7 @@ mod tests {
                 Way::Paste => (true, false),
                 Way::Menu => (false, false),
             };
-            let passed = ui.guard_inventory_change(&inv, change, cut, drag).is_some();
+            let passed = ui.guard_inventory_change(&inv, change, cut, drag, Uuid::nil()).is_some();
             match &ui.confirm {
                 Some(Confirm::Inventory { prompt, .. }) => Some(*prompt),
                 _ => {

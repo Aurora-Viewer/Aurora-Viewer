@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/bumpF.glsl,
+//   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h,
+//   llimage/llimage.h, llrender/llimagegl.cpp, llrender/llimagegl.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h,
+//   newview/lltexturecache.cpp, newview/lltexturecache.h,
+//   newview/lltexturefetch.cpp, newview/lltexturefetch.h,
+//   newview/llviewerdisplay.cpp, newview/llviewermenu.cpp,
+//   newview/llviewertexture.cpp, newview/llviewertexture.h,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvovolume.cpp
+//     Copyright (C) 2007-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture streaming: progressive JPEG2000 fetch by byte ranges, disk cache,
 //! parallel decode at the discard level matching on-screen size, bindless
 //! slot management and GPU upload budgeting.
@@ -25,7 +48,7 @@ use aurora_assets::J2kInfo;
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -138,9 +161,18 @@ const UI_ASK_LAPSE: Duration = Duration::from_secs(5);
 /// left by teleport go in about a second instead of in one frame.
 const EVICT_PER_FRAME: usize = 64;
 const EVICT_LOOKS_PER_FRAME: usize = 512;
-/// Uploads set aside in a frame because their texture page is still being
-/// made, before the frame stops looking for one that can go.
+/// Texture sizes whose page is still being made, set aside in a frame
+/// before it stops looking for an upload that can go. The uploads of a
+/// size already waiting do not count: a page the driver takes long to
+/// allocate (video memory full, #4612) would otherwise hold back for that
+/// long the sizes whose pages have room.
 const PAGE_WAITS: usize = 16;
+/// Time a frame spends at most setting aside uploads whose page is not
+/// there, from the first one: thousands may wait for the same page, and a
+/// count would stop the frame in front of them (a frame that has uploaded
+/// nothing has no other limit, `UploadBudget::allows`). Several thousand
+/// set aside in that time.
+const PAGE_WAIT_WALK: Duration = Duration::from_millis(1);
 /// Shortest wait before a texture refused by a full video memory is
 /// decoded and sent again (the renderer's own page wait is 2 s to 30 s).
 const MEMORY_RETRY_MIN: Duration = Duration::from_secs(1);
@@ -196,8 +228,9 @@ const RESLOT_EVERY: Duration = Duration::from_millis(250);
 /// them.
 const REDUCTIONS_PER_SECOND: f32 = 3000.0;
 const REDUCTIONS_PER_FRAME: std::ops::RangeInclusive<usize> = 8..=512;
-/// While the 3D drawing is paused behind (texture_budget::Background): the
-/// size on screen divided by this (ten levels: every texture at its last
+/// While the 3D drawing is paused behind, or in gaming mode
+/// (texture_budget::Background::drops_all): the size on screen divided by
+/// this (ten levels: every texture at its last
 /// one, those of a fixed size, HUDs and the interface, left as they are),
 /// and that many reductions a frame. On the grid the window behind still
 /// held 2 GB of textures 8 s into the pause, their size on screen decaying
@@ -1161,8 +1194,9 @@ pub struct TextureStreamer {
     background: texture_budget::Background,
     in_front: bool,
     minimized: bool,
-    /// Gaming mode (app/gaming_mode.rs): the textures go back as from a
-    /// minimised window (`set_stepped_back`).
+    /// Gaming mode (app/gaming_mode.rs): the textures go back after a
+    /// minimised window's second, the avatars' bakes too
+    /// (`set_stepped_back`).
     stepped_back: bool,
     /// The other viewers on this PC (instances.rs): the budget is shared
     /// with them. And what the driver counts for this one, for them.
@@ -1205,6 +1239,10 @@ pub struct TextureStreamer {
     /// Passes of `recompute_wants` so far (a photo waits for one after the
     /// drawing resumes, `snapshot::PausedWait`).
     wants_passes: u64,
+    /// The last pass dropped every texture to its last level
+    /// (`texture_budget::Background::drops_all`): a photo waits for a pass
+    /// that does not (`wants_dropped`).
+    wants_dropped: bool,
     /// The last `update` had somewhere to download textures from.
     can_fetch: bool,
     /// Textures the demo draws itself, see [`DemoSource`].
@@ -1465,7 +1503,7 @@ impl PreviewSource {
         self.image_at_size(id, 256)
     }
 
-    pub(super) fn image_at_size(self, id: Uuid, side: u32) -> Option<Arc<aurora_render::preview::Image>> {
+    pub(crate) fn image_at_size(self, id: Uuid, side: u32) -> Option<Arc<aurora_render::preview::Image>> {
         if let Some(image) = self.local {
             return Some(image);
         }
@@ -1536,6 +1574,18 @@ impl PreviewSource {
 }
 
 impl TextureStreamer {
+    /// At exit: the textures' downloaded bytes (`Entry::data`, up to
+    /// thousands of files) are let go without freeing them on the main
+    /// thread (`Scene::leak_at_exit`). The entries hold no GPU handle; the
+    /// uploads and the staging pool, which do, drop as usual, on the main
+    /// thread: the decode jobs that share the pool were waited for first
+    /// (`Jobs::finish_for_exit`). The writes the 2 s housekeeping had not
+    /// made yet are lost as before.
+    pub(crate) fn leak_at_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.entries));
+        std::mem::forget(std::mem::take(&mut self.by_fetch_key));
+    }
+
     pub fn new(cache_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(cache_dir.join("tex"));
         TextureStreamer {
@@ -1608,6 +1658,7 @@ impl TextureStreamer {
             max_resolution: crate::settings::MAX_TEXTURE_RESOLUTION,
             pending_in_view: 0,
             wants_passes: 0,
+            wants_dropped: false,
             can_fetch: false,
             demo_source: None,
             ui_wanted: Default::default(),
@@ -1716,7 +1767,21 @@ impl TextureStreamer {
     /// LLPanelFace::LLSelectedTE::getImageFormat reads the image format. A
     /// channel of flat alpha 250-254 or 255 is still classed opaque for the
     /// render passes, `has_alpha`.
+    ///
+    /// The built-in transparent textures are never downloaded, so they report
+    /// an alpha channel before any loaded check. The Legacy Viewer preloads
+    /// `transparent.j2c` as RGBA and the alpha ramp as `GL_ALPHA8`
+    /// (`LLViewerTextureList::doPreloadImages`, llviewertexturelist.cpp), so
+    /// getImageFormat (llpanelface.cpp) reports an alpha channel, the combo
+    /// is offered and a new material defaults to Alpha blending. The
+    /// invisible bake is not preloaded there (IMG_INVISIBLE is a dataserver
+    /// asset, whose alpha comes from the downloaded image); here it is
+    /// drawn with the transparent slot and never fetched, so it reports the
+    /// alpha of the texture it is drawn with.
     pub fn has_alpha_channel(&self, id: &Uuid) -> Option<bool> {
+        if is_builtin_transparent(id) {
+            return Some(true);
+        }
         // Local previews bypass downloaded entries. Their resident GPU slot
         // carries the same format information, including after a file reload.
         if let Some(slot) = self.local_slots.get(id) {
@@ -2013,6 +2078,97 @@ impl TextureStreamer {
             }
             Self::settle(&mut self.todo, &mut self.counts, id, e);
         }
+    }
+
+    /// The renderer could not stage the texels of these slots
+    /// (`Renderer::take_lost_textures`, video memory full): they still show
+    /// their older texels, or the loading placeholder. The textures holding them keep their slot
+    /// and are uploaded again as after a GPU recovery (`gpu_reset_into`):
+    /// decoded again from the data in memory, or read again from the cache.
+    /// The demo's procedural textures are made again. Returns the slots no
+    /// texture of the streamer holds, for the other producers.
+    /// The demo's procedural textures sent again that video memory refused
+    /// a layer for go to `refused`, to be sent again later.
+    pub fn send_again(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
+        let mut left = self.send_again_entries(slots);
+        let lost: HashSet<u32> = slots.iter().copied().collect();
+        // AURORA_DEMO_TEXTURES: the stress textures have no data to load
+        // again from; their texels come again, as a download would bring
+        // them (as `refeed_demo_stress`)
+        if crate::demo::texture_stress_count().is_some() {
+            let stress: Vec<u32> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.slot != NO_SLOT && lost.contains(&e.slot))
+                .filter_map(|(id, _)| crate::demo::stress_index(id))
+                .collect();
+            for i in stress {
+                self.feed_demo_stress(i);
+            }
+        }
+        // AURORA_DEMO_ANIMESH: its texture is made, not loaded
+        if self
+            .entries
+            .get(&crate::demo::ANIMESH_TEXTURE)
+            .is_some_and(|e| e.slot != NO_SLOT && lost.contains(&e.slot))
+        {
+            self.feed_demo_animesh();
+        }
+        left.retain(|&slot| {
+            let Some((&id, _)) = self.local_slots.iter().find(|(_, s)| **s == slot) else {
+                return true;
+            };
+            // (a local file or a media texture is its owner's to send again)
+            let Some((px, w, h)) = crate::demo::local_texture(&id) else {
+                return true;
+            };
+            let alpha = super::jobs::classify_alpha(&px);
+            let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(&id) { 16 } else { 1 }, alpha);
+            let mips: Vec<MipLevel> = levels
+                .iter()
+                .map(|(width, height, data)| MipLevel {
+                    width: *width,
+                    height: *height,
+                    data,
+                })
+                .collect();
+            if !renderer.replace_texture(slot, &mips) {
+                refused.push(slot);
+            }
+            false
+        });
+        left
+    }
+
+    /// The entries part of `send_again`: those holding one of `slots` are
+    /// loaded again into it. Returns the slots none holds.
+    fn send_again_entries(&mut self, slots: &[u32]) -> Vec<u32> {
+        let mut left: HashSet<u32> = slots.iter().copied().filter(|&s| s != aurora_render::writes::NO_SLOT).collect();
+        if left.is_empty() {
+            return Vec::new();
+        }
+        for (&id, e) in self.entries.iter_mut() {
+            // a texture without a slot draws the white one, which is the
+            // renderer's to send again
+            if e.slot == NO_SLOT {
+                continue;
+            }
+            if !left.remove(&e.slot) {
+                continue;
+            }
+            // its staged upload, if any, is the newer one: it lands as usual
+            e.decoded = None;
+            if self.legacy_bump_entries.contains_key(&id) {
+                e.cache_state = 2;
+            } else if !e.busy() {
+                e.cache_state = if e.cache_state == 3 || e.data.is_empty() { 0 } else { 2 };
+            }
+            Self::settle(&mut self.todo, &mut self.counts, id, e);
+            if left.is_empty() {
+                break;
+            }
+        }
+        left.into_iter().collect()
     }
 
     /// The slot of a texture met for the first time. With the table full,
@@ -2596,11 +2752,14 @@ impl TextureStreamer {
     /// than the maximum resolution are listed too, pressure or not.
     pub fn recompute_wants(&mut self) {
         let step = self.pressure.step();
-        // (the 3D drawing paused behind: nothing is drawn, every texture
-        // down to its last level at once rather than as its size on screen
-        // decays, the avatars' bakes too, texture_budget::Background::paused)
-        let paused = self.background.paused();
-        let dropped = if paused {
+        // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
+        // every texture down to its last level at once rather than as its
+        // size on screen decays, the avatars' bakes too, those of a fixed
+        // size, HUDs and the interface excepted,
+        // texture_budget::Background::drops_all)
+        let drops_all = self.background.drops_all(self.stepped_back);
+        self.wants_dropped = drops_all;
+        let dropped = if drops_all {
             (PAUSED_DROPPED, PAUSED_DROPPED)
         } else {
             texture_budget::dropped(step)
@@ -2643,9 +2802,11 @@ impl TextureStreamer {
             // what is held of it has more to give)
             let reachable =
                 can_fetch || e.fetching || e.decoding || !e.data.is_empty() || e.cache_state < 2 || legacy_bump_entries.contains_key(id);
+            // (the avatars' bakes too: dropped with the rest in gaming mode
+            // or paused behind, a photo taken then waits for them, #4155)
             if in_view
                 && e.refs > 0
-                && e.source == TexSource::Asset
+                && matches!(e.source, TexSource::Asset | TexSource::Bake { .. })
                 && e.decoded.is_none_or(|d| d > e.want)
                 && !e.gone
                 && e.failures <= 3
@@ -2678,15 +2839,16 @@ impl TextureStreamer {
                 let (want_below, keep_below) = wanted(full_px, levels, e, below);
                 // (there it would be lowered to `keep`, or loaded up to `want`)
                 bytes_below += bytes_at(e, e.decoded.map_or(want_below, |d| d.clamp(keep_below, want_below)));
-                // (bakes and interface images are left alone, as Firestorm's
-                // boosted textures; unused ones are evicted instead. Paused
-                // behind, the bakes go too: in a crowd they were the 1 GB of
-                // pages the window still held, and nothing is drawn)
+                // (bakes and interface images are left alone, as the Legacy
+                // Viewer's boosted textures; unused ones are evicted instead.
+                // Paused behind or in gaming mode, the bakes go too: in a
+                // crowd they were the 1 GB of pages the window still held,
+                // and nothing is drawn, #4155)
                 if let Some(d) = e.decoded
                     && keep > d
                     && e.refs > 0
                     && !e.decoding
-                    && (e.source == TexSource::Asset || (paused && matches!(e.source, TexSource::Bake { .. })))
+                    && (e.source == TexSource::Asset || (drops_all && matches!(e.source, TexSource::Bake { .. })))
                     && !ui_wanted.contains(id)
                 {
                     reductions.push((*id, keep, bytes_at(e, d)));
@@ -2775,6 +2937,16 @@ impl TextureStreamer {
     /// the last of them.
     pub fn wants_passes(&self) -> u64 {
         self.wants_passes
+    }
+
+    /// The last pass dropped every texture to its last level (gaming mode,
+    /// or paused behind): a photo started then waits, as for the pause,
+    /// until a pass that does not and its textures in view loaded
+    /// (`snapshot::PausedWait`). Gaming mode stops at once for a photo
+    /// (`App::gaming_mode_pauses`), but its textures were all at their
+    /// last level, the avatars' bakes too (#4155).
+    pub fn wants_dropped(&self) -> bool {
+        self.wants_dropped
     }
 
     fn bytes_needed(e: &Entry) -> usize {
@@ -3081,7 +3253,7 @@ impl TextureStreamer {
         if !forgotten.is_empty() {
             log::info!("refreshing {} textures: downloaded again", forgotten.len());
             let dir = cache_dir.clone();
-            jobs.spawn_many(std::mem::take(forgotten), move |id| {
+            jobs.kept().spawn_many(std::mem::take(forgotten), move |id| {
                 remove_cached(&dir, &id);
                 JobResult::Done
             });
@@ -3384,7 +3556,8 @@ impl TextureStreamer {
     /// AURORA_DEMO_TEXTURES with AURORA_GPU_OOM: the stress textures whose
     /// upload waits for video memory (`memory_waits`) have no data to
     /// decode again, unlike a grid texture; once their wait is over their
-    /// texels come again, as a download would bring them.
+    /// texels come again, as a download would bring them. So does the
+    /// animesh demo's texture (`feed_demo_animesh`).
     pub fn refeed_demo_memory_waits(&mut self) {
         let now = Instant::now();
         let ids: Vec<Uuid> = self
@@ -3396,6 +3569,8 @@ impl TextureStreamer {
         for id in ids {
             if let Some(i) = crate::demo::stress_index(&id) {
                 self.feed_demo_stress(i);
+            } else if id == crate::demo::ANIMESH_TEXTURE {
+                self.feed_demo_animesh();
             }
         }
     }
@@ -3421,6 +3596,23 @@ impl TextureStreamer {
             }
             self.on_job(result);
         }
+    }
+
+    /// AURORA_DEMO_ANIMESH: the animesh's texture (`demo::animesh_texture`)
+    /// arrives, as a download would bring it; it has no data to load again
+    /// from, so it is fed again when sent again (`send_again`).
+    pub fn feed_demo_animesh(&mut self) {
+        let rgba = crate::demo::animesh_texture();
+        self.on_job(JobResult::Texture {
+            id: crate::demo::ANIMESH_TEXTURE,
+            discard: 0,
+            pick_mask: PickMask::from_rgba(32, 32, &rgba),
+            mips: vec![(32, 32, rgba)],
+            staged: None,
+            alpha: AlphaKind::Blend,
+            alpha_channel: true,
+            sculpt: None,
+        });
     }
 
     /// AURORA_DEMO_STREAM with `j2k=`: the texture is in use, the disk
@@ -3507,8 +3699,11 @@ impl TextureStreamer {
         let t0 = Instant::now();
         let mut spent = 0u64;
         let mut done = 0usize;
-        // uploads whose texture page is not there yet, put back at the end
+        // uploads whose texture page is not there yet, put back at the end,
+        // and their sizes
         let mut waiting: Vec<PendingUpload> = Vec::new();
+        let mut waiting_sizes: HashSet<ChainSize> = HashSet::new();
+        let mut walk_started: Option<Instant> = None;
         self.uploads.promote_ready();
         while budget.allows(done, spent, t0.elapsed()) {
             let Some(mut u) = self.uploads.pop(&mut self.trash) else {
@@ -3543,12 +3738,13 @@ impl TextureStreamer {
             let placed = e.slot != NO_SLOT;
             let queued = &self.uploads;
             if placed
-                && u.chain()
-                    .is_some_and(|chain| !renderer.textures.prepare_page(e.slot, chain, queued.queued(chain)))
+                && let Some(chain) = u.chain()
+                && !renderer.textures.prepare_page(e.slot, chain, queued.queued(chain))
             {
+                waiting_sizes.insert(chain);
                 waiting.push(u);
-                if waiting.len() >= PAGE_WAITS {
-                    // (thousands may wait for that same page)
+                let walk = *walk_started.get_or_insert_with(Instant::now);
+                if waiting_sizes.len() >= PAGE_WAITS || walk.elapsed() >= PAGE_WAIT_WALK {
                     break;
                 }
                 continue;
@@ -3774,7 +3970,7 @@ impl TextureStreamer {
         }
         self.dirty = later;
         let dir = self.cache_dir.clone();
-        jobs.spawn_many(writes, move |(id, complete, data)| {
+        jobs.kept().spawn_many(writes, move |(id, complete, data)| {
             let path = Self::cache_path(&dir, &id, complete);
             let tmp = path.with_extension("tmp");
             if crate::cache::write(&tmp, &data).is_ok() {
@@ -3793,7 +3989,7 @@ impl TextureStreamer {
     /// decoded. Each is checked
     /// again, the list may be a few frames old.
     fn reduce(&mut self, renderer: &mut Renderer, frame: Duration) {
-        let most = if self.background.paused() {
+        let most = if self.background.drops_all(self.stepped_back) {
             PAUSED_REDUCTIONS_PER_FRAME
         } else {
             ((frame.as_secs_f32() * REDUCTIONS_PER_SECOND) as usize).clamp(*REDUCTIONS_PER_FRAME.start(), *REDUCTIONS_PER_FRAME.end())
@@ -3829,9 +4025,14 @@ impl TextureStreamer {
     }
 
     /// Gaming mode is on (app/gaming_mode.rs): the world is not drawn, and
-    /// the textures give their video memory back as a minimised window's
-    /// do (`texture_budget::MINIMIZED_AFTER`), in front or not, until it
-    /// ends. Not in the Legacy Viewer, whose rule is the minimised one.
+    /// the textures give their video memory back after a minimised
+    /// window's second (`texture_budget::MINIMIZED_AFTER`), in front or
+    /// not, until it ends: at the next computation of the wants (every 30
+    /// frames, so up to 15 s at gaming mode's 2 fps), every one to its last
+    /// level, the avatars' bakes too, those of a fixed size, HUDs and the
+    /// interface excepted, as the window paused behind
+    /// (`Background::drops_all`, #4155).
+    /// Not in the Legacy Viewer, whose rule is the minimised one.
     pub fn set_stepped_back(&mut self, on: bool) {
         self.stepped_back = on;
     }
@@ -4634,6 +4835,23 @@ mod tests {
     }
 
     #[test]
+    fn builtin_transparent_texture_has_an_alpha_channel_before_it_is_loaded() {
+        let textures = TextureStreamer::new(PathBuf::new());
+        for id in [
+            aurora_prim::te::TRANSPARENT_TEXTURE,
+            super::super::avatar::IMG_INVISIBLE,
+            aurora_prim::te::WATER_EXCLUSION_TEXTURE,
+        ] {
+            assert_eq!(textures.has_alpha_channel(&id), Some(true), "{id}");
+            assert_eq!(textures.default_alpha_mode(&id), alpha_mode::BLEND, "{id}");
+        }
+        for id in [Uuid::nil(), aurora_prim::te::BLANK_TEXTURE] {
+            assert_eq!(textures.has_alpha_channel(&id), None, "{id}");
+            assert_eq!(textures.default_alpha_mode(&id), alpha_mode::NONE, "{id}");
+        }
+    }
+
+    #[test]
     fn pick_mask_threshold_repeated_uvs_and_invalid_pixels() {
         let mut rgba = vec![0; 4 * 4 * 4];
         rgba[(3 * 4) * 4 + 3] = 32;
@@ -4678,6 +4896,23 @@ mod tests {
 
     fn rgba(width: u32, height: u32, levels: u32) -> ChainSize {
         (TexelFormat::Rgba8, width, height, levels)
+    }
+
+    /// At exit the textures' bytes are let go, not freed on the main thread.
+    #[test]
+    fn the_texture_bytes_are_let_go_at_exit() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let bytes = Arc::new(vec![7u8; 64]);
+        s.entries.insert(
+            Uuid::from_u128(0x2894),
+            Entry {
+                data: bytes.clone(),
+                ..entry(None, 100.0)
+            },
+        );
+        s.leak_at_exit();
+        drop(s);
+        assert_eq!(Arc::strong_count(&bytes), 2, "left behind, not freed");
     }
 
     /// A 1024 × 1024 texture in use, loaded at `decoded`, covering `need_px`
@@ -5533,6 +5768,56 @@ mod tests {
         assert_eq!(s.entries[&Uuid::from_u128(1)].need_px, 100.0);
     }
 
+    /// Gaming mode lowers the avatars' bakes with the rest, which a window
+    /// only minimised keeps (#4155), and a photo started then sees the
+    /// textures dropped until a pass that does not drop them; the bakes
+    /// count among what it waits for.
+    #[test]
+    fn gaming_mode_lowers_the_bakes_and_a_photo_waits_for_them() {
+        let bake = || Entry {
+            source: TexSource::Bake { url: String::new() },
+            ..entry(Some(0), 200.0)
+        };
+        let streamer = |stepped_back: bool| {
+            let mut s = pressed(texture_budget::MAX_PRESSURE, vec![(1, entry(Some(0), 200.0)), (2, bake())]);
+            let t0 = Instant::now();
+            // (gaming mode counts as minimised, `press`)
+            s.background.update(t0, true, true, false);
+            s.background.update(t0 + texture_budget::MINIMIZED_AFTER, true, true, false);
+            s.stepped_back = stepped_back;
+            s.recompute_wants();
+            s
+        };
+        let lowered = |s: &TextureStreamer, id: u128| s.reductions.iter().find(|r| r.0 == Uuid::from_u128(id)).map(|r| r.1);
+        let mut gaming = streamer(true);
+        assert!(gaming.wants_dropped());
+        let object = lowered(&gaming, 1).expect("the object's texture is lowered");
+        assert_eq!(lowered(&gaming, 2), Some(object), "the bake to the same last level");
+        let minimised = streamer(false);
+        assert!(!minimised.wants_dropped());
+        assert!(lowered(&minimised, 1).is_some());
+        assert_eq!(lowered(&minimised, 2), None, "a minimised window keeps its bakes");
+        // a photo ends gaming mode: the next pass no longer drops
+        gaming.stepped_back = false;
+        gaming.recompute_wants();
+        assert!(!gaming.wants_dropped());
+        // and, back in front, a bake in view still at its last level counts
+        // among the textures the photo waits for
+        let mut photo = pressed(
+            0,
+            vec![(
+                2,
+                Entry {
+                    source: TexSource::Bake { url: String::new() },
+                    ..entry(Some(object), 200.0)
+                },
+            )],
+        );
+        photo.can_fetch = true;
+        photo.recompute_wants();
+        assert_eq!(photo.pending_in_view(), 1);
+    }
+
     #[test]
     fn pressure_lowers_only_what_brings_the_memory_under_its_goal() {
         // three 1024 textures loaded whole, 200 px on screen: each would
@@ -5766,6 +6051,39 @@ mod tests {
         assert_eq!(s.entries[&id(1)].slot, 30);
         assert_eq!(s.alpha_by_slot[transparent], AlphaKind::Mask);
         assert_eq!(s.alpha_by_slot[30], AlphaKind::Opaque);
+    }
+
+    #[test]
+    fn a_texture_the_renderer_could_not_stage_is_loaded_again_in_its_slot() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        // one decoded from data in memory, one shown from the transcoded cache
+        let mut e = entry(Some(0), 100.0);
+        e.slot = 20;
+        e.cache_state = 2;
+        e.data = Arc::new(vec![1, 2, 3]);
+        s.entries.insert(id(1), e);
+        let mut e = entry(Some(0), 100.0);
+        e.slot = 21;
+        e.cache_state = 3;
+        s.entries.insert(id(2), e);
+        let mut e = entry(Some(0), 100.0);
+        e.slot = 22;
+        s.entries.insert(id(3), e);
+        let mut e = entry(Some(0), 100.0);
+        e.slot = NO_SLOT;
+        s.entries.insert(id(4), e);
+        let mut left = s.send_again_entries(&[20, 21, 40, aurora_render::writes::NO_SLOT, NO_SLOT]);
+        // the slots nobody here holds are left for the other producers: the
+        // white one is the renderer's, even with a slotless texture drawing it
+        left.sort_unstable();
+        assert_eq!(left, [NO_SLOT, 40]);
+        assert_eq!(s.entries[&id(4)].decoded, Some(0));
+        for (n, slot, cache_state) in [(1, 20, 2), (2, 21, 0)] {
+            let e = &s.entries[&id(n)];
+            assert_eq!((e.slot, e.decoded, e.cache_state), (slot, None, cache_state));
+            assert!(e.queued, "texture {n} has work again");
+        }
+        assert_eq!(s.entries[&id(3)].decoded, Some(0));
     }
 
     /// A failed download of texture `n` (in slot `10 + n`, never loaded).
