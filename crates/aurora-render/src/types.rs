@@ -2016,6 +2016,9 @@ pub struct RainLook {
     /// The lying snow's detail texture (normal and height): its bindless
     /// slot, 0 for none.
     pub snow_detail: u32,
+    /// The broken snow round footprints (normal and height): its bindless
+    /// slot, 0 for none.
+    pub snow_rough: u32,
     /// How far the weather lying on the ground is drawn at most (m): the
     /// farther of the puddles' and the snow's distances. The wetness
     /// memory's square covers it (128, 256 or 512 m).
@@ -2084,6 +2087,7 @@ impl Default for RainLook {
             quality: 2,
             snow: 0.0,
             snow_detail: 0,
+            snow_rough: 0,
             memory_reach: 60.0,
             snow_distance: 60.0,
             deep_reach: 15.0,

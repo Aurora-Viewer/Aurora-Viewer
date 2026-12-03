@@ -6600,7 +6600,7 @@ impl Backend {
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Always,
             samples: 1,
-            format: Some(wgpu::TextureFormat::R16Float),
+            format: Some(wgpu::TextureFormat::Rg16Float),
             depth_format: None,
             ..base("snow footprints", "vs_snow_print", "fs_snow_print")
         });
@@ -10258,7 +10258,7 @@ impl Backend {
         }
         u.lightning = f.rain_look.lightning;
         u.aurora = f.rain_look.aurora;
-        u.snow_far = [f.rain_look.snow_distance, 0.0, 0.0, 0.0];
+        u.snow_far = [f.rain_look.snow_distance, f.rain_look.snow_rough as f32, 0.0, 0.0];
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();

@@ -456,7 +456,7 @@ impl WaterGpu {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Float,
+                format: wgpu::TextureFormat::Rg16Float,
                 usage,
                 view_formats: &[],
             })
