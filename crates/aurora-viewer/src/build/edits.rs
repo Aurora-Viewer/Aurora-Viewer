@@ -697,11 +697,17 @@ impl BuildTool {
         }
     }
 
-    /// Name / description of the property targets (ObjectName / ObjectDescription).
+    /// Name / description (ObjectName / ObjectDescription).
     /// Port of `LLSelectMgr::selectionSetObjectName` and `selectionSetObjectDescription`
-    /// (`indra/newview/llselectmgr.cpp`, originally LGPL 2.1): send selected roots per region.
+    /// (`indra/newview/llselectmgr.cpp`, originally LGPL 2.1). With Edit Linked
+    /// Parts, every selected prim is renamed. Otherwise the property targets,
+    /// the roots, are sent per region. Permissions stay on `prop_targets`.
     pub fn set_name(&mut self, world: &World, name: &str, description: bool) {
-        let targets = self.prop_targets(world);
+        let targets = if self.selection_linked {
+            self.sel_prims(world)
+        } else {
+            self.prop_targets(world)
+        };
         let mut name_targets = Vec::new();
         let mut description_targets = Vec::new();
         for idx in targets {
