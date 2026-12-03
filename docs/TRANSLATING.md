@@ -131,11 +131,13 @@ Japanese, beyond the plural:
   text and a placeable, a number or a unit (`{ $seconds }秒`,
   `{ $distance }ｍ`, `{ $key }キー`, `{ $time }㎳`). A name inserted in a
   sentence goes between 「」 (`「{ $experience }」という体験`).
-- Dimensions use ✕ without spaces (`{ $x }✕{ $y }✕{ $z }ｍ`); a gap
+- Dimensions use × (U+00D7, which Shift JIS has) without spaces
+  (`{ $x }×{ $y }×{ $z }ｍ`, ２０４８×２０４８); a gap
   inside the Japanese text is a full-width space (`{ $first }…　{ $last }`).
 - Abbreviations, units and digits written in the Japanese text are full
-  width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ＶＲ, ＰＢＲ, ３Ｄ, ｍ, ＭＢ, ％,
-  １つ, １度):
+  width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ＶＲ, ＰＢＲ, ３Ｄ, ｍ, ％, １つ,
+  １度); the byte units and the millisecond are the CJK squared signs
+  (㎅, ㎆, ㎳):
   half-width capitals look squashed next to kana and kanji, and the Legacy
   Viewer's Japanese interface writes them the same way. The value of a
   placeable is formatted by the code and stays as it is, and so does what
@@ -145,16 +147,18 @@ Japanese, beyond the plural:
 - Terms: アバター, インベントリ, フレンド, グループ, 人物 (People, the
   window or tab; never 人々), 区画 (parcel),
   リージョン, 不動産 (estate), オブジェクト, 装着 (attach), 装着物
-  (attachment), アウトフィット, 外観 (appearance: an avatar's, which may
-  be a robot or an animal, and the interface's; never 容姿), 所有者
+  (attachment), アウトフィット, 外観 (an avatar's appearance; never
+  容姿), アピアランス (the Preferences page that sets the viewer's own
+  look), 所有者
   (owner),
   初期設定 (Preferences only), デフォルト (a default value or setting:
   デフォルトではオフ, デフォルトに戻す; never 既定, as residents already say
   デフォルトアバター), 設定 (Aurora's
   own settings), 近くのチャット,
   テレポート, ランドマーク, スクリプト, テクスチャ, フォルダ, ごみ箱,
-  複製 (copy, the permission: 複製不可, 複製と譲渡の権限; and Duplicate),
-  コピー (copy, anywhere else: the clipboard, a copy of an item), モニター
+  コピー (copy: the permission, コピー不可, コピーと譲渡の権限, as the
+  Legacy Viewer writes it; the clipboard; a copy of an item), 複製
+  (Duplicate and cloning only), モニター
   (a display),
   ビルド (build: the tools, the window, the permission), 建物 (a building
   in the world), 体験 (experience), 自然環境 (environment, EEP), 露光
@@ -174,6 +178,14 @@ Japanese, beyond the plural:
   スポットライト and the residents' フェイスライト stay). 建築 stays only in the
   residents' own words of the demo (今夜は広場を建築するよ), never for the
   tools.
+- Two terms depart from the Legacy Viewer's Japanese on purpose, by the
+  choice of a native proofreader that the maintainers confirmed: do not
+  change them back.
+  - 外観, not 容姿, for an avatar's appearance: 容姿 speaks of a human's
+    looks, and an avatar may be a robot, an animal or an object.
+  - 飛行カメラ, not フライカム, for the flycam: the katakana of an English
+    nickname says nothing to a reader who does not know it, where 飛行カメラ
+    says what the camera does.
 - A material map keeps its Japanese name with the usual katakana between
   brackets on its label: 拡散（ディフューズ）, 法線（ノーマル）,
   鏡面反射（スペキュラ）, 粗さ（ラフネス）, ベースカラー（アルベド）. A
