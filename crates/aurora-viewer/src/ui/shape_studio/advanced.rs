@@ -181,7 +181,12 @@ fn row(ui: &mut egui::Ui, p: &Palette, st: &mut State, slider: &catalog::Slider,
     let saved = st.deform.opened.value(slider.id, side);
     let width = ui.available_width();
     let mut new_value = None;
+    // the worn body does not follow it: greyed out, still editable
+    let ignored = st.deform.ignored.contains(&slider.id);
     ui.push_id((slider.id, side), |ui| {
+        if ignored {
+            ui.multiply_opacity(0.45);
+        }
         ui.vertical(|ui| {
             ui.set_width(width);
             ui.add_space(4.0);
@@ -200,7 +205,14 @@ fn row(ui: &mut egui::Ui, p: &Palette, st: &mut State, slider: &catalog::Slider,
                         if let Some(mark) = mark {
                             tag(ui, p, mark, None);
                         }
-                        if slider.fitted() {
+                        if ignored {
+                            tag(
+                                ui,
+                                p,
+                                aurora_i18n::tr!("shape-deform-ignored-tag"),
+                                Some(aurora_i18n::tr!("shape-deform-ignored-hint")),
+                            );
+                        } else if slider.fitted() {
                             tag(
                                 ui,
                                 p,

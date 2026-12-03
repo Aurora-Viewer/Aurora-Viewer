@@ -66,6 +66,66 @@ pub fn worn_skins(world: &crate::world::World, scene: &crate::scene::Scene, skip
 }
 
 /// The mesh assets of the worn attachments made from these items.
+/// The rig joints the worn rigged meshes are bound to (any of them, with
+/// or without joint positions), our deformers in `skip` left out. None when
+/// no rigged mesh is worn (or none has loaded yet): the system body then.
+pub fn bound_joints(world: &crate::world::World, scene: &crate::scene::Scene, skip: &[Uuid]) -> Option<Vec<usize>> {
+    let agent = world.objects.index_of_uuid(&world.agent_id)?;
+    let rig = &world.avatar_lib.rig;
+    let mut joints = Vec::new();
+    let mut any = false;
+    for i in crate::scene::animesh::members(&world.objects, agent) {
+        let Some(object) = world.objects.get(i) else { continue };
+        let Some(sculpt) = object.visual_volume().sculpt.filter(|_| object.visual_volume().is_mesh()) else {
+            continue;
+        };
+        if skip.contains(&sculpt.texture) {
+            continue;
+        }
+        let Some(skin) = scene.meshes.meta(&sculpt.texture).and_then(|m| m.skin) else {
+            continue;
+        };
+        any = true;
+        for name in &skin.joint_names {
+            if let Some(&j) = rig.names.get(name.as_str())
+                && !joints.contains(&j)
+            {
+                joints.push(j);
+            }
+        }
+    }
+    any.then_some(joints)
+}
+
+/// The Advanced sliders the worn meshes do not follow: no joint they move,
+/// nor any joint under it, has a mesh bound to it (a joint's position moves
+/// what hangs under it too). A joint the rig does not know counts as
+/// followed: nothing is greyed out on a guess.
+pub fn ignored_sliders(rig: &Rig, bound: &[usize]) -> Vec<&'static str> {
+    // a joint is reached when it or a joint under it is bound
+    let mut reached = vec![false; rig.len()];
+    for &j in bound {
+        let mut at = Some(j);
+        while let Some(i) = at {
+            if reached.get(i).copied().unwrap_or(true) {
+                break;
+            }
+            reached[i] = true;
+            at = rig.parent.get(i).copied().flatten();
+        }
+    }
+    super::catalog::SLIDERS
+        .iter()
+        .filter(|slider| {
+            slider
+                .effects
+                .iter()
+                .all(|e| rig.names.get(e.joint).is_some_and(|&j| !reached.get(j).copied().unwrap_or(true)))
+        })
+        .map(|slider| slider.id)
+        .collect()
+}
+
 pub fn worn_meshes(world: &crate::world::World, items: &[Uuid]) -> Vec<Uuid> {
     let mut meshes = Vec::new();
     for item in items {

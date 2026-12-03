@@ -878,3 +878,39 @@ fn a_foreign_deformer_is_described_for_the_log() {
     let empty = mesh::read_skin(&mesh::local_asset(&mesh::model(&rig, &empty).expect("m")).expect("a")).expect("s");
     assert!(!conflicts::describe(&rig, &base, &empty).expect("collars").contains("BELLY"));
 }
+
+/// A body rigged to the main bones only (no collision volumes, no face
+/// bones, like a classic mesh body): the Fitted Mesh and face sliders are
+/// greyed out, those that move its bones are not.
+#[test]
+fn sliders_the_worn_body_does_not_follow_are_found() {
+    let rig = rig();
+    let bound: Vec<usize> = (0..rig.len())
+        .filter(|&j| {
+            let name = &rig.canonical_names[j];
+            !catalog::is_collision_volume(name) && !name.starts_with("mFace") && name.starts_with('m')
+        })
+        .filter(|&j| {
+            // the face's own bones hang under mFaceRoot
+            let mut at = Some(j);
+            while let Some(i) = at {
+                if rig.canonical_names[i] == "mFaceRoot" {
+                    return false;
+                }
+                at = rig.parent[i];
+            }
+            true
+        })
+        .collect();
+    let ignored = conflicts::ignored_sliders(&rig, &bound);
+    assert!(ignored.contains(&"belly_size"), "a Fitted Mesh slider: {ignored:?}");
+    assert!(ignored.contains(&"jaw_width"), "a face slider");
+    assert!(!ignored.contains(&"leg_length") && !ignored.contains(&"arm_length"));
+    // a Fitted Mesh body follows the collision volumes too
+    let all: Vec<usize> = (0..rig.len()).collect();
+    assert!(conflicts::ignored_sliders(&rig, &all).is_empty());
+    // a parent's position moves its children: bound to a hand only, the
+    // arm length still shows
+    let hand = *rig.names.get("mWristLeft").expect("wrist");
+    assert!(!conflicts::ignored_sliders(&rig, &[hand]).contains(&"arm_length"));
+}

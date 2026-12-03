@@ -58,6 +58,9 @@ pub struct Session {
     pub saver: Saver,
     /// Joints another worn attachment overrides too.
     pub conflicts: Vec<usize>,
+    /// The sliders the worn mesh body does not follow (greyed out, still
+    /// editable: the values serve another body).
+    pub ignored: Vec<&'static str>,
     pub conflicts_checked: Option<std::time::Instant>,
     /// Other worn meshes whose overrides were written to the log.
     pub logged: Vec<Uuid>,

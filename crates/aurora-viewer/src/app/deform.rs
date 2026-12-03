@@ -81,6 +81,12 @@ impl App {
                 conflicts::shared_joints(&self.world.avatar_lib.rig, &c.resolved.joints, &others)
             });
             self.shape_ui.deform.conflicts = joints;
+            let ignored = conflicts::bound_joints(&self.world, &self.scene, &meshes)
+                .map_or_else(Vec::new, |bound| conflicts::ignored_sliders(&self.world.avatar_lib.rig, &bound));
+            if ignored.len() != self.shape_ui.deform.ignored.len() {
+                log::info!("advanced deformation: {} sliders the worn meshes do not follow", ignored.len());
+            }
+            self.shape_ui.deform.ignored = ignored;
             // what other worn deformers do, once each, to tune the sliders by
             let new: Vec<_> = others.iter().filter(|(id, _)| !self.shape_ui.deform.logged.contains(id)).collect();
             if !new.is_empty() {
@@ -460,7 +466,7 @@ impl App {
             session.advanced_tab = true;
             // a Fitted Mesh body with a Bento head for the sliders that need one
             let body: &[(&str, f32)] = match mode.as_str() {
-                "mesh-body" => &[],
+                "mesh-body" | "classic-body" => &[],
                 "fitted" => &[
                     ("body_fullness", 100.0),
                     ("belly_size", 60.0),
@@ -510,13 +516,15 @@ impl App {
             }
             if matches!(
                 mode.as_str(),
-                "mesh-body" | "fitted" | "pregnant" | "skinny" | "tall" | "small" | "muscles" | "face"
+                "mesh-body" | "classic-body" | "fitted" | "pregnant" | "skinny" | "tall" | "small" | "muscles" | "face"
             ) {
                 let (tx, rx) = std::sync::mpsc::channel();
                 session.demo_body = Some(rx);
                 let library = self.world.avatar_lib.clone();
+                // classic-body: bound to the main bones only
+                let fitted = mode != "classic-body";
                 self.scene.jobs.run(move || {
-                    let _ = tx.send(deform::demo_body::asset(&library));
+                    let _ = tx.send(deform::demo_body::asset(&library, fitted));
                 });
             }
             match mode.as_str() {

@@ -35,8 +35,11 @@ fn top_four(mut influences: Vec<(usize, f32)>) -> ([u16; 4], [f32; 4]) {
     (joints, weights)
 }
 
-/// The demo body's model, joint indices into its own skin list.
-pub fn model(library: &AvatarLibrary) -> Result<codec::Model, String> {
+/// The demo body's model, joint indices into its own skin list. Not
+/// `fitted`: a classic mesh body, bound to the main bones only (no
+/// collision volumes, no face bones), that some Advanced sliders cannot
+/// move.
+pub fn model(library: &AvatarLibrary, fitted: bool) -> Result<codec::Model, String> {
     let rig = &library.rig;
     let world_pos = |j: usize| rig.default_world_inv[j].inverse().w_axis.truncate();
     let face_root = *rig.names.get("mFaceRoot").ok_or("missing mFaceRoot")?;
@@ -85,7 +88,9 @@ pub fn model(library: &AvatarLibrary) -> Result<codec::Model, String> {
                 if w <= 0.0 {
                     continue;
                 }
-                if name == "head" && rig.canonical_names[j] == "mHead" {
+                if !fitted {
+                    // bound as it is
+                } else if name == "head" && rig.canonical_names[j] == "mHead" {
                     let reach: Vec<(usize, f32)> = face
                         .iter()
                         .map(|&f| (f, (-(position.distance(world_pos(f)) / FACE_REACH).powi(2)).exp()))
@@ -146,8 +151,8 @@ pub fn model(library: &AvatarLibrary) -> Result<codec::Model, String> {
 }
 
 /// Built on a worker: compression and decoding never run in a frame.
-pub fn asset(library: &AvatarLibrary) -> Result<MeshAsset, String> {
-    let model = model(library)?;
+pub fn asset(library: &AvatarLibrary, fitted: bool) -> Result<MeshAsset, String> {
+    let model = model(library, fitted)?;
     let data = encode::asset(
         &[None, None, None, Some(model)],
         None,

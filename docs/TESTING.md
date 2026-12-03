@@ -7510,6 +7510,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|fitted\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
+| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|classic-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12582,7 +12583,7 @@ the fee dialog (the demo's server asks L$ 10); `saved` also answers it: the
 three folders are made, the deformer is "uploaded" (its mesh held in memory),
 worn as a rigged attachment and the shape saved; `upload-fails` has the upload
 refused (the status line says so, nothing is worn, Save can be pressed again).
-`mesh-body`, `fitted`, `pregnant`, `skinny`, `tall`, `small`, `muscles` and `face` wear a stand-in for a Fitted Mesh
+`classic-body` wears the same stand-in bound to the main bones only, like a classic mesh body: the Fitted Mesh and face sliders it cannot follow are greyed out with a "Not on your body" tag. `mesh-body`, `fitted`, `pregnant`, `skinny`, `tall`, `small`, `muscles` and `face` wear a stand-in for a Fitted Mesh
 body with a Bento head (tinted blue: the system head, upper and lower body as
 one rigged mesh showing the bakes, weighted partly to the collision volumes and
 the face bones), since the system avatar follows neither; `mesh-body` sets no
