@@ -262,7 +262,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                     emphasis
                         .rich_text(
                             ui.ctx(),
-                            super::chat_header_name(world, line, &name),
+                            super::chat_header_name(world, line, &name, env.usernames),
                             chat_size(ui.ctx(), 11.5),
                             col,
                         )
@@ -579,6 +579,7 @@ mod tests {
                     plain_history: false,
                     compact_automated: false,
                     compact_notices: false,
+                    usernames: true,
                     menu: None,
                     bubbles: Some(true),
                     previews: None,

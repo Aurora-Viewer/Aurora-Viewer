@@ -7028,7 +7028,6 @@ ui-options-mouse = Mouse
 keybinds-mouse-back = Botão Voltar do mouse
 keybinds-mouse-forward = Botão Avançar do mouse
 keybinds-mouse = { "Mouse " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Abaixo do nome nas etiquetas de nome, ao lado dele no chat
 ui-options-below-the-name-from-green-to-red-based-on = Abaixo do nome, de verde a vermelho com base no limite de complexidade (como o Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Abaixo do nome, de verde a vermelho com base no limite de complexidade (como o Legacy Viewer); cinza para você
 common-subdivide = Subdividir

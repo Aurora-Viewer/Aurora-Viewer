@@ -6954,7 +6954,6 @@ ui-options-mouse = 滑鼠
 keybinds-mouse-back = 滑鼠後退鍵
 keybinds-mouse-forward = 滑鼠前進鍵
 keybinds-mouse = { "滑鼠 " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = 名牌中顯示在名字下方，聊天中顯示在名字旁邊
 ui-options-below-the-name-from-green-to-red-based-on = 名字下方，按複雜度上限從綠到紅（同傳統檢視器）
 ui-options-below-the-name-from-green-to-red-based-on-2 = 名字下方，按複雜度上限從綠到紅（同傳統檢視器）；自己為灰色
 common-subdivide = 分割

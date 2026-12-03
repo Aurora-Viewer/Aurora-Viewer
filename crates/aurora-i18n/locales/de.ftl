@@ -7028,7 +7028,6 @@ ui-options-mouse = Maus
 keybinds-mouse-back = Maus zurück
 keybinds-mouse-forward = Maus nach vorne
 keybinds-mouse = { "Maus " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Unterhalb des Namens in Namensschildern, daneben im Chat
 ui-options-below-the-name-from-green-to-red-based-on = Unterhalb des Namens, von grün nach rot, basierend auf der Komplexitätsgrenze (wie im Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Unterhalb des Namens, von grün nach rot, basierend auf der Komplexitätsgrenze (wie im Legacy Viewer); grau für Sie selbst
 common-subdivide = Unterteilen

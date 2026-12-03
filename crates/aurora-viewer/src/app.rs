@@ -12003,6 +12003,8 @@ impl App {
         // the run)
         self.world.mark_unnamed_objects =
             self.settings.mark_unnamed_objects || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.spoof));
+        // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
+        self.world.chat_hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
         self.world.inventory_offers.auto_accept = self.settings.auto_accept_inventory;
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
@@ -21586,6 +21588,8 @@ impl App {
                     self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
                 // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
                 self.chat_ui.group_emotes = self.settings.group_emotes || (self.demo && crate::demo::emotes_grouped());
+                // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
+                self.chat_ui.hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
                 self.chat_ui.show_channel = self.settings.show_chat_channel || self.chat_ui.demo_channel;
                 // the Legacy chat style keeps its own switch; both are off by
                 // default, and the arrow beside the emoji buttons turns the

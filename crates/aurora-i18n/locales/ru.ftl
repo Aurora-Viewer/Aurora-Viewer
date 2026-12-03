@@ -7157,7 +7157,6 @@ ui-options-mouse = Мышь
 keybinds-mouse-back = Кнопка «Назад» на мыши
 keybinds-mouse-forward = Кнопка «Вперёд» на мыши
 keybinds-mouse = { "Кнопка мыши " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Под именем на табличке, рядом с ним в чате
 ui-options-below-the-name-from-green-to-red-based-on = Под именем. Цвет меняется от зелёного до красного в зависимости от предела сложности, как в классическом вьюере.
 ui-options-below-the-name-from-green-to-red-based-on-2 = Под именем. Цвет меняется от зелёного до красного в зависимости от предела сложности, как в классическом вьюере. Ваше значение серое.
 common-subdivide = Разделить

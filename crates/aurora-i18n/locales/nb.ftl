@@ -6965,7 +6965,6 @@ ui-options-mouse = Mus
 keybinds-mouse-back = Mus tilbake
 keybinds-mouse-forward = Mus fremover
 keybinds-mouse = { "Mus " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Under navnet på navneskilt, ved siden av det i chatten
 ui-options-below-the-name-from-green-to-red-based-on = Under navnet, fra grønt til rødt basert på kompleksitetsgrensen (som i Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Under navnet, fra grønt til rødt basert på kompleksitetsgrensen (som i Legacy Viewer); grått for deg selv
 common-subdivide = Del opp
