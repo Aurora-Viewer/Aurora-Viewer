@@ -132,7 +132,10 @@ impl Session<'_> {
             if sim.is_none() {
                 log::warn!("script load: no simulator for the region of object {} ({handle:?})", target.object);
             } else {
-                log::warn!("script load: {MAX_TRANSFERS} transfers already under way, item {} refused", target.item);
+                log::warn!(
+                    "script load: {MAX_TRANSFERS} transfers already under way, item {} refused",
+                    target.item
+                );
             }
             emit(
                 self.sh,
@@ -284,7 +287,11 @@ impl Session<'_> {
             let Some(t) = self.script_transfers.pending.get(&b.transfer_id).filter(|t| t.sim == from) else {
                 return Ok(false);
             };
-            log::warn!("script load: the simulator aborted item {} of object {}", t.target.item, t.target.object);
+            log::warn!(
+                "script load: the simulator aborted item {} of object {}",
+                t.target.item,
+                t.target.object
+            );
             (b.transfer_id, b.channel_type, Err(aurora_i18n::tr!("script-load-failed").into()))
         } else {
             return Ok(false);
