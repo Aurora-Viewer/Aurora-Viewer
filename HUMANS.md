@@ -421,7 +421,7 @@ PowerShell 7 (`pwsh`). What stands for a Windows part: `pacman` or `apt` through
 `sudo` for `winget`, with rustup.rs for Rust where `apt` has no package; a
 terminal window (`$TERMINAL` or a usual one) for the Debug viewer's console;
 `RELEASE/build-release.sh` for the `.bat`; `notify-send` for the notifications;
-desktop entries for the shortcuts; `~/.local/share/auroraviewer/logs` for the
+desktop entries for the shortcuts; `~/.local/share/vulpex/logs` for the
 logs; `wl-clipboard`, `xclip` or `xsel` for the clipboard. Repair installs these
 desktop tools like the others. Claude permissions writes the same rules for the
 Bash tool. `scripts/test-tools.ps1` runs its console tests on a pseudo-terminal
@@ -612,10 +612,10 @@ for the format of the packages and their policy.
 | Task tracking | [TASKS.md](TASKS.md) (open work and what was finished since the last release); older finished tasks in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
 | Legacy Viewer sources (reference) | `phoenix-firestorm\`, in the project folder |
-| Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |
-| Conversation history (text files, per account and per grid; Preferences › Chat to open it, turn it off or erase it) | `%APPDATA%\Aurora\AuroraViewer\config\accounts\<account uuid>\chat_logs\<grid>\` |
-| Cache (textures, mesh…) — can be deleted safely | `%LOCALAPPDATA%\Aurora\AuroraViewer\cache\` |
-| Logs (to send to an agent after a test) | `%LOCALAPPDATA%\Aurora\AuroraViewer\data\logs\` |
+| Settings, skins, layout | `%APPDATA%\KRS\Vulpex\config\` |
+| Conversation history (text files, per account and per grid; Preferences › Chat to open it, turn it off or erase it) | `%APPDATA%\KRS\Vulpex\config\accounts\<account uuid>\chat_logs\<grid>\` |
+| Cache (textures, mesh…) — can be deleted safely | `%LOCALAPPDATA%\KRS\Vulpex\cache\` |
+| Logs (to send to an agent after a test) | `%LOCALAPPDATA%\KRS\Vulpex\data\logs\` |
 | `--release` viewer of the latest `main` | `RELEASE\Aurora-Viewer\aurora-viewer.exe`, in the project folder |
 | Program built by hand | `target\debug\aurora-viewer.exe` (or `work\<task>\target\debug\`) |
 

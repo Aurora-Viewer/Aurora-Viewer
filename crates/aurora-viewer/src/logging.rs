@@ -45,7 +45,7 @@ pub fn logs_dir() -> PathBuf {
     if let Some(test) = aurora_updater::test_environment() {
         return test.root.join("logs");
     }
-    directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
+    vulpex_brand::project_dirs!()
         .map(|d| d.data_local_dir().join("logs"))
         .unwrap_or_else(|| PathBuf::from("logs"))
 }

@@ -189,6 +189,7 @@ fontconfig-parser = { version = "0.5.8", default-features = false }
 # the bundled dictionaries, compressed into the exe (build.rs)
 flate2 = "1.1.10"
 winresource = { version = "0.1.34", default-features = false }
+vulpex-brand = { version = "0.1.0", path = "../vulpex-brand" }
 
 [dev-dependencies]
 # Type-check the portal integration and test cancellation races on every host.

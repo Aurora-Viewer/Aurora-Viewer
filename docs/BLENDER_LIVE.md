@@ -1009,9 +1009,9 @@ can be opened normally and connected through the Aurora sidebar.
 
 TCP listens on IPv4 loopback only. Each time the preview starts, Aurora draws
 a new random key (64 hex characters) and writes it to `blender-live/<port>.token`
-in its data folder (`%LOCALAPPDATA%\Aurora\AuroraViewer\data` on Windows,
-`~/.local/share/auroraviewer` on Linux, `~/Library/Application
-Support/org.Aurora.AuroraViewer` on macOS; owner-only on Linux and macOS). It
+in its data folder (`%LOCALAPPDATA%\KRS\Vulpex\data` on Windows,
+`~/.local/share/vulpex` on Linux, `~/Library/Application
+Support/org.KRS.Vulpex` on macOS; owner-only on Linux and macOS). It
 removes the file when the preview stops. The plug-in reads it before every
 connection, so no other program, another user's included, can push meshes to
 the preview. The client sends the eight bytes `AURBLD2\n`, then that key.

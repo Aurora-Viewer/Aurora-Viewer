@@ -732,6 +732,7 @@ dependencies = [
  "tar",
  "tokio",
  "uuid",
+ "vulpex-brand",
  "windows-sys 0.61.2",
  "zip",
 ]

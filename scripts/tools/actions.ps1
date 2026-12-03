@@ -207,9 +207,9 @@ function Invoke-Disk {
 function Invoke-Logs {
     $dir = if ($IsLinux) {
         # same rule as the viewer (logging.rs, directories' data_local_dir)
-        Join-Path $(if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $HOME '.local/share' }) 'auroraviewer/logs'
+        Join-Path $(if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $HOME '.local/share' }) 'vulpex/logs'
     } else {
-        Join-Path $env:LOCALAPPDATA 'Aurora\AuroraViewer\data\logs'
+        Join-Path $env:LOCALAPPDATA 'KRS\Vulpex\data\logs'
     }
     Write-Title "Viewer logs ($dir)"
     $logs = @(Get-ChildItem -LiteralPath $dir -Filter *.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 8)

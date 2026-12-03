@@ -436,7 +436,7 @@ pub fn default_folder() -> PathBuf {
     directories::UserDirs::new()
         .and_then(|d| d.picture_dir().map(Path::to_path_buf))
         .unwrap_or_else(|| crate::settings::config_dir().join("photos"))
-        .join("Aurora Viewer")
+        .join(vulpex_brand::MEDIA_FOLDER)
 }
 
 /// Size of a photo: the preset's long side with the proportions, the

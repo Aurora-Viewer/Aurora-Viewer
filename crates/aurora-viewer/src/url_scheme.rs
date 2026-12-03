@@ -209,7 +209,7 @@ mod win {
         write(&class, None, "URL:Virtual World")?;
         write(&class, Some("URL Protocol"), "")?;
         write(&format!(r"{class}\DefaultIcon"), None, &format!("\"{exe}\",0"))?;
-        write(&format!(r"{class}\shell\open"), Some("FriendlyAppName"), "Aurora Viewer")?;
+        write(&format!(r"{class}\shell\open"), Some("FriendlyAppName"), vulpex_brand::NAME)?;
         write(
             &format!(r"{class}\shell\open\command"),
             None,
@@ -276,7 +276,10 @@ mod win {
             let Some(exe) = command_exe(&command) else {
                 continue;
             };
-            let aurora = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("aurora-viewer.exe"));
+            // Vulpex: an executable of this one's name, never a moved Aurora
+            let this = std::env::current_exe().ok();
+            let this = this.as_deref().and_then(std::path::Path::file_name);
+            let aurora = exe.file_name().zip(this).is_some_and(|(n, t)| n.eq_ignore_ascii_case(t));
             if aurora && !exe.exists() {
                 log::info!("{scheme} links: the registered viewer moved");
                 if let Err(e) = register_scheme(scheme) {

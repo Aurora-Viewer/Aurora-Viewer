@@ -35,6 +35,37 @@ pub const SHORT_NAME: &str = "Vulpex";
 /// statistics and its currency service know this viewer.
 pub const LOGIN_CHANNEL: &str = name!();
 
+/// Vulpex's own folders, apart from an Aurora Viewer installed on the same
+/// computer (settings, cache, logs, media plugins): `directories`'
+/// qualifier, organisation and application, so `%APPDATA%\KRS\Vulpex` and
+/// `%LOCALAPPDATA%\KRS\Vulpex` on Windows. The caller depends on
+/// `directories`.
+#[macro_export]
+macro_rules! project_dirs {
+    () => {
+        ::directories::ProjectDirs::from("org", "KRS", "Vulpex")
+    };
+}
+
+/// The folder a cache chosen in the preferences holds (Aurora's
+/// `AuroraViewerCache`).
+pub const CACHE_ROOT: &str = "VulpexCache";
+
+/// The folder of photos and videos, in the system's Pictures and Videos.
+pub const MEDIA_FOLDER: &str = NAME;
+
+/// The system credential store's service names (saved logins, MFA, proxy,
+/// the disk cache key, a crash report authorization): Vulpex never reads or
+/// removes Aurora's. The others add a suffix: `concat!(name!(), " MFA")`.
+pub const CREDENTIALS: &str = name!();
+
+/// The Windows AppUserModelID of the notifications.
+pub const APP_ID: &str = "KRS.Vulpex";
+
+/// The named pipe a second start hands a `secondlife://` link through
+/// (`\\.\pipe\<SLURL_PIPE>-<session>`).
+pub const SLURL_PIPE: &str = "vulpex-slurl";
+
 /// The project's links. Empty: not configured yet.
 pub mod links {
     /// The public source code, which the GPL asks a build to point to.
@@ -81,6 +112,8 @@ mod tests {
         assert_eq!(super::LOGIN_CHANNEL, super::NAME);
         assert_eq!(user_agent_product!(), "VulpexViewer");
         assert!(super::NAME.starts_with(super::SHORT_NAME));
+        assert_ne!(super::CACHE_ROOT, "AuroraViewerCache");
+        assert!(!super::SLURL_PIPE.starts_with("aurora"));
     }
 
     #[test]
