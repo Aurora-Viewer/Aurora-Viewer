@@ -815,6 +815,12 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::slider(ui, get(s), range, suffix))
     }
 
+    /// A logarithmic slider, for a ratio over a wide range.
+    pub fn slider_log(&mut self, label: &str, hint: &str, f: &F<f32>, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_log(ui, get(s), range, suffix))
+    }
+
     /// A slider of whole values.
     pub fn slider_whole(&mut self, label: &str, hint: &str, f: &F<f32>, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
         let get = f.get_mut;

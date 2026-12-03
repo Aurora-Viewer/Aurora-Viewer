@@ -117,6 +117,8 @@ mod first_person_tests {
                 resolution_custom: true,
                 gamma: 0.8,
                 vibrancy: 1.1,
+                world_scale: 1.15,
+                eye_height: -0.05,
             },
             ..defaults
         };
@@ -125,6 +127,9 @@ mod first_person_tests {
         let loaded: CameraSettings = serde_json::from_str(&serde_json::to_string(&saved).expect("save")).expect("load");
         assert!(loaded.vr.mouse_look && loaded.vr.resolution_custom);
         assert_eq!(loaded.vr.resolution, Some([2048, 2304]));
+        assert_eq!((loaded.vr.world_scale, loaded.vr.eye_height), (1.15, -0.05));
+        assert_eq!(document["vr_world_scale"], serde_json::json!(1.15_f32));
+        assert_eq!((defaults.vr.world_scale, defaults.vr.eye_height), (1.0, 0.0), "1:1 by default");
     }
 
     #[test]
@@ -532,6 +537,13 @@ pub struct VrSettings {
     pub gamma: f32,
     #[serde(rename = "vr_vibrancy")]
     pub vibrancy: f32,
+    /// How big the world looks in the headset: 1 is 1:1, above makes it
+    /// bigger (aurora_render::stereo_view::Anchor::set_view_scale).
+    #[serde(rename = "vr_world_scale")]
+    pub world_scale: f32,
+    /// Metres added to the eyes' height in First person and Avatar mode.
+    #[serde(rename = "vr_eye_height")]
+    pub eye_height: f32,
 }
 
 impl Default for VrSettings {
@@ -542,6 +554,8 @@ impl Default for VrSettings {
             resolution_custom: false,
             gamma: 1.0,
             vibrancy: 1.0,
+            world_scale: 1.0,
+            eye_height: 0.0,
         }
     }
 }

@@ -138,6 +138,21 @@ window source on other systems), using hardware encoding where available. The
 exit instruction is included. Capture/encoding adds overhead and the mirror
 cannot show headset streaming/compositor-only artifacts.
 
+## World scale and eye height
+
+Preferences › Camera › VR:
+
+- **World scale** (0.1× to 10×, default 1.0×, real size; a logarithmic slider,
+  1× in the middle): how big the world looks in the headset. Above 1 the world
+  looks bigger: the distance between the eyes and every tracked head move are
+  shrunk by the same factor, around the head, so the depth and walking around
+  the room stay consistent. Second Life content and avatars are often a little
+  larger than real life; 1.05× to 1.2× can feel more natural.
+- **Eye height** (−0.5 to +0.5 m, default 0): raises or lowers the eyes from the
+  avatar's eyes in First person and Avatar mode. The flycam is not affected.
+
+Both take effect at once, without leaving VR.
+
 ## Movement and camera preferences
 
 The toolbar VR popup enters First Person, Avatar Mode, or Flycam. The
@@ -154,9 +169,10 @@ same tracked focus point. Arrival corrects framing by translation if the
 headset moved during travel. Zoom remains parallel to
 the ground and does not lower the camera during its settling frames.
 
-Flycam follows the headset's physical movement at 1:1 scale. Its steering pivot
-moves with the head, and forward travel follows full physical gaze, including
-looking up or down. Artificial stick pitch and roll remain disabled.
+Flycam follows the headset's physical movement at 1:1 scale (divided by the
+World scale when it is not 1). Its steering pivot moves with the head, and
+forward travel follows full physical gaze, including looking up or down.
+Artificial stick pitch and roll remain disabled.
 
 First-person entry aligns the current tracked headset height with the avatar’s
 eye height. Walking follows horizontal gaze. Physical head movement remains
