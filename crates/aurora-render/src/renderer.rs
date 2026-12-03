@@ -10646,7 +10646,7 @@ impl Backend {
         ];
         let right = inv_view.transform_vector3(Vec3::X).normalize_or(Vec3::X);
         let up = inv_view.transform_vector3(Vec3::Y).normalize_or(Vec3::Z);
-        u.cam_right = right.extend(0.5).to_array();
+        u.cam_right = right.extend(0.0).to_array();
         u.cam_up = up.extend(f.water_height).to_array();
         // water
         let w = &f.water;
