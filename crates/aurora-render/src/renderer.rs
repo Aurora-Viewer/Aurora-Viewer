@@ -4765,6 +4765,7 @@ fn photo_part(photo_tile: Mat4) -> [f32; 4] {
 /// Whether this frame's lighting looks everything up, as before
 /// (`AURORA_LIGHT_SKIP`: 0 the shortcuts, 1 none, 2 five seconds each: long
 /// enough for whole `perf summary` lines, one a second, to fall in each).
+/// `AURORA_DEPTH_FACE_CULL` switches the occlusion's depth the same way.
 fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
     match mode {
         1 => true,
@@ -7314,8 +7315,21 @@ impl Backend {
             })
         });
         // both sides: a double-sided blended face casts either way, the
-        // nearer one keeps the depth
-        let pre_contact = std::array::from_fn(|side| pre("prepass contact", "vs_main", Some("fs_depth_occlusion"), blend_cull(side != 0)));
+        // nearer one keeps the depth. (DEPTH_FACE_CULL, here and in the
+        // three pipelines of the occlusion's depth below: the faces too
+        // faint for any of their texels to be written are left out before
+        // they are rasterized, object.wgsl `depth_contact_none`.)
+        let pre_contact = std::array::from_fn(|side| {
+            pipe(PipeDesc {
+                fs: Some("fs_depth_occlusion"),
+                cull: blend_cull(side != 0),
+                samples: 1,
+                format: None,
+                depth_compare: wgpu::CompareFunction::Greater,
+                constants: &[("DEPTH_FACE_CULL", 1.0)],
+                ..base("prepass contact", "vs_main", "fs_opaque")
+            })
+        });
         let pre_solid = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 fs: Some("fs_depth_contact"),
@@ -7323,7 +7337,11 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
+                constants: &[
+                    ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
+                    ("TRACE_RECEIVER_PASS", 1.0),
+                    ("DEPTH_FACE_CULL", 1.0),
+                ],
                 ..base("prepass solid", "vs_main", "fs_opaque")
             })
         });
@@ -7397,7 +7415,11 @@ impl Backend {
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
+                constants: &[
+                    ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
+                    ("TRACE_RECEIVER_PASS", 1.0),
+                    ("DEPTH_FACE_CULL", 1.0),
+                ],
                 ..base("prepass contact normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
         });
@@ -7410,7 +7432,11 @@ impl Backend {
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
+                constants: &[
+                    ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
+                    ("TRACE_RECEIVER_PASS", 1.0),
+                    ("DEPTH_FACE_CULL", 1.0),
+                ],
                 ..base("prepass solid normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
         });
@@ -13014,6 +13040,20 @@ impl Backend {
         });
         if light_skip_off_now(light_skip, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x800;
+        }
+        // AURORA_DEPTH_FACE_CULL=off|alt: the occlusion's depth draws every
+        // blended face of the view, those of which it keeps no texel too
+        // (#5563), as before, or five seconds in ten: the image must not
+        // change, only its cost (common.wgsl DEPTH_FACE_CULL_OFF, object.wgsl
+        // depth_contact_none)
+        static DEPTH_FACE_CULL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let depth_face_cull = *DEPTH_FACE_CULL.get_or_init(|| match std::env::var("AURORA_DEPTH_FACE_CULL").as_deref().map(str::trim) {
+            Ok("off") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
+            main.light_sets.mode[3] |= 0x1000;
         }
         // AURORA_PROBE_FACE=exact|alt: the main view's surfaces find their
         // probes from their own position, as before (the grain of a wall on
