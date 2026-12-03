@@ -268,7 +268,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     // ------------------------------------------------------------ the action bar
     let free = free_area(ctx);
     if st.draft.is_some() {
-        egui::Area::new(Id::unique("shape_studio_actions"))
+        let bar = egui::Area::new(Id::unique("shape_studio_actions"))
             .order(egui::Order::Middle)
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(Pos2::new(free.center().x, free.bottom() - 16.0))
@@ -279,6 +279,18 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                         changed |= c;
                         compare_button = held;
                     });
+                });
+            })
+            .response
+            .rect;
+        // the avatar turned left or right, over the bar
+        egui::Area::new(Id::unique("shape_studio_turn"))
+            .order(egui::Order::Middle)
+            .pivot(Align2::CENTER_BOTTOM)
+            .fixed_pos(Pos2::new(bar.center().x, bar.top() - 8.0))
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(5), |ui| {
+                    ui.horizontal(|ui| turn_buttons(ui, p, st));
                 });
             });
     }
@@ -291,6 +303,21 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         .show(ctx, |ui| {
             widgets::overlay(ui, p, egui::Margin::same(5), |ui| {
                 camera_lock(ui, p, st);
+            });
+        });
+
+    // ------------------------------------------------------------ the zoom
+    // upright, beside the camera bar on the right
+    egui::Area::new(Id::unique("shape_studio_zoom"))
+        .order(egui::Order::Middle)
+        .pivot(Align2::RIGHT_CENTER)
+        .fixed_pos(Pos2::new(
+            super::layout::work_area(ctx).right() - 16.0 - PILL_W - 8.0,
+            free.center().y,
+        ))
+        .show(ctx, |ui| {
+            widgets::overlay(ui, p, egui::Margin::same(5), |ui| {
+                ui.vertical_centered(|ui| zoom_slider(ui, p, st));
             });
         });
 
@@ -422,7 +449,14 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
     let mut save = false;
     let mut load = None;
     let mut delete = None;
-    let names: Vec<String> = st.studio.drafts.list.iter().map(|d| d.name.clone()).collect();
+    let mut rename = None;
+    let names: Vec<(String, String)> = st
+        .studio
+        .drafts
+        .list
+        .iter()
+        .map(|d| (d.title().to_owned(), crate::shape_editor::drafts::when(d.saved)))
+        .collect();
     let button = match super::icons::global("history") {
         Some(t) => egui::Button::image_and_text(
             egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(p.muted),
@@ -430,7 +464,7 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
         ),
         None => egui::Button::new(aurora_i18n::tr!("shape-studio-drafts")),
     };
-    super::menu::button(ui, p, button, |ui| {
+    let response = super::menu::button(ui, p, button, |ui| {
         save = super::menu::item_if(ui, p, "device-floppy-filled", aurora_i18n::tr!("shape-studio-draft-save"), dirty);
         if names.is_empty() {
             ui.label(
@@ -441,18 +475,33 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
             return;
         }
         super::menu::section(ui, p, aurora_i18n::tr!("shape-studio-drafts"));
-        for (i, name) in names.iter().enumerate() {
+        for (i, (name, when)) in names.iter().enumerate() {
             ui.horizontal(|ui| {
-                if widgets::icon_button(ui, p, "trash", aurora_i18n::tr!("shape-studio-draft-delete"), true) {
+                if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("shape-studio-draft-delete"), true) {
                     delete = Some(i);
                 }
-                if super::menu::item_if(ui, p, "history", name, editable) {
+                if widgets::icon_button(ui, p, "pencil-filled", aurora_i18n::tr!("shape-studio-draft-rename"), true) {
+                    rename = Some(i);
+                    ui.close();
+                }
+                // the date stays at the row's end, greyed
+                let picked = if editable {
+                    super::menu::item_detail(ui, p, "history", name, when)
+                } else {
+                    super::menu::item_if(ui, p, "history", name, false)
+                };
+                if picked {
                     load = Some(i);
                 }
             });
         }
     })
     .on_hover_text(aurora_i18n::tr!("shape-studio-drafts-hint"));
+    // once the demo's arrival has settled (a window change closes menus)
+    if st.studio.demo_drafts_menu && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 700 {
+        st.studio.demo_drafts_menu = false;
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+    }
     let mut changed = false;
     if save && let Some(draft) = &st.draft {
         let name = st.studio.drafts.save(draft, unix_now).name.clone();
@@ -464,8 +513,62 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
     if let Some(i) = delete {
         st.studio.drafts.delete(i);
         st.studio.draft_offer = None;
+        st.studio.draft_rename = None;
     }
+    if let Some(i) = rename
+        && let Some(saved) = st.studio.drafts.list.get(i)
+    {
+        st.studio.draft_rename = Some((i, saved.title().to_owned()));
+    }
+    rename_draft(ui.ctx(), p, st);
     changed
+}
+
+/// The Rename dialog of the Drafts menu: a name of the user's own, the date
+/// kept beside it.
+fn rename_draft(ctx: &egui::Context, p: &Palette, st: &mut State) {
+    let Some((index, name)) = st.studio.draft_rename.as_mut() else {
+        return;
+    };
+    let index = *index;
+    let mut done = None;
+    let response = widgets::Modal::new(Id::unique("shape_studio_draft_rename")).show(ctx, |ui| {
+        ui.set_width(350.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("shape-studio-draft-rename-title"))
+                .strong()
+                .size(17.0),
+        );
+        let field = ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text(aurora_i18n::tr!("shape-studio-draft-rename-hint"))
+                .desired_width(f32::INFINITY),
+        );
+        field.request_focus();
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            done = Some(true);
+        }
+        ui.horizontal(|ui| {
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
+                done = Some(false);
+            }
+            if widgets::primary_button_sized(ui, p, aurora_i18n::tr!("shape-studio-draft-rename"), Vec2::new(140.0, 30.0)).clicked() {
+                done = Some(true);
+            }
+        });
+    });
+    if response.should_close() && done.is_none() {
+        done = Some(false);
+    }
+    match done {
+        Some(true) => {
+            let name = name.clone();
+            st.studio.drafts.rename(index, &name);
+            st.studio.draft_rename = None;
+        }
+        Some(false) => st.studio.draft_rename = None,
+        None => {}
+    }
 }
 
 /// A local draft into the edited shape, as one undo step.
@@ -544,6 +647,11 @@ fn tag(ui: &mut egui::Ui, p: &Palette, text: &str, tip: Option<&str>) {
     }
 }
 
+/// The header card's two lines: the shape's name (with its rights tag) and
+/// its state.
+const NAME_ROW: f32 = 20.0;
+const STATE_ROW: f32 = 16.0;
+
 /// MCD `HeaderShape`'s card: the shape's name, its state (saved, or how
 /// many changes are not), its rights, Female / Male.
 fn header_card(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut State, modify: bool) -> bool {
@@ -575,6 +683,22 @@ fn header_card(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut State, mo
             );
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - seg.x - 12.0).max(80.0));
+                // two tight lines centred in the card: the name, then its
+                // state right under it (they hung apart, the state near the
+                // card's bottom edge)
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let block = NAME_ROW + 2.0 + STATE_ROW;
+                ui.add_space(((ui.available_height() - block) * 0.5).max(0.0));
+                let row = |ui: &mut egui::Ui, height: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_height(height);
+                            add(ui);
+                        },
+                    );
+                };
                 let mut rights = if modify {
                     aurora_i18n::tr!("shape-studio-modify").to_owned()
                 } else {
@@ -584,7 +708,7 @@ fn header_card(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut State, mo
                     rights = format!("{rights} · {}", aurora_i18n::tr!("shape-studio-copy"));
                 }
                 let (_, tag_w) = widgets::tag_pill_layout(ui, &rights, p.muted);
-                ui.horizontal(|ui| {
+                row(ui, NAME_ROW, &mut |ui| {
                     let room = (ui.available_width() - tag_w - 8.0).max(40.0);
                     ui.add_sized(
                         Vec2::new(
@@ -595,7 +719,7 @@ fn header_card(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut State, mo
                     );
                     tag(ui, p, &rights, (!modify).then_some(aurora_i18n::tr!("shape-readonly")));
                 });
-                ui.horizontal(|ui| {
+                row(ui, STATE_ROW, &mut |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     widgets::status_dot(ui, if changes > 0 { p.warn } else { p.success });
                     let state = if busy {
@@ -1218,6 +1342,69 @@ fn action_bar(
         *close = true;
     }
     (changed, held)
+}
+
+/// A click turns the avatar on the stage this far (degrees).
+const TURN_STEP: f32 = 45.0;
+
+/// Turn left, turn right: the avatar on the stage, a step a click, as a
+/// drag in the view turns it (the camera locks on). An Aurora addition.
+fn turn_buttons(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let h = Vec2::new(0.0, 30.0);
+    if widgets::action_button(ui, p, "rotate", aurora_i18n::tr!("shape-studio-turn-left"), ActionKind::Flat, h)
+        .on_hover_text(aurora_i18n::tr!("shape-studio-turn-left-hint"))
+        .clicked()
+    {
+        st.studio.turn(TURN_STEP);
+    }
+    if widgets::action_button(
+        ui,
+        p,
+        "rotate-clockwise",
+        aurora_i18n::tr!("shape-studio-turn-right"),
+        ActionKind::Flat,
+        h,
+    )
+    .on_hover_text(aurora_i18n::tr!("shape-studio-turn-right-hint"))
+    .clicked()
+    {
+        st.studio.turn(-TURN_STEP);
+    }
+}
+
+/// The zoom, upright as the wheel over the view: in at the top, out at the
+/// bottom (as far as the whole body); the camera locks on. An Aurora addition.
+fn zoom_slider(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let mut closeness = st.studio.zoom_closeness();
+    let before = closeness;
+    if widgets::icon_button_sized(
+        ui,
+        p,
+        "zoom-in-filled",
+        aurora_i18n::tr!("shape-studio-zoom-in"),
+        closeness < 1.0,
+        32.0,
+    ) {
+        closeness = (closeness + 0.1).min(1.0);
+    }
+    ui.spacing_mut().slider_width = 160.0;
+    ui.add(egui::Slider::new(&mut closeness, 0.0..=1.0).vertical().show_value(false))
+        .on_hover_text(aurora_i18n::tr!("shape-studio-zoom-hint"));
+    if widgets::icon_button_sized(
+        ui,
+        p,
+        "zoom-out-filled",
+        aurora_i18n::tr!("shape-studio-zoom-out"),
+        closeness > 0.0,
+        32.0,
+    ) {
+        closeness = (closeness - 0.1).max(0.0);
+    }
+    if closeness != before {
+        st.studio.set_zoom_closeness(closeness);
+    }
 }
 
 /// The camera lock: on, picking a category or a slider no longer moves the

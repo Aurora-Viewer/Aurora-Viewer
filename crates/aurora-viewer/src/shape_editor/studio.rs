@@ -803,6 +803,10 @@ pub fn blur_f_number(weight: f32) -> f32 {
 
 // ---------------------------------------------------------------- the Studio's state
 
+/// The closest the wheel and the zoom slider go (frame height over the
+/// category's).
+pub const ZOOM_MIN: f32 = 0.45;
+
 /// What the Studio remembers while it is open (MCD `FState`'s shape part):
 /// the category, the search, the slider under the mouse and the one being
 /// dragged, the glow, the camera's choices and its glide, the fades.
@@ -877,12 +881,16 @@ pub struct Session {
     pub demo_hold: bool,
     /// A demo holds "compare" on.
     pub demo_compare: bool,
+    /// Demo: open the Drafts menu once (`AURORA_DEMO_SHAPE_STUDIO=drafts-menu`).
+    pub demo_drafts_menu: bool,
     /// The editor's message last turned into a toast.
     pub toast_source: String,
     /// The local drafts of the account (`drafts.rs`).
     pub drafts: super::drafts::Drafts,
     /// A draft of the worn shape found on opening: offered to continue.
     pub draft_offer: Option<usize>,
+    /// The draft being renamed and the name typed so far.
+    pub draft_rename: Option<(usize, String)>,
     /// Aurora's Avatar Studio has the view: the Shape Studio waits, its
     /// edits kept.
     pub suspended: bool,
@@ -959,9 +967,11 @@ impl Default for Session {
             pose_from: None,
             demo_hold: false,
             demo_compare: false,
+            demo_drafts_menu: false,
             toast_source: String::new(),
             drafts: Default::default(),
             draft_offer: None,
+            draft_rename: None,
             suspended: false,
             zoom_max: 2.2,
             demo_drag: None,
@@ -1018,6 +1028,30 @@ impl Session {
         self.glow_at = now;
     }
 
+    /// The zoom slider's position: 0 as far out as the wheel goes, 1 as
+    /// close (log scale, so each step of it zooms alike).
+    pub fn zoom_closeness(&self) -> f32 {
+        let span = (self.zoom_max / ZOOM_MIN).ln();
+        if span <= 0.0 {
+            return 1.0;
+        }
+        ((self.zoom_max / self.zoom.clamp(ZOOM_MIN, self.zoom_max)).ln() / span).clamp(0.0, 1.0)
+    }
+
+    /// Zooms from the slider, as the wheel does: the camera locks on.
+    pub fn set_zoom_closeness(&mut self, closeness: f32) {
+        self.zoom = (self.zoom_max * (ZOOM_MIN / self.zoom_max).powf(closeness.clamp(0.0, 1.0))).clamp(ZOOM_MIN, self.zoom_max);
+        self.set_locked(true);
+    }
+
+    /// Turns the avatar on the stage by `degrees` (positive: to its left,
+    /// counter-clockwise seen from above), as dragging the view does: the
+    /// camera locks on.
+    pub fn turn(&mut self, degrees: f32) {
+        self.orbit_deg += degrees;
+        self.set_locked(true);
+    }
+
     /// Locks the camera on what it shows now, or lets it follow the
     /// categories again (from the view as it is, until the next pick).
     pub fn set_locked(&mut self, locked: bool) {
@@ -1059,6 +1093,29 @@ mod tests {
     fn find(cats: &[Category], id: i32) -> Option<(Cat, &Slider)> {
         cats.iter()
             .find_map(|c| c.sliders.iter().find(|s| s.param.id == id).map(|s| (c.cat, s)))
+    }
+
+    /// The zoom slider and the turn buttons move the camera as the wheel
+    /// and a drag do, and lock it.
+    #[test]
+    fn zoom_slider_and_turn_buttons() {
+        let mut s = Session {
+            zoom_max: 3.0,
+            ..Default::default()
+        };
+        s.set_zoom_closeness(0.0);
+        assert!((s.zoom - 3.0).abs() < 1e-4 && s.locked, "all the way out");
+        s.set_zoom_closeness(1.0);
+        assert!((s.zoom - ZOOM_MIN).abs() < 1e-4, "all the way in");
+        s.set_zoom_closeness(0.4);
+        assert!((s.zoom_closeness() - 0.4).abs() < 1e-4, "the slider reads back its zoom");
+        s.zoom = 99.0;
+        assert_eq!(s.zoom_closeness(), 0.0);
+        let mut s = Session::default();
+        s.turn(45.0);
+        s.turn(45.0);
+        s.turn(-30.0);
+        assert!((s.orbit_deg - 60.0).abs() < 1e-4 && s.locked);
     }
 
     /// MCD test `shape_catalogue_twelve_categories`.

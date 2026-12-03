@@ -7505,7 +7505,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WORN_COMPLETE=1\|<n>` | An avatar missing three listed objects, which come once everything is asked for |
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
-| `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|locked\|zoom-out\|draft\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
+| `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|turn-left\|locked\|zoom-out\|draft\|drafts-menu\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12540,7 +12540,7 @@ pose (the avatar's own animations; the Studio sends no customise
 animation), the eyes and eyelids left to the head; `pose-standard`, `pose-a` and `pose-t`
 pick MCD Next's calm stand with a breath, the A pose or the T pose on the
 pose bar for this run (drawn on this viewer only), and the log says
-`shape studio pose: …`. `zoom-out` picks Head and zooms out as far as the wheel goes (the whole body); `draft` keeps a local draft of the shape from an hour ago and the Studio offers to continue it (the demo's drafts stay in memory). `drag` sweeps Body Fat
+`shape studio pose: …`. `turn-left` presses the Turn left button (over the action bar) twice: the avatar faces its left, the camera locked. `zoom-out` picks Head and zooms out as far as the wheel goes (the whole body); `draft` keeps a local draft of the shape from an hour ago and the Studio offers to continue it (the demo's drafts stay in memory); `drafts-menu` keeps two drafts, the older renamed "Beach look", and opens the Drafts menu (rename and delete on each row, the date greyed at its end). `drag` sweeps Body Fat
 and Height from 2 s to 8 s as a hand drags them (a new value every frame, one
 undo step at the end) and logs once a second
 `shape studio drag: … shape changes=… parts drawn unmorphed=… parts kept=…

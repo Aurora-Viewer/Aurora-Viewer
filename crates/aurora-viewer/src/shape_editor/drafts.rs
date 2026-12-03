@@ -27,6 +27,9 @@ pub struct SavedDraft {
     pub shape: String,
     /// Seconds since 1970 (UTC).
     pub saved: i64,
+    /// The name the user gave it (Rename); none: the shape's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub params: BTreeMap<i32, f32>,
 }
 
@@ -44,10 +47,21 @@ pub struct Drafts {
 
 /// The draft's name: the shape's name and the local time.
 pub fn draft_name(shape: &str, saved: i64) -> String {
-    let when = chrono::DateTime::from_timestamp(saved, 0)
+    format!("{shape} · {}", when(saved))
+}
+
+/// The local date and time a draft was made, as the Drafts menu shows it.
+pub fn when(saved: i64) -> String {
+    chrono::DateTime::from_timestamp(saved, 0)
         .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default();
-    format!("{shape} · {when}")
+        .unwrap_or_default()
+}
+
+impl SavedDraft {
+    /// The name the menu lists: the user's, else the shape's.
+    pub fn title(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.shape)
+    }
 }
 
 impl Drafts {
@@ -79,6 +93,7 @@ impl Drafts {
             item: draft.item.id,
             shape: draft.item.name.clone(),
             saved,
+            label: None,
             params: draft.edited.params.clone(),
         };
         self.list.insert(0, entry);
@@ -92,6 +107,18 @@ impl Drafts {
             self.list.remove(index);
             self.write();
         }
+    }
+
+    /// Gives a draft its own name (an empty one goes back to the shape's);
+    /// its date stays.
+    pub fn rename(&mut self, index: usize, label: &str) {
+        let Some(entry) = self.list.get_mut(index) else {
+            return;
+        };
+        let label = label.trim();
+        entry.label = (!label.is_empty()).then(|| label.to_owned());
+        entry.name = draft_name(entry.title(), entry.saved);
+        self.write();
     }
 
     /// The newest draft made from this shape item.
@@ -173,6 +200,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(Drafts::open(Some(path.clone())).list, drafts.list);
+        // renamed: its own name, the same date and weights; empty goes back
+        drafts.rename(0, "  Summer look ");
+        assert_eq!(drafts.list[0].title(), "Summer look");
+        assert!(drafts.list[0].name.starts_with("Summer look · ") && drafts.list[0].name.ends_with(&when(1_800_000_000)));
+        assert_eq!(drafts.list[0].params.get(&33), Some(&1.5));
+        drafts.rename(0, " ");
+        assert_eq!(drafts.list[0].title(), draft.item.name);
+        drafts.rename(5, "nothing there");
+        // a file written before names existed still loads
+        let old: Vec<SavedDraft> =
+            serde_json::from_str(r#"[{"name":"a · b","item":"00000000-0000-0000-0000-000000000000","shape":"a","saved":1,"params":{}}]"#)
+                .expect("old file");
+        assert_eq!(old[0].title(), "a");
         drafts.delete(0);
         assert!(drafts.list.is_empty());
         // at most MAX_DRAFTS, newest first
