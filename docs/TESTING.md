@@ -730,8 +730,8 @@ their edge). A layout is only written by a normal exit, for example
 `AURORA_DEMO_EXIT=quit` without `AURORA_CAPTURE`.
 
 `AURORA_CAPTURE` with a sky scenario (`AURORA_DEMO_CLOUDS`,
-`AURORA_DEMO_SKY_OPTICS`, `AURORA_DEMO_NIGHT_SKY`): the scenario's camera is
-held until the last frame captured. A key reaching the window (another
+`AURORA_DEMO_SKY_OPTICS`, `AURORA_DEMO_NIGHT_SKY`) or `AURORA_DEMO_LAMP_ROWS`:
+the scenario's camera is held until the last frame captured. A key reaching the window (another
 automation, a stray press) would otherwise bring the camera back behind the
 avatar, and the capture would show the avatar instead of the sky (#3964); the
 log then says `demo sky view: the camera was moved before the capture; put
@@ -5895,6 +5895,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
+| `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
@@ -6525,6 +6526,26 @@ both open states and the selection count. Capture at frame 620.
   it; with `AURORA_RT_GI=1` the glow on the walls must go with the lamp.
   The viewer smooths an object's movement, so the lamp drawn is about
   two frames behind the place sent.
+- **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
+  ahead of the start view, a pale plate level whatever the terrain, seven
+  low walls (1.2 m high, 1 m apart) running away from the camera, and 64
+  small lamps of 3 m in an 8 × 8 grid 1.5 m apart, 2.2 m above the plate.
+  About twenty lamps reach each point of the floor between two walls, and
+  the walls hide all but the few along its row. The camera looks down the
+  walls from 6 m above the plate (held until the capture, as a sky
+  scenario's; `AURORA_DEMO_CAM` replaces it). For the traced lamps'
+  shadows where many lamps reach a pixel: with
+  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_RT_LAMPS=high` and
+  `AURORA_LOCAL_LIGHTS=64` (the scene's lights are first cut to "Maximum
+  nearby lights", a setting every viewer on the PC shares: without it the
+  capture may run with fewer lamps), at night (`AURORA_DEMO_TOD=4`),
+  `AURORA_DEMO_POS="100,100"` (clear of the
+  plaza's props) and `AURORA_CAPTURE_FRAMES` 1800 to 1839, the floor
+  between the walls must keep still from frame to frame: no blotches a
+  hand wide that crawl over it (a pixel's light drawn at random among
+  candidates and carried over from last frame did that, the history could
+  not average it out). A fine grain that changes every frame and is gone
+  in the average stays, more where more lamps meet at a soft edge.
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
@@ -7419,6 +7440,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
 | `AURORA_DEMO_THUMBNAILS=bar\|top\|off` | The conversations' thumbnails beside the chat bar, at the top right or hidden, for the run (#1134) |
 | `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
+| `AURORA_DEMO_UNREAD_MARK=tick\|pulse\|glow` | How the Conversations column marks an unread conversation, for the run |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
@@ -9538,6 +9560,21 @@ failure. Grid validation and any paid upload are performed by the human.
   of the dock). Shipped presets with a start-aligned chat block move with
   the strip either way. Compare both with `AURORA_DEMO_THUMBNAILS=bar` and
   `AURORA_DEMO_CONV=many`.
+- **`AURORA_DEMO_UNREAD_MARK=tick|pulse|glow`**: how the Conversations
+  column of the Aurora and Compact styles marks a conversation with unread
+  messages for the run (`ui/chat/sidebar.rs`), Preferences › Chat ›
+  Unread conversations in the list left alone. `tick`: a short tick at the
+  entry's left edge; `pulse`: a grey wash behind the entry, with no
+  edge; `glow`: a grey glow round the entry's picture; no tick with
+  either. With `AURORA_DEMO_CONV=aurora:group:collapsed` and
+  `AURORA_DEMO_FLASH=1`, the entry in the rail of pictures that receives
+  the demo's "Are you there?" messages (it reads "Nova ♪" in this scene)
+  is unread from the 10th second: with `pulse` or `glow` it rises and
+  falls three times, slowly (1.6 seconds each), with each message, then
+  stays faint until that conversation is opened. Every unread entry rises
+  and falls on the same beat: a flash waits for the beat's next low.
+  `AURORA_DEMO_OPTIONS=chat:unread-mark` opens Preferences on its row
+  (shown in the Aurora and Compact styles only).
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every
   8 seconds ("Are you there? (n)"), while the Conversations window is
   open. With another conversation shown, her entry (the column in
@@ -9545,7 +9582,8 @@ failure. Grid validation and any paid upload are performed by the human.
   rises and falls softly eight times over four seconds, then stays faint
   until her conversation is opened; each message starts it again.
   Preferences › Chat › Flash unread conversations turned off: no wash, the
-  unread count only. Combine with `AURORA_DEMO_CONV=aurora:group` (or
+  unread count only (with `AURORA_DEMO_UNREAD_MARK=pulse` or `glow`, its
+  faint rest, still). Combine with `AURORA_DEMO_CONV=aurora:group` (or
   `bubbles:group`) so that her conversation is not the one shown.
 
 - **`AURORA_DEMO_CONFERENCE=1|<seconds>`**: every 20 seconds (or every
@@ -14314,8 +14352,7 @@ What the inventory must show with these scenarios:
 
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
-  the temporal history and the à-trous filter (ReSTIR's reuse of last
-  frame's light choices stays), `spatial` the à-trous filter only, `0`
+  the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
   neither; with DLSS Ray Reconstruction drawing, the default keeps every
   pass's own denoiser, and these force it either way.
   `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray

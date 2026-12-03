@@ -195,7 +195,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 mod about;
@@ -714,6 +714,8 @@ pub struct App {
     game_control: game_control::State,
     /// Keys and bindable mouse buttons held down.
     down: HashSet<Input>,
+    /// The main window's own snapshot, independent of detached focus changes.
+    own_modifiers: ModifiersState,
     shift: bool,
     ctrl: bool,
     /// Command held, on macOS only. Keyboard shortcuts treat it as Control
@@ -2326,6 +2328,7 @@ impl App {
             shift: false,
             ctrl: false,
             command: false,
+            own_modifiers: ModifiersState::empty(),
             super_held: false,
             ime_preedit: false,
             screen: Screen::Login,
@@ -21568,6 +21571,11 @@ impl App {
                     crate::ui::notifications::open_conversations(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
+                self.chat_ui.unread_mark = self
+                    .demo
+                    .then(ui::chat::sidebar::demo_unread_mark)
+                    .flatten()
+                    .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
                 self.chat_ui.own_windows = self.settings.conversations_own_windows
                     || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
@@ -25567,6 +25575,14 @@ impl ApplicationHandler for App {
                     .set_view(eye, eye + dir * 30.0, &mut self.world.agent, &self.settings.camera);
                 self.demo_sky_view = Some((eye, eye + dir * 30.0));
             }
+            // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
+            // light between them
+            if let Some((eye, target)) = crate::demo::lamp_rows::view()
+                && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.demo_sky_view = Some((eye, target));
+            }
             // (held only in an automated capture: a window left open is the
             // user's to move)
             if self.capture.is_none() {
@@ -27419,11 +27435,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested if !self.exit_windows_hidden => self.frame(event_loop),
             WindowEvent::ModifiersChanged(m) => {
-                self.super_held = m.state().super_key();
-                self.shift = m.state().shift_key();
-                self.ctrl = m.state().control_key();
-                self.alt = m.state().alt_key();
-                self.command = cfg!(target_os = "macos") && m.state().super_key();
+                if !from_outside {
+                    self.own_modifiers = m.state();
+                }
+                self.apply_window_modifiers(m.state());
                 if !self.ctrl || self.alt {
                     self.build.reset_selection_wheel();
                 }
@@ -27434,6 +27449,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();
                 self.focused = true;
+                self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if !self.demo
                     && matches!(self.screen, Screen::Login)
@@ -27448,6 +27464,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                if !from_outside {
+                    self.own_modifiers = ModifiersState::empty();
+                }
                 self.super_held = false;
                 self.ime_preedit = false;
                 self.options_ui.cancel_joystick_capture();

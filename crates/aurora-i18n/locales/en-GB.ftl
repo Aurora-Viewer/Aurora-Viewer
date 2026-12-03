@@ -233,6 +233,8 @@ app-login-canceled = Login cancelled.
 
 ui-options-blocked-chat-greyed = Greyed
 
+ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its picture. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
+
 ui-options-flash-conversations-button-hint = When a message arrives with the Conversations window closed, its button flashes softly in violet, then stays tinted until the window is opened. Minimised, the window's bar flashes instead, then stays tinted while messages wait unread.
 
 common-color = Colour
