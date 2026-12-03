@@ -26,8 +26,8 @@
 //! for it, or its title-bar move drag crosses the viewer's edge
 //! (`widgets::Floater::goes_outside`: every eligible window, but the Dev
 //! Toolbox; none goes by itself).
-//! The wish is kept with the interface's layout ([`wanted`]) while the
-//! window is open: closed, it opens inside again. The window draws its body
+//! The wish ([`wanted`]) lasts while the window is open, for this session
+//! only: closed, or at the next start, it opens inside again. The window draws its body
 //! in its window outside once there is one ([`native`]), asks for it
 //! otherwise ([`ask`]), and says at
 //! each pass that it drew there ([`seen`]). [`Outside::reconcile`], before
@@ -223,15 +223,18 @@ pub(crate) fn seen_now(ctx: &egui::Context) -> Vec<egui::Id> {
     ctx.data(|d| d.get_temp(seen_id())).unwrap_or_default()
 }
 
-/// The user sent the window `window` outside: kept with the interface's
-/// layout, like its place inside.
+/// The user sent the window `window` outside, in this session. Not written
+/// with the interface's layout: every window starts inside the viewer's
+/// window, and goes outside only when the user sends it there again
+/// (human request of 2026-12-03). A wish an older layout file holds is
+/// read back serialized, which `get_temp` ignores.
 pub(crate) fn wanted(ctx: &egui::Context, window: egui::Id) -> bool {
-    ctx.data_mut(|d| d.get_persisted::<bool>(window.with("outside"))).unwrap_or(false)
+    ctx.data(|d| d.get_temp::<bool>(window.with("outside"))).unwrap_or(false)
 }
 
 pub(crate) fn want(ctx: &egui::Context, window: egui::Id, outside: bool) {
     ctx.data_mut(|d| {
-        d.insert_persisted(window.with("outside"), outside);
+        d.insert_temp(window.with("outside"), outside);
         if !outside {
             d.remove_temp::<egui::Pos2>(drag_start_id(window));
         }
@@ -2103,7 +2106,7 @@ mod tests {
 
     /// A restart: the layout is written at exit and read at the next start.
     #[test]
-    fn a_window_sent_outside_is_outside_again_after_a_restart() {
+    fn a_window_sent_outside_starts_inside_after_a_restart() {
         let ctx = egui::Context::default();
         let window = egui::Id::unique("conversations");
         want(&ctx, window, true);
@@ -2111,10 +2114,18 @@ mod tests {
         let saved = crate::ui::layout::text(&ctx).expect("the layout is written");
         let next = egui::Context::default();
         crate::ui::layout::apply(&next, &saved).expect("the layout is read");
-        assert!(wanted(&next, window));
-        // (its window of the last session is gone: it asks for a new one)
+        assert!(!wanted(&next, window));
         assert!(!native(&next, window));
-        assert!(!wanted(&next, egui::Id::unique("people")));
+        // a layout written before kept the wish: it is not read back either
+        let old = egui::Context::default();
+        old.data_mut(|d| d.insert_persisted(window.with("outside"), true));
+        let saved = crate::ui::layout::text(&old).expect("the layout is written");
+        let next = egui::Context::default();
+        crate::ui::layout::apply(&next, &saved).expect("the layout is read");
+        assert!(!wanted(&next, window));
+        // and sent outside again, it goes
+        want(&next, window, true);
+        assert!(wanted(&next, window));
     }
 
     #[test]
