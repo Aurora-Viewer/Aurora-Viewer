@@ -4041,11 +4041,28 @@ impl App {
         // settings are named after the account)
         self.rlva_login
             .login_as(crate::world::rlva::login::account_key(&catalog_key.0, &catalog_key.1));
-        let start = if self.rlva_login.requires_last(self.rlva_switch.running(), login_agent) {
-            StartLocation::Last
-        } else {
-            start
+        let forced = self.rlva_login.requires_last(self.rlva_switch.running(), login_agent);
+        // what was asked and what is sent, without the place or the name
+        // (a "lands at the last location" report reads this line)
+        let kind = |s: &StartLocation| match s {
+            StartLocation::Last => "last",
+            StartLocation::Home => "home",
+            StartLocation::Region { .. } => "a region",
         };
+        log::info!(
+            "login start: asked {}, sent {} (RLVa {}, saved avatar {})",
+            kind(&start),
+            if forced { "last" } else { kind(&start) },
+            if !self.rlva_switch.running() {
+                "off"
+            } else if forced {
+                "forces the last location"
+            } else {
+                "lets the choice hold"
+            },
+            if login_agent.is_some() { "known" } else { "unknown" },
+        );
+        let start = if forced { StartLocation::Last } else { start };
         let crate::machine_id::LoginIds { mac, id0 } = crate::machine_id::login_ids();
         // typed password first, else the remembered one (already hashed)
         let password = match (&self.login_form.stored, self.login_form.password.is_empty()) {
