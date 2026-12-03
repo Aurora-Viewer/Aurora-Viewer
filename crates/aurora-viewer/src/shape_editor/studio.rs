@@ -891,6 +891,9 @@ pub struct Session {
     pub demo_drag: Option<DemoDrag>,
     /// The framing held while a slider is dragged (eye, focus).
     pub held_view: Option<(Vec3, Vec3)>,
+    /// The stature last computed and the key of the weights it came from
+    /// (`ui::shape_studio::stature_cached`).
+    pub stature: Option<(u64, f32)>,
 }
 
 /// The drag demo's clock and its measures since the last log line.
@@ -959,6 +962,7 @@ impl Default for Session {
             zoom_max: 2.2,
             demo_drag: None,
             held_view: None,
+            stature: None,
         }
     }
 }
@@ -1087,7 +1091,12 @@ mod tests {
         assert_eq!(nose.sliders.first().map(|s| s.param.id), Some(2));
         assert_eq!(nose.sliders.last().map(|s| s.param.id), Some(656));
         let (_, s) = find(&cats, 2).expect("nose size");
-        assert!(matches(s, Cat::Nose, "nose") && matches(s, Cat::Nose, "LARGE") && !matches(s, Cat::Nose, "lips"));
+        // (the labels follow the language of the process: the queries come
+        // from them, so the test holds in every language)
+        let (label, _, high) = s.param.labels();
+        assert!(matches(s, Cat::Nose, Cat::Nose.label()) && matches(s, Cat::Nose, label));
+        assert!(matches(s, Cat::Nose, &high.to_uppercase()), "the search ignores the case");
+        assert!(!matches(s, Cat::Nose, "no such slider"));
         assert!(matches(s, Cat::Nose, "  "));
     }
 

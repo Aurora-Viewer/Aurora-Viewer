@@ -224,7 +224,7 @@ pub(super) fn paint(ctx: &egui::Context, p: &Palette, world: &World, st: &mut St
         && st.studio.current().is_some_and(|c| c.cat == Cat::Body)
         && let (Some(fl), Some(fr), Some(draft)) = (joint("mFootLeft"), joint("mFootRight"), st.draft.as_ref())
     {
-        let height = super::stature(world, &draft.edited.params);
+        let height = super::stature_cached(&mut st.studio.stature, world, &draft.edited.params);
         let mid = (fl + fr) * 0.5;
         let base = Vec3::new(mid.x, mid.y, mid.z - 0.08);
         let top = base + Vec3::Z * height;

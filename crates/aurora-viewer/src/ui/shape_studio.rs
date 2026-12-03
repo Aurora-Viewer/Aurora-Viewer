@@ -97,6 +97,28 @@ pub fn stature(world: &World, params: &std::collections::BTreeMap<i32, f32>) -> 
     height + 0.195
 }
 
+/// `stature` for a frame: the camera and the height ruler ask for it every
+/// frame, and each computation rebuilds every weight and the skeleton. It
+/// is recomputed only when the draft's weights or the server's change.
+pub fn stature_cached(cache: &mut Option<(u64, f32)>, world: &World, params: &std::collections::BTreeMap<i32, f32>) -> f32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    world.server_visual_params().hash(&mut hasher);
+    for (id, weight) in params {
+        id.hash(&mut hasher);
+        weight.to_bits().hash(&mut hasher);
+    }
+    let key = hasher.finish();
+    match *cache {
+        Some((k, height)) if k == key => height,
+        _ => {
+            let height = stature(world, params);
+            *cache = Some((key, height));
+            height
+        }
+    }
+}
+
 /// The Studio, while the shape editor is open in the Aurora style. Returns
 /// the actions for the app and the sliders shown (their hint images).
 pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State, frame: &Frame) -> (Vec<Action>, Vec<i32>) {
