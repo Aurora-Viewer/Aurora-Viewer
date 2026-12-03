@@ -868,8 +868,9 @@ mod tests {
     /// the agent may rename, a title that a click turns into a field with
     /// the name selected. Enter keeps what was typed as an unsaved change,
     /// Escape gives that edit up without closing the window, and Save sends
-    /// the name even while the field is still open. A no-modify item keeps a
-    /// plain title that takes no click.
+    /// the name even while the field is still open, also when the closed
+    /// name wraps the title row. A no-modify item keeps a plain title that
+    /// takes no click.
     #[test]
     fn the_name_title_renames_through_save_and_a_no_modify_item_keeps_a_plain_title() {
         let key = |key| {
@@ -917,9 +918,15 @@ mod tests {
         assert_eq!(state.name.as_deref(), Some("Blue shirt"), "Escape gave this edit up");
         assert!(state.open && !state.close_confirmation, "Escape left the window alone");
 
-        // Save pressed while the field is still open
+        // Save pressed while the field is still open, with a name long enough
+        // that the closed title, in any language, sends Import and Export to
+        // a row of their own: the press closes the field and the release must
+        // still reach Save.
+        const LONG: &str = "Green shirt with long sleeves and a collar";
+        let import = aurora_i18n::tr!("appearance-xml-import-button");
         open(&mut world, &mut state);
-        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text("Green shirt".into())]);
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text(LONG.into())]);
+        let one_row = label(&ctx, &mut world, &mut state, &import).y;
         let save: egui::Rect = ctx
             .data(|data| data.get_temp(egui::Id::unique("wearable_save_button")))
             .expect("save button");
@@ -940,10 +947,14 @@ mod tests {
             [Action::Save(None)]
         ));
         assert!(!state.name_edit.editing());
+        assert!(
+            label(&ctx, &mut world, &mut state, &import).y > one_row,
+            "the closed title took the buttons' room"
+        );
         let Some(aurora_net::NetCommand::SaveWearable { rename, .. }) = state.save(&world, None) else {
             panic!("save")
         };
-        assert_eq!(rename.as_deref(), Some("Green shirt"));
+        assert_eq!(rename.as_deref(), Some(LONG));
 
         let (mut world, mut state, _) = crate::wearable_editor::tests::fixture(4);
         world.inventory.items.get_mut(&id).expect("shirt").owner_mask &= !crate::world::inventory::actions::MODIFY;
