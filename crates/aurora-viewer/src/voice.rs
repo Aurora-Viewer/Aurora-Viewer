@@ -284,7 +284,7 @@ impl Voice {
     }
 
     /// The participants of every connection, each listed once.
-    fn participants(&self) -> Vec<aurora_voice::Participant> {
+    pub fn participants(&self) -> Vec<aurora_voice::Participant> {
         merge_participants(self.links().map(|link| link.session.participants()))
     }
 
@@ -665,6 +665,64 @@ impl Voice {
             Some((_, link)) if self.connected => tag_levels(self.participants(), agent_id, link.session.own_level()),
             _ => HashMap::new(),
         }
+    }
+
+    /// Visit each voice participant's `(agent_id, level, speaking)` including our
+    /// local mic, without allocating a `HashMap`.
+    pub fn for_each_level(&self, agent_id: Uuid, mut f: impl FnMut(Uuid, f32, bool)) {
+        if let Some((_, link)) = &self.session
+            && self.connected
+        {
+            for p in self.participants() {
+                if p.agent_id != agent_id {
+                    f(p.agent_id, p.level, p.speaking);
+                }
+            }
+            let own = link.session.own_level();
+            f(agent_id, own, own > aurora_voice::SPEAKING_AUDIO_LEVEL);
+        }
+    }
+
+    /// Locally mute or unmute a resident in the active session (and neighbour links).
+    pub fn set_user_mute(&mut self, id: Uuid, mute: bool) {
+        let apply = |link: &mut Link| {
+            link.session.set_user_mute(id, mute);
+            if mute {
+                link.muted.insert(id);
+            } else {
+                link.muted.remove(&id);
+            }
+        };
+        if let Some((_, link)) = &mut self.session {
+            apply(link);
+        }
+        for link in self.neighbours.values_mut() {
+            apply(link);
+        }
+    }
+
+    /// Set a resident's volume (0.0 to 1.0) in the active session (and neighbour links).
+    pub fn set_user_volume(&mut self, id: Uuid, volume: f32) {
+        let apply = |link: &mut Link| {
+            link.session.set_user_volume(id, volume);
+            link.volumes.insert(id, volume);
+        };
+        if let Some((_, link)) = &mut self.session {
+            apply(link);
+        }
+        for link in self.neighbours.values_mut() {
+            apply(link);
+        }
+    }
+
+    /// Check if a resident is locally muted.
+    pub fn is_muted(&self, id: &Uuid) -> bool {
+        self.links().any(|link| link.muted.contains(id))
+    }
+
+    /// Get a resident's current volume setting.
+    pub fn user_volume(&self, id: &Uuid) -> f32 {
+        self.links().find_map(|link| link.volumes.get(id).copied()).unwrap_or(0.5)
     }
 }
 
