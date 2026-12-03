@@ -26,9 +26,10 @@
 //! for it, or its title-bar move drag crosses the viewer's edge
 //! (`widgets::Floater::goes_outside`: every eligible window, but the Dev
 //! Toolbox; none goes by itself).
-//! The wish is kept with the interface's layout
-//! ([`wanted`]); the window draws its body in its window outside once
-//! there is one ([`native`]), asks for it otherwise ([`ask`]), and says at
+//! The wish is kept with the interface's layout ([`wanted`]) while the
+//! window is open: closed, it opens inside again. The window draws its body
+//! in its window outside once there is one ([`native`]), asks for it
+//! otherwise ([`ask`]), and says at
 //! each pass that it drew there ([`seen`]). [`Outside::reconcile`], before
 //! the next pass, opens what was asked and lets go of the windows nothing
 //! drew in: closed, hidden with the interface, or back inside.
@@ -1259,6 +1260,10 @@ impl Outside {
             let drawn_before = self.shared.borrow().windows.get(&id).is_some_and(|native| native.drawn);
             if !left_as_it_is(kept, drawn_before, kept_before) {
                 self.close(renderer, ctx, id);
+                // closed (or brought back inside): it opens inside the
+                // viewer's window the next time, and only a drag or its
+                // button sends it out again (human request of 2026-12-03)
+                want(ctx, id.0, false);
                 continue;
             }
             // left as it is (`keep`): what the system sent it is dropped,
@@ -1269,6 +1274,7 @@ impl Outside {
             if crate::ui::widgets::keep_close_asked(ctx, id.0) {
                 self.close(renderer, ctx, id);
                 self.closed.push(id.0);
+                want(ctx, id.0, false);
                 continue;
             }
             if let Some(native) = self.shared.borrow_mut().windows.get_mut(&id) {
