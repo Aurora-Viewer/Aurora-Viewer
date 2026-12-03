@@ -5429,15 +5429,17 @@ impl LampQuality {
         reuse: 4,
         denoise: 4,
     };
+    /// Medium and Low filter with High's passes: two reach 3 pixels each
+    /// way and three 7, and what the history leaves on a surface under
+    /// several lamps is wider, so it crawled from frame to frame on floors
+    /// and on avatars' skin, more so under DLSS Ray Reconstruction (grid
+    /// report, 2026-12-02). They save on the lamps traced and on the
+    /// neighbours reused.
     pub const MEDIUM: Self = Self {
         lamps: 16,
         reuse: 3,
-        denoise: 3,
+        denoise: 4,
     };
-    /// Its passes are High's: two reach 3 pixels each way, and what the
-    /// history leaves on a surface under several lamps is wider, so it
-    /// crawled from frame to frame on floors and on avatars' skin, more so
-    /// under DLSS Ray Reconstruction (grid report, 2026-12-02).
     pub const LOW: Self = Self {
         lamps: 8,
         reuse: 2,
@@ -8386,8 +8388,9 @@ mod tests {
     }
 
     /// High is the lamps' pass as it was: the defaults, and the shader's
-    /// most; Medium and Low cost less at every knob and keep a ray a
-    /// pixel; what a setting asks is kept within what the passes do.
+    /// most; Medium and Low trace fewer lamps and reuse fewer neighbours,
+    /// never filter with more passes than the level above, and keep a ray
+    /// a pixel; what a setting asks is kept within what the passes do.
     #[test]
     fn rt_shadows_the_lamps_quality_tiers() {
         let default = crate::RtTuning::default();
@@ -8399,7 +8402,7 @@ mod tests {
         assert_eq!(LampQuality::HIGH.lamps as usize, MAX_TRACED_LIGHTS);
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
             assert!(worse.lamps < better.lamps, "{worse:?}");
-            assert!(worse.reuse < better.reuse && worse.denoise < better.denoise, "{worse:?}");
+            assert!(worse.reuse < better.reuse && worse.denoise <= better.denoise, "{worse:?}");
             assert_eq!(LampQuality::of(worse.apply(default)), worse);
         }
         // AURORA_RT_LAMPS's names
