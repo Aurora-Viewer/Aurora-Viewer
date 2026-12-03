@@ -1839,6 +1839,10 @@ const TRACED_BLEND_DEPTH: u32 = 0x400u; // the main view traces at blended recei
 // it is known to add nothing, as before (AURORA_LIGHT_SKIP=off, to compare;
 // `light_skip`)
 const LIGHT_SKIP_OFF: u32 = 0x800u;
+// frame.light_mode.w, main view only: the occlusion's depth draws every
+// blended face, as before (AURORA_DEPTH_FACE_CULL=off, to compare;
+// object.wgsl `depth_contact_none`)
+const DEPTH_FACE_CULL_OFF: u32 = 0x1000u;
 // frame.light_mode.z: normal maps on a unit, orthogonal tangent frame as the
 // Legacy Viewer's per-vertex tangents (AURORA_TANGENTS, perturb_normal)
 const TANGENT_UNIT: u32 = 0x800u;
