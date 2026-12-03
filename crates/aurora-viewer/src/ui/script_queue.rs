@@ -460,6 +460,14 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
         Some(Outcome::Compiled { warnings }) => (&[], warnings),
         _ => (&[], &[]),
     };
+    let note = row_note(row.outcome.as_ref(), row.compile);
+    if let Some((text, t)) = &note {
+        ui.add(
+            egui::Label::new(RichText::new(text).size(12.0).color(tone(p, *t)))
+                .selectable(true)
+                .wrap(),
+        );
+    }
     for (lines, color) in [(errors, p.danger), (warnings, p.amber)] {
         for line in lines {
             ui.add(
@@ -469,8 +477,21 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
             );
         }
     }
-    if !errors.is_empty() || !warnings.is_empty() {
+    if note.is_some() || !errors.is_empty() || !warnings.is_empty() {
         ui.add_space(4.0);
+    }
+}
+
+/// What a script's badge cannot say, written under its row: why it was not
+/// saved (an error, a time out) or skipped, or that it failed when the
+/// compiler gave no lines. The compiler's own lines follow it.
+fn row_note(outcome: Option<&Outcome>, compile: CompileTarget) -> Option<(String, Tone)> {
+    let label = || crate::build::recompile::outcome_label(outcome, compile);
+    match outcome? {
+        Outcome::Error(_) => Some((label(), Tone::Danger)),
+        Outcome::Failed { errors, .. } if errors.is_empty() => Some((label(), Tone::Danger)),
+        Outcome::Skipped(_) => Some((label(), Tone::Muted)),
+        Outcome::Failed { .. } | Outcome::Compiled { .. } => None,
     }
 }
 
@@ -789,6 +810,31 @@ mod tests {
             script_badge(Some(&skipped), Step::Waiting),
             Badge::Icon("circle-minus", Tone::Muted)
         );
+    }
+
+    /// Under its row, a script says why it was not saved or skipped, and
+    /// that it failed when the compiler gave no lines; its lines say the rest.
+    #[test]
+    fn a_script_that_did_not_compile_says_why_under_its_row() {
+        use crate::build::recompile::Skip;
+        let note = |o: &Outcome| row_note(Some(o), CompileTarget::Mono);
+        assert_eq!(
+            note(&Outcome::Error("Upload timed out".into())),
+            Some(("Upload timed out".into(), Tone::Danger))
+        );
+        let bare = Outcome::Failed {
+            errors: vec![],
+            warnings: vec![],
+        };
+        assert_eq!(note(&bare).map(|(_, t)| t), Some(Tone::Danger));
+        assert_eq!(note(&Outcome::Skipped(Skip::Permissions)).map(|(_, t)| t), Some(Tone::Muted));
+        let failed = Outcome::Failed {
+            errors: vec!["(12, 4) : ERROR".into()],
+            warnings: vec![],
+        };
+        assert_eq!(note(&failed), None, "its errors are listed");
+        assert_eq!(note(&Outcome::Compiled { warnings: vec![] }), None);
+        assert_eq!(row_note(None, CompileTarget::Mono), None);
     }
 
     /// An object: a spinner while listed, a count while running, then a
