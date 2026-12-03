@@ -6523,8 +6523,11 @@ both open states and the selection count. Capture at frame 620.
   walls from 6 m above the plate (held until the capture, as a sky
   scenario's; `AURORA_DEMO_CAM` replaces it). For the traced lamps'
   shadows where many lamps reach a pixel: with
-  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_RT_LAMPS=high`, at night
-  (`AURORA_DEMO_TOD=4`), `AURORA_DEMO_POS="100,100"` (clear of the
+  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_RT_LAMPS=high` and
+  `AURORA_LOCAL_LIGHTS=64` (the scene's lights are first cut to "Maximum
+  nearby lights", a setting every viewer on the PC shares: without it the
+  capture may run with fewer lamps), at night (`AURORA_DEMO_TOD=4`),
+  `AURORA_DEMO_POS="100,100"` (clear of the
   plaza's props) and `AURORA_CAPTURE_FRAMES` 1800 to 1839, the floor
   between the walls must keep still from frame to frame: no blotches a
   hand wide that crawl over it (a pixel's light drawn at random among

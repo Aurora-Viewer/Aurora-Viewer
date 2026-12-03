@@ -11,8 +11,10 @@
 //! the floor between two walls, and the walls hide all but the few along
 //! its row: a smooth, mostly shadowed floor lit by many lamps at once.
 //! Nothing moves. At night (AURORA_DEMO_TOD=4) the lamps' light is most of
-//! what the floor gets; with `AURORA_RT_LIGHTS=1 AURORA_RT_LAMPS=high` all
-//! 64 cast traced shadows.
+//! what the floor gets; with `AURORA_RT_LIGHTS=1 AURORA_RT_LAMPS=high` and
+//! `AURORA_LOCAL_LIGHTS=64` all 64 cast traced shadows (the scene's lights
+//! are first cut to "Maximum nearby lights", which every viewer on the PC
+//! shares).
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y". An automated
 //! capture looks at the plate from above the avatar (`view`), held until the
