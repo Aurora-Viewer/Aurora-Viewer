@@ -32,14 +32,14 @@ function Test-InUse([string]$Dir) {
     if ($IsLinux) {
         # no CIM here. A cargo that has not started rustc yet names no folder
         # on its command line, but it runs from one.
-        return [bool](Get-Process cargo, rustc, clippy-driver, aurora-viewer -ErrorAction SilentlyContinue | Where-Object {
+        return [bool](Get-Process cargo, rustc, clippy-driver, aurora-viewer, vulpex -ErrorAction SilentlyContinue | Where-Object {
             $cwd = (Get-Item -LiteralPath "/proc/$($_.Id)/cwd" -Force -ErrorAction SilentlyContinue).LinkTarget
             ($_.Path -and $_.Path.StartsWith($full)) -or ($_.CommandLine -and $_.CommandLine.Contains($full)) -or
             ($cwd -and "$($cwd.TrimEnd($sep))$sep".StartsWith($full))
         })
     }
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue -Filter (
-        "Name='cargo.exe' OR Name='rustc.exe' OR Name='clippy-driver.exe' OR Name='aurora-viewer.exe'")
+        "Name='cargo.exe' OR Name='rustc.exe' OR Name='clippy-driver.exe' OR Name='aurora-viewer.exe' OR Name='vulpex.exe'")
     [bool]($procs | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) -or
         ($_.CommandLine -and $_.CommandLine.IndexOf($full, [StringComparison]::OrdinalIgnoreCase) -ge 0)
@@ -117,10 +117,12 @@ function Set-LastBuildMarker([string]$Target, [datetime]$When) {
 # worktree of the PC must get takes the next number here and moves the
 # marker it replaces to the older ones. 1 came with the gate; 2 runs the
 # compiler alone when sccache cannot be started (a command line just under
-# Windows' limit).
-$BuildCacheMarker = '# Written by the Aurora Viewer scripts (Sync-BuildCache, build gate 2).'
+# Windows' limit); 3 (Vulpex) also gates the `vulpex` crate, the viewer's
+# crate since its executable is vulpex.exe.
+$BuildCacheMarker = '# Written by the Aurora Viewer scripts (Sync-BuildCache, build gate 3).'
 # Files of older scripts: this one's to replace.
 $BuildCacheOlderMarkers = @(
+    '# Written by the Aurora Viewer scripts (Sync-BuildCache, build gate 2).',
     '# Written by the Aurora Viewer scripts (Sync-BuildCache).',
     '# Written by the Aurora Viewer scripts (Sync-BuildCache, build gate).'
 )

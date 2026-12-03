@@ -33,7 +33,7 @@ git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 cd aurora-viewer
 git checkout v0.9.14
 cargo build --release -p aurora-viewer --features aurora-viewer/dlss
-./target/release/aurora-viewer.exe
+./target/release/vulpex.exe
 ```
 
 On Linux the viewer is `./target/release/aurora-viewer`. Then choose

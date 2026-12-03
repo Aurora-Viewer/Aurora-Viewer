@@ -188,7 +188,7 @@ outline. From the task's worktree, after the build:
 
 ```powershell
 $env:AURORA_DEMO = '1'
-$viewer = Start-Process -FilePath '.\target\debug\aurora-viewer.exe' -PassThru `
+$viewer = Start-Process -FilePath '.\target\debug\vulpex.exe' -PassThru `
   -ArgumentList '--title "Test my-task [AUTOMATION - DO NOT TOUCH]"'
 $borderScript = (Resolve-Path '.\scripts\automation-window-border.ps1').Path
 $borderArgs = @(

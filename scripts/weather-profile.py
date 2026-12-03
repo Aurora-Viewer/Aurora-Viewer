@@ -77,7 +77,7 @@ def logs_dir() -> Path:
 
 
 def default_exe() -> Path:
-    name = "aurora-viewer.exe" if platform.system() == "Windows" else "aurora-viewer"
+    name = "vulpex.exe" if platform.system() == "Windows" else "vulpex"
     return Path("target/release") / name
 
 

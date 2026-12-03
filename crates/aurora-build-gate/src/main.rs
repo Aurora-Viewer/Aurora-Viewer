@@ -42,7 +42,8 @@ use std::thread;
 use std::time::Duration;
 
 /// Crates whose compilation takes a slot, by their `--crate-name`.
-const HEAVY_CRATES: &[&str] = &["aurora_viewer"];
+/// `vulpex`: the viewer's crate in Vulpex, whose executable is vulpex.exe.
+const HEAVY_CRATES: &[&str] = &["aurora_viewer", "vulpex"];
 
 /// Slots when `AURORA_BUILD_SLOTS` is not set, as `Enter-BuildSlot` of
 /// `scripts/common.ps1`.
@@ -281,6 +282,7 @@ mod tests {
         assert!(is_heavy(&arguments(&["--crate-name", "aurora_viewer", "--test"])));
         // clippy: `<wrapper> clippy-driver <rustc> <arguments>`
         assert!(is_heavy(&arguments(&["C:\\toolchain\\rustc.exe", "--crate-name", "aurora_viewer"])));
+        assert!(is_heavy(&arguments(&["--crate-name", "vulpex", "--test"])));
     }
 
     #[test]

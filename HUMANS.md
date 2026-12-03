@@ -617,7 +617,7 @@ for the format of the packages and their policy.
 | Cache (textures, mesh…) — can be deleted safely | `%LOCALAPPDATA%\KRS\Vulpex\cache\` |
 | Logs (to send to an agent after a test) | `%LOCALAPPDATA%\KRS\Vulpex\data\logs\` |
 | `--release` viewer of the latest `main` | `RELEASE\Aurora-Viewer\aurora-viewer.exe`, in the project folder |
-| Program built by hand | `target\debug\aurora-viewer.exe` (or `work\<task>\target\debug\`) |
+| Program built by hand | `target\debug\vulpex.exe` (or `work\<task>\target\debug\`) |
 
 `aurora.log` is the log of your last real session; the session before is kept
 as `aurora.previous.log`. Demo sessions have their own logs

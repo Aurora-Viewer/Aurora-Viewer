@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Vulpex: the executable is vulpex.exe (Task Manager, the zip, the launcher),
+# so its crate is `vulpex`; the package keeps Aurora's name for `-p aurora-viewer`.
+[[bin]]
+name = "vulpex"
+path = "src/main.rs"
+
 [dependencies]
 vulpex-brand = { version = "0.1.0", path = "../vulpex-brand" }
 aurora-updater = { version = "0.1.0", path = "../aurora-updater" }

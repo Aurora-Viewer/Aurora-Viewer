@@ -1272,7 +1272,8 @@ fn open_files_in(tail: &str) -> Option<String> {
         .lines()
         .filter_map(|line| {
             let (head, text) = line.split_once(&format!("] {}", super::open_files::LINE_PREFIX))?;
-            if !head.ends_with(" ERROR aurora_viewer::crash::open_files") {
+            // the crate's name: `vulpex` since the executable is vulpex.exe
+            if !head.ends_with(concat!(" ERROR ", env!("CARGO_CRATE_NAME"), "::crash::open_files")) {
                 return None;
             }
             let at = head
@@ -1363,12 +1364,15 @@ mod tests {
         const OPEN: &str = "1024 of 1024 (sockets 812, sync files 3, files 209)";
         let at =
             |stamp: &str, level: &str, module: &str, text: &str| format!("[{stamp} {level} {module}] open files at the loss: {text}\n");
-        let own = |stamp: &str, text: &str| at(stamp, "ERROR", "aurora_viewer::crash::open_files", text);
+        let own = |stamp: &str, text: &str| at(stamp, "ERROR", concat!(env!("CARGO_CRATE_NAME"), "::crash::open_files"), text);
         assert_eq!(super::open_files_in(&own("t", OPEN)).as_deref(), Some(OPEN));
         // another module or level carrying the marker: nothing
-        assert_eq!(super::open_files_in(&at("t", "WARN ", "aurora_viewer::chat", OPEN)), None);
         assert_eq!(
-            super::open_files_in(&at("t", "INFO ", "aurora_viewer::crash::open_files", OPEN)),
+            super::open_files_in(&at("t", "WARN ", concat!(env!("CARGO_CRATE_NAME"), "::chat"), OPEN)),
+            None
+        );
+        assert_eq!(
+            super::open_files_in(&at("t", "INFO ", concat!(env!("CARGO_CRATE_NAME"), "::crash::open_files"), OPEN)),
             None
         );
         // a kind not named by open_files.rs, a word for a number: nothing

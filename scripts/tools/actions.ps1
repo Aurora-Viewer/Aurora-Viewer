@@ -1,9 +1,16 @@
 ﻿# Aurora Tools: the menu actions — viewers, demo, agents' tasks, disk, logs,
 # shortcut (dot-sourced by aurora-tools.ps1).
 
-# The viewer's executable in a build folder.
+# The viewer's executable in a build folder: Vulpex's vulpex.exe, or
+# aurora-viewer.exe in a folder built from Aurora's sources (the Release
+# folder of build-release.ps1).
 function Get-ViewerExe([string]$Dir) {
-    Join-Path $Dir $(if ($IsLinux) { 'aurora-viewer' } else { 'aurora-viewer.exe' })
+    $ext = if ($IsLinux) { '' } else { '.exe' }
+    $vulpex = Join-Path $Dir "vulpex$ext"
+    if (Test-Path -LiteralPath $vulpex) { return $vulpex }
+    $aurora = Join-Path $Dir "aurora-viewer$ext"
+    if (Test-Path -LiteralPath $aurora) { return $aurora }
+    $vulpex
 }
 
 # A script of scripts/, from the checkout these tools run from: a worktree's

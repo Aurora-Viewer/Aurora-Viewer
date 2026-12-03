@@ -94,7 +94,7 @@ if (-not $Apply) {
     exit 0
 }
 
-$busy = Get-Process cargo, rustc, clippy-driver, aurora-viewer -ErrorAction SilentlyContinue
+$busy = Get-Process cargo, rustc, clippy-driver, aurora-viewer, vulpex -ErrorAction SilentlyContinue
 if ($busy) {
     throw "A build or a viewer is running ($(($busy.Name | Sort-Object -Unique) -join ', ')): try again when they have finished."
 }
