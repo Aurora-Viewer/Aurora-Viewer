@@ -81,13 +81,37 @@ impl RegionHeights {
         self.min + f32::from(k) / 65535.0 * (self.max - self.min)
     }
 
-    fn encode(&self, grid: &str, cell: Cell) -> Vec<u8> {
+    /// Between the samples, at a place of the region (m).
+    pub fn between(&self, x: f32, y: f32) -> f32 {
+        let ((i, fx), (j, fy)) = (super::survey::sample_at(x), super::survey::sample_at(y));
+        let a = self.at(i, j) + (self.at(i + 1, j) - self.at(i, j)) * fx;
+        let b = self.at(i, j + 1) + (self.at(i + 1, j + 1) - self.at(i, j + 1)) * fx;
+        a + (b - a) * fy
+    }
+}
+
+/// What the store keeps of a region.
+pub trait Kept: Sized + Send + Sync + 'static {
+    /// Its files' extension.
+    const EXTENSION: &'static str;
+    /// `key`: the grid's.
+    fn encode(&self, key: u64, handle: u64) -> Vec<u8>;
+    /// None for another version, another region or damaged data.
+    fn decode(data: &[u8], key: u64, handle: u64) -> Option<Self>;
+    /// Whether it draws the same.
+    fn same(&self, other: &Self) -> bool;
+}
+
+impl Kept for RegionHeights {
+    const EXTENSION: &'static str = "far";
+
+    fn encode(&self, key: u64, handle: u64) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER + self.samples.len() * 2);
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&(SAMPLES as u16).to_le_bytes());
-        out.extend_from_slice(&hash(grid.as_bytes(), 0).to_le_bytes());
-        out.extend_from_slice(&handle(cell).to_le_bytes());
+        out.extend_from_slice(&key.to_le_bytes());
+        out.extend_from_slice(&handle.to_le_bytes());
         out.extend_from_slice(&self.seen.to_le_bytes());
         for v in [self.water, self.min, self.max] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -98,8 +122,7 @@ impl RegionHeights {
         out
     }
 
-    /// None for another version, another region or damaged data.
-    fn decode(data: &[u8], grid: &str, cell: Cell) -> Option<RegionHeights> {
+    fn decode(data: &[u8], key: u64, handle: u64) -> Option<RegionHeights> {
         let mut at = 0;
         let mut take = |n: usize| {
             let part = data.get(at..at + n)?;
@@ -112,7 +135,7 @@ impl RegionHeights {
         if take(4)? != MAGIC || u16_of(take(2)?)? != VERSION || usize::from(u16_of(take(2)?)?) != SAMPLES {
             return None;
         }
-        if u64_of(take(8)?)? != hash(grid.as_bytes(), 0) || u64_of(take(8)?)? != handle(cell) {
+        if u64_of(take(8)?)? != key || u64_of(take(8)?)? != handle {
             return None;
         }
         let seen = u64_of(take(8)?)?;
@@ -125,6 +148,10 @@ impl RegionHeights {
             seen,
             samples: body.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
         })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.samples == other.samples && (self.min, self.max, self.water) == (other.min, other.max, other.water)
     }
 }
 
@@ -141,37 +168,38 @@ fn hash(data: &[u8], seed: u64) -> u64 {
 
 /// The cache file of a region: the store's names come from ids, so grid and
 /// region make one.
-fn path(dir: &Path, grid: &str, cell: Cell) -> PathBuf {
+fn path(dir: &Path, grid: &str, cell: Cell, extension: &str) -> PathBuf {
     let mut name = grid.as_bytes().to_vec();
     name.extend_from_slice(&handle(cell).to_le_bytes());
     let id = u128::from(hash(&name, 0)) << 64 | u128::from(hash(&name, 0x5eed));
-    crate::cache::path(dir, "terrain", &uuid::Uuid::from_u128(id), "far")
+    crate::cache::path(dir, "terrain", &uuid::Uuid::from_u128(id), extension)
 }
 
-enum Entry {
+enum Entry<T> {
     Loading,
-    Loaded(Option<Arc<RegionHeights>>),
+    Loaded(Option<Arc<T>>),
 }
 
-type Read = (u64, Vec<(Cell, Option<RegionHeights>)>);
+type Read<T> = (u64, Vec<(Cell, Option<T>)>);
 
-/// The heights known this session, read from the cache when first wanted.
-pub struct Store {
+/// What is known this session of each region, read from the cache when first
+/// wanted.
+pub struct Store<T> {
     grid: String,
     /// None: nothing is read nor written (the demo).
     dir: Option<PathBuf>,
-    cells: HashMap<Cell, Entry>,
+    cells: HashMap<Cell, Entry<T>>,
     wanted: Vec<Cell>,
     /// Raised by a change of grid: what was read for another is dropped.
     epoch: u64,
     /// Raised at each change of a region's heights.
     pub generation: u64,
-    tx: crossbeam_channel::Sender<Read>,
-    rx: crossbeam_channel::Receiver<Read>,
+    tx: crossbeam_channel::Sender<Read<T>>,
+    rx: crossbeam_channel::Receiver<Read<T>>,
 }
 
-impl Store {
-    pub fn new(dir: Option<PathBuf>) -> Store {
+impl<T: Kept> Store<T> {
+    pub fn new(dir: Option<PathBuf>) -> Store<T> {
         let (tx, rx) = crossbeam_channel::unbounded();
         Store {
             grid: String::new(),
@@ -198,8 +226,8 @@ impl Store {
         true
     }
 
-    /// The heights of a region, None while they are read; Some(None): never seen.
-    pub fn get(&mut self, cell: Cell) -> Option<Option<Arc<RegionHeights>>> {
+    /// What is kept of a region, None while it is read; Some(None): nothing.
+    pub fn get(&mut self, cell: Cell) -> Option<Option<Arc<T>>> {
         match self.cells.get(&cell) {
             Some(Entry::Loaded(h)) => Some(h.clone()),
             Some(Entry::Loading) => None,
@@ -212,17 +240,22 @@ impl Store {
         }
     }
 
+    /// How many regions something is kept of, of those read.
+    pub fn known(&self) -> usize {
+        self.cells.values().filter(|e| matches!(e, Entry::Loaded(Some(_)))).count()
+    }
+
     /// What has been read, and the next batch sent. Once a frame.
     pub fn update(&mut self) {
         while let Ok((epoch, read)) = self.rx.try_recv() {
             if epoch != self.epoch {
                 continue;
             }
-            for (cell, heights) in read {
+            for (cell, kept) in read {
                 // (a region that came meanwhile is the newer one)
                 if matches!(self.cells.get(&cell), Some(Entry::Loading)) {
-                    self.generation += u64::from(heights.is_some());
-                    self.cells.insert(cell, Entry::Loaded(heights.map(Arc::new)));
+                    self.generation += u64::from(kept.is_some());
+                    self.cells.insert(cell, Entry::Loaded(kept.map(Arc::new)));
                 }
             }
         }
@@ -232,31 +265,34 @@ impl Store {
         let batch: Vec<Cell> = self.wanted.drain(..self.wanted.len().min(BATCH)).collect();
         let (grid, epoch, tx) = (self.grid.clone(), self.epoch, self.tx.clone());
         rayon::spawn(move || {
+            let key = hash(grid.as_bytes(), 0);
             let read = batch
                 .into_iter()
                 .map(|cell| {
-                    let heights = crate::cache::read_touch(path(&dir, &grid, cell))
+                    let kept = crate::cache::read_touch(path(&dir, &grid, cell, T::EXTENSION))
                         .ok()
-                        .and_then(|data| RegionHeights::decode(&data, &grid, cell));
-                    (cell, heights)
+                        .and_then(|data| T::decode(&data, key, handle(cell)));
+                    (cell, kept)
                 })
                 .collect();
             let _ = tx.send((epoch, read));
         });
     }
 
-    /// A region's land as it is now: kept, and written in the background.
-    pub fn put(&mut self, cell: Cell, heights: RegionHeights) {
+    /// A region as it is now: kept, and written in the background.
+    pub fn put(&mut self, cell: Cell, kept: T) {
+        let kept = Arc::new(kept);
         if let Some(dir) = &self.dir {
-            let (file, data) = (path(dir, &self.grid, cell), heights.encode(&self.grid, cell));
+            let file = path(dir, &self.grid, cell, T::EXTENSION);
+            let (key, kept) = (hash(self.grid.as_bytes(), 0), kept.clone());
             rayon::spawn(move || {
-                if let Err(e) = crate::cache::write(&file, &data) {
-                    log::debug!("far terrain: heights not kept: {e}");
+                if let Err(e) = crate::cache::write(&file, &kept.encode(key, handle(cell))) {
+                    log::debug!("far terrain: {} not kept: {e}", T::EXTENSION);
                 }
             });
         }
-        let same = matches!(self.cells.get(&cell), Some(Entry::Loaded(Some(old))) if old.samples == heights.samples && old.min == heights.min && old.max == heights.max);
-        self.cells.insert(cell, Entry::Loaded(Some(Arc::new(heights))));
+        let same = matches!(self.cells.get(&cell), Some(Entry::Loaded(Some(old))) if old.same(&kept));
+        self.cells.insert(cell, Entry::Loaded(Some(kept)));
         self.generation += u64::from(!same);
     }
 }
@@ -278,25 +314,28 @@ mod tests {
         assert!((h.at(0, 0) - 20.0).abs() < 0.002);
         assert!((h.at(32, 0) - 68.0).abs() < 0.002);
         assert!((h.at(0, 32) - 4.0).abs() < 0.002);
-        let data = h.encode("agni", (1000, 1001));
+        let data = h.encode(hash(b"agni", 0), handle((1000, 1001)));
         assert_eq!(data.len(), HEADER + SAMPLES * SAMPLES * 2);
-        assert_eq!(RegionHeights::decode(&data, "agni", (1000, 1001)), Some(h));
+        assert_eq!(RegionHeights::decode(&data, hash(b"agni", 0), handle((1000, 1001))), Some(h));
     }
 
     #[test]
     fn another_region_grid_or_version_or_a_damaged_file_is_a_miss() {
-        let data = hills().encode("agni", (1000, 1001));
-        assert_eq!(RegionHeights::decode(&data, "agni", (1001, 1000)), None);
-        assert_eq!(RegionHeights::decode(&data, "aditi", (1000, 1001)), None);
-        assert_eq!(RegionHeights::decode(&data[..data.len() - 1], "agni", (1000, 1001)), None);
-        assert_eq!(RegionHeights::decode(&[], "agni", (1000, 1001)), None);
+        let data = hills().encode(hash(b"agni", 0), handle((1000, 1001)));
+        assert_eq!(RegionHeights::decode(&data, hash(b"agni", 0), handle((1001, 1000))), None);
+        assert_eq!(RegionHeights::decode(&data, hash(b"aditi", 0), handle((1000, 1001))), None);
+        assert_eq!(
+            RegionHeights::decode(&data[..data.len() - 1], hash(b"agni", 0), handle((1000, 1001))),
+            None
+        );
+        assert_eq!(RegionHeights::decode(&[], hash(b"agni", 0), handle((1000, 1001))), None);
         let mut newer = data.clone();
         newer[4] = VERSION as u8 + 1;
-        assert_eq!(RegionHeights::decode(&newer, "agni", (1000, 1001)), None);
+        assert_eq!(RegionHeights::decode(&newer, hash(b"agni", 0), handle((1000, 1001))), None);
         let mut broken = data;
         let water = HEADER - 12;
         broken[water..water + 4].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert_eq!(RegionHeights::decode(&broken, "agni", (1000, 1001)), None);
+        assert_eq!(RegionHeights::decode(&broken, hash(b"agni", 0), handle((1000, 1001))), None);
     }
 
     #[test]
@@ -316,7 +355,7 @@ mod tests {
 
     #[test]
     fn the_store_keeps_each_grid_apart_and_counts_the_changes() {
-        let mut store = Store::new(None);
+        let mut store = Store::<RegionHeights>::new(None);
         assert!(store.set_grid("agni"));
         assert!(!store.set_grid("agni"));
         assert_eq!(store.get((1, 2)), Some(None), "never seen");
@@ -334,8 +373,9 @@ mod tests {
     #[test]
     fn files_are_named_by_grid_and_region() {
         let dir = Path::new("store");
-        assert_ne!(path(dir, "agni", (1, 2)), path(dir, "agni", (2, 1)));
-        assert_ne!(path(dir, "agni", (1, 2)), path(dir, "aditi", (1, 2)));
-        assert_eq!(path(dir, "agni", (1, 2)), path(dir, "agni", (1, 2)));
+        assert_ne!(path(dir, "agni", (1, 2), "far"), path(dir, "agni", (2, 1), "far"));
+        assert_ne!(path(dir, "agni", (1, 2), "far"), path(dir, "aditi", (1, 2), "far"));
+        assert_eq!(path(dir, "agni", (1, 2), "far"), path(dir, "agni", (1, 2), "far"));
+        assert_ne!(path(dir, "agni", (1, 2), "far"), path(dir, "agni", (1, 2), "survey"));
     }
 }

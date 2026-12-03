@@ -11,6 +11,7 @@
 
 mod build;
 mod heights;
+pub mod survey;
 pub mod tiles;
 pub mod tree;
 
@@ -18,6 +19,7 @@ pub use heights::{Cell, RegionHeights, SAMPLES, STEP};
 
 use crate::world::World;
 use aurora_render::curvature::horizon_distance;
+use aurora_render::far_survey::Picture;
 use aurora_render::far_terrain::{FarDraw, FarFrame, FarPatch};
 use build::{Job, Known};
 use glam::Vec3;
@@ -25,6 +27,7 @@ use heights::Store;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use survey::{Place, RegionSurvey, Rounds, Square};
 use tiles::{Pixels, TileSource};
 use tree::Key;
 
@@ -90,8 +93,11 @@ pub struct Input<'a> {
     pub draw_distance: f32,
     /// Planet curvature's radius (m).
     pub radius: Option<f32>,
-    /// The grid's name for the heights kept, None when it is not known.
+    /// The grid's name for what is kept, None when it is not known.
     pub grid: Option<&'a str>,
+    /// Whether to survey the land around, and nothing is left to build there.
+    pub survey: bool,
+    pub quiet: bool,
 }
 
 /// How far the far terrain goes (m): the setting, and on a curved planet no
@@ -131,7 +137,20 @@ struct Node {
 type Made = (u64, Key, u64, Option<FarPatch>);
 
 pub struct FarTerrain {
-    store: Store,
+    store: Store<RegionHeights>,
+    /// What was seen of the regions from above, and the rounds made for it.
+    surveys: Store<RegionSurvey>,
+    rounds: Rounds,
+    /// The square to survey with the next frame, where its pictures come,
+    /// and those that came.
+    to_survey: Option<(u64, Place)>,
+    pictures: (std::sync::mpsc::Sender<Picture>, std::sync::mpsc::Receiver<Picture>),
+    came: Vec<(Place, Picture)>,
+    added: (
+        crossbeam_channel::Sender<(u64, Cell, Option<RegionSurvey>)>,
+        crossbeam_channel::Receiver<(u64, Cell, Option<RegionSurvey>)>,
+    ),
+    adding: bool,
     tiles: Option<Box<dyn TileSource>>,
     /// The map server `tiles` asks.
     server: String,
@@ -174,6 +193,8 @@ struct Chosen {
     origin: (u32, u32),
     reach: f32,
     start: f32,
+    /// The draw distance.
+    objects: f32,
     real: Option<u64>,
     map: u64,
 }
@@ -193,7 +214,14 @@ impl FarTerrain {
     pub fn new(dir: Option<std::path::PathBuf>) -> FarTerrain {
         let (tx, rx) = crossbeam_channel::unbounded();
         FarTerrain {
-            store: Store::new(dir),
+            store: Store::new(dir.clone()),
+            surveys: Store::new(dir),
+            rounds: Rounds::default(),
+            to_survey: None,
+            pictures: std::sync::mpsc::channel(),
+            came: Vec::new(),
+            added: crossbeam_channel::unbounded(),
+            adding: false,
             tiles: None,
             server: String::new(),
             nodes: HashMap::new(),
@@ -246,6 +274,69 @@ impl FarTerrain {
         self.store.put(cell, heights);
     }
 
+    /// Seed what was seen of a region (the demo's).
+    pub fn put_survey(&mut self, cell: Cell, survey: RegionSurvey) {
+        self.surveys.put(cell, survey);
+    }
+
+    /// The square to survey now (its number and place), and where to send
+    /// its pictures: the caller draws it with this frame.
+    pub fn take_survey(&mut self) -> Option<(u64, Place, std::sync::mpsc::Sender<Picture>)> {
+        let (tag, place) = self.to_survey.take()?;
+        Some((tag, place, self.pictures.0.clone()))
+    }
+
+    /// Changes when anything kept of a region does.
+    fn generation(&self) -> u64 {
+        self.store.generation + self.surveys.generation
+    }
+
+    /// The land around, seen from above a square at a time, and what came of
+    /// the squares asked before.
+    fn survey(&mut self, input: &Input, global: (f64, f64), water: f32, now: Instant) {
+        while let Ok(picture) = self.pictures.1.try_recv() {
+            if let Some(place) = self.rounds.back(picture.tag, now) {
+                self.came.push((place, picture));
+            }
+        }
+        while let Ok((epoch, cell, survey)) = self.added.1.try_recv() {
+            self.adding = false;
+            if let Some(survey) = survey.filter(|_| epoch == self.epoch) {
+                crate::demo::far_terrain::dump(cell, &survey);
+                self.surveys.put(cell, survey);
+            }
+        }
+        // (one at a time: each adds to what the one before kept)
+        if !self.adding
+            && let Some((cell, _)) = self.came.first().map(|(place, _)| *place)
+            && let Some(old) = self.surveys.get(cell)
+        {
+            let ((cell, square), picture) = self.came.remove(0);
+            self.adding = true;
+            let (tx, epoch, seen) = (self.added.0.clone(), self.epoch, unix_now());
+            rayon::spawn(move || {
+                let survey = Square::of(&picture).and_then(|new| RegionSurvey::with(old.as_deref(), square, seen, &new));
+                let _ = tx.send((epoch, cell, survey));
+            });
+        }
+        if !input.survey {
+            return;
+        }
+        let next = self.rounds.next(&survey::Around {
+            now,
+            eye: global,
+            over_sea: (input.eye.z - water).max(0.0),
+            draw_distance: input.draw_distance,
+            land: &self.land,
+            quiet: input.quiet,
+        });
+        if let Some((tag, place)) = next {
+            // (read now, for when its pictures come)
+            let _ = self.surveys.get(place.0);
+            self.to_survey = Some((tag, place));
+        }
+    }
+
     /// Another grid, or turned off: nothing of it is kept but the regions'
     /// heights on the disk.
     pub fn start_over(&mut self) {
@@ -260,6 +351,9 @@ impl FarTerrain {
         self.draws = Arc::default();
         self.chosen = None;
         self.seen.clear();
+        self.rounds = Rounds::default();
+        self.to_survey = None;
+        self.came.clear();
         self.epoch += 1;
     }
 
@@ -267,6 +361,7 @@ impl FarTerrain {
     pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {
         let origin = world.main_origin()?;
         let now = Instant::now();
+        self.surveys.set_grid(input.grid.unwrap_or_default());
         if self.store.set_grid(input.grid.unwrap_or_default()) {
             // (the pictures' source stays: `map_server` follows the grid)
             let tiles = self.tiles.take();
@@ -274,6 +369,7 @@ impl FarTerrain {
             self.tiles = tiles;
         }
         self.store.update();
+        self.surveys.update();
         if input.grid.is_some() {
             self.keep_land(world, now);
         }
@@ -293,6 +389,7 @@ impl FarTerrain {
             .map
             .want_around(((global.0 / 256.0) as u32, (global.1 / 256.0) as u32), reach / 256.0, now);
         self.follow_map(world);
+        self.survey(input, global, water, now);
         let mut changed = self.take_made();
         changed |= self.take_tiles();
         let wanted = Chosen {
@@ -300,6 +397,7 @@ impl FarTerrain {
             origin,
             reach,
             start,
+            objects: input.draw_distance,
             real: self.real_mark,
             map: self.map_generation.unwrap_or_default(),
         };
@@ -314,11 +412,13 @@ impl FarTerrain {
         (!self.draws.is_empty()).then(|| FarFrame {
             draws: self.draws.clone(),
             start,
+            objects: input.draw_distance,
             band,
             reach,
             fade: reach * 0.12,
             water,
             floor: water - 10.0,
+            survey: None,
         })
     }
 
@@ -342,10 +442,7 @@ impl FarTerrain {
             }
             let Some(info) = &region.info else { continue };
             entry.2 = true;
-            let seen = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            if let Some(heights) = RegionHeights::of_region(&region.heightmap, info.water_height, seen) {
+            if let Some(heights) = RegionHeights::of_region(&region.heightmap, info.water_height, unix_now()) {
                 self.store.put(cell, heights);
             } else {
                 // not whole yet: looked at again when more comes
@@ -503,7 +600,7 @@ impl FarTerrain {
 
     /// A patch is wanted: whether it is there. Its picture is asked the first time.
     fn want(&mut self, key: Key, rank: f32, now: Instant) -> bool {
-        let generation = self.store.generation;
+        let generation = self.generation();
         let node = self.nodes.entry(key).or_insert_with(|| Node {
             patch: None,
             looked: 0,
@@ -548,6 +645,8 @@ impl FarTerrain {
                 (origin[1] - wanted.eye.y).abs().max((origin[1] + 256.0 - wanted.eye.y).abs()),
                 (wanted.eye.z - patch.range[0]).abs().max((wanted.eye.z - patch.range[1]).abs()),
             );
+            // (its blocks start nearer than its land: where the objects end)
+            let covered = if patch.blocks.is_empty() { covered } else { wanted.objects };
             if far.length() + MOVE < covered {
                 return;
             }
@@ -562,7 +661,7 @@ impl FarTerrain {
 
     /// Make the patches that can be, a few at a time.
     fn make(&mut self, water: f32) {
-        let generation = self.store.generation;
+        let generation = self.generation();
         // the patches of the last choice only, those not drawn yet first
         let mut ready: Vec<(bool, Key)> = self
             .nodes
@@ -643,7 +742,23 @@ impl FarTerrain {
                 let known = match cell {
                     None => Known::default(),
                     Some(cell) => match self.store.get(cell) {
-                        Some(heights) => Known { region: true, heights },
+                        Some(heights) => {
+                            let inside = (0..side).contains(&x) && (0..side).contains(&y);
+                            let survey = if inside && key.level <= build::SURVEYED {
+                                self.surveys.get(cell)
+                            } else {
+                                Some(None)
+                            };
+                            let Some(survey) = survey else {
+                                whole = false;
+                                continue;
+                            };
+                            Known {
+                                region: true,
+                                heights,
+                                survey,
+                            }
+                        }
                         None => {
                             whole = false;
                             continue;
@@ -654,7 +769,8 @@ impl FarTerrain {
                     Some(h) => Arc::as_ptr(h) as u64 | 1,
                     None => u64::from(known.region) * 2,
                 };
-                mark = mark.rotate_left(5).wrapping_mul(0x100_0000_01b3) ^ one;
+                let seen = known.survey.as_ref().map_or(0, |s| Arc::as_ptr(s) as u64);
+                mark = (mark.rotate_left(5).wrapping_mul(0x100_0000_01b3) ^ one).rotate_left(9) ^ seen;
                 out.push(known);
             }
         }
@@ -682,15 +798,22 @@ impl FarTerrain {
             .map(|p| p.heights.len() * 4 + p.picture.iter().map(|(_, _, d)| d.len()).sum::<usize>())
             .sum();
         log::info!(
-            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture, choice {:.2} ms at most",
+            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture, {} regions seen from above, choice {:.2} ms at most",
             self.cells.len(),
             self.draws.len(),
             self.nodes.len(),
             kept as f64 / 1e6,
             self.nodes.values().filter(|n| n.patch.is_none() && n.missing.is_none()).count(),
+            self.surveys.known(),
             std::mem::take(&mut self.longest).as_secs_f64() * 1e3,
         );
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// The 8 x 8 chunks of real terrain of each 256 m square, from a region's
@@ -795,6 +918,7 @@ mod tests {
                 origin: ORIGIN,
                 reach,
                 start,
+                objects: draw_distance,
                 real: far.real_mark,
                 map: 0,
             };

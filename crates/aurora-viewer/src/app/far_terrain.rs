@@ -30,6 +30,11 @@ impl App {
                 for (cell, heights) in crate::demo::far_terrain::seen() {
                     far.put_heights(cell, heights);
                 }
+                if scenario.towns {
+                    for (cell, survey) in crate::demo::far_terrain::surveys() {
+                        far.put_survey(cell, survey);
+                    }
+                }
             }
             Box::new(far)
         });
@@ -50,7 +55,11 @@ impl App {
         if far.land_changed(mark) {
             far.set_land(mark, self.scene.land_chunks(&self.world));
         }
-        far.update(
+        // (nothing left to build around, and all of the world drawn)
+        let stats = &self.scene.stats;
+        let quiet = stats.geom_pending == 0 && stats.sync_backlog == 0 && stats.jobs < 8;
+        let whole = self.settings.debug.hidden_types == Default::default() && !self.world.photo_isolation.applied();
+        let mut frame = far.update(
             &mut self.world,
             &Input {
                 eye: self.camera.position,
@@ -58,7 +67,15 @@ impl App {
                 draw_distance: self.scene.draw_distance,
                 radius: self.settings.planet_radius(),
                 grid: grid.as_deref(),
+                survey: whole && (self.demo || grid.is_some()),
+                quiet,
             },
-        )
+        );
+        if let Some(frame) = &mut frame
+            && let Some((tag, place, reply)) = far.take_survey()
+        {
+            frame.survey = self.scene.survey(&self.world, place, tag, reply).map(std::sync::Arc::new);
+        }
+        frame
     }
 }

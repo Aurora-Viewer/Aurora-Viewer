@@ -3,9 +3,10 @@
 //! picture.
 
 use super::heights::{RegionHeights, SAMPLES};
+use super::survey::{self, COLORS, RegionSurvey};
 use super::tiles::Pixels;
 use super::tree::Key;
-use aurora_render::far_terrain::{FarPatch, KEPT, PICTURE, SIDE, at};
+use aurora_render::far_terrain::{FarBlock, FarPatch, KEPT, PICTURE, SIDE, at};
 use std::sync::Arc;
 
 /// How far under the water what is no land at all lies (m): the sea covers
@@ -26,7 +27,14 @@ pub struct Known {
     /// There is a region.
     pub region: bool,
     pub heights: Option<Arc<RegionHeights>>,
+    /// What was seen of it from above (`SURVEYED` patches only).
+    pub survey: Option<Arc<RegionSurvey>>,
 }
+
+/// The largest patches (levels) with what was seen of their regions, and
+/// with blocks on them: past that neither shows.
+pub const SURVEYED: u32 = 3;
+const BLOCKED: u32 = 2;
 
 /// One patch to make.
 pub struct Job {
@@ -156,7 +164,7 @@ impl Job {
 
     /// Anything to draw: a picture, or heights seen before.
     fn drawable(&self) -> bool {
-        self.pixels.is_some() || self.cells.iter().any(|k| k.heights.is_some())
+        self.pixels.is_some() || self.cells.iter().any(|k| k.heights.is_some() || k.survey.is_some())
     }
 
     pub fn run(self) -> Option<FarPatch> {
@@ -169,12 +177,72 @@ impl Job {
                 heights.push(self.vertex(i, j).unwrap_or(self.water - VOID_DEPTH));
             }
         }
-        let rgba = match &self.pixels {
+        let mut rgba = match &self.pixels {
             Some(p) => p.rgba().to_vec(),
             None => painted(&heights, self.water),
         };
+        self.paste(&mut rgba);
+        let blocks = self.blocks();
         let mips = aurora_render::build_mips(PICTURE, PICTURE, rgba, u32::MAX);
-        FarPatch::new(self.id, heights, aurora_render::bc7::encode_opaque(&mips))
+        FarPatch::new(self.id, heights, aurora_render::bc7::encode_opaque(&mips), blocks)
+    }
+
+    /// What was seen of the regions, over the map server's picture.
+    fn paste(&self, rgba: &mut [u8]) {
+        let side = self.key.side() as usize;
+        let across = PICTURE as usize / side;
+        for dy in 0..side {
+            for dx in 0..side {
+                let Some(seen) = self.cell(dx as i64, dy as i64).and_then(|k| k.survey.as_ref()) else {
+                    continue;
+                };
+                let Some(colors) = seen.colors() else { continue };
+                let (left, top) = (dx * across, (side - 1 - dy) * across);
+                for row in 0..across {
+                    for column in 0..across {
+                        // (north up, the survey's squares south up)
+                        if !seen.has(column * side, COLORS - 1 - row * side) {
+                            continue;
+                        }
+                        let mut sum = [0u32; 3];
+                        for y in 0..side {
+                            for x in 0..side {
+                                let from = ((row * side + y) * COLORS + column * side + x) * 3;
+                                for (s, c) in sum.iter_mut().zip(&colors[from..from + 3]) {
+                                    *s += u32::from(*c);
+                                }
+                            }
+                        }
+                        let to = ((top + row) * PICTURE as usize + left + column) * 4;
+                        let count = (side * side) as u32;
+                        for (k, s) in sum.into_iter().enumerate() {
+                            rgba[to + k] = ((s + count / 2) / count) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The blocks for what stands on the regions.
+    fn blocks(&self) -> Vec<FarBlock> {
+        if self.key.level > BLOCKED {
+            return Vec::new();
+        }
+        let side = self.key.side();
+        let mut all = Vec::new();
+        for dy in 0..side {
+            for dx in 0..side {
+                let Some(known) = self.cell(i64::from(dx), i64::from(dy)) else {
+                    continue;
+                };
+                let Some(seen) = &known.survey else { continue };
+                // (what stands in the sea stands on the sea)
+                let ground = |x: f32, y: f32| known.heights.as_ref().map_or(self.water, |h| h.between(x, y)).max(self.water);
+                all.extend(seen.blocks(ground).iter().filter_map(|b| survey::weighed(b, (dx, dy), side)));
+            }
+        }
+        survey::biggest(all)
     }
 }
 
@@ -222,6 +290,7 @@ mod tests {
         Known {
             region: true,
             heights: RegionHeights::new(&[h; SAMPLES * SAMPLES], 20.0, 0).map(Arc::new),
+            survey: None,
         }
     }
 
@@ -229,6 +298,7 @@ mod tests {
         Known {
             region: true,
             heights: None,
+            survey: None,
         }
     }
 

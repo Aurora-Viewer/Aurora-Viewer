@@ -30,6 +30,21 @@ const UPLOADS: usize = 24;
 /// Frames a patch no longer drawn keeps its place.
 const KEPT_FRAMES: u64 = 240;
 
+/// A plain block for something that stands on the land: its corner and sides
+/// in 256ths of the patch, its foot and top (m).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarBlock {
+    pub x: u8,
+    pub y: u8,
+    pub w: u8,
+    pub h: u8,
+    pub foot: f32,
+    pub top: f32,
+}
+
+/// Blocks on a patch at most.
+pub const BLOCKS: usize = 128;
+
 /// One patch's data, the same wherever it is drawn. Built off the frame.
 pub struct FarPatch {
     /// Never given twice: what the GPU's copy is known by.
@@ -39,6 +54,8 @@ pub struct FarPatch {
     pub heights: Vec<f32>,
     /// BC7 mips of the `PICTURE` px map picture, north up.
     pub picture: crate::bc7::Chain,
+    /// What stands on it, at most `BLOCKS`.
+    pub blocks: Vec<FarBlock>,
     /// How far each level of detail strays from the finest (m).
     pub errors: [f32; 4],
     /// Lowest and highest (m).
@@ -47,19 +64,27 @@ pub struct FarPatch {
 
 impl FarPatch {
     /// None when a size is wrong.
-    pub fn new(id: u64, heights: Vec<f32>, picture: crate::bc7::Chain) -> Option<FarPatch> {
+    pub fn new(id: u64, heights: Vec<f32>, picture: crate::bc7::Chain, mut blocks: Vec<FarBlock>) -> Option<FarPatch> {
         let fits = picture.first().is_some_and(|(w, h, _)| (*w, *h) == (PICTURE, PICTURE)) && picture.len() == mips() as usize;
         if heights.len() != KEPT * KEPT || !fits || heights.iter().any(|h| !h.is_finite()) {
             return None;
         }
         let drawn: Vec<f32> = (0..SIDE * SIDE).map(|k| heights[at(k % SIDE, k / SIDE)]).collect();
-        let range = drawn.iter().fold([f32::MAX, f32::MIN], |[lo, hi], &h| [lo.min(h), hi.max(h)]);
+        blocks.retain(|b| b.foot.is_finite() && b.top.is_finite() && b.w > 0 && b.h > 0);
+        blocks.truncate(BLOCKS);
+        let tops = blocks.iter().map(|b| b.top);
+        let range = drawn
+            .iter()
+            .copied()
+            .chain(tops)
+            .fold([f32::MAX, f32::MIN], |[lo, hi], h| [lo.min(h), hi.max(h)]);
         Some(FarPatch {
             id,
             errors: STRIDES.map(|s| level_error(&drawn, s)),
             range,
             heights,
             picture,
+            blocks,
         })
     }
 }
@@ -89,6 +114,8 @@ pub struct FarFrame {
     /// the crossfade before it.
     pub start: f32,
     pub band: f32,
+    /// Where the real objects end (the draw distance): the blocks start.
+    pub objects: f32,
     /// How far it goes (m), and the last part it fades out over.
     pub reach: f32,
     pub fade: f32,
@@ -126,6 +153,16 @@ impl FarFrame {
             }
             let chunk = (y * 8.0) as u32 * 8 + (x * 8.0) as u32;
             let real = d.real.is_some_and(|mask| mask[(chunk / 32) as usize] & (1 << (chunk % 32)) != 0);
+            let (bx, by) = (x * 256.0, y * 256.0);
+            if eye.distance(p) > self.objects
+                && d.patch.blocks.iter().any(|b| {
+                    let (x0, y0) = (f32::from(b.x) - 1.0, f32::from(b.y) - 1.0);
+                    let (x1, y1) = (x0 + f32::from(b.w) + 2.0, y0 + f32::from(b.h) + 2.0);
+                    bx >= x0 && bx <= x1 && by >= y0 && by <= y1 && p.z < b.top + 1.0
+                })
+            {
+                return true;
+            }
             // (a little under its highest: what stands on it is not it)
             !real && p.z > self.water + 0.5 && p.z < d.patch.range[1] + 2.0
         })
@@ -219,7 +256,7 @@ struct Node {
     skirt: f32,
     real: u32,
     mask: [u32; 2],
-    pad: [u32; 2],
+    blocks: [u32; 2],
     errors: [f32; 4],
 }
 
@@ -321,8 +358,27 @@ pub(crate) struct View {
     pub jitter: f32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BlockArgs {
+    vertex_count: u32,
+    instance_count: u32,
+    first_vertex: u32,
+    first_instance: u32,
+}
+
+/// A block as the shader reads it.
+fn packed(b: &FarBlock) -> [f32; 4] {
+    [f32::from_bits(u32::from_le_bytes([b.x, b.y, b.w, b.h])), b.foot, b.top, 0.0]
+}
+
+/// Bytes of a patch's blocks on the GPU.
+const BLOCK_BYTES: u64 = (BLOCKS * 16) as u64;
+
 struct Store {
     capacity: u32,
+    blocks: wgpu::Buffer,
+    block_args: wgpu::Buffer,
     pictures: wgpu::Texture,
     heights: wgpu::Buffer,
     nodes: wgpu::Buffer,
@@ -350,12 +406,14 @@ pub(crate) struct FarTerrain {
     store: Option<Store>,
     slots: Vec<Option<Slot>>,
     places: HashMap<u64, u32>,
-    pipeline: Option<(Key, wgpu::RenderPipeline)>,
-    building: Option<(Key, std::sync::mpsc::Receiver<wgpu::RenderPipeline>)>,
+    pipeline: Option<(Key, [wgpu::RenderPipeline; 2])>,
+    building: Option<(Key, std::sync::mpsc::Receiver<[wgpu::RenderPipeline; 2]>)>,
     frame: u64,
     /// Patches the frame may draw (0: none).
     count: u32,
     triangles: u32,
+    /// Some patch has blocks on it.
+    blocks: bool,
     /// The video memory refused the store: not asked again for a while.
     refused: Option<std::time::Instant>,
 }
@@ -427,6 +485,7 @@ impl FarTerrain {
                     },
                 ),
                 entry(5, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(6, S::VERTEX, storage(true)),
             ],
         });
         let cull_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -436,6 +495,7 @@ impl FarTerrain {
                 entry(1, S::COMPUTE, storage(false)),
                 entry(2, S::COMPUTE, storage(false)),
                 entry(3, S::COMPUTE, UNIFORM),
+                entry(4, S::COMPUTE, storage(false)),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -500,6 +560,7 @@ impl FarTerrain {
             frame: 0,
             count: 0,
             triangles: 0,
+            blocks: false,
             refused: None,
         }
     }
@@ -535,6 +596,18 @@ impl FarTerrain {
             storage,
         );
         let visible = buffer(device, "far terrain visible", u64::from(capacity) * 4 * 4, storage);
+        let blocks = buffer(
+            device,
+            "far terrain blocks",
+            u64::from(capacity) * BLOCK_BYTES,
+            storage | wgpu::BufferUsages::COPY_SRC,
+        );
+        let block_args = buffer(
+            device,
+            "far terrain block draws",
+            u64::from(capacity) * std::mem::size_of::<BlockArgs>() as u64,
+            storage | wgpu::BufferUsages::INDIRECT,
+        );
         let view = pictures.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -550,6 +623,7 @@ impl FarTerrain {
                 bind(3, self.params.as_entire_binding()),
                 bind(4, wgpu::BindingResource::TextureView(&view)),
                 bind(5, wgpu::BindingResource::Sampler(&self.sampler)),
+                bind(6, blocks.as_entire_binding()),
             ],
         });
         let cull_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -560,10 +634,13 @@ impl FarTerrain {
                 bind(1, self.args.as_entire_binding()),
                 bind(2, visible.as_entire_binding()),
                 bind(3, self.params.as_entire_binding()),
+                bind(4, block_args.as_entire_binding()),
             ],
         });
         Store {
             capacity,
+            blocks,
+            block_args,
             pictures,
             heights,
             nodes,
@@ -616,6 +693,7 @@ impl FarTerrain {
                 );
             }
             encoder.copy_buffer_to_buffer(&old.heights, 0, &store.heights, 0, old.heights.size());
+            encoder.copy_buffer_to_buffer(&old.blocks, 0, &store.blocks, 0, old.blocks.size());
         }
         self.slots.resize_with(capacity as usize, || None);
         self.store.replace(store).is_some()
@@ -628,6 +706,10 @@ impl FarTerrain {
             u64::from(slot) * (KEPT * KEPT * 4) as u64,
             bytemuck::cast_slice(&patch.heights),
         );
+        if !patch.blocks.is_empty() {
+            let blocks: Vec<[f32; 4]> = patch.blocks.iter().map(packed).collect();
+            queue.write_buffer(&store.blocks, u64::from(slot) * BLOCK_BYTES, bytemuck::cast_slice(&blocks));
+        }
         for (level, (w, h, blocks)) in patch.picture.iter().enumerate() {
             let decoded;
             let compressed = self.format.is_compressed();
@@ -772,7 +854,7 @@ impl FarTerrain {
                 skirt: skirt(draw.size, draw.patch.range),
                 real: u32::from(draw.real.is_some()),
                 mask: draw.real.unwrap_or_default(),
-                pad: [0; 2],
+                blocks: [draw.patch.blocks.len() as u32, 0],
                 errors: draw.patch.errors,
             });
         }
@@ -798,7 +880,7 @@ impl FarTerrain {
             eye: eye.extend(pixels_per_radian.max(1.0)).to_array(),
             reach: [far.start, far.band, far.reach, far.fade],
             sea: Vec4::new(far.water, far.floor, count as f32, curvature).to_array(),
-            jitter: [jitter, 0.0, 0.0, 0.0],
+            jitter: [jitter, far.objects, far.band, 0.0],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let args: [Args; 4] = std::array::from_fn(|level| Args {
@@ -809,6 +891,15 @@ impl FarTerrain {
             first_instance: level as u32 * count,
         });
         queue.write_buffer(&self.args, 0, bytemuck::cast_slice(&args));
+        let block_args: Vec<BlockArgs> = (0..count)
+            .map(|i| BlockArgs {
+                vertex_count: 30,
+                instance_count: 0,
+                first_vertex: 0,
+                first_instance: i * BLOCKS as u32,
+            })
+            .collect();
+        queue.write_buffer(&store.block_args, 0, bytemuck::cast_slice(&block_args));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("far terrain cull"),
             timestamp_writes: None,
@@ -818,22 +909,30 @@ impl FarTerrain {
         pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         drop(pass);
         self.count = count;
+        self.blocks = nodes.iter().any(|n| n.blocks[0] > 0);
         if profiled() {
             let levels = level_triangles();
-            self.triangles = nodes.iter().filter_map(|n| cull(n, &params)).map(|l| levels[l]).sum();
+            self.triangles = nodes
+                .iter()
+                .filter_map(|n| Some(levels[cull(n, &params)?] + n.blocks[0] * 10))
+                .sum();
         }
     }
 
     /// Draws what `prepare` kept, in scene pass A, with the scene's groups 0
     /// to 2 bound; the index buffer is bound again by whoever draws after.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let (Some(store), Some((_, pipeline)), true) = (&self.store, &self.pipeline, self.count > 0) else {
+        let (Some(store), Some((_, [ground, blocks])), true) = (&self.store, &self.pipeline, self.count > 0) else {
             return;
         };
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(ground);
         pass.set_bind_group(3, &store.draw_group, &[]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.multi_draw_indexed_indirect(&self.args, 0, 4);
+        if self.blocks {
+            pass.set_pipeline(blocks);
+            pass.multi_draw_indirect(&store.block_args, 0, self.count);
+        }
     }
 
     /// Patches handed to the GPU this frame, triangles of those in view
@@ -850,13 +949,13 @@ impl FarTerrain {
                     }
                 })
                 .sum();
-            u64::from(s.capacity) * picture + s.heights.size() + s.nodes.size() + s.visible.size()
+            u64::from(s.capacity) * picture + s.heights.size() + s.blocks.size() + s.nodes.size() + s.visible.size()
         });
         (self.count, self.triangles, bytes)
     }
 }
 
-fn make_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4], key: Key, formats: Formats) -> wgpu::RenderPipeline {
+fn make_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4], key: Key, formats: Formats) -> [wgpu::RenderPipeline; 2] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far terrain"),
         source: wgpu::ShaderSource::Wgsl(shader_source(device.features(), key.soft).into()),
@@ -885,40 +984,46 @@ fn make_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4], ke
             targets.push(target(crate::renderer::ALBEDO_FORMAT));
         }
     }
-    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-        label: Some("far terrain"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_far"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: formats.depth,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: key.samples,
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some(if key.gbuf.is_some() { "fs_far_g" } else { "fs_far" }),
-            compilation_options: Default::default(),
-            targets: &targets,
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    let make = |label, vs, fs, fs_g| {
+        device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(vs),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: formats.depth,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: key.samples,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(if key.gbuf.is_some() { fs_g } else { fs }),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    [
+        make("far terrain", "vs_far", "fs_far", "fs_far_g"),
+        make("far terrain blocks", "vs_far_block", "fs_far_block", "fs_far_block_g"),
+    ]
 }
 
 #[cfg(test)]
@@ -990,30 +1095,30 @@ mod tests {
     #[test]
     fn a_level_strays_by_what_it_skips() {
         let mut heights = vec![20.0; KEPT * KEPT];
-        let flat = FarPatch::new(1, heights.clone(), picture()).expect("patch");
+        let flat = FarPatch::new(1, heights.clone(), picture(), Vec::new()).expect("patch");
         assert_eq!(flat.errors, [0.0; 4]);
         // a slope is kept by every level
         for (i, h) in heights.iter_mut().enumerate() {
             *h = (i % KEPT) as f32 * 2.0 + (i / KEPT) as f32;
         }
-        let slope = FarPatch::new(2, heights.clone(), picture()).expect("patch");
+        let slope = FarPatch::new(2, heights.clone(), picture(), Vec::new()).expect("patch");
         assert!(slope.errors.iter().all(|e| *e < 1e-4), "{:?}", slope.errors);
         assert_eq!(slope.range, [3.0, 99.0]);
         // a peak between the coarse vertices is lost by them
         heights[at(17, 17)] += 50.0;
-        let peak = FarPatch::new(3, heights.clone(), picture()).expect("patch");
+        let peak = FarPatch::new(3, heights.clone(), picture(), Vec::new()).expect("patch");
         assert_eq!(peak.errors[0], 0.0);
         assert!(peak.errors[1] >= 49.9 && peak.errors[3] >= 49.9, "{:?}", peak.errors);
         // broken data is no patch
-        assert!(FarPatch::new(4, vec![0.0; 10], picture()).is_none());
+        assert!(FarPatch::new(4, vec![0.0; 10], picture(), Vec::new()).is_none());
         heights[0] = f32::NAN;
-        assert!(FarPatch::new(5, heights, picture()).is_none());
-        assert!(FarPatch::new(6, vec![0.0; KEPT * KEPT], Vec::new()).is_none());
+        assert!(FarPatch::new(5, heights, picture(), Vec::new()).is_none());
+        assert!(FarPatch::new(6, vec![0.0; KEPT * KEPT], Vec::new(), Vec::new()).is_none());
     }
 
     #[test]
     fn only_what_the_far_terrain_draws_is_not_pointed_at() {
-        let patch = Arc::new(FarPatch::new(1, vec![30.0; KEPT * KEPT], picture()).expect("patch"));
+        let patch = Arc::new(FarPatch::new(1, vec![30.0; KEPT * KEPT], picture(), Vec::new()).expect("patch"));
         let draw = |x: f32, real| FarDraw {
             patch: patch.clone(),
             origin: [x, 0.0],
@@ -1024,6 +1129,7 @@ mod tests {
             // the first region's south-west chunk has real land, the second none
             draws: Arc::new(vec![draw(0.0, Some([1, 0])), draw(256.0, None)]),
             start: 600.0,
+            objects: 400.0,
             band: 60.0,
             reach: 4000.0,
             fade: 400.0,
@@ -1061,7 +1167,7 @@ mod tests {
             skirt: 4.0,
             real: 0,
             mask: [0; 2],
-            pad: [0; 2],
+            blocks: [0; 2],
             errors: [0.0, 1.0, 4.0, 20.0],
         };
         let flat = params(0.0);
@@ -1100,5 +1206,18 @@ mod tests {
         assert_eq!(std::mem::size_of::<Node>(), 64);
         assert_eq!(std::mem::size_of::<Params>(), 9 * 16);
         assert_eq!(std::mem::size_of::<Args>(), 20);
+        assert_eq!(std::mem::size_of::<BlockArgs>(), 16);
+        let b = FarBlock {
+            x: 1,
+            y: 2,
+            w: 3,
+            h: 255,
+            foot: 20.0,
+            top: 31.5,
+        };
+        let [packed, foot, top, _] = packed(&b);
+        let bits = packed.to_bits();
+        assert_eq!([bits & 0xff, bits >> 8 & 0xff, bits >> 16 & 0xff, bits >> 24], [1, 2, 3, 255]);
+        assert_eq!((foot, top), (20.0, 31.5));
     }
 }

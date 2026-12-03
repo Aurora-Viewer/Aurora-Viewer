@@ -10,8 +10,12 @@
 //! default), `<degrees>d` where the camera looks (clockwise from north, 300
 //! by default), `<degrees>p` how far down (2), `<m>w` the draw distance,
 //! `<km>` the far terrain's distance (16), `slow` the pictures come a few a
-//! second, `<m/s>v` the camera flies that way at that speed.
+//! second, `<m/s>v` the camera flies that way at that speed, `towns` what was
+//! seen of the regions around from above (houses and towers). A sign hangs
+//! 70 m over the plaza: the survey of the demo's region leaves it out
+//! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
 
+use crate::far_terrain::survey::{RegionSurvey, Square};
 use crate::far_terrain::tiles::{Answer, Pixels, TileSource};
 use crate::far_terrain::tree::Key;
 use crate::far_terrain::{Cell, RegionHeights};
@@ -39,6 +43,8 @@ pub struct Scenario {
     pub draw_distance: Option<f32>,
     pub distance_km: f32,
     pub slow: bool,
+    /// Towns seen from above on the regions around.
+    pub towns: bool,
     /// How fast the camera flies (m/s).
     pub speed: f32,
 }
@@ -63,12 +69,14 @@ fn parse(value: &str) -> Option<Scenario> {
         draw_distance: None,
         distance_km: *crate::settings::FAR_TERRAIN_KM.end(),
         slow: false,
+        towns: false,
         speed: 0.0,
     };
     for part in parts.filter(|p| !p.is_empty()) {
         match part {
             "flat" => s.radius_km = None,
             "slow" => s.slow = true,
+            "towns" => s.towns = true,
             _ => {
                 if let Some(v) = part.strip_suffix('r') {
                     let range = crate::settings::PLANET_RADIUS_KM_RANGE;
@@ -147,6 +155,92 @@ pub fn seen() -> Vec<(Cell, RegionHeights)> {
             RegionHeights::new(&heights, WATER, 0).map(|h| (cell, h))
         })
         .collect()
+}
+
+/// What was seen of the regions around: a town of houses and towers, on the
+/// land of those seen before.
+pub fn surveys() -> Vec<(Cell, RegionSurvey)> {
+    let cells: Vec<(i64, i64)> = (-9..=9).flat_map(|y| (-9..=9).map(move |x| (x, y))).collect();
+    cells
+        .into_par_iter()
+        .filter(|&(dx, dy)| (dx, dy) != (0, 0) && visited(dx, dy))
+        .filter_map(|(dx, dy)| {
+            let cell = ((HOME.0 + dx) as u32, (HOME.1 + dy) as u32);
+            if !region(cell) {
+                return None;
+            }
+            let mut survey = None;
+            for k in 0..16u32 {
+                let (sx, sy) = (k % 4, k / 4);
+                let corner = ((dx * 256 + i64::from(sx) * 64) as f64, (dy * 256 + i64::from(sy) * 64) as f64);
+                survey = RegionSurvey::with(survey.as_ref(), (sx, sy), 0, &town(corner));
+            }
+            survey.map(|s| (cell, s))
+        })
+        .collect()
+}
+
+/// A square of the town: a house on some of its 16 m lots, now and then a tower.
+fn town(corner: (f64, f64)) -> Square {
+    let house = |x: f64, y: f64| {
+        let lot = ((x / 16.0).floor(), (y / 16.0).floor());
+        let chance = noise(lot.0 * 0.37 + 0.5, lot.1 * 0.37 + 0.5, 31);
+        let middle = ((lot.0 + 0.5) * 16.0, (lot.1 + 0.5) * 16.0);
+        let ground = land(middle.0, middle.1);
+        if chance < 0.15 || !(WATER + 1.5..WATER + 50.0).contains(&ground) {
+            return None;
+        }
+        let half = (
+            3.0 + (noise(lot.0 + 0.5, lot.1 + 0.5, 32) + 1.0) * 2.4,
+            3.0 + (noise(lot.0 + 0.5, lot.1 + 0.5, 33) + 1.0) * 2.4,
+        );
+        let inside = (x - middle.0).abs() < half.0 && (y - middle.1).abs() < half.1;
+        let high = noise(lot.0 + 0.5, lot.1 + 0.5, 34);
+        let top = if high > 0.8 { 34.0 } else { 5.0 + (high + 1.0) * 3.0 };
+        inside.then_some(top as f32)
+    };
+    let mut colors = Vec::with_capacity(64 * 64 * 3);
+    for row in 0..64 {
+        for column in 0..64 {
+            let (x, y) = (corner.0 + f64::from(column) + 0.5, corner.1 + 63.5 - f64::from(row));
+            let roof = house(x, y).map(|top| {
+                let red = (f64::from(top) * 7.0 % 60.0) as u8;
+                [120 + red, 70 + red / 3, 62]
+            });
+            colors.extend_from_slice(&roof.unwrap_or_else(|| painted(x, y, 1.0)));
+        }
+    }
+    let mut tops = Vec::with_capacity(32 * 32);
+    for row in 0..32 {
+        for column in 0..32 {
+            let (x, y) = (corner.0 + f64::from(column) * 2.0 + 1.0, corner.1 + f64::from(row) * 2.0 + 1.0);
+            tops.push(house(x, y).map_or(0, |top| (top * 2.0) as u8));
+        }
+    }
+    Square { colors, tops }
+}
+
+/// `AURORA_DEMO_FAR_SURVEY=<file.png>`: what was seen of the demo's region,
+/// written each time a square is added (to look at, and for the tests by eye).
+pub fn dump(cell: Cell, survey: &RegionSurvey) {
+    if std::env::var_os("AURORA_DEMO").is_none() || (i64::from(cell.0), i64::from(cell.1)) != HOME {
+        return;
+    }
+    let Some(file) = std::env::var_os("AURORA_DEMO_FAR_SURVEY") else {
+        return;
+    };
+    let Some(colors) = survey.colors() else { return };
+    let side = crate::far_terrain::survey::COLORS as u32;
+    if let Err(e) = image::save_buffer(&file, &colors, side, side, image::ExtendedColorType::Rgb8) {
+        log::warn!("far survey: {e}");
+    }
+    let blocks = survey.blocks(|_, _| 0.0);
+    log::info!(
+        "far survey: {} squares, {} blocks, the highest {:.1} m",
+        survey.squares.count_ones(),
+        blocks.len(),
+        blocks.iter().map(|b| b.top).fold(0.0, f32::max)
+    );
 }
 
 /// One block of 5 x 5 regions in four has never been visited.

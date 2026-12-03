@@ -5350,6 +5350,20 @@ pub fn events() -> Vec<NetEvent> {
         "",
     ));
     id += 1;
+    // a sign hanging in the air, which the far terrain's survey leaves out
+    if far_terrain::scenario().is_some() {
+        add(prim(
+            id,
+            Vec3::new(cx, cy, g(cx, cy) + 70.0),
+            Quat::IDENTITY,
+            Vec3::new(40.0, 40.0, 1.0),
+            boxp,
+            te([0.9, 0.1, 0.1, 1.0], 2, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
+        id += 1;
+    }
     for k in 0..8 {
         let a = k as f32 / 8.0 * std::f32::consts::TAU;
         let (x, y) = (cx + a.cos() * 10.0, cy + a.sin() * 10.0);

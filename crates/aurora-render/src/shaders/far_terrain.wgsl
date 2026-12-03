@@ -12,7 +12,7 @@ struct FarNode {
     skirt: f32,             // how far the edges hang down (m)
     real: u32,              // 1: `mask` says where the real terrain is
     mask: vec2<u32>,        // the 8 x 8 chunks of 32 m with real terrain
-    pad: vec2<u32>,
+    blocks: vec2<u32>,      // x how many blocks stand on it
     errors: vec4<f32>,      // how far each level strays from the finest (m)
 };
 
@@ -21,7 +21,7 @@ struct FarParams {
     eye: vec4<f32>,         // xyz the camera (region m), w pixels per radian
     reach: vec4<f32>,       // x where it starts (the real terrain's end, m), y the crossfade's width, z how far it goes, w the last part it fades over
     sea: vec4<f32>,         // x the water's height (m), y under it nothing is drawn, z patches, w the curvature's 1 / 2R
-    jitter: vec4<f32>,      // x the frame's dither offset
+    jitter: vec4<f32>,      // x the frame's dither offset, y where the blocks start (m), z their crossfade's width
 };
 
 @group(3) @binding(0) var<storage, read> far_nodes: array<FarNode>;
@@ -30,6 +30,11 @@ struct FarParams {
 @group(3) @binding(3) var<uniform> far: FarParams;
 @group(3) @binding(4) var far_pictures: texture_2d_array<f32>;
 @group(3) @binding(5) var far_sampler: sampler;
+// x: corner and sides (8 bits each, in 256ths of the patch), y and z: foot
+// and top (m); FAR_BLOCKS to a slot
+@group(3) @binding(6) var<storage, read> far_blocks: array<vec4<f32>>;
+
+const FAR_BLOCKS: u32 = 128u;
 
 const FAR_SIDE: u32 = 33u;
 const FAR_GRID: u32 = FAR_SIDE * FAR_SIDE;
@@ -173,6 +178,88 @@ fn fs_far_g(in: FarOut) -> GOut {
         let s = far_shade(in, dx, dy);
         o.color = vec4<f32>(s.color, 1.0);
         // matte, not metallic: no screen-space reflection on it
+        o.gbuf = vec4<f32>(oct_encode(s.normal), 1.0, 0.0);
+        o.albedo = vec4<f32>(s.albedo, 1.0);
+    } else {
+        discard;
+    }
+    return o;
+}
+
+// ------------------------------------------------- what stands on the land
+//
+// Plain blocks for the buildings seen when the land was surveyed
+// (far_survey.rs): five faces, coloured by the patch's picture from above.
+
+@vertex
+fn vs_far_block(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FarOut {
+    let node = far_nodes[instance / FAR_BLOCKS];
+    let block = far_blocks[node.slot * FAR_BLOCKS + instance % FAR_BLOCKS];
+    let packed = bitcast<u32>(block.x);
+    let corner = vec2<f32>(f32(packed & 0xffu), f32((packed >> 8u) & 0xffu)) / 256.0;
+    let sides = vec2<f32>(f32((packed >> 16u) & 0xffu), f32(packed >> 24u)) / 256.0;
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let c = quad[vertex % 6u];
+    var at = vec3<f32>(c, 1.0);
+    var n = vec3<f32>(0.0, 0.0, 1.0);
+    switch vertex / 6u {
+        case 1u: { at = vec3<f32>(c.x, 0.0, c.y); n = vec3<f32>(0.0, -1.0, 0.0); }
+        case 2u: { at = vec3<f32>(1.0, c.x, c.y); n = vec3<f32>(1.0, 0.0, 0.0); }
+        case 3u: { at = vec3<f32>(1.0 - c.x, 1.0, c.y); n = vec3<f32>(0.0, 1.0, 0.0); }
+        case 4u: { at = vec3<f32>(0.0, 1.0 - c.x, c.y); n = vec3<f32>(-1.0, 0.0, 0.0); }
+        default: {}
+    }
+    let share = corner + at.xy * sides;
+    var out: FarOut;
+    out.world_pos = vec3<f32>(node.origin + share * node.size, mix(block.y, block.z, at.z));
+    out.clip = world_clip(out.world_pos);
+    out.normal = n;
+    // (a wall takes its roof's colour, a little inside the edge)
+    let inside = corner + mix(vec2<f32>(0.12), vec2<f32>(0.88), at.xy) * sides;
+    let uv = select(inside, share, n.z > 0.5);
+    out.uv = vec2<f32>(uv.x, 1.0 - uv.y);
+    out.slot = node.slot;
+    out.real = node.real;
+    out.mask = node.mask;
+    return out;
+}
+
+// The objects themselves are drawn up to the draw distance, nearer than the
+// real land's end.
+fn far_block_kept(in: FarOut) -> bool {
+    var keep = 1.0;
+    let d = distance(in.world_pos, far.eye.xyz);
+    if (far_real_chunk(in)) {
+        keep = clamp((d - far.jitter.y) / max(far.jitter.z, 1e-3), 0.0, 1.0);
+    }
+    keep = min(keep, clamp((far.reach.z - d) / max(far.reach.w, 1e-3), 0.0, 1.0));
+    return keep > 0.0 && fract(fog_ign(in.clip.xy) + far.jitter.x) < keep;
+}
+
+@fragment
+fn fs_far_block(in: FarOut) -> @location(0) vec4<f32> {
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    var out = vec4<f32>(0.0);
+    if (far_block_kept(in)) {
+        out = vec4<f32>(far_shade(in, dx, dy).color, 1.0);
+    } else {
+        discard;
+    }
+    return out;
+}
+
+@fragment
+fn fs_far_block_g(in: FarOut) -> GOut {
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    var o: GOut;
+    if (far_block_kept(in)) {
+        let s = far_shade(in, dx, dy);
+        o.color = vec4<f32>(s.color, 1.0);
         o.gbuf = vec4<f32>(oct_encode(s.normal), 1.0, 0.0);
         o.albedo = vec4<f32>(s.albedo, 1.0);
     } else {

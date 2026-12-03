@@ -9,7 +9,7 @@ struct FarNode {
     skirt: f32,
     real: u32,
     mask: vec2<u32>,
-    pad: vec2<u32>,
+    blocks: vec2<u32>,
     errors: vec4<f32>,
 };
 
@@ -33,6 +33,15 @@ struct Args {
 @group(0) @binding(1) var<storage, read_write> args: array<Args, 4>;
 @group(0) @binding(2) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(3) var<uniform> far: FarParams;
+
+struct BlockArgs {
+    vertex_count: u32,
+    instance_count: u32,
+    first_vertex: u32,
+    first_instance: u32,
+};
+// one draw a patch: the blocks that stand on it
+@group(0) @binding(4) var<storage, read_write> block_args: array<BlockArgs>;
 
 // An error of fewer pixels than this does not show.
 const PIXELS: f32 = 1.5;
@@ -74,4 +83,5 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let i = atomicAdd(&args[level].instance_count, 1u);
     visible[level * count + i] = id.x;
+    block_args[id.x].instance_count = node.blocks.x;
 }
