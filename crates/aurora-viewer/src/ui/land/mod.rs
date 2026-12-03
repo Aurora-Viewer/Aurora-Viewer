@@ -1076,11 +1076,6 @@ fn check(ui: &mut egui::Ui, p: &Palette, enabled: bool, mut value: bool, label: 
     (r, value)
 }
 
-/// "Not available in Aurora yet" for the few Firestorm floaters not ported yet.
-fn not_yet() -> &'static str {
-    aurora_i18n::tr!("common-not-available-in-aurora-yet")
-}
-
 /// Region type in French (LLViewerRegion::getLocalizedSimProductName).
 pub(crate) fn product_name(product: &str) -> String {
     match product {
