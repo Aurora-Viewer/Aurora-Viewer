@@ -315,21 +315,27 @@ impl Docs {
         // the strip's row and the card below it touch, as the script tabs touch
         // the source: no air between them, and the card starts where the source
         // does
-        super::super::inventory::tree::frame(ui, p, |ui| {
+        super::super::inventory::tree::frame_flush_top(ui, p, |ui| {
             // the panel reaches the window's bottom, as the tree's does
             ui.set_min_height(ui.available_height());
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
             // the field and the toggle that makes the pane follow the caret's
-            // word share one row: the toggle is one button at the row's end,
-            // lit while it follows
-            let room = (ui.available_width() - INSET - BUTTON - ui.spacing().item_spacing.x).max(80.0);
+            // word share one row: the toggle is the field's own height, so
+            // that the pair reads as one control, lit while it follows
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let toggle = ui
+                .fonts_mut(|fonts| fonts.layout_no_wrap("H".into(), font, egui::Color32::TRANSPARENT))
+                .size()
+                .y
+                + 4.0;
+            let room = (ui.available_width() - INSET - toggle - ui.spacing().item_spacing.x).max(80.0);
             let row = ui.horizontal(|ui| {
                 ui.add_space(INSET);
                 let field = widgets::search_text_edit(ui, p, &mut self.filter, |edit| {
                     edit.desired_width(room).hint_text(aurora_i18n::tr!("script-docs-search-hint"))
                 });
                 let tip = aurora_i18n::tr!("script-docs-follow-hint");
-                let follows = widgets::icon_toggle_sized(ui, p, "current-location-filled", tip, settings.help_follows_cursor, BUTTON);
+                let follows = widgets::icon_toggle_sized(ui, p, "current-location-filled", tip, settings.help_follows_cursor, toggle);
                 if follows {
                     settings.help_follows_cursor = !settings.help_follows_cursor;
                 }

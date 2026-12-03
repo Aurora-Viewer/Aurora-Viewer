@@ -104,9 +104,27 @@ pub fn font() -> egui::FontId {
 
 /// The frame the tree scrolls in.
 pub fn frame<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    frame_with(ui, p, ui.visuals().window_corner_radius, body)
+}
+
+/// The frame the tree scrolls in, with a square top-left corner: a card
+/// that stands directly under a tab strip meets the strip's edge with no
+/// notch, where the tabs start.
+pub fn frame_flush_top<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let mut radius = ui.visuals().window_corner_radius;
+    radius.nw = 0;
+    frame_with(ui, p, radius, body)
+}
+
+fn frame_with<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    radius: egui::CornerRadius,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
     egui::Frame::new()
         .fill(p.field.gamma_multiply(0.72))
-        .corner_radius(ui.visuals().window_corner_radius)
+        .corner_radius(radius)
         .inner_margin(4)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
