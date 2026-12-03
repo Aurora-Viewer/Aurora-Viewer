@@ -5443,7 +5443,17 @@ both open states and the selection count. Capture at frame 620.
   (rt_shadows.rs `Poser::retired`), that run lost the GPU device at its
   second piece, three runs in three (`GPU device lost … a fault in the work
   of that frame`): watch for that line. With `AURORA_PROFILE=1`, the
-  `rt shadows: a slow build` lines give each slow frame's levels.
+  `rt shadows: a slow build` lines give each slow frame's levels, and the
+  `rt shadows memory` lines what the skeletons' levels asked of video
+  memory (sizes from the driver): 14 levels and 1,278 MB made with
+  `AURORA_RT_SETTLE=0`, 3 and 196 MB without, and up to 160 MB of build
+  scratch a frame either way (wgpu allocates it at each build). The log
+  line `demo rt dress: the first piece is put on` marks the start.
+  - Near the memory budget (`AURORA_VRAM_FILL_MB=8000` on a 16 GB card,
+    below), `AURORA_RT_SETTLE=0` stalled like the grid in one run of five
+    (2 to 5 frames a second for about 8 s, builds of 200 to 560 ms on the
+    GPU, submits of up to 371 ms), this branch in none of seven; whether a
+    run stalls depends on what the other programs on the card hold.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at

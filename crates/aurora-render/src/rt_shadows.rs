@@ -3675,7 +3675,12 @@ impl Poser {
         let built = entries.len();
         drop(entries);
         if let Some(m) = &mut self.memory {
-            let scratch: u64 = self.offsets.iter().filter_map(|&(g, _)| self.levels.get(&faces.groups[g].key)).map(|l| l.bytes.1).sum();
+            let scratch: u64 = self
+                .offsets
+                .iter()
+                .filter_map(|&(g, _)| self.levels.get(&faces.groups[g].key))
+                .map(|l| l.bytes.1)
+                .sum();
             (m.scratch, m.scratch_most, m.frames) = (m.scratch + scratch, m.scratch_most.max(scratch), m.frames + 1);
         }
         self.placed = placed;
