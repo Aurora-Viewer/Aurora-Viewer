@@ -710,8 +710,9 @@ impl WorldMapUi {
             self.drawer(ui, p, world, tiles, cam, pictures, map, tab, top, bottom, fade, actions);
         }
         self.search_panel(ui, p, world, cam, pictures, map, fade, now, focus_search);
-        super::super::minimap::draw_directions_avoiding(&ui.painter().with_clip_rect(map), map, 0.0, |label| {
-            self.ov.rects.iter().any(|(_, panel)| panel.expand(3.0).intersects(label))
+        let compass_size = if map.width().min(map.height()) < 400.0 { 10.0 } else { 12.0 };
+        super::super::minimap::draw_directions_avoiding(&ui.painter().with_clip_rect(map), map, 0.0, compass_size, |label| {
+            self.ov.rects.iter().any(|(_, panel)| panel.expand(1.0).intersects(label))
         });
     }
 
