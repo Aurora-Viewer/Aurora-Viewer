@@ -138,6 +138,7 @@ mod water_contacts;
 mod water_effects;
 pub mod wind_sound;
 
+use crate::far_terrain::objects as far_objects;
 use crate::fast_hash::{FastMap, FastSet};
 use crate::frame_par::{self, Grain};
 use crate::world::World;
@@ -5442,6 +5443,99 @@ impl Scene {
             survey.objects.extend(g.faces.iter().filter(|f| solid(f.pass)).map(|f| f.cmd));
         }
         Some(survey)
+    }
+
+    /// The objects of a 256 m square of the grid, to be shown from afar later
+    /// (far_terrain/objects.rs). Only references are taken here: the meshes
+    /// are made in the background.
+    pub fn far_objects(
+        &self,
+        world: &World,
+        renderer: &Renderer,
+        (cell_x, cell_y): crate::far_terrain::Cell,
+        eye: Vec3,
+    ) -> Option<far_objects::Found> {
+        let (ox, oy) = world.main_origin()?;
+        let corner = Vec3::new(
+            (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32,
+            (f64::from(cell_y) * 256.0 - f64::from(oy)) as f32,
+            0.0,
+        );
+        let mut found = far_objects::Found {
+            folder: self.textures.cache_dir().to_path_buf(),
+            eye: eye - corner,
+            reach: self.draw_distance,
+            ..Default::default()
+        };
+        let to_corner = Mat4::from_translation(-corner);
+        for (idx, o) in world.objects.iter() {
+            let Some(g) = self.gpu.get(idx) else { continue };
+            let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
+            let passing = o.update_flags & far_objects::TEMPORARY != 0 || o.is_client_preview();
+            if part || unseen || passing || g.radius < far_objects::SMALLEST && g.radius > 0.0 {
+                continue;
+            }
+            let center = g.center - corner;
+            if g.radius <= 0.0 {
+                // (not placed yet)
+                found.others.insert(far_objects::number(o.full_id));
+                continue;
+            }
+            if center.x < 0.0 || center.x >= 256.0 || center.y < 0.0 || center.y >= 256.0 {
+                continue;
+            }
+            let (rx, ry) = aurora_net::handle_to_origin(o.key.region);
+            let ground = world.regions.get(&o.key.region).map_or(0.0, |r| {
+                let x = g.center.x + (f64::from(ox) - f64::from(rx)) as f32;
+                let y = g.center.y + (f64::from(oy) - f64::from(ry)) as f32;
+                r.heightmap.height(x as i32, y as i32)
+            });
+            if center.z - g.radius > ground.max(world.main_water_height()) + far_objects::CEILING {
+                continue;
+            }
+            let id = far_objects::number(o.full_id);
+            let ready = g.geom.and_then(|key| match &self.geoms.get(&key)?.state {
+                GeomState::Ready(geom) => Some(geom.clone()),
+                _ => None,
+            });
+            let Some(geometry) = ready.filter(|_| !g.faces.is_empty()) else {
+                found.others.insert(id);
+                continue;
+            };
+            let faces: Vec<_> = g
+                .faces
+                .iter()
+                .filter(|f| f.pass != Pass::Hidden && !f.fully_transparent() && !f.water_exclusion())
+                .filter_map(|f| {
+                    let record = renderer.records.get(f.record)?;
+                    let planar = record.flags[0] & (flags::PLANAR | flags::TEX_ANIM) != 0;
+                    Some(far_objects::Face {
+                        face: usize::from(f.te_index),
+                        model: to_corner * Mat4::from_cols_array_2d(&record.model),
+                        color: record.base_color,
+                        uv: (!planar).then_some((record.uv_st, record.params[0])),
+                        pbr: f.pbr_alpha.is_some(),
+                        see_through: matches!(f.pass, Pass::Blend | Pass::Mask | Pass::MaskTwoSided),
+                        texture: f.tex_id,
+                    })
+                })
+                .collect();
+            for f in &faces {
+                found
+                    .textures
+                    .entry(f.texture)
+                    .or_insert_with(|| self.textures.preview_source_unnamed(&f.texture));
+            }
+            found.parts.push(far_objects::Part {
+                id,
+                center,
+                radius: g.radius,
+                geometry,
+                faces,
+            });
+        }
+        Some(found)
     }
 
     /// Changes when a chunk of terrain comes or goes: what `land_chunks` is

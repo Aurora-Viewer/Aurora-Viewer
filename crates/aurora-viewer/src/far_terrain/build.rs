@@ -27,6 +27,8 @@ pub struct Known {
     /// There is a region.
     pub region: bool,
     pub heights: Option<Arc<RegionHeights>>,
+    /// Its objects are shown as they are: no blocks for them.
+    pub objects: bool,
     /// What was seen of it from above (`SURVEYED` patches only).
     pub survey: Option<Arc<RegionSurvey>>,
 }
@@ -34,7 +36,7 @@ pub struct Known {
 /// The largest patches (levels) with what was seen of their regions, and
 /// with blocks on them: past that neither shows.
 pub const SURVEYED: u32 = 3;
-const BLOCKED: u32 = 2;
+pub const BLOCKED: u32 = 2;
 
 /// One patch to make.
 pub struct Job {
@@ -236,7 +238,9 @@ impl Job {
                 let Some(known) = self.cell(i64::from(dx), i64::from(dy)) else {
                     continue;
                 };
-                let Some(seen) = &known.survey else { continue };
+                let Some(seen) = known.survey.as_ref().filter(|_| !known.objects) else {
+                    continue;
+                };
                 // (what stands in the sea stands on the sea)
                 let ground = |x: f32, y: f32| known.heights.as_ref().map_or(self.water, |h| h.between(x, y)).max(self.water);
                 all.extend(seen.blocks(ground).iter().filter_map(|b| survey::weighed(b, (dx, dy), side)));
@@ -291,6 +295,7 @@ mod tests {
             region: true,
             heights: RegionHeights::new(&[h; SAMPLES * SAMPLES], 20.0, 0).map(Arc::new),
             survey: None,
+            objects: false,
         }
     }
 
@@ -299,6 +304,7 @@ mod tests {
             region: true,
             heights: None,
             survey: None,
+            objects: false,
         }
     }
 

@@ -76,6 +76,7 @@ mod dof;
 mod drawn_pick;
 mod equirect;
 mod exposure;
+pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;
 mod film_readback;

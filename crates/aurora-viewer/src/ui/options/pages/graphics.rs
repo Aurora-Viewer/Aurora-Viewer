@@ -149,6 +149,11 @@ fn environment(cx: &mut Cx) {
                 crate::settings::FAR_TERRAIN_KM,
                 " km",
             );
+            cx.experimental().toggle(
+                tr!("ui-options-far-objects"),
+                tr!("ui-options-far-objects-help"),
+                &field!(far_objects),
+            );
         });
         cx.toggle(
             tr!("ui-options-keep-environment"),

@@ -7,7 +7,7 @@ use crate::far_terrain::{self, Input};
 impl App {
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
-    pub(super) fn far_terrain_frame(&mut self, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
+    pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
         let distance = far_terrain::wanted(&self.settings).filter(|_| self.in_world());
         let Some(distance) = distance else {
             if self.far_terrain.take().is_some() {
@@ -29,6 +29,11 @@ impl App {
                 far.set_tiles(Box::new(crate::demo::far_terrain::Painter::new(scenario.slow)));
                 for (cell, heights) in crate::demo::far_terrain::seen() {
                     far.put_heights(cell, heights);
+                }
+                if scenario.objects {
+                    for (cell, objects) in crate::demo::far_terrain::objects() {
+                        far.put_objects(cell, objects);
+                    }
                 }
                 if scenario.towns {
                     for (cell, survey) in crate::demo::far_terrain::surveys() {
@@ -69,8 +74,14 @@ impl App {
                 grid: grid.as_deref(),
                 survey: whole && (self.demo || grid.is_some()),
                 quiet,
+                objects: far_terrain::objects_wanted(&self.settings) || crate::demo::far_terrain::scenario().is_some_and(|s| s.objects),
             },
         );
+        if let Some(cell) = far.take_look()
+            && let Some(found) = self.scene.far_objects(&self.world, renderer, cell, self.camera.position)
+        {
+            far.looked(cell, found);
+        }
         if let Some(frame) = &mut frame
             && let Some((tag, place, reply)) = far.take_survey()
         {

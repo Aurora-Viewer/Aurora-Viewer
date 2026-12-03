@@ -14188,7 +14188,7 @@ impl App {
                 }
             }
         }
-        let far_terrain = self.far_terrain_frame(studio_view.is_some());
+        let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets

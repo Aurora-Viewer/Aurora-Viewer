@@ -15,6 +15,7 @@
 //! 70 m over the plaza: the survey of the demo's region leaves it out
 //! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
 
+use crate::far_terrain::objects::{Light, RegionObjects};
 use crate::far_terrain::survey::{RegionSurvey, Square};
 use crate::far_terrain::tiles::{Answer, Pixels, TileSource};
 use crate::far_terrain::tree::Key;
@@ -45,6 +46,8 @@ pub struct Scenario {
     pub slow: bool,
     /// Towns seen from above on the regions around.
     pub towns: bool,
+    /// The light objects of the regions around (the same towns).
+    pub objects: bool,
     /// How fast the camera flies (m/s).
     pub speed: f32,
 }
@@ -70,6 +73,7 @@ fn parse(value: &str) -> Option<Scenario> {
         distance_km: *crate::settings::FAR_TERRAIN_KM.end(),
         slow: false,
         towns: false,
+        objects: false,
         speed: 0.0,
     };
     for part in parts.filter(|p| !p.is_empty()) {
@@ -77,6 +81,7 @@ fn parse(value: &str) -> Option<Scenario> {
             "flat" => s.radius_km = None,
             "slow" => s.slow = true,
             "towns" => s.towns = true,
+            "objects" => s.objects = true,
             _ => {
                 if let Some(v) = part.strip_suffix('r') {
                     let range = crate::settings::PLANET_RADIUS_KM_RANGE;
@@ -180,24 +185,73 @@ pub fn surveys() -> Vec<(Cell, RegionSurvey)> {
         .collect()
 }
 
+/// The house of a 16 m lot, if there is one: its middle and half its sides
+/// (m), its ground and how high it is over it.
+fn house(lot: (f64, f64)) -> Option<((f64, f64), (f64, f64), f32, f32)> {
+    let chance = noise(lot.0 * 0.37 + 0.5, lot.1 * 0.37 + 0.5, 31);
+    let middle = ((lot.0 + 0.5) * 16.0, (lot.1 + 0.5) * 16.0);
+    let ground = land(middle.0, middle.1);
+    if chance < 0.15 || !(WATER + 1.5..WATER + 50.0).contains(&ground) {
+        return None;
+    }
+    let half = (
+        3.0 + (noise(lot.0 + 0.5, lot.1 + 0.5, 32) + 1.0) * 2.4,
+        3.0 + (noise(lot.0 + 0.5, lot.1 + 0.5, 33) + 1.0) * 2.4,
+    );
+    let high = noise(lot.0 + 0.5, lot.1 + 0.5, 34);
+    let top = if high > 0.8 { 34.0 } else { 5.0 + (high + 1.0) * 3.0 };
+    Some((middle, half, ground, top as f32))
+}
+
+/// The light objects of the same towns: each house with its roof, and a
+/// see-through tree beside it.
+pub fn objects() -> Vec<(Cell, RegionObjects)> {
+    let cells: Vec<(i64, i64)> = (-9..=9).flat_map(|y| (-9..=9).map(move |x| (x, y))).collect();
+    cells
+        .into_par_iter()
+        .filter(|&(dx, dy)| (dx, dy) != (0, 0) && visited(dx, dy))
+        .filter_map(|(dx, dy)| {
+            let cell = ((HOME.0 + dx) as u32, (HOME.1 + dy) as u32);
+            let mut all = Vec::new();
+            for k in 0..256i64 {
+                let lot = ((dx * 16 + k % 16) as f64, (dy * 16 + k / 16) as f64);
+                let Some((middle, half, ground, top)) = house(lot) else { continue };
+                let at = |x: f64, y: f64, z: f32| Vec3::new((x - (dx * 256) as f64) as f32, (y - (dy * 256) as f64) as f32, z);
+                let red = (top * 7.0 % 60.0) as u8;
+                let number = k as u64 * 3;
+                let wall = [205, 196, 180, 255];
+                let roof = [130 + red, 70 + red / 3, 62, 255];
+                let sides = Vec3::new(half.0 as f32, half.1 as f32, top * 0.5 + 1.0);
+                all.push(Light::block(
+                    number,
+                    at(middle.0, middle.1, ground + top * 0.5 - 1.0),
+                    sides,
+                    wall,
+                    wall,
+                ));
+                let eaves = Vec3::new(sides.x + 0.6, sides.y + 0.6, 0.8);
+                all.push(Light::block(
+                    number + 1,
+                    at(middle.0, middle.1, ground + top + 0.8),
+                    eaves,
+                    roof,
+                    roof,
+                ));
+                let tree = at(middle.0 + half.0 + 2.0, middle.1 + half.1 + 1.0, ground + 4.0);
+                let leaves = [58, 92, 44, 150];
+                all.push(Light::block(number + 2, tree, Vec3::new(1.8, 1.8, 4.0), leaves, leaves));
+            }
+            (region(cell) && !all.is_empty()).then(|| (cell, RegionObjects::of(0, all)))
+        })
+        .collect()
+}
+
 /// A square of the town: a house on some of its 16 m lots, now and then a tower.
 fn town(corner: (f64, f64)) -> Square {
     let house = |x: f64, y: f64| {
-        let lot = ((x / 16.0).floor(), (y / 16.0).floor());
-        let chance = noise(lot.0 * 0.37 + 0.5, lot.1 * 0.37 + 0.5, 31);
-        let middle = ((lot.0 + 0.5) * 16.0, (lot.1 + 0.5) * 16.0);
-        let ground = land(middle.0, middle.1);
-        if chance < 0.15 || !(WATER + 1.5..WATER + 50.0).contains(&ground) {
-            return None;
-        }
-        let half = (
-            3.0 + (noise(lot.0 + 0.5, lot.1 + 0.5, 32) + 1.0) * 2.4,
-            3.0 + (noise(lot.0 + 0.5, lot.1 + 0.5, 33) + 1.0) * 2.4,
-        );
+        let (middle, half, _, top) = house(((x / 16.0).floor(), (y / 16.0).floor()))?;
         let inside = (x - middle.0).abs() < half.0 && (y - middle.1).abs() < half.1;
-        let high = noise(lot.0 + 0.5, lot.1 + 0.5, 34);
-        let top = if high > 0.8 { 34.0 } else { 5.0 + (high + 1.0) * 3.0 };
-        inside.then_some(top as f32)
+        inside.then_some(top)
     };
     let mut colors = Vec::with_capacity(64 * 64 * 3);
     for row in 0..64 {

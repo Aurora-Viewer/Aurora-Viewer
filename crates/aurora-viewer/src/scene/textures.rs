@@ -1333,6 +1333,15 @@ fn legacy_bump_diagnostics() -> bool {
 mod legacy_bump_stream;
 
 impl PreviewSource {
+    /// With its files in `cache_dir`.
+    pub fn with_files(self, cache_dir: &std::path::Path, id: &Uuid) -> PreviewSource {
+        PreviewSource {
+            jpeg: TextureStreamer::cache_path(cache_dir, id, true),
+            blocks: TextureStreamer::transcoded_path(cache_dir, id),
+            ..self
+        }
+    }
+
     /// Appearance editing can use resident pixels immediately and improve
     /// them as finer levels arrive; export still requires the original data.
     pub fn bake_ready(&self, id: Uuid) -> bool {
@@ -1741,12 +1750,18 @@ impl TextureStreamer {
     /// Share source bytes and cache locations, never GPU readback or disk IO
     /// on the frame thread. A cache-only load must also invalidate hints.
     pub fn preview_source(&self, id: &Uuid) -> PreviewSource {
+        self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
+    }
+
+    /// [`Self::preview_source`] without its files, for a background job to
+    /// name (`PreviewSource::with_files`): thousands of names take a while.
+    pub fn preview_source_unnamed(&self, id: &Uuid) -> PreviewSource {
         let entry = self.entries.get(id);
         PreviewSource {
             local: self.local_images.get(id).cloned(),
             bytes: entry.map(|e| e.data.clone()).unwrap_or_default(),
-            jpeg: Self::cache_path(&self.cache_dir, id, true),
-            blocks: Self::transcoded_path(&self.cache_dir, id),
+            jpeg: PathBuf::new(),
+            blocks: PathBuf::new(),
             decoded: entry.and_then(|e| e.decoded),
             size: entry.and_then(|e| e.info).map(|i| (i.width, i.height)),
             procedural: self.local_slots.contains_key(id),

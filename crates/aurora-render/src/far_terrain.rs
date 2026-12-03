@@ -8,6 +8,7 @@
 //! most of what is hidden is already covered (far_terrain.wgsl). It takes
 //! no part in the prepass, the shadows, the probes nor the picking passes.
 
+use crate::far_objects::{Camera, FarModelDraw, FarObjects};
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -110,6 +111,8 @@ pub struct FarDraw {
 #[derive(Clone)]
 pub struct FarFrame {
     pub draws: Arc<Vec<FarDraw>>,
+    /// The light objects of the regions around, the nearest first.
+    pub models: Arc<Vec<FarModelDraw>>,
     /// Where the real terrain ends (m from the camera), and the width of
     /// the crossfade before it.
     pub start: f32,
@@ -131,6 +134,7 @@ impl std::fmt::Debug for FarFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FarFrame")
             .field("draws", &self.draws.len())
+            .field("models", &self.models.len())
             .field("start", &self.start)
             .field("reach", &self.reach)
             .finish_non_exhaustive()
@@ -144,6 +148,9 @@ impl FarFrame {
     /// the end).
     pub fn covers(&self, eye: Vec3, p: Vec3) -> bool {
         if eye.distance(p) > self.start - self.band {
+            return true;
+        }
+        if self.models.iter().any(|m| m.covers(eye, p, self.objects)) {
             return true;
         }
         self.draws.iter().any(|d| {
@@ -404,10 +411,11 @@ pub(crate) struct FarTerrain {
     /// BC7, or the decoded pictures where the device has no BC textures.
     format: wgpu::TextureFormat,
     store: Option<Store>,
+    objects: FarObjects,
     slots: Vec<Option<Slot>>,
     places: HashMap<u64, u32>,
-    pipeline: Option<(Key, [wgpu::RenderPipeline; 2])>,
-    building: Option<(Key, std::sync::mpsc::Receiver<[wgpu::RenderPipeline; 2]>)>,
+    pipeline: Option<(Key, [wgpu::RenderPipeline; 3])>,
+    building: Option<(Key, std::sync::mpsc::Receiver<[wgpu::RenderPipeline; 3]>)>,
     frame: u64,
     /// Patches the frame may draw (0: none).
     count: u32,
@@ -433,7 +441,7 @@ fn mips() -> u32 {
     PICTURE.ilog2() + 1
 }
 
-fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+pub(crate) fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size,
@@ -553,6 +561,7 @@ impl FarTerrain {
             ),
             format,
             store: None,
+            objects: FarObjects::new(device),
             slots: Vec::new(),
             places: HashMap::new(),
             pipeline: None,
@@ -777,12 +786,18 @@ impl FarTerrain {
         }
         if self.building.as_ref().is_none_or(|(k, _)| *k != key) {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            let (device, far) = (device.clone(), self.draw_layout.clone());
+            let (device, far) = (device.clone(), [self.draw_layout.clone(), self.objects.layout().clone()]);
             let [frame, records, textures] = layouts.map(Clone::clone);
             let cache = crate::pipeline_cache::capture(&device);
             let spawned = std::thread::Builder::new().name("aurora-far-terrain".into()).spawn(move || {
                 let _cache = crate::pipeline_cache::enter(&cache);
-                let _ = tx.send(make_pipeline(&device, [&frame, &records, &textures, &far], key, formats));
+                let _ = tx.send(make_pipeline(
+                    &device,
+                    [&frame, &records, &textures],
+                    [&far[0], &far[1]],
+                    key,
+                    formats,
+                ));
             });
             if let Err(e) = spawned {
                 log::error!("far terrain: cannot start its pipeline thread: {e}");
@@ -909,6 +924,20 @@ impl FarTerrain {
         pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         drop(pass);
         self.count = count;
+        self.objects.prepare(
+            device,
+            queue,
+            &self.params,
+            &far.models,
+            far.objects,
+            &Camera {
+                eye,
+                planes,
+                pixels_per_radian,
+                curvature,
+            },
+            wait,
+        );
         self.blocks = nodes.iter().any(|n| n.blocks[0] > 0);
         if profiled() {
             let levels = level_triangles();
@@ -922,7 +951,7 @@ impl FarTerrain {
     /// Draws what `prepare` kept, in scene pass A, with the scene's groups 0
     /// to 2 bound; the index buffer is bound again by whoever draws after.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let (Some(store), Some((_, [ground, blocks])), true) = (&self.store, &self.pipeline, self.count > 0) else {
+        let (Some(store), Some((_, [ground, blocks, models])), true) = (&self.store, &self.pipeline, self.count > 0) else {
             return;
         };
         pass.set_pipeline(ground);
@@ -932,6 +961,10 @@ impl FarTerrain {
         if self.blocks {
             pass.set_pipeline(blocks);
             pass.multi_draw_indirect(&store.block_args, 0, self.count);
+        }
+        if !self.objects.is_empty() {
+            pass.set_pipeline(models);
+            self.objects.draw(pass);
         }
     }
 
@@ -951,20 +984,34 @@ impl FarTerrain {
                 .sum();
             u64::from(s.capacity) * picture + s.heights.size() + s.blocks.size() + s.nodes.size() + s.visible.size()
         });
-        (self.count, self.triangles, bytes)
+        let (triangles, objects) = self.objects.stats();
+        (self.count, self.triangles + triangles, bytes + objects)
     }
 }
 
-fn make_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4], key: Key, formats: Formats) -> [wgpu::RenderPipeline; 2] {
+fn make_pipeline(
+    device: &wgpu::Device,
+    scene: [&wgpu::BindGroupLayout; 3],
+    far: [&wgpu::BindGroupLayout; 2],
+    key: Key,
+    formats: Formats,
+) -> [wgpu::RenderPipeline; 3] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far terrain"),
         source: wgpu::ShaderSource::Wgsl(shader_source(device.features(), key.soft).into()),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("far terrain"),
-        bind_group_layouts: &layouts.map(Some),
-        immediate_size: 0,
+    let layouts = far.map(|far| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("far terrain"),
+            bind_group_layouts: &[scene[0], scene[1], scene[2], far].map(Some),
+            immediate_size: 0,
+        })
     });
+    let vertices = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<crate::far_objects::ModelVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &crate::far_objects::ATTRIBUTES,
+    })];
     // the scene's alpha holds the glow: colour only
     let mut targets = vec![Some(wgpu::ColorTargetState {
         format: formats.color,
@@ -984,18 +1031,19 @@ fn make_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4], ke
             targets.push(target(crate::renderer::ALBEDO_FORMAT));
         }
     }
-    let make = |label, vs, fs, fs_g| {
+    let make = |label, models: bool, vs, fs, fs_g| {
         device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
-            layout: Some(&layout),
+            layout: Some(&layouts[usize::from(models)]),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some(vs),
                 compilation_options: Default::default(),
-                buffers: &[],
+                buffers: if models { &vertices } else { &[] },
             },
             primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
+                // (a simplified mesh may have lost its other side)
+                cull_mode: (!models).then_some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -1021,8 +1069,9 @@ fn make_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4], ke
         })
     };
     [
-        make("far terrain", "vs_far", "fs_far", "fs_far_g"),
-        make("far terrain blocks", "vs_far_block", "fs_far_block", "fs_far_block_g"),
+        make("far terrain", false, "vs_far", "fs_far", "fs_far_g"),
+        make("far terrain blocks", false, "vs_far_block", "fs_far_block", "fs_far_block_g"),
+        make("far objects", true, "vs_far_model", "fs_far_model", "fs_far_model_g"),
     ]
 }
 
@@ -1128,6 +1177,7 @@ mod tests {
         let far = FarFrame {
             // the first region's south-west chunk has real land, the second none
             draws: Arc::new(vec![draw(0.0, Some([1, 0])), draw(256.0, None)]),
+            models: Arc::default(),
             start: 600.0,
             objects: 400.0,
             band: 60.0,

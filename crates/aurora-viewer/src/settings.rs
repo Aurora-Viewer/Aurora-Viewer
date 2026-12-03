@@ -958,6 +958,9 @@ pub struct Settings {
     pub far_terrain: bool,
     /// How far it goes (km).
     pub far_terrain_km: f32,
+    /// Light copies of the objects of the regions seen, on the far terrain
+    /// (far_terrain/objects.rs). Off by default, experimental.
+    pub far_objects: bool,
     /// GPU occlusion culling: objects hidden behind others are not drawn
     /// (Firestorm UseOcclusion, on by default). Renamed from `gpu_occlusion`
     /// (off while it cost more than it saved) so that saved settings take
@@ -2905,6 +2908,7 @@ impl Default for Settings {
             planet_radius_km: PLANET_RADIUS_KM,
             far_terrain: false,
             far_terrain_km: FAR_TERRAIN_KM_DEFAULT,
+            far_objects: false,
             occlusion_culling: true,
             lod_factor: 2.0,
             tree_lod_factor: 0.5,
@@ -5365,7 +5369,7 @@ mod tests {
     #[test]
     fn far_terrain_is_off_by_default_and_kept_on_its_slider() {
         let s = super::Settings::default();
-        assert!(!s.far_terrain);
+        assert!(!s.far_terrain && !s.far_objects);
         for (asked, kept) in [(0.5, 2.0), (8.0, 8.0), (1.0e6, 16.0), (f32::NAN, 8.0)] {
             let s = super::Settings {
                 far_terrain_km: asked,

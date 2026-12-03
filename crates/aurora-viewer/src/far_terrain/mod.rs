@@ -4,13 +4,15 @@
 //! Standard data only, drawn on this viewer alone: the regions around come
 //! from the world map (MapBlockRequest, `WorldMap::want_around`), their
 //! pictures from the grid's map server (tiles.rs), their heights from the
-//! land received when they were visited (heights.rs); a region never visited
+//! land received when they were visited (heights.rs), and what stands on
+//! them from what was drawn then (survey.rs, objects.rs); a region never visited
 //! is a plane at sea level. tree.rs chooses the patches, build.rs makes them
 //! in the background, `aurora_render::far_terrain` draws them. It keeps no
 //! region alive and takes no part in the picking.
 
 mod build;
 mod heights;
+pub mod objects;
 pub mod survey;
 pub mod tiles;
 pub mod tree;
@@ -19,11 +21,13 @@ pub use heights::{Cell, RegionHeights, SAMPLES, STEP};
 
 use crate::world::World;
 use aurora_render::curvature::horizon_distance;
+use aurora_render::far_objects::{FarModel, FarModelDraw};
 use aurora_render::far_survey::Picture;
 use aurora_render::far_terrain::{FarDraw, FarFrame, FarPatch};
 use build::{Job, Known};
 use glam::Vec3;
 use heights::Store;
+use objects::{Found, Looks, RegionObjects};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -75,6 +79,17 @@ pub fn wanted(settings: &crate::settings::Settings) -> Option<f32> {
     (km > 0.0).then_some(km * 1000.0)
 }
 
+/// Whether the regions' objects are shown: `AURORA_FAR_OBJECTS` (1 or 0)
+/// over Preferences, for this launch.
+pub fn objects_wanted(settings: &crate::settings::Settings) -> bool {
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced = FORCED.get_or_init(|| match std::env::var("AURORA_FAR_OBJECTS").ok()?.trim() {
+        "0" => Some(false),
+        _ => Some(true),
+    });
+    forced.unwrap_or(settings.far_objects)
+}
+
 fn forced_km(value: &str) -> Option<f32> {
     let km = value.trim().parse::<f32>().ok().filter(|v| v.is_finite())?;
     Some(if km <= 0.0 {
@@ -95,6 +110,8 @@ pub struct Input<'a> {
     pub radius: Option<f32>,
     /// The grid's name for what is kept, None when it is not known.
     pub grid: Option<&'a str>,
+    /// Whether the regions' objects are shown.
+    pub objects: bool,
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
     pub quiet: bool,
@@ -136,6 +153,21 @@ struct Node {
 /// regions it was made from, the patch.
 type Made = (u64, Key, u64, Option<FarPatch>);
 
+/// A region's objects as they are drawn: what they were made from (its
+/// address), and nothing until they are made.
+struct Shown {
+    from: Option<Arc<RegionObjects>>,
+    making: bool,
+    model: Option<Arc<FarModel>>,
+}
+
+/// What the background answers about a region's objects.
+enum Objects {
+    /// What is kept of it from now on.
+    Kept(Cell, RegionObjects),
+    Model(Cell, Option<FarModel>),
+}
+
 pub struct FarTerrain {
     store: Store<RegionHeights>,
     /// What was seen of the regions from above, and the rounds made for it.
@@ -151,6 +183,20 @@ pub struct FarTerrain {
         crossbeam_channel::Receiver<(u64, Place, Option<RegionSurvey>)>,
     ),
     adding: bool,
+    /// The regions' objects (objects.rs): whether they are shown, what is
+    /// kept of them, those drawn.
+    with_objects: bool,
+    objects: Store<RegionObjects>,
+    looks: Looks,
+    to_look: Option<Cell>,
+    looking: bool,
+    shown: HashMap<Cell, Shown>,
+    models: Arc<Vec<FarModelDraw>>,
+    models_for: Option<Instant>,
+    objects_made: (
+        crossbeam_channel::Sender<(u64, Objects)>,
+        crossbeam_channel::Receiver<(u64, Objects)>,
+    ),
     tiles: Option<Box<dyn TileSource>>,
     /// The map server `tiles` asks.
     server: String,
@@ -215,7 +261,16 @@ impl FarTerrain {
         let (tx, rx) = crossbeam_channel::unbounded();
         FarTerrain {
             store: Store::new(dir.clone()),
-            surveys: Store::new(dir),
+            surveys: Store::new(dir.clone()),
+            with_objects: false,
+            objects: Store::new(dir),
+            looks: Looks::default(),
+            to_look: None,
+            looking: false,
+            shown: HashMap::new(),
+            models: Arc::default(),
+            models_for: None,
+            objects_made: crossbeam_channel::unbounded(),
             rounds: Rounds::default(),
             to_survey: None,
             pictures: std::sync::mpsc::channel(),
@@ -288,7 +343,136 @@ impl FarTerrain {
 
     /// Changes when anything kept of a region does.
     fn generation(&self) -> u64 {
-        self.store.generation + self.surveys.generation
+        self.store.generation + self.surveys.generation + self.objects.generation
+    }
+
+    /// Seed a region's objects (the demo's).
+    pub fn put_objects(&mut self, cell: Cell, objects: RegionObjects) {
+        self.objects.put(cell, objects);
+    }
+
+    /// The region whose objects to look at now: the caller answers with
+    /// `looked`.
+    pub fn take_look(&mut self) -> Option<Cell> {
+        self.to_look.take()
+    }
+
+    /// What was found of a region, made into what is kept on a thread of its
+    /// own (it reads textures and simplifies meshes: too long for the pool
+    /// the frames are made with).
+    pub fn looked(&mut self, cell: Cell, found: Found) {
+        let Some(old) = self.objects.get(cell) else { return };
+        let (tx, epoch, seen) = (self.objects_made.0.clone(), self.epoch, unix_now());
+        let spawned = std::thread::Builder::new().name("aurora-far-objects".into()).spawn(move || {
+            let kept = found.keep(old.as_deref(), seen);
+            let _ = tx.send((epoch, Objects::Kept(cell, kept)));
+        });
+        match spawned {
+            Ok(_) => self.looking = true,
+            Err(e) => log::warn!("far objects: cannot start their thread: {e}"),
+        }
+    }
+
+    /// The light objects of the regions around: those kept read and made
+    /// into meshes in the background, those of the regions there are looked
+    /// at again now and then.
+    fn follow_objects(&mut self, input: &Input, origin: (u32, u32), global: (f64, f64), now: Instant) {
+        while let Ok((epoch, made)) = self.objects_made.1.try_recv() {
+            if let Objects::Kept(..) = made {
+                self.looking = false;
+            }
+            if epoch != self.epoch {
+                continue;
+            }
+            match made {
+                Objects::Kept(cell, kept) => {
+                    let old = self.objects.get(cell).flatten();
+                    let nothing = kept.objects.is_empty() && old.is_none();
+                    if !nothing && !old.is_some_and(|old| heights::Kept::same(&*old, &kept)) {
+                        log::debug!("far objects: {} kept of {cell:?}", kept.objects.len());
+                        self.objects.put(cell, kept);
+                    }
+                }
+                Objects::Model(cell, model) => {
+                    if let Some(shown) = self.shown.get_mut(&cell) {
+                        shown.making = false;
+                        shown.model = model.map(Arc::new);
+                        self.models_for = None;
+                    }
+                }
+            }
+        }
+        if self.with_objects != input.objects {
+            self.with_objects = input.objects;
+            // (the blocks come or go)
+            self.objects.generation += 1;
+            self.models_for = None;
+            self.shown.clear();
+        }
+        if !self.with_objects {
+            if !self.models.is_empty() {
+                self.models = Arc::default();
+            }
+            return;
+        }
+        if input.survey && !self.looking && self.to_look.is_none() {
+            self.to_look = self
+                .looks
+                .next(self.land.keys().copied(), global, input.draw_distance, now)
+                // (read now, for when it has been looked at)
+                .filter(|cell| self.objects.get(*cell).is_some() || self.looks.later(*cell));
+        }
+        if self.models_for.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500)) {
+            return;
+        }
+        self.models_for = Some(now);
+        let around = (objects::REACH / 256.0) as i64 + 1;
+        let home = ((global.0 / 256.0) as i64, (global.1 / 256.0) as i64);
+        let mut near: Vec<(f64, Cell)> = (-around..=around)
+            .flat_map(|dy| (-around..=around).map(move |dx| (dx, dy)))
+            .filter_map(|(dx, dy)| Some((u32::try_from(home.0 + dx).ok()?, u32::try_from(home.1 + dy).ok()?)))
+            .filter(|cell| self.cells.contains(cell) || self.land.contains_key(cell))
+            .map(|cell| (objects::away(cell, global), cell))
+            .filter(|(d, _)| *d < f64::from(objects::REACH))
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut models = Vec::new();
+        let mut kept = HashSet::new();
+        for (_, cell) in near {
+            let Some(Some(objects)) = self.objects.get(cell) else { continue };
+            if kept.len() >= aurora_render::far_objects::MAX_MODELS {
+                break;
+            }
+            kept.insert(cell);
+            let shown = self.shown.entry(cell).or_insert(Shown {
+                from: None,
+                making: false,
+                model: None,
+            });
+            if !shown.making && !shown.from.as_ref().is_some_and(|f| Arc::ptr_eq(f, &objects)) {
+                shown.from = Some(objects.clone());
+                shown.making = true;
+                let (tx, epoch, id) = (self.objects_made.0.clone(), self.epoch, self.next_id);
+                self.next_id += 1;
+                rayon::spawn(move || {
+                    let _ = tx.send((epoch, Objects::Model(cell, objects.model(id))));
+                });
+            }
+            if let Some(model) = &shown.model {
+                models.push(FarModelDraw {
+                    model: model.clone(),
+                    origin: Key {
+                        level: 1,
+                        x: cell.0,
+                        y: cell.1,
+                    }
+                    .corner(origin),
+                    loaded: self.land.contains_key(&cell),
+                });
+            }
+        }
+        self.shown.retain(|cell, _| kept.contains(cell));
+        self.models = Arc::new(models);
     }
 
     /// The land around, seen from above a square at a time, and what came of
@@ -357,6 +541,11 @@ impl FarTerrain {
         self.rounds = Rounds::default();
         self.to_survey = None;
         self.came.clear();
+        self.looks = Looks::default();
+        self.to_look = None;
+        self.shown.clear();
+        self.models = Arc::default();
+        self.models_for = None;
         self.epoch += 1;
     }
 
@@ -365,6 +554,7 @@ impl FarTerrain {
         let origin = world.main_origin()?;
         let now = Instant::now();
         self.surveys.set_grid(input.grid.unwrap_or_default());
+        self.objects.set_grid(input.grid.unwrap_or_default());
         if self.store.set_grid(input.grid.unwrap_or_default()) {
             // (the pictures' source stays: `map_server` follows the grid)
             let tiles = self.tiles.take();
@@ -373,6 +563,7 @@ impl FarTerrain {
         }
         self.store.update();
         self.surveys.update();
+        self.objects.update();
         if input.grid.is_some() {
             self.keep_land(world, now);
         }
@@ -393,6 +584,7 @@ impl FarTerrain {
             .want_around(((global.0 / 256.0) as u32, (global.1 / 256.0) as u32), reach / 256.0, now);
         self.follow_map(world);
         self.survey(input, global, water, now);
+        self.follow_objects(input, origin, global, now);
         let mut changed = self.take_made();
         changed |= self.take_tiles();
         let wanted = Chosen {
@@ -414,6 +606,7 @@ impl FarTerrain {
         self.log(now);
         (!self.draws.is_empty()).then(|| FarFrame {
             draws: self.draws.clone(),
+            models: self.models.clone(),
             start,
             objects: input.draw_distance,
             band,
@@ -756,10 +949,20 @@ impl FarTerrain {
                                 whole = false;
                                 continue;
                             };
+                            let objects = if inside && self.with_objects && key.level <= build::BLOCKED {
+                                self.objects.get(cell)
+                            } else {
+                                Some(None)
+                            };
+                            let Some(objects) = objects else {
+                                whole = false;
+                                continue;
+                            };
                             Known {
                                 region: true,
                                 heights,
                                 survey,
+                                objects: objects.is_some(),
                             }
                         }
                         None => {
@@ -773,6 +976,8 @@ impl FarTerrain {
                     None => u64::from(known.region) * 2,
                 };
                 let seen = known.survey.as_ref().map_or(0, |s| Arc::as_ptr(s) as u64);
+                // (only whether there are any)
+                let seen = seen ^ u64::from(known.objects);
                 mark = (mark.rotate_left(5).wrapping_mul(0x100_0000_01b3) ^ one).rotate_left(9) ^ seen;
                 out.push(known);
             }
@@ -801,13 +1006,15 @@ impl FarTerrain {
             .map(|p| p.heights.len() * 4 + p.picture.iter().map(|(_, _, d)| d.len()).sum::<usize>())
             .sum();
         log::info!(
-            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture, {} regions seen from above, choice {:.2} ms at most",
+            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture, {} regions seen from above, {} with their objects ({} drawn), choice {:.2} ms at most",
             self.cells.len(),
             self.draws.len(),
             self.nodes.len(),
             kept as f64 / 1e6,
             self.nodes.values().filter(|n| n.patch.is_none() && n.missing.is_none()).count(),
             self.surveys.known(),
+            self.objects.known(),
+            self.models.len(),
             std::mem::take(&mut self.longest).as_secs_f64() * 1e3,
         );
     }
@@ -930,7 +1137,7 @@ mod tests {
             far.choose(&wanted, start - band, 20.0, Instant::now());
             far.make(20.0);
             let changed = far.take_made() | far.take_tiles();
-            if !changed && far.jobs == 0 && far.nodes.values().all(|n| n.patch.is_some()) {
+            if !changed && far.jobs == 0 && far.nodes.values().all(|n| n.patch.is_some() || Some(n.used) != far.last_choice) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
