@@ -113,11 +113,10 @@ fn over(ctx: &egui::Context, target: &Target, drag: &Drag, centre: bool) -> bool
         target.hit.intersect(group_hit(target.rect, target.bar))
     };
     hit.is_positive()
-        && ctx.pointer_interact_pos().is_some_and(|pos| {
-            ctx.content_rect().contains(pos)
+        && crate::ui::bar_scale::pointer(ctx).is_some_and(|pos| {
+            crate::ui::bar_scale::screen(ctx).contains(pos)
                 && hit.contains(pos)
-                && ctx
-                    .layer_id_at(pos)
+                && crate::ui::bar_scale::layer_at(ctx, pos)
                     .is_none_or(|layer| layer == target.layer || layer.order == egui::Order::Background)
         })
 }
@@ -133,7 +132,7 @@ fn target_at<'a>(ctx: &egui::Context, drag: &Drag, idle: &'a [Target], current: 
 }
 
 fn ready(ctx: &egui::Context, target: Option<&Target>, drag: Option<&Drag>) -> bool {
-    let (Some(target), Some(drag), Some(pos)) = (target, drag, ctx.pointer_interact_pos()) else {
+    let (Some(target), Some(drag), Some(pos)) = (target, drag, crate::ui::bar_scale::pointer(ctx)) else {
         ctx.data_mut(|data| data.remove::<Option<Hover>>(hover_id()));
         return false;
     };
@@ -245,7 +244,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
             .bar(target.bar, layout)
             .iter()
             .position(|button| button.command == target.command)
-        && let Some(pos) = ctx.pointer_interact_pos()
+        && let Some(pos) = crate::ui::bar_scale::pointer(ctx)
     {
         let after = if target.bar.vertical() {
             pos.y >= target.rect.center().y

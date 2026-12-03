@@ -2562,7 +2562,8 @@ struct Denoise {
     /// The variance under which a pixel is left as it is.
     floor: f32,
     /// The à-trous passes `encode` runs, of [`ATROUS_PASSES`]: the lamps'
-    /// take fewer at a lower ray tracing quality ([`LampQuality`]).
+    /// take their ray tracing quality's ([`LampQuality`]), all of them at
+    /// every level today.
     passes: usize,
     /// What says it still runs when Ray Reconstruction takes the traced
     /// passes undenoised (`set_raw`): `KEEP_GI`, `KEEP_REFLECTIONS` or
@@ -5685,15 +5686,21 @@ impl LampQuality {
         reuse: 4,
         denoise: 4,
     };
+    /// Medium and Low filter with High's passes: two reach 3 pixels each
+    /// way and three 7, and what the history leaves on a surface under
+    /// several lamps is wider, so it crawled from frame to frame on floors
+    /// and on avatars' skin, more so under DLSS Ray Reconstruction (grid
+    /// report, 2026-12-02). They save on the lamps traced and on the
+    /// neighbours reused.
     pub const MEDIUM: Self = Self {
         lamps: 16,
         reuse: 3,
-        denoise: 3,
+        denoise: 4,
     };
     pub const LOW: Self = Self {
         lamps: 8,
         reuse: 2,
-        denoise: 2,
+        denoise: 4,
     };
 
     /// What `tuning` asks for, within what the passes do.
@@ -8724,8 +8731,10 @@ mod tests {
     }
 
     /// High is the lamps' pass as it was: the defaults, and the shader's
-    /// most; Medium and Low cost less at every knob and keep a ray a
-    /// pixel; what a setting asks is kept within what the passes do.
+    /// most; Medium and Low trace fewer lamps and reuse fewer neighbours,
+    /// filter with High's passes (fewer let the lamps' noise crawl), and
+    /// keep a ray a pixel; what a setting asks is kept within what the
+    /// passes do.
     #[test]
     fn rt_shadows_the_lamps_quality_tiers() {
         let default = crate::RtTuning::default();
@@ -8737,7 +8746,8 @@ mod tests {
         assert_eq!(LampQuality::HIGH.lamps as usize, MAX_TRACED_LIGHTS);
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
             assert!(worse.lamps < better.lamps, "{worse:?}");
-            assert!(worse.reuse < better.reuse && worse.denoise < better.denoise, "{worse:?}");
+            assert!(worse.reuse < better.reuse, "{worse:?}");
+            assert_eq!(worse.denoise, LampQuality::HIGH.denoise, "{worse:?}");
             assert_eq!(LampQuality::of(worse.apply(default)), worse);
         }
         // AURORA_RT_LAMPS's names

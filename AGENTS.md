@@ -32,7 +32,10 @@ else's work.
    (section 8, step 9): human validation (except the case above), green CI,
    review ✅. Never `gh pr merge --admin` nor any way around the protection of
    `main`; never someone else's PR (nor Dependabot's) without the explicit
-   agreement of your human.
+   agreement of your human. A PR that touches a path of
+   [.github/CODEOWNERS](.github/CODEOWNERS) also needs the approval of a code
+   owner other than its author (the `main` ruleset requires it): step 9 says
+   what to do while it waits.
 6. **English in the repository and on GitHub, the human's language in
    conversation.** Everything that is committed or published is in English:
    code, comments, names, documentation, `TASKS.md`, commit messages, PR
@@ -711,6 +714,14 @@ change to the interface:
      at step 8.
    - Verdict ⚠️ or ❌: do not merge; explain the point to the human and
      propose solutions (section 11).
+   - **A code owner's approval is missing** (the PR touches a path of
+     `.github/CODEOWNERS` and GitHub says a review is required): do not run
+     the script and do not look for a way around it. Tell your human that the
+     PR waits for a member of the `founders` team other than its author, say
+     which paths made it owned, and resume at step 9 once the approval is
+     there. The approval is that person's own judgement: an agent never
+     submits it (`gh pr review --approve`) unless its human has read the diff
+     and asked for it.
    - **Command refused by your tool** (Claude Code in auto mode:
      "auto-approval" on `gh pr comment` or `merge-pr.ps1`, for example): do
      not work around it. Give the command to the human, and suggest the

@@ -348,6 +348,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
+        "title-bars" => row(Page::Layout, 0, tr!("ui-options-title-bars-sample")),
         "attention" => row(Page::Chat, 1, tr!("ui-options-flash-on-message")),
         "tip-toast" | "tip-toast-legacy" => row(Page::Chat, 1, tr!("ui-options-toast-friends-seconds")),
         "keywords" => row(Page::Chat, 2, tr!("ui-options-keywords-on")),
@@ -540,6 +541,7 @@ pub struct OptionsUi {
     /// (`AURORA_DEMO_OPTIONS=appearance:system-fonts`, `…:system-fonts-scroll`).
     pub demo_font_list: Option<bool>,
     interface_scale: scale::ScaleSlider,
+    bar_scale: scale::ScaleSlider,
     text_scale: scale::ScaleSlider,
     /// The account's content ceiling and the rating it wants, while logged
     /// in (set by the app).
@@ -720,6 +722,7 @@ impl OptionsUi {
 
     pub fn prepare_scale_input(&mut self, input: &egui::RawInput, pixels_per_point: f32, numeric_captured: bool) {
         self.interface_scale.prepare_input(input, pixels_per_point, numeric_captured);
+        self.bar_scale.prepare_input(input, pixels_per_point, numeric_captured);
         self.text_scale.prepare_input(input, pixels_per_point, numeric_captured);
     }
 
@@ -784,6 +787,13 @@ impl OptionsUi {
     pub fn open_camera_limits(&mut self) {
         self.open(Page::Camera, 1);
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
+    }
+
+    /// Opens Preferences › Layout on the windows' title bars (a title bar's
+    /// right-click menu, `title_buttons`).
+    pub fn open_title_bars(&mut self) {
+        self.open(Page::Layout, 0);
+        self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
     /// Opens Preferences › Chat on the GIF picker's settings (#932).

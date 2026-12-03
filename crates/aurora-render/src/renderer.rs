@@ -2327,6 +2327,10 @@ pub(crate) struct Backend {
     second_seed: Option<Box<BackendInit>>,
     /// The second camera's renderer and picture, while its window is open.
     second: Option<Box<SecondView>>,
+    /// What the video memory lets the second camera's picture have
+    /// (`second_view::Budget`): kept through a remake, given back once the
+    /// view has idled (window closed or paused).
+    second_budget: crate::second_view::Budget,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -2670,6 +2674,10 @@ pub(crate) struct Backend {
     /// The pipeline workers still running, a set no longer wanted included:
     /// waited for when the renderer is dropped (`wait_pipeline_workers`).
     pipeline_workers: Vec<std::thread::JoinHandle<()>>,
+    /// Development builds' shader reload (shader_reload.rs): the last
+    /// request taken, and the set compiling for it.
+    reload_seen: u64,
+    reload_build: Option<ReloadBuild>,
     /// Rain prototype's wetness memory bookkeeping.
     rain_wet: RainWet,
     snow_trail: SnowTrail,
@@ -2904,6 +2912,9 @@ impl std::ops::DerefMut for EguiSlot {
 struct SecondView {
     backend: Backend,
     target: Option<crate::second_view::Target>,
+    /// When to try the picture's texture again at a size it refused (a
+    /// smaller size is tried at once).
+    target_backoff: crate::gpu_alloc::Backoff,
     /// Frames since the last one that asked for the view.
     idle: u32,
 }
@@ -3458,6 +3469,23 @@ pub(crate) fn common_shader_for(soft: bool) -> std::borrow::Cow<'static, str> {
         return common;
     }
     common.replace(SOFT_PATH_ON, "const SOFT_PATH: bool = false;").into()
+}
+
+/// The scene's module (`Backend::make_pipelines`): common, object and env
+/// without the stochastic transparency's passes, and the selection's wires
+/// where the device has the barycentrics.
+pub(crate) fn scene_shader_source(features: wgpu::Features, soft: bool) -> String {
+    let src = format!(
+        "{}\n{}\n{}",
+        common_shader_for(soft),
+        crate::oit_stochastic::without_st(&crate::object_shader_source(features)),
+        crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
+    );
+    let mut src = crate::blend_exact::scene_source(src, features);
+    if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
+        src.push_str(BARYCENTRIC_WIRE_SHADER);
+    }
+    src
 }
 
 /// Rain prototype: the wetness memory's bookkeeping. The memory covers
@@ -4349,6 +4377,32 @@ struct PipelineBuild {
     done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
 }
 
+/// A shader reload compiling on a worker thread (shader_reload.rs), for
+/// the samples, G-buffer and soft shadows the scene drew with when it started.
+struct ReloadBuild {
+    generation: u64,
+    samples: u32,
+    /// The G-buffer's format, Ray Reconstruction's base colour and the soft
+    /// shadows' path, as in [`PipelineBuild`].
+    gbuf: Option<wgpu::TextureFormat>,
+    albedo: bool,
+    soft: bool,
+    /// The water textures its water shaders bind.
+    water: crate::water_effects::WaterBindings,
+    started: std::time::Instant,
+    done: std::sync::mpsc::Receiver<Result<Reloaded, crate::shader_reload::Failure>>,
+}
+
+/// What a shader reload made.
+struct Reloaded {
+    scene: Pipelines,
+    impostors: ImpostorPipelines,
+    water: crate::water_effects::WaterShaders,
+    /// The stochastic transparency's, for the samples it had.
+    stochastic: Option<crate::oit_stochastic::Pipes>,
+    changed: Vec<&'static str>,
+}
+
 /// What a worker thread made for ray tracing: the ray tracer, or the parts
 /// of it an effect turned on later needs.
 enum RtMade {
@@ -4711,6 +4765,18 @@ fn photo_part(photo_tile: Mat4) -> [f32; 4] {
     [(cx + 1.0) * 0.5 - w * 0.5, (1.0 - cy) * 0.5 - h * 0.5, w, h]
 }
 
+/// Whether this frame's lighting looks everything up, as before
+/// (`AURORA_LIGHT_SKIP`: 0 the shortcuts, 1 none, 2 five seconds each: long
+/// enough for whole `perf summary` lines, one a second, to fall in each).
+/// `AURORA_DEPTH_FACE_CULL` switches the occlusion's depth the same way.
+fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
+    match mode {
+        1 => true,
+        2 => (now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 5).is_multiple_of(2),
+        _ => false,
+    }
+}
+
 /// Whether this frame uses the receiver bias of before
 /// (`AURORA_SHADOW_BIAS`: 0 the new one, 1 the old one, 2 one second in
 /// two each).
@@ -4950,6 +5016,8 @@ impl Backend {
     }
 
     fn make(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
+        // (before any module: a reload that lands meanwhile is made again)
+        let reload_seen = crate::shader_reload::promoted();
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let xr_seed = init.xr.as_ref().map(|_| Self::seed_of(&init));
         let second_seed = (!init.external).then(|| Self::seed_of(&init));
@@ -5778,6 +5846,7 @@ impl Backend {
             closes_ngx: !external,
             second_seed,
             second: None,
+            second_budget: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -5948,6 +6017,8 @@ impl Backend {
             rr_compiled: rr,
             snapshot_rr_off: None,
             pipeline_workers: Vec::new(),
+            reload_seen,
+            reload_build: None,
             rain_wet: RainWet::default(),
             snow_trail: SnowTrail::default(),
             vsync,
@@ -6293,16 +6364,22 @@ impl Backend {
         // the sample index route when that cannot be made, or when its
         // pipelines are refused
         let mask_module = st.mask_module(device, &src, &[("WATER_CLIP", "1u"), ("BLEND_EARLY_DISCARD", "true")]);
-        let (scene, refused) = crate::gpu_alloc::scoped(device, || build(mask_module.as_ref()));
-        let scene = if refused && mask_module.is_some() {
-            log::warn!("oit stochastic: the sample mask pipelines were refused: the sample index route");
-            build(None)
-        } else {
-            log::info!(
-                "oit stochastic: the {} route",
-                if mask_module.is_some() { "sample mask" } else { "sample index" }
-            );
-            scene
+        // (whatever the index route meets is the caller's to see)
+        let scene = match &mask_module {
+            Some(mask) => match crate::gpu_alloc::scoped_error(device, || build(Some(mask))) {
+                (scene, None) => {
+                    log::info!("oit stochastic: the sample mask route");
+                    scene
+                }
+                (_, Some(_)) => {
+                    log::warn!("oit stochastic: the sample mask pipelines were refused: the sample index route");
+                    build(None)
+                }
+            },
+            None => {
+                log::info!("oit stochastic: the sample index route");
+                build(None)
+            }
         };
         crate::oit_stochastic::Pipes {
             samples,
@@ -6329,17 +6406,8 @@ impl Backend {
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
-        let src = format!(
-            "{}\n{}\n{}",
-            common_shader_for(soft),
-            crate::oit_stochastic::without_st(&crate::object_shader_source(device.features())),
-            crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
-        );
-        let mut src = crate::blend_exact::scene_source(src, device.features());
+        let src = scene_shader_source(device.features(), soft);
         let barycentric_wire = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
-        if barycentric_wire {
-            src.push_str(BARYCENTRIC_WIRE_SHADER);
-        }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
@@ -7252,8 +7320,21 @@ impl Backend {
             })
         });
         // both sides: a double-sided blended face casts either way, the
-        // nearer one keeps the depth
-        let pre_contact = std::array::from_fn(|side| pre("prepass contact", "vs_main", Some("fs_depth_occlusion"), blend_cull(side != 0)));
+        // nearer one keeps the depth. (DEPTH_FACE_CULL, here and in the
+        // three pipelines of the occlusion's depth below: the faces too
+        // faint for any of their texels to be written are left out before
+        // they are rasterized, object.wgsl `depth_contact_none`.)
+        let pre_contact = std::array::from_fn(|side| {
+            pipe(PipeDesc {
+                fs: Some("fs_depth_occlusion"),
+                cull: blend_cull(side != 0),
+                samples: 1,
+                format: None,
+                depth_compare: wgpu::CompareFunction::Greater,
+                constants: &[("DEPTH_FACE_CULL", 1.0)],
+                ..base("prepass contact", "vs_main", "fs_opaque")
+            })
+        });
         let pre_solid = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 fs: Some("fs_depth_contact"),
@@ -7261,7 +7342,11 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
+                constants: &[
+                    ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
+                    ("TRACE_RECEIVER_PASS", 1.0),
+                    ("DEPTH_FACE_CULL", 1.0),
+                ],
                 ..base("prepass solid", "vs_main", "fs_opaque")
             })
         });
@@ -7335,7 +7420,11 @@ impl Backend {
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
+                constants: &[
+                    ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
+                    ("TRACE_RECEIVER_PASS", 1.0),
+                    ("DEPTH_FACE_CULL", 1.0),
+                ],
                 ..base("prepass contact normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
         });
@@ -7348,7 +7437,11 @@ impl Backend {
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
+                constants: &[
+                    ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
+                    ("TRACE_RECEIVER_PASS", 1.0),
+                    ("DEPTH_FACE_CULL", 1.0),
+                ],
                 ..base("prepass solid normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
         });
@@ -9378,6 +9471,212 @@ impl Backend {
         (build, worker)
     }
 
+    /// Development builds: starts a shader reload asked for since the last
+    /// one, and swaps in what a finished one made (shader_reload.rs). The
+    /// frame never waits for it: the worker reads, checks and compiles.
+    fn poll_shader_reload(&mut self) {
+        crate::shader_reload::watch_tick();
+        let generation = crate::shader_reload::generation();
+        // (a lost device makes nothing: the remade renderer reads the files)
+        // (a settings change still compiling would leave it nothing to swap in)
+        let idle = self.reload_build.is_none() && self.pipeline_build.is_none();
+        if generation != self.reload_seen && idle && !self.lost.get() {
+            self.reload_seen = generation;
+            self.start_shader_reload(generation);
+        }
+        let Some(build) = &self.reload_build else { return };
+        if self.lost.get() {
+            // (its pipelines would be of a device gone)
+            let generation = build.generation;
+            self.reload_build = None;
+            crate::shader_reload::report(
+                generation,
+                crate::shader_reload::Outcome::Failed(crate::shader_reload::Failure {
+                    place: None,
+                    message: "the GPU device was lost".into(),
+                }),
+            );
+            return;
+        }
+        // (a set done while a photo or film frame is drawn waits for its
+        // end, as a settings change's does, `capturing`)
+        if self.capturing || self.snapshot_window.is_some() {
+            return;
+        }
+        let result = match build.done.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(crate::shader_reload::Failure {
+                place: None,
+                message: "the reload's worker stopped".into(),
+            }),
+        };
+        let Some(build) = self.reload_build.take() else { return };
+        let made = match result {
+            Ok(made) => made,
+            Err(failure) => {
+                log::error!("shader reload {}: {failure}; the shaders in use are kept", build.generation);
+                crate::shader_reload::report(build.generation, crate::shader_reload::Outcome::Failed(failure));
+                return;
+            }
+        };
+        let ms = build.started.elapsed().as_millis() as u64;
+        let current = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.soft_pipelines);
+        let scene = (build.samples, build.gbuf, build.albedo, build.soft) == current && self.pipeline_build.is_none();
+        if scene {
+            self.pipelines = made.scene;
+            self.impostors.set_pipelines(made.impostors);
+        }
+        let water = self.water_effects.set_shaders(&build.water, made.water);
+        let stochastic = match (&self.st_pipes, made.stochastic) {
+            (None, _) => true,
+            (Some(now), Some(p)) if now.samples == p.samples => {
+                self.st_pipes = Some(p);
+                true
+            }
+            _ => false,
+        };
+        let done = scene && water && stochastic;
+        if !done {
+            // what was made or asked meanwhile (a settings change, a resize
+            // of the water) may come from the files before the reload
+            self.reload_seen = 0;
+        }
+        log::info!(
+            "shader reload {}: {} in {ms} ms ({} sample(s), G-buffer {}, soft shadows {}); changed: {}",
+            build.generation,
+            if done {
+                "swapped in"
+            } else {
+                "the settings changed meanwhile, compiling again"
+            },
+            build.samples,
+            build.gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
+            if build.soft { "on" } else { "off" },
+            if made.changed.is_empty() {
+                "nothing".to_string()
+            } else {
+                made.changed.join(", ")
+            },
+        );
+        if done {
+            crate::shader_reload::report(
+                build.generation,
+                crate::shader_reload::Outcome::Reloaded {
+                    changed: made.changed.iter().map(|f| f.to_string()).collect(),
+                    ms,
+                },
+            );
+        }
+    }
+
+    /// Reads, checks and compiles the reloadable shaders on a worker
+    /// thread, for the samples, G-buffer and soft shadows drawn with now.
+    fn start_shader_reload(&mut self, generation: u64) {
+        let (tx, done) = std::sync::mpsc::sync_channel(1);
+        let device = self.device.clone();
+        let layouts = [
+            self.frame_layout.clone(),
+            self.records_layout.clone(),
+            self.tex_layout.clone(),
+            self.shadow_layout.clone(),
+            self.post_layout.clone(),
+            self.bloom.post_layout.clone(),
+            self.gbuf_layout.clone(),
+            self.impostors.layout.clone(),
+        ];
+        let format = self.config.format;
+        let (samples, gbuf, albedo, soft) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.soft_pipelines);
+        // (this renderer's own, `start_pipeline_build`)
+        let cache = crate::pipeline_cache::capture(&device);
+        let water = self.water_effects.bindings();
+        let worker_water = water.clone();
+        // (its pipelines made again only when it has some now)
+        let stochastic = self
+            .st
+            .as_ref()
+            .zip(self.st_pipes.as_ref())
+            .map(|(st, p)| (st.shared().clone(), p.samples));
+        log::info!("shader reload {generation}: compiling for {samples} sample(s)");
+        let spawned = std::thread::Builder::new().name("aurora-shader-reload".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            let made = (|| {
+                let candidate = crate::shader_reload::load()?;
+                let made = crate::shader_reload::with_candidate(&candidate, || {
+                    let features = device.features();
+                    let mut modules: Vec<(&str, String)> = vec![
+                        ("scene", scene_shader_source(features, soft)),
+                        ("impostors", Impostors::shader_source(features, soft)),
+                        ("water simulation", crate::water_effects::sim_source().into_owned()),
+                        ("water caustics", crate::water_effects::caustics_source().into_owned()),
+                        ("water wake", crate::water_wake::source().into_owned()),
+                    ];
+                    // (also those made later from the same files: SSR, the
+                    // fog or the stochastic transparency turned on after)
+                    modules.push(("SSR", format!("{}\n{}", common_shader_for(soft), include_str!("shaders/ssr.wgsl"))));
+                    modules.push(("fog", crate::fog::shader_source()));
+                    modules.push(("stochastic transparency", crate::oit_stochastic::st_scene_source(&device)));
+                    for (label, source) in &modules {
+                        crate::shader_reload::validate(label, source, &candidate)?;
+                    }
+                    // what naga lets through and the device still refuses (a
+                    // binding the layouts lack, an output of another type,
+                    // Metal's compiler), on this thread and on the batch's
+                    // workers (pipeline_batch.rs), or memory
+                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+                    let drawn = gbuf_drawn(gbuf, albedo);
+                    let (made, refused) = crate::gpu_alloc::scoped_error(&device, || Reloaded {
+                        scene: Self::make_pipelines(
+                            &device,
+                            frame,
+                            records,
+                            tex,
+                            shadow,
+                            [post, bloom],
+                            gbuf_layout,
+                            samples,
+                            format,
+                            drawn,
+                            albedo,
+                            soft,
+                        ),
+                        impostors: Impostors::make_pipelines(&device, impostor, frame, records, tex, samples, drawn, albedo, soft),
+                        water: worker_water.shaders(&device),
+                        stochastic: stochastic
+                            .as_ref()
+                            .map(|(shared, st_samples)| Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples)),
+                        changed: candidate.changed.clone(),
+                    });
+                    match refused {
+                        Some(report) => Err(crate::shader_reload::device_failure(&report)),
+                        None => Ok(made),
+                    }
+                })?;
+                crate::shader_reload::promote(&candidate, generation);
+                Ok(made)
+            })();
+            let _ = tx.send(made);
+        });
+        match spawned {
+            Ok(worker) => {
+                self.pipeline_workers.retain(|w| !w.is_finished());
+                self.pipeline_workers.push(worker);
+            }
+            // (the receiver reports the worker gone)
+            Err(e) => log::error!("shader reload: cannot start its worker: {e}"),
+        }
+        self.reload_build = Some(ReloadBuild {
+            generation,
+            samples,
+            gbuf,
+            albedo,
+            soft,
+            water,
+            started: std::time::Instant::now(),
+            done,
+        });
+    }
+
     /// Take over `other`'s pipeline workers, to wait for them when this one
     /// goes: a backend dropped while the viewer goes on (a remade renderer,
     /// the VR eyes) must not hold the frame for them.
@@ -10651,7 +10950,7 @@ impl Backend {
         ];
         let right = inv_view.transform_vector3(Vec3::X).normalize_or(Vec3::X);
         let up = inv_view.transform_vector3(Vec3::Y).normalize_or(Vec3::Z);
-        u.cam_right = right.extend(0.5).to_array();
+        u.cam_right = right.extend(0.0).to_array();
         u.cam_up = up.extend(f.water_height).to_array();
         // water
         let w = &f.water;
@@ -11317,6 +11616,7 @@ impl Backend {
     }
 
     fn render_frame(&mut self, packet: FramePacket) -> FrameResult {
+        self.poll_shader_reload();
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if self.xr_world.is_none() && !self.vr.wanted() && self.vr.state() == crate::VrState::Stopping {
             self.vr.finish(false);
@@ -11384,10 +11684,32 @@ impl Backend {
     fn second_view_packet(&mut self, packet: &mut FramePacket) -> Option<FramePacket> {
         let job = packet.second_view.take()?;
         let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(..)));
-        if offscreen || self.external || self.lost.get() || self.second_seed.is_none() || job.size.contains(&0) {
+        // (nor while the window's own targets are refused or its renderer
+        // waits to be made again: the second view's memory is theirs; it is
+        // let go once it has idled, `IDLE_FRAMES`)
+        let short = self.remake || self.oom.targets;
+        if offscreen || short || self.external || self.lost.get() || self.second_seed.is_none() || job.size.contains(&0) {
             return None;
         }
+        // (within what the video memory let the second view have)
+        let job = crate::second_view::SecondViewJob {
+            size: self.second_budget.within(job.size),
+            ..job
+        };
         Some(crate::second_view::packet(packet, &job))
+    }
+
+    /// The video memory refused the second view (`what`) at `size`: its
+    /// picture is drawn smaller from the next frame.
+    fn second_view_refused(&mut self, what: &str, size: [u32; 2]) {
+        if self.second_budget.refused(size) {
+            log::warn!(
+                "second camera: {what} refused by the video memory at {}x{}, the picture drawn with at most {:.0} pixels",
+                size[0],
+                size[1],
+                self.second_budget.max_pixels
+            );
+        }
     }
 
     /// Draw the second camera's view after the window's frame, into its
@@ -11399,6 +11721,13 @@ impl Backend {
                 second.idle += 1;
                 if second.idle >= crate::second_view::IDLE_FRAMES {
                     self.drop_second_view();
+                    // (closed or paused: the next picture tries the whole
+                    // budget again, the memory may have been given back
+                    // since; not when it idled because the window's own
+                    // targets were refused, `second_view_packet`)
+                    if !(self.remake || self.oom.targets) {
+                        self.second_budget = Default::default();
+                    }
                 }
             }
             return;
@@ -11422,11 +11751,17 @@ impl Backend {
             match Backend::new(init) {
                 Ok(backend) => {
                     log::info!("second camera: renderer made ({} ms)", started.elapsed().as_millis());
+                    let refused = backend.oom.targets || backend.remake;
                     self.second = Some(Box::new(SecondView {
                         backend,
                         target: None,
+                        target_backoff: Default::default(),
                         idle: 0,
                     }));
+                    if refused {
+                        let size = [packet.surface.width, packet.surface.height];
+                        self.second_view_refused("the renderer's targets", size);
+                    }
                 }
                 Err(e) => {
                     // (not tried again every frame: the window stays empty)
@@ -11441,19 +11776,35 @@ impl Backend {
         };
         second.idle = 0;
         let size = [packet.surface.width, packet.surface.height];
+        let now = Instant::now();
         if second.target.as_ref().is_none_or(|t| t.size != size) {
             // (the interface drawn with the old picture is already submitted)
             if let Some(old) = second.target.take() {
                 self.egui.free_texture(&old.id);
             }
-            second.target = Some(crate::second_view::Target::new(
-                &self.device,
-                &mut self.egui,
-                self.config.format,
-                size,
-            ));
+            if !self.second_budget.refused_size(size) || second.target_backoff.ready(now) {
+                match crate::second_view::Target::new(&self.device, &mut self.egui, self.config.format, size) {
+                    Ok(target) => {
+                        second.target = Some(target);
+                        second.target_backoff.succeeded();
+                    }
+                    Err(e) => {
+                        log::warn!("second camera: picture {}x{} refused: {e}", size[0], size[1]);
+                        second.target_backoff.failed_try(now);
+                        self.second_view_refused("its picture", size);
+                        return;
+                    }
+                }
+            }
         }
-        packet.output = second.target.as_ref().map(|t| t.texture.clone());
+        let Some(second) = self.second.as_mut() else {
+            return;
+        };
+        // (no picture to draw into: nothing drawn, nothing shown)
+        let Some(output) = second.target.as_ref().map(|t| t.texture.clone()) else {
+            return;
+        };
+        packet.output = Some(output);
         // the window's reflection probes, captured by this renderer: the
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
@@ -11461,6 +11812,13 @@ impl Backend {
             second.backend.remake_frame_groups();
         }
         let _ = second.backend.render_view(packet);
+        // (a renderer waiting to be made again has tried nothing: its
+        // refusal is not one more of this size)
+        if second.backend.oom.targets && !second.backend.remake {
+            self.second_view_refused("the renderer's targets", size);
+        } else {
+            self.second_budget.accepted();
+        }
     }
 
     /// The second camera's renderer let go, with its picture.
@@ -11533,6 +11891,9 @@ impl Backend {
                 fresh.adopt_pipeline_workers(self);
                 // (the device stays: its Streamline is the new one's)
                 self.closes_ngx = false;
+                // (the memory was full: the second camera's picture stays
+                // within what it was let have)
+                fresh.second_budget = self.second_budget.clone();
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -12671,6 +13032,34 @@ impl Backend {
             Ok("check") => 0x400000,
             _ => 0,
         });
+        // AURORA_LIGHT_SKIP=off|alt: the main view's lighting worked out in
+        // full where it is known to add nothing (a black face, the sun's
+        // shadow of a face turned away from the sun: #5563), as before, or
+        // five seconds in ten: the image must not change, only its cost
+        // (common.wgsl LIGHT_SKIP_OFF, light_skip)
+        static LIGHT_SKIP: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let light_skip = *LIGHT_SKIP.get_or_init(|| match std::env::var("AURORA_LIGHT_SKIP").as_deref().map(str::trim) {
+            Ok("off") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        if light_skip_off_now(light_skip, std::time::SystemTime::now()) {
+            main.light_sets.mode[3] |= 0x800;
+        }
+        // AURORA_DEPTH_FACE_CULL=off|alt: the occlusion's depth draws every
+        // blended face of the view, those of which it keeps no texel too
+        // (#5563), as before, or five seconds in ten: the image must not
+        // change, only its cost (common.wgsl DEPTH_FACE_CULL_OFF, object.wgsl
+        // depth_contact_none)
+        static DEPTH_FACE_CULL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let depth_face_cull = *DEPTH_FACE_CULL.get_or_init(|| match std::env::var("AURORA_DEPTH_FACE_CULL").as_deref().map(str::trim) {
+            Ok("off") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
+            main.light_sets.mode[3] |= 0x1000;
+        }
         // AURORA_PROBE_FACE=exact|alt: the main view's surfaces find their
         // probes from their own position, as before (the grain of a wall on
         // the face of a box probe), or one second in two (common.wgsl
@@ -18883,6 +19272,16 @@ mod tests {
         // the top left quarter (its centre at -0.5, 0.5)
         let tile = Mat4::from_cols(Vec4::X * 2.0, Vec4::Y * 2.0, Vec4::Z, Vec4::new(1.0, -1.0, 0.0, 1.0));
         assert!(near(photo_part(tile), [0.0, 0.0, 0.5, 0.5]), "{:?}", photo_part(tile));
+    }
+
+    #[test]
+    fn light_skip_switch_alternates_every_five_seconds() {
+        let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        assert!(!light_skip_off_now(0, at(10)));
+        assert!(light_skip_off_now(1, at(15)));
+        assert!((10..15).all(|s| light_skip_off_now(2, at(s))));
+        assert!((15..20).all(|s| !light_skip_off_now(2, at(s))));
+        assert!(light_skip_off_now(2, at(20)));
     }
 
     #[test]

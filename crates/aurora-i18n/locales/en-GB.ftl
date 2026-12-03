@@ -534,7 +534,8 @@ ui-places-no-favorites = Click the star of a landmark to add it to your favourit
 
 ui-bars-open-favorites = Open Places › Favourites
 
-ui-options-interface-scale-help = Drag to resize the interface live. The centre is the default size (100%). You can also type a percentage and press Enter.
+ui-options-window-scale-help = Drag to resize the windows, dialogs and notifications live. The centre is the default size (100%). You can also type a percentage and press Enter.
+ui-options-bar-scale-help = Drag to resize the top bar, the toolbars, the chat bar and the menus they open live. The centre is the default size (100%). You can also type a percentage and press Enter.
 
 ui-env-editor-cloud-color = Cloud Colour
 

@@ -2874,8 +2874,8 @@ pub fn top_bars(
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
                     let resp = super::notifications::bell(ui, p, icons, bell.unread, notif.open, bell.dnd, false);
-                    notif.anchor = Some(resp.rect.left_bottom());
-                    notif.bell = Some(resp.rect);
+                    notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(ui.ctx(), resp.rect.left_bottom()));
+                    notif.bell = Some(crate::ui::bar_scale::to_screen(ui.ctx(), resp.rect));
                     if resp.clicked() {
                         notif.open = !notif.open;
                     }
@@ -2934,8 +2934,8 @@ pub fn top_bars(
                         // room for the count at the window's edge
                         ui.add_space(4.0);
                         let resp = super::notification_center::bell(ui, p, icons, &notif.center, bell.unread, notif.open, bell.dnd, false);
-                        notif.anchor = Some(resp.rect.left_bottom());
-                        notif.bell = Some(resp.rect);
+                        notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(ui.ctx(), resp.rect.left_bottom()));
+                        notif.bell = Some(crate::ui::bar_scale::to_screen(ui.ctx(), resp.rect));
                         if resp.clicked() {
                             notif.open = !notif.open;
                         }
@@ -3014,7 +3014,7 @@ pub fn top_bars(
                     );
                     if w > 0.0 {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, size), egui::Sense::hover());
-                        super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false);
+                        super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false, Some(ui.layer_id()));
                     }
                     for (on, text) in [
                         (st.flying, aurora_i18n::tr!("ui-bars-flying")),
@@ -4157,7 +4157,7 @@ pub(crate) fn toolbar_row(
         } else {
             Vec2::new(islands::PAD, 0.0)
         };
-        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(ui.ctx().content_rect()));
+        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(crate::ui::bar_scale::screen(ui.ctx())));
         let slot = painter.add(egui::Shape::Noop);
         // (the chat island hung under the top bar's row has a clip of its own)
         let hung = painter.add(egui::Shape::Noop);
@@ -4716,7 +4716,7 @@ pub fn bottom_bar(
                 let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
                 if thumbs > 0.0 {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
-                    chat.thumbnails.reserve(rect, size, false);
+                    chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
                 }
 
                 // by default the buttons stretch over the whole remaining
