@@ -9269,7 +9269,8 @@ failure. Grid validation and any paid upload are performed by the human.
     row on), `keywords`, `gifs` (Chat › Nearby chat › GIFs,
     its keys explained), `7:voice`, `7:processing`,
     `7:indicators` (Sound and voice › Voice), `13:animations` /
-    `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock).
+    `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock),
+    `layout:title-bars` (Layout › Window title bars).
     `8:<text>` searches the shortcuts (`8:Ctrl`, `8:HUD`).
 
   What to look for: the sidebar's sections, each page's tabs, the rows in
