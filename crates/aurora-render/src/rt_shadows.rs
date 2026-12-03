@@ -5434,10 +5434,14 @@ impl LampQuality {
         reuse: 3,
         denoise: 3,
     };
+    /// Its passes are High's: two reach 3 pixels each way, and what the
+    /// history leaves on a surface under several lamps is wider, so it
+    /// crawled from frame to frame on floors and on avatars' skin, more so
+    /// under DLSS Ray Reconstruction (grid report, 2026-12-02).
     pub const LOW: Self = Self {
         lamps: 8,
         reuse: 2,
-        denoise: 2,
+        denoise: 4,
     };
 
     /// What `tuning` asks for, within what the passes do.
