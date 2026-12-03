@@ -760,8 +760,9 @@ fn error_operation(lines: &[&str]) -> Option<String> {
 /// `ResourceErrorIdent`): the kind of object, one of wgpu's own type names,
 /// never its label.
 fn unusable_object(line: &str) -> Option<String> {
-    // wgpu-core's `impl_resource_type!` names
-    const KINDS: [&str; 25] = [
+    // wgpu-core's `ResourceType::TYPE` names: those of `impl_resource_type!`,
+    // and `Surface` (instance.rs)
+    const KINDS: [&str; 26] = [
         "Adapter",
         "BindGroup",
         "BindGroupLayout",
@@ -784,6 +785,7 @@ fn unusable_object(line: &str) -> Option<String> {
         "Sampler",
         "ShaderModule",
         "StagingBuffer",
+        "Surface",
         "Texture",
         "TextureView",
         "Tlas",
