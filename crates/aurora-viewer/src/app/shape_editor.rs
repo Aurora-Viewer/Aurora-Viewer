@@ -789,7 +789,7 @@ impl App {
         let edits: (Cat, &[(i32, i32)], i32) = match mode {
             "nose" | "compare" => (Cat::Nose, &[(2, 88), (517, 30)], 2),
             "torso" => (Cat::Torso, &[(105, 95), (157, 80)], 105),
-            "hips" => (Cat::Hips, &[(795, 95), (37, 85)], 795),
+            "hips" => (Cat::Legs, &[(795, 95), (37, 85)], 795),
             "head" => (Cat::Head, &[(682, 70)], 682),
             "zoom-out" => (Cat::Head, &[], 0),
             "legs" => (Cat::Legs, &[(692, 80)], 692),

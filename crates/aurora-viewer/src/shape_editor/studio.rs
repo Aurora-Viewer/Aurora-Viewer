@@ -3,7 +3,7 @@
 // Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under GPL-3.0-or-later.
 
 //! The Shape Studio's logic, the Aurora style of the shape editor
-//! (`Settings::classic_shape_editor` off): MCD Next's twelve categories with
+//! (`Settings::classic_shape_editor` off): Firestorm's nine categories with
 //! their region pictograms, the slider values 0..100, the search over every
 //! slider, the edit history (undo / redo, revert, reset of a category, hold
 //! to compare), the camera framing of each category and its glide without
@@ -167,10 +167,7 @@ pub enum CamTarget {
     Nose,
     Mouth,
     Chin,
-    Neck,
     Torso,
-    Arms,
-    Hips,
     Legs,
 }
 
@@ -211,11 +208,7 @@ impl CamTarget {
             CamTarget::Nose => f(Some("mHead"), 0.06, 0.30, 0.0, 2.0),
             CamTarget::Mouth => f(Some("mHead"), 0.02, 0.30, 0.0, 2.0),
             CamTarget::Chin => f(Some("mHead"), -0.01, 0.34, 0.0, 0.0),
-            CamTarget::Neck => f(Some("mNeck"), 0.05, 0.50, 0.0, 3.0),
             CamTarget::Torso => f(Some("mChest"), 0.0, 0.95, 0.0, 4.0),
-            CamTarget::Arms => f(Some("mChest"), -0.10, 1.10, 25.0, 4.0),
-            // three quarters from behind: the butt is in the picture
-            CamTarget::Hips => f(Some("mPelvis"), 0.0, 0.80, 140.0, 3.0),
             CamTarget::Legs => f(Some("mPelvis"), -0.45, 1.25, 0.0, 0.0),
         }
     }
@@ -225,8 +218,8 @@ impl CamTarget {
     pub fn lens_deg(self) -> f32 {
         match self {
             CamTarget::Face | CamTarget::Eyes | CamTarget::Nose | CamTarget::Mouth | CamTarget::Chin | CamTarget::Ears => 24.0,
-            CamTarget::Neck | CamTarget::Upper | CamTarget::Torso | CamTarget::Arms => 32.0,
-            CamTarget::Hips | CamTarget::Legs => 34.0,
+            CamTarget::Upper | CamTarget::Torso => 32.0,
+            CamTarget::Legs => 34.0,
             CamTarget::Full => 38.0,
         }
     }
@@ -356,8 +349,10 @@ impl CameraGlide {
 
 // ---------------------------------------------------------------- catalogue
 
-/// MCD's twelve categories: the nine Linden panels with Torso and Legs
-/// split into Neck, Torso, Arms, Hips and Legs.
+/// The nine Linden panels, as Firestorm shows them (MCD Next split Torso
+/// and Legs into Neck, Torso, Arms, Hips and Legs; its author chose
+/// Firestorm's grouping for Aurora: neck and arms are in Torso, the hips
+/// and the butt in Legs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cat {
     Body,
@@ -367,15 +362,12 @@ pub enum Cat {
     Nose,
     Mouth,
     Chin,
-    Neck,
     Torso,
-    Arms,
-    Hips,
     Legs,
 }
 
 impl Cat {
-    pub const ALL: [Cat; 12] = [
+    pub const ALL: [Cat; 9] = [
         Cat::Body,
         Cat::Head,
         Cat::Eyes,
@@ -383,10 +375,7 @@ impl Cat {
         Cat::Nose,
         Cat::Mouth,
         Cat::Chin,
-        Cat::Neck,
         Cat::Torso,
-        Cat::Arms,
-        Cat::Hips,
         Cat::Legs,
     ];
 
@@ -399,10 +388,9 @@ impl Cat {
             Cat::Nose => aurora_i18n::tr!("shape-group-nose"),
             Cat::Mouth => aurora_i18n::tr!("shape-group-mouth"),
             Cat::Chin => aurora_i18n::tr!("shape-group-chin"),
-            Cat::Neck => aurora_i18n::tr!("shape-studio-cat-neck"),
-            Cat::Torso => aurora_i18n::tr!("shape-group-torso"),
-            Cat::Arms => aurora_i18n::tr!("shape-studio-cat-arms"),
-            Cat::Hips => aurora_i18n::tr!("shape-studio-cat-hips"),
+            // "Chest" in the Studio, at its author's request (2026-12-03); the
+            // Legacy window keeps Firestorm's "Torso"
+            Cat::Torso => aurora_i18n::tr!("shape-studio-cat-chest"),
             Cat::Legs => aurora_i18n::tr!("shape-group-legs"),
         }
     }
@@ -417,10 +405,7 @@ impl Cat {
             Cat::Nose => Region::Nose,
             Cat::Mouth => Region::Mouth,
             Cat::Chin => Region::Chin,
-            Cat::Neck => Region::Neck,
             Cat::Torso => Region::Chest,
-            Cat::Arms => Region::Arms,
-            Cat::Hips => Region::Hips,
             Cat::Legs => Region::Legs,
         }
     }
@@ -435,10 +420,7 @@ impl Cat {
             Cat::Nose => CamTarget::Nose,
             Cat::Mouth => CamTarget::Mouth,
             Cat::Chin => CamTarget::Chin,
-            Cat::Neck => CamTarget::Neck,
             Cat::Torso => CamTarget::Torso,
-            Cat::Arms => CamTarget::Arms,
-            Cat::Hips => CamTarget::Hips,
             Cat::Legs => CamTarget::Legs,
         }
     }
@@ -486,7 +468,7 @@ pub struct Category {
 }
 
 /// MCD `buildShapeCatalog`: every shape control of `catalog::PARAMS`
-/// sorted into the twelve categories, each with its pictogram.
+/// sorted into the nine categories, each with its pictogram.
 pub fn catalogue(lad: &ShapeParams) -> Vec<Category> {
     let mut cats: Vec<Category> = Cat::ALL.iter().map(|&cat| Category { cat, sliders: Vec::new() }).collect();
     for param in super::catalog::PARAMS {
@@ -506,21 +488,17 @@ pub fn catalogue(lad: &ShapeParams) -> Vec<Category> {
     cats
 }
 
-/// MCD's split of the Linden panels: Neck Thickness / Length out of Torso,
-/// Arm Length / Hand Size into Arms, the hips and the butt out of Legs.
+/// The Linden panel of a parameter (Firestorm's grouping).
 fn category_of(param: &Param) -> Cat {
-    match (param.group, param.id) {
-        (7, 683 | 756) => Cat::Neck,
-        (7, 693 | 675) => Cat::Arms,
-        (8, 37 | 842 | 795 | 753 | 879) => Cat::Hips,
-        (0, _) => Cat::Body,
-        (1, _) => Cat::Head,
-        (2, _) => Cat::Eyes,
-        (3, _) => Cat::Ears,
-        (4, _) => Cat::Nose,
-        (5, _) => Cat::Mouth,
-        (6, _) => Cat::Chin,
-        (7, _) => Cat::Torso,
+    match param.group {
+        0 => Cat::Body,
+        1 => Cat::Head,
+        2 => Cat::Eyes,
+        3 => Cat::Ears,
+        4 => Cat::Nose,
+        5 => Cat::Mouth,
+        6 => Cat::Chin,
+        7 => Cat::Torso,
         _ => Cat::Legs,
     }
 }
@@ -1123,7 +1101,7 @@ mod tests {
     fn shape_catalogue_twelve_categories() {
         let lib = lad();
         let cats = catalogue(&lib.shape_params);
-        assert_eq!(cats.len(), 12);
+        assert_eq!(cats.len(), 9);
         let want = [
             Cat::Body,
             Cat::Head,
@@ -1132,10 +1110,7 @@ mod tests {
             Cat::Nose,
             Cat::Mouth,
             Cat::Chin,
-            Cat::Neck,
             Cat::Torso,
-            Cat::Arms,
-            Cat::Hips,
             Cat::Legs,
         ];
         assert_eq!(cats.iter().map(|c| c.cat).collect::<Vec<_>>(), want);
@@ -1144,12 +1119,12 @@ mod tests {
         assert_eq!(PARAMS.len(), 82);
         let (cat, s) = find(&cats, 2).expect("nose size");
         assert!(cat == Cat::Nose && s.region == Region::Nose && !s.system_only && s.param.group == 4);
-        assert_eq!(find(&cats, 683).map(|(c, s)| (c, s.param.group)), Some((Cat::Neck, 7)));
+        assert_eq!(find(&cats, 683).map(|(c, s)| (c, s.param.group)), Some((Cat::Torso, 7)));
         let (cat, s) = find(&cats, 675).expect("hand size");
-        assert!(cat == Cat::Arms && s.region == Region::Hands);
+        assert!(cat == Cat::Torso && s.region == Region::Hands);
         // a volume morph: mesh bodies follow
         let (cat, s) = find(&cats, 795).expect("butt size");
-        assert!(cat == Cat::Hips && s.region == Region::Butt && !s.system_only);
+        assert!(cat == Cat::Legs && s.region == Region::Butt && !s.system_only);
         let (cat, s) = find(&cats, 105).expect("breast size");
         assert!(cat == Cat::Torso && s.param.sex == 1 && !s.system_only);
         // Jowls: a morph of the system head only
@@ -1366,7 +1341,7 @@ mod tests {
         assert_eq!(Cat::Nose.camera(), CamTarget::Nose);
         assert_eq!(Cat::Nose.gentle_camera(), CamTarget::Face);
         assert_eq!(Cat::Ears.gentle_camera(), CamTarget::Ears);
-        assert_eq!(Cat::Hips.gentle_camera(), CamTarget::Hips);
+        assert_eq!(Cat::Legs.gentle_camera(), CamTarget::Legs);
         assert!(CamTarget::Face.lens_deg() < CamTarget::Full.lens_deg());
     }
 

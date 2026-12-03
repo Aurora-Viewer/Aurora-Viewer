@@ -12527,8 +12527,8 @@ agent relocation or inspection-driven heading change should occur.
 of the shape editor (Preferences › Aurora › Shape editor; `AURORA_DEMO_SHAPE`
 alone keeps the Legacy window its scenarios were written for), on the same
 synthetic worn shape. `body` (the default) shows the Body category with the
-height ruler in m and ft/in; `nose`, `torso`, `hips`, `head` and `legs` pick
-that category, move two of its sliders (one undo step), and hold the pin and
+height ruler in m and ft/in; `nose`, `torso`, `head` and `legs` pick
+that category (`hips`: Legs with Butt Size and Hip Width), move two of its sliders (one undo step), and hold the pin and
 the glow on the first one, as MCD Next's appearance demo does; `compare`
 makes the nose edits and holds "Hold to compare" (the avatar shows the saved
 shape, the header still counts the changes); `search` searches "lips";
