@@ -78,8 +78,10 @@ pub(crate) const MIN_PIXELS: f32 = 1024.0 * 512.0;
 /// card otherwise refused the same size at every try, and a large window
 /// had no picture at all. A size already refused waits for its backoff; a
 /// smaller one is tried at once. The renderer keeps it through a remake
-/// (the memory was full), and starts again from `MAX_PIXELS` when the
-/// window is closed (the memory may have been given back since).
+/// (the memory was full), and starts again from `MAX_PIXELS` once the
+/// second view has not been asked for during `IDLE_FRAMES` (its window
+/// closed, or paused: mouselook, RLVa): the memory may have been given
+/// back since, and a refusal then costs one try.
 #[derive(Debug, Clone)]
 pub(crate) struct Budget {
     pub max_pixels: f32,
@@ -109,7 +111,10 @@ impl Budget {
             return false;
         }
         self.refused_at = Some(size);
-        let smaller = (self.max_pixels * 0.5).max(MIN_PIXELS);
+        // (half of what was refused, not of the budget: a window smaller
+        // than the budget would otherwise keep its refused size)
+        let asked = self.max_pixels.min(size[0] as f32 * size[1] as f32);
+        let smaller = (asked * 0.5).max(MIN_PIXELS);
         let shrank = smaller < self.max_pixels;
         self.max_pixels = smaller;
         shrank
@@ -443,6 +448,11 @@ mod tests {
         assert!(budget.refused([w, h]));
         // within the budget: as it is
         assert_eq!(budget.within([800, 600]), [800, 600]);
+        // a window smaller than the budget, refused: half of its own size
+        let mut small = Budget::default();
+        assert!(small.refused([1600, 900]));
+        let [w, h] = small.within([1600, 900]);
+        assert!(w * h <= 1600 * 900 / 2 + 2000 && w < 1600, "{w}×{h}");
         // down to the floor, which is not cut further
         for i in 0..20 {
             budget.refused([i, i]);

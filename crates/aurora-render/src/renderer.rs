@@ -2328,8 +2328,8 @@ pub(crate) struct Backend {
     /// The second camera's renderer and picture, while its window is open.
     second: Option<Box<SecondView>>,
     /// What the video memory lets the second camera's picture have
-    /// (`second_view::Budget`): kept through a remake, given back when its
-    /// window closes.
+    /// (`second_view::Budget`): kept through a remake, given back once the
+    /// view has idled (window closed or paused).
     second_budget: crate::second_view::Budget,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     vr: Arc<crate::vr_control::Control>,
@@ -11424,10 +11424,10 @@ impl Backend {
                 second.idle += 1;
                 if second.idle >= crate::second_view::IDLE_FRAMES {
                     self.drop_second_view();
-                    // (closed: the next opening tries the whole picture
-                    // again, the memory may have been given back since; not
-                    // when it idled because the window's own targets were
-                    // refused, `second_view_packet`)
+                    // (closed or paused: the next picture tries the whole
+                    // budget again, the memory may have been given back
+                    // since; not when it idled because the window's own
+                    // targets were refused, `second_view_packet`)
                     if !(self.remake || self.oom.targets) {
                         self.second_budget = Default::default();
                     }
@@ -11515,7 +11515,9 @@ impl Backend {
             second.backend.remake_frame_groups();
         }
         let _ = second.backend.render_view(packet);
-        if second.backend.oom.targets {
+        // (a renderer waiting to be made again has tried nothing: its
+        // refusal is not one more of this size)
+        if second.backend.oom.targets && !second.backend.remake {
             self.second_view_refused("the renderer's targets", size);
         } else {
             self.second_budget.accepted();
