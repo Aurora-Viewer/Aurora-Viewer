@@ -1,141 +1,103 @@
 <div align="center">
+  <img src="assets/branding/vulpex-fox.svg" width="112" height="112" alt="Vulpex fox mark">
 
-<img src="https://raw.githubusercontent.com/Aurora-Viewer/Aurora-Viewer/main/assets/branding/aurora-logo.svg" alt="Aurora Viewer" width="140" />
+  # Vulpex
 
-# Aurora Viewer — Combat 2.0
+  **Combat feedback. Team callouts. Maps worth keeping.**
 
-**Combat feedback, tactical communication and battlefield mapping built directly into Aurora Viewer.**
+  A Second Life viewer for the **Second Life Military Community (SLMC)**, built on [Aurora Viewer](https://github.com/Aurora-Viewer/Aurora-Viewer).
 
-![Status](https://img.shields.io/badge/Status-Pre--release-orange?style=flat-square)
-![Rust](https://img.shields.io/badge/Rust-Stable-black?style=flat-square&logo=rust)
-![Vulkan](https://img.shields.io/badge/Renderer-Vulkan-blueviolet?style=flat-square)
-![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)
+  **Pre-release · Offline demos available · Live-grid validation pending**
 
+  [Explore the features](#what-vulpex-adds) · [Try the offline demo](#try-it-offline) · [Project status](#project-status)
 </div>
 
 ---
 
-## Overview
+Vulpex puts combat information and tactical coordination inside the viewer. Confirmed kills can appear in an on-screen feed and a session journal. A tap can call out a location without leaving mouselook; a team can keep named positions in region maps and share them later. Combat mode is **off by default**, so the rest of the viewer remains available without the combat interface.
 
-Combat 2.0 adds an optional set of combat-focused tools to Aurora Viewer.
+> [!IMPORTANT]
+> Vulpex is not a finished or validated combat release. The interface and simulated events have offline demos and tests; simulator event delivery, the worn helper and two-resident sharing still need live-grid checks. Do not treat demo footage as evidence that those paths work on the grid.
 
-It brings together combat feedback, combat logging, tactical pings, minimap tools and advanced region annotations in a single native interface, while staying disabled by default for normal viewer use.
+## What Vulpex adds
 
----
+| In a fight | Between fights |
+| --- | --- |
+| A kill marker, optional sound and configurable feed for simulator-confirmed deaths | A combat journal with optional local JSON Lines session logs |
+| Combos, streaks and rivalry medals with configurable announcements | Named marker sets that persist for each region |
+| Short-lived pings, Contact/Objective/Help calls and **On my way** replies | A region map editor, JSON set exchange and PNG briefing maps |
+| Ally-aware minimap colors and off-screen callout guides | Shared positions for explicitly selected teammates or your worn group |
 
-## Preview
+### Combat feedback and awards
 
-### Combat Overview
+A personal kill marker and optional sound fire only for a **simulator-confirmed death credited to you**—not for damage alone. The region feed can also show other residents' kills, mark friendly fire, and distinguish self-inflicted and environmental deaths. Choose compact lines or cards; filter to everyone, yourself, or allies and yourself. Set size, opacity, lifetime and position with sample entries in test mode.
 
-<p align="center">
-  <img src="docs/screenshots/combat-overview.png" alt="Combat 2.0 overview" width="100%">
-</p>
+![Combat feed showing kills and awards](docs/screenshots/combat-kill-feed.gif)
 
-*Main Combat window with feature toggles, combat log integration and tactical tools.*
+Awards cover quick combos (Double through Pentakill, with less than five seconds between kills), life streaks at 10, 20, 30 and 50 kills, and Domination, Revenge and Shutdown. When several qualify on one kill, the highest-priority medal takes the banner and sound; others can appear as smaller badges. **Award Studio** lets you preview, rename, mute and customize medals with Second Life sound and texture UUIDs.
 
-### Tactical Pings
+![Award Studio preview](docs/screenshots/combat-awards.gif)
 
-Mark contacts, objectives, and regroup points without leaving mouselook. The ping wheel supports quick communication, acknowledgements, and off-screen indicators.
+The feed disappears after its display time; the **Conversations → Combat** journal keeps the received session events for review when logging is enabled. Optional JSON Lines files preserve timestamps, events and awards locally. An event gap is flagged rather than silently treating a potentially broken streak as reliable.
 
-<p align="center">
-  <img src="docs/screenshots/combat-ping.png" alt="Tactical ping wheel in mouselook" width="72%" />
-</p>
+### Pings for the team
 
-### Region Marker Editor
+Tap **B** while aiming to place a location ping, or hold it to open the wheel for **Ping**, **Contact**, **Objective**, or **Help / Regroup**. An ally can tap a call to reply **On my way**; you can tap your own to cancel it. Aiming at a visible resident can automatically mark a Contact when that option is enabled. Off-screen arrows point back toward calls outside your view. The default hold time is 250 ms and a ping lasts eight seconds; both are adjustable.
 
-<p align="center">
-  <img src="docs/screenshots/combat-region-editor.png" alt="Combat 2.0 region marker editor" width="100%">
-</p>
+![Tactical ping wheel in mouselook](docs/screenshots/combat-ping-wheel.gif)
 
-*Advanced tactical mapping with markers, zones, layers, set management and PNG export.*
+Start with the audience set to **Only me** while learning the controls. Ally sharing can include selected residents, your worn group and visible group titles; title matching depends on what the viewer can see. Sending is region-local and requires compatible combat viewers with the necessary sharing settings and worn helper. A dispatch attempt is not the same as a teammate receiving it—an **On my way** reply identifies an actual response.
 
----
+### Region maps that stay useful
 
-## Features
+A **ping** is temporary. A **marker set** is a named layout saved for a region, so positions are there when you return. Create multiple sets, duplicate a layout, and organize pins, shapes, routes, arrows, freehand lines and text into hideable or lockable layers. The full editor adds snapping, alignment, reshaping and undo/redo; smaller edits can happen on the minimap. Choose Tactical, Detailed or Clean backgrounds before export.
 
-### Combat Feedback
+![Region marker editor with annotated map](docs/screenshots/combat-region-editor.png)
 
-<p align="center">
-  <img src="docs/screenshots/combat-kill-feed.gif" alt="Kill feed in the compact style, with medals and friendly fire, dragged into place in test mode" width="60%">
-</p>
+- **Send selected markers or the active set** to eligible teammates in the same region through **Sharing**. Recipients can save an incoming set as a copy or dismiss it.
+- **Export JSON** to exchange editable markers and layers; importing creates a new set in the current region.
+- **Export PNG** for a briefing, with optional scale, north indicator, legend, or transparent markers for an overlay.
 
-- **Kill Marker** — Customizable on-screen kill confirmation.
-- **Kill Sound** — Custom sound support using SL asset UUIDs.
-- **Kill Feed** — On-screen list of recent eliminations.
-- **Combat Events** — Tracks kills, deaths, suicides and environmental deaths.
+Pings and marker sets **do not use identical audiences**: pings can follow your ally rules, including visible titles; sets go to explicitly selected residents and your allied worn group.
 
-### Awards & Medals
+## Your first session
 
-<p align="center">
-  <img src="docs/screenshots/combat-awards.gif" alt="Award Studio: medal families, settings and the medal banner" width="80%">
-</p>
+1. Open **Me → Advanced → Combat** or the **Combat** toolbar button. Use the separate **Combat mode** toolbar button to turn the master switch on.
+2. In **Feedback**, switch on feed test mode, move the sample entries to a readable spot and turn test mode off. Configure the marker, sound and journal to taste.
+3. Enable **Combat mini-map tools** and **Pings**; leave sharing at **Only me** until your layout and key binding feel right.
+4. Open **Allies** to select residents or a group, then check **Sharing** before trying calls or marker transfers with someone else.
+5. Create a set under **Marker sets** and open the region editor to keep positions beyond the current session.
 
-- **Combos** — Double, Triple, Quadruple and Pentakill: kills less than 5 seconds apart.
-- **Streaks** — 10, 20, 30 and 50 kills without dying.
-- **Events** — Revenge, Domination, and Shutdown when you end someone's streak of 5 kills or more.
-- **One announcement per kill** — the biggest medal gets the sound and the banner, the others show as small chips.
-- **Award Studio** — Rename every medal, switch medals and families on or off, set a volume per family, configure images and sounds, preview them, and adjust the banner (size, duration, position, calm animation).
-- **Medals of everyone** — The kill feed and the journal list the medals earned by anyone on the region.
-- **Kill feed styles** — Compact or cards, filtered to everyone, only you, or your allies and you. Allies are coloured, friendly fire is flagged, and a test mode lets you drag the feed anywhere.
+The Combat window also has **Overview**, **Awards** and **Mini-map** pages for feature switches, medals and map appearance. Combat interface labels are available in English, French and Japanese.
 
-### Combat Log
-- **Optional JSONL logging** for session history.
+![Combat window overview](docs/screenshots/combat-overview.png)
 
-### Tactical Pings
+## Try it offline
 
-<p align="center">
-  <img src="docs/screenshots/combat-ping-wheel.gif" alt="Ping wheel opened in mouselook" width="60%">
-</p>
+This repository is the Vulpex fork. Its development tools, Cargo package and demo environment variables **still carry Aurora names**; you do not need the older `feat/combat-2` branch to run this checkout.
 
-- **Quick Ping** from crosshair or aim position.
-- **Ping Wheel** with Contact, Objective, Help / Regroup and default Ping.
-- **Acknowledgements** such as *On my way*.
-- **Off-screen indicators** for navigation.
-- **Mouselook support**.
+Clone this repository using your Forgejo access, then on Windows run `aurora-tools.cmd` to set up the development environment. See the [environment guide](HUMANS.md#installing-the-environment) and the [Linux](docs/LINUX.md) or [macOS](docs/MACOS.md) notes for other platforms. From the repository root, run in PowerShell:
 
-### Allies
-- **Allies tab** in the Combat window: tick the residents around you, ally the group you wear, or ally a group title you see over someone's head.
-- **Pings go to your allies** straight away, and you accept theirs. The Sharing tab keeps one choice of who receives (only you, or your allies) and sends you to the Allies tab to manage them.
-- **Own colour on the minimap** (configurable), with an optional ring.
+```powershell
+$env:AURORA_DEMO = "1"
+$env:AURORA_DEMO_COMBAT = "1"
+cargo run -p aurora-viewer
+```
 
-### Tactical Mapping
+This opens a **simulated** combat session with sample events, awards, markers and pings. To focus on one surface, replace the second value with `feed-cards`, `allies`, `ping-wheel` or `callouts`. For the callouts editor, set `$env:AURORA_DEMO_OPTIONS = "combat/editor"` as well. The ping-wheel demo can use `$env:AURORA_DEMO_CAMERA = "ml"` for mouselook; check the [combat test scenarios](docs/TESTING.md#combat-20) for the current scenario options. To run the ordinary viewer, use a fresh shell without the demo variables.
 
-<p align="center">
-  <img src="docs/screenshots/combat-editor.gif" alt="Region marker editor opened from the Marker sets tab, with the map objects shown" width="100%">
-</p>
+## The viewer beneath
 
-- **Combat Minimap** with persistent markers and direct editing.
-- **Region Marker Editor** with pins, circles, rectangles, polygons, arrows, routes, text and freehand tools.
-- **Layers, snapping, presets and undo/redo**.
-- **Map tab** — Tactical, Detailed and Clean looks, plain or terrain ground, ground brightness, objects, parcel lines and grid.
-- **JSON set import/export**, optionally with the map look.
-- **PNG map export** for sharing annotated maps.
+Vulpex inherits Aurora's Rust viewer and its inventory, conversations, places, building and photography tools. Aurora's [Blender LiveMesh](docs/BLENDER_LIVE.md), [animation creation](docs/ANIMATION_CREATION.md) and [experimental VR viewing](docs/VR.md) are inherited features, **not** Vulpex combat features. The fork keeps its combat implementation under `crates/aurora-viewer/src/vulpex/` to make upstream synchronization easier.
 
-<p align="center">
-  <img src="docs/screenshots/combat-minimap.gif" alt="Mini-map right-click menu with the Combat entries first" width="50%">
-</p>
+## Project status
 
-### Additional Features
-- **Zoomed Aim Sensitivity** in mouselook.
-- **Dedicated Combat Window** for all settings.
-- **Localized UI** in English, French and Japanese.
-- **All features disabled by default**.
+- **Implemented for offline exploration:** combat UI, sample-event demos and tests for feedback, awards, pings and map tools.
+- **Still to validate on the live grid:** death attribution and delivery from the simulator through the worn helper, two-resident pings and acknowledgements, group membership, and marker transfers.
+- **Still in transition:** some executable, setup and repository documentation retains Aurora names while Vulpex is being separated and branded. The screenshots here show the current combat interface, not a fully rebranded release.
 
----
+For detailed scenarios and outstanding grid checks, see [Combat 2.0 testing](docs/TESTING.md#combat-20). Do not use this pre-release as a substitute for a validated viewer in a live event.
 
-## Status
+## Credits and license
 
-> [!NOTE]
-> Combat 2.0 is currently in **pre-release development**.
->
-> Features are implemented and tested offline, but live-grid validation is still pending.
-
----
-
-## License
-
-Licensed under **GPLv3**, following Aurora Viewer.
-
-See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
-
-*Not affiliated with or endorsed by Linden Lab.*
+Vulpex is an independent fork built on work by the [Aurora Viewer contributors](https://github.com/Aurora-Viewer/Aurora-Viewer). It is licensed under [GPL-3.0-or-later](LICENSE), with [third-party notices](NOTICE.md). Aurora's name and wolf mark remain Aurora's; the fox is Vulpex's identity. Vulpex is **not affiliated with or endorsed by Linden Lab**.
