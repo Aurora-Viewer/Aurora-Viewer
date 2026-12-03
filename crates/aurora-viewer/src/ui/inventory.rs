@@ -3638,7 +3638,7 @@ pub fn show(
         aurora::widen(ctx, "inventory");
     }
     if narrow {
-        aurora::narrow(ctx, "inventory");
+        aurora::narrow(ctx, "inventory", dual.is_some());
     }
     st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
@@ -3874,7 +3874,7 @@ pub fn show(
                 aurora::widen(ctx, &window_id);
             }
             if narrow {
-                aurora::narrow(ctx, &window_id);
+                aurora::narrow(ctx, &window_id, false);
             }
         }
         w.state
@@ -8262,5 +8262,98 @@ mod dual_size_tests {
             };
             assert!((size - want).length() < 1.0, "dual {dual}: {size:?}, want {want:?}");
         }
+    }
+
+    /// A dual window can sit under its 900 px opening size. Compact panes
+    /// stay compact, and wider panes stay on Medium or Wide (#5405).
+    #[test]
+    fn a_dual_inventory_can_be_narrower_than_its_opening_size() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = uuid::Uuid::from_u128(2);
+        let root = uuid::Uuid::from_u128(1);
+        world.inventory.root = root;
+        world.inventory.folders.insert(
+            root,
+            crate::world::inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: root,
+                    type_default: 8,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let mut st = InventoryUi::default();
+        let mut dual = InventoryUi::dual_pane();
+        let mut prefs = InventoryPreferences::default();
+        let mut open = true;
+        let palette = crate::theme::Theme::default().palette();
+        let scripts = crate::ui::scripts::settings::ScriptSettings::default();
+        let settle = |ctx: &egui::Context,
+                      world: &mut World,
+                      st: &mut InventoryUi,
+                      dual: &mut InventoryUi,
+                      prefs: &mut InventoryPreferences,
+                      open: &mut bool| {
+            for _ in 0..4 {
+                headless_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 1400.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(
+                            ui.ctx(),
+                            &palette,
+                            &Icons::default(),
+                            world,
+                            st,
+                            Some(dual),
+                            prefs,
+                            open,
+                            false,
+                            &Default::default(),
+                            &Default::default(),
+                            &Default::default(),
+                            &scripts,
+                            false,
+                        );
+                    },
+                ));
+            }
+        };
+
+        widgets::place_floater(&ctx, "inventory", egui::pos2(40.0, 40.0), egui::vec2(720.0, 640.0));
+        settle(&ctx, &mut world, &mut st, &mut dual, &mut prefs, &mut open);
+        let narrow = widgets::floater_size(&ctx, "inventory").expect("drawn");
+        assert!(narrow.x < DUAL_SIZE.x, "dual window stayed under 900 px: {narrow:?}");
+        assert_eq!(st.aurora.map(|frame| frame.layout), Some(aurora::Layout::Compact));
+        assert_eq!(dual.aurora.map(|frame| frame.layout), Some(aurora::Layout::Compact));
+
+        widgets::size_floater(&ctx, "inventory", egui::vec2(1600.0, 640.0));
+        settle(&ctx, &mut world, &mut st, &mut dual, &mut prefs, &mut open);
+        let medium = widgets::floater_size(&ctx, "inventory").expect("drawn");
+        assert!(medium.x > 1400.0, "a wide dual window stays wide: {medium:?}");
+        assert_eq!(st.aurora.map(|frame| frame.layout), Some(aurora::Layout::Medium));
+        assert_eq!(dual.aurora.map(|frame| frame.layout), Some(aurora::Layout::Medium));
+
+        widgets::size_floater(&ctx, "inventory", egui::vec2(2200.0, 640.0));
+        settle(&ctx, &mut world, &mut st, &mut dual, &mut prefs, &mut open);
+        assert_eq!(st.aurora.map(|frame| frame.layout), Some(aurora::Layout::Wide));
+        assert_eq!(dual.aurora.map(|frame| frame.layout), Some(aurora::Layout::Wide));
+
+        aurora::narrow(&ctx, "inventory", true);
+        settle(&ctx, &mut world, &mut st, &mut dual, &mut prefs, &mut open);
+        let compact = widgets::floater_size(&ctx, "inventory").expect("drawn");
+        assert!((compact.x - aurora::dual_compact_width()).abs() < 1.0, "{compact:?}");
+        assert!(compact.x < DUAL_SIZE.x);
+        assert!((compact.y - 640.0).abs() < 1.0, "height stays: {compact:?}");
+        assert_eq!(st.aurora.map(|frame| frame.layout), Some(aurora::Layout::Compact));
+        assert_eq!(dual.aurora.map(|frame| frame.layout), Some(aurora::Layout::Compact));
     }
 }

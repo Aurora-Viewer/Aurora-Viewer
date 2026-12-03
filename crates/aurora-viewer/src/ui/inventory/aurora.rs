@@ -109,10 +109,31 @@ fn narrowed(size: Option<egui::Vec2>) -> egui::Vec2 {
     egui::vec2(DEFAULT_SIZE.x, size.map_or(DEFAULT_SIZE.y, |size| size.y))
 }
 
+/// The splitter between the two panes of a dual inventory window.
+const PANE_SPLITTER: f32 = 8.0;
+/// Outer width `Layout::of_window` does not count as the body.
+const WINDOW_CHROME: f32 = 20.0;
+
+/// Two compact panes, the splitter, and one window's chrome. Each pane
+/// then has the body width of a single compact window, under
+/// `Layout::MEDIUM`, and the whole window is narrower than the 900 px
+/// size a dual window opens at.
+pub fn dual_compact_width() -> f32 {
+    let pane = DEFAULT_SIZE.x - WINDOW_CHROME;
+    WINDOW_CHROME + pane + PANE_SPLITTER + pane
+}
+
 /// "Compact view": the tree under its tabs, as tall as the window is.
-pub fn narrow(ctx: &egui::Context, id: &str) {
+/// A dual window takes two of those panes plus the splitter, not the
+/// single window's 440 px (#5405).
+pub fn narrow(ctx: &egui::Context, id: &str, dual: bool) {
     let size = egui::AreaState::load(ctx, egui::Id::unique(id)).and_then(|state| state.size);
-    widgets::size_floater(ctx, id, narrowed(size));
+    let next = if dual {
+        egui::vec2(dual_compact_width(), size.map_or(DEFAULT_SIZE.y, |size| size.y))
+    } else {
+        narrowed(size)
+    };
+    widgets::size_floater(ctx, id, next);
 }
 
 /// `AURORA_DEMO_INVENTORY=aurora|aurora-medium|aurora-wide|aurora-rights`,
@@ -323,11 +344,9 @@ pub(super) fn contents(
     images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
     actions: &mut Vec<InvAction>,
 ) {
-    // In the split view each pane is an explorer, without the column below
-    // the medium width (Dolphin's split view keeps its places panel aside).
-    let width = Layout::for_width(ui.available_width());
-    let narrow = st.other_pane.is_some() && width == Layout::Compact;
-    let layout = if narrow { Layout::Medium } else { width };
+    // Each pane follows its own width. A dual pane under `Layout::MEDIUM`
+    // is the compact tree, the same rule as a single window (#5405).
+    let layout = Layout::for_width(ui.available_width());
     st.aurora = Some(Frame {
         layout,
         rights: prefs.rights,
@@ -357,7 +376,7 @@ pub(super) fn contents(
     }
     match layout {
         Layout::Compact => compact(ui, p, icons, inv, st, prefs, facts, images, actions),
-        Layout::Medium | Layout::Wide => explorer(ui, p, icons, inv, st, prefs, facts, images, actions, layout, narrow),
+        Layout::Medium | Layout::Wide => explorer(ui, p, icons, inv, st, prefs, facts, images, actions, layout),
     }
     row_menu(ui, p, inv, st, prefs, facts, actions);
 }
@@ -543,7 +562,6 @@ fn explorer(
     images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
     actions: &mut Vec<InvAction>,
     layout: Layout,
-    narrow: bool,
 ) {
     let window = ui.max_rect();
     history::input(ui, inv, st, prefs, actions, window);
@@ -556,22 +574,16 @@ fn explorer(
     let area = ui.available_rect_before_wrap();
     let pane_w = if layout == Layout::Wide && prefs.show_details { 300.0 } else { 0.0 };
     const GAP: f32 = 8.0;
-    let side_w = if narrow {
-        0.0
-    } else {
-        columns::sidebar(ui, p, area, pane_w, layout, &mut prefs.explorer)
-    };
+    let side_w = columns::sidebar(ui, p, area, pane_w, layout, &mut prefs.explorer);
     let side = Rect::from_min_size(area.min, egui::vec2(side_w, area.height()));
     let pane = Rect::from_min_max(egui::pos2(area.right() - pane_w, area.top()), area.max);
     let content = Rect::from_min_max(
-        egui::pos2(if narrow { area.left() } else { side.right() + GAP }, area.top()),
+        egui::pos2(side.right() + GAP, area.top()),
         egui::pos2(if pane_w > 0.0 { pane.left() - GAP } else { area.right() }, area.bottom()),
     );
-    if !narrow {
-        let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(side).id_salt("aurora_inventory_side"));
-        side_ui.set_clip_rect(side.intersect(ui.clip_rect()));
-        sidebar::show(&mut side_ui, p, icons, inv, st, prefs, facts, actions);
-    }
+    let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(side).id_salt("aurora_inventory_side"));
+    side_ui.set_clip_rect(side.intersect(ui.clip_rect()));
+    sidebar::show(&mut side_ui, p, icons, inv, st, prefs, facts, actions);
     let mut content_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(content)
@@ -810,6 +822,28 @@ mod tests {
         assert_eq!(Layout::for_width(size.x - 20.0), Layout::Compact);
         assert_eq!(size.y, 800.0);
         assert_eq!(narrowed(None), DEFAULT_SIZE);
+    }
+
+    /// A dual pane uses the same width rule as a single window (#5405).
+    #[test]
+    fn a_dual_pane_uses_the_layout_of_its_own_width() {
+        let folder = Uuid::from_u128(1);
+        for (width, layout) in [(400.0, Layout::Compact), (800.0, Layout::Medium), (1100.0, Layout::Wide)] {
+            let mut h = Harness::new(width);
+            h.st.other_pane = Some(folder);
+            h.frames(2);
+            assert_eq!(h.st.aurora.map(|frame| frame.layout), Some(layout), "{width}");
+        }
+    }
+
+    #[test]
+    fn compact_view_of_a_dual_window_fits_two_trees() {
+        let width = dual_compact_width();
+        assert!(width < 900.0, "{width}");
+        let pane = (width - WINDOW_CHROME - PANE_SPLITTER) / 2.0;
+        assert_eq!(Layout::for_width(pane), Layout::Compact);
+        assert!(pane < Layout::MEDIUM);
+        assert_eq!(narrowed(Some(egui::vec2(WIDE_SIZE, 640.0))).x, DEFAULT_SIZE.x);
     }
 
     #[test]
