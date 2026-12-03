@@ -1468,7 +1468,7 @@ mod tests {
         let first = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
         data.part_image_id = first;
-        let mut source = ParticleSource::new(data.clone(), 42);
+        let mut source = ParticleSource::new(data, 42);
         assert!(source.spawn());
         data.part_image_id = second;
         source.set_data(data);
