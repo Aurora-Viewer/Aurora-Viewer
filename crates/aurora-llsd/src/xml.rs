@@ -520,15 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn a_small_input_cannot_expand_past_the_per_byte_rule() {
-        // The rule is 32 bytes per input byte plus the floor; the densest tree
-        // a document can ask for costs about 20, so nothing legal is refused
-        // and the parse of anything refused stops at the budget, not later.
+    fn the_floor_is_spent_node_by_node() {
         let mut p = Parser { src: b"", pos: 0, left: tree_budget(0) };
         let one = NODE_COST + 1;
-        let fits = TREE_BYTES_FLOOR / one;
-        assert!(p.charge(fits * one).is_ok());
-        assert!(p.charge(one).is_err());
-        assert!(NODE_COST + 1 <= 4 * TREE_BYTES_PER_INPUT_BYTE, "`<a/>` must fit the per-byte rule");
+        assert!(p.charge((TREE_BYTES_FLOOR / one) * one).is_ok());
+        assert_eq!(p.charge(one).unwrap_err().msg, "document too large");
+        // the densest element a document can ask for (`<a/>`, 4 bytes) costs
+        // less than the 32 bytes per input byte it brings with it
+        const { assert!(NODE_COST + 1 < 4 * TREE_BYTES_PER_INPUT_BYTE) };
     }
 }
