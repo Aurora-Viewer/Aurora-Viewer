@@ -1295,6 +1295,25 @@ mod tests {
         assert_eq!(crest_mist(&sea, 1.0, 3, true), 0);
     }
 
+    /// Two branches that each take the next free slot merge without a
+    /// conflict, and the frame's layout is then refused as the viewer starts
+    /// (`layer_direct_tex` and `water_fine`, both 36, 2026-12-02).
+    #[test]
+    fn the_shared_shader_gives_each_slot_to_one_resource() {
+        let mut seen = std::collections::HashMap::new();
+        for line in include_str!("shaders/common.wgsl").lines() {
+            let line = line.trim_start();
+            if !line.starts_with("@group(") {
+                continue;
+            }
+            let Some((slot, name)) = line.split_once(" var") else { continue };
+            if let Some(first) = seen.insert(slot.to_owned(), name.to_owned()) {
+                panic!("{slot} is both{first} and{name}");
+            }
+        }
+        assert!(seen.len() > 20, "the bindings were not read: {}", seen.len());
+    }
+
     #[test]
     fn the_swash_runs_up_a_beach_but_not_a_wall_nor_far_inland_nor_over_a_ridge() {
         // 64 cells of 2 m, the water at 20 m, the sea toward -x, the waves
