@@ -1721,6 +1721,11 @@ What comes before the rest (requested by the human).
 
 ## Repository and tooling
 
+- 🔧 Automated check of pull requests (human request, 2026-12-04; task `pr-automated-check`; no issue; no effect on the viewer): the Claude Code routine `.claude/skills/automated-check` reads a PR through the API only (never runs its code), fills a fixed checklist table (security; Linden Lab's Third-Party Viewer policy and Terms of Service; the Second Life rules of AGENTS.md section 2; attributions and licences; quality; Second Life viewer / Firestorm parity) with a result ✅ / ⚠️ / ❌, posts it as one `## Automated check` comment updated in place, and calls `@Aurora-Viewer/founders` (a mention and a review request) when a security, Linden Lab policy or attribution row is in doubt. A first pass, not a review: AGENTS.md section 11 and the human validation still decide.
+  - ⬜ Dry runs on a few PRs, one of an outside contributor among them, before it posts anything.
+  - ⬜ Run on each new PR: a Claude Code scheduled task started by GitHub's pull request event, with the Claude GitHub App on the organisation (decision pending).
+  - ⬜ Decision pending: a lock so that nobody merges while the founders are called (a label and a required check), and whether a bot's comment fits AGENTS.md section 10.
+
 - 🟡 Clean rewrite of four earlier fixes (task `rewrite-four-fixes`, 2026-12-03; no issue; validated by the human in demo on 2026-12-03): re-implemented from Firestorm's behaviour.
   - 🟡 Soft alpha of worn rigged meshes: see its line under Rendering (#1492).
   - ✅ Photo mode, viewfinder with the Free camera: its on-screen pad moves the camera too (`app/viewfinder.rs` `free_pad`, read by `photo_free_move`): Look turns the view, Glide slides it sideways and raises or lowers it, the rocker flies forward and back; added to the keys and clamped like them. Unit tests `free_pad_tests`.
