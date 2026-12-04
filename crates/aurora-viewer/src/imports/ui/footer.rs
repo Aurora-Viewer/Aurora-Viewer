@@ -31,6 +31,10 @@ pub(super) fn show(
     {
         ui.add(egui::Label::new(RichText::new(error).color(p.warn)).wrap());
     }
+    // the last upload's payment, until the queue is emptied or new files come
+    if imports.entries.is_empty() {
+        imports.spent = 0;
+    }
     if prefs.show_payment && imports.spent > 0 {
         ui.label(RichText::new(aurora_i18n::tr!("import-paid", cost = imports.spent)).color(p.success));
     }
@@ -150,6 +154,28 @@ pub(super) fn show(
                 if quote.clicked() {
                     actions.push(Action::Quote(entry.id));
                 }
+            } else if imports.choice == Choice::Bulk {
+                // a batch whose open file is not a mesh: the checked meshes still
+                // without a fee get theirs here, all at once, so the textures and
+                // sounds beside them are not left waiting on a mesh's own page
+                let unquoted = unquoted_meshes(imports);
+                if !unquoted.is_empty() {
+                    let can_quote = !busy && imports.folder_plan_valid(world);
+                    let quote = action_button_if(
+                        ui,
+                        p,
+                        "coin-filled",
+                        aurora_i18n::tr!("import-calculate-fee"),
+                        ActionKind::Flat,
+                        size,
+                        can_quote,
+                    );
+                    #[cfg(test)]
+                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_batch_quote_action"), (quote.rect, can_quote)));
+                    if quote.clicked() {
+                        actions.extend(unquoted.into_iter().map(Action::Quote));
+                    }
+                }
             }
             let total = imports.total(prices);
             let selected = imports
@@ -260,6 +286,23 @@ fn image_size_global(ui: &mut egui::Ui, imports: &mut Imports, prefs: &mut Prefe
     if old != prefs.limit_texture_size {
         imports.sync_image_limits(prefs);
     }
+}
+
+/// The checked meshes of the batch with no fee yet and none being calculated,
+/// that a fee can be calculated for.
+fn unquoted_meshes(imports: &Imports) -> Vec<Uuid> {
+    imports
+        .entries
+        .iter()
+        .filter(|entry| imports.choice.accepts(entry) && entry.selected && !entry.local && !entry.reloading)
+        .filter(|entry| {
+            matches!(&entry.source, Some(Source::Mesh(draft))
+                if draft.quote.is_none()
+                    && draft.pending.is_none()
+                    && draft.prepared.as_ref().is_some_and(|prepared| prepared.degenerate_triangles == 0))
+        })
+        .map(|entry| entry.id)
+        .collect()
 }
 
 /// The confirmation is a payment check: an upload the account's benefits make
