@@ -145,6 +145,9 @@ const PICK_RAYS: f32 = 20.0;
 // more grain.
 const LAMP_LAG: f32 = 0.03;
 const PICK_RAYS_MOVING: f32 = 8.0;
+// The most frames the history averages at a pixel whose pick was on
+// something that has just moved away (`pick_left`).
+const LEFT_HISTORY: f32 = 2.0;
 // The pixels around whose picks a pixel weighs at most (`params.grid.z`
 // says how many), and how far they are taken (screen pixels). Two: four
 // took a tenth more of the grain out for half as much time again in the
@@ -662,7 +665,8 @@ fn no_pick() -> Pick {
 // A pick's rays (31 at most) and its normal (9 bits a side) as one whole
 // number, which a 32-bit float holds as it is. One bit over them is no part
 // of the pick: `missed`, whether the frame's ray met no face of the scene
-// (`ray_missed`).
+// (`ray_missed`). Its sign is the pick's too (`pick_moves`): the whole
+// number is never 0 for a pick, which stands for a ray at least.
 const TAIL_MISSED: u32 = 8388608u;
 fn pack_tail(rays: f32, n: vec3<f32>, missed: bool) -> f32 {
     let e = clamp(pack_normal(n) * 0.5 + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
@@ -671,9 +675,21 @@ fn pack_tail(rays: f32, n: vec3<f32>, missed: bool) -> f32 {
 }
 
 fn unpack_pick(hit: vec4<f32>, light: vec4<f32>) -> Pick {
-    let bits = u32(hit.w);
+    let bits = u32(abs(hit.w));
     let e = vec2<f32>(f32((bits >> 5u) & 511u), f32((bits >> 14u) & 511u)) / 511.0;
-    return Pick(hit.xyz, unpack_normal(e * 2.0 - vec2<f32>(1.0)), light.rgb, light.a, f32(bits & 31u));
+    // (the weight's sign is `pick_left`'s, and `LEFT_WEIGHT` its zero)
+    let weight = select(abs(light.a), 0.0, abs(light.a) <= LEFT_WEIGHT);
+    return Pick(hit.xyz, unpack_normal(e * 2.0 - vec2<f32>(1.0)), light.rgb, weight, f32(bits & 31u));
+}
+
+// Whether the pixel whose pick is stored with `light` let go, this frame,
+// of a pick on something that had moved away (`still_there`): the light it
+// received has just changed, and `cs_gi_reuse` starts its history again.
+// Stored as the sign of the pick's weight, a weight of none as
+// `-LEFT_WEIGHT`.
+const LEFT_WEIGHT: f32 = 1.0e-4;
+fn pick_left(light: vec4<f32>) -> bool {
+    return light.a < 0.0;
 }
 
 // Whether the ray `gi_trace_pixel` traced this frame for the pixel whose
@@ -682,7 +698,35 @@ fn unpack_pick(hit: vec4<f32>, light: vec4<f32>) -> Pick {
 // about the same normal, from the same place, as far, stopped by the same
 // faces). `gi_sky_pixel` reads it in the place of a ray.
 fn ray_missed(hit: vec4<f32>) -> bool {
-    return (u32(hit.w) & TAIL_MISSED) != 0u;
+    return (u32(abs(hit.w)) & TAIL_MISSED) != 0u;
+}
+
+// Whether the pick stored with `hit` is a hit on something that moves: one
+// of the posed level's faces (an avatar, what it wears, a part that moves).
+fn pick_moves(hit: vec4<f32>) -> bool {
+    return hit.w < 0.0;
+}
+
+// Whether a face of the posed level still stands where the pick kept at
+// `hit` met one, seen from `origin`, `dist` from the eye: a short ray
+// across the place. An avatar that walked on is no longer there, and the
+// light its side sent to the ground went on lighting it where it had stood
+// for as long as the pick was kept (2026-12-03, grid report: a pale patch
+// left under the feet of a walking avatar). One that stands, breathes or
+// turns its head still is, within the slack.
+fn still_there(origin: vec3<f32>, dist: f32, hit: vec3<f32>) -> bool {
+    let to = hit - origin;
+    let far = length(to);
+    let slack = 0.05 + 0.004 * (dist + far);
+    let ray = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, max(far - slack, 0.0), far + slack, origin, to / max(far, 1e-6));
+    var rq: ray_query;
+    rayQueryInitialize(&rq, posed_tlas, ray);
+    while (rayQueryProceed(&rq)) {
+        if (stops(rayQueryGetCandidateIntersection(&rq), true, ray.dir)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
 // What the light `light` from `hit` is worth to the surface at `seat`
@@ -806,6 +850,9 @@ fn gi_trace_pixel(id: vec3<u32>) {
     // with no history (a photo, a new size), more rays at once
     let rays = select(1u, RESET_RAYS, params.mode.w < 0.5);
     var pick = no_pick();
+    // (`pick_moves`, `pick_left`)
+    var pick_moving = false;
+    var left = false;
     // (`ray_missed`: of the first ray, the only one of a frame with a history)
     var missed = false;
     // the worths weighed so far, each over how likely its hit was drawn
@@ -827,6 +874,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var record = 0u;
         var primitive = 0u;
         var bary = vec2<f32>(0.0);
+        var moving = false;
         rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
         while (rayQueryProceed(&rq)) {
             if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
@@ -859,6 +907,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 record = h.record;
                 primitive = h.primitive;
                 bary = hp2.barycentrics;
+                moving = true;
             }
         }
         // a miss brings nothing: it counts as a ray and is never the pick
@@ -894,6 +943,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
             pick.hit = hit;
             pick.normal = facing;
             pick.light = light;
+            pick_moving = moving;
         }
     }
     pick.rays = f32(rays);
@@ -903,12 +953,21 @@ fn gi_trace_pixel(id: vec3<u32>) {
         let back = gi_back(surface, pixel, dist);
         let q = held_at(back, n);
         var was: Pick;
+        var was_moving = false;
+        var there = true;
         if (q.x >= 0) {
-            was = unpack_pick(textureLoad(prev_hit, q, 0), textureLoad(prev_pick, q, 0));
+            let stored = textureLoad(prev_hit, q, 0);
+            was = unpack_pick(stored, textureLoad(prev_pick, q, 0));
+            was_moving = pick_moves(stored);
+            there = !was_moving || (posed && still_there(origin, dist, was.hit));
+            left = !there;
         }
-        // (a hit where the light changed kept the light it had: left)
-        if (q.x >= 0 && !light_changed(was.hit)) {
-            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);
+        // (a hit where the light changed kept the light it had: left; and so
+        // is one on something that moved away, `still_there`)
+        if (q.x >= 0 && !light_changed(was.hit) && there) {
+            // (what moves may have turned or passed into the shade: its
+            // light is held for no longer than a moving surface's own)
+            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving || was_moving);
             was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest));
             let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
             sum += w;
@@ -917,13 +976,15 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 pick.hit = was.hit;
                 pick.normal = was.normal;
                 pick.light = was.light;
+                pick_moving = was_moving;
             }
         }
     }
     let p = worth(pick.light, pick.hit, origin, n);
     pick.weight = select(0.0, min(sum / (pick.rays * p), WEIGHT_MAX), p > 0.0);
-    textureStore(out_hit, hp, vec4<f32>(pick.hit, pack_tail(pick.rays, pick.normal, missed)));
-    textureStore(out_pick, hp, vec4<f32>(pick.light, pick.weight));
+    let tail = pack_tail(pick.rays, pick.normal, missed);
+    textureStore(out_hit, hp, vec4<f32>(pick.hit, select(tail, -tail, pick_moving)));
+    textureStore(out_pick, hp, vec4<f32>(pick.light, select(pick.weight, -max(pick.weight, LEFT_WEIGHT), left)));
 }
 
 // What the weight of a hit at `hit` facing `hn` gains when it passes from
@@ -1134,6 +1195,13 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         most = 1.0 / lamps_fresh(world, 1.0 / most);
         if (light_changed(world)) {
             most = min(most, params.changes.z);
+        }
+        // What lit the pixel moved away: its history is of a light that no
+        // longer arrives, and held it for half a second more, a pale patch
+        // where an avatar had stood and a dim one under it. As where a
+        // lamp went out.
+        if (pick_left(textureLoad(pick_tex, hp, 0))) {
+            most = min(most, LEFT_HISTORY);
         }
         count = min(past.count + 1.0, most);
         color = mix(past.color, sample, 1.0 / count);
