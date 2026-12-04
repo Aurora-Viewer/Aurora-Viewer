@@ -1064,6 +1064,11 @@ login-accounts-confirm = Cette action concerne uniquement { $name }. Confirmer ?
 
 import-title = Importer des assets
 import-type-title = Importer — { $type }
+import-drop-title = { $count ->
+    [one] Déposez le fichier pour l’importer
+   *[other] Déposez les { $count } fichiers pour les importer
+}
+import-drop-detail = Ils s’ouvrent dans la fenêtre d’import : rien n’est envoyé avant votre confirmation.
 import-open-inventory = Voir dans l’inventaire
 import-lod-high = Haut
 import-lod-medium = Moyen

@@ -7955,6 +7955,12 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_IMPORTS=launcher|settings`** opens the empty unified import
   window or its Permissions tab. Build > Import and its Preferences shortcut
   open the upload window; the import floating block's own Ctrl+U goes first.
+- **`AURORA_DEMO_IMPORTS=drop`** drags a texture, a sound and an animation of
+  the demo's files over the viewer as the system does (frame 640: the hint
+  covers the window), then drops them (frame 760): the import window opens on
+  its batch with the three files, and nothing is uploaded before its
+  confirmation. A real drop from Explorer, Finder or a file manager takes the
+  same way.
 - **`AURORA_DEMO_IMPORTS=icon-bar`** opens the import floating block without
   a disk dialog: a toolbar block of the import buttons, moved by a drag on it.
   Texture, sound, animation, material and mesh each open their own window,
