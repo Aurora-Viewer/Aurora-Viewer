@@ -129,6 +129,7 @@ mod save_retry;
 mod saves;
 mod scene;
 mod screen_rate;
+mod sent_messages;
 mod settings;
 mod shape_editor;
 mod slapp;
