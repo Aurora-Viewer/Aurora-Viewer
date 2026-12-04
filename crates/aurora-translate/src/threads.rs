@@ -12,7 +12,8 @@
 //! not.
 
 /// At most this many: a translation line takes about 3 s on 4 threads and
-/// leaves the rest of the PC to the viewer (`.scratch/spike-1.5b.md`).
+/// leaves the rest of the PC to the viewer (a 1.5B model measured with
+/// `examples/spike.rs`).
 pub const MAX: usize = 4;
 
 /// The environment variable candle reads.

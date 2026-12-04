@@ -126,10 +126,10 @@ pub const KEPT_WORDS: [&str; 8] = ["lol", "brb", "afk", "omg", "tp", "rez", "sim
 pub const NEAR_COPY_MIN_WORDS: usize = 3;
 
 /// The share of the original's words found again in the translation from
-/// which it is a near copy. On the spike's answers
-/// (`.scratch/spike-*.md`, examples/spike.rs), the translations keep at most
-/// 0.43 of them (a half-translated "Check out mein Store…"), the answers
-/// still in the original's language 0.67 or more ("can u send me a tp pls"
+/// which it is a near copy. On the answers of `examples/spike.rs`, the
+/// translations keep at most 0.43 of them (a half-translated "Check out
+/// mein Store…"), the answers still in the original's language 0.67 or more
+/// ("can u send me a tp pls"
 /// → "Can you send me a teleportation (TP) please?", whatlang's guess
 /// Hungarian).
 pub const NEAR_COPY_SHARE: f64 = 0.6;
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn real_translations_are_kept() {
-        // answers of the spike (.scratch/spike-1.5b.md)
+        // answers of a 1.5B model (examples/spike.rs)
         let cases = [
             (
                 "Hey Leute, bin gleich wieder da, muss kurz was essen. brb!",
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn answers_left_in_the_original_language_are_near_copies() {
-        // the spike's answers (.scratch/spike-*.md): German into German, the
+        // answers of examples/spike.rs: German into German, the
         // 0.5B model's French "into English"
         let line = "Hey Leute, bin gleich wieder da, muss kurz was essen. brb!";
         for answer in [
