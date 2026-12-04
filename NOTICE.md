@@ -967,6 +967,14 @@ changed: rewritten in WGSL and Rust.
 - The OpenXR set-up (`crates/aurora-render/src/xr_device.rs`), which follows
   `examples/vulkan.rs` of the openxrs crate, by Benjamin Saunders and its
   contributors (MIT OR Apache-2.0, used here under Apache-2.0).
+- The Hunyuan Dense and NLLB-200 models of the local chat translation
+  (`crates/aurora-translate/src/hunyuan_dense.rs`, `nllb.rs`), which follow
+  Hugging Face transformers (huggingface/transformers):
+  `modeling_hunyuan_v1_dense.py`, Copyright (C) 2025 THL A29 Limited, a
+  Tencent company and the HuggingFace Inc. team. All rights reserved; and
+  `modeling_m2m_100.py`, Copyright 2021 The Fairseq Authors and The
+  HuggingFace Inc. team. All rights reserved. Each notice is kept at the top
+  of the Aurora file.
 
 ## MIT notices
 
@@ -980,6 +988,14 @@ are these, each with the permission notice that follows the list:
 - Tabler Icons: Copyright (c) 2020-2026 Paweł Kuna
 - SLua keyword definitions (secondlife/lsl-definitions): Copyright (c) 2025
   Linden Research, Inc.
+- llama.cpp (ggml-org/llama.cpp), its SentencePiece tokenizer
+  (`llm_tokenizer_spm`, followed by `crates/aurora-translate/src/spm.rs`):
+  Copyright (c) 2023-2026 The ggml authors
+- candle's quantized Gemma 3 (huggingface/candle, candle-transformers 0.11.1,
+  `src/models/quantized_gemma3.rs`, MIT OR Apache-2.0, used here under MIT;
+  followed by `crates/aurora-translate/src/gemma3.rs`): candle's licence and
+  that file name no copyright holder; it is credited to the candle
+  contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
