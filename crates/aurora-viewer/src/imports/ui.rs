@@ -558,67 +558,70 @@ fn quick_preview(
     let affordable = cost.is_some_and(|cost| cost == 0 || world.balance.is_some_and(|balance| balance >= cost));
     let mut answer = None;
     let mut step = 0;
-    let modal = widgets::Modal::new(egui::Id::unique("import_quick_question")).show(ctx, |ui| {
-        ui.set_width(360.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
-        widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("toolbar-import-textures"));
-        if count > 1 {
-            ui.horizontal(|ui| {
-                if widgets::icon_button(ui, p, "caret-left-filled", aurora_i18n::tr!("common-previous"), index > 0) {
-                    step = -1;
-                }
-                ui.label(aurora_i18n::tr!("import-quick-preview-position", index = index + 1, count = count));
-                if widgets::icon_button(ui, p, "caret-right-filled", aurora_i18n::tr!("common-next"), index + 1 < count) {
-                    step = 1;
-                }
-            });
-            ui.add_space(4.0);
-        }
-        if let Some(entry) = imports.entries.iter_mut().find(|entry| entry.id == shown) {
-            apply_preview_colors(&mut entry.view, p, prefs);
-            metadata_controls(ui, entry);
-            ui.add_space(8.0);
-            if matches!(&entry.source, Some(Source::Texture(image)) if image.width.max(image.height) > 1024) {
-                image_size_limit(ui, entry, prefs);
+    // draggable, as Firestorm's LLFloaterImagePreview is a floater
+    let modal = widgets::Modal::new(egui::Id::unique("import_quick_preview"))
+        .movable()
+        .show(ctx, |ui| {
+            ui.set_width(360.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
+            widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("toolbar-import-textures"));
+            if count > 1 {
+                ui.horizontal(|ui| {
+                    if widgets::icon_button(ui, p, "caret-left-filled", aurora_i18n::tr!("common-previous"), index > 0) {
+                        step = -1;
+                    }
+                    ui.label(aurora_i18n::tr!("import-quick-preview-position", index = index + 1, count = count));
+                    if widgets::icon_button(ui, p, "caret-right-filled", aurora_i18n::tr!("common-next"), index + 1 < count) {
+                        step = 1;
+                    }
+                });
                 ui.add_space(4.0);
             }
-            if let Some(Source::Texture(image)) = &entry.source {
-                texture(
-                    ui,
-                    p,
-                    entry.id,
-                    image,
-                    entry.empty_alpha,
-                    &mut entry.options,
-                    &entry.preview,
-                    actions,
-                    &mut entry.preview_generation,
-                    &mut entry.texture_target,
-                    &entry.model,
-                    &mut entry.view,
-                );
+            if let Some(entry) = imports.entries.iter_mut().find(|entry| entry.id == shown) {
+                apply_preview_colors(&mut entry.view, p, prefs);
+                metadata_controls(ui, entry);
+                ui.add_space(8.0);
+                if matches!(&entry.source, Some(Source::Texture(image)) if image.width.max(image.height) > 1024) {
+                    image_size_limit(ui, entry, prefs);
+                    ui.add_space(4.0);
+                }
+                if let Some(Source::Texture(image)) = &entry.source {
+                    texture(
+                        ui,
+                        p,
+                        entry.id,
+                        image,
+                        entry.empty_alpha,
+                        &mut entry.options,
+                        &entry.preview,
+                        actions,
+                        &mut entry.preview_generation,
+                        &mut entry.texture_target,
+                        &entry.model,
+                        &mut entry.view,
+                    );
+                }
             }
-        }
-        if cost.is_some_and(|cost| cost != 0) && !affordable {
-            ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let size = Vec2::new(0.0, 26.0);
-            let label = aurora_i18n::tr!("import-quick-preview-upload", count = count, cost = cost.unwrap_or(0));
-            let ok = action_button_if(ui, p, "file-upload-filled", &label, ActionKind::Primary, size, affordable);
-            #[cfg(test)]
-            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_ok"), ok.rect));
-            if ok.clicked() {
-                answer = Some(Answer::Upload(None));
+            if cost.is_some_and(|cost| cost != 0) && !affordable {
+                ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
             }
-            let cancel = action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size);
-            #[cfg(test)]
-            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_cancel"), cancel.rect));
-            if cancel.clicked() {
-                answer = Some(Answer::Cancel);
-            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let size = Vec2::new(0.0, 26.0);
+                let label = aurora_i18n::tr!("import-quick-preview-upload", count = count, cost = cost.unwrap_or(0));
+                let ok = action_button_if(ui, p, "file-upload-filled", &label, ActionKind::Primary, size, affordable);
+                #[cfg(test)]
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_ok"), ok.rect));
+                if ok.clicked() {
+                    answer = Some(Answer::Upload(None));
+                }
+                let cancel = action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size);
+                #[cfg(test)]
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_cancel"), cancel.rect));
+                if cancel.clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+            });
         });
-    });
     if step != 0 {
         imports.quick_preview_step(step);
     }

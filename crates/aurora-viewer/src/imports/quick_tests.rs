@@ -504,3 +504,52 @@ fn the_image_preview_shows_the_picture_size_and_price() {
         assert!(texts.contains(&label), "missing label: {label} in {texts:?}");
     }
 }
+
+#[test]
+fn the_image_preview_can_be_dragged_around() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    let theme = crate::theme::Theme::default();
+    theme.apply(&f.ctx, 1.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0));
+    let frame = |f: &mut Fixture, events: Vec<egui::Event>| {
+        let output = f.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::super::ui::show(ui.ctx(), &theme.palette(), &mut f.imports, &mut f.prefs, &f.world, &f.inventory);
+            },
+        );
+        crate::ui::login::test_output(output);
+        f.ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("import_quick_ok")))
+            .expect("the Upload button")
+    };
+    for _ in 0..3 {
+        frame(&mut f, Vec::new());
+    }
+    let before = frame(&mut f, Vec::new());
+    // the frame's margin, left of the Upload button: free space
+    let grab = before.left_center() - egui::vec2(8.0, 0.0);
+    let to = grab + egui::vec2(-150.0, 60.0);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut f, vec![egui::Event::PointerMoved(grab)]);
+    frame(&mut f, vec![press(grab, true)]);
+    for step in 1..=5 {
+        frame(&mut f, vec![egui::Event::PointerMoved(grab + (to - grab) * step as f32 / 5.0)]);
+    }
+    frame(&mut f, vec![press(to, false)]);
+    let after = frame(&mut f, Vec::new());
+    let moved = after.min - before.min;
+    assert!((moved - egui::vec2(-150.0, 60.0)).length() < 1.0, "moved by {moved:?}");
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "still open");
+}
