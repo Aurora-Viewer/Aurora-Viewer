@@ -108,6 +108,10 @@ impl ScriptControls {
         if !pass_on && controls & control::UP_POS != 0 {
             self.own_up = match self.own_up {
                 OwnUp::Awaited if take && controls == BRIDGE_CONTROLS => OwnUp::Counted,
+                // A release that leaves nobody holding Up during the capture
+                // (the bridge's watchdog letting go, then taking again once
+                // its commands resume) starts over as when it was asked.
+                _ if !take && self.own_capture && self.taken[UP_BIT] == 0 => OwnUp::Awaited,
                 _ => OwnUp::Unknown,
             };
         }
@@ -388,6 +392,35 @@ mod tests {
         c.apply(false, 0x0078_003f, false);
         c.apply(true, 0x0078_003f, true);
         assert!(!c.up_grabbed() && !c.up_grabbed_by_scripts(true));
+    }
+
+    /// The bridge's watchdog lets go during a capture and takes again: once
+    /// nobody holds Up, its next take is recognised as at the start, and a
+    /// script's take in between is not (#3827).
+    #[test]
+    fn a_capture_taken_again_after_a_release_to_nobody_is_recognised() {
+        let mut c = ScriptControls::default();
+        c.set_own_capture(true);
+        c.apply(true, BRIDGE, false);
+        assert!(!c.up_grabbed_by_scripts(true));
+        c.apply(false, BRIDGE, false); // the watchdog lets go
+        assert!(!c.up_grabbed());
+        c.set_own_capture(true); // still asked, every frame
+        c.apply(true, BRIDGE, false); // and takes again
+        assert!(c.up_grabbed() && !c.up_grabbed_by_scripts(true), "the bridge's own again");
+        // a vehicle's take after a release to nobody is a script's
+        c.apply(false, BRIDGE, false);
+        c.apply(true, VEHICLE, false);
+        assert!(c.up_grabbed_by_scripts(true));
+        // and a release that leaves a holder keeps every holder a script's
+        let mut c = ScriptControls::default();
+        c.set_own_capture(true);
+        c.apply(true, BRIDGE, false);
+        c.apply(true, VEHICLE, false);
+        c.apply(false, BRIDGE, false);
+        assert!(c.up_grabbed_by_scripts(true), "the vehicle still holds Up");
+        c.apply(true, BRIDGE, false);
+        assert!(c.up_grabbed_by_scripts(true));
     }
 
     /// The bridge's take alone: its hold is left out while its capture is
