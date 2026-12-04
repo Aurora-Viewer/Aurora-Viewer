@@ -263,9 +263,10 @@ pub fn with_desktop_id(attrs: winit::window::WindowAttributes) -> winit::window:
 }
 
 fn title_with(title: Option<&str>, profile_dir: &str, version: &str) -> String {
+    // Vulpex: its own name in the title (locales/vulpex), in place of cli-aurora-viewer(-2).
     let base = match title {
-        Some(t) => aurora_i18n::tr!("cli-aurora-viewer-2", version = version.to_string(), t = t.to_string()),
-        None => aurora_i18n::tr!("cli-aurora-viewer", version = version.to_string()),
+        Some(t) => aurora_i18n::tr!("vulpex-window-title-named", version = version.to_string(), t = t.to_string()),
+        None => aurora_i18n::tr!("vulpex-window-title", version = version.to_string()),
     };
     match profile_label(profile_dir) {
         Some(p) => format!("{base} ({p})"),
@@ -342,8 +343,8 @@ mod tests {
         // the catalogue's own words: a language may join the name, the
         // version and the title another way than " - " (Japanese does), and
         // translate "Debug"
-        let named = |version: &str, title: &str| aurora_i18n::tr!("cli-aurora-viewer-2", version = version, t = title);
-        let plain = |version: &str| aurora_i18n::tr!("cli-aurora-viewer", version = version);
+        let named = |version: &str, title: &str| aurora_i18n::tr!("vulpex-window-title-named", version = version, t = title);
+        let plain = |version: &str| aurora_i18n::tr!("vulpex-window-title", version = version);
         assert_eq!(
             title_with(Some("Test ombres"), "debug", "0.2.0"),
             format!("{} (Dev)", named("0.2.0", "Test ombres"))

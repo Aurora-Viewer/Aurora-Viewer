@@ -499,3 +499,7 @@ vulpex-login-version = Vulpexビューア　v{ $value0 }
 vulpex-login-enter-key = Enter
 vulpex-login-keys-hint = でログイン　·　← →　で別のアカウント
 vulpex-login-keys-hint-add = でアカウントを追加
+
+# The window title (crates/aurora-viewer/src/cli.rs)
+vulpex-window-title = { "Vulpexビューア" }{ $version }
+vulpex-window-title-named = { "Vulpexビューア" }{ $version }{ "‐" }{ $t }

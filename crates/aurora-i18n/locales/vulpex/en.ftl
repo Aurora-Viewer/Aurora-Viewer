@@ -529,3 +529,7 @@ vulpex-login-version = Vulpex Viewer v{ $value0 }
 vulpex-login-enter-key = Enter
 vulpex-login-keys-hint = to log in   ·   ← →  another account
 vulpex-login-keys-hint-add = to add an account
+
+# The window title (crates/aurora-viewer/src/cli.rs)
+vulpex-window-title = { "Vulpex Viewer " }{ $version }
+vulpex-window-title-named = { "Vulpex Viewer " }{ $version }{ " - " }{ $t }
