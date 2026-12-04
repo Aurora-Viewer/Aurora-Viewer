@@ -587,6 +587,7 @@ mod tests {
                     bubbles: Some(true),
                     previews: None,
                     moderators: None,
+                    #[cfg(feature = "translate")]
                     translations: None,
                 };
                 draw(ui, &mut env, &line, look, None, true);

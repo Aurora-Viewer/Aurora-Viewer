@@ -365,6 +365,7 @@ pub(super) mod tests {
                     bubbles: style,
                     previews: None,
                     moderators: None,
+                    #[cfg(feature = "translate")]
                     translations: None,
                 };
                 super::super::draw_line(ui, &mut env, &said, look, None);
@@ -503,6 +504,7 @@ pub(super) mod tests {
                                 bubbles: None,
                                 previews: None,
                                 moderators: None,
+                                #[cfg(feature = "translate")]
                                 translations: None,
                             };
                             let place = Place {
