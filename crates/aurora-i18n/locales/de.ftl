@@ -2047,7 +2047,6 @@ keybinds-numpad-2 = + (Nummernblock)
 keybinds-numpad-3 = - (Nummernblock)
 ui-land-dialogs-select = - Auswählen -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit erfordert einen Wert zwischen 1 und 500
-cli-login-requires-three-values = --login erfordert einen Vornamen, einen Nachnamen und ein Passwort
 cli-unknown-grid = Unbekanntes Grid für --grid: { $grid } (agni, aditi, ein gespeicherter Grid-Name oder ein Anmelde-URI)
 keybinds-numpad-4 = . (Nummernblock)
 keybinds-numpad-5 = / (Nummernblock)
@@ -3542,8 +3541,6 @@ common-debug = Debuggen
 world-mod-requesting-teleport = Teleport wird angefordert…
 common-request-teleport = Teleport anfordern
 ui-contacts-ask-to-teleport-you = { $value0 }{ " bitten, Sie zu teleportieren?" }
-ui-contacts-message-hint = Nachricht (optional)
-ui-contacts-enter-to-confirm = Drücken Sie zur Bestätigung die Eingabetaste
 ui-contacts-offer-teleport-to = { "Möchten Sie " }{ $value0 }{ " mit der folgenden Nachricht einen Teleport zu Ihrem Standort anbieten?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -7029,7 +7026,6 @@ ui-options-mouse = Maus
 keybinds-mouse-back = Maus zurück
 keybinds-mouse-forward = Maus nach vorne
 keybinds-mouse = { "Maus " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Unterhalb des Namens in Namensschildern, daneben im Chat
 ui-options-below-the-name-from-green-to-red-based-on = Unterhalb des Namens, von grün nach rot, basierend auf der Komplexitätsgrenze (wie im Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Unterhalb des Namens, von grün nach rot, basierend auf der Komplexitätsgrenze (wie im Legacy Viewer); grau für Sie selbst
 common-subdivide = Unterteilen
@@ -9387,7 +9383,6 @@ hud-move-locked = Schnelle Bewegung sperren
 hud-local-scale-reset = Auf 100 % zurücksetzen
 hud-local-scale-forget = Gespeicherte Größe vergessen
 hud-local-scale-help = Halten Sie die HUD-Taste gedrückt: Ziehen mit der linken Maustaste verschiebt, das Mausrad ändert die Größe, Umschalt für feinere Schritte. Die Größe wird auf diesem PC nach Name und Ersteller für dieses Konto gespeichert. Beim Bearbeiten eines HUDs zoomt das Mausrad ohne diese Taste die Ansicht aller HUDs.
-cli-help = { "Aurora Viewer\u000A\u000AVerwendung: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Benennt dieses Fenster (\"Aurora Viewer <version> - <text>\") und seine\u000A                   Protokolldatei (aurora-<text>.log, aurora-demo-<text>.log im Demomodus)\u000A  --fps-limit <fps>  Begrenzt diesen Prozess auf 1..500 FPS, ohne die Einstellungen zu speichern\u000A  --language <code>  Überschreibt die Sprache der Benutzeroberfläche dieses Prozesses (" }{ $languages }{ ")\u000A  --grid <name>    Startet auf agni, aditi, einem gespeicherten Grid-Namen oder einer Anmelde-URI (auch --loginuri <uri>)\u000A  --login <first> <last> <password>  Meldet sich sofort mit diesem Konto an\u000A  <slurl>, --url <slurl>  Startet an diesem Ort; danach wird nichts mehr gelesen. Ein bereits\u000A                   laufender Viewer erhält ihn stattdessen\u000A  --vr             Wechselt in VR, sobald die Welt erscheint (Headset angeschlossen)\u000A  -V, --version   Zeigt die kompilierte Viewer-Version an, ohne ihn zu starten\u000A  --uninstall      Entfernt, was Aurora außerhalb seiner Ordner registriert hat (Link-Handler,\u000A                   Anmeldedatenspeicher, Blender-Add-on), gibt dies und die verbleibenden Ordner aus und beendet sich dann\u000A  -h, --help       Zeigt diese Hilfe an\u000A\u000ATestschalter sind Umgebungsvariablen (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asiehe README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Geklickt!'\" style='font-size:48px;padding:10px 40px'>Klicken</button><br><input placeholder='Hier tippen' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza-Kino</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Kino</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parzelle nebenan</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Nebenan</h1></body></html>" }
@@ -14658,7 +14653,6 @@ wearable-not-worn = Ziehen Sie dieses Objekt an, bevor Sie es bearbeiten.
 wearable-changed = Dieses Aussehen-Objekt hat sich geändert oder wird nicht mehr getragen. Öffnen Sie es erneut, um es zu bearbeiten.
 wearable-error = Dieses Aussehen-Asset konnte nicht gelesen oder gespeichert werden.
 wearable-readonly = Dieses Objekt kann nicht bearbeitet werden.
-wearable-texture-inventory = Wählen Sie eine Textur aus Ihrem Inventar.
 wearable-local-preview = Beim Speichern bleiben die lokalen Texturreferenzen erhalten, ohne dass die Bilder hochgeladen werden müssen.
 wearable-loading = Aussehens-Objekt wird geladen…
 wearable-saving = Wird gespeichert…
@@ -15176,7 +15170,6 @@ ui-weather-northern-lights-direction-tip = Wo das Polarlicht steht, wie auf eine
 ui-weather-northern-lights-height = Höhe
 ui-weather-northern-lights-height-tip = Wie hoch sein Fuß zu sehen ist: tief über dem Horizont oder hoch über dem Kopf
 ui-weather-northern-lights-colours = Farben
-ui-weather-northern-lights-colours-tip = Durchgehend grün, oder grün unter Violett, oder unter Rot wie bei einem starken Sturm
 ui-weather-northern-lights-green = Grün
 ui-weather-northern-lights-violet = Violett
 ui-weather-northern-lights-red = Rot

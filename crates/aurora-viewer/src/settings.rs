@@ -94,6 +94,21 @@ pub enum BlockedChat {
     Greyed,
 }
 
+/// What shows and hides the recent emojis' row from the chat fields
+/// (Preferences › Chat; the human's request, 2026-12-01): a right click on
+/// the emoji button, with no arrow (the default, the human's choice of
+/// 2026-12-03); the small arrow before the emoji button, as the Legacy
+/// Viewer always draws its `emoji_recent_panel_toggle_btn`; or neither, the
+/// row left to the Preferences switches. The right click and neither are
+/// Aurora's, not in the Legacy Viewer.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RecentEmojisToggle {
+    #[default]
+    RightClick,
+    Arrow,
+    Off,
+}
+
 /// How the Conversations window looks (Preferences › Aurora): Aurora's
 /// workspace (the default: a column of conversations, messages grouped by
 /// author with their picture, `ui/chat/aurora.rs`), its compact variant (one
@@ -977,6 +992,12 @@ pub struct Settings {
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
+    /// Which buttons the windows' title bars show, for every window and for
+    /// one kind of window (Preferences › Layout › Window title bars, and the
+    /// title bar's right-click menu; `ui::widgets::title_buttons`). Empty:
+    /// every button shown, as in Firestorm, whose FSHideHelpButtons (off)
+    /// hides the help button alone. The close cross is never hidden.
+    pub title_buttons: crate::ui::widgets::title_buttons::TitleButtons,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -1164,6 +1185,11 @@ pub struct Settings {
     /// The same row with the Legacy chat style: off, as the Legacy Viewer's
     /// row starts closed behind its arrow (the human's choice, 2026-11-09).
     pub show_recent_emojis_legacy: bool,
+    /// What shows and hides that row from the chat bar and both
+    /// Conversations composers: a right click on their emoji button (the
+    /// default), their arrow, or neither (Preferences > Chat, both chat
+    /// styles; `RecentEmojisToggle`).
+    pub recent_emojis_toggle: RecentEmojisToggle,
     /// Our own objects' script errors in the nearby chat, with a red
     /// warning sign, instead of opening the Script debug window, which
     /// still keeps them (ShowScriptErrorsLocation 0; on, the human's choice
@@ -1182,6 +1208,17 @@ pub struct Settings {
     /// Preferences > Chat). An Aurora option; the Legacy Viewer always groups
     /// emotes.
     pub group_emotes: bool,
+    /// The username beside the sender's display name on the message lines
+    /// of the nearby chat and every conversation, in every chat style
+    /// (Preferences › Chat), and in the other names chat paints
+    /// (`World::chat_name`). Off, they show the display name alone;
+    /// the name tags and a conversation's top bar keep it, as Avatars ›
+    /// Names says. An Aurora option, off by default (the human's decision of
+    /// 2026-12-03: shorter headers): Firestorm has no such switch, its chat
+    /// header follows the name tags' NameTagShowUsernames alone, on by
+    /// default (FSChatHistoryHeader, fschathistory.cpp). A settings file
+    /// without the key takes the default, so an update hides them too.
+    pub chat_show_usernames: bool,
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
@@ -2832,6 +2869,7 @@ impl Default for Settings {
             windows_stop_left: false,
             windows_stop_right: false,
             windows_stop_bottom: false,
+            title_buttons: Default::default(),
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -2920,11 +2958,13 @@ impl Default for Settings {
             show_chat_channel: false,
             show_recent_emojis: false,
             show_recent_emojis_legacy: false,
+            recent_emojis_toggle: RecentEmojisToggle::RightClick,
             script_errors_in_chat: true,
             script_errors_to_channel: false,
             script_errors_channel: 1,
             compact_automated_chat: false,
             group_emotes: false,
+            chat_show_usernames: false,
             compact_im_system_lines: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
@@ -6042,6 +6082,33 @@ mod tests {
         // (favourites are always there): it loads, the switch is dropped
         let kept: Settings = serde_json::from_str(r#"{"favorite_emojis":true}"#).expect("a profile with the removed switch");
         assert!(!serde_json::to_string(&kept).expect("serialize").contains("favorite_emojis"));
+    }
+
+    /// The recent emojis' row is turned by a right click on the emoji
+    /// button by default, for a profile saved before the choice too, and
+    /// each choice survives a reload.
+    #[test]
+    fn the_right_click_is_the_default_toggle_of_recent_emojis_and_each_choice_survives_reload() {
+        assert_eq!(
+            Settings::default().recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "the right click by default"
+        );
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert_eq!(
+            old.recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "a profile from before the choice too"
+        );
+        for toggle in [RecentEmojisToggle::Arrow, RecentEmojisToggle::Off, RecentEmojisToggle::RightClick] {
+            let original = Settings {
+                recent_emojis_toggle: toggle,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
+            let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
+            assert_eq!(loaded.sanitized().recent_emojis_toggle, toggle);
+        }
     }
 
     /// The arrow beside the emoji buttons turns the switch of the chat style

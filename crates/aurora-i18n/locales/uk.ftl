@@ -2075,7 +2075,6 @@ keybinds-numpad-2 = + (цифровий блок)
 keybinds-numpad-3 = - (цифровий блок)
 ui-land-dialogs-select = - Виберіть -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit потребує значення від 1 до 500
-cli-login-requires-three-values = --login потребує імені, прізвища та пароля
 cli-unknown-grid = Невідомий грід для --grid: { $grid } (agni, aditi, назва збереженого гріда або URI входу)
 keybinds-numpad-4 = . (цифровий блок)
 keybinds-numpad-5 = / (цифровий блок)
@@ -3576,8 +3575,6 @@ common-debug = Налагодження
 world-mod-requesting-teleport = Запит телепорту…
 common-request-teleport = Попросити телепорт
 ui-contacts-ask-to-teleport-you = { "Попросити " }{ $value0 }{ " телепортувати вас?" }
-ui-contacts-message-hint = Повідомлення (необов'язково)
-ui-contacts-enter-to-confirm = Натисніть Enter, щоб підтвердити
 ui-contacts-offer-teleport-to = { "Запропонувати " }{ $value0 }{ " телепорт до вашого місця з таким повідомленням?" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] Запропонувати { $count } мешканцю телепорт до вашого місця з таким повідомленням?
@@ -7092,7 +7089,6 @@ ui-options-mouse = Миша
 keybinds-mouse-back = Миша: назад
 keybinds-mouse-forward = Миша: вперед
 keybinds-mouse = { "Миша " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Під іменем на іменних табличках, поруч із ним у чаті
 ui-options-below-the-name-from-green-to-red-based-on = Під іменем, від зеленого до червоного залежно від ліміту складності (як у класичному переглядачі)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Під іменем, від зеленого до червоного залежно від ліміту складності (як у класичному переглядачі); сірим для вас самих
 common-subdivide = Поділити
@@ -9461,7 +9457,6 @@ hud-move-locked = Заблокувати швидке переміщення
 hud-local-scale-reset = Скинути до 100 %
 hud-local-scale-forget = Забути збережений розмір
 hud-local-scale-help = Утримуйте клавішу HUD: перетягування лівою кнопкою переміщує, коліщатко змінює розмір, Shift зменшує крок. Розмір зберігається на цьому комп'ютері за назвою й автором, для цього облікового запису. Під час редагування HUD коліщатко без цієї клавіші масштабує вигляд усіх HUD.
-cli-help = { "Aurora Viewer\u000A\u000AВикористання: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                            [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Назва цього вікна (\"Aurora Viewer <version> - <text>\") і його журналу\u000A                   (aurora-<text>.log, у демонстрації — aurora-demo-<text>.log)\u000A  --fps-limit <fps>  Обмежити частоту кадрів цього процесу (1–500 FPS) без збереження налаштувань\u000A  --language <code>  Мова інтерфейсу для цього запуску (" }{ $languages }{ ")\u000A  --grid <name>    Запуск в agni, aditi, збереженому гріді або за URI входу (також --loginuri <uri>)\u000A  --login <first> <last> <password>  Одразу увійти в цей обліковий запис\u000A  <slurl>, --url <slurl>  Почати в цьому місці; аргументи після нього не читаються.\u000A                   Якщо переглядач уже запущено, посилання отримує він\u000A  --vr             Увімкнути VR, щойно з'явиться світ (гарнітуру підключено)\u000A  -V, --version   Показати версію збірки без запуску переглядача\u000A  --uninstall      Вилучити те, що Aurora зареєструвала поза своїми папками (обробник посилань,\u000A                   сховище облікових даних, доповнення Blender), вивести це й залишені папки,\u000A                   потім вийти\u000A  -h, --help       Показати цю довідку\u000A\u000AТестові режими задаються змінними середовища (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Aдив. README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Медіа Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Натиснуто!'\" style='font-size:48px;padding:10px 40px'>Натиснути</button><br><input placeholder='Введіть текст' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Кінотеатр на площі</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Кінотеатр</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Сусідня ділянка</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>По сусідству</h1></body></html>" }
@@ -14828,7 +14823,6 @@ wearable-not-worn = Вдягніть цей предмет, перш ніж йо
 wearable-changed = Цей предмет зовнішності змінився або більше не вдягнутий. Відкрийте його знову, щоб редагувати.
 wearable-error = Не вдалося прочитати або зберегти цей ресурс зовнішності.
 wearable-readonly = Цей предмет не можна змінювати.
-wearable-texture-inventory = Виберіть текстуру зі свого інвентаря.
 wearable-local-preview = Під час збереження посилання на локальні текстури зберігаються, а зображення не вивантажуються.
 wearable-loading = Завантаження предмета зовнішності…
 wearable-saving = Збереження…
@@ -15350,7 +15344,6 @@ ui-weather-northern-lights-direction-tip = Де стоїть сяйво, як н
 ui-weather-northern-lights-height = Висота
 ui-weather-northern-lights-height-tip = На якій висоті видно його нижній край: низько над обрієм або високо над головою
 ui-weather-northern-lights-colours = Кольори
-ui-weather-northern-lights-colours-tip = Повністю зелене, або зелене під фіолетовим, або під червоним, як у сильну бурю
 ui-weather-northern-lights-green = Зелений
 ui-weather-northern-lights-violet = Фіолетовий
 ui-weather-northern-lights-red = Червоний
