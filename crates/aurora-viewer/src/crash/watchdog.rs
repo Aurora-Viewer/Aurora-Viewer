@@ -83,6 +83,12 @@ pub struct State {
     /// ([`EFFECT_WORDS`]) with a number where they have a level, comma
     /// separated: `shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100`.
     pub effects: String,
+    /// Every option of Preferences › Graphics, as fixed words
+    /// ([`OPTION_WORDS`]): a switch's word when it is on, a level or an
+    /// amount as its word and a number (a fraction in hundredths), the
+    /// options under a switch only when it is on. Kept apart from
+    /// [`State::effects`], whose words the risk factors read.
+    pub options: String,
     /// `focused`, `background`, `minimized` or `occluded`.
     pub window_state: &'static str,
     /// The latest GPU frame time measured, the longest one of the last
@@ -162,6 +168,147 @@ pub const EFFECT_WORDS: &[&str] = &[
     "vr",
 ];
 
+/// The words of [`State::options`], before an optional number, grouped by
+/// the sections of Preferences › Graphics (`options` in app/crash_state.rs).
+pub const OPTION_WORDS: &[&str] = &[
+    // Environment
+    "sky-time",
+    "sky-fade",
+    "night-legacy",
+    "night-clock",
+    "night-gain",
+    "milky-way",
+    "sky-ambient",
+    "sun-rays",
+    "sun-rays-strength",
+    "curvature",
+    "planet-km",
+    "env-persist",
+    // Ray tracing
+    "rt",
+    "rt-quality",
+    "rt-sun-soft",
+    "rt-lights",
+    "rt-lamp-soft",
+    "rt-lamps",
+    "rt-indirect",
+    "rt-gi-probes",
+    "rt-reflections",
+    // Anti-aliasing, graphics card, frames per second, parcels
+    "aa",
+    "dlss",
+    "overlays",
+    "scale-auto",
+    "scale",
+    "vsync",
+    "fullscreen",
+    "fps-cap",
+    "bg-fps-cap",
+    "bg-gpu-pause",
+    "gpu-recovery",
+    "gaming-leave-focus",
+    "parcels",
+    "parcels-same-owner",
+    "parcels-same-group",
+    // Quality
+    "weather",
+    "draw",
+    "draw-stepping",
+    "lod",
+    "tree-lod",
+    "particles",
+    "attached-particles",
+    "occlusion",
+    "tex-auto",
+    "tex-mb",
+    "aniso",
+    "max-tex",
+    "avatars",
+    "complexity",
+    "attach-area",
+    "complexity-notice",
+    "loading-avatars",
+    "avatar-cache",
+    "complexity-mode",
+    "avatar-physics",
+    "physics-detail",
+    "photo-quality",
+    "photo-quality-crash-off",
+    // Light
+    "lights",
+    "others-lights",
+    "shadows",
+    "projector-shadows",
+    "projector-limit",
+    "contact-shadows",
+    "soft-shadows",
+    "shadow-soft",
+    "shadow-intensity",
+    "ssao",
+    "ao-method",
+    "gtao",
+    "indirect-light",
+    "indirect-intensity",
+    "exposure",
+    "glow",
+    "bloom",
+    "bloom-strength",
+    // Reflections and water
+    "water-reflections",
+    "mirrors",
+    "ssr",
+    "normals",
+    "probes",
+    "probe-count",
+    "probe-range",
+    "water-fx",
+    "water-fx-quality",
+    "water-waves",
+    "water-absorption",
+    "water-fresnel",
+    "water-shore-foam",
+    "water-wet-ground",
+    "water-contact-foam",
+    "water-crest-foam",
+    "water-ripples",
+    "water-caustics",
+    "water-splashes",
+    "water-bubbles",
+    // Image
+    "specular-aa",
+    "blend",
+    "fsr-quality",
+    "dlss-model",
+    "dlss-rr",
+    "dlss-rr-model",
+    "dlss-fg",
+    "reflex",
+    "fsr-sharpness",
+    "fsr-fg",
+    "hdr",
+    "tonemapper",
+    "tonemap-mix",
+    "sharpen",
+    // Motion blur, world look, depth of field
+    "motion-blur",
+    "motion-blur-strength",
+    "world-look",
+    "dof",
+    "dof-edit",
+    "dof-focus",
+    "dof-focus-point",
+    "dof-f",
+    "dof-focal",
+    "dof-fov",
+    "dof-coc",
+    "dof-transition",
+    "dof-quality",
+    // Not an option: the draw lists built on the CPU (no
+    // MULTI_DRAW_INDIRECT_COUNT, AURORA_CPU_CULL, or a scene past the GPU
+    // tables)
+    "cull-cpu",
+];
+
 /// The names `window_state` takes.
 pub const WINDOW_STATES: &[&str] = &["focused", "background", "minimized", "occluded"];
 
@@ -186,6 +333,9 @@ impl State {
         let _ = writeln!(out, "swapchain_10s={}", self.swapchain_10s);
         if !self.effects.is_empty() {
             let _ = writeln!(out, "effects={}", self.effects);
+        }
+        if !self.options.is_empty() {
+            let _ = writeln!(out, "options={}", self.options);
         }
         if !self.window_state.is_empty() {
             let _ = writeln!(out, "window_state={}", self.window_state);

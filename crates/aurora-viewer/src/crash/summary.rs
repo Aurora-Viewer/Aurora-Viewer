@@ -567,6 +567,7 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("swapchain_10s", "Swapchain recreations in 10 s (up to a GPU loss)"),
     ("window_state", "Window state"),
     ("effects", "Effects on (graphics switches)"),
+    ("options", "Graphics options (switches on, levels; fractions in hundredths)"),
     ("gpu_ms", "Last GPU frame time (ms)"),
     ("gpu_peak_ms", "Longest GPU frame in 10 s (ms, up to a GPU loss)"),
     ("gpu_peak_pass", "Heaviest pass of that frame"),
@@ -912,9 +913,10 @@ fn gpu_operation(text: &str) -> Option<&str> {
 
 /// A state value as the watchdog writes it: a number (a `-` before it for
 /// a headroom gone negative), numbers joined by `/` or `x`, a list of the
-/// effect words, or one of the fixed names; anything else is not published.
+/// effect words or of the option words, or one of the fixed names; anything
+/// else is not published.
 pub(crate) fn state_value(value: &str) -> Option<String> {
-    use super::watchdog::{EFFECT_WORDS, WINDOW_STATES};
+    use super::watchdog::{EFFECT_WORDS, OPTION_WORDS, WINDOW_STATES};
     let names = [
         "yes",
         "no",
@@ -949,13 +951,18 @@ pub(crate) fn state_value(value: &str) -> Option<String> {
         let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
         EFFECT_WORDS.contains(&word) && token.len() <= 24
     };
+    let option = |token: &str| {
+        let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
+        OPTION_WORDS.contains(&word) && token.len() <= 32
+    };
     let ok = names.contains(&value)
         || screens.contains(&value)
         || passes.contains(&value)
         || WINDOW_STATES.contains(&value)
         || numeric(value)
         || (value.contains(['/', 'x']) && value.split(['/', 'x']).count() <= 3 && value.split(['/', 'x']).all(numeric))
-        || (value.len() <= 400 && value.split(',').all(effect));
+        || (value.len() <= 400 && value.split(',').all(effect))
+        || (value.len() <= 2000 && value.split(',').all(option));
     ok.then(|| value.to_owned())
 }
 
