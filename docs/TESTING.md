@@ -12051,8 +12051,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   location bar do on Enter) and teleports when it exists, or opens
   Destinations on the text when it does not (the demo grid answers nothing:
   Destinations opens at once); Escape closes. Typing reads only what the
-  viewer already holds: nothing is asked while typing. When no region
-  matches, the last row "Find regions named …" asks the grid once. Search's "All" lists the same places first, above
+  viewer already holds: nothing is asked while typing. When the text is
+  not exactly a known region, the row "Find regions named …" asks the grid
+  once (MapNameRequest finds the regions starting like it). Search's "All" lists the same places first, above
   the directories. Destinations filters the crowd (busy 20+, quiet 5 or fewer), sorts the
   nearest first and shows the places listed on the world map ("On the
   map"); a sentence or a theme is read with a small dictionary ("japanische
