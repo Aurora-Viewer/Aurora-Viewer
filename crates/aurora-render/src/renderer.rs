@@ -5298,7 +5298,7 @@ impl Backend {
             float_tex(32),
             // what each pixel's reflection sees of the place (rt_gi.wgsl
             // `cs_gi_filter`, common.wgsl `screen_open`)
-            float_tex(37),
+            float_tex(38),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -8197,7 +8197,7 @@ impl Backend {
                     // `cs_gi_filter`, common.wgsl `screen_open`; main view
                     // only: any texture elsewhere, never read)
                     wgpu::BindGroupEntry {
-                        binding: 37,
+                        binding: 38,
                         resource: wgpu::BindingResource::TextureView(t.rt.as_ref().and_then(|r| r.gi.as_ref()).map_or(open, |g| &g.open)),
                     },
                     // the fog volume (main view only: the others take the

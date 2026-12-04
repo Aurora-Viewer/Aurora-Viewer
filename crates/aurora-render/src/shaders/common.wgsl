@@ -383,7 +383,7 @@ const PALETTE_STRIDE: u32 = 261u;
 @group(0) @binding(32) var gi_open_tex: texture_2d<f32>;
 // What each pixel's reflection sees of the place, at the screen's size
 // (rt_gi.wgsl `cs_gi_filter`; `screen_open`).
-@group(0) @binding(37) var gi_reflection_open_tex: texture_2d<f32>;
+@group(0) @binding(38) var gi_reflection_open_tex: texture_2d<f32>;
 
 // Reflection probes (probes.rs, reflectionProbeF.glsl).
 // The probes of the frame's list at most (probes::MAX_PROBES).
