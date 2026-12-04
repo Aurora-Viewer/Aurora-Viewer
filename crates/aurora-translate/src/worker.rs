@@ -77,7 +77,7 @@ pub enum Status {
     Loading,
     Ready,
     /// The model could not be loaded, or stopped: tried again once the
-    /// configuration changes.
+    /// configuration changes, or after [`Translator::retry`].
     Error(String),
 }
 
@@ -170,6 +170,9 @@ impl Queue {
 struct State {
     queue: Queue,
     config: Option<Config>,
+    /// Counts [`Translator::retry`]: a load that failed at an earlier count
+    /// is tried again.
+    attempt: u64,
     status: Status,
     /// The request being translated.
     current: Option<u64>,
@@ -212,6 +215,7 @@ impl Translator {
             state: Mutex::new(State {
                 queue: Queue::default(),
                 config: None,
+                attempt: 0,
                 status: Status::Off,
                 current: None,
                 shutdown: false,
@@ -250,6 +254,17 @@ impl Translator {
         }
         drop(s);
         self.shared.changed.notify_all();
+    }
+
+    /// Tries the configured model again at the next request, after a load
+    /// that failed (the same file picked again, perhaps replaced or no
+    /// longer locked). A model loaded or not tried yet stays as it is.
+    pub fn retry(&self) {
+        let mut s = self.shared.lock();
+        s.attempt = s.attempt.wrapping_add(1);
+        if s.config.is_some() && matches!(s.status, Status::Error(_)) {
+            s.status = Status::Idle;
+        }
     }
 
     /// Asks for a translation; its answer comes through [`Translator::poll`].
@@ -347,13 +362,15 @@ fn load(config: &Config) -> Result<Loaded, String> {
 enum Job {
     Exit,
     Unload,
-    Run(Request, Config),
+    /// A request, the configuration and the retry count it runs with.
+    Run(Request, Config, u64),
 }
 
 fn run(shared: &Shared, events: &mpsc::Sender<Event>) {
     let mut loaded: Option<Loaded> = None;
-    // the configuration whose load failed, and why: not tried again
-    let mut failed: Option<(Config, String)> = None;
+    // the configuration whose load failed, at which retry count, and why:
+    // not tried again before the next `Translator::retry`
+    let mut failed: Option<Failed> = None;
     let send = |event: Event| {
         events.send(event).ok();
         (shared.wake)();
@@ -372,7 +389,7 @@ fn run(shared: &Shared, events: &mpsc::Sender<Event>) {
                     && let Some(r) = s.queue.pop()
                 {
                     s.current = Some(r.id);
-                    break Job::Run(r, config);
+                    break Job::Run(r, config, s.attempt);
                 }
                 s = shared.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
@@ -384,8 +401,8 @@ fn run(shared: &Shared, events: &mpsc::Sender<Event>) {
                 (shared.trim)();
                 send(Event::Unloaded);
             }
-            Job::Run(r, config) => {
-                let outcome = translate(shared, &mut loaded, &mut failed, &r, config, &send);
+            Job::Run(r, config, attempt) => {
+                let outcome = translate(shared, &mut loaded, &mut failed, &r, (config, attempt), &send);
                 {
                     let mut s = shared.lock();
                     s.current = None;
@@ -416,19 +433,26 @@ fn set_status(shared: &Shared, config: &Config, status: Status) {
     }
 }
 
+/// A load that failed: its configuration, the retry count, and why.
+struct Failed {
+    config: Config,
+    attempt: u64,
+    why: String,
+}
+
 /// Loads the model if needed, then translates one request.
 fn translate(
     shared: &Shared,
     loaded: &mut Option<Loaded>,
-    failed: &mut Option<(Config, String)>,
+    failed: &mut Option<Failed>,
     r: &Request,
-    config: Config,
+    (config, attempt): (Config, u64),
     send: &dyn Fn(Event),
 ) -> (Outcome, Option<Timing>) {
     if loaded.is_none() {
-        if let Some((same, why)) = failed.as_ref().filter(|(c, _)| *c == config) {
-            set_status(shared, same, Status::Error(why.clone()));
-            return (Outcome::Failed(why.clone()), None);
+        if let Some(same) = failed.as_ref().filter(|f| f.config == config && f.attempt == attempt) {
+            set_status(shared, &same.config, Status::Error(same.why.clone()));
+            return (Outcome::Failed(same.why.clone()), None);
         }
         set_status(shared, &config, Status::Loading);
         (shared.wake)();
@@ -446,7 +470,11 @@ fn translate(
             }
             Err(why) => {
                 set_status(shared, &config, Status::Error(why.clone()));
-                *failed = Some((config, why.clone()));
+                *failed = Some(Failed {
+                    config,
+                    attempt,
+                    why: why.clone(),
+                });
                 return (Outcome::Failed(why), None);
             }
         }
@@ -481,7 +509,11 @@ fn translate(
             let why = "the model stopped on an internal error".to_owned();
             *loaded = None;
             set_status(shared, &config, Status::Error(why.clone()));
-            *failed = Some((config, why.clone()));
+            *failed = Some(Failed {
+                config,
+                attempt,
+                why: why.clone(),
+            });
             (Outcome::Failed(why), None)
         }
     }
@@ -595,5 +627,59 @@ mod tests {
         assert!(matches!(t.status(), Status::Error(_)), "{:?}", t.status());
         t.configure(None);
         assert_eq!(t.status(), Status::Off);
+    }
+
+    /// A load that failed is not tried again for each line, but is after
+    /// `retry` (the same file picked again): a file put at the missing path
+    /// meanwhile fails for another reason, which the retry reports.
+    #[test]
+    fn a_failed_load_is_tried_again_after_retry() {
+        let t = Translator::start(|| {}, || {}).expect("worker");
+        let next_failure = || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until {
+                for e in t.poll() {
+                    if let Event::Done { outcome, .. } = e {
+                        return outcome;
+                    }
+                }
+                std::thread::yield_now();
+            }
+            panic!("no answer");
+        };
+        let dir = std::env::temp_dir().join(format!("aurora-translate-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let model = dir.join("model.gguf");
+        std::fs::remove_file(&model).ok();
+        t.configure(Some(Config {
+            model: model.clone(),
+            tokenizer: None,
+        }));
+        t.submit(req(1, Kind::Outgoing));
+        let Outcome::Failed(missing) = next_failure() else {
+            panic!("a missing model fails");
+        };
+        assert_eq!(t.status(), Status::Error(missing.clone()));
+
+        // the file comes, but the failure is remembered
+        std::fs::write(&model, b"not a model").expect("test file");
+        t.submit(req(2, Kind::Outgoing));
+        assert_eq!(next_failure(), Outcome::Failed(missing.clone()));
+
+        // picked again: the status leaves the error, the next line loads it
+        t.retry();
+        assert_eq!(t.status(), Status::Idle);
+        t.submit(req(3, Kind::Outgoing));
+        let Outcome::Failed(unreadable) = next_failure() else {
+            panic!("a file that is no model fails");
+        };
+        assert_ne!(unreadable, missing, "the load was tried again");
+        assert_eq!(t.status(), Status::Error(unreadable));
+
+        // a retry with no model configured changes nothing
+        t.configure(None);
+        t.retry();
+        assert_eq!(t.status(), Status::Off);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
