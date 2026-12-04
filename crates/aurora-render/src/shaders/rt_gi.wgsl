@@ -1739,9 +1739,14 @@ fn gi_sky_pixel(id: vec3<u32>) -> u32 {
             let truth = view == DIAG_SKY_REFERENCE
                 || (view == DIAG_SKY_SPLIT && f32(pixel.x) >= params.screen.x * 0.5);
             let past = sky_kept(pixel, back, pos, dist, flat, n, truth);
-            // with no history at all (a photo, a new size), as many rays as
-            // the light's, the pass's own
-            let fresh = truth || params.mode.w < 0.5;
+            // With no history (a photo, a new size, and each pixel a moving
+            // view uncovers: what comes in at the screen's edge, what stood
+            // behind an avatar, the side of a body the view turns to), as
+            // many rays as the light's, the pass's own. One ray a frame
+            // left such a pixel black or white, and the pixels uncovered
+            // with it too: splotches over the skin of an avatar the view
+            // turns around, for the half second their history took.
+            let fresh = truth || params.mode.w < 0.5 || past.count < 0.5;
             let origin = ray_origin(pos, flat, dist);
             let rays = select(1u, RESET_RAYS, fresh);
             var seen = 0.0;
