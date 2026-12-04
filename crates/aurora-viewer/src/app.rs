@@ -5210,7 +5210,8 @@ impl App {
                 if !openid_url.is_empty() && !openid_token.is_empty() {
                     self.media.openid.start(
                         self.net.runtime(),
-                        self.net.caps_http(),
+                        // a web host named by the login, not a capability
+                        self.net.web_http(),
                         openid_url.to_owned(),
                         openid_token.to_owned(),
                     );
@@ -11565,7 +11566,8 @@ impl App {
             // the region's map-server-url (a Hypergrid visit shows the
             // visited grid's tiles), else the login's, else MapServerURL
             let url = crate::grids::map_server(self.world.opensim_extras(), l.raw["map-server-url"].as_str());
-            self.map_tiles.configure(url, self.net.runtime(), self.net.caps_http());
+            // a web host (the map server), not a capability
+            self.map_tiles.configure(url, self.net.runtime(), self.net.web_http());
         }
         self.map_tiles.update(&self.egui_ctx);
         if self.demo && std::env::var_os("AURORA_DEMO_BAN").is_some() {
@@ -13498,7 +13500,11 @@ impl App {
                     agent_speed: self.world.agent.velocity.length(),
                     window_focused: effective_window_state(self.in_front(), false, self.vr_camera.is_some()).0,
                     gaming_mode: self.gaming_mode.on,
-                    net: (!self.demo).then(|| (self.net.runtime(), self.net.caps_http())),
+                    net: (!self.demo).then(|| crate::media::MediaNet {
+                        rt: self.net.runtime(),
+                        caps_http: self.net.caps_http(),
+                        web_http: self.net.web_http(),
+                    }),
                     cache_dir: &cache_dir,
                     language: aurora_i18n::grid_language(),
                 };

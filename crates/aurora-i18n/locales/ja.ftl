@@ -16944,6 +16944,13 @@ ui-options-proxy-direct-media-warning = メディアはプロキシを迂回し�
 ui-options-proxy-direct-media-confirm-title = プロキシを使わずにメディアを再生しますか？
 ui-options-proxy-direct-media-confirm-text = 動画と、HTTP プロキシの対象外の Web ページはプロキシを経由しません。このコンピュータから直接接続するため、区画やオブジェクトのメディアを設定した人に実際の IP アドレスが見えます。その他の通信はすべてプロキシを経由したままです。変更はビューアの再起動後に有効になります。
 ui-options-proxy-direct-media-confirm = メディアを直接再生する
+ui-options-proxy-extra-ca = 追加のシミュレーター認証局
+ui-options-proxy-extra-ca-help = このコンピュータ上の補助プログラム（シミュレーターの暗号化された通信を読み取るローカルプロキシなど）が、シミュレーターへの接続（ケイパビリティ（ボイスの準備と信号の送受信を含む）、イベントキュー、アセットのダウンロード、Auroraブリッジ、リリースノート）専用に追加した認証局です。それぞれ、証明書が有効なホスト名と完全に一致する場合にのみ信頼されます。ログイン、マップのタイル、Web ページ、メディア、ボイスの音声、音声ストリームでは使われません。削除は次回の起動時に反映されます。このような認証局を持つ者は、これらの接続を読み取り、変更できます。追加したプログラムに心当たりがない場合は削除してください。
+ui-options-proxy-extra-ca-fingerprint = ＳＨＡ－２５６：{ $fingerprint }
+ui-options-proxy-extra-ca-no-name = （名前なし）
+ui-options-proxy-extra-ca-unreadable = （名前を読み取れません）
+ui-options-proxy-extra-ca-refused = { $count }件のエントリは使用できないため無視されます
+ui-options-proxy-extra-ca-remove = すべて削除
 
 game-control-title = ゲームコントロール
 game-control-about = モードごとにゲームコントローラーの入力をアクションに割り当て、リージョンのスクリプトに送信します。
