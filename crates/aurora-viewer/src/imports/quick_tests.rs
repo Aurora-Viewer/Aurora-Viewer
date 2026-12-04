@@ -105,47 +105,22 @@ fn material(name: &str, side: u32) -> Entry {
     Entry::new(name.into(), Ok(source), Default::default())
 }
 
-fn sound(name: &str) -> Entry {
-    let source = Source::Sound(Arc::new(Sound {
-        source_channels: 1,
-        source_bits: Some(16),
-        mono: vec![0.0; 44100],
-    }));
-    Entry::new(name.into(), Ok(source), Default::default())
-}
-
 #[test]
-fn picked_images_open_their_preview_and_go_up_alone() {
+fn paid_files_ask_their_price_once_and_go_up_alone() {
     let mut f = fixture(10);
     // a texture already in the import list stays there, selected
     let listed = texture("listed.png", 16);
     let listed_id = listed.id;
     f.imports.entries.push(listed);
     let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
-    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
-    let (ids, shown) = f.imports.quick_preview().expect("preview");
     assert_eq!(
-        (ids.clone(), shown),
-        (picked.clone(), picked[0]),
-        "the files picked, the first shown"
+        f.ask(),
+        Some(Ask::Price {
+            count: 2,
+            cost: 20,
+            sound_pieces: None
+        })
     );
-    let cost = f
-        .imports
-        .quick_estimate(&ids, Choice::Texture, &f.prices, None)
-        .map(|estimate| estimate.cost);
-    assert_eq!(cost, Some(20), "the price of them all");
-    assert!(f.imports.entry_visible(picked[0]), "its picture is made");
-    assert!(!f.imports.entry_visible(picked[1]));
-    f.imports.quick_preview_step(1);
-    assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[1]));
-    f.imports.quick_preview_step(1);
-    assert_eq!(
-        f.imports.quick_preview().map(|(_, shown)| shown),
-        Some(picked[1]),
-        "stops at the last"
-    );
-    f.imports.quick_preview_step(-1);
-    assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[0]));
     assert!(!f.imports.busy(), "nothing sent before the answer");
     assert!(!f.imports.window_open(Choice::Texture), "no list");
     f.answer(Answer::Upload(None));
@@ -160,73 +135,56 @@ fn picked_images_open_their_preview_and_go_up_alone() {
 }
 
 #[test]
-fn free_images_still_open_their_preview() {
+fn free_files_go_up_at_once() {
     let mut f = fixture(0);
     f.pick(Choice::Texture, vec![texture("a.png", 16)]);
-    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }));
-    assert!(!f.imports.busy(), "nothing sent before Upload");
-    f.answer(Answer::Upload(None));
-    assert!(f.imports.busy());
+    assert_eq!(f.ask(), None);
+    assert!(f.imports.busy(), "sent without a question");
 }
 
 #[test]
-fn free_sounds_and_materials_go_up_at_once() {
-    for (choice, entry) in [(Choice::Sound, sound("bell.wav")), (Choice::Material, material("wood.gltf", 16))] {
-        let mut f = fixture(0);
-        f.pick(choice, vec![entry]);
-        assert_eq!(f.ask(), None);
-        assert!(f.imports.busy(), "sent without a question");
-    }
-}
-
-#[test]
-fn the_preview_price_follows_the_size_chosen() {
-    let mut f = fixture(10);
-    let picked = f.pick(Choice::Texture, vec![texture("big.png", 2048), texture("small.png", 16)]);
-    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
-    for (limit, maximum, cost) in [(ImageSizeLimit::Size1024, 1024, 20), (ImageSizeLimit::Size2048, 2048, 50)] {
-        let big = f.imports.entries.iter_mut().find(|entry| entry.name == "big").expect("big");
-        big.image_size_limit = limit;
-        big.sync_image_size(false);
-        let estimate = f.imports.quick_estimate(&picked, Choice::Texture, &f.prices, None);
-        assert_eq!(estimate.map(|estimate| estimate.cost), Some(cost));
+fn images_that_could_be_2048_ask_the_size_with_both_prices() {
+    for (large, maximum) in [(false, 1024), (true, 2048)] {
+        let mut f = fixture(10);
+        f.pick(Choice::Texture, vec![texture("big.png", 2048), texture("small.png", 16)]);
+        assert_eq!(
+            f.ask(),
+            Some(Ask::Size {
+                count: 2,
+                small: 20,
+                large: 50
+            })
+        );
+        f.answer(Answer::Upload(Some(large)));
+        assert!(f.imports.busy());
         let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
         assert_eq!(f.imports.options(big).max_width, maximum);
     }
-    f.answer(Answer::Upload(None));
-    assert!(f.imports.busy());
-    let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
-    assert_eq!(f.imports.options(big).max_width, 2048, "sent at the size chosen");
+    // free too: the size is still a question
+    let mut f = fixture(0);
+    f.pick(Choice::Texture, vec![texture("big.png", 2048)]);
+    assert_eq!(
+        f.ask(),
+        Some(Ask::Size {
+            count: 1,
+            small: 0,
+            large: 0
+        })
+    );
 }
 
 #[test]
-fn materials_that_could_be_2048_ask_the_size() {
-    for (large, maximum) in [(false, 1024), (true, 2048)] {
-        let mut f = fixture(10);
-        f.pick(Choice::Material, vec![material("wood.gltf", 2048)]);
-        assert!(matches!(f.ask(), Some(Ask::Size { count: 1, .. })));
-        f.answer(Answer::Upload(Some(large)));
-        assert!(f.imports.busy());
-        let wood = f.imports.entries.iter().find(|entry| entry.name == "wood").expect("wood");
-        assert_eq!(f.imports.options(wood).max_width, maximum);
-    }
-}
-
-#[test]
-fn free_images_open_their_preview_at_2048_when_the_settings_say_so() {
-    for (price, full_size) in [(0, true), (10, false)] {
+fn free_images_can_go_up_at_2048_without_the_question() {
+    for (price, asked) in [(0, false), (10, true)] {
         let mut f = fixture(price);
         f.prefs.quick_free_full_size = true;
         f.pick(Choice::Texture, vec![texture("big.png", 2048)]);
-        assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "price {price}");
-        assert!(!f.imports.busy());
-        let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
-        let expected = if full_size {
-            ImageSizeLimit::Size2048
-        } else {
-            ImageSizeLimit::Default
-        };
-        assert_eq!(big.image_size_limit, expected, "price {price}");
+        assert_eq!(f.ask().is_some(), asked, "price {price}");
+        assert_eq!(f.imports.busy(), !asked);
+        if !asked {
+            let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+            assert_eq!(f.imports.options(big).max_width, 2048);
+        }
     }
 }
 
@@ -355,8 +313,162 @@ fn quick_sound_piece_count_appears_with_the_price_and_insufficient_balance() {
 }
 
 #[test]
+fn a_balance_too_low_is_refused_before_anything_is_sent() {
+    let mut f = fixture(10);
+    f.world.balance = Some(5);
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert_eq!(
+        f.ask(),
+        Some(Ask::Price {
+            count: 1,
+            cost: 10,
+            sound_pieces: None
+        })
+    );
+    // the question's OK is greyed out; an answer all the same is refused
+    f.answer(Answer::Upload(None));
+    assert!(!f.imports.busy());
+    assert!(f.imports.quick.is_none());
+    assert!(f.imports.window_open(Choice::Texture), "the window says why");
+}
+
+#[test]
+fn the_quick_import_ends_once_its_files_are_uploaded() {
+    let mut f = fixture(0);
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert!(f.imports.quick.as_ref().is_some_and(|quick| quick.sent));
+    // uploaded: the queue retires it
+    f.imports.current = None;
+    f.imports.queue.clear();
+    for entry in f.imports.entries.iter_mut().filter(|entry| picked.contains(&entry.id)) {
+        entry.status = Status::Done(Uuid::new_v4());
+    }
+    f.frame();
+    assert!(f.imports.quick.is_none());
+    assert!(!f.imports.window_open(Choice::Texture));
+}
+
+// With the image preview (`Preferences::quick_preview`, off by default).
+
+#[test]
+fn picked_images_open_their_preview_when_the_settings_ask_for_it() {
+    assert!(!Preferences::default().quick_preview, "off by default");
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    // a texture already in the import list stays there, selected
+    let listed = texture("listed.png", 16);
+    let listed_id = listed.id;
+    f.imports.entries.push(listed);
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
+    let (ids, shown) = f.imports.quick_preview().expect("preview");
+    assert_eq!(
+        (ids.clone(), shown),
+        (picked.clone(), picked[0]),
+        "the files picked, the first shown"
+    );
+    let cost = f
+        .imports
+        .quick_estimate(&ids, Choice::Texture, &f.prices, None)
+        .map(|estimate| estimate.cost);
+    assert_eq!(cost, Some(20), "the price of them all");
+    assert!(f.imports.entry_visible(picked[0]), "its picture is made");
+    assert!(!f.imports.entry_visible(picked[1]));
+    f.imports.quick_preview_step(1);
+    assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[1]));
+    f.imports.quick_preview_step(1);
+    assert_eq!(
+        f.imports.quick_preview().map(|(_, shown)| shown),
+        Some(picked[1]),
+        "stops at the last"
+    );
+    f.imports.quick_preview_step(-1);
+    assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[0]));
+    assert!(!f.imports.busy(), "nothing sent before the answer");
+    assert!(!f.imports.window_open(Choice::Texture), "no list");
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy(), "sent");
+    let listed = f.imports.entries.iter().find(|entry| entry.id == listed_id).expect("listed");
+    assert!(listed.selected, "the list's own selection is kept");
+}
+
+#[test]
+fn free_images_open_the_preview_too_when_the_settings_ask_for_it() {
+    let mut f = fixture(0);
+    f.prefs.quick_preview = true;
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }));
+    assert!(!f.imports.busy(), "nothing sent before Upload");
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy());
+}
+
+#[test]
+fn the_preview_price_follows_the_size_chosen() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("big.png", 2048), texture("small.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }), "in place of the size question");
+    for (limit, maximum, cost) in [(ImageSizeLimit::Size1024, 1024, 20), (ImageSizeLimit::Size2048, 2048, 50)] {
+        let big = f.imports.entries.iter_mut().find(|entry| entry.name == "big").expect("big");
+        big.image_size_limit = limit;
+        big.sync_image_size(false);
+        let estimate = f.imports.quick_estimate(&picked, Choice::Texture, &f.prices, None);
+        assert_eq!(estimate.map(|estimate| estimate.cost), Some(cost));
+        let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+        assert_eq!(f.imports.options(big).max_width, maximum);
+    }
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy());
+    let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+    assert_eq!(f.imports.options(big).max_width, 2048, "sent at the size chosen");
+}
+
+#[test]
+fn free_images_open_the_preview_at_2048_when_both_settings_are_on() {
+    for (price, full_size) in [(0, true), (10, false)] {
+        let mut f = fixture(price);
+        f.prefs.quick_preview = true;
+        f.prefs.quick_free_full_size = true;
+        f.pick(Choice::Texture, vec![texture("big.png", 2048)]);
+        assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "price {price}");
+        assert!(!f.imports.busy());
+        let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+        let expected = if full_size {
+            ImageSizeLimit::Size2048
+        } else {
+            ImageSizeLimit::Default
+        };
+        assert_eq!(big.image_size_limit, expected, "price {price}");
+    }
+}
+
+#[test]
+fn the_preview_leaves_materials_and_sounds_as_they_are() {
+    let mut f = fixture(0);
+    f.prefs.quick_preview = true;
+    f.pick(Choice::Material, vec![material("wood.gltf", 16)]);
+    assert_eq!(f.ask(), None);
+    assert!(f.imports.busy(), "a free material still goes up at once");
+}
+
+#[test]
+fn a_balance_too_low_is_refused_in_the_preview_too() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    f.world.balance = Some(5);
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }));
+    // the preview's Upload is greyed out; an answer all the same is refused
+    f.answer(Answer::Upload(None));
+    assert!(!f.imports.busy());
+    assert!(f.imports.quick.is_none());
+}
+
+#[test]
 fn the_image_preview_shows_the_picture_size_and_price() {
     let mut f = fixture(10);
+    f.prefs.quick_preview = true;
     // the window reads the session's prices: the demo's are L$10 an image
     f.imports.demo_started = true;
     f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
@@ -391,34 +503,4 @@ fn the_image_preview_shows_the_picture_size_and_price() {
     ] {
         assert!(texts.contains(&label), "missing label: {label} in {texts:?}");
     }
-}
-
-#[test]
-fn a_balance_too_low_is_refused_before_anything_is_sent() {
-    let mut f = fixture(10);
-    f.world.balance = Some(5);
-    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
-    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }));
-    // the preview's Upload is greyed out; an answer all the same is refused
-    f.answer(Answer::Upload(None));
-    assert!(!f.imports.busy());
-    assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture), "the window says why");
-}
-
-#[test]
-fn the_quick_import_ends_once_its_files_are_uploaded() {
-    let mut f = fixture(0);
-    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
-    f.answer(Answer::Upload(None));
-    assert!(f.imports.quick.as_ref().is_some_and(|quick| quick.sent));
-    // uploaded: the queue retires it
-    f.imports.current = None;
-    f.imports.queue.clear();
-    for entry in f.imports.entries.iter_mut().filter(|entry| picked.contains(&entry.id)) {
-        entry.status = Status::Done(Uuid::new_v4());
-    }
-    f.frame();
-    assert!(f.imports.quick.is_none());
-    assert!(!f.imports.window_open(Choice::Texture));
 }

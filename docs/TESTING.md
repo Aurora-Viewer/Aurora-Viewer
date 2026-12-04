@@ -8005,13 +8005,16 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   paid flows (`texture`, `sound-confirm`…) still ask. The confirmation only
   shows for a free upload when it has destination folders to create, without
   a price line.
-- **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free`** runs the
-  toolbar's "Import textures" on two copies of the demo image, at L$10 each or
-  free: no import window opens, only the image preview (Firestorm's
-  LLFloaterImagePreview), even when free. It shows "Image 1 of 2" with the
-  arrows, the name and description, "Preview image as", the picture, the
-  upload size, then "Upload 2 images (L$20)" (L$0 when free) and Cancel.
-  Cancel takes the two files out of the queue; Upload sends them.
+- **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free|quick-texture-preview|quick-texture-preview-free`**
+  runs the toolbar's "Import textures" on two copies of the demo image, at
+  L$10 each or free (`-free`), with no import window. `quick-texture` asks
+  "Import 2 textures for L$20?" and `quick-texture-free` sends them at once,
+  as with the image preview setting off (its default). The `-preview` modes
+  turn that setting on for the launch, without saving it: the image preview
+  (Firestorm's LLFloaterImagePreview) opens, even when free, with "Image 1 of
+  2" and the arrows, the name and description, "Preview image as", the
+  picture, the upload size, then "Upload 2 images (L$20)" (L$0 when free) and
+  Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
 - **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-aurora|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed`**:

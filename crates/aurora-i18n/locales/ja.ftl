@@ -1293,22 +1293,30 @@ import-price-unavailable = 価格を取得できません。アップロード�
 import-insufficient-balance = このインポートには残高が足りません。
 import-upload-payment-title = アップロード
 import-upload-payment = アップロードにL$ { $cost }支払いました。
+import-quick-textures = { $count ->
+   *[other] テクスチャ{ $count }件をL$ { $cost }でインポートしますか？
+}
 import-quick-materials = { $count ->
    *[other] マテリアル{ $count }件をL$ { $cost }でインポートしますか？
 }
 import-quick-sounds = { $count ->
    *[other] サウンド{ $count }件をL$ { $cost }でインポートしますか？
 }
+import-quick-textures-size = { $count ->
+   *[other] 2048 × 2048でインポートできるテクスチャがあります（{ $count }件）。サイズを選んでください：
+}
 import-quick-materials-size = { $count ->
    *[other] 2048 × 2048でインポートできる画像を含むマテリアルがあります（{ $count }件）。サイズを選んでください：
 }
 import-quick-size-choice = { $size } px · L$ { $cost }
+import-quick-free-full-size = 無料の画像は確認せずに2048 × 2048で送信
+import-quick-free-full-size-help = 「テクスチャをインポート」と「マテリアルをインポート」で1024か2048かを尋ねるのは、L$がかかる場合だけになります。
+import-quick-preview = 「テクスチャをインポート」の前に画像のプレビューを表示
+import-quick-preview-help = 選んだ画像ごとに画像・名前・説明・アップロードサイズを表示し、無料でもアップロードかキャンセルを選びます。オフ：無料の画像はすぐに送信され、有料の画像は料金だけを確認します。
 import-quick-preview-position = 画像 { $index } / { $count }
 import-quick-preview-upload = { $count ->
    *[other] アップロード（{ $count }件・L$ { $cost }）
 }
-import-quick-free-2048 = 無料の画像は2048 × 2048で送信
-import-quick-free-2048-help = アップロードが無料のとき、「テクスチャをインポート」は2048 × 2048でプレビューを開き、「マテリアルをインポート」は確認せずに2048 × 2048で送信します。
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
 import-rejected = サーバーがインポートを拒否しました。下書きは保持されています。

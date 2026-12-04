@@ -9,8 +9,15 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
     ui.add_space(14.0);
     widgets::section_header(ui, p, "adjustments-filled", aurora_i18n::tr!("import-other-options"));
     checkbox(ui, p, &mut prefs.show_payment, aurora_i18n::tr!("import-show-payment"));
-    checkbox(ui, p, &mut prefs.quick_free_full_size, aurora_i18n::tr!("import-quick-free-2048"))
-        .on_hover_text(aurora_i18n::tr!("import-quick-free-2048-help"));
+    checkbox(
+        ui,
+        p,
+        &mut prefs.quick_free_full_size,
+        aurora_i18n::tr!("import-quick-free-full-size"),
+    )
+    .on_hover_text(aurora_i18n::tr!("import-quick-free-full-size-help"));
+    checkbox(ui, p, &mut prefs.quick_preview, aurora_i18n::tr!("import-quick-preview"))
+        .on_hover_text(aurora_i18n::tr!("import-quick-preview-help"));
 }
 
 pub(crate) fn defaults(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {

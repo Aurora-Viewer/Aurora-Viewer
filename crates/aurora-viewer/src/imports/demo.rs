@@ -152,7 +152,13 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     imports.open = true;
     imports.demo_mode = mode.clone();
     imports.choice = match mode.as_str() {
-        "texture" | "texture-free" | "destination" | "quick-texture" | "quick-texture-free" => Choice::Texture,
+        "texture"
+        | "texture-free"
+        | "destination"
+        | "quick-texture"
+        | "quick-texture-free"
+        | "quick-texture-preview"
+        | "quick-texture-preview-free" => Choice::Texture,
         "material"
         | "material-cube"
         | "material-aurora"

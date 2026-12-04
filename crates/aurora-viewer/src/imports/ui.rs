@@ -454,10 +454,10 @@ fn quick_question(
     let mut answer = None;
     let modal = widgets::Modal::new(egui::Id::unique("import_quick_question")).show(ctx, |ui| {
         ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
-        // textures have their preview instead
         let title = match choice {
             Choice::Material => aurora_i18n::tr!("toolbar-import-materials"),
-            _ => aurora_i18n::tr!("toolbar-import-sounds"),
+            Choice::Sound => aurora_i18n::tr!("toolbar-import-sounds"),
+            _ => aurora_i18n::tr!("toolbar-import-textures"),
         };
         widgets::section_header(ui, p, "file-upload-filled", title);
         let size = Vec2::new(0.0, 26.0);
@@ -466,7 +466,8 @@ fn quick_question(
             Ask::Price { count, cost, sound_pieces } => {
                 ui.label(match choice {
                     Choice::Material => aurora_i18n::tr!("import-quick-materials", count = count, cost = cost),
-                    _ => aurora_i18n::tr!("import-quick-sounds", count = count, cost = cost),
+                    Choice::Sound => aurora_i18n::tr!("import-quick-sounds", count = count, cost = cost),
+                    _ => aurora_i18n::tr!("import-quick-textures", count = count, cost = cost),
                 });
                 show_sound_pieces(ui, sound_pieces);
                 let short = !affordable(cost);
@@ -490,7 +491,10 @@ fn quick_question(
                 });
             }
             Ask::Size { count, small, large } => {
-                ui.label(aurora_i18n::tr!("import-quick-materials-size", count = count));
+                ui.label(match choice {
+                    Choice::Material => aurora_i18n::tr!("import-quick-materials-size", count = count),
+                    _ => aurora_i18n::tr!("import-quick-textures-size", count = count),
+                });
                 if !affordable(small) {
                     ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
                 }
@@ -526,7 +530,8 @@ fn quick_question(
     }
 }
 
-/// The quick texture import's preview, Firestorm's LLFloaterImagePreview
+/// The quick texture import's preview when the settings ask for it
+/// (`Preferences::quick_preview`), Firestorm's LLFloaterImagePreview
 /// (llfloaterimagepreview.cpp, floater_image_preview.xml), shown even for a
 /// free upload: the name and description, the "Preview image as" choice, the
 /// picture, its uploaded size, then Upload (L$N) and Cancel. Several images

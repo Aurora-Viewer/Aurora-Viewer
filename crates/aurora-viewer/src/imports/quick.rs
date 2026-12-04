@@ -11,22 +11,21 @@
 
 //! The toolbar's quick imports (human request, 2026-11-25): "Import
 //! textures", "Import materials" and "Import sounds" send the files picked
-//! without the import list.
+//! without the import list. A free upload starts at once, a paid one asks
+//! once with its price, and images that could go up at 2048 × 2048 ask the
+//! size with both prices, unless they are free and the settings send free
+//! images at 2048 (`Preferences::quick_free_full_size`). Cancelling empties the files picked from the
+//! queue. What cannot go up as it is (an error, a sound to cut, no price)
+//! opens its type's import window instead. The upload itself is the import
+//! window's (`start_confirmed`), in the Legacy Viewer's order and messages.
 //!
-//! Images always open their preview first (`Ask::Preview`, human request,
-//! 2026-12-03), as Firestorm's upload_image opens LLFloaterImagePreview
-//! (llviewermenufile.cpp, llfloaterimagepreview.cpp) even for a free upload:
+//! With `Preferences::quick_preview` (human request, 2026-12-03; off by
+//! default), "Import textures" opens the images' preview instead
+//! (`Ask::Preview`), free uploads too, as Firestorm's upload_image opens
+//! LLFloaterImagePreview (llviewermenufile.cpp, llfloaterimagepreview.cpp):
 //! the picture, its name and description, its uploaded size, then Upload
 //! (L$N) or Cancel. Free images that could go up at 2048 × 2048 start at 2048
-//! there when the settings say so (`Preferences::quick_free_full_size`).
-//!
-//! Materials and sounds go up at once when free and ask once with their
-//! price otherwise; materials whose images could go up at 2048 × 2048 ask the
-//! size with both prices, unless they are free and the settings send free
-//! images at 2048. Cancelling empties the files picked from the queue. What
-//! cannot go up as it is (an error, a sound to cut, no price) opens its type's
-//! import window instead. The upload itself is the import window's
-//! (`start_confirmed`), in Firestorm's order and messages.
+//! there when `quick_free_full_size` is on.
 
 use super::*;
 
@@ -251,7 +250,10 @@ impl Imports {
             return;
         }
         let count = ids.len();
-        if choice == Choice::Texture {
+        // the demo's `quick-texture-preview…` turn it on for one launch, the
+        // shared settings untouched
+        let preview = prefs.quick_preview || self.demo_mode.starts_with("quick-texture-preview");
+        if choice == Choice::Texture && preview {
             // free at 2048 too: the preview starts there when the settings say so
             if prefs.quick_free_full_size && entries().any(could_be_large) {
                 let saved: Vec<(Uuid, ImageSizeLimit)> = entries().map(|entry| (entry.id, entry.image_size_limit)).collect();
@@ -278,7 +280,7 @@ impl Imports {
             }
             return;
         }
-        let ask = if choice == Choice::Material && entries().any(could_be_large) {
+        let ask = if matches!(choice, Choice::Texture | Choice::Material) && entries().any(could_be_large) {
             let small = self.quick_estimate(&ids, choice, prices, Some(false)).map(|estimate| estimate.cost);
             let large = self.quick_estimate(&ids, choice, prices, Some(true)).map(|estimate| estimate.cost);
             match (small, large) {

@@ -1317,6 +1317,10 @@ import-price-unavailable = Price unavailable; log in before uploading.
 import-insufficient-balance = Your balance is insufficient for this import.
 import-upload-payment-title = Upload
 import-upload-payment = You paid L${ $cost } to upload.
+import-quick-textures = { $count ->
+    [one] Import 1 texture for L${ $cost }?
+   *[other] Import { $count } textures for L${ $cost }?
+}
 import-quick-materials = { $count ->
     [one] Import 1 material for L${ $cost }?
    *[other] Import { $count } materials for L${ $cost }?
@@ -1325,18 +1329,24 @@ import-quick-sounds = { $count ->
     [one] Import 1 sound for L${ $cost }?
    *[other] Import { $count } sounds for L${ $cost }?
 }
+import-quick-textures-size = { $count ->
+    [one] This texture can be imported at 2048 × 2048. Choose its size:
+   *[other] Some of these { $count } textures can be imported at 2048 × 2048. Choose their size:
+}
 import-quick-materials-size = { $count ->
     [one] This material has images that can be imported at 2048 × 2048. Choose their size:
    *[other] These { $count } materials have images that can be imported at 2048 × 2048. Choose their size:
 }
 import-quick-size-choice = { $size } px · L${ $cost }
+import-quick-free-full-size = Upload free images at 2048 × 2048 without asking
+import-quick-free-full-size-help = "Import textures" and "Import materials" then ask 1024 or 2048 only when the upload costs L$.
+import-quick-preview = Show an image preview before "Import textures" uploads
+import-quick-preview-help = Each pick opens its pictures, names, descriptions and upload size, then Upload or Cancel, even when the upload is free. Off: free images go up at once and paid ones ask only their price.
 import-quick-preview-position = Image { $index } of { $count }
 import-quick-preview-upload = { $count ->
     [one] Upload (L${ $cost })
    *[other] Upload { $count } images (L${ $cost })
 }
-import-quick-free-2048 = Upload free images at 2048 × 2048
-import-quick-free-2048-help = When the upload is free, "Import textures" opens its preview at 2048 × 2048 and "Import materials" sends them at 2048 × 2048 without asking.
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = This region does not provide the required upload service.
 import-rejected = The server refused the import. Your draft is preserved.
