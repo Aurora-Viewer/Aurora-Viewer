@@ -724,6 +724,16 @@ impl Service {
         }
     }
 
+    /// The same model file picked again in Preferences: a load that failed
+    /// is tried again with the next line (`Translator::retry`), and the file
+    /// is looked for anew.
+    pub fn retry_model(&mut self) {
+        self.file_check = None;
+        if let Some(t) = &self.translator {
+            t.retry();
+        }
+    }
+
     /// Whether the model file is there, asked again at most once a second.
     fn model_exists(&mut self, path: &std::path::Path) -> bool {
         match &self.file_check {
@@ -959,5 +969,22 @@ mod tests {
         assert_eq!(scan.take(Some(uuid::Uuid::from_u128(1)), &lines, clock).count(), 3);
         scan.stop();
         assert_eq!(scan.take(None, &lines, clock).count(), 0);
+    }
+
+    /// Picking the same file again looks for it at once, instead of
+    /// answering from the last second's look.
+    #[test]
+    fn picking_the_model_again_looks_for_the_file_anew() {
+        let dir = std::env::temp_dir().join(format!("aurora-translate-pick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let model = dir.join("model.gguf");
+        std::fs::remove_file(&model).ok();
+        let mut service = Service::default();
+        assert!(!service.model_exists(&model));
+        std::fs::write(&model, b"weights").expect("test file");
+        assert!(!service.model_exists(&model), "asked again within the second");
+        service.retry_model();
+        assert!(service.model_exists(&model));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
