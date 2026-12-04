@@ -1,7 +1,11 @@
 // Temporal anti-aliasing: reprojection through each pixel's motion (the
 // depth prepass's and the blended faces', motion_history.rs) or, for the
 // sky, the water and what did not move, through the camera;
-// 3x3 neighbourhood clamp.
+// 3x3 neighbourhood clamp. The frame's colour is the 3x3 pixels' weighed by
+// how near each one's jittered sample fell to the pixel's centre, and the
+// clamp reaches further where nothing moved: a highlight thinner than a
+// pixel, which only some of the jitter's positions sample, no longer comes
+// and goes with them.
 
 @group(0) @binding(0) var cur_tex: texture_2d<f32>;
 // the prepass's depth with the blended faces covered from 10 % drawn over
@@ -51,6 +55,24 @@ fn tm(c_in: vec3<f32>) -> vec3<f32> {
     return c / (1.0 + max(c.r, max(c.g, c.b)));
 }
 
+// How fast a pixel's weight falls with the square of its sample's distance
+// to the centre, in pixels: the Gaussian close to the Blackman-Harris
+// window a temporal anti-aliasing weighs a frame's samples with. A sample
+// that fell at the edge of its pixel says as much of the neighbour it
+// borders, and a line thinner than a pixel then weighs the same whichever
+// of the two the jitter put it in.
+const SAMPLE_FALLOFF: f32 = 2.29;
+// How far past the 3x3 pixels' own range the history may stand where the
+// pixel did not move, in their standard deviations. A line thinner than a
+// pixel is in the frame's samples at some of the jitter's positions only;
+// at the others the history that held it stood outside the range, was
+// brought into it and the line went out, to come back with the next sample
+// that met it (a polished rim against a dark body sparkled). The reach
+// grows with the contrast around the pixel alone, so a flat surface whose
+// light changed still drops its history at once, and it is none where the
+// pixel moved by half a pixel or more: what moves leaves no trail.
+const STILL_SIGMA: f32 = 3.0;
+
 fn itm(c: vec3<f32>) -> vec3<f32> {
     return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 }
@@ -65,14 +87,28 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
     let c = tm(cur.rgb);
     var mn = c;
     var mx = c;
+    var sum = vec3<f32>(0.0);
+    var squares = vec3<f32>(0.0);
+    var near = vec3<f32>(0.0);
+    var weight = 0.0;
+    // where the jitter put each pixel's sample, in pixels from its centre
+    // (`taa.motion.yz` is where it moved the image, in uv)
+    let jitter = taa.motion.yz * taa.params.zw;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let q = clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), size - vec2<i32>(1));
             let s = tm(textureLoad(cur_tex, q, 0).rgb);
             mn = min(mn, s);
             mx = max(mx, s);
+            sum += s;
+            squares += s * s;
+            let d = vec2<f32>(f32(dx), f32(dy)) - jitter;
+            let w = exp(-SAMPLE_FALLOFF * dot(d, d));
+            near += s * w;
+            weight += w;
         }
     }
+    let now = near / weight;
     if (taa.params.x > 0.5) {
         return vec4<f32>(itm(c), glow);
     }
@@ -103,7 +139,11 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
         return vec4<f32>(itm(c), glow);
     }
     var h = tm(textureSampleLevel(hist_tex, lin, puv, 0.0).rgb);
-    h = clamp(h, mn, mx);
-    let blended = mix(h, c, taa.params.y);
+    let mean = sum / 9.0;
+    let spread = sqrt(max(squares / 9.0 - mean * mean, vec3<f32>(0.0)));
+    let moved = length((puv - in.uv) * taa.params.zw);
+    let reach = spread * (STILL_SIGMA * (1.0 - clamp(moved * 2.0, 0.0, 1.0)));
+    h = clamp(h, min(mn, mean - reach), max(mx, mean + reach));
+    let blended = mix(h, now, taa.params.y);
     return vec4<f32>(itm(blended), glow);
 }
