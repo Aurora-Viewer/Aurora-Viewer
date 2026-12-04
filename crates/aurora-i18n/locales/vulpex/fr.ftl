@@ -531,3 +531,4 @@ vulpex-open-discord = Ouvrir Discord
 vulpex-login-version = Vulpex Viewer v{ $value0 }
 vulpex-login-enter-key = Entrée
 vulpex-login-keys-hint = pour se connecter   ·   ← →  un autre compte
+vulpex-login-keys-hint-add = pour ajouter un compte

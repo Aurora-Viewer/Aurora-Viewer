@@ -153,7 +153,8 @@ pub fn show(
         form.editing = true;
     }
     let first_account = form.accounts.is_empty();
-    if first_account {
+    // Vulpex: the wide stage opens the Add form from its plate (src/vulpex/login_stage.rs).
+    if first_account && !vulpex::wide(screen) {
         form.editing = true;
     }
     let visible: Vec<usize> = (0..form.accounts.len()).collect();
@@ -182,7 +183,7 @@ pub fn show(
         form.selection_shown_for = Some(current_key.clone());
     }
     // Vulpex: the wide account stage replaces the cards (src/vulpex/login_stage.rs).
-    if let Some(action) = vulpex::show(ui, p, icons, settings, form, info, progress, &layout, first_account, grids_open) {
+    if let Some(action) = vulpex::show(ui, p, icons, settings, form, info, progress, &layout, grids_open) {
         return action;
     }
     let card_width = layout.card_width;

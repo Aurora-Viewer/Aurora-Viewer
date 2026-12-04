@@ -498,3 +498,4 @@ vulpex-open-discord = Discordを開く
 vulpex-login-version = Vulpexビューア　v{ $value0 }
 vulpex-login-enter-key = Enter
 vulpex-login-keys-hint = でログイン　·　← →　で別のアカウント
+vulpex-login-keys-hint-add = でアカウントを追加

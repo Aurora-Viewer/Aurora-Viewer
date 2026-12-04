@@ -19,7 +19,7 @@ use super::*;
 use egui::Color32;
 
 /// Whether the window is wide enough for the stage (`Layout::host`).
-fn wide(screen: Rect) -> bool {
+pub(super) fn wide(screen: Rect) -> bool {
     screen.width() >= 1500.0 && screen.height() >= 800.0
 }
 
@@ -54,10 +54,9 @@ pub(super) fn show(
     info: &LoginInfo,
     progress: Option<(&str, f32)>,
     layout: &super::super::layout::Layout,
-    first_account: bool,
     grids_open: bool,
 ) -> Option<LoginAction> {
-    let stage = layout.host.filter(|_| !first_account)?;
+    let stage = layout.host?;
     let ctx = ui.ctx().clone();
     // The high-contrast palette keeps its own background behind its controls.
     if !p.high_contrast {
@@ -177,6 +176,12 @@ fn host(
     enter: bool,
 ) -> LoginAction {
     let mut action = LoginAction::None;
+    // With no account, any form opened on this stage (an answer of the grid,
+    // a failed first login) is the full Add form, never the password prompt
+    // of a saved account; what was typed stays.
+    if form.accounts.is_empty() && form.editing {
+        form.adding = true;
+    }
     let selected = index_of(settings, form).unwrap_or(0);
     form.motion.stop();
     let per_page = super::super::layout::Layout::new(ctx.content_rect(), form.accounts.len()).per_page;
@@ -195,8 +200,14 @@ fn host(
     let display = |size: f32| crate::vulpex::fonts::display(ctx, size);
     let rule = egui::Stroke::new(1.0, c.white.gamma_multiply(150.0 / 255.0));
     let enabled = !form.busy && form.pending_connect.is_none();
-    let account = form.accounts[selected].clone();
-    let portrait = account.agent.and_then(|agent| form.portraits.get(&agent)).cloned();
+    // None before the first account: the stage then offers to add one, as the
+    // KRS screen does (its plate reads "Add account")
+    let account = form.accounts.get(selected).cloned();
+    let portrait = account
+        .as_ref()
+        .and_then(|a| a.agent)
+        .and_then(|agent| form.portraits.get(&agent))
+        .cloned();
 
     egui::Area::new(Id::unique("host_hero"))
         .order(egui::Order::Background)
@@ -268,13 +279,15 @@ fn host(
                     );
                 }
                 None => {
-                    painter.text(
-                        egui::pos2(picture.center().x, full.min.y + h * 0.36),
-                        egui::Align2::CENTER_CENTER,
-                        initials(&account.username),
-                        display(300.0 * u),
-                        c.white.gamma_multiply(26.0 / 255.0),
-                    );
+                    if let Some(account) = &account {
+                        painter.text(
+                            egui::pos2(picture.center().x, full.min.y + h * 0.36),
+                            egui::Align2::CENTER_CENTER,
+                            initials(&account.username),
+                            display(300.0 * u),
+                            c.white.gamma_multiply(26.0 / 255.0),
+                        );
+                    }
                 }
             }
 
@@ -305,7 +318,11 @@ fn host(
             );
 
             // the name, as large as its place allows
-            let (first, rest) = name_lines(&account.username);
+            // (before the first account, the invitation to add one)
+            let (first, rest) = match &account {
+                Some(account) => name_lines(&account.username),
+                None => name_lines(aurora_i18n::tr!("login-accounts-first-title")),
+            };
             let room = (w * 0.44).min(stage.hero.width());
             let mut size = 190.0 * u;
             for line in [&first, &rest] {
@@ -403,7 +420,7 @@ fn host(
             };
             let add_label = format!("+  {}", aurora_i18n::tr!("login-accounts-add"));
             let (next, add) = link(cx + 6.0 * u, &add_label, "add");
-            let (_, manage) = link(next + 8.0 * u, aurora_i18n::tr!("login-accounts-manage"), "manage");
+            let manage = !form.accounts.is_empty() && link(next + 8.0 * u, aurora_i18n::tr!("login-accounts-manage"), "manage").1;
             if add {
                 choose = Some(form.accounts.len());
             }
@@ -420,28 +437,35 @@ fn host(
                 ],
                 rule,
             );
-            let fields = ui
-                .scope_builder(
-                    egui::UiBuilder::new().max_rect(Rect::from_min_max(column.min, egui::pos2(column.max.x, column.max.y))),
-                    |ui| {
-                        let mut changed = form.accounts[selected].clone();
-                        let previous = changed.key();
-                        let mut favorites = super::super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
-                        if controls(ui, &mut changed, &mut form.start_slurl, &mut favorites, &settings.grids) {
-                            edited = Some((previous.clone(), changed));
-                        }
-                        favorites.keep(&mut form.start_favorite, previous);
-                    },
-                )
-                .response
-                .rect;
-            let mut y = fields.max.y + 20.0 * u;
-            painter.line_segment([egui::pos2(column.min.x, y), egui::pos2(column.max.x, y)], rule);
-            y += 38.0 * u;
+            let mut y = match &account {
+                Some(_) => {
+                    let fields = ui
+                        .scope_builder(
+                            egui::UiBuilder::new().max_rect(Rect::from_min_max(column.min, egui::pos2(column.max.x, column.max.y))),
+                            |ui| {
+                                let mut changed = form.accounts[selected].clone();
+                                let previous = changed.key();
+                                let mut favorites = super::super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
+                                if controls(ui, &mut changed, &mut form.start_slurl, &mut favorites, &settings.grids) {
+                                    edited = Some((previous.clone(), changed));
+                                }
+                                favorites.keep(&mut form.start_favorite, previous);
+                            },
+                        )
+                        .response
+                        .rect;
+                    let y = fields.max.y + 20.0 * u;
+                    painter.line_segment([egui::pos2(column.min.x, y), egui::pos2(column.max.x, y)], rule);
+                    y + 38.0 * u
+                }
+                // the grid and the start are chosen in the Add form
+                None => column.min.y,
+            };
 
             let place = Rect::from_min_size(egui::pos2(column.min.x, y), egui::vec2(column.width(), 150.0 * u));
             painter.rect_filled(place, 0.0, c.panel);
-            let picture = account.last_place.as_ref().and_then(|location| form.places.get(location));
+            let last_place = account.as_ref().and_then(|a| a.last_place.as_ref());
+            let picture = last_place.and_then(|location| form.places.get(location));
             if let Some(texture) = picture {
                 painter.image(texture.id(), place, cover_uv(texture.size_vec2(), place), widgets::PICTURE_TINT);
                 fade(&painter, place, Color32::TRANSPARENT, c.dark.gamma_multiply(0.8), false);
@@ -450,11 +474,7 @@ fn host(
                 fade(&painter, band, c.dark.gamma_multiply(0.75), Color32::TRANSPARENT, false);
             }
             painter.rect_stroke(place, 0.0, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
-            let region = account
-                .last_place
-                .as_ref()
-                .map(|place| place.region.trim())
-                .filter(|r| !r.is_empty());
+            let region = last_place.map(|place| place.region.trim()).filter(|r| !r.is_empty());
             painter.circle_filled(egui::pos2(place.min.x + 30.0 * u, place.max.y - 30.0 * u), 7.0 * u, c.slab);
             painter.text(
                 egui::pos2(place.min.x + 50.0 * u, place.max.y - 30.0 * u),
@@ -475,7 +495,7 @@ fn host(
             // the Log in plate
             let button = Rect::from_min_size(egui::pos2(column.min.x, y), egui::vec2(column.width(), 100.0 * u));
             let arrow = Rect::from_min_max(egui::pos2(button.max.x - 110.0 * u, button.min.y), button.max);
-            let can = form.block_reason.is_none() && enabled;
+            let can = enabled && (account.is_none() || form.block_reason.is_none());
             let response = ui.interact(
                 button,
                 Id::unique("vulpex_login_plate"),
@@ -485,11 +505,19 @@ fn host(
             let dim = |color: Color32| if can { color } else { color.gamma_multiply(0.5) };
             painter.rect_filled(button, 0.0, dim(if lit { c.lit } else { c.white }));
             painter.rect_filled(arrow, 0.0, dim(if lit { c.slab_lit } else { c.slab }));
+            let plate = match account {
+                Some(_) => aurora_i18n::tr!("ui-login-log-in"),
+                None => aurora_i18n::tr!("login-accounts-add"),
+            };
+            // as large as the plate allows, for a longer translation
+            let room = arrow.min.x - button.min.x - 64.0 * u;
+            let wide = painter.layout_no_wrap(plate.to_string(), display(58.0 * u), c.dark).size().x;
+            let size = if wide > room { 58.0 * u * room / wide } else { 58.0 * u };
             painter.text(
                 egui::pos2(button.min.x + 44.0 * u, button.center().y),
                 egui::Align2::LEFT_CENTER,
-                aurora_i18n::tr!("ui-login-log-in"),
-                display(58.0 * u),
+                plate,
+                display(size),
                 c.dark,
             );
             let (ax, ay) = (arrow.center().x, arrow.center().y);
@@ -514,11 +542,14 @@ fn host(
             painter.text(
                 egui::pos2(key.max.x + 22.0 * u, key.center().y),
                 egui::Align2::LEFT_CENTER,
-                aurora_i18n::tr!("vulpex-login-keys-hint"),
+                match account {
+                    Some(_) => aurora_i18n::tr!("vulpex-login-keys-hint"),
+                    None => aurora_i18n::tr!("vulpex-login-keys-hint-add"),
+                },
                 egui::FontId::proportional(18.0 * u),
                 c.text_2,
             );
-            if let Some(reason) = form.block_reason {
+            if let Some(reason) = form.block_reason.filter(|_| account.is_some()) {
                 let mut job =
                     egui::text::LayoutJob::simple(reason.to_string(), egui::FontId::proportional(18.0 * u), p.warn, column.width());
                 job.wrap.max_rows = 3;
@@ -560,7 +591,7 @@ fn host(
     }
     if !form.editing && !form.managing && !form.show_info && !form.busy && !crate::ui::grids::is_open(ctx) && !egui::Popup::is_any_open(ctx)
     {
-        if !ctx.egui_wants_keyboard_input() {
+        if !ctx.egui_wants_keyboard_input() && !form.accounts.is_empty() {
             let direction = ctx.input_mut(|i| {
                 if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
                     1
@@ -579,7 +610,9 @@ fn host(
                 form.selection_shown_for = Some(form.accounts[next].key());
             }
         }
-        if (enter || connect) && form.block_reason.is_none() {
+        if (enter || connect) && form.accounts.is_empty() {
+            begin_adding(settings, form);
+        } else if (enter || connect) && form.block_reason.is_none() {
             form.pending_connect = Some(selected);
             form.pending_since = Some(ctx.input(|i| i.time));
         }
