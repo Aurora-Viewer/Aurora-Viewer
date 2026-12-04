@@ -616,6 +616,8 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("posterise", "posterize"),
     ("recognise", "recognize"),
     ("recognised", "recognized"),
+    ("specialise", "specialize"),
+    ("specialised", "specialized"),
     ("stylised", "stylized"),
     ("synchronisation", "synchronization"),
     ("synchronise", "synchronize"),
