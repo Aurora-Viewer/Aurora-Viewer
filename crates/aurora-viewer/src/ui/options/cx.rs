@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsearchableui.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The engine of the preferences' pages. Every setting is one row declared
 //! through [`Cx`]: the same declaration lays the row out in the page's two
 //! columns, marks it when it differs from its default (a dot that puts it
@@ -464,6 +475,12 @@ impl<'a> Cx<'a> {
     /// they set means nothing in the state of another setting).
     pub fn greyed(&mut self, off: bool) {
         self.greyed = off;
+    }
+
+    /// Greys the rows that follow when `off` too, on top of what greys them
+    /// already (a branch hidden on its page, shown greyed in search).
+    pub fn also_greyed(&mut self, off: bool) {
+        self.greyed |= off;
     }
 
     /// Hide an inactive branch on its page, while retaining its settings

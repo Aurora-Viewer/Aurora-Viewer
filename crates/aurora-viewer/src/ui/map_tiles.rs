@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llnetmap.cpp, newview/llnetmap.h, newview/llsurface.cpp,
+//   newview/llsurface.h, newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llworldmipmap.cpp, newview/llworldmipmap.h,
+//   newview/tests/llworldmipmap_test.cpp
+//     Copyright (C) 2001-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llnetmap.cpp, newview/llviewerregion.cpp
+//     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World map tiles from the grid's map server (LLWorldMipmap):
 //! `<map server>map-<level>-<x>-<y>-objects.jpg`, 256 px JPEGs where level L
 //! covers 2^(L-1) regions per side, its corner aligned on that many regions.

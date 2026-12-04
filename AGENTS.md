@@ -32,7 +32,10 @@ else's work.
    (section 8, step 9): human validation (except the case above), green CI,
    review ✅. Never `gh pr merge --admin` nor any way around the protection of
    `main`; never someone else's PR (nor Dependabot's) without the explicit
-   agreement of your human.
+   agreement of your human. A PR that touches a path of
+   [.github/CODEOWNERS](.github/CODEOWNERS) also needs the approval of a code
+   owner other than its author (the `main` ruleset requires it): step 9 says
+   what to do while it waits.
 6. **English in the repository and on GitHub, the human's language in
    conversation.** Everything that is committed or published is in English:
    code, comments, names, documentation, `TASKS.md`, commit messages, PR
@@ -67,8 +70,8 @@ else's work.
 
 ## 2. Reference behaviour: Firestorm
 
-In everything you write from now on, this viewer is called the **Legacy
-Viewer** (section 10); the rules below keep their older wording.
+Viewers are called by their names (section 10). Where the rules below, or
+older text, say "Legacy Viewer", read Firestorm.
 
 Firestorm is the reference for **what the user sees and does**, not for how
 it is done:
@@ -136,6 +139,60 @@ best implementation for Aurora.
   (parts of some shaders), or the LGPL 2.1 "or (at your option) any later
   version" (`daeexport.cpp`: `originally LGPL 2.1 or later`). A file with
   no licence in its header falls under the sources' `LICENSE` (LGPL 2.1).
+- **The copyright notices travel with the code.** Attributions must be
+  beyond reproach: a ported file names who wrote what it follows, in the file
+  itself, and [NOTICE.md](NOTICE.md) alone is not enough. A `.rs` or `.wgsl`
+  file of `crates/` that ports or follows those sources opens, before its
+  module documentation and followed by a blank line, with this block:
+
+  ```rust
+  // Original copyright notices of the code this file ports or follows, from the
+  // Second Life viewer and Firestorm sources (indra/):
+  //   newview/fsradar.cpp, newview/fsradarentry.cpp
+  //     Copyright (c) 2013 Ansariel Hiller @ Second Life
+  //     originally LGPL 2.1 only
+  //   newview/llworld.cpp
+  //     Copyright (C) 2010, Linden Research, Inc.
+  //     originally LGPL 2.1 only
+  // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+  // Project, Inc. Translated to Rust and modified by the Aurora Viewer
+  // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+  // is distributed here under GPL-3.0-or-later.
+  // See NOTICE.md.
+  ```
+
+  - **Every source**, not only the one the module comment names: the files
+    behind a class, a function or a shader you follow, the XUI, settings and
+    data files you take values or texts from, and third-party code carried
+    inside a source (a shader's own author, a library fragment).
+  - **Every holder**, copied from each source's header: all the copyright
+    lines, the "Portions Copyright" ones and their continuation lines, the
+    "wrote this file" of a Beer-Ware notice. No e-mail address in the block.
+    A source without a copyright line is said to have none: never invent a
+    holder, a year or a licence.
+  - **The licence of that header.** An LGPL line reads "originally LGPL …": the port is
+    distributed under the GPL (section 3 of the LGPL 2.1), so the line must
+    not read as the licence of the Aurora file. A BSD, Boost, Beer-Ware or
+    MIT line stays as it is, that licence still applies. "only" is written only when the header says it: Kitty
+    Barnett's RLVa files say "version 2.1" without it. The Boost licence text never names
+    itself and reads like MIT: check for "Boost Software License". A header
+    holding two notices (LGPL with an MIT part) states both.
+  - **The right file.** A shader name exists in several `class1` to `class3`
+    folders: name the one you followed, not its stub.
+  - A source added to a file adds its notice in the same PR, and a source no
+    longer followed leaves the block. When in doubt, credit.
+  - A test of `check.ps1` (`ui/about/notice.rs`) fails on a file that names a
+    source (an `indra` path, or `originally LGPL`) without the block. It
+    cannot see a port that names nothing, a missing source or a wrong
+    licence: those are yours to check.
+  - The same care applies outside those two languages (the Maya and Blender
+    plug-ins, scripts, assets). The LSL scripts uploaded to the grid change
+    only with your human's decision, a comment included.
+- **The website lists the same people.** A new author, project, library,
+  asset or licence in [NOTICE.md](NOTICE.md) also goes on the Attributions
+  page of aurora-viewer.org (repository Aurora-Viewer/Aurora-Viewer-Website),
+  in its own PR there, once the viewer's PR is merged. Tell your human if you
+  cannot open it.
 - **Credit the authors of what you port, in the same PR.** Open the header
   of the source file you follow: when its copyright names someone other than
   Linden Research or The Phoenix Firestorm Project (a resident, another
@@ -657,6 +714,14 @@ change to the interface:
      at step 8.
    - Verdict ⚠️ or ❌: do not merge; explain the point to the human and
      propose solutions (section 11).
+   - **A code owner's approval is missing** (the PR touches a path of
+     `.github/CODEOWNERS` and GitHub says a review is required): do not run
+     the script and do not look for a way around it. Tell your human that the
+     PR waits for a member of the `founders` team other than its author, say
+     which paths made it owned, and resume at step 9 once the approval is
+     there. The approval is that person's own judgement: an agent never
+     submits it (`gh pr review --approve`) unless its human has read the diff
+     and asked for it.
    - **Command refused by your tool** (Claude Code in auto mode:
      "auto-approval" on `gh pr comment` or `merge-pr.ps1`, for example): do
      not work around it. Give the command to the human, and suggest the
@@ -783,24 +848,16 @@ The link goes both ways: the issue shows its PR, the PR names its issue.
   `user.email`.
 - **No mention of AI**: no "Co-Authored-By: Claude/Codex", no "Generated
   with…", no "AI-assisted" in commits, PRs or comments.
-- **Never name Firestorm in anything new: say Legacy Viewer.** The viewer
-  we compare with and port from (section 2) is the **Legacy Viewer** in
-  everything written from now on: PR titles, descriptions and reviews,
-  commit messages, code comments, `TASKS.md`, the docs, issue comments, and
-  the interface (new labels, tooltips and settings say "Legacy"; new
-  identifiers use `legacy`, for example `legacy_movement`). What is already
-  written stays as it is: do not rewrite old commits, PRs, comments, labels
-  or identifiers only to rename them. A line you change for another reason
-  takes the new name in its new wording. Source references name files and
-  functions, not a viewer (`LLAgent::setFlying`, indra/newview/llagent.cpp),
-  and the folder of the sources stays `../phoenix-firestorm`: a path, not a
-  mention.
-- **Credits and licence notices keep the real names.**
-  [NOTICE.md](NOTICE.md), the licence and notice files, the notices kept at
-  the top of ported files, and the README's credit, licence and
-  non-affiliation lines say "Firestorm" and "the Second Life viewer", with
-  their repositories: a credit that says "Legacy Viewer" names nobody.
-  Everything else follows the rule above.
+- **Name the viewers.** Write "Firestorm", "the Second Life viewer" and any
+  other viewer by their names, in everything: PR titles, descriptions and
+  reviews, commit messages, code comments, `TASKS.md`, the docs, issue
+  comments and the interface. Credits and licence notices name them with
+  their repositories. Older text says "Legacy Viewer" for the C++ viewer we
+  compare with and port from: do not rewrite it only to rename it; a line
+  you change for another reason takes the real name. Some names stay as they
+  are, because tools or settings read them: the "Legacy" interface style,
+  the identifiers that say `legacy`, the PR template's "Legacy Viewer
+  origin" heading and the review table's "Legacy Viewer fidelity" row.
 - Commit messages in English, in the imperative, clear:
   `Add the fade-out of stopped animations`.
 
@@ -897,7 +954,7 @@ them):
 | Legacy Viewer fidelity | ✅ files checked: … |
 | Creators' permissions | ✅ same as the Legacy Viewer or stricter, both interface styles |
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
-| Credits | ✅ authors of the ported files in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
+| Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
 | Docs (README, ARCHITECTURE, TASKS) | ✅ |
 
