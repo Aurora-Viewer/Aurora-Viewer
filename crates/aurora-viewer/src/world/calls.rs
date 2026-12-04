@@ -594,19 +594,22 @@ impl World {
             return AddOutcome::NotAllowed;
         }
         if self.is_group_session(&conversation) {
-            let present = self
-                .groups
-                .sessions
-                .get(&conversation)
-                .map(|s| s.participants.clone())
-                .unwrap_or_default();
-            let agents: Vec<Uuid> = agents.into_iter().filter(|a| !present.contains(a)).collect();
-            if !agents.is_empty() {
-                log::info!("conference: inviting {} residents", agents.len());
-                // remembered, to tell the others when they join
-                self.calls.invited.entry(conversation).or_default().extend(agents.iter().copied());
-                self.call_request(CallMethod::Invite { agents }, conversation);
+            // Every resident chosen is invited, those still listed as present
+            // included, as Firestorm does (FSFloaterIM::inviteToSession,
+            // fsfloaterim.cpp): the list is only what the chat server last
+            // said, and a resident who logged out without a "LEAVE" stays in
+            // it. Skipping them left no way to bring them back (#4047).
+            log::info!("conference: inviting {} residents", agents.len());
+            // remembered, to tell the others when they join
+            // (FSFloaterIM::mInvitedParticipants); once each, where Firestorm
+            // appends a second copy that its "ENTER" handling then leaves behind
+            let invited = self.calls.invited.entry(conversation).or_default();
+            for id in &agents {
+                if !invited.contains(id) {
+                    invited.push(*id);
+                }
             }
+            self.call_request(CallMethod::Invite { agents }, conversation);
             return AddOutcome::Invited;
         }
         // a P2P conversation: not the other participant again
@@ -1486,12 +1489,13 @@ mod tests {
     #[test]
     fn adding_people_invites_into_a_conference_and_converts_a_p2p_call() {
         let (a, b, c) = (Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
-        // a conference: "invite" for who is not in it yet
+        // a conference: "invite" for every resident chosen, one still listed
+        // included, as in Firestorm (FSFloaterIM::inviteToSession)
         let mut w = world();
         let session = Uuid::from_u128(50);
         w.info_mut(session, "Conference").participants.insert(b);
         assert_eq!(w.invite_to_conversation(session, vec![b, c]), AddOutcome::Invited);
-        assert_eq!(calls_sent(&mut w), vec![(CallMethod::Invite { agents: vec![c] }, session)]);
+        assert_eq!(calls_sent(&mut w), vec![(CallMethod::Invite { agents: vec![b, c] }, session)]);
         // a group's conversation cannot
         w.groups.groups.push(aurora_net::GroupMembership {
             id: Uuid::from_u128(60),
@@ -1519,6 +1523,35 @@ mod tests {
         );
         assert_eq!(w.social.focus_im, Some(session), "the new conference is shown");
         assert!(w.social.focus_im_to_type, "ready to type in, not only shown");
+    }
+
+    #[test]
+    fn a_resident_still_listed_after_logging_out_can_be_invited_back() {
+        // #4047: they logged out and the chat server sent no "LEAVE", so the
+        // conference still lists them; Add and a drop must still invite them
+        let (gone, other) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut w = world();
+        let session = Uuid::from_u128(50);
+        let info = w.info_mut(session, "Conference");
+        info.participants.insert(gone);
+        info.participants.insert(other);
+        assert_eq!(w.invite_to_conversation(session, vec![gone]), AddOutcome::Invited);
+        assert_eq!(calls_sent(&mut w), vec![(CallMethod::Invite { agents: vec![gone] }, session)]);
+        // asked again before they come back: invited again, waiting once
+        assert_eq!(w.invite_to_conversation(session, vec![gone]), AddOutcome::Invited);
+        assert_eq!(calls_sent(&mut w), vec![(CallMethod::Invite { agents: vec![gone] }, session)]);
+        assert_eq!(w.calls.invited.get(&session), Some(&vec![gone]));
+        // they accept: the server's "ENTER" announces them and clears the wait
+        w.apply(NetEvent::SessionAgents {
+            session,
+            agents: vec![aurora_net::SessionAgent {
+                agent: gone,
+                present: Some(true),
+                entered: true,
+                ..Default::default()
+            }],
+        });
+        assert!(!w.calls.invited.contains_key(&session));
     }
 
     #[test]
