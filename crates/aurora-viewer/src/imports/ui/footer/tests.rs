@@ -370,3 +370,89 @@ fn local_upload_button_uses_checked_files_instead_of_the_active_item_and_disable
     frame(&mut imports, vec![]);
     assert!(!state().2);
 }
+
+#[test]
+fn a_batch_open_on_a_texture_calculates_the_fees_of_every_checked_mesh() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mesh = |name: &str| {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.prepared = Some(Arc::new(mesh::prepare(&draft).expect("prepared mesh")));
+        Entry::new(name.into(), Ok(Source::Mesh(Box::new(draft))), Default::default())
+    };
+    let texture = Entry::new(
+        "a.png".into(),
+        Ok(Source::Texture(crate::imports::tests::image(16, 16))),
+        Default::default(),
+    );
+    let (first, second, mut unchecked) = (mesh("one.dae"), mesh("two.dae"), mesh("three.dae"));
+    unchecked.selected = false;
+    let ids = [first.id, second.id];
+    let mut imports = Imports {
+        choice: Choice::Bulk,
+        active: Some(texture.id),
+        entries: vec![texture, first, second, unchecked],
+        spent: 22,
+        ..Default::default()
+    };
+    let frame = |imports: &mut Imports, events| {
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(820.0, 400.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    &theme.palette(),
+                    imports,
+                    &mut Preferences::default(),
+                    &world,
+                    &Prices::default(),
+                    &mut actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        actions
+    };
+    for _ in 0..3 {
+        frame(&mut imports, vec![]);
+    }
+    let (rect, enabled) = ctx
+        .data(|data| data.get_temp::<(egui::Rect, bool)>(egui::Id::unique("import_batch_quote_action")))
+        .expect("the batch's Calculate fees");
+    assert!(enabled);
+    let mut actions = Vec::new();
+    for pressed in [true, false] {
+        actions.extend(frame(
+            &mut imports,
+            vec![
+                egui::Event::PointerMoved(rect.center()),
+                egui::Event::PointerButton {
+                    pos: rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ));
+    }
+    let quoted: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Quote(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quoted, ids, "the checked meshes, not the unchecked one");
+    assert_eq!(imports.spent, 22, "the last payment shows while the queue holds files");
+    imports.entries.clear();
+    imports.active = None;
+    frame(&mut imports, vec![]);
+    assert_eq!(imports.spent, 0, "an emptied queue drops the last payment");
+}
