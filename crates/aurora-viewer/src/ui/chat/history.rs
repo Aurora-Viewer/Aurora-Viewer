@@ -609,6 +609,7 @@ impl HistoryUi {
             bubbles: None,
             previews: None,
             moderators: None,
+            #[cfg(feature = "translate")]
             translations: None,
         };
         let wash = find::wash(p);
