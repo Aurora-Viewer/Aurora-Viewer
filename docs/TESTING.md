@@ -14449,6 +14449,7 @@ What the inventory must show with these scenarios:
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
 | `AURORA_BLOOM=0`, `1` or `alt` | Bloom off, on or one second in two for this launch |
+| `AURORA_DITHER=0` | The final image without its dithering, to compare the bands of a slow gradient |
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
@@ -15355,6 +15356,19 @@ What the inventory must show with these scenarios:
   the branch with the soft shadows off, on and at softness 2, and the
   median of each run's medians of `gpu`, `g_objects`, `g_terrain_sky`,
   `g_transparent`, `g_contact` and `g_soft`.
+- **`AURORA_DITHER=0`** (`renderer.rs` `dither_step`, post.wgsl
+  `dithered`): the final pass writes its colors as the target rounds them,
+  without the still noise of one step each way that hides the steps of an
+  8-bit (or 10-bit) target. To look at: a slow, dark gradient (the ground
+  in the shade under a wide object, a sky at dusk), at the display's own
+  size and unscaled, with and without. Without, the gradient is a few flat
+  bands whose edges crawl when the light under them wavers; with, an even
+  grain one step deep, the same at each frame. Measured on the demo's
+  ground (`AURORA_AA=5`, frame 900, a dark patch of 200 x 200 pixels that
+  spans 6 levels): the image blurred over 6 pixels sat flat on one level
+  over 46 % of the patch without and 11 % with; no two neighbors differ by
+  more than one level either way. Black and white stay exact, and a float
+  target is left as it is.
 - **`AURORA_BLOOM=0|1|alt`**: Aurora's bloom (Preferences › Graphics ›
   Bloom, off by default) for this launch, without changing the saved
   setting: `0` off, `1` on (at the setting's strength, 0.5 when it is off),
