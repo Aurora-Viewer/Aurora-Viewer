@@ -12,8 +12,8 @@
 //!   downloads the same model says so instead of writing the same part. The
 //!   lock file is never deleted (`aurora_updater::media_pack` does the same).
 //! - `AURORA_TRANSLATE_DOWNLOAD_BASE` takes the files from a server of this
-//!   PC for a launch (loopback only), the catalogue's sizes and hashes still
-//!   applying.
+//!   PC for a launch (loopback only), the licence text included, the
+//!   catalogue's sizes and hashes still applying.
 
 use super::catalog::{self, Model};
 use aurora_updater::Cancel;
@@ -115,6 +115,19 @@ pub fn url(model: &Model, base: Option<&str>) -> String {
     }
 }
 
+/// Where the model's licence text comes from: its pinned address, or
+/// `<base>/<its file name>` (`LICENSE.txt`) with a test server's base, so
+/// that a run against a server of this PC never asks Hugging Face.
+pub fn license_url(model: &Model, base: Option<&str>) -> String {
+    match base {
+        Some(base) => {
+            let name = model.license_url.rsplit('/').next().unwrap_or_default();
+            format!("{base}/{name}")
+        }
+        None => model.license_url.to_owned(),
+    }
+}
+
 /// The host a download comes from, for the log.
 fn host(url: &str) -> String {
     reqwest::Url::parse(url)
@@ -132,6 +145,9 @@ const SPARE: u64 = 64 << 20;
 /// The progress is told every so many bytes (or every percent of a smaller
 /// file).
 const PROGRESS_STEP: u64 = 1 << 20;
+/// What comes is gathered up to this many bytes, then written and hashed
+/// in one go on a blocking thread (`Part::write`).
+const WRITE_BATCH: usize = 4 << 20;
 
 /// The client of the downloads: the proxy rule, no overall timeout (a model
 /// takes minutes), HTTPS redirections only (plain HTTP from a server of
@@ -208,6 +224,56 @@ fn size_of(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
 }
 
+/// Runs a file operation on a blocking thread: the network's runtime, which
+/// the other requests of the viewer share, never waits on the disk (a slow
+/// share, a sleeping drive, a flush of gigabytes).
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| Failure::Disk)
+}
+
+/// The part being written, with the hash of what it holds and the bytes
+/// gathered since the last write.
+struct Part {
+    file: File,
+    hash: Sha256,
+    batch: Vec<u8>,
+}
+
+impl Part {
+    /// Writes and hashes the gathered bytes on a blocking thread, then,
+    /// with `sync`, flushes the file to the disk. `needed`: what a full disk
+    /// says is missing.
+    async fn write(self, sync: bool, needed: u64) -> Result<Part, Failure> {
+        blocking(move || {
+            let Part {
+                mut file,
+                mut hash,
+                mut batch,
+            } = self;
+            if let Err(e) = file.write_all(&batch) {
+                return Err(if e.kind() == ErrorKind::StorageFull {
+                    Failure::DiskFull { needed }
+                } else {
+                    disk("write the model", &e)
+                });
+            }
+            hash.update(&batch);
+            batch.clear();
+            if sync {
+                file.sync_all().map_err(|e| disk("write the model", &e))?;
+            }
+            Ok(Part { file, hash, batch })
+        })
+        .await?
+    }
+
+    /// The download stopped early: what came stays in the part for the next
+    /// try (a failure to write it only makes that try longer).
+    async fn keep(self, needed: u64) {
+        let _ = self.write(false, needed).await;
+    }
+}
+
 /// Downloads `expected` from `url` into `dir`, and returns its path. A file
 /// already there with the right size is taken as it is: only a checked file
 /// ever gets that name.
@@ -219,24 +285,35 @@ pub async fn fetch<P: Fn(Progress) + Send + Sync>(
     cancel: &Cancel,
     progress: P,
 ) -> Result<PathBuf, Failure> {
-    std::fs::create_dir_all(dir).map_err(|e| disk("create the model's folder", &e))?;
     let target = dir.join(&expected.file);
-    if size_of(&target) == Some(expected.size) {
+    let (folder, file, size, there) = (dir.to_path_buf(), expected.file.clone(), expected.size, target.clone());
+    // the folder, a model already there, the lock: off the runtime
+    let held = blocking(move || {
+        std::fs::create_dir_all(&folder).map_err(|e| disk("create the model's folder", &e))?;
+        if size_of(&there) == Some(size) {
+            return Ok(None);
+        }
+        lock(&folder, &file).map(Some)
+    })
+    .await??;
+    let Some(_lock) = held else {
         return Ok(target);
-    }
-    let _lock = lock(dir, &expected.file)?;
+    };
     let part = dir.join(format!("{}.part", expected.file));
     let mut resume = true;
     for _ in 0..2 {
         match attempt(client, url, expected, dir, &part, resume, cancel, &progress).await {
             Ok(()) => {
-                return std::fs::rename(&part, &target)
+                let (from, to) = (part.clone(), target.clone());
+                return blocking(move || std::fs::rename(&from, &to))
+                    .await?
                     .map(|()| target)
                     .map_err(|e| disk("rename the downloaded model", &e));
             }
             Err(Step::Restart) => {
                 log::info!("translation: model download: the part kept cannot be resumed, starting again");
-                let _ = std::fs::remove_file(&part);
+                let gone = part.clone();
+                let _ = blocking(move || std::fs::remove_file(&gone)).await;
                 resume = false;
             }
             Err(Step::Failed(failure)) => return Err(failure),
@@ -272,7 +349,12 @@ async fn attempt<P: Fn(Progress) + Send + Sync>(
     progress: &P,
 ) -> Result<(), Step> {
     let total = expected.size;
-    let mut have = if resume { size_of(part).unwrap_or(0) } else { 0 };
+    let mut have = if resume {
+        let kept = part.to_path_buf();
+        blocking(move || size_of(&kept)).await?.unwrap_or(0)
+    } else {
+        0
+    };
     if have > total {
         return Err(Step::Restart);
     }
@@ -296,7 +378,8 @@ async fn attempt<P: Fn(Progress) + Send + Sync>(
             };
         }
     }
-    if let Some(free) = free_space(dir)
+    let folder = dir.to_path_buf();
+    if let Some(free) = blocking(move || free_space(&folder)).await?
         && free < total - have + SPARE
     {
         return Err(Failure::DiskFull { needed: total - have }.into());
@@ -335,12 +418,22 @@ async fn attempt<P: Fn(Progress) + Send + Sync>(
         log::warn!("translation: model download: {} bytes announced, {} expected", have + length, total);
         return Err(Failure::Integrity.into());
     }
-    let opened = if have > 0 {
-        OpenOptions::new().append(true).open(part)
-    } else {
-        File::create(part)
+    let path = part.to_path_buf();
+    let opened = blocking(move || {
+        if have > 0 {
+            OpenOptions::new().append(true).open(&path)
+        } else {
+            File::create(&path)
+        }
+    })
+    .await?;
+    let file = opened.map_err(|e| disk("write the model", &e))?;
+    let needed = total - have;
+    let mut written = Part {
+        file,
+        hash,
+        batch: Vec::with_capacity(WRITE_BATCH),
     };
-    let mut file = opened.map_err(|e| disk("write the model", &e))?;
     let mut received = have;
     let mut told = received;
     let step = PROGRESS_STEP.min(total / 100).max(1);
@@ -351,25 +444,31 @@ async fn attempt<P: Fn(Progress) + Send + Sync>(
     });
     loop {
         let chunk = tokio::select! {
-            chunk = response.chunk() => chunk.map_err(network)?,
-            () = cancel.cancelled() => return Err(Failure::Cancelled.into()),
+            chunk = response.chunk() => chunk,
+            () = cancel.cancelled() => {
+                written.keep(needed).await;
+                return Err(Failure::Cancelled.into());
+            }
+        };
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                written.keep(needed).await;
+                return Err(network(e).into());
+            }
         };
         let Some(chunk) = chunk else { break };
         received += chunk.len() as u64;
         if received > total {
-            drop(file);
-            let _ = std::fs::remove_file(part);
+            drop(written);
+            let gone = part.to_path_buf();
+            let _ = blocking(move || std::fs::remove_file(&gone)).await;
             return Err(Failure::Integrity.into());
         }
-        if let Err(e) = file.write_all(&chunk) {
-            return Err(if e.kind() == ErrorKind::StorageFull {
-                Failure::DiskFull { needed: total - have }
-            } else {
-                disk("write the model", &e)
-            }
-            .into());
+        written.batch.extend_from_slice(&chunk);
+        if written.batch.len() >= WRITE_BATCH {
+            written = written.write(false, needed).await?;
         }
-        hash.update(&chunk);
         if received - told >= step || received == total {
             told = received;
             progress(Progress {
@@ -382,12 +481,14 @@ async fn attempt<P: Fn(Progress) + Send + Sync>(
     if received < total {
         // the connection ended early: the part stays for the next try
         log::warn!("translation: model download: the connection ended at {received} of {total} bytes");
+        written.keep(needed).await;
         return Err(Failure::Network.into());
     }
-    file.sync_all().map_err(|e| disk("write the model", &e))?;
+    let Part { file, hash, .. } = written.write(true, needed).await?;
     drop(file);
     if hash.finalize().as_slice() != expected.sha256 {
-        let _ = std::fs::remove_file(part);
+        let gone = part.to_path_buf();
+        let _ = blocking(move || std::fs::remove_file(&gone)).await;
         log::warn!("translation: model download: the file's SHA-256 is not the catalogue's, deleted");
         return Err(Failure::Integrity.into());
     }
