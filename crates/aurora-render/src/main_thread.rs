@@ -1716,9 +1716,8 @@ impl Renderer {
             self.instance.create_surface_unsafe(target)
         }
         .map_err(|e| RenderError::Surface(e.to_string()))?;
-        // Windows: made by the render thread, which destroys it too, but
-        // at the renderer's end, once that thread is joined (present.rs
-        // `make_apart`, #5344), from the handles read here
+        // Windows: made by the render thread, which destroys it too
+        // (outside.rs `NewSurface`, #5344), from the handles read here
         // (winit gives them to this thread alone); a surface that cannot
         // be made comes back as `Failed`
         #[cfg(windows)]
@@ -2629,12 +2628,7 @@ fn open_device(
         // (the instance carries the DLSS extensions, dlss.rs)
         opened
     } else {
-        let opened = request()?;
-        // (Windows: from an instance made through Streamline's interposer,
-        // which attached to it all the same, dlss.rs)
-        #[cfg(windows)]
-        crate::dlss::opened_usual_way(&opened.0);
-        opened
+        request()?
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     let (device, queue) = request()?;

@@ -7,7 +7,7 @@
 //! window's, and nothing is made twice. The main thread opens a surface on
 //! the native window (`Renderer::open_outside`; on Windows it reads the
 //! window's handles, and the render thread makes the surface from them,
-//! `present::make_apart`) and hands the window's
+//! [`NewSurface`]) and hands the window's
 //! shapes over when what it shows changed (`Renderer::draw_outside`); the
 //! render thread owns the surface from then on. It draws the windows
 //! outside once the viewer's own frame is submitted and presented, each in
@@ -62,14 +62,17 @@ pub enum OutsideEvent {
 }
 
 /// The surface of a window outside, as the main thread hands it over: made
-/// there, or on Windows made by the render thread (`present::make_apart`),
-/// which destroys it too, but at the renderer's end, when the thread that
-/// drops the renderer does once the render thread is joined (Streamline's
-/// interposer notes each surface in a list it does not lock).
+/// there, or on Windows made by the render thread, which destroys it too
+/// (at the renderer's end, the thread that drops the renderer, once the
+/// render thread is joined): Streamline's interposer notes each Win32
+/// surface in a list it does not lock (its `vkCreateWin32SurfaceKHR` and
+/// `vkDestroySurfaceKHR`). There the surface is also set to make its
+/// swapchains past Streamline (dlss.rs `swapchains_past_streamline`,
+/// #5344): true when it was.
 #[cfg(not(windows))]
 pub(crate) type NewSurface = wgpu::Surface<'static>;
 #[cfg(windows)]
-pub(crate) type NewSurface = Box<dyn FnOnce() -> Result<wgpu::Surface<'static>, String> + Send>;
+pub(crate) type NewSurface = Box<dyn FnOnce() -> Result<(wgpu::Surface<'static>, bool), String> + Send>;
 
 /// Windows: a native window's handles, read on the event loop's thread
 /// (winit gives a Win32 window's handle to no other, `HandleError::Unavailable`)
@@ -85,13 +88,16 @@ unsafe impl Send for Handles {}
 
 #[cfg(windows)]
 impl Handles {
-    /// The surface on the window.
+    /// The surface on the window, its swapchains made past Streamline when
+    /// the instance is its interposer's (true then).
     ///
     /// # Safety
     /// The window must outlive the surface.
-    pub(crate) unsafe fn surface(self, instance: &wgpu::Instance) -> Result<wgpu::Surface<'static>, String> {
+    pub(crate) unsafe fn surface(self, instance: &wgpu::Instance) -> Result<(wgpu::Surface<'static>, bool), String> {
         // SAFETY: the caller's promise, and the handles are the window's own
-        unsafe { instance.create_surface_unsafe(self.0) }.map_err(|e| e.to_string())
+        let surface = unsafe { instance.create_surface_unsafe(self.0) }.map_err(|e| e.to_string())?;
+        let past = crate::dlss::swapchains_past_streamline(instance, &surface)?;
+        Ok((surface, past))
     }
 }
 
@@ -142,14 +148,7 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Surfaces {
     entries: BTreeMap<u64, Entry>,
-    /// Closed, and not destroyed yet: frame generation could not be let go
-    /// of for their swapchains (`present::release`). Tried again with each
-    /// packet.
-    closing: Vec<(u64, Entry)>,
     events: Vec<OutsideEvent>,
-    /// The device that draws them, for their destruction when the renderer
-    /// goes (`Drop`): None before the first packet, with no surface yet.
-    device: Option<wgpu::Device>,
 }
 
 /// What `draw` did, for the statistics.
@@ -221,18 +220,6 @@ impl Surfaces {
         lost: &crate::device_lost::DeviceLost,
         packet: Packet,
     ) {
-        if self.device.is_none() {
-            self.device = Some(device.clone());
-        }
-        // (a loss during one close leaves the rest to `leak`, as for a
-        // change below)
-        for (key, entry) in std::mem::take(&mut self.closing) {
-            if lost.get() {
-                self.closing.push((key, entry));
-            } else {
-                self.close(key, entry, device);
-            }
-        }
         for change in packet.changes {
             // a device lost by a change of this packet (a window whose
             // swapchain lost it): the rest goes as a packet after a loss
@@ -253,8 +240,8 @@ impl Surfaces {
                     sync,
                 } => {
                     #[cfg(windows)]
-                    let surface = match crate::present::make_apart(surface) {
-                        Ok(surface) => surface,
+                    let (surface, past) = match surface() {
+                        Ok(made) => made,
                         Err(why) => {
                             log::warn!("window outside {key:x}: {why}");
                             drop(keep);
@@ -262,6 +249,8 @@ impl Surfaces {
                             continue;
                         }
                     };
+                    #[cfg(not(windows))]
+                    let past = false;
                     let made = if adapter.is_surface_supported(&surface) {
                         configuration(&surface.get_capabilities(adapter), format, width, height, sync)
                     } else {
@@ -269,10 +258,9 @@ impl Surfaces {
                     };
                     // (kept only once configured: a surface wgpu refused
                     // panics at its first draw, `present::try_configure`)
-                    let made =
-                        made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|apart| (config, apart)));
+                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
                     match made {
-                        Ok((config, apart)) => {
+                        Ok(config) => {
                             // (a lost device gives `Ok` with no
                             // configuration: the window waits for the
                             // recovery and is never drawn)
@@ -284,7 +272,7 @@ impl Surfaces {
                                     config.width,
                                     config.height,
                                     config.present_mode,
-                                    if apart { ", made with DLSS frame generation let go of" } else { "" }
+                                    if past { ", its swapchain made past Streamline" } else { "" }
                                 );
                             }
                             self.entries.insert(
@@ -301,42 +289,27 @@ impl Surfaces {
                         Err(why) => {
                             log::warn!("window outside {key:x}: {why}");
                             // (the surface before its window, as an entry
-                            // drops them; one that has no swapchain needs
-                            // no frame generation let go of)
-                            if let Err((surface, _)) = crate::present::release(surface, device) {
-                                drop(surface);
-                            }
+                            // drops them)
+                            drop(surface);
                             drop(keep);
                             self.events.push(OutsideEvent::Failed(key, why));
                         }
                     }
                 }
                 Change::Close(key) => {
-                    if let Some(entry) = self.entries.remove(&key) {
-                        self.close(key, entry, device);
-                    } else {
-                        self.events.push(OutsideEvent::Closed(key));
-                    }
+                    // (the entry's surface, then its window's keep-alive;
+                    // sl-ngx's presenter paused while wgpu waits for the
+                    // device to let the swapchain go)
+                    #[cfg(all(feature = "dlss", target_os = "linux"))]
+                    let _paused = crate::dlss::pause_presenter();
+                    self.entries.remove(&key);
+                    self.events.push(OutsideEvent::Closed(key));
                 }
             }
         }
         for (key, frame) in packet.frames {
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.pending = Some(frame);
-            }
-        }
-    }
-
-    /// Destroys a window's surface, then lets its window go (the entry's
-    /// field order), through `present::release`: on Windows with frame
-    /// generation let go of, as its swapchain was made. One that cannot be
-    /// yet waits in `closing`, its window open, for the next packet.
-    fn close(&mut self, key: u64, entry: Entry, device: &wgpu::Device) {
-        match crate::present::release(entry, device) {
-            Ok(()) => self.events.push(OutsideEvent::Closed(key)),
-            Err((entry, why)) => {
-                log::warn!("window outside {key:x}: not closed yet ({why}): tried again at the next frame");
-                self.closing.push((key, entry));
             }
         }
     }
@@ -399,37 +372,13 @@ impl Surfaces {
     /// of: the viewer closes them and opens new ones for the renderer of
     /// the recovery, as it replaces its own window.
     pub fn leak(&mut self) {
-        let closing = std::mem::take(&mut self.closing);
-        for (_, entry) in std::mem::take(&mut self.entries).into_iter().chain(closing) {
+        for (_, entry) in std::mem::take(&mut self.entries) {
             let Entry {
                 surface, pending, keep, ..
             } = entry;
             std::mem::forget(surface);
             drop(pending);
             drop(keep);
-        }
-    }
-}
-
-impl Drop for Surfaces {
-    /// The renderer goes: every surface left is destroyed. At its usual
-    /// end Streamline is shut down first (dlss.rs `closing`), so there is
-    /// nothing to let go of; when Streamline could not be shut down (its
-    /// log says so), it has let go of the device too, and the surfaces are
-    /// destroyed with frame generation as it is. Otherwise each is
-    /// destroyed as a closed window's is, or, when frame generation cannot
-    /// be let go of, all the same (nothing is left to try again).
-    fn drop(&mut self) {
-        // (no device: no packet came, and no surface was made)
-        let Some(device) = self.device.take() else {
-            return;
-        };
-        let closing = std::mem::take(&mut self.closing);
-        for (key, entry) in std::mem::take(&mut self.entries).into_iter().chain(closing) {
-            if let Err((entry, why)) = crate::present::release(entry, &device) {
-                log::warn!("window outside {key:x}: destroyed with frame generation attached ({why})");
-                drop(entry);
-            }
         }
     }
 }
@@ -454,23 +403,14 @@ impl Entry {
             return false;
         };
         if (self.config.width, self.config.height) != (width, height) {
-            let mut config = self.config.clone();
-            config.width = width;
-            config.height = height;
-            // (kept at its size when it cannot be made again: tried again
-            // with the next draw)
-            if let Err(why) = crate::present::configure_apart(&self.surface, device, &config) {
-                log::warn!("window outside {key:x}: not resized ({why})");
-                return false;
-            }
-            self.config = config;
+            self.config.width = width;
+            self.config.height = height;
+            crate::present::configure(&self.surface, device, &self.config);
         }
         let target = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                if let Err(why) = crate::present::configure_apart(&self.surface, device, &self.config) {
-                    log::warn!("window outside {key:x}: its swapchain is not made again ({why})");
-                }
+                crate::present::configure(&self.surface, device, &self.config);
                 return false;
             }
             _ => return false,
