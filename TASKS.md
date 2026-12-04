@@ -1722,6 +1722,12 @@ What comes before the rest (requested by the human).
 
 ## Repository and tooling
 
+- 🔧 Automated check of pull requests (human request, 2026-12-04; task `pr-automated-check`; no issue; [PR #5731](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5731); no effect on the viewer): the Claude Code routine `.claude/skills/automated-check` reads a PR through the API only (never runs its code), fills a fixed checklist table (security; Linden Lab's Third-Party Viewer policy and Terms of Service; the Second Life rules of AGENTS.md section 2; creators' permissions; attributions and licences; quality; Second Life viewer / Firestorm parity) with a result ✅ / ⚠️ / ❌, posts it as one `## Automated check` comment updated in place, and calls `@Aurora-Viewer/founders` (a mention, and the team requested as reviewer) when a security, Linden Lab policy, permissions or attribution row is in doubt. A finding someone could exploit (a way around the permissions, a leak) is never explained in public: only its row and place when the PR brings it, a private security advisory when it is already in `main` (SECURITY.md). A first pass, not a review: AGENTS.md section 11 and the human validation still decide.
+  - ⬜ Dry runs on a few PRs, one of an outside contributor among them, before it posts anything.
+  - ⬜ Run on each new PR: a Claude Code scheduled task started by GitHub's pull request event, with the Claude GitHub App on the organisation (decision pending).
+  - ⬜ Lock (human request, 2026-12-04; after the dry runs show how often it calls): while the founders are called, a required check stays red until a `founders` member other than the author approves the PR (GitHub's Approve), so that no one else can merge; it runs in the merge queue too, and a repository admin adds it to the `main` ruleset.
+  - ⬜ Decision pending: whether a bot's comment fits AGENTS.md section 10 (no mention of AI).
+
 - 🟡 Clean rewrite of four earlier fixes (task `rewrite-four-fixes`, 2026-12-03; no issue; validated by the human in demo on 2026-12-03): re-implemented from Firestorm's behaviour.
   - 🟡 Soft alpha of worn rigged meshes: see its line under Rendering (#1492).
   - ✅ Photo mode, viewfinder with the Free camera: its on-screen pad moves the camera too (`app/viewfinder.rs` `free_pad`, read by `photo_free_move`): Look turns the view, Glide slides it sideways and raises or lowers it, the rocker flies forward and back; added to the keys and clamped like them. Unit tests `free_pad_tests`.

@@ -137,6 +137,19 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   never claims: you claim with `review-claim.ps1`. Your agents work through
   it with `.claude/skills/review-queue`, and review each PR you pick as
   above.
+- **Automated check**: ask your agent for "the automated check of PR
+  <n>" (`.claude/skills/automated-check`) and it fills a fixed table for that
+  PR: security, Linden Lab's Third-Party Viewer policy and Terms of Service,
+  the Second Life rules (shared places, creators' permissions), attributions
+  and licences, quality and Second Life viewer / Firestorm parity, each row
+  ✅, ⚠️, ❌ or ➖. It reads the PR through GitHub and never runs its code.
+  By default it only shows you the table; told to post, it posts one
+  `## Automated check` comment, updated at each run, and calls the
+  `founders` team (a mention and a review request) when a security, policy,
+  permissions or attribution row is in doubt. A flaw someone could exploit
+  is never written in the PR: you get it in the conversation, or as a
+  private security advisory. It is a first pass, not a review: your agents'
+  review and your validation still decide.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
