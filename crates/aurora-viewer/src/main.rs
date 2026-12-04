@@ -81,6 +81,7 @@ mod grids;
 mod high_contrast;
 mod hover_tips;
 mod ik_edit;
+mod ime_keep;
 mod imports;
 mod instances;
 mod interaction;
