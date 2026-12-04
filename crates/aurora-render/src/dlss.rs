@@ -3210,10 +3210,11 @@ mod imp {
     /// destroyed) still go through the interposer, as the device's do.
     ///
     /// Ok(true): the surface makes its swapchains past Streamline; Ok(false):
-    /// the instance is not the interposer's, nothing to keep apart. Err when
-    /// it is and the system's loader cannot be loaded: frame generation would
-    /// take the swapchain, so the window must not be opened outside. Before
-    /// the surface is first configured.
+    /// the instance is not the interposer's, nothing to keep apart (logged).
+    /// Err when it is and the swapchain cannot be kept from it (the system's
+    /// loader cannot be loaded, the surface takes no other functions): frame
+    /// generation would take the swapchain, so the window must not be opened
+    /// outside. Before the surface is first configured.
     #[cfg(windows)]
     pub(crate) fn swapchains_past_streamline(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<bool, String> {
         use wgpu::hal::api::Vulkan;
@@ -3222,12 +3223,14 @@ mod imp {
         };
         // SAFETY: read only, the instance lives through the call
         let Some(hal) = (unsafe { instance.as_hal::<Vulkan>() }) else {
+            log::warn!("DLSS frame generation: window outside: not a Vulkan instance, its swapchain made as usual");
             return Ok(false);
         };
         let shared = hal.shared_instance();
         // (the entry `interposer_entry` gives is the interposer's own
         // vkGetInstanceProcAddr, compared by address)
         if shared.entry().static_fn().get_instance_proc_addr as usize != lib.get_instance_proc_addr as usize {
+            log::info!("DLSS frame generation: window outside: the instance is not Streamline's, its swapchain made as usual");
             return Ok(false);
         }
         let Some(entry) = system_loader() else {
@@ -3241,11 +3244,19 @@ mod imp {
         let functions = unsafe { ash::Instance::load(entry.static_fn(), shared.raw_instance().handle()) };
         // SAFETY: read only, the surface lives through the call
         let Some(hal_surface) = (unsafe { surface.as_hal::<Vulkan>() }) else {
-            return Ok(false);
+            return Err(String::from(
+                "its surface is not a Vulkan one, frame generation would take its swapchain",
+            ));
         };
         // SAFETY: `functions` is loaded for the instance the surface was
         // made from (`instance`'s), and the caller has not configured it yet
-        Ok(unsafe { hal_surface.set_swapchain_instance(functions) })
+        if unsafe { hal_surface.set_swapchain_instance(functions) } {
+            Ok(true)
+        } else {
+            Err(String::from(
+                "its surface takes no other swapchain functions, frame generation would take its swapchain",
+            ))
+        }
     }
 
     /// Windows: the system's Vulkan loader, loaded once and kept for the
