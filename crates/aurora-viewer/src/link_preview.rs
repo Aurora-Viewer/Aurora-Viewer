@@ -1509,36 +1509,59 @@ async fn configured_direct_media(client: &reqwest::Client, page: &str) -> Option
     }
 }
 
-async fn reddit_embed_preview(client: &reqwest::Client, page: &str) -> Option<Content> {
+async fn reddit_embed_entry(client: &reqwest::Client, page: &str) -> Option<services::RedditEmbed> {
     let embed = page.replacen("https://www.reddit.com/", "https://embed.reddit.com/", 1);
     let (body, _) = download(client, &embed, "text/html", 768 * 1024).await.ok()?;
-    let entry = services::reddit_embed(page, std::str::from_utf8(&body).ok()?)?;
-    if let Some(source) = entry.media
-        && let Some(picture) = post_picture(client, source).await
+    services::reddit_embed(page, std::str::from_utf8(&body).ok()?)
+}
+
+async fn reddit_progressive_clip(client: &reqwest::Client, entry: &services::RedditEmbed) -> Option<ClipInfo> {
+    let (clip, (width, height)) = entry.video.as_ref()?;
+    let response = client.head(clip.player()).send().await.ok()?;
+    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?;
+    if !response.status().is_success() || content_type.split(';').next() != Some("video/mp4") {
+        return None;
+    }
+    let thumbnail = match &entry.poster {
+        Some(source) => post_picture(client, source.clone()).await.map(|(picture, _)| picture),
+        None => None,
+    };
+    Some(ClipInfo {
+        clip: clip.clone(),
+        title: entry.post.title.clone(),
+        channel: entry.post.channel.clone(),
+        thumbnail,
+        aspect: aspect(*width, *height),
+    })
+}
+
+async fn reddit_direct_progressive(client: &reqwest::Client, id: &str) -> Option<ClipInfo> {
+    let route = format!("https://www.reddit.com/video/{id}");
+    let response = client.get(route).send().await.ok()?;
+    let (_, services::Step::Feed { page, .. }) = services::recognize(response.url().as_str())? else {
+        return None;
+    };
+    let entry = reddit_embed_entry(client, &page).await?;
+    if !matches!(&entry.clip, Some(Clip(ClipSource::Reddit(source))) if source == id) {
+        return None;
+    }
+    reddit_progressive_clip(client, &entry).await
+}
+
+async fn reddit_embed_preview(client: &reqwest::Client, page: &str) -> Option<Content> {
+    let entry = reddit_embed_entry(client, page).await?;
+    if let Some(source) = &entry.media
+        && let Some(picture) = post_picture(client, source.clone()).await
     {
         return Some(Content::Post(entry.post, Some(picture)));
+    }
+    if let Some(info) = reddit_progressive_clip(client, &entry).await {
+        return Some(Content::Clip(info));
     }
     let picture = match entry.poster {
         Some(source) => post_picture(client, source).await,
         None => None,
     };
-    if let Some((clip, (width, height))) = entry.video
-        && let Ok(response) = client.head(clip.player()).send().await
-        && response.status().is_success()
-        && response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|kind| kind.to_str().ok())
-            .is_some_and(|kind| kind.split(';').next() == Some("video/mp4"))
-    {
-        return Some(Content::Clip(ClipInfo {
-            clip,
-            title: entry.post.title,
-            channel: entry.post.channel,
-            thumbnail: picture.map(|(picture, _)| picture),
-            aspect: aspect(width, height),
-        }));
-    }
     if let Some(clip) = entry.clip {
         let stream = if clip.native_video() {
             stream_info(client, &clip).await
@@ -1713,8 +1736,13 @@ pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> Result<ClipInf
         thumbnail: None,
         aspect: None,
     };
-    if clip.native_video() {
+    if let ClipSource::Reddit(id) = &clip.0 {
         info.aspect = stream_info(client, clip).await?;
+        // Reddit shares can publish a combined MP4 for the same clip. Using it
+        // keeps picture and sound together on native players with HLS issues.
+        if let Ok(Some(progressive)) = tokio::time::timeout(Duration::from_secs(8), reddit_direct_progressive(client, id)).await {
+            return Ok(progressive);
+        }
         return Ok(info);
     }
     let ClipSource::Hosted(video) = &clip.0 else {
