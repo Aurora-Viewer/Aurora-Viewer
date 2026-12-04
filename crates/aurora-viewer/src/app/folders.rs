@@ -155,6 +155,9 @@ impl App {
                 if self.settings.translate.model != location {
                     self.settings.translate.model = location;
                     self.folders.settings_changed = true;
+                } else {
+                    // the same file again: a load that failed is tried again
+                    self.translation.retry_model();
                 }
             }
             Folder::ChatLogs => {
