@@ -599,10 +599,10 @@ impl World {
             // fsfloaterim.cpp): the list is only what the chat server last
             // said, and a resident who logged out without a "LEAVE" stays in
             // it. Skipping them left no way to bring them back (#4047).
+            // a count only: how many were invited again while still listed
             let listed = self.groups.sessions.get(&conversation).map(|s| &s.participants);
             let still_listed = agents.iter().filter(|a| listed.is_some_and(|l| l.contains(a))).count();
             log::info!("conference: inviting {} residents ({still_listed} still listed)", agents.len());
-            log::debug!("conference {conversation}: inviting {agents:?}, listed {listed:?}");
             // remembered, to tell the others when they join
             // (FSFloaterIM::mInvitedParticipants); once each, where Firestorm
             // appends a second copy that its "ENTER" handling then leaves behind
