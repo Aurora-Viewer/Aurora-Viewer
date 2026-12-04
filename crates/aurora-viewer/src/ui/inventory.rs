@@ -2159,6 +2159,7 @@ fn item_response(
     // A drop that stayed within egui's click distance is no click: the
     // dragged selection stays selected.
     if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
+        super::sound_cues::draggable_clicked(&r);
         st.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, st, id);
     }
@@ -2287,6 +2288,7 @@ fn folder_response(
     drag::navigation::folder(ui, &destination, state.ui_id, id, open);
     state.hover.record(&r, id, None);
     if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
+        super::sound_cues::draggable_clicked(&r);
         state.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, state, id);
     }

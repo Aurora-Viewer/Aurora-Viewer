@@ -4,8 +4,11 @@
 //   llui/lllineeditor.cpp, llui/lllineeditor.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/lltextbase.cpp, llui/lltextbase.h,
 //   llui/lltexteditor.cpp, llui/lltexteditor.h, llui/llui.cpp, llui/llui.h,
-//   llui/llview.cpp
+//   llui/llview.cpp, llui/lltabcontainer.cpp
 //     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llui/llfolderviewitem.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -52,6 +55,20 @@ fn floaters_id() -> Id {
 /// Plays `s` after this frame (gated by the sound settings).
 pub fn request(ctx: &Context, s: UiSound) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<UiSound>>(requests_id()).push(s));
+}
+
+/// The click of a widget that also drags (a chat column's conversation, an
+/// inventory row), which `pass_start` leaves silent for the text fields'
+/// sake. Firestorm: LLTabContainer's tabs are buttons (UISndClickRelease on
+/// release, nothing on a right click), and LLFolderViewItem::handleMouseDown /
+/// handleRightMouseDown play UISndClick on press (a left press only on a row
+/// not selected yet, so a drag clicks too). Deliberate difference: these
+/// play UISndClickRelease on release, left or right, like the click-only
+/// widgets next to them (Contacts entry, root folders), and a drag is silent.
+pub fn draggable_clicked(r: &egui::Response) {
+    if r.sense.senses_drag() && (r.clicked() || r.secondary_clicked()) {
+        request(&r.ctx, UiSound::ClickRelease);
+    }
 }
 
 fn previews_id() -> Id {
@@ -254,5 +271,59 @@ mod tests {
         assert!(frame(&ctx, &mut cues, &mut text, vec![key(Key::ArrowRight)]).contains(&UiSound::BadKeystroke));
         assert!(!frame(&ctx, &mut cues, &mut text, vec![key(Key::ArrowLeft)]).contains(&UiSound::BadKeystroke));
         assert!(frame(&ctx, &mut cues, &mut text, vec![key(Key::Backspace)]).contains(&UiSound::BadKeystroke));
+    }
+
+    /// One frame of a widget sensing `sense` that asks for its click with
+    /// `draggable_clicked`, receiving `events`; returns the sounds.
+    fn widget_frame(ctx: &Context, cues: &mut SoundCues, sense: egui::Sense, events: Vec<Event>) -> Vec<UiSound> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        cues.before(ctx, &raw);
+        let mut out = ctx.run_ui(raw, |ui| {
+            cues.pass_start(ui.ctx());
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 20.0));
+            draggable_clicked(&ui.interact(rect, Id::unique("row"), sense));
+        });
+        out.textures_delta.clear();
+        cues.after(ctx, &out.platform_output.events, true)
+    }
+
+    fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// A click, left or right, on a row that also drags sounds once, as on
+    /// a click-only one; a drag sounds nothing.
+    #[test]
+    fn a_draggable_row_clicks_once() {
+        use egui::PointerButton::{Primary, Secondary};
+        let at = egui::pos2(20.0, 20.0);
+        for sense in [egui::Sense::click_and_drag(), egui::Sense::click()] {
+            for b in [Primary, Secondary] {
+                let ctx = Context::default();
+                let mut cues = SoundCues::default();
+                widget_frame(&ctx, &mut cues, sense, vec![Event::PointerMoved(at)]);
+                widget_frame(&ctx, &mut cues, sense, vec![pointer(at, b, true)]);
+                let sounds = widget_frame(&ctx, &mut cues, sense, vec![pointer(at, b, false)]);
+                assert_eq!(sounds, vec![UiSound::ClickRelease], "{sense:?} {b:?}");
+            }
+        }
+        let ctx = Context::default();
+        let mut cues = SoundCues::default();
+        let drag = egui::Sense::click_and_drag();
+        let away = egui::pos2(80.0, 80.0);
+        widget_frame(&ctx, &mut cues, drag, vec![Event::PointerMoved(at)]);
+        widget_frame(&ctx, &mut cues, drag, vec![pointer(at, Primary, true)]);
+        widget_frame(&ctx, &mut cues, drag, vec![Event::PointerMoved(away)]);
+        let sounds = widget_frame(&ctx, &mut cues, drag, vec![pointer(away, Primary, false)]);
+        assert!(sounds.is_empty(), "{sounds:?}");
     }
 }
