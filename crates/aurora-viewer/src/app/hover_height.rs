@@ -209,7 +209,12 @@ impl App {
         self.world.hover_height.set_posture(Posture::of(
             agent.ground_sit,
             agent.seated,
-            crouch_sent && !agent.flying && !self.movement_runtime.state.swimming(),
+            crate::world::hover_height::crouching(
+                crouch_sent,
+                agent.flying,
+                self.movement_runtime.state.swimming(),
+                self.world.script_controls.down_grabbed(),
+            ),
         ));
         let region = self.world.hover_height_target();
         if let Some(command) = self.world.hover_height.next_update(region) {

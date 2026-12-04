@@ -76,6 +76,15 @@ pub enum Posture {
     Crouching,
 }
 
+/// Whether our avatar is crouched, for its crouching height: the controls
+/// last sent held the down key (in place, crouch-walking, or latched by the
+/// crouch toggle) while it walks on the ground. Flying and swimming descend
+/// with that key instead, and a script that took CONTROL_DOWN without passing
+/// it on (LLAgent's isControlGrabbed) keeps the avatar from crouching.
+pub fn crouching(down_sent: bool, flying: bool, swimming: bool, down_grabbed: bool) -> bool {
+    down_sent && !flying && !swimming && !down_grabbed
+}
+
 impl Posture {
     /// Sitting wins over a crouch: a seated avatar holding the down key is
     /// still seated. `crouching` is the down key sent while on the ground
@@ -657,6 +666,15 @@ mod tests {
             [glide_seconds(f32::NAN), glide_seconds(-1.0), glide_seconds(5.0)],
             [DEFAULT_CROUCH_GLIDE, 0.0, MAX_CROUCH_GLIDE]
         );
+    }
+
+    #[test]
+    fn only_the_down_key_on_the_ground_is_a_crouch() {
+        assert!(crouching(true, false, false, false));
+        assert!(!crouching(false, false, false, false), "no down key");
+        assert!(!crouching(true, true, false, false), "flying descends");
+        assert!(!crouching(true, false, true, false), "swimming descends");
+        assert!(!crouching(true, false, false, true), "a script took the key");
     }
 
     #[test]
