@@ -14479,7 +14479,6 @@ wearable-not-worn = 請先穿戴此項目再編輯。
 wearable-changed = 此外觀項目已更改或不再穿戴。請重新開啟以編輯。
 wearable-error = 無法讀取或儲存此外觀資源。
 wearable-readonly = 此項目無法修改。
-wearable-texture-inventory = 從庫存中選擇一張紋理。
 wearable-local-preview = 儲存時將保留本地紋理的引用，而不會上傳影像。
 wearable-loading = 正在載入裝扮物件…
 wearable-saving = 正在儲存…
