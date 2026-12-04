@@ -154,12 +154,15 @@ Japanese, beyond the plural:
   sentences, hints and errors use the polite です／ます form.
 - Japanese punctuation is full width (、。「」（）！？：); no space between
   Japanese text and a placeable, a number or a unit (`{ $seconds }秒`,
-  `{ $distance }ｍ`). One exception: an address (a URL, a SLurl, a domain,
-  a server, an e-mail address, written out or as a placeable) is set off
-  by a half-width space where it touches Japanese text, so that it does not
-  run into the sentence (`{ $server } のログインアドレスは https:// ではなく
-  http:// で始まる`, `{ $domain } からのメディア`); full-width brackets,
-  quotes or a colon around it need no space (`（https://…）`).
+  `{ $distance }ｍ`). One exception: an address (a URL, a SLurl, a link
+  scheme such as `secondlife://`, a domain, a server, an e-mail address,
+  written out or as a placeable) is set off by a half-width space on each
+  side where it touches Japanese text, full-width punctuation or brackets,
+  so that it does not run into the sentence and a link detector does not
+  take the text with it (`{ $server } のログインアドレスは https:// ではなく
+  http:// で始まる`, `secondlife:// 、hop:// 、x-grid-location-info:// の
+  リンクハンドラ`, `（ https://support.secondlife.com ）`,
+  `（ { $email } ）`). After a label's colon it needs none (`サイト：https://…`).
 - Abbreviations, units and digits written in the Japanese text are full
   width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ３Ｄ, ｍ, ％, １つ):
   half-width capitals look squashed next to kana and kanji, and the Legacy
@@ -198,6 +201,8 @@ Japanese, beyond the plural:
   object from a selected one) is 複製 too.
   The active group is アクティブなグループ, never 有効: the tag アクティブ,
   the action グループをアクティブにする, its reverse アクティブを解除.
+  A link label that ends with › in English ends with a full-width space
+  and ＞ (すべての通知　＞, プロフィール　＞).
   A map is マップ, never 地図: the world map is ワールドマップ, the minimap
   ミニマップ, and a map in general (マップタイル, the map's HTTP traffic) マップ.
   The Me menu is 私, as in the official viewer and Alchemy (the Legacy
