@@ -38,8 +38,13 @@ concurrency:
 jobs:
   rust:
     name: Rust
+    # The security-extended queries take about 20 minutes on the Rust graph
+    # (the extraction about 7); 60 leaves room for a slower runner. Not on
+    # pull requests: it would start on nearly every one, for that long. The
+    # weekly run, main and the manual dispatch keep the code watched.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Initialise
