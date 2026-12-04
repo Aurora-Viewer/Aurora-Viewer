@@ -30,7 +30,8 @@ pub struct HoverHeightUi {
     pub open: bool,
     editing: bool,
     offset_editing: bool,
-    /// 0 standing, 1 sitting on an object, 2 sitting on the ground.
+    /// 0 standing, 1 sitting on an object, 2 sitting on the ground,
+    /// 3 crouching.
     tab: usize,
     /// The avatar's posture when the tab last followed it.
     followed: Option<Posture>,
@@ -74,11 +75,12 @@ impl HoverHeightUi {
             WINDOW,
             aurora_i18n::tr!("ui-context-hover-height"),
             egui::pos2(480.0, 100.0),
-            egui::vec2(440.0, if neutral_pose_test.is_some() { 368.0 } else { 332.0 }),
+            egui::vec2(560.0, if neutral_pose_test.is_some() { 368.0 } else { 332.0 }),
         )
         .fixed()
         .show(ctx, p, &mut self.open, |ui| {
-            // Sitting down or standing up shows the height that now applies.
+            // Sitting down, standing up or crouching shows the height that
+            // now applies.
             let posture = height.posture();
             if self.followed != Some(posture) {
                 self.followed = Some(posture);
@@ -86,6 +88,7 @@ impl HoverHeightUi {
                     Posture::Standing => 0,
                     Posture::OnObject => 1,
                     Posture::OnGround => 2,
+                    Posture::Crouching => 3,
                 };
             }
             widgets::stretched_tabs(
@@ -96,10 +99,15 @@ impl HoverHeightUi {
                     (aurora_i18n::tr!("hover-height-standing"), true),
                     (aurora_i18n::tr!("hover-height-on-object"), true),
                     (aurora_i18n::tr!("hover-height-on-ground"), true),
+                    (aurora_i18n::tr!("hover-height-crouching"), true),
                 ],
             );
             if self.tab != 0 {
-                let posture = if self.tab == 1 { Posture::OnObject } else { Posture::OnGround };
+                let posture = match self.tab {
+                    1 => Posture::OnObject,
+                    2 => Posture::OnGround,
+                    _ => Posture::Crouching,
+                };
                 let _rects = seated_tab(ui, p, height, enabled, posture, &mut self.seated_editing);
                 #[cfg(test)]
                 {
@@ -234,7 +242,7 @@ impl HoverHeightUi {
     }
 }
 
-/// A sitting posture's tab: its own height, or the standing one. Returns
+/// A sitting or crouching posture's tab: its own height, or the standing one. Returns
 /// where its slider and its three buttons are.
 fn seated_tab(
     ui: &mut egui::Ui,
@@ -247,15 +255,21 @@ fn seated_tab(
     let mut rects = [egui::Rect::NOTHING; 4];
     ui.add_enabled_ui(enabled, |ui| {
         let mut separate = height.seated(posture).separate;
-        let label = if posture == Posture::OnObject {
-            aurora_i18n::tr!("hover-height-separate-on-object")
-        } else {
-            aurora_i18n::tr!("hover-height-separate-on-ground")
+        let (label, tip) = match posture {
+            Posture::OnObject => (
+                aurora_i18n::tr!("hover-height-separate-on-object"),
+                aurora_i18n::tr!("hover-height-separate-tip"),
+            ),
+            Posture::Crouching => (
+                aurora_i18n::tr!("hover-height-separate-crouching"),
+                aurora_i18n::tr!("hover-height-separate-crouching-tip"),
+            ),
+            _ => (
+                aurora_i18n::tr!("hover-height-separate-on-ground"),
+                aurora_i18n::tr!("hover-height-separate-tip"),
+            ),
         };
-        if widgets::switch_labeled(ui, p, &mut separate, label)
-            .on_hover_text(aurora_i18n::tr!("hover-height-separate-tip"))
-            .changed()
-        {
+        if widgets::switch_labeled(ui, p, &mut separate, label).on_hover_text(tip).changed() {
             height.set_separate(posture, separate);
         }
         ui.add_enabled_ui(separate, |ui| {
@@ -402,6 +416,34 @@ mod tests {
         f.height.set_posture(Posture::Standing);
         f.frame(Vec::new());
         assert_eq!(f.panel.tab, 0);
+    }
+
+    #[test]
+    fn crouching_shows_its_own_tab_and_its_slider_sets_the_crouching_height_only() {
+        let mut f = Fixture::new();
+        f.height.set_separate(Posture::OnGround, true);
+        f.height.set_separate(Posture::Crouching, true);
+        f.height.set_posture(Posture::Crouching);
+        for _ in 0..3 {
+            f.frame(Vec::new());
+        }
+        assert_eq!(f.panel.tab, 3, "the tab follows the crouch");
+        let slider = f.panel.seated_rects[0];
+        let point = egui::pos2(slider.left() + 60.0, slider.center().y);
+        f.frame(vec![egui::Event::PointerMoved(point), button(point, true)]);
+        let dragged = f.height.effective();
+        assert_ne!(dragged, 0.2);
+        f.frame(vec![button(point, false)]);
+        let Some(NetCommand::SetHoverHeight { value, .. }) = f.height.next_update(Some(1)) else {
+            panic!("crouching commit");
+        };
+        assert_eq!(value, dragged);
+        assert_eq!(f.height.seated_value(Posture::Crouching), dragged);
+        assert_eq!(f.height.seated_value(Posture::OnGround), 0.2, "the ground height is apart");
+        assert_eq!(f.height.value(), 0.2, "the standing height is untouched");
+        f.height.set_posture(Posture::Standing);
+        f.frame(Vec::new());
+        assert_eq!(f.panel.tab, 0, "getting up shows standing again");
     }
 
     #[test]

@@ -13,10 +13,11 @@
 //! LLFloaterHoverHeight / LLVOAvatarSelf::setHoverOffset (Firestorm,
 //! originally LGPL 2.1): preview locally, persist and send on final commit.
 //!
-//! Aurora addition: sitting on an object and sitting on the ground can each
-//! have their own height. The simulator keeps a single hover value
-//! (AgentPreferences `hover_height`), so the one of the current posture is
-//! sent again whenever the avatar sits down or stands up.
+//! Aurora addition: sitting on an object, sitting on the ground and
+//! crouching can each have their own height. The simulator keeps a single
+//! hover value (AgentPreferences `hover_height`), so the one of the current
+//! posture is sent again whenever the avatar sits down, stands up, crouches
+//! or stops crouching.
 use aurora_net::{NetCommand, RegionHandle};
 use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use serde::{Deserialize, Serialize};
@@ -54,19 +55,39 @@ pub enum Posture {
     OnObject,
     /// Sitting on the ground.
     OnGround,
+    /// Crouched on the ground, in place or crouch-walking: the down key held
+    /// (or latched by the crouch toggle) while not flying, swimming or seated.
+    Crouching,
 }
 
 impl Posture {
+    /// Sitting wins over a crouch: a seated avatar holding the down key is
+    /// still seated. `crouching` is the down key sent while on the ground
+    /// (not flying, not swimming): in place or crouch-walking.
+    pub fn of(ground_sit: bool, seated: bool, crouching: bool) -> Posture {
+        if ground_sit {
+            Posture::OnGround
+        } else if seated {
+            Posture::OnObject
+        } else if crouching {
+            Posture::Crouching
+        } else {
+            Posture::Standing
+        }
+    }
+
     fn seat(self) -> Option<usize> {
         match self {
             Posture::Standing => None,
             Posture::OnObject => Some(0),
             Posture::OnGround => Some(1),
+            Posture::Crouching => Some(2),
         }
     }
 }
 
-/// The height of one sitting posture. Without `separate`, the standing
+/// The height of one posture other than standing (the two sittings and
+/// crouching; the methods say "seated" for all three). Without `separate`, the standing
 /// height applies; `height` keeps the last separate value meanwhile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,6 +103,7 @@ struct Saved {
     standing: f32,
     on_object: SeatedHeight,
     on_ground: SeatedHeight,
+    crouching: SeatedHeight,
 }
 
 impl Saved {
@@ -101,15 +123,20 @@ impl Saved {
             standing: bounded(saved.standing).unwrap_or(0.0),
             on_object: seat(saved.on_object),
             on_ground: seat(saved.on_ground),
+            crouching: seat(saved.crouching),
         })
     }
 
-    fn seats(&self) -> [SeatedHeight; 2] {
-        [self.on_object, self.on_ground]
+    fn seats(&self) -> [SeatedHeight; 3] {
+        [self.on_object, self.on_ground, self.crouching]
     }
 
     fn seat_mut(&mut self, seat: usize) -> &mut SeatedHeight {
-        if seat == 0 { &mut self.on_object } else { &mut self.on_ground }
+        match seat {
+            0 => &mut self.on_object,
+            1 => &mut self.on_ground,
+            _ => &mut self.crouching,
+        }
     }
 
     fn height(&self, posture: Posture) -> f32 {
@@ -211,7 +238,8 @@ impl HoverHeight {
         self.posture
     }
 
-    /// Sitting down or standing up switches the height that is drawn and sent.
+    /// Sitting down, standing up, crouching or no longer crouching switches
+    /// the height that is drawn and sent.
     pub fn set_posture(&mut self, posture: Posture) {
         self.posture = posture;
     }
@@ -474,6 +502,49 @@ mod tests {
     }
 
     #[test]
+    fn crouching_sends_its_own_height_and_getting_up_restores_the_standing_one() {
+        let mut height = HoverHeight::default();
+        height.preview(0.2);
+        height.commit();
+        let (first, _) = request(&mut height, 1);
+        height.reply(first, 1, true);
+        // Off by default: a crouch keeps the standing height, nothing is sent.
+        height.set_posture(Posture::Crouching);
+        assert_eq!(height.effective(), 0.2);
+        assert!(height.next_update(Some(1)).is_none());
+        height.set_separate(Posture::Crouching, true);
+        height.preview_seated(Posture::Crouching, -0.12);
+        assert_eq!(height.effective(), -0.12, "drawn while dragging");
+        height.commit_seated(Posture::Crouching);
+        let (second, value) = request(&mut height, 1);
+        assert_eq!(value, -0.12);
+        height.reply(second, 1, true);
+        height.set_posture(Posture::Standing);
+        let (third, value) = request(&mut height, 1);
+        assert_eq!(value, 0.2, "standing up again sends the usual height");
+        height.reply(third, 1, true);
+        // A fixed value: a new standing (or automatic) height leaves it alone,
+        // and the sitting heights are not the crouching one.
+        height.preview(0.5);
+        height.commit();
+        assert_eq!(height.seated_value(Posture::Crouching), -0.12);
+        assert_eq!(height.seated_value(Posture::OnObject), 0.5);
+        assert_eq!(height.seated_value(Posture::OnGround), 0.5);
+        height.set_separate(Posture::OnGround, true);
+        height.preview_seated(Posture::OnGround, 0.9);
+        height.commit_seated(Posture::OnGround);
+        assert_eq!(height.seated_value(Posture::Crouching), -0.12);
+    }
+
+    #[test]
+    fn sitting_wins_over_a_crouch() {
+        assert_eq!(Posture::of(false, false, false), Posture::Standing);
+        assert_eq!(Posture::of(false, false, true), Posture::Crouching);
+        assert_eq!(Posture::of(false, true, true), Posture::OnObject);
+        assert_eq!(Posture::of(true, false, true), Posture::OnGround);
+    }
+
+    #[test]
     fn older_files_hold_only_the_standing_height() {
         assert_eq!(
             Saved::parse(b"0.25"),
@@ -486,6 +557,10 @@ mod tests {
         assert_eq!(saved.standing, MAX);
         assert_eq!(saved.on_object, SeatedHeight::default());
         assert_eq!(saved.height(Posture::OnGround), -0.1);
+        assert_eq!(saved.crouching, SeatedHeight::default(), "a file from before crouching");
+        assert_eq!(saved.height(Posture::Crouching), MAX);
+        let saved = Saved::parse(br#"{"standing":0.1,"crouching":{"separate":true,"height":-7}}"#).unwrap();
+        assert_eq!(saved.height(Posture::Crouching), MIN);
         assert_eq!(Saved::parse(b"garbage"), None);
     }
 
@@ -507,6 +582,10 @@ mod tests {
             height.preview_seated(Posture::OnGround, ground);
             height.commit_seated(Posture::OnGround);
             height.set_separate(Posture::OnGround, ground_separate);
+            // the crouching height: the ground's, a little lower
+            height.set_separate(Posture::Crouching, true);
+            height.preview_seated(Posture::Crouching, ground - 0.05);
+            height.commit_seated(Posture::Crouching);
             drop(height);
         }
         for (path, standing, object, ground, ground_separate) in
@@ -540,6 +619,8 @@ mod tests {
             assert_eq!(height.effective(), object);
             height.set_posture(Posture::OnGround);
             assert_eq!(height.effective(), if ground_separate { ground } else { standing });
+            height.set_posture(Posture::Crouching);
+            assert_eq!(height.effective(), ground - 0.05);
         }
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -165,6 +165,31 @@ impl App {
                         _ => {}
                     }
                 }
+                // An own crouching height of -0.3 m, then the real crouch key:
+                // held from 660 to 900 (tapped twice with the crouch toggle).
+                if mode == "crouch" {
+                    let key = crate::keybinds::Input::key(winit::keyboard::KeyCode::PageDown);
+                    let toggle = self.settings.crouch_toggle;
+                    match self.frame_count {
+                        600 => {
+                            self.world.hover_height.set_separate(Posture::Crouching, true);
+                            self.world.hover_height.preview_seated(Posture::Crouching, -0.3);
+                            self.world.hover_height.commit_seated(Posture::Crouching);
+                            self.camera.demo_orbit(1.0, 0.3, Some(5.0), &self.settings.camera);
+                        }
+                        660 | 900 => {
+                            if !toggle && self.frame_count == 900 {
+                                self.down.remove(&key);
+                            } else {
+                                self.down.insert(key);
+                            }
+                        }
+                        662 | 902 if toggle => {
+                            self.down.remove(&key);
+                        }
+                        _ => {}
+                    }
+                }
                 if matches!(mode, "cycle" | "camera") {
                     match self.frame_count {
                         720 => self.world.hover_height.preview(0.4),
@@ -178,14 +203,13 @@ impl App {
                 }
             }
         }
+        let crouch_sent = std::mem::take(&mut self.crouch_sent);
         let agent = &self.world.agent;
-        self.world.hover_height.set_posture(if agent.ground_sit {
-            Posture::OnGround
-        } else if agent.seated {
-            Posture::OnObject
-        } else {
-            Posture::Standing
-        });
+        self.world.hover_height.set_posture(Posture::of(
+            agent.ground_sit,
+            agent.seated,
+            crouch_sent && !agent.flying && !self.movement_runtime.state.swimming(),
+        ));
         let region = self.world.hover_height_target();
         if let Some(command) = self.world.hover_height.next_update(region) {
             self.send(command);
