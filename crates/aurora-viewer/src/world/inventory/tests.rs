@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llaisapi.cpp,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::{actions::*, *};
 
 fn fixture() -> Inventory {
@@ -560,7 +574,7 @@ fn a_received_purchase_offer_reaches_acknowledgement_without_consuming_a_copyabl
     let bucket = offer_for_residents(&inv, item, &HashSet::new(), 1).expect("eligible item");
     let NetCommand::OfferInventory {
         to, receipt, ref bucket, ..
-    } = inv.begin_offer(session, recipient, item, bucket).unwrap()
+    } = inv.begin_offer(session, recipient, item, bucket, None).unwrap()
     else {
         panic!("expected an outgoing offer");
     };
@@ -1583,7 +1597,7 @@ mod outgoing_offers {
 
     fn start(inv: &mut Inventory, item: Uuid) -> Result<NetCommand, Feedback> {
         let bucket = offer(inv, item, &HashSet::new()).expect("transferable synthetic original");
-        inv.begin_offer(Some(id(41)), id(42), item, bucket)
+        inv.begin_offer(Some(id(41)), id(42), item, bucket, None)
     }
 
     fn prepare() -> (Inventory, Uuid, crossbeam_channel::Sender<InventoryOfferStatus>) {
@@ -1722,8 +1736,9 @@ mod outgoing_offers {
         let mut receipts = Vec::new();
         for recipient in [id(42), id(43)] {
             let bucket = offer(&inv, item, &HashSet::new()).expect("copyable object");
-            let NetCommand::OfferInventory { receipt, .. } =
-                inv.begin_offer(Some(id(41)), recipient, item, bucket).expect("independent offer")
+            let NetCommand::OfferInventory { receipt, .. } = inv
+                .begin_offer(Some(id(41)), recipient, item, bucket, None)
+                .expect("independent offer")
             else {
                 panic!("expected an offer");
             };

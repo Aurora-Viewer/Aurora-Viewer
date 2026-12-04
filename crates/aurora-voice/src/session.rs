@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoicewebrtc.cpp, llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! WebRTC connection to the Second Life voice server.
 //!
 //! The connection life cycle follows `LLVoiceWebRTCConnection::
@@ -9,7 +20,7 @@
 //! `indra/llwebrtc/llwebrtc.cpp`. The microphone is encoded and sent by
 //! [`crate::transmit`].
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::Arc;
@@ -42,7 +53,7 @@ use crate::protocol::{self, AUDIO_TRACK_ID, DATA_CHANNEL_LABEL, LocalCandidate, 
 use crate::receive_gain::{GainRamp, ReceiveGain};
 use crate::state::{LocalPrefs, ParticipantTable, SpatialState};
 use crate::transmit::{FRAME_DURATION, OPUS_SILENCE, Payload, Transmitter, TxControl};
-use crate::{VoiceConnectParams, VoiceStatus};
+use crate::{VoiceConnectParams, VoiceHttp, VoiceStatus};
 
 /// `UPDATE_THROTTLE_SECONDS`: state machine / position update period.
 const UPDATE_PERIOD: Duration = Duration::from_millis(100);
@@ -85,6 +96,9 @@ pub(crate) struct Shared {
     /// The viewer is quitting: the channel is left without its logout
     /// ([`crate::VoiceSession::close_for_exit`]).
     pub exiting: AtomicBool,
+    /// The connection is to the agent's own region
+    /// ([`crate::VoiceSession::set_primary`]).
+    pub primary: AtomicBool,
 }
 
 impl Shared {
@@ -97,6 +111,7 @@ impl Shared {
             tx: TxControl::new(),
             rx_gain: ReceiveGain::default(),
             exiting: AtomicBool::new(false),
+            primary: AtomicBool::new(true),
         }
     }
 
@@ -138,7 +153,7 @@ fn jitter_secs() -> f32 {
 }
 
 pub(crate) async fn run(
-    http: reqwest::Client,
+    http: VoiceHttp,
     params: VoiceConnectParams,
     sink: VoiceSink,
     shared: Arc<Shared>,
@@ -376,7 +391,29 @@ fn to_local_candidate(c: &RTCIceCandidate) -> LocalCandidate {
     }
 }
 
-async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd, timeout: Duration) -> Result<Llsd, PostError> {
+/// Posts `body` and reads the LLSD answer, on the runtime `http` names: a
+/// shared client's connections must not belong to this session's runtime
+/// ([`VoiceHttp`]). Dropped, it gives the request up, there as here.
+async fn post_llsd(http: &VoiceHttp, url: &str, body: &Llsd, timeout: Duration) -> Result<Llsd, PostError> {
+    let Some(runtime) = &http.runtime else {
+        return post_llsd_here(&http.client, url, body, timeout).await;
+    };
+    struct AbortOnDrop(tokio::task::JoinHandle<Result<Llsd, PostError>>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let (client, url, body) = (http.client.clone(), url.to_owned(), body.clone());
+    let mut task = AbortOnDrop(runtime.spawn(async move { post_llsd_here(&client, &url, &body, timeout).await }));
+    match (&mut task.0).await {
+        Ok(reply) => reply,
+        // the runtime of the requests ended: the viewer is quitting
+        Err(e) => Err(PostError::Transport(format!("request not completed: {e}"))),
+    }
+}
+
+async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout: Duration) -> Result<Llsd, PostError> {
     let mut resp = http
         .post(url)
         .header("Content-Type", "application/llsd+xml")
@@ -467,6 +504,11 @@ impl Playout {
             }
             if gap > 0 {
                 stats.rx_missing(u32::from(gap));
+            }
+            // more than is concealed: when the server stopped sending, for
+            // the log of a test (the statistics only count per period)
+            if gap > concealed {
+                log::debug!("voice: {gap} packets missing in a row ({} ms)", u32::from(gap) * 20);
             }
         }
         self.last_seq = Some(seq);
@@ -622,7 +664,7 @@ fn watch_data_channel(dc: Arc<dyn DataChannel>, ev_tx: mpsc::UnboundedSender<Eve
     });
 }
 
-async fn logout(http: &reqwest::Client, url: &str, viewer_session: &Llsd) {
+async fn logout(http: &VoiceHttp, url: &str, viewer_session: &Llsd) {
     let body = protocol::build_logout_request(viewer_session);
     if let Err(e) = post_llsd(http, url, &body, LOGOUT_TIMEOUT).await {
         log::debug!("voice logout failed: {e:?}");
@@ -630,7 +672,7 @@ async fn logout(http: &reqwest::Client, url: &str, viewer_session: &Llsd) {
 }
 
 async fn connect_once(
-    http: &reqwest::Client,
+    http: &VoiceHttp,
     params: &VoiceConnectParams,
     sink: &Arc<Mutex<VoiceSink>>,
     shared: &Arc<Shared>,
@@ -665,7 +707,7 @@ async fn connect_once(
 
 #[allow(clippy::too_many_arguments)]
 async fn negotiate_and_run(
-    http: &reqwest::Client,
+    http: &VoiceHttp,
     params: &VoiceConnectParams,
     shared: &Arc<Shared>,
     cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>,
@@ -868,6 +910,8 @@ async fn session_loop(
     let mut disconnected_since: Option<Instant> = None;
     let mut data: Option<Arc<dyn DataChannel>> = None;
     let mut joined = false;
+    // the primary state the server was last told (sendJoin's `mPrimary`)
+    let mut sent_primary = !spatial;
     let mut tick = tokio::time::interval(UPDATE_PERIOD);
     let mut stats_tick = tokio::time::interval_at(tokio::time::Instant::now() + STATS_PERIOD, STATS_PERIOD);
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -888,6 +932,7 @@ async fn session_loop(
                 Some(Cmd::Data(msg)) => {
                     if let (Some(dc), true) = (&data, joined) {
                         let _ = dc.send_text(&msg).await;
+                        log::debug!("voice: mute or volume sent, primary {sent_primary}: {msg}");
                     }
                 }
             },
@@ -912,11 +957,17 @@ async fn session_loop(
                 }
                 Some(Event::DataOpen(dc)) => {
                     // VOICE_STATE_WAIT_FOR_DATA_CHANNEL: join, then position.
-                    let _ = dc.send_text(&protocol::join_message(true)).await;
+                    // A spatial connection joins as non-primary (mPrimary is
+                    // set false in VOICE_STATE_SESSION_ESTABLISHED, at each
+                    // connection); the next update says if it is primary.
+                    sent_primary = !spatial;
+                    let _ = dc.send_text(&protocol::join_message(sent_primary)).await;
+                    log::debug!("voice: join sent, primary {sent_primary} (data channel open)");
                     if spatial {
                         let msg = shared.spatial.lock().take_message(true);
                         if let Some(msg) = msg {
                             let _ = dc.send_text(&msg).await;
+                            log::debug!("voice: position sent, primary {sent_primary}: {msg}");
                         }
                     }
                     data = Some(dc);
@@ -925,12 +976,27 @@ async fn session_loop(
                 Some(Event::DataText(text)) => {
                     match protocol::parse_data_message(&text) {
                         Ok(updates) => {
+                            for up in updates.iter().filter(|up| up.joined.is_some() || up.left) {
+                                log::debug!(
+                                    "voice: participant {} {} (heard on the connection with primary {sent_primary})",
+                                    up.agent_id,
+                                    match up.joined {
+                                        Some(primary) if !up.left => format!("joined, primary {primary}"),
+                                        _ => "left".into(),
+                                    }
+                                );
+                            }
                             let reply = {
                                 let prefs = shared.prefs.lock();
-                                shared.participants.lock().apply(&updates, &prefs, spatial, params.agent_id)
+                                let primary_region = shared.primary.load(Ordering::Relaxed);
+                                shared
+                                    .participants
+                                    .lock()
+                                    .apply(&updates, &prefs, spatial, primary_region, params.agent_id)
                             };
                             if let (Some(reply), Some(dc)) = (reply, &data) {
                                 let _ = dc.send_text(&reply).await;
+                                log::debug!("voice: mute or volume sent, primary {sent_primary}: {reply}");
                             }
                         }
                         Err(e) => log::warn!("voice: bad data channel message: {e}"),
@@ -943,9 +1009,20 @@ async fn session_loop(
                         shared.set_status(VoiceStatus::Connected);
                     }
                     if spatial {
+                        // VOICE_STATE_SESSION_UP: the region we stand in
+                        // changed this connection's primary state: sendJoin
+                        let primary = shared.primary.load(Ordering::Relaxed);
+                        if primary != sent_primary
+                            && let Some(dc) = &data
+                        {
+                            let _ = dc.send_text(&protocol::join_message(primary)).await;
+                            sent_primary = primary;
+                            log::debug!("voice: join sent, primary {primary}");
+                        }
                         let msg = shared.spatial.lock().take_message(false);
                         if let (Some(msg), Some(dc)) = (msg, &data) {
                             let _ = dc.send_text(&msg).await;
+                            log::debug!("voice: position sent, primary {sent_primary}: {msg}");
                         }
                     }
                 }

@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llsyswellwindow.cpp,
+//   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
+//   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
+//   newview/lltoastnotifypanel.cpp, newview/lltoastnotifypanel.h,
+//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Notification center: bell of the navigation bar (unread badge), the
 //! list it opens and the toasts shown when something arrives — the
 //! Firestorm notification well / toasts, flattened to Aurora cards.
@@ -1165,7 +1182,11 @@ pub fn show(
         let clicked_out = ctx.input(|i| i.pointer.any_pressed())
             && ctx.pointer_interact_pos().is_some_and(|pos| {
                 !area.response.rect.contains(pos)
-                    && !egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)).contains(pos)
+                    // the bell where it is drawn (on the screen, at the bars' scale)
+                    && !nui
+                        .bell
+                        .unwrap_or_else(|| egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)))
+                        .contains(pos)
             });
         if clicked_out {
             nui.open = false;

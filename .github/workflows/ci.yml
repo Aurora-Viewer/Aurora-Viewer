@@ -87,6 +87,11 @@ jobs:
       - name: Review queue rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-review-queue.ps1
+      # which issue comments the Issue lure guard workflow hides as malware
+      # lures, on its table of comments
+      - name: Issue lure guard rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-issue-lure-guard.ps1
       - name: Formatting
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo fmt --all -- --check

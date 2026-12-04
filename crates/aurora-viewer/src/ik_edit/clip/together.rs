@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Several joints edited as one in the animation editor, like the pose
 //! editor's (`poser/together.rs`): Shift or Ctrl + click on a joint (its
 //! handle, its bone, its dot in the picker or its row in Tracks) adds it to
@@ -7,8 +18,9 @@
 //!
 //! Port of the multi-selection of FSFloaterPoser's joint lists
 //! (FSFloaterPoser::getUiSelectedPoserJoints, setSelectedJointsRotation and
-//! setSelectedJointsPosition, indra/newview/fsfloaterposer.cpp), which the
-//! pose editor already follows; the Legacy Viewer has no animation editor.
+//! setSelectedJointsPosition, indra/newview/fsfloaterposer.cpp, originally
+//! LGPL 2.1), which the pose editor already follows; the Legacy Viewer has
+//! no animation editor.
 use super::*;
 
 impl Editor {

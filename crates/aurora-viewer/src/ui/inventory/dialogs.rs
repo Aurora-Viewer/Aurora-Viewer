@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llinventoryfunctions.cpp, llui/llmodaldialog.cpp,
+//   llui/llmodaldialog.h, llui/llpanel.cpp, llui/llpanel.h,
+//   newview/llpreview.cpp, newview/llpreview.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h, newview/llpreviewsound.cpp,
+//   newview/llpreviewsound.h, newview/lltoastalertpanel.cpp,
+//   newview/lltoastalertpanel.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp, newview/rlvui.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory properties, thumbnail and confirmation floaters.
 //! Follows LLFloaterProperties / LLFloaterInventory (Firestorm, LGPL 2.1).
 

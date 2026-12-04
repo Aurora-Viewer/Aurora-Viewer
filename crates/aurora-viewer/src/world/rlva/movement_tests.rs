@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llimprocessing.cpp,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/llviewermessage.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Movement, sitting and teleport parity with the Legacy Viewer's RLVa
 //! (rlvactions.cpp, rlvhandler.cpp, rlvui.cpp, llagent.cpp,
 //! llimprocessing.cpp, llviewermessage.cpp).

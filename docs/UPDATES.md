@@ -180,12 +180,15 @@ and its `.sha256` file. So the viewer trusts neither on their own
   from any commit, and the Nightly's betas are built from `main`. No agent
   ever handles the private key;
 - the viewer is built with the public keys (`RELEASE_KEYS`). A check looks
-  at the three newest releases above the installed version, newest first,
-  and offers the first whose `.sha256` signature checks out, whose
-  `.sha256` names this system's file, and whose policy, when there is one,
-  is signed too. A release made by hand, or whose files were replaced, is
-  skipped and logged (`update vX.Y.Z: not offered, …`); the genuine one
-  below it is offered instead. The download must then match the signed
+  at the releases above the installed version, newest first, and offers
+  the first whose `.sha256` signature checks out, whose `.sha256` names
+  this system's file, and whose policy, when there is one, is signed too.
+  A release made by hand, or whose files were replaced, is skipped and
+  logged (`update vX.Y.Z: not offered, …`), however many there are: the
+  genuine one below them is offered instead, so releases published by hand
+  with higher numbers can neither hide an update nor the signed minimum
+  version. The check logs how many newer releases it skipped, and warns
+  when none of them is signed. The download must match the signed
   hash. A signature file that is listed but fails to download fails the
   check, which is tried again later;
 - `sign-release.ps1` checks each signing key against `RELEASE_KEYS` before
