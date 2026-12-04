@@ -9498,6 +9498,58 @@ mod tests {
         assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
     }
 
+    /// A lamp's sample says how many frames the share may average of the
+    /// shadow it found (rt_lights.wgsl `lamp_frames`, `MID_FRAMES`): beside
+    /// its other bits, few for a shadow that walks, none said for one that
+    /// stands.
+    #[test]
+    fn rt_shadows_a_lamp_sample_keeps_the_frames_of_the_shadow_it_found() {
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        // the shader's own numbers and arithmetic, mirrored below
+        for line in [
+            "const HISTORY: f32 = 12.0;",
+            "const MID_SEEN: u32 = 0x100u;",
+            "const MID_DRAWN: u32 = 0x200u;",
+            "const MID_MOVING: u32 = 0x400u;",
+            "const MID_FRAMES: u32 = 11u;",
+            "const LAMP_BEHIND: f32 = 0.5;",
+            "const LAMP_FAST: f32 = 4.0;",
+            "return LAMP_BEHIND / max(shadow_haste(shift, penumbra, pixel), 1e-6);",
+            "word |= MID_MOVING | (u32(clamp(ceil(most), 1.0, 15.0)) << MID_FRAMES);",
+            "f32((m.x >> MID_FRAMES) & 15u)",
+            // the shadow goes further than what casts it
+            "*shift = max(*shift, moved * span / max(span - t, 0.05));",
+            "frames = min(frames, lamp_most);",
+        ] {
+            assert!(lights.contains(line), "{line}");
+        }
+        let ray = include_str!("shaders/rt_sun_ray.wgsl");
+        assert!(ray.contains("const HASTE_MOST: f32 = 64.0;"));
+        assert!(ray.contains("return min(shift / max(max(penumbra, pixel), 1e-6), HASTE_MOST);"));
+        const HISTORY: f32 = 12.0;
+        let frames = |shift: f32, penumbra: f32, pixel: f32| 0.5 / (shift / penumbra.max(pixel).max(1e-6)).clamp(1e-6, 64.0);
+        // (the word's bits for one that moves, `None` for a still shadow's)
+        let word = |most: f32| (most < HISTORY).then(|| 0x400 | ((most.ceil().clamp(1.0, 15.0) as u32) << 11));
+        let read = |word: u32| ((word >> 11) & 15) as f32;
+        // the frames sit clear of the light's index and the other bits,
+        // and hold every length under the history's
+        assert_eq!((15u32 << 11) & (0xFF | 0x100 | 0x200 | 0x400), 0);
+        const { assert!(HISTORY <= 15.0) };
+        // a walk, 3 cm a frame under a 12 cm penumbra: two frames, fast
+        // (`LAMP_FAST`)
+        let pixel = 1.0 / 256.0;
+        assert_eq!(word(frames(1.0 / 32.0, 0.125, pixel)).map(read), Some(2.0));
+        // a sharp shadow that crosses a pixel a frame: this frame's rays
+        assert_eq!(word(frames(pixel, 0.0, pixel)).map(read), Some(1.0));
+        // a slow gesture, 8 mm a frame under a 6 cm penumbra: held to its
+        // four frames, and not fast
+        assert_eq!(word(frames(1.0 / 128.0, 0.0625, pixel)).map(read), Some(4.0));
+        // an avatar that breathes, half a millimetre a frame: a still
+        // shadow's, as one that does not move
+        assert_eq!(word(frames(0.0005, 0.04, pixel)), None);
+        assert_eq!(word(frames(0.0, 0.04, pixel)), None);
+    }
+
     /// The share's history keeps, with its frames, the frames left to the
     /// shadow of something that moves (rt_lights.wgsl `share_frames_kept`,
     /// `share_history`): both come back from a 16-bit float as they went
