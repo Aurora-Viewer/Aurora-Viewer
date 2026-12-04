@@ -385,10 +385,15 @@ impl App {
                 self.walk_tap(0, true);
             }
             MouseButton::Left if pressed => {
-                if !over_ui && self.in_world() && self.camera.mouselook() {
+                // The free pointer mode clicks as outside mouselook: the
+                // pointer is a normal one, so the click's action is what the
+                // object offers (touch, sit, pay…), not the grab tool's
+                // touch at the crosshair.
+                let free_pointer = self.camera.mouselook() && self.settings.camera.mouselook_free_cursor;
+                if !over_ui && self.in_world() && self.camera.mouselook() && !free_pointer {
                     self.double_click.reset();
                     self.mouselook_press();
-                } else if !over_ui && self.in_world() && !self.camera.mouselook() {
+                } else if !over_ui && self.in_world() && (!self.camera.mouselook() || free_pointer) {
                     // the photo viewfinder: the AF point goes where clicked
                     if self.viewfinder_click() {
                         self.double_click.reset();

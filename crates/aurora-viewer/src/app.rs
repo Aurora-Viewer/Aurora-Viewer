@@ -5617,10 +5617,17 @@ impl App {
         let s = self.settings.mouse_sensitivity;
         if self.camera.mouselook() {
             // Alt held or the free pointer mode: the grab tool has the cursor,
-            // the view stays. A right drag there orbits nothing: it only tells
-            // that the pointer moved, so that letting go opens no menu.
+            // the view stays — except a right drag, which turns the view in
+            // the free pointer mode (the pointer has no capture). A right
+            // click, no drag, opens the menu.
             if self.alt_cursor.free() {
-                if self.right_drag {
+                if self.right_drag && self.settings.camera.mouselook_free_cursor {
+                    if self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {
+                        self.camera.look(dx, dy, s, &mut self.world.agent);
+                    }
+                } else if self.right_drag {
+                    // Alt freed the cursor: a drag there is no orbit, only a
+                    // moved pointer, and no menu is opened on its release
                     self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point());
                 }
             } else {
@@ -10717,11 +10724,20 @@ impl App {
                 *r = r.max(p);
             }
         }
-        // The Controls window's zoom in mouselook with the free pointer: the
-        // camera keys' orbit and pan do nothing there (Camera::apply_keys
-        // returns in mouselook), the zoom narrows the viewing angle instead.
-        // The lens is session only: it leaves with mouselook or the mode.
+        // The free pointer in mouselook: the Controls window's orbit joystick
+        // turns the view and its zoom narrows the viewing angle (the camera
+        // keys do nothing there: Camera::apply_keys returns in mouselook),
+        // and the turn keys turn the avatar instead of sliding (Agent::update
+        // reads `free_turn`). The lens is session only: it leaves with
+        // mouselook or the mode.
         if self.free_mouselook_zoom() {
+            i.free_turn = true;
+            let orbit_rate = std::f32::consts::FRAC_PI_2;
+            let yaw = (rate[1] - rate[0]) * orbit_rate * dt;
+            let pitch = (rate[2] - rate[3]) * orbit_rate * dt;
+            if yaw != 0.0 || pitch != 0.0 {
+                self.camera.turn_view_by(yaw, pitch, &mut self.world.agent);
+            }
             let delta = (rate[5] - rate[4]) * FREE_MOUSELOOK_ZOOM_RATE * dt;
             if delta != 0.0 {
                 let aspect = self.view_aspect();

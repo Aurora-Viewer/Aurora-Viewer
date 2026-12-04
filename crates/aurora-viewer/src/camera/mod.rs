@@ -2248,6 +2248,16 @@ impl Camera {
         agent.pitch = crate::agent::clamp_pitch(agent.pitch - dy * k);
     }
 
+    /// Mouselook turned by a held rate instead of a motion: the Controls
+    /// window's orbit joystick, or a right drag, in the free pointer mode
+    /// (Preferences › Camera › Mouselook). `yaw_right` and `pitch_up` are
+    /// radians this frame; the same fields `look` writes, with the same
+    /// limits.
+    pub fn turn_view_by(&mut self, yaw_right: f32, pitch_up: f32, agent: &mut AgentState) {
+        agent.yaw -= yaw_right;
+        agent.pitch = crate::agent::clamp_pitch(agent.pitch + pitch_up);
+    }
+
     /// Camera keys held this frame (LLAgentCamera::updateCamera).
     /// If `unlock` is true, or if orbiting left/right or panning, the view
     /// is unlocked from the avatar (alt-camera). Seated forward/back zoom
