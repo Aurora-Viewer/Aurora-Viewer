@@ -415,6 +415,18 @@ impl Hosted {
 
 fn regional_player(url: &Url, host: &str, parts: &[&str]) -> Option<(String, String)> {
     match (host, parts) {
+        ("ardmediathek.de" | "www.ardmediathek.de", ["embed", id]) if super::services::ard_media_id(id) => Some((
+            format!("https://www.ardmediathek.de/video/{id}"),
+            format!("https://www.ardmediathek.de/embed/{id}"),
+        )),
+        ("chzzk.naver.com" | "m.chzzk.naver.com", ["clips", id] | ["embed", "clip", id])
+            if id.len() == 10 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
+        {
+            Some((
+                format!("https://chzzk.naver.com/clips/{id}"),
+                format!("https://chzzk.naver.com/embed/clip/{id}"),
+            ))
+        }
         ("m.naver.com", ["shorts", "oembed"]) => super::services::naver_tv_urls(url),
         ("vod.sooplive.com" | "vod.sooplive.co.kr", ["player", id, "embed"]) if digits(id, 1, 24) => Some((
             format!("https://{host}/player/{id}"),
@@ -459,6 +471,29 @@ fn regional_player(url: &Url, host: &str, parts: &[&str]) -> Option<(String, Str
         }
         _ => None,
     }
+}
+
+#[test]
+fn ard_and_chzzk_use_their_official_manual_players() {
+    let ard_id = "Y3JpZDovL3RhZ2Vzc2NoYXUuZGUvN2Y0NzZkMDgtNzlhNC00Njk5LWExY2QtYmZhNGEwN2I1ODgxLVNFTkRVTkdTVklERU8";
+    let parse = |url: &str| Hosted::of(&Url::parse(url).unwrap());
+    let ard = parse(&format!("https://www.ardmediathek.de/embed/{ard_id}?tracking=example")).unwrap();
+    assert!(ard.requires_player_click());
+    assert_eq!(ard.page(), format!("https://www.ardmediathek.de/video/{ard_id}"));
+    assert_eq!(ard.player(), format!("https://www.ardmediathek.de/embed/{ard_id}"));
+    assert!(parse(&ard.page()).is_none());
+
+    for url in [
+        "https://m.chzzk.naver.com/clips/cpdvcacQdI?tracking=example",
+        "https://chzzk.naver.com/embed/clip/cpdvcacQdI",
+    ] {
+        let clip = parse(url).unwrap();
+        assert!(clip.requires_player_click());
+        assert_eq!(clip.page(), "https://chzzk.naver.com/clips/cpdvcacQdI");
+        assert_eq!(clip.player(), "https://chzzk.naver.com/embed/clip/cpdvcacQdI");
+    }
+    assert!(parse("https://chzzk.naver.com/embed/clip/bad").is_none());
+    assert!(parse("https://chzzk.naver.com.example.org/clips/cpdvcacQdI").is_none());
 }
 
 fn vk_player(host: &str, owner: &str, id: &str, hash: Option<&str>) -> Option<(String, String)> {

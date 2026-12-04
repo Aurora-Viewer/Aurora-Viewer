@@ -132,6 +132,12 @@ fn reddit_id(s: &str) -> bool {
     (4..=10).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+pub(super) fn ard_media_id(id: &str) -> bool {
+    (30..=256).contains(&id.len())
+        && id.starts_with("Y3JpZDovL")
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// A Bluesky account in a post's link: its handle (a domain name) or its
 /// DID.
 fn bluesky_actor(s: &str) -> bool {
@@ -830,11 +836,7 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
                 })
         }
         ("bbc.com" | "bbc.co.uk", ["iplayer", "episode", id, ..] | ["programmes", id]) => slug(id),
-        ("ardmediathek.de", ["video" | "embed", id] | ["video", _, _, _, id]) => {
-            (30..=256).contains(&id.len())
-                && id.starts_with("Y3JpZDovL")
-                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        }
+        ("ardmediathek.de", ["video" | "embed", id] | ["video", _, _, _, id]) => ard_media_id(id),
         ("dzen.ru", ["video", "watch", id]) => alnum(id, 6, 80),
         ("tver.jp", ["episodes", id]) => slug(id),
         ("nicovideo.jp" | "sp.nicovideo.jp" | "embed.nicovideo.jp", ["watch", id]) | ("nico.ms", [id]) => {
