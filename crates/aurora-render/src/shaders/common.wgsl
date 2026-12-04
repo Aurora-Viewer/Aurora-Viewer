@@ -377,9 +377,13 @@ const PALETTE_STRIDE: u32 = 261u;
 @group(0) @binding(23) var water_exclusion_mask: texture_2d<f32>;
 // GTAO's screen-space indirect light (gtao.rs), when SCREEN_INDIRECT
 @group(0) @binding(14) var il_tex: texture_2d<f32>;
-// The traced probes' sight of the sky at half resolution (rt_gi.wgsl
-// `cs_gi_sky`): in g how open each place is (`screen_open`).
+// What the shading reads of the translucent layer before each traced pixel
+// (rt_gi.wgsl `sky_layer_store`; `sky_at_layer`). In a reflection pass, how
+// open the places the passes are drawn from are (`reflection_open`).
 @group(0) @binding(32) var gi_open_tex: texture_2d<f32>;
+// What each pixel's reflection sees of the place, at the screen's size
+// (rt_gi.wgsl `cs_gi_filter`; `screen_open`).
+@group(0) @binding(37) var gi_reflection_open_tex: texture_2d<f32>;
 
 // Reflection probes (probes.rs, reflectionProbeF.glsl).
 // The probes of the frame's list at most (probes::MAX_PROBES).
@@ -890,21 +894,22 @@ fn probe_tap(i: u32, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outsi
     return rad;
 }
 
-// What the default probe's reflection becomes at the fragment at `frag`:
-// in a the share of it that stays (how open the place is, `screen_open`),
-// in rgb what takes the rest (the light the faces around bounce there, the
-// traced indirect light's). The default probe sees only the sky, the
-// water, the terrain and the clouds (LLReflectionMapManager::
-// updateProbeFace), from wherever the camera is, so a shiny face in a
-// closed room without a probe of its own reflected the world outside it,
-// its sky and its sunlit water; it now reflects the room's own light,
-// blurred (the probes keep no direction finer than a face's hemisphere).
-// The place's openness and not the sky's share along the normal: out in
-// the open a shiny face turned to the ground sees no sky, and the ground
-// the probe shows it is right. Aurora's own, with the traced indirect light
-// only: the Legacy Viewer's rooms reflect the outside. The probes residents
-// place, which see the place, are left as they are; (0, 1) without the
-// traced indirect light and in reflection passes.
+// What the default probe's reflection becomes at the fragment at `frag`,
+// `dist` from the eye: in a the share of it that stays (what the
+// fragment's reflection sees of the place, `screen_open`), in rgb what
+// takes the rest (the light the faces around bounce there, the traced
+// indirect light's). The default probe sees only the sky, the water, the
+// terrain and the clouds (LLReflectionMapManager::updateProbeFace), from
+// wherever the camera is, so a shiny face in a closed room without a probe
+// of its own reflected the world outside it, its sky and its sunlit water,
+// and so did a floor under a parked car; they now reflect the light of
+// what stands there, blurred (the probes keep no direction finer than a
+// face's hemisphere). The reflection's own rays and not the sky's share
+// along the normal: out in the open a shiny wall sees half the sky, and
+// the whole of it where it is seen along. Aurora's own, with the traced
+// indirect light only: the Legacy Viewer's rooms reflect the outside. The
+// probes residents place, which see the place, are left as they are;
+// (0, 1) without the traced indirect light and in reflection passes.
 fn default_probe_outside(frag: vec2<f32>) -> vec4<f32> {
     let open = screen_open(frag);
     if (open >= 1.0) {
@@ -2165,6 +2170,15 @@ fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
     return select(vec2<f32>(1.0), sum / max(weights, 1e-6), weights > 1e-5);
 }
 
+// What the solid surface in the fragment's pixel sees of the sky (x) and
+// what its reflection sees of the place (y), as its own rays say
+// (rt_gi.wgsl `gi_sky_pixel`, brought up by `cs_gi_filter`).
+fn solid_sky(frag: vec2<f32>) -> vec2<f32> {
+    let uv = screen_uv(frag);
+    return clamp(vec2<f32>(textureSampleLevel(il_tex, lin_clamp, uv, 0.0).a,
+                           textureSampleLevel(gi_reflection_open_tex, lin_clamp, uv, 0.0).r), vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
 fn room_mask_share(alpha: f32, mean_alpha: f32, receiver_share: f32) -> f32 {
     let fade = blend_screen_share(mean_alpha) * smoothstep(0.0, 1.0 - SCREEN_SOLID_ALPHA, mean_alpha - alpha);
     return mix(1.0, receiver_share, fade);
@@ -2595,9 +2609,16 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     return mix(1.0, mix(layer_sky.x, sky, traced_room_share), screen_gi_weight);
 }
 
-// How open the place of the fragment at `frag` is, whatever its normal
-// (gi_update.wgsl `gi_openness`): 1 out in the open, 0 in a closed room;
-// 1 without the traced probes; in reflection passes `reflection_open`.
+// The share of the reflection of the fragment at `frag` that no face of the
+// scene stands in the way of (rt_gi.wgsl `open_seen`: rays about the view's
+// direction mirrored by the face): 1 out in the open, 0 in a closed room
+// and under what stands over the fragment. Brought up from the traced
+// pixels with the light and the sky's share (rt_gi.wgsl `cs_gi_filter`:
+// those at the pixel's distance weigh most, so a face does not take the
+// share of the one behind its outline), and read as `screen_sky` is. A face
+// the indirect light's depth does not hold (a blended one) takes the share
+// of what lies behind it. 1 without the traced probes; in reflection passes
+// `reflection_open`.
 fn screen_open(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
@@ -2606,10 +2627,7 @@ fn screen_open(frag: vec2<f32>) -> f32 {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
-    let size = vec2<f32>(textureDimensions(gi_open_tex));
-    let uv = screen_uv(frag);
-    let at = vec2<f32>(uv.x, clamp(uv.y * 0.5, 0.5 / size.y, 0.5 - 0.5 / size.y));
-    let openness = clamp(textureSampleLevel(gi_open_tex, lin_clamp, at, 0.0).g, 0.0, 1.0);
+    let openness = clamp(textureSampleLevel(gi_reflection_open_tex, lin_clamp, screen_uv(frag), 0.0).r, 0.0, 1.0);
     return mix(1.0, mix(layer_sky.y, openness, traced_room_share), screen_gi_weight);
 }
 
@@ -2653,6 +2671,11 @@ fn spherical_caps_intersection(cos_a: f32, cos_b: f32, cos_d: f32) -> f32 {
 // swings from open to hidden with the smallest turn of the bent normal,
 // which drew soft patches and waves over an inside corner of half-polished
 // metal; the bent normal and the cone are too coarse for a finer test.
+// And a lobe wholly behind the bent normal's hemisphere is hidden as the
+// one about to leave it is, down to the visibility: it was shown whole,
+// and the floor under what hovers low over it, whose bent normal leans to
+// the camera while the mirrored ray leaves the other way, showed the sky
+// in a pale patch with a ragged edge in the middle of the shade.
 fn cone_specular_occlusion(bent: vec3<f32>, visibility: f32, r: vec3<f32>, roughness: f32) -> f32 {
     let a = roughness * roughness;
     let cos_v = sqrt(max(1.0 - visibility, 0.0));
@@ -2660,10 +2683,12 @@ fn cone_specular_occlusion(bent: vec3<f32>, visibility: f32, r: vec3<f32>, rough
     let cos_s = min(exp2(-3.321928 * a * a), 0.9);
     let cos_b = dot(bent, r);
     let open = spherical_caps_intersection(0.0, cos_s, cos_b);
-    if (open <= 1e-6) {
-        return 1.0;
+    // (a lobe wholly behind the bent normal's hemisphere has no part to
+    // measure: none of it is seen, as just before it left)
+    var so = 0.0;
+    if (open > 1e-6) {
+        so = spherical_caps_intersection(cos_v, cos_s, cos_b) / open;
     }
-    let so = spherical_caps_intersection(cos_v, cos_s, cos_b) / open;
     return mix(1.0, max(clamp(so, 0.0, 1.0), visibility), smoothstep(0.01, 0.09, a));
 }
 
