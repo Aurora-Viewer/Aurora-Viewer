@@ -1074,6 +1074,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn minimap_drag_navigates_and_toggle_releases_its_space() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let target = target(31);
+        let source = (0..80).map(|n| format!("    llSay(0, \"line {n}\");\n")).collect::<String>();
+        let request = editors.open(target, "Overview".into(), true, true, 0).unwrap();
+        editors.loaded(request, target, Ok(source));
+        let mut settings = settings::ScriptSettings::default();
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let rect = editors.documents[0].tools.overview_rect.expect("minimap");
+        assert!(rect.width() > 40.0);
+        let width_with_map = ctx.read_response(source_id(target)).unwrap().rect.width();
+        let start = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.1);
+        let end = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.9);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events);
+        }
+        assert!(editors.documents[0].tools.position.0 > 60);
+
+        settings.minimap = false;
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        assert!(
+            editors.documents[0].tools.overview_rect.is_none(),
+            "the minimap is removed when switched off"
+        );
+        let width_without_map = ctx.read_response(source_id(target)).unwrap().rect.width();
+        assert!(width_without_map > width_with_map + 40.0, "the editor reclaims the minimap space");
+    }
+
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {
             key,
