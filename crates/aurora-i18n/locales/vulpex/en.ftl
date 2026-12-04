@@ -523,3 +523,8 @@ vulpex-crash-copy = Copy the report
 vulpex-crash-copied = Report copied. Send it to the Vulpex team.
 vulpex-crash-copied-discord = Report copied. Paste it in the Vulpex Discord.
 vulpex-open-discord = Open Discord
+
+# The login screen's version label (crates/aurora-viewer/src/ui/login/chrome.rs)
+vulpex-login-version = Vulpex Viewer v{ $value0 }
+vulpex-login-enter-key = Enter
+vulpex-login-keys-hint = to log in   ·   ← →  another account

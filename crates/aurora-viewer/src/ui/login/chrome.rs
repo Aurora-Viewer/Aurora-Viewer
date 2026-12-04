@@ -41,7 +41,8 @@ pub fn sidebar(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, card
 }
 
 fn version(ui: &mut egui::Ui, p: &Palette) {
-    let label = format!("{} {}", vulpex_brand::NAME, aurora_version::version());
+    // Vulpex: its own catalogue key (locales/vulpex), in place of ui-login-aurora-viewer-v.
+    let label = aurora_i18n::tr!("vulpex-login-version", value0 = aurora_version::version().to_string());
     ui.label(RichText::new(label).size(11.5).color(p.muted_dim));
 }
 

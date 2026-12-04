@@ -1,11 +1,24 @@
 //! Responsive account sizes and the wide, two-column host-inspired stage.
-use egui::{Rect, Vec2, pos2};
+use egui::{Rect, pos2};
 
 #[derive(Clone, Copy)]
 pub struct HostStage {
     pub hero: Rect,
     pub accounts: Rect,
     pub controls: Rect,
+}
+
+/// Height the footer's community links take above the bottom of the screen
+/// (`chrome::footer`: 20 points of margin, a 30-point row of buttons and the
+/// "Join the community" line), plus a gap.
+const FOOTER_CLEARANCE: f32 = 84.0;
+
+/// The wide stage's bottom line: 80 units above the bottom of its 1080-line
+/// drawing, and never lower than the footer's community links, which keep
+/// their size on a shorter window.
+pub fn host_bottom_line(screen: Rect) -> f32 {
+    let u = (screen.height() / 1080.0).max(0.4);
+    screen.bottom() - (80.0 * u).max(FOOTER_CLEARANCE)
 }
 
 pub struct Layout {
@@ -26,18 +39,27 @@ pub struct Layout {
 impl Layout {
     pub fn new(screen: Rect, count: usize) -> Self {
         // A short or narrow window keeps the established scrollable cards.
+        // Vulpex: the wide stage follows the KRS viewer's login screen
+        // (src/vulpex/login_stage.rs), laid out on a 1080-line drawing.
         let host = (screen.width() >= 1500.0 && screen.height() >= 800.0).then(|| {
-            let gutter = (screen.width() * 0.025).clamp(32.0, 60.0);
-            let controls_width = (screen.width() * 0.28).clamp(400.0, 530.0);
-            let right = screen.right() - gutter;
-            let split = right - controls_width;
-            let top = screen.top() + 94.0;
-            let bottom = screen.bottom() - 82.0;
-            let strip_top = bottom - 90.0;
+            let u = (screen.height() / 1080.0).max(0.4);
+            let margin = 40.0 * u;
+            let column = screen.left() + screen.width() * 0.715;
+            let bottom_line = host_bottom_line(screen);
+            let accounts = Rect::from_min_max(
+                pos2(screen.left() + margin + 16.0 * u, bottom_line - 132.0 * u),
+                pos2(column - 30.0 * u, bottom_line - 30.0 * u),
+            );
             HostStage {
-                hero: Rect::from_min_max(pos2(screen.left() + gutter, top), pos2(split - 28.0, strip_top - 12.0)),
-                accounts: Rect::from_min_max(pos2(screen.left() + gutter, strip_top), pos2(split - 28.0, bottom)),
-                controls: Rect::from_min_size(pos2(split + 8.0, top), Vec2::new(controls_width - 8.0, bottom - top)),
+                hero: Rect::from_min_max(
+                    pos2(screen.left() + margin, screen.top() + 94.0 * u),
+                    pos2(column - 54.0 * u, accounts.top() - 12.0 * u),
+                ),
+                accounts,
+                controls: Rect::from_min_max(
+                    pos2(column, screen.top() + 120.0 * u),
+                    pos2(screen.right() - margin, bottom_line - 30.0 * u),
+                ),
             }
         });
         let sidebar = (screen.width() >= 1440.0).then(|| (320.0 + (screen.width() - 1440.0) * 0.035).min(370.0));

@@ -544,6 +544,8 @@ fn definitions_for(choice: &str, system: &[fallback::SystemFace]) -> egui::FontD
         // semi-bold face still follows it, for the glyphs it lacks.
         prefer_semibold_fallback(f);
     }
+    // Vulpex: the login stage's display face (src/vulpex/fonts.rs).
+    crate::vulpex::fonts::install(&mut defs, &semibold_family());
     defs
 }
 
@@ -1296,7 +1298,8 @@ mod tests {
         for (family, faces) in &defs.families {
             assert_eq!(
                 faces.iter().any(|name| name == NOTO_SEMIBOLD_FALLBACK),
-                *family == semibold_family(),
+                // Vulpex: the display family falls back to the semi-bold faces (src/vulpex/fonts.rs)
+                *family == semibold_family() || crate::vulpex::fonts::is_display(family),
                 "{family}"
             );
         }
