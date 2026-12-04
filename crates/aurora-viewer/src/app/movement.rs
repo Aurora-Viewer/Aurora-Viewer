@@ -474,7 +474,9 @@ impl App {
         self.scene.movement_preview = None;
         self.bridge_runtime.motion = self.movement_runtime.water_jump.observer(height).unwrap_or(step.motion);
         // which outright Up holder is the bridge's (#3827)
-        self.world.script_controls.set_own_capture(self.bridge_runtime.capture_requested());
+        self.world
+            .script_controls
+            .set_own_capture(self.bridge_runtime.capture_requested(self.world.agent.seated));
         if cannonball {
             self.world.agent.flying = false;
         } else if let Some(flying) = step.flying {
