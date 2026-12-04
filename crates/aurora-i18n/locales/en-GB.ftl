@@ -237,6 +237,8 @@ app-login-canceled = Login cancelled.
 
 ui-options-blocked-chat-greyed = Greyed
 
+ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its picture. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
+
 ui-options-flash-conversations-button-hint = When a message arrives with the Conversations window closed, its button flashes softly in violet, then stays tinted until the window is opened. Minimised, the window's bar flashes instead, then stays tinted while messages wait unread.
 
 common-color = Colour
@@ -536,7 +538,8 @@ ui-places-no-favorites = Click the star of a landmark to add it to your favourit
 
 ui-bars-open-favorites = Open Places › Favourites
 
-ui-options-interface-scale-help = Drag to resize the interface live. The centre is the default size (100%). You can also type a percentage and press Enter.
+ui-options-window-scale-help = Drag to resize the windows, dialogs and notifications live. The centre is the default size (100%). You can also type a percentage and press Enter.
+ui-options-bar-scale-help = Drag to resize the top bar, the toolbars, the chat bar and the menus they open live. The centre is the default size (100%). You can also type a percentage and press Enter.
 
 ui-env-editor-cloud-color = Cloud Colour
 

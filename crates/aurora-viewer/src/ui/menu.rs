@@ -357,6 +357,8 @@ pub fn context_menu_also(resp: &egui::Response, p: &Palette, also: bool, body: i
 /// A context menu owned by a containing view instead of a transient row.
 /// Its caller opens `id` in popup memory and retains the original position.
 pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {
+    // egui places a position on the screen: through `ui`'s scale (`bar_scale`)
+    let pos = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), egui::Rect::from_pos(pos)).min;
     context_menu_popup(
         Popup::new(id, ui.ctx().clone(), pos, ui.layer_id())
             .kind(PopupKind::Menu)
@@ -523,8 +525,9 @@ pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p
         )
     });
     // top-left corner at the pointer, moved back into the window when it
-    // does not fit (LLMenuGL::showPopup), with last frame's size
-    let mut pos = pos;
+    // does not fit (LLMenuGL::showPopup), with last frame's size; on the
+    // screen, from the bars' own points (`bar_scale`)
+    let mut pos = crate::ui::bar_scale::to_screen_pos(ctx, pos);
     if let Some(r) = ctx.read_response(id) {
         let screen = ctx.content_rect();
         pos.x = pos.x.min(screen.right() - r.rect.width()).max(screen.left());
@@ -899,6 +902,7 @@ pub(crate) fn choice_panel(ui: &Ui, p: &Palette, id: Id, pos: egui::Pos2, open: 
     // Register the child in egui's menu hierarchy so a click in its name
     // field does not dismiss the menu being edited underneath it.
     egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+    let pos = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), egui::Rect::from_pos(pos)).min;
     Popup::new(id, ui.ctx().clone(), PopupAnchor::Position(pos), ui.layer_id())
         .kind(PopupKind::Menu)
         .align(egui::RectAlign::BOTTOM_START)
@@ -919,7 +923,7 @@ pub(crate) fn settings_panel(ui: &Ui, p: &Palette, id: Id, body: impl FnOnce(&mu
             state.open_item = Some(id);
         }
     });
-    let anchor = ui.min_rect().expand(4.0);
+    let anchor = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), ui.min_rect().expand(4.0));
     let work = ui.ctx().content_rect();
     let left = anchor.left() - work.left() - 8.0;
     let right = work.right() - anchor.right() - 8.0;
@@ -1202,6 +1206,24 @@ pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bo
         ui.close();
     }
     clicked && enabled
+}
+
+/// Check entry that closes the menu only when it turns on, and leaves it
+/// open, redrawn with the new state, when it turns off ("Lock interface":
+/// unlocking shows the rows the lock hid, human request, 2026-11-29).
+pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool) -> bool {
+    let response = row(ui, p, icon, label, true, End::Check(checked), false);
+    if checked {
+        // a menu that closes on any click stays open for this row
+        let key = keep_open_id(ui.layer_id());
+        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
+    }
+    let clicked = response.clicked();
+    if clicked && !checked && !super::toolbar::commands::scanning() {
+        ui.close();
+    }
+    clicked
 }
 
 /// Check entry that leaves the menu open (several options in a row, like
