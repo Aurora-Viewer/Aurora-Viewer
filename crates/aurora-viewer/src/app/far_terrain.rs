@@ -2,6 +2,7 @@
 //! what it needs to know.
 
 use super::*;
+use crate::far_terrain::objects::{Limits, Step};
 use crate::far_terrain::{self, Input};
 
 impl App {
@@ -60,6 +61,13 @@ impl App {
         if far.land_changed(mark) {
             far.set_land(mark, self.scene.land_chunks(&self.world));
         }
+        let limits = *self.far_limits.get_or_insert_with(|| {
+            let cores = std::thread::available_parallelism().map_or(usize::MAX, usize::from);
+            let forced = std::env::var("AURORA_FAR_OBJECTS_TIER").ok().and_then(|v| Limits::named(&v));
+            let limits = forced.unwrap_or_else(|| Limits::of(renderer.info.integrated, renderer.info.vram_mb, cores));
+            log::info!("far objects: {limits:?}");
+            limits
+        });
         // (nothing left to build around, and all of the world drawn)
         let stats = &self.scene.stats;
         let quiet = stats.geom_pending == 0 && stats.sync_backlog == 0 && stats.jobs < 8;
@@ -74,13 +82,26 @@ impl App {
                 grid: grid.as_deref(),
                 survey: whole && (self.demo || grid.is_some()),
                 quiet,
+                limits,
+                dt: self.prev_dt,
                 objects: far_terrain::objects_wanted(&self.settings) || crate::demo::far_terrain::scenario().is_some_and(|s| s.objects),
             },
         );
-        if let Some(cell) = far.take_look()
-            && let Some(found) = self.scene.far_objects(&self.world, renderer, cell, self.camera.position)
-        {
-            far.looked(cell, found);
+        if let Some(cell) = far.take_look() {
+            match self.scene.far_look(&self.world, cell, self.camera.position) {
+                Some(look) => far.look_next(look),
+                None => far.look_lost(cell),
+            }
+        }
+        if let Some(mut look) = far.look_on() {
+            match self.scene.far_objects(&self.world, renderer, &mut look, far.look_time()) {
+                Step::More => far.look_next(look),
+                Step::Lost => far.look_lost(look.cell),
+                Step::Done => {
+                    let eye = self.camera.position - far_terrain::objects::corner(look.cell, look.origin);
+                    far.looked(look.cell, look.done(eye));
+                }
+            }
         }
         if let Some(frame) = &mut frame
             && let Some((tag, place, reply)) = far.take_survey()

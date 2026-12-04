@@ -1279,6 +1279,8 @@ pub struct App {
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
+    /// How much of its light objects this machine is given.
+    far_limits: Option<crate::far_terrain::objects::Limits>,
     options_ui: ui::options::OptionsUi,
     grids_ui: ui::grids::Manager,
     audio_ui: ui::audio::AudioUi,
@@ -2701,6 +2703,7 @@ impl App {
             region_tracker_ui: Default::default(),
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
+            far_limits: None,
             options_ui: Default::default(),
             grids_ui: Default::default(),
             audio_ui: Default::default(),

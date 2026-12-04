@@ -113,6 +113,8 @@ pub struct FarFrame {
     pub draws: Arc<Vec<FarDraw>>,
     /// The light objects of the regions around, the nearest first.
     pub models: Arc<Vec<FarModelDraw>>,
+    /// The smallest of their objects drawn (pixels across).
+    pub model_pixels: f32,
     /// Where the real terrain ends (m from the camera), and the width of
     /// the crossfade before it.
     pub start: f32,
@@ -934,6 +936,7 @@ impl FarTerrain {
                 eye,
                 planes,
                 pixels_per_radian,
+                smallest: far.model_pixels,
                 curvature,
             },
             wait,
@@ -1178,6 +1181,7 @@ mod tests {
             // the first region's south-west chunk has real land, the second none
             draws: Arc::new(vec![draw(0.0, Some([1, 0])), draw(256.0, None)]),
             models: Arc::default(),
+            model_pixels: crate::far_objects::PIXELS,
             start: 600.0,
             objects: 400.0,
             band: 60.0,

@@ -28,8 +28,56 @@ pub const SMALLEST: f32 = 1.5;
 pub const CEILING: f32 = 120.0;
 /// FLAGS_TEMPORARY_ON_REZ.
 pub const TEMPORARY: u32 = 1 << 29;
-/// How far the light objects are drawn (m).
-pub const REACH: f32 = 2560.0;
+/// How much of the light objects a machine is given to draw and to make.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// How far they are drawn (m).
+    pub reach: f32,
+    /// Regions drawn at most, the nearest ones.
+    pub regions: usize,
+    /// The smallest object drawn (pixels across).
+    pub pixels: f32,
+}
+
+impl Limits {
+    const LOW: Limits = Limits {
+        reach: 1024.0,
+        regions: 32,
+        pixels: 8.0,
+    };
+    const MEDIUM: Limits = Limits {
+        reach: 1536.0,
+        regions: 64,
+        pixels: 6.0,
+    };
+    pub const HIGH: Limits = Limits {
+        reach: 2560.0,
+        regions: aurora_render::far_objects::MAX_MODELS,
+        pixels: aurora_render::far_objects::PIXELS,
+    };
+
+    /// For this machine. What could not be read lowers nothing.
+    pub fn of(integrated: bool, vram_mb: Option<u64>, cores: usize) -> Limits {
+        let under = |mb| vram_mb.is_some_and(|v| v < mb);
+        if integrated || under(4000) || cores <= 4 {
+            Limits::LOW
+        } else if under(7000) || cores <= 8 {
+            Limits::MEDIUM
+        } else {
+            Limits::HIGH
+        }
+    }
+
+    /// `AURORA_FAR_OBJECTS_TIER`.
+    pub fn named(name: &str) -> Option<Limits> {
+        match name.trim() {
+            "low" => Some(Limits::LOW),
+            "medium" => Some(Limits::MEDIUM),
+            "high" => Some(Limits::HIGH),
+            _ => None,
+        }
+    }
+}
 /// Triangles and objects kept of a region at most: the biggest ones.
 const TRIANGLES: usize = 30_000;
 const OBJECTS: usize = 4000;
@@ -47,6 +95,11 @@ const THIN: f32 = 0.35;
 const SETTLED: Duration = Duration::from_secs(12);
 const AGAIN: Duration = Duration::from_secs(120);
 const BETWEEN: Duration = Duration::from_secs(3);
+/// A region found as it was is left alone twice as long, up to that.
+const AGAIN_MOST: Duration = Duration::from_secs(600);
+/// Frames longer than that are slow (s): the looks wait, up to `PATIENCE`.
+pub const SLOW: f32 = 0.040;
+const PATIENCE: Duration = Duration::from_secs(60);
 
 const MAGIC: [u8; 4] = *b"AFOB";
 /// Raised when the format changes: an older file is a miss.
@@ -295,12 +348,82 @@ pub struct Found {
     /// The camera from the region's corner, and the draw distance.
     pub eye: Vec3,
     pub reach: f32,
+    /// Changes with anything of it that shows.
+    pub mark: u64,
+}
+
+/// A region being looked at, a few of the world's objects a frame.
+pub struct Look {
+    pub cell: Cell,
+    /// The main region's place when it started: another one moves everything.
+    pub origin: (u32, u32),
+    /// The next of the world's slots.
+    pub next: usize,
+    pub found: Found,
+}
+
+impl Look {
+    /// The whole region has been looked at, the camera now at `eye` (from its
+    /// corner): what is in range has to have been so all along.
+    pub fn done(mut self, eye: Vec3) -> Found {
+        self.found.reach = (self.found.reach - self.found.eye.distance(eye)).max(0.0);
+        // (what was removed is told by where it was seen from)
+        let place = (self.found.eye / 32.0).round().as_ivec3();
+        self.found.note(&(place, (self.found.reach / 32.0) as i32));
+        self.found
+    }
+}
+
+/// What a frame's part of a look comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    More,
+    Done,
+    /// It has to start over.
+    Lost,
+}
+
+/// What is kept of a region, and whether all of its textures had come.
+pub struct KeptObjects {
+    pub objects: RegionObjects,
+    pub whole: bool,
 }
 
 impl Found {
+    /// Adds something to the mark.
+    pub fn note(&mut self, what: &impl std::hash::Hash) {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u64(self.mark);
+        what.hash(&mut hasher);
+        self.mark = hasher.finish();
+    }
+
+    pub fn add(&mut self, part: Part) {
+        let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        self.note(&(
+            part.id,
+            bits(&part.center.to_array()),
+            part.radius.to_bits(),
+            Arc::as_ptr(&part.geometry) as usize,
+        ));
+        for f in &part.faces {
+            self.note(&(
+                f.face,
+                f.texture,
+                bits(&f.model.to_cols_array()),
+                bits(&f.color),
+                f.see_through,
+                f.pbr,
+            ));
+            self.note(&f.uv.map(|(st, turn)| (bits(&st), turn.to_bits())));
+        }
+        self.parts.push(part);
+    }
+
     /// What is kept of the region from now on. Off the frame: it reads
     /// textures from the disk and simplifies meshes.
-    pub fn keep(self, old: Option<&RegionObjects>, seen: u64) -> RegionObjects {
+    pub fn keep(self, old: Option<&RegionObjects>, seen: u64) -> KeptObjects {
         let mut swatches = HashMap::new();
         let mut parts = self.parts;
         parts.sort_by(|a, b| b.radius.total_cmp(&a.radius));
@@ -333,7 +456,10 @@ impl Found {
                 objects.push(o.clone());
             }
         }
-        RegionObjects::of(seen, objects)
+        KeptObjects {
+            objects: RegionObjects::of(seen, objects),
+            whole: swatches.values().all(Option::is_some),
+        }
     }
 }
 
@@ -524,8 +650,11 @@ fn simplified(places: &[Vec3], indices: &[u16], triangles: usize, radius: f32) -
 #[derive(Default)]
 pub struct Looks {
     near: HashMap<Cell, Instant>,
-    done: HashMap<Cell, Instant>,
+    /// When each was looked at, and how long it is left alone.
+    done: HashMap<Cell, (Instant, Duration)>,
     last: Option<Instant>,
+    /// Since when a region waits for the frames to be fast enough.
+    held: Option<Instant>,
 }
 
 impl Looks {
@@ -535,9 +664,23 @@ impl Looks {
         false
     }
 
+    /// What a look found: the region as it was, or not.
+    pub fn found(&mut self, cell: Cell, changed: bool) {
+        if let Some((_, wait)) = self.done.get_mut(&cell) {
+            *wait = if changed { AGAIN } else { (*wait * 2).min(AGAIN_MOST) };
+        }
+    }
+
     /// The next region to look at, `loaded` those there are, from a place of
-    /// the grid (m).
-    pub fn next(&mut self, loaded: impl Iterator<Item = Cell>, eye: (f64, f64), draw_distance: f32, now: Instant) -> Option<Cell> {
+    /// the grid (m). `slow`: the frames are, it can wait.
+    pub fn next(
+        &mut self,
+        loaded: impl Iterator<Item = Cell>,
+        eye: (f64, f64),
+        draw_distance: f32,
+        slow: bool,
+        now: Instant,
+    ) -> Option<Cell> {
         if self.last.is_some_and(|t| now.duration_since(t) < BETWEEN) {
             return None;
         }
@@ -553,12 +696,23 @@ impl Looks {
         let cell = near
             .into_iter()
             .filter(|(_, c)| self.near.get(c).is_some_and(|t| now.duration_since(*t) >= SETTLED))
-            .filter(|(_, c)| self.done.get(c).is_none_or(|t| now.duration_since(*t) >= AGAIN))
+            .filter(|(_, c)| self.done.get(c).is_none_or(|(t, wait)| now.duration_since(*t) >= *wait))
             .min_by(|a, b| a.0.total_cmp(&b.0))?
             .1;
-        self.done.insert(cell, now);
+        if slow && now.duration_since(*self.held.get_or_insert(now)) < PATIENCE {
+            return None;
+        }
+        self.held = None;
+        let wait = self.done.get(&cell).map_or(AGAIN, |(_, wait)| *wait);
+        self.done.insert(cell, (now, wait));
         Some(cell)
     }
+}
+
+/// A region's corner from the main region's (m).
+pub fn corner(cell: Cell, origin: (u32, u32)) -> Vec3 {
+    let from = |cell: u32, origin: u32| (f64::from(cell) * 256.0 - f64::from(origin)) as f32;
+    Vec3::new(from(cell.0, origin.0), from(cell.1, origin.1), 0.0)
 }
 
 /// How far a region is from a place of the grid (m).
@@ -690,11 +844,11 @@ mod tests {
             ..Default::default()
         };
         // 1 seen again, 2 not drawn yet, 3 gone, 200 too far to tell
-        assert_eq!(ids(&found().keep(Some(&old), 2)), [1, 2, 200]);
-        assert_eq!(ids(&found().keep(None, 2)), [1]);
+        assert_eq!(ids(&found().keep(Some(&old), 2).objects), [1, 2, 200]);
+        assert_eq!(ids(&found().keep(None, 2).objects), [1]);
         // seen from near it, 200 is gone as well
         let near = Found { reach: 512.0, ..found() };
-        assert_eq!(ids(&near.keep(Some(&old), 2)), [1, 2]);
+        assert_eq!(ids(&near.keep(Some(&old), 2).objects), [1, 2]);
     }
 
     #[test]
@@ -809,7 +963,7 @@ mod tests {
         let mut looks = Looks::default();
         let mut at = |s: u64, eye: (f64, f64)| {
             let cells = [(1000, 1000), (1001, 1000), (1009, 1000)];
-            looks.next(cells.into_iter(), eye, 128.0, start + Duration::from_secs(s))
+            looks.next(cells.into_iter(), eye, 128.0, false, start + Duration::from_secs(s))
         };
         let eye = (256_200.0, 256_100.0);
         assert_eq!(at(0, eye), None, "just come");
@@ -818,5 +972,96 @@ mod tests {
         assert_eq!(at(17, eye), Some((1001, 1000)));
         assert_eq!(at(21, eye), None, "the third is too far");
         assert_eq!(at(13 + 121, eye), Some((1000, 1000)), "again");
+    }
+
+    #[test]
+    fn a_region_found_as_it_was_is_left_alone_longer() {
+        let start = Instant::now();
+        let mut looks = Looks::default();
+        let cell = (1000, 1000);
+        let at = |looks: &mut Looks, s: u64| {
+            looks.next(
+                [cell].into_iter(),
+                (256_100.0, 256_100.0),
+                128.0,
+                false,
+                start + Duration::from_secs(s),
+            )
+        };
+        assert_eq!(at(&mut looks, 0), None);
+        assert_eq!(at(&mut looks, 13), Some(cell));
+        looks.found(cell, false);
+        assert_eq!(at(&mut looks, 13 + 130), None);
+        assert_eq!(at(&mut looks, 13 + 241), Some(cell));
+        looks.found(cell, true);
+        assert_eq!(at(&mut looks, 13 + 241 + 121), Some(cell), "changed: the usual wait");
+        for _ in 0..9 {
+            looks.found(cell, false);
+        }
+        assert_eq!(at(&mut looks, 13 + 241 + 121 + 601), Some(cell), "ten minutes at most");
+    }
+
+    #[test]
+    fn slow_frames_put_a_look_off_but_not_for_ever() {
+        let start = Instant::now();
+        let mut looks = Looks::default();
+        let mut at = |s: u64, slow| {
+            looks.next(
+                [(1000, 1000)].into_iter(),
+                (256_100.0, 256_100.0),
+                128.0,
+                slow,
+                start + Duration::from_secs(s),
+            )
+        };
+        assert_eq!(at(0, true), None);
+        assert_eq!(at(13, true), None, "slow");
+        assert_eq!(at(60, true), None);
+        assert_eq!(at(74, true), Some((1000, 1000)), "a minute later all the same");
+        assert_eq!(at(200, true), None);
+        assert_eq!(at(204, false), Some((1000, 1000)), "fast again");
+    }
+
+    #[test]
+    fn the_mark_changes_with_what_shows_and_with_where_it_is_seen_from() {
+        let look = |color: f32, eye: Vec3| {
+            let mut found = Found {
+                reach: 128.0,
+                ..Default::default()
+            };
+            let mut part = part(1, Vec3::new(10.0, 10.0, 30.0), 3.0, Uuid::nil());
+            part.geometry = GEOMETRY.with(Arc::clone);
+            part.faces[0].color[0] = color;
+            found.add(part);
+            let look = Look {
+                cell: (1, 1),
+                origin: (0, 0),
+                next: 0,
+                found,
+            };
+            let mut found = look.done(eye);
+            found.eye = eye;
+            found
+        };
+        thread_local!(static GEOMETRY: Arc<GpuGeom> = part(1, Vec3::ZERO, 3.0, Uuid::nil()).geometry);
+        let one = look(1.0, Vec3::ZERO).mark;
+        assert_eq!(one, look(1.0, Vec3::ZERO).mark);
+        assert_ne!(one, look(0.5, Vec3::ZERO).mark);
+        let moved = look(1.0, Vec3::new(100.0, 0.0, 0.0));
+        assert_ne!(one, moved.mark);
+        assert!((moved.reach - 28.0).abs() < 1e-3, "in range all along");
+    }
+
+    #[test]
+    fn a_weaker_machine_is_given_less() {
+        assert_eq!(Limits::of(false, Some(24_000), 32), Limits::HIGH);
+        assert_eq!(Limits::of(false, None, 32), Limits::HIGH, "unknown lowers nothing");
+        assert_eq!(Limits::of(false, Some(6144), 32), Limits::MEDIUM);
+        assert_eq!(Limits::of(false, Some(24_000), 8), Limits::MEDIUM);
+        assert_eq!(Limits::of(true, Some(24_000), 32), Limits::LOW);
+        assert_eq!(Limits::of(false, Some(2048), 32), Limits::LOW);
+        assert_eq!(Limits::of(false, Some(24_000), 4), Limits::LOW);
+        assert_eq!(Limits::named("low"), Some(Limits::LOW));
+        assert_eq!(Limits::named("x"), None);
     }
 }

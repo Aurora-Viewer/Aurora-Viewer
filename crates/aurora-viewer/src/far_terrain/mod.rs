@@ -110,8 +110,11 @@ pub struct Input<'a> {
     pub radius: Option<f32>,
     /// The grid's name for what is kept, None when it is not known.
     pub grid: Option<&'a str>,
-    /// Whether the regions' objects are shown.
+    /// Whether the regions' objects are shown, and how much of them.
     pub objects: bool,
+    pub limits: objects::Limits,
+    /// The last frame's length (s).
+    pub dt: f32,
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
     pub quiet: bool,
@@ -164,7 +167,7 @@ struct Shown {
 /// What the background answers about a region's objects.
 enum Objects {
     /// What is kept of it from now on.
-    Kept(Cell, RegionObjects),
+    Kept(Cell, u64, objects::KeptObjects),
     Model(Cell, Option<FarModel>),
 }
 
@@ -189,7 +192,13 @@ pub struct FarTerrain {
     objects: Store<RegionObjects>,
     looks: Looks,
     to_look: Option<Cell>,
+    /// The region being looked at, the marks of those whose look was whole,
+    /// and the frames' length lately (s).
+    look: Option<objects::Look>,
+    marks: HashMap<Cell, u64>,
+    pace: f32,
     looking: bool,
+    worker: Worker,
     shown: HashMap<Cell, Shown>,
     models: Arc<Vec<FarModelDraw>>,
     models_for: Option<Instant>,
@@ -266,7 +275,11 @@ impl FarTerrain {
             objects: Store::new(dir),
             looks: Looks::default(),
             to_look: None,
+            look: None,
+            marks: HashMap::new(),
+            pace: 0.0,
             looking: false,
+            worker: Worker::default(),
             shown: HashMap::new(),
             models: Arc::default(),
             models_for: None,
@@ -361,16 +374,46 @@ impl FarTerrain {
     /// own (it reads textures and simplifies meshes: too long for the pool
     /// the frames are made with).
     pub fn looked(&mut self, cell: Cell, found: Found) {
-        let Some(old) = self.objects.get(cell) else { return };
-        let (tx, epoch, seen) = (self.objects_made.0.clone(), self.epoch, unix_now());
-        let spawned = std::thread::Builder::new().name("aurora-far-objects".into()).spawn(move || {
-            let kept = found.keep(old.as_deref(), seen);
-            let _ = tx.send((epoch, Objects::Kept(cell, kept)));
-        });
-        match spawned {
-            Ok(_) => self.looking = true,
-            Err(e) => log::warn!("far objects: cannot start their thread: {e}"),
+        if self.marks.get(&cell) == Some(&found.mark) {
+            // (as it was the last time: nothing to make)
+            self.looks.found(cell, false);
+            return;
         }
+        let Some(old) = self.objects.get(cell) else {
+            self.looks.later(cell);
+            return;
+        };
+        let (tx, epoch, seen) = (self.objects_made.0.clone(), self.epoch, unix_now());
+        self.looking = self.worker.run(move || {
+            let mark = found.mark;
+            let kept = found.keep(old.as_deref(), seen);
+            let _ = tx.send((epoch, Objects::Kept(cell, mark, kept)));
+        });
+    }
+
+    /// The look under way, to go on with it; none of a region that left.
+    pub fn look_on(&mut self) -> Option<objects::Look> {
+        let look = self.look.take()?;
+        if self.with_objects && self.land.contains_key(&look.cell) {
+            return Some(look);
+        }
+        self.looks.later(look.cell);
+        None
+    }
+
+    /// It goes on with the next frame.
+    pub fn look_next(&mut self, look: objects::Look) {
+        self.look = Some(look);
+    }
+
+    /// It could not be done: later.
+    pub fn look_lost(&mut self, cell: Cell) {
+        self.looks.later(cell);
+    }
+
+    /// How long a frame may look (nothing to spare: less).
+    pub fn look_time(&self) -> Duration {
+        Duration::from_micros(if self.pace > objects::SLOW { 120 } else { 250 })
     }
 
     /// The light objects of the regions around: those kept read and made
@@ -385,10 +428,17 @@ impl FarTerrain {
                 continue;
             }
             match made {
-                Objects::Kept(cell, kept) => {
+                Objects::Kept(cell, mark, objects::KeptObjects { objects: kept, whole }) => {
+                    if whole {
+                        self.marks.insert(cell, mark);
+                    } else {
+                        self.marks.remove(&cell);
+                    }
                     let old = self.objects.get(cell).flatten();
                     let nothing = kept.objects.is_empty() && old.is_none();
-                    if !nothing && !old.is_some_and(|old| heights::Kept::same(&*old, &kept)) {
+                    let changed = !nothing && !old.is_some_and(|old| heights::Kept::same(&*old, &kept));
+                    self.looks.found(cell, changed);
+                    if changed {
                         log::debug!("far objects: {} kept of {cell:?}", kept.objects.len());
                         self.objects.put(cell, kept);
                     }
@@ -415,10 +465,18 @@ impl FarTerrain {
             }
             return;
         }
-        if input.survey && !self.looking && self.to_look.is_none() {
+        // (the frames' length over the last second or so)
+        self.pace += (input.dt.min(0.5) - self.pace) * (input.dt.min(0.5) * 1.5).min(1.0);
+        if input.survey && !self.looking && self.to_look.is_none() && self.look.is_none() {
             self.to_look = self
                 .looks
-                .next(self.land.keys().copied(), global, input.draw_distance, now)
+                .next(
+                    self.land.keys().copied(),
+                    global,
+                    input.draw_distance,
+                    self.pace > objects::SLOW,
+                    now,
+                )
                 // (read now, for when it has been looked at)
                 .filter(|cell| self.objects.get(*cell).is_some() || self.looks.later(*cell));
         }
@@ -426,21 +484,21 @@ impl FarTerrain {
             return;
         }
         self.models_for = Some(now);
-        let around = (objects::REACH / 256.0) as i64 + 1;
+        let around = (input.limits.reach / 256.0) as i64 + 1;
         let home = ((global.0 / 256.0) as i64, (global.1 / 256.0) as i64);
         let mut near: Vec<(f64, Cell)> = (-around..=around)
             .flat_map(|dy| (-around..=around).map(move |dx| (dx, dy)))
             .filter_map(|(dx, dy)| Some((u32::try_from(home.0 + dx).ok()?, u32::try_from(home.1 + dy).ok()?)))
             .filter(|cell| self.cells.contains(cell) || self.land.contains_key(cell))
             .map(|cell| (objects::away(cell, global), cell))
-            .filter(|(d, _)| *d < f64::from(objects::REACH))
+            .filter(|(d, _)| *d < f64::from(input.limits.reach))
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut models = Vec::new();
         let mut kept = HashSet::new();
         for (_, cell) in near {
             let Some(Some(objects)) = self.objects.get(cell) else { continue };
-            if kept.len() >= aurora_render::far_objects::MAX_MODELS {
+            if kept.len() >= input.limits.regions {
                 break;
             }
             kept.insert(cell);
@@ -454,9 +512,13 @@ impl FarTerrain {
                 shown.making = true;
                 let (tx, epoch, id) = (self.objects_made.0.clone(), self.epoch, self.next_id);
                 self.next_id += 1;
-                rayon::spawn(move || {
+                // (not on the pool the frames are made with)
+                if !self.worker.run(move || {
                     let _ = tx.send((epoch, Objects::Model(cell, objects.model(id))));
-                });
+                }) {
+                    shown.making = false;
+                    shown.from = None;
+                }
             }
             if let Some(model) = &shown.model {
                 models.push(FarModelDraw {
@@ -499,9 +561,8 @@ impl FarTerrain {
             && let Some(old) = self.surveys.get(cell)
         {
             let ((cell, square), picture) = self.came.remove(0);
-            self.adding = true;
             let (tx, epoch, seen) = (self.added.0.clone(), self.epoch, unix_now());
-            rayon::spawn(move || {
+            self.adding = self.worker.run(move || {
                 let survey = Square::of(&picture).and_then(|new| RegionSurvey::with(old.as_deref(), square, seen, &new));
                 let _ = tx.send((epoch, (cell, square), survey));
             });
@@ -543,6 +604,8 @@ impl FarTerrain {
         self.came.clear();
         self.looks = Looks::default();
         self.to_look = None;
+        self.look = None;
+        self.marks.clear();
         self.shown.clear();
         self.models = Arc::default();
         self.models_for = None;
@@ -607,6 +670,7 @@ impl FarTerrain {
         (!self.draws.is_empty()).then(|| FarFrame {
             draws: self.draws.clone(),
             models: self.models.clone(),
+            model_pixels: input.limits.pixels,
             start,
             objects: input.draw_distance,
             band,
@@ -1017,6 +1081,38 @@ impl FarTerrain {
             self.models.len(),
             std::mem::take(&mut self.longest).as_secs_f64() * 1e3,
         );
+    }
+}
+
+/// The one thread that makes what is kept of the regions, one thing at a
+/// time: not the frames' pool, which a slow machine has no room in.
+#[derive(Default)]
+struct Worker {
+    jobs: Option<crossbeam_channel::Sender<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Worker {
+    /// Whether it will be done.
+    fn run(&mut self, job: impl FnOnce() + Send + 'static) -> bool {
+        if self.jobs.is_none() {
+            let (tx, rx) = crossbeam_channel::unbounded::<Box<dyn FnOnce() + Send>>();
+            let spawned = std::thread::Builder::new().name("aurora-far-objects".into()).spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            });
+            if let Err(e) = spawned {
+                log::warn!("far objects: cannot start their thread: {e}");
+                return false;
+            }
+            self.jobs = Some(tx);
+        }
+        let sent = self.jobs.as_ref().is_some_and(|jobs| jobs.send(Box::new(job)).is_ok());
+        if !sent {
+            // (its thread is gone: another the next time)
+            self.jobs = None;
+        }
+        sent
     }
 }
 

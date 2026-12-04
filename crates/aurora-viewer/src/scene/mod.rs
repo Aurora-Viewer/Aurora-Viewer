@@ -5445,30 +5445,50 @@ impl Scene {
         Some(survey)
     }
 
-    /// The objects of a 256 m square of the grid, to be shown from afar later
-    /// (far_terrain/objects.rs). Only references are taken here: the meshes
-    /// are made in the background.
+    /// Starts to look at the objects of a 256 m square of the grid, to be
+    /// shown from afar later (far_terrain/objects.rs).
+    pub fn far_look(&self, world: &World, cell: crate::far_terrain::Cell, eye: Vec3) -> Option<far_objects::Look> {
+        let origin = world.main_origin()?;
+        Some(far_objects::Look {
+            cell,
+            origin,
+            next: 0,
+            found: far_objects::Found {
+                folder: self.textures.cache_dir().to_path_buf(),
+                eye: eye - far_objects::corner(cell, origin),
+                reach: self.draw_distance,
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Goes on with a look for about `time`. Only references are taken here:
+    /// the meshes are made in the background.
     pub fn far_objects(
         &self,
         world: &World,
         renderer: &Renderer,
-        (cell_x, cell_y): crate::far_terrain::Cell,
-        eye: Vec3,
-    ) -> Option<far_objects::Found> {
-        let (ox, oy) = world.main_origin()?;
-        let corner = Vec3::new(
-            (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32,
-            (f64::from(cell_y) * 256.0 - f64::from(oy)) as f32,
-            0.0,
-        );
-        let mut found = far_objects::Found {
-            folder: self.textures.cache_dir().to_path_buf(),
-            eye: eye - corner,
-            reach: self.draw_distance,
-            ..Default::default()
-        };
+        look: &mut far_objects::Look,
+        time: std::time::Duration,
+    ) -> far_objects::Step {
+        /// Slots between two looks at the clock.
+        const SLOTS: usize = 64;
+        if world.main_origin() != Some(look.origin) {
+            return far_objects::Step::Lost;
+        }
+        let started = Instant::now();
+        let (ox, oy) = look.origin;
+        let corner = far_objects::corner(look.cell, look.origin);
+        let found = &mut look.found;
+        found.reach = found.reach.min(self.draw_distance);
         let to_corner = Mat4::from_translation(-corner);
-        for (idx, o) in world.objects.iter() {
+        while let Some(slot) = world.objects.slots.get(look.next) {
+            let idx = look.next;
+            if idx.is_multiple_of(SLOTS) && started.elapsed() >= time {
+                return far_objects::Step::More;
+            }
+            look.next += 1;
+            let Some(o) = slot else { continue };
             let Some(g) = self.gpu.get(idx) else { continue };
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
             let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
@@ -5479,7 +5499,9 @@ impl Scene {
             let center = g.center - corner;
             if g.radius <= 0.0 {
                 // (not placed yet)
-                found.others.insert(far_objects::number(o.full_id));
+                let id = far_objects::number(o.full_id);
+                found.note(&id);
+                found.others.insert(id);
                 continue;
             }
             if center.x < 0.0 || center.x >= 256.0 || center.y < 0.0 || center.y >= 256.0 {
@@ -5500,6 +5522,7 @@ impl Scene {
                 _ => None,
             });
             let Some(geometry) = ready.filter(|_| !g.faces.is_empty()) else {
+                found.note(&id);
                 found.others.insert(id);
                 continue;
             };
@@ -5527,7 +5550,7 @@ impl Scene {
                     .entry(f.texture)
                     .or_insert_with(|| self.textures.preview_source_unnamed(&f.texture));
             }
-            found.parts.push(far_objects::Part {
+            found.add(far_objects::Part {
                 id,
                 center,
                 radius: g.radius,
@@ -5535,7 +5558,7 @@ impl Scene {
                 faces,
             });
         }
-        Some(found)
+        far_objects::Step::Done
     }
 
     /// Changes when a chunk of terrain comes or goes: what `land_chunks` is

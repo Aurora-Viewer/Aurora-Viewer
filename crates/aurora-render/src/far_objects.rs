@@ -26,7 +26,7 @@ const KEPT_FRAMES: u64 = 240;
 /// Their video memory at most (bytes).
 const MEMORY: u64 = 160 << 20;
 /// An object smaller on screen than that (pixels across) is left out.
-const PIXELS: f32 = 4.0;
+pub const PIXELS: f32 = 4.0;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -176,6 +176,8 @@ pub(crate) struct Camera {
     pub eye: Vec3,
     pub planes: [Vec4; 6],
     pub pixels_per_radian: f32,
+    /// The smallest object drawn (pixels across).
+    pub smallest: f32,
     /// Planet curvature's 1 / 2R.
     pub curvature: f32,
 }
@@ -202,7 +204,7 @@ fn wanted(draw: &FarModelDraw, camera: &Camera) -> u32 {
             return 0;
         }
     }
-    model.until(PIXELS * 0.5 * outside.length() / camera.pixels_per_radian.max(1.0))
+    model.until(camera.smallest * 0.5 * outside.length() / camera.pixels_per_radian.max(1.0))
 }
 
 impl FarObjects {
@@ -400,6 +402,7 @@ mod tests {
             eye,
             planes: crate::gpu_cull::view_planes(proj * view),
             pixels_per_radian: 1000.0,
+            smallest: PIXELS,
             curvature: 0.0,
         }
     }
