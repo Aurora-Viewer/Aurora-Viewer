@@ -5708,6 +5708,14 @@ ui-options-gpu-recovery = グラフィックカードのリセット後に再表
 ui-options-gpu-recovery-tip = グラフィックカードのドライバーがリセットされたとき（多くはカードを占有する別のプログラムが原因）、Auroraは終了せずにカード上でウィンドウを開き直し、ログインしたままになります。数分以内に2回目のリセットがあると安全なグラフィックで開き直し、3回目で終了します。オフにすると、Auroraは「グラフィックカードが失われました」で終了します。デフォルトで有効
 busy-pause-window-title = { $title } — 一時停止中
 video-memory-full-notice = ビデオメモリが不足しているため、ワールドを描画できません。グラフィックカードを使用しているプログラムを閉じると、自動的に復帰します。
+shader-notice-compiling = シェーダーをコンパイル中
+shader-notice-loading = シェーダーを読み込み中
+shader-notice-compiling-lines =
+    シェーダーを
+    コンパイル中
+shader-notice-loading-lines =
+    シェーダーを
+    読み込み中
 video-memory-full-window-title = { $title } — ビデオメモリ不足
 busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中です。もう一度R13を押すと再開します。
 toolbar-command-gaming-mode = ゲームモード
