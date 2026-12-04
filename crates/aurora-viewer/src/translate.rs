@@ -47,125 +47,42 @@
 pub mod catalog;
 pub mod download;
 
+pub use crate::translate_settings::{ConversationMode, ConversationRule, DEFAULT_LANGUAGE, Settings};
+
 use crate::ui::chat::translation::{Ask, LineKey, Status, Translations};
 use crate::world::{ChatKind, ChatLine, Origin, World};
 use aurora_net::ChatType;
 use aurora_translate::{Config, Event, Kind, Language, Outcome, Request, Translator};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-/// The `TranslateLanguage` value that follows the interface language.
-pub const DEFAULT_LANGUAGE: &str = "default";
-
-/// Per-conversation override for incoming chat translation (only active while
-/// global `Settings::incoming` is enabled).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ConversationMode {
-    #[default]
-    Default,
-    Always,
-    Never,
-}
-
-fn is_default_mode(mode: &ConversationMode) -> bool {
-    *mode == ConversationMode::Default
-}
-
-/// Per-conversation translation override (`None` / absent = global defaults).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ConversationRule {
-    #[serde(default, skip_serializing_if = "is_default_mode")]
-    pub mode: ConversationMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_language: Option<String>,
-}
-
-impl ConversationRule {
-    pub fn is_empty(&self) -> bool {
-        self.mode == ConversationMode::Default && self.peer_language.is_none()
+/// Normalizes unknown language codes and removes empty per-conversation rules.
+pub fn sanitize_settings(s: &mut Settings) {
+    if s.language != DEFAULT_LANGUAGE && Language::from_code(&s.language).is_none() {
+        s.language = DEFAULT_LANGUAGE.to_owned();
     }
-}
-
-/// Preferences › Chat › Translation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Settings {
-    /// TranslateChat: incoming lines translated (off, as in the Legacy
-    /// Viewer).
-    pub incoming: bool,
-    /// TranslateLanguage: a language code, or "default", the interface's
-    /// (LLTranslate::getTranslateLanguage).
-    pub language: String,
-    /// Incoming languages left untranslated in addition to `language`
-    /// (ISO 639-1 codes).
-    pub skip_languages: Vec<String>,
-    /// Show the translate button beside the conversations' fields and allow
-    /// outgoing field translations (Aurora's; on by default when a model is
-    /// set).
-    pub outgoing: bool,
-    /// The language the field's button translates into (Aurora's; the last
-    /// one chosen in its menu).
-    pub outgoing_language: String,
-    /// The model file (a Qwen2.5 or Qwen3 instruct GGUF), on this PC; empty:
-    /// none.
-    pub model: String,
-    /// The card that offers to download a model was shown and answered:
-    /// it never comes again (Preferences keeps its Download button).
-    pub download_offered: bool,
-    /// Per-conversation overrides (IM / group / conference UUID -> rule).
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub conversations: HashMap<uuid::Uuid, ConversationRule>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            incoming: false,
-            language: DEFAULT_LANGUAGE.to_owned(),
-            skip_languages: Vec::new(),
-            outgoing: true,
-            outgoing_language: Language::English.code().to_owned(),
-            model: String::new(),
-            download_offered: false,
-            conversations: HashMap::new(),
-        }
-    }
-}
-
-impl Settings {
-    /// An unknown language goes back to its default; skipped languages are
-    /// normalized to canonical codes and deduplicated.
-    pub fn sanitized(mut self) -> Self {
-        if self.language != DEFAULT_LANGUAGE && Language::from_code(&self.language).is_none() {
-            self.language = DEFAULT_LANGUAGE.to_owned();
-        }
-        let mut skip = Vec::with_capacity(self.skip_languages.len());
-        for code in self.skip_languages {
-            if let Some(lang) = Language::from_code(&code) {
-                let canonical = lang.code().to_owned();
-                if !skip.contains(&canonical) {
-                    skip.push(canonical);
-                }
+    let mut skip = Vec::with_capacity(s.skip_languages.len());
+    for code in std::mem::take(&mut s.skip_languages) {
+        if let Some(lang) = Language::from_code(&code) {
+            let canonical = lang.code().to_owned();
+            if !skip.contains(&canonical) {
+                skip.push(canonical);
             }
         }
-        self.skip_languages = skip;
-        if Language::from_code(&self.outgoing_language).is_none() {
-            self.outgoing_language = Language::English.code().to_owned();
-        }
-        self.conversations.retain(|_, rule| {
-            rule.peer_language = rule
-                .peer_language
-                .as_deref()
-                .and_then(Language::from_code)
-                .map(|l| l.code().to_owned());
-            !rule.is_empty()
-        });
-        self
     }
+    s.skip_languages = skip;
+    if Language::from_code(&s.outgoing_language).is_none() {
+        s.outgoing_language = Language::English.code().to_owned();
+    }
+    s.conversations.retain(|_, rule| {
+        rule.peer_language = rule
+            .peer_language
+            .as_deref()
+            .and_then(Language::from_code)
+            .map(|l| l.code().to_owned());
+        !rule.is_empty()
+    });
 }
 
 /// The language incoming lines go into: the setting's, or the interface's
@@ -840,6 +757,11 @@ mod tests {
         }
     }
 
+    fn sanitized(mut s: Settings) -> Settings {
+        sanitize_settings(&mut s);
+        s
+    }
+
     #[test]
     fn the_defaults_are_the_legacy_viewers() {
         let s = Settings::default();
@@ -851,26 +773,24 @@ mod tests {
         assert_eq!(s.outgoing_language, "en");
         assert!(s.model.is_empty());
         assert!(!s.download_offered, "the card has not been answered");
-        assert_eq!(s.clone().sanitized(), s);
+        assert_eq!(sanitized(s.clone()), s);
     }
 
     #[test]
     fn unknown_languages_go_back_to_their_default() {
-        let s = Settings {
+        let s = sanitized(Settings {
             language: "xx".into(),
             skip_languages: vec!["EN_gb".into(), "xx".into(), "en".into(), "pt-BR".into()],
             outgoing_language: "nb".into(),
             ..Settings::default()
-        }
-        .sanitized();
+        });
         assert_eq!((s.language.as_str(), s.outgoing_language.as_str()), ("default", "en"));
         assert_eq!(s.skip_languages, ["en", "pt"]);
-        let s = Settings {
+        let s = sanitized(Settings {
             language: "ja".into(),
             outgoing_language: "pt".into(),
             ..Settings::default()
-        }
-        .sanitized();
+        });
         assert_eq!((s.language.as_str(), s.outgoing_language.as_str()), ("ja", "pt"));
     }
 
@@ -965,7 +885,7 @@ mod tests {
     fn conversation_rules_sanitize_and_apply_peer_language() {
         let id_keep = uuid::Uuid::from_u128(1);
         let id_drop = uuid::Uuid::from_u128(2);
-        let s = Settings {
+        let s = sanitized(Settings {
             conversations: HashMap::from([
                 (
                     id_keep,
@@ -983,8 +903,7 @@ mod tests {
                 ),
             ]),
             ..Settings::default()
-        }
-        .sanitized();
+        });
         assert_eq!(s.conversations.len(), 1);
         assert_eq!(s.conversations[&id_keep].peer_language.as_deref(), Some("es"));
         let eff = effective(&s, false, &Env::default(), "en");
