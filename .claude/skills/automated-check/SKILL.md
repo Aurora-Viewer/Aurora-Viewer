@@ -1,6 +1,6 @@
 ---
 name: automated-check
-description: First-pass automated check of a pull request - read its description, diff and CI from the GitHub API, fill a fixed checklist table (security, Linden Lab's Third-Party Viewer policy and Terms of Service, the Second Life rules of AGENTS.md, attributions and licences, quality, Second Life viewer / Firestorm parity) with a result, and call the founders when a sensitive row is in doubt. Use when the human asks for an automated check of a PR, or when the scheduled task started by a pull request runs it. A dry run (nothing posted) unless the run is told to post.
+description: First-pass automated check of a pull request - read its description, diff and CI from the GitHub API, fill a fixed checklist table (security, Linden Lab's Third-Party Viewer policy and Terms of Service, the Second Life rules of AGENTS.md, creators' permissions, attributions and licences, quality, Second Life viewer / Firestorm parity) with a result, call the founders when a sensitive row is in doubt, and keep an exploitable finding out of public view. Use when the human asks for an automated check of a PR, or when the scheduled task started by a pull request runs it. A dry run (nothing posted) unless the run is told to post.
 ---
 
 # Automated check of a pull request
@@ -17,7 +17,7 @@ Arguments: `<PR number>` and, optionally, `post`.
   `post`): write the comment in the conversation, say which escalation it
   would make, post nothing.
 - **Post** (the scheduled task, or a human who says so): post or update the
-  comment and make the escalation (section 6).
+  comment and make the escalation (sections 6 to 8).
 
 ## 1. Untrusted input
 
@@ -159,14 +159,36 @@ clause of Linden Lab's text).
   picks, groups, parcels, chat or IM; no hidden carrier (name suffix,
   invisible characters, low bits, extra keys, private chat channel); none read
   back.
-- **L7 Creators' permissions** (AGENTS.md section 2): rights from the shared
-  helpers (`actions::agent_mask`, `held`, `task_agent_mask`,
-  `asset_uuid_shown`, `world::inventory::asset_ids`, `build::texture_copy`,
-  `contents_drop::worn_refused`), never a mask computed by hand; asset ids
-  shown, copied or exported only when the rule allows; both interface styles;
-  the Firestorm check named in the comment; tests for an item of the owner, a
-  group-owned item, someone else's, a Library item, no copy, no transfer, no
-  modify and full permissions. Never looser than Firestorm.
+
+**Creators' permissions** (AGENTS.md section 2, "Creators' permissions"):
+every feature that reads, shows, copies, pastes, drops, exports, saves, sends
+or reuses someone's asset or its id.
+
+- **P1 One shared rule**: the rights come from the shared helpers
+  (`world::inventory::actions::agent_mask`, `held`, `task_agent_mask`,
+  `FULL`, `asset_uuid_shown`, `world::inventory::asset_ids`,
+  `build::texture_copy`, `build::contents_drop::worn_refused`); reading
+  `owner_mask`, `everyone_mask` or another mask to decide by hand is ❌. A
+  rule none of them gives is added there, with its tests. The Firestorm check
+  followed is named in the comment (`getPermissionMask`, `allowOperationBy`,
+  `get_can_copy_texture`, `canSaveAs`, `willObjectAcceptInventory`…).
+  Never looser than Firestorm; stricter is said in the comment, TASKS.md and
+  the PR.
+- **P2 Asset ids**: never shown, copied to the clipboard, sent in chat or a
+  message, or written to an exported or shared file unless the rule allows it
+  (full permissions, a built-in texture, one of the user's own local
+  textures); the windows that list ids write `hidden-` and a short tag.
+- **P3 Every path**: both interface styles (Aurora and Legacy panels) call the
+  same rule; no side route (Dev Toolbox, explorers, scripting bridge, RLVa
+  replies, drag and drop, clipboard, IK, project and export files, link
+  previews, demo and test tools); an `AURORA_*` variable or a demo scenario
+  never relaxes a check (the offline demo's own made-up assets excepted); a
+  release build never serves the cache store; the viewer greys the control
+  out or refuses before anything is sent, the server's check is no reason to
+  skip it.
+- **P4 Tests**: unit tests for an item of the owner, a group-owned item,
+  someone else's item, a Library item, no copy, no transfer, no modify and
+  full permissions, in both interface styles.
 
 **Attributions and licences**
 
@@ -273,15 +295,43 @@ Not applicable: B3, L5, A7, Q1, H1.
   Linden Lab's; the diff does not say what it sends (TPV 2.j).
 ```
 
-## 6. Escalation to the founders
+## 6. Vulnerabilities stay private
 
-The sensitive rows are **S1 to S6, L1 to L7 and A1 to A6**. Call the founders
-when one of them is ❌, is ⚠️ for a reason other than "CI running", or could
-not be checked; S6 always. Quality, parity and docs rows never call them:
-the author's review handles those.
+A finding someone could exploit is never explained in public (SECURITY.md):
+a way around the permissions system or the creators' rules, an asset id or
+asset that leaks, credentials or session tokens exposed, code run from
+network or file data, a hole in the updater, the signing or the trust store.
+The comment of a public PR would hand the recipe to whoever wants to take
+other residents' content.
+
+- **Brought by the PR itself** (its own diff, not merged): the row is ❌ and
+  the founders are called (section 7), but the finding gives only the row,
+  `path:line` and the rule it breaks ("this path does not apply the shared
+  permission rule"). Never how to use it, what it would let anyone take, nor
+  steps on the grid.
+- **Already in `main` or in a release** (seen while reading the context): not
+  a word of it in the PR's comment, its escalation, an issue or a commit.
+  Report it privately: a draft security advisory
+  (`gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/security-advisories --input <file.json>`,
+  the maintainers' route), otherwise GitHub's private reporting
+  (`repos/Aurora-Viewer/Aurora-Viewer/security-advisories/reports`). If
+  neither is allowed to this account, keep it in the run's own output, which
+  only its owner reads, and say there that it waits for them.
+- **A flaw of Second Life itself** (the grid accepts what it should refuse):
+  out of the project's scope (SECURITY.md), it goes to Linden Lab, by a human.
+  Same as above: private only, never in the PR.
+- **Dry run**: only in the conversation, to the human.
+
+## 7. Escalation to the founders
+
+The sensitive rows are **security (S1 to S6), Linden Lab's policies and the
+shared world (L1 to L6), creators' permissions (P1 to P4) and attributions
+(A1 to A6)**. Call the founders when one of them is ❌, is ⚠️ for a reason
+other than "CI running", or could not be checked; S6 always. Quality, parity
+and docs rows never call them: the author's review handles those.
 
 - **Dry run**: say which rows would call them, and why.
-- **Post**: after the comment (section 7), and only for rows no earlier
+- **Post**: after the comment (section 8), and only for rows no earlier
   escalation comment of this PR already named:
   1. post a short separate comment, so that GitHub notifies them (a mention
      added by editing a comment does not):
@@ -299,7 +349,7 @@ the author's review handles those.
 A founder reads the diff and decides. The check never lifts its own call and
 never answers for them.
 
-## 7. Posting
+## 8. Posting
 
 One comment per PR, updated in place at each run:
 
@@ -310,4 +360,5 @@ gh api repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments --paginate --jq '.[
 - None: `gh pr comment <n> --repo Aurora-Viewer/Aurora-Viewer --body-file <file>`.
 - One: `gh api -X PATCH repos/Aurora-Viewer/Aurora-Viewer/issues/comments/<id> -F body=@<file>`.
 
-Then the escalation, if any (section 6). Nothing else is posted.
+Then the escalation, if any (section 7). Nothing else is posted, apart from
+the private report of section 6.
