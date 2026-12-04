@@ -1,7 +1,15 @@
-//! Responsive account sizes, keeping the right information column clear.
-use egui::Rect;
+//! Responsive account sizes and the wide, two-column host-inspired stage.
+use egui::{Rect, Vec2, pos2};
+
+#[derive(Clone, Copy)]
+pub struct HostStage {
+    pub hero: Rect,
+    pub accounts: Rect,
+    pub controls: Rect,
+}
 
 pub struct Layout {
+    pub host: Option<HostStage>,
     pub sidebar: Option<f32>,
     pub main_width: f32,
     pub per_page: usize,
@@ -17,6 +25,21 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(screen: Rect, count: usize) -> Self {
+        // A short or narrow window keeps the established scrollable cards.
+        let host = (screen.width() >= 1500.0 && screen.height() >= 800.0).then(|| {
+            let gutter = (screen.width() * 0.025).clamp(32.0, 60.0);
+            let controls_width = (screen.width() * 0.28).clamp(400.0, 530.0);
+            let right = screen.right() - gutter;
+            let split = right - controls_width;
+            let top = screen.top() + 94.0;
+            let bottom = screen.bottom() - 82.0;
+            let strip_top = bottom - 90.0;
+            HostStage {
+                hero: Rect::from_min_max(pos2(screen.left() + gutter, top), pos2(split - 28.0, strip_top - 12.0)),
+                accounts: Rect::from_min_max(pos2(screen.left() + gutter, strip_top), pos2(split - 28.0, bottom)),
+                controls: Rect::from_min_size(pos2(split + 8.0, top), Vec2::new(controls_width - 8.0, bottom - top)),
+            }
+        });
         let sidebar = (screen.width() >= 1440.0).then(|| (320.0 + (screen.width() - 1440.0) * 0.035).min(370.0));
         let main_width = sidebar.map_or(screen.width() - 48.0, |width| screen.width() - 2.0 * (32.0 + width + 24.0));
         let growth = (screen.width() / 1600.0).min(screen.height() / 900.0).max(1.0);
@@ -47,6 +70,7 @@ impl Layout {
             )
             .max(1.0);
         Self {
+            host,
             sidebar,
             main_width,
             per_page,
@@ -65,6 +89,21 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_stage_keeps_portrait_strip_and_controls_in_separate_columns() {
+        let screen = |w, h| Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        for (w, h) in [(1500.0, 800.0), (1600.0, 900.0), (2560.0, 1440.0)] {
+            let layout = Layout::new(screen(w, h), 8);
+            let stage = layout.host.expect("wide login stage");
+            assert!(stage.hero.right() + 24.0 <= stage.controls.left());
+            assert!(stage.accounts.top() >= stage.hero.bottom());
+            assert!(stage.accounts.bottom() < h - 55.0);
+            assert!(stage.controls.bottom() <= stage.accounts.bottom());
+        }
+        assert!(Layout::new(screen(1280.0, 720.0), 8).host.is_none());
+        assert!(Layout::new(screen(1600.0, 620.0), 8).host.is_none());
+    }
+
     #[test]
     fn cards_grow_and_pages_fit_without_touching_the_sidebar() {
         let screen = |w, h| Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));

@@ -28,6 +28,14 @@ macro_rules! user_agent_product {
 /// The viewer's full name.
 pub const NAME: &str = name!();
 
+/// Vulpex's login mark and dark stage, kept separate from upstream theme defaults.
+pub mod colors {
+    pub const COPPER: &str = "#F18B53";
+    pub const APRICOT: &str = "#FFD1A8";
+    pub const GRAPHITE: &str = "#191C20";
+    pub const CHALK: &str = "#FAF5EF";
+}
+
 /// The viewer's short name.
 pub const SHORT_NAME: &str = "Vulpex";
 
