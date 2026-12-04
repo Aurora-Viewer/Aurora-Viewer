@@ -33,6 +33,7 @@
 
 //! Capabilities: seed resolution and the `EventQueueGet` long-poll.
 
+use crate::http_body;
 use crate::probe::{self, HttpKind};
 use aurora_llsd::{Llsd, from_xml, llsd_map, to_xml};
 use std::collections::HashMap;
@@ -415,7 +416,7 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
             t.finish(status, bytes, ok);
         }
     };
-    let resp = match req.header("Accept", "application/llsd+xml").send().await {
+    let resp = match send_timed(req.header("Accept", "application/llsd+xml"), GridReply::Capability).await {
         Ok(resp) => resp,
         Err(e) => {
             finish(timed, 0, 0, false);
@@ -427,11 +428,17 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         finish(timed, status.as_u16(), 0, false);
         return Err(CapsError::Status(status.as_u16()));
     }
-    let bytes = match resp.bytes().await {
+    // an inventory read is the largest answer a capability gives
+    let limit = if matches!(kind, HttpKind::Inventory) {
+        http_body::INVENTORY_REPLY
+    } else {
+        http_body::CAPABILITY_REPLY
+    };
+    let bytes = match http_body::read(resp, limit).await {
         Ok(bytes) => bytes,
         Err(e) => {
             finish(timed, 0, 0, false);
-            return Err(CapsError::Http(e.without_url().to_string()));
+            return Err(CapsError::Http(e.to_string()));
         }
     };
     finish(timed, status.as_u16(), bytes.len(), true);
@@ -591,6 +598,129 @@ pub enum EqMessage {
     Lost(std::net::SocketAddr),
 }
 
+/// Which request of the grid a reading of its clock came from (the log
+/// names it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridReply {
+    Login,
+    EventQueue,
+    Capability,
+    ChatService,
+}
+
+/// One quick reply of the grid that tells its clock (#4233): its HTTP
+/// `Date`, the computer's clock when the request left and when the reply's
+/// headers arrived, and the round trip between them on a monotonic clock.
+#[derive(Debug, Clone, Copy)]
+pub struct GridDate<'a> {
+    pub date: &'a str,
+    pub sent: std::time::SystemTime,
+    pub received: std::time::SystemTime,
+    pub round_trip: Duration,
+    pub source: GridReply,
+}
+
+/// The longest round trip of a reply that may refine the clock. Whenever
+/// the server stamped its `Date`, that moment lies between the request's
+/// departure and the reply's arrival, so the reply bounds the difference
+/// between the clocks within its round trip plus the second the `Date` is
+/// cut to: 2 s keep the estimate within 1.5 s of the truth, well inside the
+/// 5 s the Chat Service's receipt window allows, and a busy simulator's
+/// quick replies still count. A held event queue poll (20 to 30 s; its
+/// `Date` is when the request arrived, not when the reply left) never
+/// qualifies.
+pub const GRID_CLOCK_MAX_ROUND_TRIP_MS: i64 = 2_000;
+
+/// How far the computer's clock may move during a request from what the
+/// monotonic clock measured. More means the computer's clock was set
+/// during it (a time sync stepping it, a fix by hand), or the computer
+/// slept with the request in flight (the monotonic clock may not count
+/// it): the reply's reading mixes two clocks. A step under this moves the
+/// reading by as little, well under a second.
+pub const GRID_CLOCK_STEP_TOLERANCE_MS: i64 = 250;
+
+/// Whether a reply timed `round_trip_ms` on the monotonic clock and
+/// `wall_ms` on the computer's can refine the grid's clock: quick, and with
+/// the two clocks in step (the viewer applies the same rule).
+pub fn steady_round_trip(round_trip_ms: i64, wall_ms: i64) -> bool {
+    (0..=GRID_CLOCK_MAX_ROUND_TRIP_MS).contains(&round_trip_ms)
+        && wall_ms.abs_diff(round_trip_ms) <= GRID_CLOCK_STEP_TOLERANCE_MS.unsigned_abs()
+}
+
+/// Where the grid's replies go (`on_grid_date`): the viewer refines its
+/// reading of the grid's clock from them.
+type GridDateSink = fn(&GridDate<'_>);
+static GRID_DATE_SINK: std::sync::OnceLock<GridDateSink> = std::sync::OnceLock::new();
+
+/// Hands `sink` each quick reply of the grid sent through `send_timed`;
+/// set once, at start. It runs on the network's threads.
+pub fn on_grid_date(sink: GridDateSink) {
+    let _ = GRID_DATE_SINK.set(sink);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' local servers count as the grid, on their own thread.
+    static ANY_HOST_TELLS_GRID_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a reply from `url` tells the grid's clock: on Second Life only,
+/// over TLS to one of Linden Lab's hosts (simulators, the login server,
+/// the grid's services), checked against Linden Lab's authority or a
+/// public one (sim_tls.rs), whose clocks are the grid's; any status counts.
+/// Elsewhere (OpenSim, hypergrid) each region may run on a machine with a
+/// clock of its own, or behind a proxy answering with its own: the login's
+/// reading stays, as in Firestorm, and the Chat Service history that needs
+/// the exact clock exists on Second Life only.
+fn tells_grid_time(url: &reqwest::Url) -> bool {
+    #[cfg(test)]
+    if ANY_HOST_TELLS_GRID_TIME.with(std::cell::Cell::get) {
+        return true;
+    }
+    url.scheme() == "https" && url.host_str().is_some_and(crate::sim_tls::is_linden_host)
+}
+
+/// Sends `req`, timing it for the grid's clock: both clocks are read just
+/// before the request leaves and as the reply's headers arrive, before its
+/// body. A quick reply of the grid with a `Date` (`grid_date`,
+/// `steady_round_trip`) goes to the sink (`on_grid_date`).
+pub(crate) async fn send_timed(req: reqwest::RequestBuilder, source: GridReply) -> reqwest::Result<reqwest::Response> {
+    let sent = std::time::SystemTime::now();
+    let started = std::time::Instant::now();
+    let resp = req.send().await?;
+    let round_trip = started.elapsed();
+    let received = std::time::SystemTime::now();
+    let round_trip_ms = i64::try_from(round_trip.as_millis()).unwrap_or(i64::MAX);
+    let wall_ms = match received.duration_since(sent) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => i64::try_from(e.duration().as_millis()).map_or(i64::MIN, |ms| -ms),
+    };
+    if let Some(sink) = GRID_DATE_SINK.get()
+        && steady_round_trip(round_trip_ms, wall_ms)
+        && let Some(date) = grid_date(&resp)
+    {
+        sink(&GridDate {
+            date,
+            sent,
+            received,
+            round_trip,
+            source,
+        });
+    }
+    Ok(resp)
+}
+
+/// The `Date` of a reply that tells the grid's clock: from the grid
+/// (`tells_grid_time`), and not a stored response a cache served, which
+/// carries an `Age` and the `Date` of when it was first made (RFC 9111
+/// §5.1).
+fn grid_date(resp: &reqwest::Response) -> Option<&str> {
+    if !tells_grid_time(resp.url()) || resp.headers().contains_key(reqwest::header::AGE) {
+        return None;
+    }
+    resp.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok())
+}
+
 // LLEventPollImpl::eventPollCoro (indra/newview/lleventpoll.cpp, originally
 // LGPL 2.1): wait 1 s + 3 s per error already counted, give up after 15
 // (about 5 minutes); the simulator holds a request 20 to 30 s, so one that
@@ -667,17 +797,16 @@ pub async fn event_queue_loop(
         }
         let body = llsd_map! { "ack" => ack.clone(), "done" => false };
         let started = std::time::Instant::now();
-        let fut = http
+        let req = http
             .post(&url)
             .header("Content-Type", "application/llsd+xml")
             .header("Accept", "application/llsd+xml")
             .timeout(Duration::from_secs(75))
-            .body(to_xml(&body))
-            .send();
+            .body(to_xml(&body));
         // (errors are described without their URL: it is a capability)
-        let (end, why) = match fut.await {
+        let (end, why) = match send_timed(req, GridReply::EventQueue).await {
             Ok(resp) => match resp.status().as_u16() {
-                200 => match resp.bytes().await {
+                200 => match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
                     Ok(bytes) => {
                         match from_xml(&bytes) {
                             // like Firestorm, a reply without an id keeps the previous ack
@@ -699,7 +828,7 @@ pub async fn event_queue_loop(
                         }
                         (PollEnd::Reply, String::new())
                     }
-                    Err(e) => (PollEnd::Transport, e.without_url().to_string()),
+                    Err(e) => (PollEnd::Transport, e.to_string()),
                 },
                 status => (PollEnd::Status(status), format!("status {status}")),
             },
@@ -807,11 +936,16 @@ mod tests {
     /// Serve canned HTTP replies, one connection each; `None` cuts the
     /// connection without a reply.
     async fn poll_server(replies: Vec<Option<Vec<u8>>>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        poll_server_paced(replies.into_iter().map(|reply| (Duration::ZERO, reply)).collect()).await
+    }
+
+    /// [`poll_server`], each reply written after its wait.
+    async fn poll_server_paced(replies: Vec<(Duration, Option<Vec<u8>>)>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local simulator");
         let url = format!("http://{}/cap/queue", listener.local_addr().expect("local address"));
         let handle = tokio::spawn(async move {
             let mut bodies = Vec::new();
-            for reply in replies {
+            for (wait, reply) in replies {
                 let (mut socket, _) = listener.accept().await.expect("poll");
                 let mut request = Vec::new();
                 let body = loop {
@@ -827,6 +961,7 @@ mod tests {
                     }
                 };
                 bodies.push(body);
+                tokio::time::sleep(wait).await;
                 if let Some(reply) = reply {
                     socket.write_all(&reply).await.expect("write reply");
                 }
@@ -878,6 +1013,102 @@ mod tests {
             .collect();
         // the ack of the events is repeated until a reply brings a new id
         assert_eq!(acks, [0, 7, 7, 7]);
+    }
+
+    /// The `Date` of the event queue's quick replies reaches the viewer's
+    /// clock (#4233), timed; a delayed reply, a cached one (`Age`) and one
+    /// without a `Date` do not. Only Linden Lab's hosts count over TLS: a
+    /// local host stands for them here, and tells nothing otherwise.
+    #[tokio::test]
+    async fn the_event_queue_hands_on_the_grids_date() {
+        type Reading = (String, Duration, std::time::SystemTime, std::time::SystemTime);
+        static DATES: parking_lot::Mutex<Vec<Reading>> = parking_lot::Mutex::new(Vec::new());
+        on_grid_date(|r| DATES.lock().push((r.date.to_owned(), r.round_trip, r.sent, r.received)));
+        let dated = |status: &str, seconds: u32, extra: &str, body: &[u8]| {
+            let mut r = format!(
+                "HTTP/1.1 {status}\r\nConnection: close\r\nDate: Sun, 06 Nov 1994 08:49:{seconds:02} GMT\r\n{extra}Content-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(body);
+            Some(r)
+        };
+        let empty = to_xml(&llsd_map! { "id" => 1, "events" => Llsd::Array(vec![]) });
+        let run = |replies: Vec<(Duration, Option<Vec<u8>>)>| async move {
+            let (url, server) = poll_server_paced(replies).await;
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
+            let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
+            event_queue_loop(http, url, sim, tx, std::sync::Arc::new(crate::NetStats::default())).await;
+            server.await.expect("server");
+        };
+        let now = Duration::ZERO;
+        let late = Duration::from_millis(u64::try_from(GRID_CLOCK_MAX_ROUND_TRIP_MS).expect("a duration") + 300);
+
+        // a local host, as an OpenSim region's: nothing, whatever its status
+        run(vec![
+            (now, dated("200 OK", 1, "", &empty)),
+            (now, dated("404 Not Found", 2, "", b"")),
+        ])
+        .await;
+        assert!(DATES.lock().is_empty(), "{:?}", DATES.lock());
+
+        ANY_HOST_TELLS_GRID_TIME.with(|any| any.set(true));
+        run(vec![
+            (now, dated("200 OK", 10, "", &empty)),
+            (late, dated("200 OK", 11, "", &empty)),
+            (now, dated("200 OK", 12, "Age: 30\r\n", &empty)),
+            (now, reply("200 OK", &empty)),
+            (now, dated("502 Bad Gateway", 14, "", b"")),
+            (now, dated("404 Not Found", 15, "", b"")),
+        ])
+        .await;
+        ANY_HOST_TELLS_GRID_TIME.with(|any| any.set(false));
+        let readings = DATES.lock().clone();
+        let dates: Vec<&str> = readings.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                "Sun, 06 Nov 1994 08:49:10 GMT",
+                "Sun, 06 Nov 1994 08:49:14 GMT",
+                "Sun, 06 Nov 1994 08:49:15 GMT"
+            ]
+        );
+        for (_, round_trip, sent, received) in readings {
+            let wall = received.duration_since(sent).expect("a reply after its request");
+            assert!(round_trip < late, "{round_trip:?}");
+            assert!(wall.abs_diff(round_trip) < Duration::from_millis(50), "{wall:?} {round_trip:?}");
+        }
+
+        let url = |u: &str| reqwest::Url::parse(u).expect("URL");
+        assert!(tells_grid_time(&url("https://simhost-0a1b2c3d.agni.secondlife.io:12043/cap/abc")));
+        assert!(tells_grid_time(&url("https://sim.aditi.lindenlab.com:12043/cap/abc")));
+        assert!(!tells_grid_time(&url("http://simhost-0a1b2c3d.agni.secondlife.io:12043/cap/abc")));
+        assert!(!tells_grid_time(&url("https://region.opensim.example:9000/CAPS/EQG/abc")));
+        assert!(!tells_grid_time(&url("https://notsecondlife.io/cap/abc")));
+    }
+
+    /// A reply counts when it is quick and the computer's clock moved as
+    /// the monotonic one did; not when the clock was set, or the computer
+    /// slept, with the request in flight.
+    #[test]
+    fn only_a_quick_and_steady_round_trip_tells_the_grids_time() {
+        assert!(steady_round_trip(0, 0));
+        assert!(steady_round_trip(300, 310));
+        assert!(steady_round_trip(GRID_CLOCK_MAX_ROUND_TRIP_MS, GRID_CLOCK_MAX_ROUND_TRIP_MS));
+        assert!(!steady_round_trip(
+            GRID_CLOCK_MAX_ROUND_TRIP_MS + 1,
+            GRID_CLOCK_MAX_ROUND_TRIP_MS + 1
+        ));
+        assert!(!steady_round_trip(25_000, 25_000), "a held poll");
+        assert!(!steady_round_trip(-1, -1));
+        // the clock stepped 10 s forward, or back, during a 0.3 s request
+        assert!(!steady_round_trip(300, 10_300));
+        assert!(!steady_round_trip(300, -9_700));
+        // asleep a minute with the request in flight
+        assert!(!steady_round_trip(300, 60_300));
+        assert!(steady_round_trip(300, 300 + GRID_CLOCK_STEP_TOLERANCE_MS));
+        assert!(!steady_round_trip(300, 301 + GRID_CLOCK_STEP_TOLERANCE_MS));
     }
 
     #[tokio::test]

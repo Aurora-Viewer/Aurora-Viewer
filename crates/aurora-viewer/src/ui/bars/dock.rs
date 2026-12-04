@@ -326,7 +326,7 @@ pub fn bottom(
 
     // the conversations' thumbnails between the chat island and the dock
     // (#1134), drawn after the bars (none here: at the top right)
-    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true);
+    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true, None);
 
     // Autohidden (#1009), the island shows while the chat is used, without
     // its button when any toolbar holds Conversations (#2993); out of use it
@@ -509,17 +509,31 @@ pub(super) fn chat_island(
     let on_smile = smile_resp.contains_pointer();
     let hot = smile_resp.hovered() || chat.bar_emoji_open;
     paint_icon(ui, icons, "mood-smile-filled", smile, EMOJI_ICON, slot_ink(p, hot, true));
-    if smile_resp.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+    // the tooltip says what the right click does where the bar has a row,
+    // as the arrow is only drawn there
+    let smile_resp = smile_resp.on_hover_text(if emoji.is_some() {
+        chat.recent_emojis.emoji_tip()
+    } else {
+        aurora_i18n::tr!("ui-chat-emoji").to_owned()
+    });
+    if smile_resp.clicked() {
         chat.bar_emoji_open = !chat.bar_emoji_open;
+    }
+    // its right click turns the recent emojis' row when Preferences › Chat
+    // chooses it over the arrow
+    if emoji.is_some() && smile_resp.secondary_clicked() && chat.recent_emojis.right_click_toggles() {
+        chat.recent_emojis.ask_toggle();
+        chat.focus_request = true;
     }
     if super::demo::get().open == Some(super::demo::Open::Emoji) && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == 300 {
         chat.bar_emoji_open = true;
     }
 
     // the recent emojis' arrow, before the emoji (the human's request,
-    // 2026-11-27; `emoji::recent`): up shows the row, down hides it
+    // 2026-11-27; `emoji::recent`): up shows the row, down hides it; none
+    // when Preferences › Chat chooses the right click or neither
     let mut text_right = smile.left();
-    if emoji.is_some() {
+    if emoji.is_some() && chat.recent_emojis.arrow_shown() {
         let arrow = Rect::from_center_size(
             Pos2::new(smile.left() - 8.0 - EMOJI_ICON / 2.0, smile.center().y),
             Vec2::splat(EMOJI_ICON),
@@ -640,7 +654,12 @@ fn emoji_picker(
     let mut close = false;
     let mut escape = false;
     let mut starred = false;
+    crate::ui::bar_scale::mark_local(
+        ui.ctx(),
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("chat_island_emoji_picker")),
+    );
     let shown = egui::Area::new(Id::unique("chat_island_emoji_picker"))
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(match bar {

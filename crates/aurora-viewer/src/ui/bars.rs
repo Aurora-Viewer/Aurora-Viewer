@@ -205,7 +205,7 @@ pub enum BarAction {
     TeleportLandmark(uuid::Uuid),
     /// A click on an inventory item's button (`toolbar::items`): what the
     /// item does, a landmark's teleport or an environment for the agent.
-    InventoryItem(super::toolbar::items::Kind),
+    InventoryItem(String),
     /// A place of the teleport history chosen in the location field's
     /// suggestions (teleportViaLocation: the history does not move).
     TeleportPlace {
@@ -3046,8 +3046,8 @@ pub fn top_bars(
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
                     let resp = super::notifications::bell(ui, p, icons, bell.unread, notif.open, bell.dnd, false);
-                    notif.anchor = Some(resp.rect.left_bottom());
-                    notif.bell = Some(resp.rect);
+                    notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(ui.ctx(), resp.rect.left_bottom()));
+                    notif.bell = Some(crate::ui::bar_scale::to_screen(ui.ctx(), resp.rect));
                     if resp.clicked() {
                         notif.open = !notif.open;
                     }
@@ -3106,8 +3106,8 @@ pub fn top_bars(
                         // room for the count at the window's edge
                         ui.add_space(4.0);
                         let resp = super::notification_center::bell(ui, p, icons, &notif.center, bell.unread, notif.open, bell.dnd, false);
-                        notif.anchor = Some(resp.rect.left_bottom());
-                        notif.bell = Some(resp.rect);
+                        notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(ui.ctx(), resp.rect.left_bottom()));
+                        notif.bell = Some(crate::ui::bar_scale::to_screen(ui.ctx(), resp.rect));
                         if resp.clicked() {
                             notif.open = !notif.open;
                         }
@@ -3186,7 +3186,7 @@ pub fn top_bars(
                     );
                     if w > 0.0 {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, size), egui::Sense::hover());
-                        super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false);
+                        super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false, Some(ui.layer_id()));
                     }
                     for (on, text) in [
                         (st.flying, aurora_i18n::tr!("ui-bars-flying")),
@@ -4329,7 +4329,7 @@ pub(crate) fn toolbar_row(
         } else {
             Vec2::new(islands::PAD, 0.0)
         };
-        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(ui.ctx().content_rect()));
+        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(crate::ui::bar_scale::screen(ui.ctx())));
         let slot = painter.add(egui::Shape::Noop);
         // (the chat island hung under the top bar's row has a clip of its own)
         let hung = painter.add(egui::Shape::Noop);
@@ -4482,6 +4482,10 @@ pub(crate) fn toolbar_row(
             && !(b.command == "edit_particles" && !toolbar.edit_particles)
             && !(b.command == "stand_up" && !row.seated)
             && (!b.command.starts_with(super::toolbar::commands::PREFIX) || super::toolbar::commands::available(ui.ctx(), &b.command));
+        // an inventory item's button whose item this account does not have
+        // at its place (`toolbar::items::place`)
+        let item_gone = super::toolbar::items::unavailable(ui.ctx(), &b.command);
+        let usable = usable && item_gone.is_none();
         let tip = if badge {
             aurora_i18n::tr!(
                 "ui-bars-unread",
@@ -4515,6 +4519,13 @@ pub(crate) fn toolbar_row(
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("avatar-welcome-unavailable"))
         } else if no_guide {
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("destinations-unavailable"))
+        } else if let Some(found) = item_gone {
+            let settings = super::toolbar::appearance::settings(ui.ctx());
+            format!(
+                "{}\n{}",
+                super::toolbar::label(b),
+                super::toolbar::items::reason(&settings, &b.command, found)
+            )
         } else if !usable {
             match b.command.as_str() {
                 "edit_particles" => format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("particle-editor-menu-tip")),
@@ -4670,8 +4681,8 @@ pub(crate) fn toolbar_row(
                 location_popup::toggle(ui.ctx());
                 continue;
             }
-            if let Some(kind) = super::toolbar::items::target(&b.command) {
-                *action = BarAction::InventoryItem(kind);
+            if super::toolbar::items::is_item(&b.command) {
+                *action = BarAction::InventoryItem(b.command.clone());
                 continue;
             }
             let a = run_command(ui.ctx(), &b.command, panels);
@@ -4888,7 +4899,7 @@ pub fn bottom_bar(
                 let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
                 if thumbs > 0.0 {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
-                    chat.thumbnails.reserve(rect, size, false);
+                    chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
                 }
 
                 // by default the buttons stretch over the whole remaining

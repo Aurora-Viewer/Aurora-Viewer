@@ -276,13 +276,13 @@ impl WorldMapUi {
             // the mockup's window: a map twice the side panel layout's
             let size = vec2(1040.0, 640.0);
             let default_pos = pos2((screen.width() - size.x).max(0.0) * 0.5, 60.0);
-            Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, size)
-                .help(aurora_i18n::tr!(
-                    "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
-                ))
-                .show(ctx, p, open, |ui| {
-                    self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
-                });
+            let mut floater = Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, size).help(aurora_i18n::tr!(
+                "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
+            ));
+            floater.min_size = vec2(330.0, 300.0);
+            floater.show(ctx, p, open, |ui| {
+                self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
+            });
             return actions;
         }
         let default_pos = pos2((screen.width() - 700.0).max(0.0) * 0.5, 60.0);
@@ -672,7 +672,9 @@ impl WorldMapUi {
             }
         }
 
-        draw_directions(&painter, rect, 0.0);
+        if !aurora {
+            draw_directions(&painter, rect, 0.0);
+        }
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
 
         // --- ask the regions on screen (updateVisibleBlocks, level <= 3) ---

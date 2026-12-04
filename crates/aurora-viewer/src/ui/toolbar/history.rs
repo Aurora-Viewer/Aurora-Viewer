@@ -137,6 +137,7 @@ loaded_fields!(
     classic_controls,
     classic_restart_alert,
     classic_chat_lines,
+    chat_show_usernames,
     classic_rez_effect,
     classic_hover_tips,
     predict_own_motion,

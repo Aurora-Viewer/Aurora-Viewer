@@ -195,7 +195,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 mod about;
@@ -726,6 +726,8 @@ pub struct App {
     game_control: game_control::State,
     /// Keys and bindable mouse buttons held down.
     down: HashSet<Input>,
+    /// The main window's own snapshot, independent of detached focus changes.
+    own_modifiers: ModifiersState,
     shift: bool,
     ctrl: bool,
     /// Command held, on macOS only. Keyboard shortcuts treat it as Control
@@ -984,6 +986,10 @@ pub struct App {
     up_since: Option<Instant>,
     /// Last vertical control flags sent (diagnostic log).
     last_vertical_flags: u32,
+    /// The controls last sent asked to crouch (the down key without
+    /// flying): read and cleared once a frame by `update_hover_height`, so a
+    /// frame that sends no controls is no crouch.
+    crouch_sent: bool,
     last_render: RenderStats,
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
@@ -1791,14 +1797,34 @@ fn script_editor_keeps(logical: &winit::keyboard::Key, shift: bool, alt: bool) -
         if c.eq_ignore_ascii_case("k") || (["s", "g", "o"].iter().any(|l| c.eq_ignore_ascii_case(l)) && !shift && !alt))
 }
 
-/// The interface scale, or AURORA_UI_SCALE for this launch (brought into
-/// the range of the Preferences, 0.75–2).
-fn ui_scale(settings: &Settings) -> f32 {
-    std::env::var("AURORA_UI_SCALE")
+/// A scale given for this launch by `var`, brought into the range of the
+/// Preferences (0.75–2).
+fn scale_var(var: &str) -> Option<f32> {
+    std::env::var(var)
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|s| s.is_finite())
-        .map_or(settings.ui_scale, |s| s.clamp(0.75, 2.0))
+        .map(|s| s.clamp(0.75, 2.0))
+}
+
+/// The windows' scale, egui's zoom, or AURORA_UI_SCALE for this launch.
+fn ui_scale(settings: &Settings) -> f32 {
+    scale_var("AURORA_UI_SCALE").unwrap_or(settings.ui_scale)
+}
+
+/// The bars' scale, or AURORA_BAR_SCALE for this launch; AURORA_UI_SCALE
+/// alone scales the bars with the windows, as it did before the two.
+fn bar_scale(settings: &Settings) -> f32 {
+    scale_var("AURORA_BAR_SCALE")
+        .or_else(|| scale_var("AURORA_UI_SCALE"))
+        .unwrap_or(settings.bar_scale)
+}
+
+/// egui's zoom at the windows' scale, and the bars' ratio to it.
+fn apply_ui_scale(ctx: &egui::Context, settings: &Settings) {
+    let windows = ui_scale(settings);
+    ctx.set_zoom_factor(windows);
+    ui::bar_scale::set_ratio(ctx, bar_scale(settings) / windows);
 }
 
 /// The text size, or AURORA_TEXT_SIZE for this launch (brought into the
@@ -1922,6 +1948,15 @@ fn wanted_opacity(settings: &Settings) -> ui::surface_opacity::Opacity {
         return ui::surface_opacity::demo_override(opacity);
     }
     opacity
+}
+
+/// The title bar buttons the windows draw with: the settings' choices,
+/// under `AURORA_TITLE_BUTTONS` in a demo (never saved).
+fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::TitleButtons {
+    if std::env::var_os("AURORA_DEMO").is_some() {
+        return ui::widgets::title_buttons::demo_override(&settings.title_buttons);
+    }
+    settings.title_buttons.clone()
 }
 
 /// Test overrides of the settings (used by automated captures): the
@@ -2129,6 +2164,8 @@ impl App {
         ui::fonts::fallback::start();
         // the regional 12 / 24 hours and time zone of the bars' clock, read once
         ui::bars::clock::read_system_clock();
+        // the grid's clock, refined from the event queues' replies (#4233)
+        aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
         if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
             && std::env::var("AURORA_DEMO_INVENTORY")
@@ -2221,12 +2258,13 @@ impl App {
         crate::disable_glass::set(wanted_disable_glass(&settings));
         crate::interface_colors::set(wanted_interface_colors(&settings));
         ui::surface_opacity::set(wanted_opacity(&settings));
+        ui::widgets::title_buttons::publish(&wanted_title_buttons(&settings));
         let skin = Skin::load(&egui_ctx, "aurora", text_scale(&settings));
         apply_chat_text_scale(&egui_ctx, &settings);
         crate::crash::update(&skin.theme, &settings);
         let palette = skin.theme.palette();
         let cursors = crate::cursors::Cursors::with_preferences(&palette, &settings.pointer);
-        egui_ctx.set_zoom_factor(ui_scale(&settings));
+        apply_ui_scale(&egui_ctx, &settings);
         // last view of the previous session for the loading screen
         let mut backdrop = ui::backdrop::Backdrop::default();
         if settings.loading_backdrop && std::env::var_os("AURORA_CAPTURE").is_none() {
@@ -2345,6 +2383,7 @@ impl App {
             shift: false,
             ctrl: false,
             command: false,
+            own_modifiers: ModifiersState::empty(),
             super_held: false,
             ime_preedit: false,
             screen: Screen::Login,
@@ -2473,6 +2512,7 @@ impl App {
             lr_since: None,
             up_since: None,
             last_vertical_flags: 0,
+            crouch_sent: false,
             last_render: RenderStats::default(),
             empty_lists: DrawLists::default(),
             quit_at: None,
@@ -4076,7 +4116,16 @@ impl App {
         // login screen selects next time
         self.settings.last_login = Some(self.settings.login_key());
         self.settings.save();
+        // the grid's clock of an earlier session no longer counts (#4233)
+        ui::bars::clock::begin_login();
         self.net.send(NetCommand::Login(Box::new(req)));
+    }
+
+    /// What turns the recent emojis' row from the fields: Preferences ›
+    /// Chat's choice, or AURORA_DEMO_EMOJI_TOGGLE's in the demo.
+    fn recent_emojis_control(&self) -> crate::settings::RecentEmojisToggle {
+        let chosen = self.settings.recent_emojis_toggle;
+        if self.demo { crate::demo::emoji_toggle_or(chosen) } else { chosen }
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
@@ -4142,6 +4191,7 @@ impl App {
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
+            self.settings.release_interface_account();
             // a folder change still being placed ends with the session, and
             // one the transcript thread dropped is not taken later: the
             // account keeps the folder its files are in
@@ -4213,7 +4263,9 @@ impl App {
         self.listings_ui = Default::default();
         self.demo_slm = None;
         self.task_notecards.clear();
-        self.toolbar_ui.notecards = Default::default();
+        // the PC's saved interfaces stay; what the session's inventory was
+        // doing for them goes
+        self.toolbar_ui.notecards.session_ended();
         self.script_editors.disconnected();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
@@ -4520,13 +4572,10 @@ impl App {
                 }
                 return;
             }
+            // an interface exported to a notecard
             if self.toolbar_ui.notecards.saved(request, &result) {
                 if let Ok(item) = result {
                     self.world.inventory.add_items(vec![item]);
-                }
-                if let Some(selection) = self.toolbar_ui.notecards.take_selection() {
-                    self.settings.toolbar_selection = Some(selection);
-                    self.settings.save();
                 }
                 return;
             }
@@ -4596,20 +4645,6 @@ impl App {
             return;
         }
         if let NetEvent::InventoryEdited { request, result } = ev {
-            if self.toolbar_ui.notecards.removed(request, &result) {
-                if let Ok(reply) = result {
-                    self.world.inventory.remove(&reply.removed);
-                    self.world.inventory.apply(reply.contents);
-                    self.world.inventory.created_folders(reply.folders);
-                }
-                if let Some((owner, item)) = self.toolbar_ui.notecards.take_removed()
-                    && let Some(selection) = self.settings.toolbar_selection.as_mut()
-                    && selection.removed(owner, item)
-                {
-                    self.settings.save();
-                }
-                return;
-            }
             if self.toolbar_ui.notecards.folders_created(request, &result) {
                 if let Ok(reply) = result {
                     self.world.inventory.remove(&reply.removed);
@@ -5043,6 +5078,11 @@ impl App {
                     self.settings.select_autoresponse_account(
                         crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
                     );
+                }
+                // its own bars and selected interface, before the first frame
+                // in the world
+                self.interface_account_login(l.agent_id);
+                if !self.demo {
                     self.settings.save();
                 }
                 self.bridge_runtime = Default::default();
@@ -5079,6 +5119,9 @@ impl App {
                 } else {
                     ui::emoji::recent::Recent::load(crate::settings::account_dir(&l.agent_id))
                 };
+                // the bars drawn before this frame's copy of the choice
+                // find it already (no arrow flashing in or out at login)
+                self.chat_ui.recent_emojis.control = self.recent_emojis_control();
                 self.world.favorites = if self.demo {
                     Default::default()
                 } else {
@@ -10757,10 +10800,7 @@ impl App {
         let gamepad = self.joystick.motion.gamepad && self.joystick.motion.moving();
         if self.camera.free().is_some() {
             // the photo's free camera takes the movement keys: the avatar
-            // stays where it is (no walk, turn, jump or flight start).
-            // The viewfinder pad must be applied here: this path returns
-            // before `viewfinder_pad`, so Look / Glide / Forward were ignored.
-            self.apply_viewfinder_free_pad();
+            // stays where it is (no walk, turn, jump or flight start)
             self.photo_free_move(&i, dt);
             self.input = MoveInput::default();
             self.fb_since = None;
@@ -12253,7 +12293,7 @@ impl App {
             crate::crash::update(&self.skin.theme, &self.settings);
             self.palette = self.skin.theme.palette();
             self.cursors.set_palette(&self.palette);
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
         }
 
         self.frame_profile.lap(Lap::Start);
@@ -12267,6 +12307,28 @@ impl App {
         // the run)
         self.world.mark_unnamed_objects =
             self.settings.mark_unnamed_objects || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.spoof));
+        // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
+        self.world.chat_hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
+        // the title bars' right-click menus: their choices of buttons, saved
+        // and drawn from this frame on, and the Preferences section asked
+        let edits = ui::widgets::title_buttons::take_edits();
+        if !edits.is_empty() {
+            // (over a demo's AURORA_TITLE_BUTTONS too, which stays for the
+            // run: the click shows at once)
+            let mut drawn = ui::widgets::title_buttons::current();
+            for edit in edits {
+                self.settings.title_buttons.apply(edit.clone());
+                drawn.apply(edit);
+            }
+            // (the kinds' names, for Preferences after a restart)
+            self.settings.title_buttons.name_kinds(&ui::widgets::title_buttons::seen());
+            self.settings.save();
+            ui::widgets::title_buttons::publish(&drawn);
+        }
+        if ui::widgets::title_buttons::take_preferences_asked() {
+            ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+            self.options_ui.open_title_bars();
+        }
         self.world.inventory_offers.auto_accept = self.settings.auto_accept_inventory;
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
@@ -12946,6 +13008,7 @@ impl App {
             }
             // diagnostic: vertical controls sent to the simulator
             let vertical = c.control_flags & (control::UP_POS | control::UP_NEG | control::FLY);
+            self.crouch_sent = vertical & control::UP_NEG != 0 && vertical & control::FLY == 0;
             if vertical != self.last_vertical_flags {
                 log::info!(
                     "controls: up {} down {} fly {} (z {:.2})",
@@ -12975,6 +13038,7 @@ impl App {
         self.update_radar();
         self.update_bridge();
         self.update_rlva_selftest();
+        self.shader_reload_notice();
         self.update_region_restart();
         if self.demo && self.frame_count == 350 && std::env::var("AURORA_DEMO_IK_EDIT").is_ok_and(|m| !m.starts_with("poser")) {
             {
@@ -14556,7 +14620,8 @@ impl App {
             raw.events.retain(|event| !matches!(event, egui::Event::WindowFocused(false)));
             if self.frame_count == 600 {
                 self.settings.ui_scale = 1.0;
-                self.egui_ctx.set_zoom_factor(1.0);
+                self.settings.bar_scale = 1.0;
+                apply_ui_scale(&self.egui_ctx, &self.settings);
             }
             let key = match self.frame_count {
                 620 => Some(egui::Key::Plus),
@@ -14907,9 +14972,11 @@ impl App {
             // gets no input events: what the first pass clicked must survive
             // the second, or a click that changed a row's size is lost.
             actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
+            // the layers the bars no longer draw at their scale lose it
+            ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
             self.studio_overlay(ui.ctx());
-            actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale);
+            actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale, &mut self.settings.bar_scale);
             crate::outside::carry::hint(ui.ctx(), &self.palette);
             if inventory_drop.is_empty() {
                 inventory_drop = self.inventory_drag_input(ui.ctx(), &gfx.renderer);
@@ -15241,7 +15308,7 @@ impl App {
         if actions.ui_scale_changed {
             // Zoom changes no render/network setting or crash record field.
             // In particular, never fsync the crash snapshot during a drag.
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
         }
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
@@ -15274,6 +15341,7 @@ impl App {
             }
             self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
+            ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
             ui::colors::set(&self.settings.colors);
@@ -15288,7 +15356,7 @@ impl App {
             if !self.world.eep.parcel_held() {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
         }
@@ -18136,10 +18204,6 @@ impl App {
         if self.appearance_ui.json.has_confirmation() {
             ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
         }
-        // an inventory item the bars refuse was let go on them
-        if self.toolbar_ui.take_item_refused() {
-            self.toolbar_item_refused();
-        }
         // a place picked in Discover or the quick place search goes the way
         // of the location field's (`ui/place_search.rs`)
         if matches!(a.bar, BarAction::None)
@@ -18302,7 +18366,7 @@ impl App {
                     false,
                 );
             }
-            BarAction::InventoryItem(item) => self.toolbar_item_clicked(item),
+            BarAction::InventoryItem(command) => self.toolbar_item_clicked(&command),
             BarAction::TeleportPlace { region, handle, position } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),
@@ -21118,32 +21182,38 @@ impl App {
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
-                ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
-                ui::bars::chrome::prepare_chat(
-                    &ctx,
-                    &self.chat_ui,
-                    if classic_bars {
-                        self.settings.chat_bar_width
-                    } else {
-                        self.settings.chat_island_width
-                    },
-                );
-                if chrome.top && !toolbar_settings.composed {
-                    let (bar, audio_action) = ui::bars::top_bars(
-                        ui,
-                        &p,
-                        icons,
-                        layout,
-                        &mut self.panels,
-                        &status,
-                        &mut self.settings.audio,
-                        &mut self.audio_ui,
-                        media,
-                        &mut self.notif_ui,
-                        bell,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
+                // the bars at their own scale (`ui::bar_scale`): laid out in
+                // their own points, what they leave given back on the screen
+                ui::bar_scale::scope(&ctx, || {
+                    ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
+                    ui::bars::chrome::prepare_chat(
+                        &ctx,
+                        &self.chat_ui,
+                        if classic_bars {
+                            self.settings.chat_bar_width
+                        } else {
+                            self.settings.chat_island_width
+                        },
                     );
+                });
+                if chrome.top && !toolbar_settings.composed {
+                    let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top"), |ui| {
+                        ui::bars::top_bars(
+                            ui,
+                            &p,
+                            icons,
+                            layout,
+                            &mut self.panels,
+                            &status,
+                            &mut self.settings.audio,
+                            &mut self.audio_ui,
+                            media,
+                            &mut self.notif_ui,
+                            bell,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                        )
+                    });
                     a.bar = bar;
                     a.audio = Some(audio_action);
                 }
@@ -21189,32 +21259,35 @@ impl App {
                     // hidden: the chat lines go down to the screen's bottom
                     (None, BarAction::None, screen_rect.bottom() - ui::bars::islands::MARGIN, false)
                 } else {
-                    ui::bars::bottom_bar(
-                        ui,
-                        &p,
-                        icons,
-                        bar_layout,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
-                        &mut self.panels,
-                        &mut self.chat_ui,
-                        &self.gesture_state.manager,
-                        if demo_bars.read { 0 } else { self.world.conversations_badge() },
-                        self.world.social.latest_unread(),
-                        self.world.agent.flying,
-                        self.world.agent.is_sitting(),
-                        self.camera.mouselook(),
-                        match demo_chat_width.as_mut() {
-                            Some(width) => width,
-                            None if classic_bars => &mut self.settings.chat_bar_width,
-                            None => &mut self.settings.chat_island_width,
-                        },
-                        &mut mic,
-                        ao_active,
-                        !classic_bars,
-                        Some(&mut self.emoji),
-                        &favorites,
-                    )
+                    ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_bottom"), |ui| {
+                        let (chat, bar, bottom_top, width_set) = ui::bars::bottom_bar(
+                            ui,
+                            &p,
+                            icons,
+                            bar_layout,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                            &mut self.panels,
+                            &mut self.chat_ui,
+                            &self.gesture_state.manager,
+                            if demo_bars.read { 0 } else { self.world.conversations_badge() },
+                            self.world.social.latest_unread(),
+                            self.world.agent.flying,
+                            self.world.agent.is_sitting(),
+                            self.camera.mouselook(),
+                            match demo_chat_width.as_mut() {
+                                Some(width) => width,
+                                None if classic_bars => &mut self.settings.chat_bar_width,
+                                None => &mut self.settings.chat_island_width,
+                            },
+                            &mut mic,
+                            ao_active,
+                            !classic_bars,
+                            Some(&mut self.emoji),
+                            &favorites,
+                        );
+                        (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
+                    })
                 };
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
@@ -21259,18 +21332,20 @@ impl App {
                     floating: false,
                 };
                 if chrome.top {
-                    let top_action = ui::bars::top::show(
-                        ui,
-                        &p,
-                        icons,
-                        bar_layout,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
-                        &mut self.panels,
-                        &mut mic,
-                        &side_row,
-                        classic_bars,
-                    );
+                    let top_action = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top_toolbar"), |ui| {
+                        ui::bars::top::show(
+                            ui,
+                            &p,
+                            icons,
+                            bar_layout,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                            &mut self.panels,
+                            &mut mic,
+                            &side_row,
+                            classic_bars,
+                        )
+                    });
                     if !matches!(top_action, BarAction::None) {
                         a.bar = top_action;
                     }
@@ -21286,57 +21361,64 @@ impl App {
                         _ => {}
                     }
                 }
-                let (room, side_action) = ui::bars::side::bars(
-                    ui,
-                    &p,
-                    icons,
-                    bar_layout,
-                    &mut self.toolbar_ui,
-                    toolbar_settings,
-                    &mut self.panels,
-                    &mut mic,
-                    &side_row,
-                    area,
-                    !classic_bars,
-                    shown_sides,
-                );
-                area = room;
-                if toolbar_settings.composed {
-                    let (bar, audio_action) = ui::bars::chrome::show(
+                let (room, side_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_sides"), |ui| {
+                    let (room, action) = ui::bars::side::bars(
                         ui,
                         &p,
                         icons,
-                        &mut self.panels,
-                        &status,
-                        &mut self.settings.audio,
-                        &mut self.audio_ui,
-                        media,
-                        &mut self.notif_ui,
-                        bell,
+                        bar_layout,
                         &mut self.toolbar_ui,
                         toolbar_settings,
+                        &mut self.panels,
+                        &mut mic,
+                        &side_row,
+                        ui::bar_scale::to_local(ui.ctx(), area),
+                        !classic_bars,
+                        shown_sides,
                     );
+                    (ui::bar_scale::to_screen(ui.ctx(), room), action)
+                });
+                area = room;
+                if toolbar_settings.composed {
+                    let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chrome"), |ui| {
+                        ui::bars::chrome::show(
+                            ui,
+                            &p,
+                            icons,
+                            &mut self.panels,
+                            &status,
+                            &mut self.settings.audio,
+                            &mut self.audio_ui,
+                            media,
+                            &mut self.notif_ui,
+                            bell,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                        )
+                    });
                     if !matches!(bar, BarAction::None) {
                         a.bar = bar;
                     }
                     if !matches!(audio_action, ui::audio::AudioAction::None) {
                         a.audio = Some(audio_action);
                     }
-                    let (out, resized) = ui::bars::chrome::show_chat(
-                        ui,
-                        &p,
-                        icons,
-                        &mut self.panels,
-                        &mut self.chat_ui,
-                        &self.gesture_state.manager,
-                        Some(&mut self.emoji),
-                        &side_row,
-                        match demo_chat_width.as_mut() {
-                            Some(width) => width,
-                            None if classic_bars => &mut self.settings.chat_bar_width,
-                            None => &mut self.settings.chat_island_width,
-                        },
-                    );
+                    let (out, resized) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chat"), |ui| {
+                        ui::bars::chrome::show_chat(
+                            ui,
+                            &p,
+                            icons,
+                            &mut self.panels,
+                            &mut self.chat_ui,
+                            &self.gesture_state.manager,
+                            Some(&mut self.emoji),
+                            &side_row,
+                            match demo_chat_width.as_mut() {
+                                Some(width) => width,
+                                None if classic_bars => &mut self.settings.chat_bar_width,
+                                None => &mut self.settings.chat_island_width,
+                            },
+                        )
+                    });
                     if out.is_some() {
                         chat = out;
                     }
@@ -21346,16 +21428,18 @@ impl App {
                     }
                 }
                 // the floating blocks, the quick import bar's included
-                let floating_action = ui::toolbar::floating::show(
-                    &ctx,
-                    &p,
-                    icons,
-                    &mut self.toolbar_ui,
-                    &mut self.panels,
-                    &mut mic,
-                    &side_row,
-                    &mut self.imports.launcher_open,
-                );
+                let floating_action = ui::bar_scale::scope(&ctx, || {
+                    ui::toolbar::floating::show(
+                        &ctx,
+                        &p,
+                        icons,
+                        &mut self.toolbar_ui,
+                        &mut self.panels,
+                        &mut mic,
+                        &side_row,
+                        &mut self.imports.launcher_open,
+                    )
+                });
                 if !matches!(floating_action, BarAction::None) {
                     a.bar = floating_action;
                 }
@@ -21376,7 +21460,7 @@ impl App {
                         demo: self.demo,
                     },
                 );
-                if let Some(action) = ui::bars::location_popup::show(ui, &p, &mut self.panels, &status) {
+                if let Some(action) = ui::bar_scale::scope(&ctx, || ui::bars::location_popup::show(ui, &p, &mut self.panels, &status)) {
                     a.bar = action;
                 }
                 // a bar's button or menu entry opens its window this very frame
@@ -21388,21 +21472,26 @@ impl App {
                     area = room;
                 }
                 ui::layout::set_work_area(ui.ctx(), area);
-                let menu_action = ui::bars::dispatch_menu(ui, &p, &mut self.panels, &status);
+                let menu_action = ui::bar_scale::scope(&ctx, || ui::bars::dispatch_menu(ui, &p, &mut self.panels, &status));
                 if !matches!(menu_action, BarAction::None) {
                     a.bar = menu_action;
                 }
-                ui::chat::thumbnails::show(
-                    ui,
-                    &p,
-                    &mut self.world,
-                    &mut self.chat_ui,
-                    &mut self.panels,
-                    &self.avatar_pics,
-                    &self.ui_images,
-                    area,
-                    chrome.top && (!toolbar_settings.composed || toolbar_settings.location("bar_conversations", bar_layout).is_some()),
-                );
+                // the conversations' thumbnails fill a bar's slot: the bars' scale
+                let conversations_top =
+                    chrome.top && (!toolbar_settings.composed || toolbar_settings.location("bar_conversations", bar_layout).is_some());
+                ui::bar_scale::scope(&ctx, || {
+                    ui::chat::thumbnails::show(
+                        ui,
+                        &p,
+                        &mut self.world,
+                        &mut self.chat_ui,
+                        &mut self.panels,
+                        &self.avatar_pics,
+                        &self.ui_images,
+                        ui::bar_scale::to_local(&ctx, area),
+                        conversations_top,
+                    )
+                });
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them
@@ -21849,6 +21938,8 @@ impl App {
                     self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
                 // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
                 self.chat_ui.group_emotes = self.settings.group_emotes || (self.demo && crate::demo::emotes_grouped());
+                // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
+                self.chat_ui.hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
                 self.chat_ui.show_channel = self.settings.show_chat_channel || self.chat_ui.demo_channel;
                 // the Legacy chat style keeps its own switch; both are off by
                 // default, and the arrow beside the emoji buttons turns the
@@ -21871,6 +21962,8 @@ impl App {
                     *self.settings.recent_emojis_switch()
                 };
                 self.chat_ui.recent_emojis.above = self.settings.chat_style != crate::settings::ChatStyle::Legacy;
+                // AURORA_DEMO_EMOJI_TOGGLE chooses for the run, nothing saved
+                self.chat_ui.recent_emojis.control = self.recent_emojis_control();
                 self.chat_ui.send_typing = self.settings.send_typing_state;
                 self.chat_ui.typing_chevron = self.settings.typing_chevron;
                 // the Legacy Viewer's conversation options, read by the tabs
@@ -21886,6 +21979,11 @@ impl App {
                     crate::ui::notifications::open_conversations(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
+                self.chat_ui.unread_mark = self
+                    .demo
+                    .then(ui::chat::sidebar::demo_unread_mark)
+                    .flatten()
+                    .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
                 self.chat_ui.own_windows = self.settings.conversations_own_windows
                     || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
@@ -22250,7 +22348,7 @@ impl App {
                     && let Some(rows) = self.world.chat_service.take_preview(id)
                 {
                     self.history_ui.set_stitched(
-                        crate::world::World::service_entries(&rows),
+                        crate::world::World::service_entries(&rows, self.world.agent_id, id),
                         self.world.chat_log.dir().map(std::path::Path::to_path_buf),
                     );
                 }
@@ -23089,6 +23187,7 @@ impl App {
                         camera: &mut self.settings.camera.hover_affects_camera,
                         automatic: &mut self.settings.auto_hover_height,
                         offset: &mut self.settings.auto_hover_offset,
+                        crouch_glide: &mut self.settings.crouch_hover_glide,
                         automatic_base,
                         neutral_pose_test: &mut self.scene.neutral_pose_test,
                     },
@@ -23839,7 +23938,6 @@ impl App {
             let was = self.settings.clone();
             if preset.apply(&mut self.settings, &layout) {
                 self.toolbar_ui.interface_loaded(&was, &self.settings);
-                self.toolbar_ui.notecards.selection_changed();
                 self.toolbar_ui.selected = None;
                 egui::Popup::close_all(&ctx);
                 self.settings.save();
@@ -23849,15 +23947,8 @@ impl App {
         // an interface loaded while editing, undone or redone: what it wrote
         // besides the bars, as a load does
         if let Some(load) = self.toolbar_ui.take_load_back() {
-            let selected = self.settings.toolbar_selection.clone();
             let again = load.take_back(&mut self.settings);
             self.toolbar_ui.load_taken_back(again);
-            // a save waiting for its reply stays acknowledged unless the
-            // selected interface itself changed (a Conversations edit
-            // undone carries only the chat thumbnails)
-            if self.settings.toolbar_selection != selected {
-                self.toolbar_ui.notecards.selection_changed();
-            }
             self.settings.save();
             a.settings_changed = true;
         }
@@ -25945,6 +26036,14 @@ impl ApplicationHandler for App {
                     .set_view(eye, eye + dir * 30.0, &mut self.world.agent, &self.settings.camera);
                 self.demo_sky_view = Some((eye, eye + dir * 30.0));
             }
+            // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
+            // light between them
+            if let Some((eye, target)) = crate::demo::lamp_rows::view()
+                && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.demo_sky_view = Some((eye, target));
+            }
             // (held only in an automated capture: a window left open is the
             // user's to move)
             if self.capture.is_none() {
@@ -27797,11 +27896,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested if !self.exit_windows_hidden => self.frame(event_loop),
             WindowEvent::ModifiersChanged(m) => {
-                self.super_held = m.state().super_key();
-                self.shift = m.state().shift_key();
-                self.ctrl = m.state().control_key();
-                self.alt = m.state().alt_key();
-                self.command = cfg!(target_os = "macos") && m.state().super_key();
+                if !from_outside {
+                    self.own_modifiers = m.state();
+                }
+                self.apply_window_modifiers(m.state());
                 if !self.ctrl || self.alt {
                     self.build.reset_selection_wheel();
                 }
@@ -27812,6 +27910,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();
                 self.focused = true;
+                self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if !self.demo
                     && matches!(self.screen, Screen::Login)
@@ -27826,6 +27925,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                if !from_outside {
+                    self.own_modifiers = ModifiersState::empty();
+                }
                 self.super_held = false;
                 self.ime_preedit = false;
                 self.options_ui.cancel_joystick_capture();
