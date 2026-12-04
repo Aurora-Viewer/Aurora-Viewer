@@ -209,7 +209,92 @@ pub struct PosedGroup {
     /// where it was posed to where its anchor is now ([`Skeleton::follow`]),
     /// the identity on the frame it is built again.
     pub place: [f32; 12],
+    /// How it moved since last frame.
+    pub motion: Motion,
 }
+
+/// How an instance of the posed top level (a skeleton, a placed face that
+/// moves) moved since last frame, for the history of the shadows it casts
+/// (rt_common.wgsl `caster_shift`). The traced passes took every shadow of
+/// that level for one that moves, and kept little of its history: an avatar
+/// that stands and breathes, a door that opened a minute ago, the faces
+/// that wait for the next still set. Grain under the hair and between the
+/// limbs of every avatar whenever the view moved (2026-12-04, grid report).
+/// A shadow now keeps its history for as long as what casts it lets it.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Motion {
+    /// Three rows (3×4, row-major) that give, from a point of it now (x,
+    /// y, z, 1), where it was last frame less where it is (m), as its
+    /// level was placed: all zero for one that kept its place.
+    pub came: [f32; 12],
+    /// How far its pose moves its points a frame besides, lately (m): a
+    /// skeleton built again ([`Skeleton::pace`]).
+    pub pace: f32,
+}
+
+impl Motion {
+    /// Of an instance whose place last frame is not known (a face that
+    /// just came among the moving ones): past what any shadow keeps.
+    const UNKNOWN: Self = Self {
+        came: [0.0; 12],
+        pace: PACE_UNKNOWN,
+    };
+
+    /// Of an instance placed by `then` last frame and by `now` this one
+    /// (each from its own space to the world). In doubles: a place is
+    /// hundreds of metres from the region's corner, and a step a part of a
+    /// millimetre.
+    fn between(then: &glam::Mat4, now: &glam::Mat4) -> Self {
+        if then == now {
+            return Self::default();
+        }
+        let now = now.as_dmat4();
+        if now.determinant().abs() < 1e-12 {
+            return Self::UNKNOWN;
+        }
+        let was = then.as_dmat4() * now.inverse() - glam::DMat4::IDENTITY;
+        Self {
+            came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
+            pace: 0.0,
+        }
+    }
+
+    /// As the posed records keep it, before the instance's own
+    /// ([`MOTION_WORDS`]).
+    fn words(&self) -> [u32; MOTION_WORDS] {
+        let mut words = [0; MOTION_WORDS];
+        for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
+            *word = value.to_bits();
+        }
+        words
+    }
+
+    /// How far the point `at` of the instance moved since last frame (m),
+    /// as rt_common.wgsl `caster_shift` reads it.
+    #[cfg(test)]
+    fn shift(&self, at: glam::Vec3) -> f32 {
+        let p = at.extend(1.0);
+        let row = |r: usize| glam::Vec4::from_slice(&self.came[4 * r..4 * r + 4]).dot(p);
+        glam::Vec3::new(row(0), row(1), row(2)).length() + self.pace
+    }
+}
+
+/// Words before the records of each instance of the posed top level: its
+/// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
+const MOTION_WORDS: usize = 13;
+/// How far a live morph at its full weight usually moves a vertex (m): an
+/// eyelid, a lip.
+const MORPH_REACH: f32 = 0.005;
+/// Frames a pose's jump counts over in a skeleton's pace: an idle
+/// animation's poses are built a few frames apart, each a jump of its own.
+const PACE_FRAMES: f32 = 8.0;
+/// The pace of a level whose pose before is not known (one just made, one
+/// of other faces), and the most a pace counts for (m): past what any
+/// shadow keeps.
+const PACE_UNKNOWN: f32 = 1.0;
+/// A pace under this is none (m): a tenth of a pixel's width a hand from
+/// the eye.
+const PACE_LEAST: f32 = 1e-5;
 
 /// The small still faces of a cell of the world ([`CELL`]), merged into one
 /// bottom level: the pose pass writes them where they stand, as it does a
@@ -257,6 +342,8 @@ pub struct Faces {
     /// The placed faces that moved lately, or wait for the next still set:
     /// placed anew each frame, in the top level of the posed faces.
     pub moving: Vec<Instance>,
+    /// How each of them moved since last frame, in their order.
+    pub steps: Vec<Motion>,
     /// The faces of the skeletons built again this frame, by skeleton.
     pub posed: Vec<Posed>,
     pub groups: Vec<PosedGroup>,
@@ -1204,6 +1291,9 @@ pub(crate) struct PoseTracker {
     far: f32,
     /// `Faces::spent`.
     spent: [u64; 3],
+    /// Where each placed face among the moving ones stood last frame, by
+    /// its record ([`Faces::steps`]).
+    movers_were: HashMap<u32, [[f32; 4]; 4]>,
 }
 
 /// A skeleton's faces, and the pose its bottom level was last built in: a
@@ -1248,6 +1338,17 @@ struct Skeleton {
     /// its anchor then ([`Skeleton::anchor`]).
     built_at: glam::Vec3,
     built_anchor: Option<glam::Mat4>,
+    /// Its anchor last frame: how its level moved since
+    /// ([`Motion::between`]).
+    anchor_was: Option<glam::Mat4>,
+    /// How far its pose moves its points a frame, lately (m): the jumps of
+    /// the poses it was built again in ([`Skeleton::jump`]), each counted
+    /// over [`PACE_FRAMES`] frames. Its level keeps a pose until it is
+    /// built again: its shadow moves by jumps, a few frames apart under an
+    /// idle animation, at every frame when it walks.
+    pace: f32,
+    /// One of its faces has live morphs (the system avatar's).
+    morphed: bool,
 }
 
 impl Skeleton {
@@ -1258,10 +1359,12 @@ impl Skeleton {
         self.faces.clear();
         self.models.clear();
         self.vertices = 0;
+        self.morphed = false;
         for (face, model, rf) in faces {
             if self.faces.is_empty() {
                 self.first = rf;
             }
+            self.morphed |= rf & flags::LIP_SYNC != 0;
             (face.record, face.base_vertex, face.first_index, face.index_count, face.opaque).hash(&mut hasher);
             self.vertices += face.index_count;
             self.faces.push(face);
@@ -1338,6 +1441,53 @@ impl Skeleton {
         }
     }
 
+    /// How far its pose now is from the one its level was built in (m), as
+    /// its shadow shows it: the furthest a joint went from its place, a
+    /// face's own model moved its face, or a live morph the faces that have
+    /// them. A joint that turns moves what hangs on it, and the joints that
+    /// hang on it with it: their places tell how far. One that turns where
+    /// it is with no joint on it (an eye, an eyelid, a finger's end) moves
+    /// next to nothing, and often: counted by [`JOINT_REACH`], as for what
+    /// must be built again, an avatar's every glance was a jump of
+    /// centimetres. [`PACE_UNKNOWN`] for one never built, or built for
+    /// other faces. Read on the frames it is built again: all its joints,
+    /// where [`joint_drift`] stops at the first past what a shadow shows.
+    fn jump(&self, joints: &[[[f32; 4]; 4]]) -> f32 {
+        if !self.built || self.joints.len() != joints.len() || self.built_models.len() != self.models.len() {
+            return PACE_UNKNOWN;
+        }
+        let [bones, morphs] = self.posing(joints.len());
+        let moved = |range: std::ops::Range<usize>, by: fn(&[[f32; 4]; 4], &[[f32; 4]; 4]) -> f32| {
+            self.joints[range.clone()]
+                .iter()
+                .zip(&joints[range])
+                .fold(0.0f32, |d, (a, b)| d.max(by(a, b)))
+        };
+        let mut most = self
+            .built_models
+            .iter()
+            .zip(&self.models)
+            .fold(0.0f32, |d, (a, b)| d.max(drift(a, b)));
+        most = most.max(moved(bones, |a, b| {
+            glam::Vec3::from_slice(&a[3][..3]).distance(glam::Vec3::from_slice(&b[3][..3]))
+        }));
+        if self.morphed {
+            most = most.max(moved(morphs, morph_drift));
+        }
+        most.min(PACE_UNKNOWN)
+    }
+
+    /// Counts this frame's jump of its pose (0 on a frame it keeps its
+    /// level) in its pace, and gives what its shadow moved by this frame
+    /// besides its level's own move: the jump itself, or its pace.
+    fn paced(&mut self, jump: f32) -> f32 {
+        self.pace += (jump - self.pace) / PACE_FRAMES;
+        if self.pace < PACE_LEAST {
+            self.pace = 0.0;
+        }
+        self.pace.max(jump)
+    }
+
     /// How far it stands from where its level puts it (m): its level built,
     /// and followed since ([`Skeleton::follow`]).
     fn lag(&self, key: u32, palettes: &[[[f32; 4]; 4]]) -> f32 {
@@ -1358,6 +1508,13 @@ fn drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
         d = d.max((a[3][r] - b[3][r]).abs());
     }
     d
+}
+
+/// How far a vertex moved between two sets of live morph weights (sixteen
+/// to a palette entry, `types::LIVE_MORPH_WEIGHTS`).
+fn morph_drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
+    let weights = a.iter().flatten().zip(b.iter().flatten());
+    weights.fold(0.0f32, |d, (a, b)| d.max((a - b).abs())) * MORPH_REACH
 }
 
 /// The most a vertex can have moved between the joints `built` and `now`:
@@ -1645,6 +1802,7 @@ pub(crate) fn gather(
         tracker.placed.rebase(frame);
         tracker.by_object = ByObject::default();
         tracker.skeletons.clear();
+        tracker.movers_were.clear();
         tracker.still = Arc::default();
         tracker.cells = Arc::default();
         tracker.set += 1;
@@ -1751,6 +1909,14 @@ pub(crate) fn gather(
             .then(|| instance_of(id as usize, face, record))
     }));
     tracker.placed.moving = moving;
+    out.steps.clear();
+    out.steps
+        .extend(out.moving.iter().map(|i| match tracker.movers_were.get(&i.record) {
+            Some(then) => Motion::between(&glam::Mat4::from_cols_array_2d(then), &glam::Mat4::from_cols_array_2d(&i.model)),
+            None => Motion::UNKNOWN,
+        }));
+    tracker.movers_were.clear();
+    tracker.movers_were.extend(out.moving.iter().map(|i| (i.record, i.model)));
     for s in tracker.skeletons.values_mut().filter(|s| s.dirty) {
         let ids = std::mem::take(&mut s.ids);
         s.read(ids.iter().filter_map(|&id| {
@@ -1967,6 +2133,16 @@ fn choose_rebuilds(
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
+        // how its level moved since last frame, with its anchor, and its
+        // pose with the level built again
+        let anchor = s.anchor(key, palettes);
+        let mut motion = match (&s.anchor_was, &anchor) {
+            (Some(then), Some(now)) => Motion::between(then, now),
+            _ => Motion::default(),
+        };
+        s.anchor_was = anchor;
+        let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
+        motion.pace = motion.pace.max(s.paced(jump));
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -1989,6 +2165,7 @@ fn choose_rebuilds(
             } else {
                 row_major(&s.follow(key, palettes).to_cols_array_2d())
             },
+            motion,
         });
     }
 }
@@ -2175,6 +2352,7 @@ struct Poser {
     /// (rt_common.wgsl `posed_records`).
     records: wgpu::Buffer,
     record_list: Vec<u32>,
+    record_scratch: Vec<u32>,
     /// Each skeleton's bottom level, by its palette's first entry.
     levels: HashMap<u32, Level>,
     /// A top level of its own: built again on the frames a skeleton was,
@@ -2278,6 +2456,7 @@ struct Merged {
 struct Mover<'a> {
     blas: &'a wgpu::Blas,
     transform: [f32; 12],
+    motion: Motion,
     record: u32,
     flags: wgpu::TlasInstanceFlags,
     mask: u8,
@@ -3471,6 +3650,7 @@ impl Poser {
             vertices: None,
             records: posed_records_buffer(device, 4096),
             record_list: Vec::new(),
+            record_scratch: Vec::new(),
             levels: HashMap::new(),
             tlas: None,
             placed: Vec::new(),
@@ -3654,12 +3834,26 @@ impl Poser {
             }
         }
         self.levels.retain(|_, l| l.used == frame);
-        let placed: Vec<(u32, [f32; 12])> = faces
-            .groups
-            .iter()
-            .filter(|g| self.levels.contains_key(&g.key))
-            .map(|g| (g.key, g.place))
-            .collect();
+        let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
+        let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
+        // the faces' records, each skeleton's where its instance says, then
+        // each moving face's own, each after how its instance moved
+        // ([`Motion`]): written on the frames the top level stands too,
+        // which a skeleton's pace outlasts
+        let mut list = std::mem::take(&mut self.record_scratch);
+        list.clear();
+        let of_level = |g: &PosedGroup| self.levels.get(&g.key).map_or(&[][..], |l| &l.records[..]);
+        let starts = motion_records(&mut list, held().map(|g| (g.motion, of_level(g))));
+        let mover_starts = motion_records(&mut list, movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))));
+        if list != self.record_list {
+            let bytes = (list.len().max(1) * 4) as u64;
+            if self.records.size() < bytes {
+                self.records = posed_records_buffer(device, bytes.next_power_of_two());
+            }
+            queue.write_buffer(&self.records, 0, bytemuck::cast_slice(&list));
+            std::mem::swap(&mut self.record_list, &mut list);
+        }
+        self.record_scratch = list;
         // nothing posed, the same skeletons where they were, no face that
         // moves (nor one to take out): the top level stands
         if self.offsets.is_empty() && placed == self.placed && movers.is_empty() && self.movers == 0 {
@@ -3685,23 +3879,6 @@ impl Poser {
             self.tlas = Some(tlas);
             self.filled = 0;
         }
-        // the faces' records, each skeleton's where its instance says,
-        // then each moving face's own
-        self.record_list.clear();
-        let mut starts = Vec::with_capacity(placed.len());
-        for (key, _) in &placed {
-            starts.push(self.record_list.len() as u32);
-            if let Some(level) = self.levels.get(key) {
-                self.record_list.extend_from_slice(&level.records);
-            }
-        }
-        let first_mover = self.record_list.len() as u32;
-        self.record_list.extend(movers.iter().map(|m| m.record));
-        let bytes = (self.record_list.len().max(1) * 4) as u64;
-        if self.records.size() < bytes {
-            self.records = posed_records_buffer(device, bytes.next_power_of_two());
-        }
-        queue.write_buffer(&self.records, 0, bytemuck::cast_slice(&self.record_list));
         let Some(tlas) = self.tlas.as_mut() else {
             return (0, 0);
         };
@@ -3727,7 +3904,7 @@ impl Poser {
                                 .with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE)
                         }),
                     Some(m) => movers.get(m).map(|mover| {
-                        wgpu::TlasInstance::new(mover.blas, mover.transform, (first_mover + m as u32) & 0xff_ffff, mover.mask)
+                        wgpu::TlasInstance::new(mover.blas, mover.transform, mover_starts[m] & 0xff_ffff, mover.mask)
                             .with_flags(mover.flags)
                     }),
                 };
@@ -3789,6 +3966,20 @@ impl Poser {
         self.filled = 0;
         crate::rt_levels::lose_skeletons();
     }
+}
+
+/// Adds to the posed top level's records those of `instances`, each after
+/// how it moved ([`Motion::words`]): where each one's records start, which
+/// its instance carries (rt_common.wgsl `hit_of`, `caster_shift`).
+fn motion_records<'a>(list: &mut Vec<u32>, instances: impl Iterator<Item = (Motion, &'a [u32])>) -> Vec<u32> {
+    instances
+        .map(|(motion, records)| {
+            list.extend_from_slice(&motion.words());
+            let start = list.len() as u32;
+            list.extend_from_slice(records);
+            start
+        })
+        .collect()
 }
 
 fn posed_records_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
@@ -4697,10 +4888,12 @@ impl RtShadows {
         let movers: Vec<Mover<'_>> = faces
             .moving
             .iter()
-            .filter_map(|i| {
+            .enumerate()
+            .filter_map(|(n, i)| {
                 self.bottoms.get(&Key::of(i)).map(|b| Mover {
                     blas: &b.blas,
                     transform: row_major(&i.model),
+                    motion: faces.steps.get(n).copied().unwrap_or(Motion::UNKNOWN),
                     record: i.record,
                     flags: i.flags,
                     mask: mask_of(i),
@@ -7762,6 +7955,176 @@ mod tests {
         // its last face gone: no skeleton
         read(&mut t, 0, &[], 300, 5.05);
         assert_eq!(choose(&mut t), vec![]);
+    }
+
+    /// The motions of the groups of one round of [`choose_rebuilds`], with
+    /// `palettes` on the GPU.
+    fn motions(t: &mut BTreeMap<u32, Skeleton>, palettes: &[[[f32; 4]; 4]]) -> Vec<(bool, Motion)> {
+        let mut out = Faces::default();
+        let written = std::iter::once(0..palettes.len()).collect::<Vec<_>>();
+        choose_rebuilds(palettes, &written, glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+        out.groups.iter().map(|g| (g.rebuild, g.motion)).collect()
+    }
+
+    /// A skinned skeleton of one face, placed by its own anchor.
+    fn skinned(t: &mut BTreeMap<u32, Skeleton>, rf: u32) {
+        let face = Posed {
+            record: 1,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 300,
+            opaque: true,
+        };
+        let model = glam::Mat4::IDENTITY.to_cols_array_2d();
+        t.entry(0)
+            .or_default()
+            .read(std::iter::once((face, model, flags::SKINNED | flags::ANCHORED | rf)));
+    }
+
+    fn palette_at(anchor: glam::Mat4) -> Vec<[[f32; 4]; 4]> {
+        let mut palettes = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); crate::types::PALETTE_STRIDE as usize];
+        palettes[crate::types::SKELETON_ANCHOR as usize] = anchor.to_cols_array_2d();
+        palettes
+    }
+
+    #[test]
+    fn rt_shadows_motion_tells_how_far_each_point_of_an_instance_came() {
+        let wgsl = include_str!("shaders/rt_common.wgsl");
+        assert!(wgsl.contains(&format!("const MOTION_WORDS: u32 = {MOTION_WORDS}u;")));
+        // far from the region's corner, as places are
+        let stood = glam::Mat4::from_translation(glam::Vec3::new(210.0, 97.0, 31.0));
+        let at = glam::Vec3::new(210.3, 97.1, 32.0);
+        // one that kept its place: nothing, to the bit
+        let still = Motion::between(&stood, &stood);
+        assert_eq!(still, Motion::default());
+        assert_eq!(still.shift(at), 0.0);
+        // a step of a tenth of a millimetre shows
+        let step = glam::Vec3::new(0.0, 1e-4, 0.0);
+        let stepped = Motion::between(&stood, &(glam::Mat4::from_translation(step) * stood));
+        assert!((stepped.shift(at) - 1e-4).abs() < 2e-5, "{}", stepped.shift(at));
+        // a turn about its own place moves its points by how far they are
+        // from it: none where it turns, the angle a metre away
+        let turned = stood * glam::Mat4::from_rotation_z(0.01);
+        let turn = Motion::between(&stood, &turned);
+        assert!(turn.shift(glam::Vec3::new(210.0, 97.0, 31.0)) < 1e-5);
+        let out = turn.shift(glam::Vec3::new(211.0, 97.0, 31.0));
+        assert!((out - 0.01).abs() < 1e-4, "{out}");
+        // a place that cannot be turned back, or one not known: past what
+        // any shadow keeps
+        assert_eq!(Motion::between(&stood, &glam::Mat4::ZERO), Motion::UNKNOWN);
+        assert_eq!(Motion::UNKNOWN.shift(at), PACE_UNKNOWN);
+    }
+
+    #[test]
+    fn rt_shadows_the_posed_records_keep_each_instance_s_motion_before_its_own() {
+        let moved = Motion {
+            came: std::array::from_fn(|k| k as f32),
+            pace: 0.25,
+        };
+        let mut list = Vec::new();
+        let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
+        let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
+        // an instance's custom index: its records, its motion just before
+        assert_eq!((starts, more), (vec![13, 28], vec![42]));
+        assert_eq!(list.len(), 43);
+        assert_eq!((&list[..13], &list[13..15]), (&[0u32; 13][..], &[7, 8][..]));
+        let words: Vec<f32> = list[15..28].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!(words[..12], moved.came);
+        assert_eq!((words[12], list[28]), (0.25, 9));
+        assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+    }
+
+    #[test]
+    fn rt_shadows_a_skeleton_that_holds_its_pose_casts_a_still_shadow() {
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let stood = glam::Mat4::from_translation(glam::Vec3::new(100.0, 50.0, 20.0));
+        let mut palettes = palette_at(stood);
+        let at = glam::Vec3::new(100.2, 50.0, 21.0);
+        // its first pose: nothing is known of the one before
+        let first = motions(&mut t, &palettes);
+        assert_eq!((first[0].0, first[0].1.shift(at)), (true, PACE_UNKNOWN));
+        // it holds its pose: its pace falls away, to none
+        let mut last = PACE_UNKNOWN;
+        for frame in 0..90 {
+            let m = motions(&mut t, &palettes)[0];
+            assert!(!m.0 && (m.1.shift(at) < last || last == 0.0), "frame {frame}");
+            last = m.1.shift(at);
+        }
+        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        // it walks, its pose held: its level follows, and its shadow goes
+        // as far as it does at each frame
+        for frame in 1..4 {
+            palettes[crate::types::SKELETON_ANCHOR as usize] =
+                (glam::Mat4::from_translation(glam::Vec3::new(0.05 * frame as f32, 0.0, 0.0)) * stood).to_cols_array_2d();
+            let (rebuilt, motion) = motions(&mut t, &palettes)[0];
+            assert!(
+                !rebuilt && (motion.shift(at) - 0.05).abs() < 1e-4,
+                "frame {frame}: {}",
+                motion.shift(at)
+            );
+        }
+        // it stops: still again at once
+        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+    }
+
+    #[test]
+    fn rt_shadows_a_pose_built_again_counts_in_its_skeleton_s_pace() {
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let mut palettes = palette_at(glam::Mat4::IDENTITY);
+        motions(&mut t, &palettes);
+        for _ in 0..90 {
+            motions(&mut t, &palettes);
+        }
+        // a joint turns where it is (an eye): past what a shadow shows a
+        // metre from it, its level is built again, and no shadow moves
+        palettes[5] = glam::Mat4::from_rotation_x(0.5).to_cols_array_2d();
+        assert_eq!(motions(&mut t, &palettes)[0], (true, Motion::default()));
+        // a joint goes two centimetres from its place (a hand that sways):
+        // its level is built again, and its shadow jumps by as much
+        let jump = 0.02;
+        let hand = |at: f32| glam::Mat4::from_translation(glam::Vec3::new(0.0, at, 0.0)).to_cols_array_2d();
+        palettes[3] = hand(jump);
+        let (rebuilt, motion) = motions(&mut t, &palettes)[0];
+        assert!(rebuilt && (motion.pace - jump).abs() < 1e-6, "{}", motion.pace);
+        // then its pace is that jump over the frames it counts for, less
+        // at each frame its pose holds
+        let (rebuilt, after) = motions(&mut t, &palettes)[0];
+        assert!(
+            !rebuilt && after.pace < jump / PACE_FRAMES && after.pace > jump / PACE_FRAMES / 2.0,
+            "{}",
+            after.pace
+        );
+        // an idle animation: such a jump every ten frames is a pace of a
+        // tenth of it a frame, between two of them
+        for frame in 0..200 {
+            if frame % 10 == 0 {
+                palettes[3] = hand(if frame % 20 == 0 { 0.0 } else { jump });
+            }
+            motions(&mut t, &palettes);
+        }
+        let idle = t[&0].pace;
+        assert!(idle > jump / 20.0 && idle < jump / 5.0, "{idle}");
+    }
+
+    #[test]
+    fn rt_shadows_live_morphs_move_the_faces_that_have_them_only() {
+        let weights = crate::types::LIVE_MORPH_WEIGHTS as usize;
+        for (rf, expected) in [(0, 0.0), (flags::LIP_SYNC, MORPH_REACH)] {
+            let mut t = BTreeMap::new();
+            skinned(&mut t, rf);
+            let mut palettes = palette_at(glam::Mat4::IDENTITY);
+            palettes[weights] = [[0.0; 4]; 4];
+            for _ in 0..92 {
+                motions(&mut t, &palettes);
+            }
+            // a blink: one weight goes to its full
+            palettes[weights][1][3] = 1.0;
+            palettes[weights][0][0] = 1.0;
+            let (rebuilt, motion) = motions(&mut t, &palettes)[0];
+            assert!(rebuilt && (motion.pace - expected).abs() < 1e-6, "{rf}: {}", motion.pace);
+        }
     }
 
     #[test]
