@@ -3204,7 +3204,8 @@ mod imp {
     /// destroyed) still go through the interposer, as the device's do.
     ///
     /// Ok(true): the surface makes its swapchains past Streamline; Ok(false):
-    /// the instance is not the interposer's, nothing to keep apart (logged).
+    /// Streamline is not loaded, or the instance is not the interposer's
+    /// (logged), nothing to keep apart.
     /// Err when it is and the swapchain cannot be kept from it (the system's
     /// loader cannot be loaded, the surface takes no other functions): frame
     /// generation would take the swapchain, so the window must not be opened
