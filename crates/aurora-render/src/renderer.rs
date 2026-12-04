@@ -15110,6 +15110,9 @@ impl Backend {
                     );
                 }
             }
+            if !rt_still {
+                rt.encode_noise(&self.device, &self.queue, &mut encoder, t, &self.dummies.black);
+            }
         }
         mark(&mut encoder, MARK_CONTACT_END);
         // ---- soft sun shadows: the shadow of each pixel of the prepass (or
