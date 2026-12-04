@@ -546,6 +546,21 @@ impl Bridge {
             && self.sent.is_some_and(|mode| matches!(mode.2.mode, 3 | 6 | 7 | 8 | 9 | 10 | 13))
             && self.capture_sent.is_some_and(|at| now.duration_since(at) < Duration::from_secs(1))
     }
+    /// The viewer asks the bridge to take the movement controls outright:
+    /// one of the modes bridge.lsl syncControls captures, not seated. The
+    /// simulator's ScriptControlChange for that capture arrives after this
+    /// is set (`ScriptControls::set_own_capture`). `seated` is the viewer's
+    /// own seating now, not the bridge's last acknowledgement: after standing
+    /// up over water a stale acknowledged seat would arm the tracking only
+    /// once the bridge's take had already arrived, and its hold would then
+    /// count as a script's (#3827).
+    pub fn capture_requested(&self, seated: bool) -> bool {
+        self.available() && !seated && Self::captures_in(self.motion.mode)
+    }
+    /// bridge.lsl syncControls' capture modes.
+    fn captures_in(mode: u8) -> bool {
+        matches!(mode, 3 | 4 | 6 | 7 | 8 | 9 | 10 | 13)
+    }
     fn enter(&mut self, phase: Phase, now: Instant) {
         log::info!("Aurora bridge: {:?} -> {:?}", self.phase, phase);
         self.phase = phase;

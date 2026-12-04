@@ -2542,3 +2542,23 @@ fn a_failed_bridge_shows_again() {
     assert!(worn_bridge(&sim).is_some());
     assert!(sim.world.concealed_attachment.is_nil());
 }
+
+/// The take-off check arms its tracking of the bridge's Up hold from the
+/// viewer's own seating, not the bridge's last acknowledgement: standing up
+/// over water with the "seated" acknowledgement not yet back still arms it
+/// before the bridge's capture can arrive (#3827).
+#[test]
+fn a_capture_is_requested_from_the_viewer_s_own_seating() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    sim.demo.state(&mut sim.bridge, false, true, &sim.prefs);
+    assert!(sim.bridge.ack.seated, "the bridge acknowledged a seat");
+    sim.bridge.motion.mode = 13;
+    assert!(
+        sim.bridge.capture_requested(false),
+        "stood up: asked although the seat is still acknowledged"
+    );
+    assert!(!sim.bridge.capture_requested(true), "seated: never asked");
+    sim.bridge.motion.mode = 11;
+    assert!(!sim.bridge.capture_requested(false), "the water jump is not a capture mode");
+}

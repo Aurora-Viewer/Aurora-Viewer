@@ -10573,8 +10573,16 @@ impl App {
         // the hold to the script but must not start automatic fly.
         // (held under @jump too: agent_jump still calls setFlying, only
         // LLAgent::moveUp refuses the jump itself)
+        // Walking on water, Aurora's bridge takes Up outright itself (its
+        // mode 13 capture, world/bridge/bridge.lsl syncControls): that hold
+        // is ours, not a script's upGrabbed, and must not stop the take-off
+        // (#3827). It is left out only once the simulator's count has it
+        // (ScriptControls::up_grabbed_by_scripts) and while the bridge's
+        // acknowledged capture lasts; another script that took Up still
+        // stops it, as in Firestorm.
+        let bridge_holds_up = self.movement_runtime.water_walk.active() && self.bridge_runtime.captures_motion(now);
         if automatic_fly_held(&mut self.up_since, up_held, self.settings.automatic_fly, now)
-            && !self.world.script_controls.up_grabbed()
+            && !self.world.script_controls.up_grabbed_by_scripts(bridge_holds_up)
             && self.movement_runtime.native_fly_allowed()
             && !self.world.agent.flying
             && !self.world.agent.seated
