@@ -997,8 +997,8 @@ fn motion_view<'a>(
         .or(blur)
 }
 
-/// The coverage from which a blended face gives FSR its own depth and
-/// motion (`fsr_blend_normal`): the glass faint enough to show what lies
+/// The coverage from which a blended face gives FSR and TAA its own depth
+/// and motion (`fsr_blend_normal`): the glass faint enough to show what lies
 /// behind keeps its edges anti-aliased, the softest fringes (smoke, hair
 /// tips) leave the motion to what is behind them.
 const FSR_BLEND_ALPHA: f64 = 0.1;
@@ -1031,6 +1031,13 @@ fn fsr_ratio(aa: AntiAliasing) -> Option<f32> {
 fn fsr_blend_motion() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
+}
+
+/// `AURORA_TAA_BLEND_MOTION=0`: the blended faces give TAA no depth and no
+/// motion of their own, as before (read once).
+fn taa_blend_motion() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_TAA_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
 }
 
 /// The replay of a frame's write journal is logged over this (ms).
@@ -1201,9 +1208,16 @@ struct Targets {
     gtao: Option<crate::gtao::Targets>,
     /// The frame groups bind GTAO's occlusion rather than the Legacy one.
     gtao_shown: bool,
-    /// The depth for occlusion, FSR and traced lighting: the prepass with the
-    /// blended faces opaque to the eye drawn over it (`SCREEN_BLEND_ALPHA`).
+    /// The depth for occlusion, FSR, TAA and traced lighting: the prepass
+    /// with the blended faces opaque to the eye drawn over it
+    /// (`SCREEN_BLEND_ALPHA`).
     ao_depth: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// That depth takes the blended faces opaque to the eye
+    /// (`blend_in_ao_depth`). Not when TAA alone asked for it: it then holds
+    /// the prepass until the impostor cards' depth, then the blended faces'
+    /// motion (`fsr_blend_normal`), are drawn; TAA reads it then, and FSR's
+    /// frame generation beside that motion.
+    ao_depth_blend: bool,
     /// The prepass with the blended faces solid to the eye drawn over it
     /// (`SCREEN_SOLID_ALPHA`): the occlusion's depth before the texels
     /// between `SCREEN_BLEND_ALPHA` and that enter it. A blended fragment
@@ -1401,9 +1415,9 @@ struct Pipelines {
     /// reads it.
     pre_solid: SidedPipelines,
     pre_solid_normal: SidedPipelines,
-    /// FSR only (`AURORA_FSR=1`): the blended faces covered from
-    /// `FSR_BLEND_ALPHA`, with their motion, into the occlusion's depth
-    /// once the occlusion and the contact shadows have read it.
+    /// FSR and TAA: the blended faces covered from `FSR_BLEND_ALPHA`, with
+    /// their motion, into the occlusion's depth once the occlusion and the
+    /// contact shadows have read it.
     fsr_blend_normal: SidedPipelines,
     /// Ray Reconstruction only (made with its guides' pipelines): the
     /// blended faces opaque to the eye (`SCREEN_BLEND_ALPHA`), with their
@@ -4409,7 +4423,7 @@ struct Impostors {
     capture_opaque: wgpu::RenderPipeline,
     capture_blend: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
-    /// The cards' depth alone, single sample (contact shadows).
+    /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
     /// No motion where the cards are drawn, into Ray Reconstruction's copy
     /// of the motion (`RrInputs`); made with its guides' pipelines.
@@ -4764,7 +4778,8 @@ impl Impostors {
                 )
             },
         );
-        // their depth alone for the contact shadows (single sample, no color)
+        // their depth alone for the contact shadows and TAA (single sample,
+        // no color)
         let sprite_depth = make_pipeline(
             device,
             &module,
@@ -8098,7 +8113,10 @@ impl Backend {
         // AO and contact shadows off (#5004). FSR reads its depth and motion too
         // (`fsr_blend_normal`), to keep their own history.
         let ao_or_fsr_depth = (s.ssao > 0 && (legacy_ao || gtao_ao)) || matches!(s.aa, AntiAliasing::Fsr(_));
-        let ao_depth = (ao_or_fsr_depth || rt.is_some()).then(|| {
+        let ao_depth_blend = ao_or_fsr_depth || rt.is_some();
+        // TAA reads the blended faces' depth beside their motion (#5681):
+        // with none of the above, a copy of the prepass they are drawn over
+        let ao_depth = (ao_depth_blend || (s.aa == AntiAliasing::Taa && taa_blend_motion())).then(|| {
             // copied in turn for the contact shadows
             let copies = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
             make_view(device, "occlusion depth", w, h, DEPTH_FORMAT, 1, sampled | copies)
@@ -8200,6 +8218,7 @@ impl Backend {
             gtao,
             gtao_shown,
             ao_depth,
+            ao_depth_blend,
             solid_depth,
             contact,
             rt,
@@ -9821,6 +9840,8 @@ impl Backend {
             || fsr_ratio(s.aa) != fsr_ratio(self.settings.aa)
             || s.dlss != self.settings.dlss
             || (s.aa == AntiAliasing::Smaa) != (self.settings.aa == AntiAliasing::Smaa)
+            // (TAA's copy of the depth for the blended faces' motion, #5681)
+            || (taa_blend_motion() && (s.aa == AntiAliasing::Taa) != (self.settings.aa == AntiAliasing::Taa))
             || s.ssao.min(1) != self.settings.ssao.min(1)
             || s.ao_method != self.settings.ao_method
             || s.screen_indirect != self.settings.screen_indirect
@@ -10170,6 +10191,13 @@ impl Backend {
                 .1,
             ),
         };
+        // the prepass and the blended faces whose motion was drawn beside
+        // their depth (`fsr_blend_normal`), as FSR's below: one surface for
+        // the depth and the motion of a pixel
+        let taa_depth = match &self.targets.ao_depth {
+            Some((_, view)) if taa_blend_motion() => view,
+            _ => &self.targets.depth_ss,
+        };
         let bg = |read: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("taa"),
@@ -10181,7 +10209,7 @@ impl Backend {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.targets.depth_ss),
+                        resource: wgpu::BindingResource::TextureView(taa_depth),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -14651,7 +14679,7 @@ impl Backend {
         // (with those under the water, drawn before it: unclipped here, a
         // face in both lists writes the same depth twice)
         let n_blend = rg.blend.1 + rg.blend_under.1;
-        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some();
+        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
         // Ray Reconstruction's motion, the prepass's, before the passes
         // below draw the blended faces into it (`RrInputs`), with no
         // motion of their own where the impostor cards are nearer (they
@@ -15063,10 +15091,47 @@ impl Backend {
             soft.encode(&mut encoder, t, blend_in_ao_depth);
         }
         mark(&mut encoder, MARK_SOFT_END);
-        // ---- FSR: the blended faces drawn over what lies behind them, even
-        // faint glass, give their own depth and motion, so their edges keep
-        // their history (the occlusion and the contact shadows have read
-        // that depth; GTAO those normals). Under DLSS too: its display
+        // TAA moves a pixel without motion by the camera, through the
+        // occlusion's depth: the impostor cards, drawn in scene pass A, have
+        // no prepass, so their depth is drawn here (as for the contact
+        // shadows). Before the blended faces' motion below: a blended face
+        // behind a card fails the depth test there and leaves the card's
+        // pixel without its motion. (Not what was drawn before the cards:
+        // a moving prepass surface behind one, or with the occlusion or ray
+        // tracing on a blended face from `SCREEN_BLEND_ALPHA`, still gives
+        // that pixel its motion)
+        if let (Some((_, view)), true, true) = (
+            &self.targets.ao_depth,
+            n_sprites > 0 && taa_blend_motion(),
+            self.taa.as_ref().is_some_and(|t| t.fsr.is_none()),
+        ) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa impostor cards depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            pass.set_pipeline(&self.impostors.sprite_depth);
+            pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+            pass.draw(0..6, 0..n_sprites as u32);
+        }
+        // ---- FSR and TAA: the blended faces drawn over what lies behind
+        // them, even faint glass, give their own depth and motion, so they
+        // keep their history (the occlusion and the contact shadows have read
+        // that depth; GTAO those normals). Without them TAA moved a blended
+        // pixel as the surface behind it, and blended hair trailed beside
+        // the head while the camera turned (#5681). Under DLSS too: its display
         // depth is FSR's (`encode_depth`), which DOF and the other passes
         // at the display size read; Ray Reconstruction's depth, motion and
         // guides are its own copies, taken before (`RrInputs`)
@@ -15074,7 +15139,9 @@ impl Backend {
             &self.pipelines.fsr_blend_normal,
             &self.targets.ao_depth,
             normals.is_some() && n_blend > 0,
-            self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) && fsr_blend_motion(),
+            self.taa
+                .as_ref()
+                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() }),
         ) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fsr blended faces motion"),

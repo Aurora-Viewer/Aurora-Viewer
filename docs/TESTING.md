@@ -14360,6 +14360,7 @@ What the inventory must show with these scenarios:
 | `AURORA_GTAO_NORMALS=depth` or `alt` | GTAO with the normal rebuilt from the depth (facets on low-poly meshes), as before |
 | `AURORA_DEBUG_MOTION=1` | The screen's motion vectors shown instead of the image |
 | `AURORA_TAA_MOTION=0` or `alt` | TAA reprojected through the camera alone, without the motion vectors, as before |
+| `AURORA_TAA_BLEND_MOTION=0` | TAA without the depth and motion of the blended faces, as before |
 | `AURORA_FSR_QUALITY=<0-4>` | FSR's mode for this launch, with `AURORA_AA=7`: native AA, quality, balanced, performance, ultra performance |
 | `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files (a viewer whose sl-ngx, `libsl_ngx.<commit>.so`, it lacks builds it there in the background at its start: put a test build there under that name too); NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
 | `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
@@ -14873,6 +14874,20 @@ What the inventory must show with these scenarios:
   (`AURORA_DEMO_CROWD=20`, `AURORA_DEMO_POS=129,134`): with `0` their
   edges smear and shimmer while they move, with the default they stay
   clean. A still scene is the same in both.
+- **`AURORA_TAA_BLEND_MOTION=0`**: with TAA, the alpha-blended faces
+  covered from 10 % give their own depth and motion, as they do for FSR
+  (`fsr_blend_normal`); `0` leaves them out, and a blended pixel then moves
+  with the surface behind it, as before. With `AURORA_DEMO_HAIR=3`,
+  `AURORA_DEMO_HAIR_CARDS=24,layered`, `AURORA_DEMO_CAMERA=alt,612,1300`
+  in a 1226 x 2055 window and a capture at frame 645, the strand cards keep
+  the outline they have with SMAA (`AURORA_AA=6`), softer; with `0` they
+  are dragged to one side of the head (#5681). `AURORA_DEBUG_MOTION=1`
+  shows the cards with the avatar's motion, not the background's, where
+  a surface is behind them (that view reads the scene's depth: against
+  the sky it shows the camera's motion). What
+  does not move is the same in both (`AURORA_DEMO_GLASS_PATCH=30,0.3`,
+  frame 500); hair on an avatar that stands still follows its idle
+  animation.
 - **`AURORA_FSR_*`**: AMD FSR 3.1 (`AURORA_AA=7`, `fsr.rs` and
   `shaders/fsr/`) takes TAA's place: it accumulates the jittered frames and,
   below native AA, draws the world smaller than the window and rebuilds it
