@@ -1469,27 +1469,42 @@ impl InventoryUi {
     /// frame are forgotten, after a waiting selection whose row was among
     /// them is made (`show_copied_folder`).
     fn take_visible(&mut self) {
-        if let Some(pending) = &self.pending_select {
-            let id = pending.id;
-            let view = (self.tab, self.search.clone(), self.filters.clone());
-            if self.selected != pending.selected || self.selection != pending.selection || view != pending.view {
-                // the user chose or went elsewhere: the folder is neither
-                // selected nor scrolled to, and the explorer is not taken
-                // back to its folder (`aurora::list`'s reveal)
-                self.pending_select = None;
-                if self.reveal == Some(id) {
-                    self.reveal = None;
-                    self.reveal_path.clear();
-                }
-            } else if self.visible.contains(&id) {
-                self.pending_select = None;
-                self.keyboard_selection = false;
-                self.selected = Some(id);
-                self.selection.clear();
-                self.selection.insert(id);
-            }
+        if !self.drop_stale_pending()
+            && let Some(id) = self.pending_select.as_ref().map(|pending| pending.id)
+            && self.visible.contains(&id)
+        {
+            self.pending_select = None;
+            self.keyboard_selection = false;
+            self.selected = Some(id);
+            self.selection.clear();
+            self.selection.insert(id);
         }
         self.visible.clear();
+    }
+
+    /// The user chose or went elsewhere since the folder started waiting
+    /// (`PendingSelect`): it is dropped, neither selected nor scrolled to,
+    /// and the explorer is not taken back to its folder. Checked once a frame
+    /// and again before a list uses the reveal, since a sidebar click and the
+    /// list that follows it are drawn in the same frame. True when dropped.
+    fn drop_stale_pending(&mut self) -> bool {
+        let Some(pending) = &self.pending_select else {
+            return false;
+        };
+        let id = pending.id;
+        let stale = self.selected != pending.selected
+            || self.selection != pending.selection
+            || pending.view.0 != self.tab
+            || pending.view.1 != self.search
+            || pending.view.2 != self.filters;
+        if stale {
+            self.pending_select = None;
+            if self.reveal == Some(id) {
+                self.reveal = None;
+                self.reveal_path.clear();
+            }
+        }
+        stale
     }
 
     /// `id` selected and revealed on the tab and filters in use, where
@@ -3141,6 +3156,7 @@ fn list(
     filtered: bool,
     show_root: bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
+    st.drop_stale_pending();
     let key = ListKey {
         tab: st.tab,
         filtered,
