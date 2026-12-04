@@ -1040,7 +1040,8 @@ fn fsr_ratio(aa: AntiAliasing) -> Option<f32> {
 }
 
 /// `AURORA_FSR_BLEND_MOTION=0`: the blended faces give FSR no motion of
-/// their own (read once).
+/// their own, nor DLSS frame generation with Ray Reconstruction, which
+/// reads the same (`dlss_inputs`) (read once).
 fn fsr_blend_motion() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
@@ -9153,10 +9154,19 @@ impl Backend {
             (None, Some((_, view))) => (view, motion_read),
             (None, None) => (&self.targets.depth_ss, motion_read),
         };
+        // frame generation: every blended face's depth and motion, the
+        // faint ones Ray Reconstruction's copies leave out too. It takes
+        // the nearer of this surface and those copies, which alone hold
+        // the impostor cards (dlss.rs `FgIn`)
+        let fg = match (&self.targets.rr_inputs, &self.targets.ao_depth) {
+            (Some(_), Some((_, view))) => Some((view, motion_read)),
+            _ => None,
+        };
         crate::dlss::Inputs {
             color: &self.targets.color,
             depth,
             motion,
+            fg,
             gbuf: rr_here.then_some(self.targets.gbuf.as_ref()).flatten(),
             albedo: rr_here.then_some(self.targets.albedo.as_ref()).flatten(),
         }

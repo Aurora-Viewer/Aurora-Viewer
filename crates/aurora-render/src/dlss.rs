@@ -74,6 +74,12 @@ pub(crate) struct Inputs<'a> {
     /// guides (`RenderSettings::rr_guides`); None without them
     pub gbuf: Option<&'a wgpu::TextureView>,
     pub albedo: Option<&'a wgpu::TextureView>,
+    /// a second depth and motion for frame generation, where the two above
+    /// are not all it reads: with Ray Reconstruction, whose own copies
+    /// leave the faint blended faces out (renderer.rs `RrInputs`), the
+    /// occlusion's depth and the motion beside it, every blended face
+    /// drawn over both. It reads the nearer of the two surfaces (`FgIn`)
+    pub fg: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
 }
 
 /// The frame's values (fsr.rs `FrameInputs`).
@@ -5273,6 +5279,13 @@ mod imp {
         /// making it at its first evaluate ([`create`])
         #[cfg(windows)]
         evaluated: Option<u32>,
+        /// frame generation's own depth and motion ([`FgIn`]); None where it
+        /// reads the feature's
+        fg_in: Option<FgIn>,
+        /// frame generation ran on the last frame ([`Dlss::generate`],
+        /// Windows' [`Dlss::fg_present`] asked on): its own inputs are drawn
+        /// for this one
+        fg_ran: bool,
         /// Windows' frame generation, made at the present ([`Dlss::fg_begin`])
         #[cfg(windows)]
         fg_win: FgWin,
@@ -5280,6 +5293,64 @@ mod imp {
         /// ([`Presenter::begin`]), the one Reflex's markers name
         #[cfg(target_os = "linux")]
         frame_token: Option<usize>,
+    }
+
+    /// The depth and the motion frame generation reads under Ray
+    /// Reconstruction (`Inputs::fg`). RR's own copies hold the surface its
+    /// guides describe: a faint blended face (the fringe of a hair, a glass)
+    /// keeps the motion of what is behind it there, and frame generation
+    /// moved it with the background, smearing it beside the head while the
+    /// camera turned. Its own are the nearer of that surface and the
+    /// occlusion's depth with every blended face's motion (dlss_motion.wgsl
+    /// `fs_motion`): RR's copies alone hold the avatar impostor cards.
+    /// Drawn only on a frame after one frame generation ran on; the
+    /// textures are made on the first and let go once it has been off for
+    /// [`FG_IN_IDLE`] frames.
+    struct FgIn {
+        pipeline: wgpu::RenderPipeline,
+        group: wgpu::BindGroup,
+        /// its depth and its motion
+        own: Option<(wgpu::TextureView, wgpu::TextureView)>,
+        /// the video memory refused them: the feature's are read
+        refused: bool,
+        /// drawn for this frame
+        drawn: bool,
+        /// frames since frame generation last ran
+        idle: u32,
+    }
+
+    /// Frames without frame generation before [`FgIn`]'s textures are let
+    /// go: a modal's blur or a resize turns it off for a moment.
+    const FG_IN_IDLE: u32 = 120;
+
+    /// The pass of [`FgIn`] reads the occlusion's depth and the prepass's
+    /// motion (`fg`), Ray Reconstruction's copies of both (`inputs`) and
+    /// the frame's values (dlss_motion.wgsl `fs_motion`).
+    fn fg_group(
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+        buffer: &wgpu::Buffer,
+        fg: (&wgpu::TextureView, &wgpu::TextureView),
+        inputs: &Inputs,
+    ) -> wgpu::BindGroup {
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("DLSS FG inputs"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                view(0, fg.0),
+                view(1, fg.1),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+                view(4, inputs.depth),
+                view(5, inputs.motion),
+            ],
+        })
     }
 
     /// Windows' frame generation, for the main window's DLSS: this
@@ -5811,7 +5882,7 @@ mod imp {
                 label: Some("DLSS inputs"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
             });
-            let pass = |label, entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
+            let pass = |label, entry_point, targets: &[Option<wgpu::ColorTargetState>], depth_stencil: Option<wgpu::DepthStencilState>| {
                 use crate::pipeline_cache::CachedPipelines as _;
                 device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
@@ -5829,13 +5900,18 @@ mod imp {
                         targets,
                     }),
                     primitive: Default::default(),
-                    depth_stencil: None,
+                    depth_stencil,
                     multisample: Default::default(),
                     multiview_mask: None,
                     cache: None,
                 })
             };
-            let pipeline = pass("DLSS inputs", "fs_main", &[Some(MOTION_FORMAT.into()), Some(OUTPUT_FORMAT.into())]);
+            let pipeline = pass(
+                "DLSS inputs",
+                "fs_main",
+                &[Some(MOTION_FORMAT.into()), Some(OUTPUT_FORMAT.into())],
+                None,
+            );
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("DLSS inputs"),
                 size: std::mem::size_of::<MotionU>() as u64,
@@ -5843,6 +5919,25 @@ mod imp {
                 mapped_at_creation: false,
             });
             let group = inputs_group(device, &pipeline, &buffer, inputs);
+            let fg_in = inputs.fg.map(|fg| {
+                // (the shader writes the depth of the nearer surface)
+                let depth = wgpu::DepthStencilState {
+                    format: fg.0.texture().format(),
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                };
+                let pipeline = pass("DLSS FG inputs", "fs_motion", &[Some(MOTION_FORMAT.into())], Some(depth));
+                FgIn {
+                    group: fg_group(device, &pipeline, &buffer, fg, inputs),
+                    pipeline,
+                    own: None,
+                    refused: false,
+                    drawn: false,
+                    idle: 0,
+                }
+            });
             let alpha = (!ngx_alpha && !is("AURORA_DLSS_ALPHA", "0")).then(|| {
                 let pipeline = pass(
                     "DLSS alpha",
@@ -5852,6 +5947,7 @@ mod imp {
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALPHA,
                     })],
+                    None,
                 );
                 let group = alpha_group(device, &pipeline, inputs.color);
                 (pipeline, group)
@@ -5887,6 +5983,8 @@ mod imp {
                 fg_made: None,
                 #[cfg(windows)]
                 evaluated: None,
+                fg_in,
+                fg_ran: false,
                 #[cfg(windows)]
                 fg_win: FgWin::default(),
                 #[cfg(target_os = "linux")]
@@ -5933,9 +6031,23 @@ mod imp {
                     *group = show_group(&self.device, pipeline, albedo);
                 }
             }
+            // (`fits` kept the kind, and with it whether frame generation
+            // has inputs of its own; its textures, at the render size, stay.
+            // Without them now, they go with the views below: the last
+            // frame generation read them through Streamline too)
+            let fg_own = match (&mut self.fg_in, inputs.fg) {
+                (Some(fg), Some(read)) => {
+                    fg.group = fg_group(&self.device, &fg.pipeline, &self.buffer, read, inputs);
+                    fg.drawn = false;
+                    None
+                }
+                (Some(_), None) => self.fg_in.take().and_then(|fg| fg.own),
+                (None, _) => None,
+            };
             let held = (
                 std::mem::replace(&mut self.color, inputs.color.clone()),
                 std::mem::replace(&mut self.depth, inputs.depth.clone()),
+                fg_own,
             );
             self.queue.on_submitted_work_done(move || drop(held));
             self.reset = true;
@@ -5943,7 +6055,8 @@ mod imp {
 
         /// The bytes of DLSS's own textures, Ray Reconstruction's guides
         /// included (wgpu's counters measure the TAA history without a DLSS
-        /// kept, `Backend::remake_taa`).
+        /// kept, `Backend::remake_taa`). Without frame generation's own
+        /// inputs ([`FgIn`]): the count sizes the photos, which have none.
         pub fn bytes(&self) -> u64 {
             let guides = self.rr.as_ref().map(|rr| [&rr.diffuse, &rr.specular, &rr.normals]);
             [&self.motion, &self.safe, &self.output]
@@ -6104,6 +6217,7 @@ mod imp {
                 pass.draw(0..3, 0..1);
             }
             self.fg_frame = None;
+            self.fg_inputs(encoder);
             #[cfg(windows)]
             self.fg_copy_inputs(encoder);
             // NVIDIA's Streamline (Windows) makes the feature at its first
@@ -6485,7 +6599,8 @@ mod imp {
             if self.fg_win.token.is_none() || !fg_ready() || self.fg_win.inputs_held.is_some() {
                 return;
             }
-            let (depth, motion) = (self.depth.texture(), self.motion.texture());
+            let (depth, motion) = self.fg_views();
+            let (depth, motion) = (depth.texture(), motion.texture());
             let fits =
                 |copy: &wgpu::TextureView, of: &wgpu::Texture| copy.texture().size() == of.size() && copy.texture().format() == of.format();
             if !self.fg_win.inputs.as_ref().is_some_and(|[d, m]| fits(d, depth) && fits(m, motion)) {
@@ -6702,6 +6817,9 @@ mod imp {
                     }
                     self.fg_win.asked = if on { frames } else { 0 };
                     self.fg_win.used |= on;
+                    // (its own inputs are drawn for the next frame,
+                    // `fg_inputs`)
+                    self.fg_ran = on;
                     if on {
                         self.fg_win.size = size;
                     }
@@ -6944,6 +7062,106 @@ mod imp {
             }
         }
 
+        /// Frame generation's own depth and motion ([`FgIn`]), into
+        /// `encoder` beside the inputs' pass, on a frame after one frame
+        /// generation ran on: with it off (the setting, a modal's blur),
+        /// nothing is drawn, and its textures go after a while.
+        fn fg_inputs(&mut self, encoder: &mut wgpu::CommandEncoder) {
+            let runs = std::mem::take(&mut self.fg_ran);
+            let Some(fg) = &mut self.fg_in else { return };
+            fg.drawn = false;
+            if !runs {
+                fg.idle = fg.idle.saturating_add(1);
+                if fg.idle >= FG_IN_IDLE
+                    && let Some(own) = fg.own.take()
+                {
+                    // (the last frame generation read them through
+                    // Streamline, which wgpu does not see)
+                    self.queue.on_submitted_work_done(move || drop(own));
+                }
+                return;
+            }
+            fg.idle = 0;
+            if fg.refused {
+                return;
+            }
+            if fg.own.is_none() {
+                let size = self.motion.texture().size();
+                let device = &self.device;
+                let make = |label, format, usage| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size,
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                };
+                // (read by Streamline as the feature's are; Windows copies
+                // them in turn, `fg_copy_inputs`)
+                let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+                let (made, refused) = crate::gpu_alloc::scoped(device, || {
+                    (
+                        make("DLSS FG depth of its own", self.depth.texture().format(), read),
+                        make("DLSS FG motion of its own", MOTION_FORMAT, self.motion.texture().usage() | read),
+                    )
+                });
+                if refused {
+                    fg.refused = true;
+                    log::warn!("DLSS frame generation: the video memory refused its own depth and motion: it reads DLSS's");
+                    return;
+                }
+                fg.own = Some(made);
+            }
+            let Some((depth, motion)) = &fg.own else { return };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("DLSS FG inputs"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: motion,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&fg.pipeline);
+            pass.set_bind_group(0, &fg.group, &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            fg.drawn = true;
+        }
+
+        /// The depth and the motion frame generation reads this frame: its
+        /// own where they were drawn ([`FgIn`]), else the feature's.
+        fn fg_views(&self) -> (wgpu::TextureView, wgpu::TextureView) {
+            match &self.fg_in {
+                Some(FgIn {
+                    own: Some((depth, motion)),
+                    drawn: true,
+                    ..
+                }) => (depth.clone(), motion.clone()),
+                _ => (self.depth.clone(), self.motion.clone()),
+            }
+        }
+
         /// Frame generation (prototype, `RenderSettings::dlss_fg`, Linux's sl-ngx
         /// only): the frame halfway between the last frame and this one,
         /// without the interface, written to `out`. `hudless` is this frame
@@ -6981,10 +7199,29 @@ mod imp {
                     state: wgpu::TextureUses::RESOURCE,
                 }
             };
+            // frame generation's own depth and motion, where this frame
+            // drew them (`FgIn`): tagged with the evaluate, they stand in
+            // for the frame's
+            let own_inputs = matches!(
+                &self.fg_in,
+                Some(FgIn {
+                    own: Some(_),
+                    drawn: true,
+                    ..
+                })
+            );
+            let (fg_depth, fg_motion) = self.fg_views();
+            let mut fg_r = match own_inputs {
+                true => Some((
+                    resource(&fg_depth, &self.adapter, false).ok_or(lost)?,
+                    resource(&fg_motion, &self.adapter, false).ok_or(lost)?,
+                )),
+                false => None,
+            };
             let transitions = [
                 read(hudless),
-                read(&self.depth),
-                read(&self.motion),
+                read(&fg_depth),
+                read(&fg_motion),
                 wgpu::TextureTransition {
                     texture: out.texture().clone(),
                     selector: None,
@@ -7011,6 +7248,13 @@ mod imp {
                 width: size.width,
                 height: size.height,
             };
+            let msize = fg_motion.texture().size();
+            let render = sl::Extent {
+                top: 0,
+                left: 0,
+                width: msize.width,
+                height: msize.height,
+            };
             let handle = sl::ViewportHandle::new(self.viewport);
             let lib = self.lib;
             // SAFETY: as in `evaluate`: under the lock, for the start that
@@ -7028,15 +7272,18 @@ mod imp {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
                     let token = token as sl::FrameToken;
                     sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| format!("slSetConstants: {e}"))?;
-                    let tags = [
+                    let mut tags = vec![
                         sl::ResourceTag::new(&mut hudless_r, sl::buffer::HUDLESS_COLOR, extent),
                         sl::ResourceTag::new(&mut out_r, sl::buffer::SCALING_OUTPUT_COLOR, extent),
                     ];
-                    let inputs = [
-                        (&raw const handle).cast::<sl::Base>(),
-                        (&raw const tags[0]).cast::<sl::Base>(),
-                        (&raw const tags[1]).cast::<sl::Base>(),
-                    ];
+                    if let Some((depth, motion)) = &mut fg_r {
+                        tags.extend([
+                            sl::ResourceTag::new(depth, sl::buffer::DEPTH, render),
+                            sl::ResourceTag::new(motion, sl::buffer::MOTION_VECTORS, render),
+                        ]);
+                    }
+                    let mut inputs = vec![(&raw const handle).cast::<sl::Base>()];
+                    inputs.extend(tags.iter().map(|tag| (&raw const *tag).cast::<sl::Base>()));
                     sl::check((lib.evaluate)(sl::FEATURE_DLSS_G, token, inputs.as_ptr(), inputs.len() as u32, cmd))
                         .map_err(|e| format!("slEvaluateFeature (frame generation): {e}"))
                 }))
@@ -7047,6 +7294,8 @@ mod imp {
             if first {
                 self.fg_made = Some(self.viewport);
             }
+            // (its own inputs are drawn for the next frame, `fg_inputs`)
+            self.fg_ran = true;
             Ok((own.finish(), !reset))
         }
 
@@ -7098,6 +7347,7 @@ mod imp {
                 self.output.clone(),
                 guides,
                 fg_inputs,
+                self.fg_in.as_ref().and_then(|fg| fg.own.clone()),
             );
             let begun = std::time::Instant::now();
             // (frame generation's copies: an empty submission first, which
