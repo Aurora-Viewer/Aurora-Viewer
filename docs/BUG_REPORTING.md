@@ -157,8 +157,11 @@ What each part tells the one who fixes it:
 - **GPU errors**: the errors wgpu reported, first of each in the order they
   came, with their count, ten at most: `out-of-memory`, with the call when
   the log names it (`out-of-memory in Device::create_bind_group (x2)`), or
-  the wgpu operation that failed (`Queue::write_buffer (x155)`). On a GPU
-  loss with none, the row says so. Their messages stay local: in the log,
+  the wgpu operation that failed (`Queue::write_buffer (x155)`). A command
+  buffer refused at `CommandEncoder::finish` or `Queue::submit` also names
+  the kind of object it could not use (`Queue::submit: invalid Texture
+  (x7838)`, or `destroyed Buffer`), never its label. On a GPU loss with
+  none, the row says so. Their messages stay local: in the log,
   and up to 50 distinct ones with their labels, counts and age in
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
