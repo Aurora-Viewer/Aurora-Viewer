@@ -912,7 +912,7 @@ override DEPTH_FACE_CULL: bool = false;
 // `depth_contact` writes without reading its alpha.
 // AURORA_DEPTH_FACE_CULL=off draws them all, as before: the same depth.
 fn depth_contact_none(rec: DrawRecord) -> bool {
-    return DEPTH_FACE_CULL && (frame.light_mode.w & DEPTH_FACE_CULL_OFF) == 0u
+    return DEPTH_FACE_CULL && (frame_light_mode_w() & DEPTH_FACE_CULL_OFF) == 0u
         && (rec.flags.x & FLAG_PORTAL_EFFECT) == 0u && rec.base_color.a < DEPTH_CONTACT_ALPHA;
 }
 
@@ -924,8 +924,8 @@ fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
     // used for AO and direct shadows. Colour blending still uses the original
     // texel alpha. A decal on skin can still receive the skin's AO via its depth.
     let fiber_guide = (rec.flags.x & FLAG_SKINNED) != 0u &&
-        (frame.misc.x > 0.5 || (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u);
-    let traced_fade = (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u &&
+        (frame_misc().x > 0.5 || (frame_light_mode_w() & TRACED_BLEND_DEPTH) != 0u);
+    let traced_fade = (frame_light_mode_w() & TRACED_BLEND_DEPTH) != 0u &&
         alpha >= SCREEN_BLEND_ALPHA - 0.01 && alpha < 1.0 && rec.base_color.a >= 254.5 / 255.0;
     if (alpha < 0.5 || (!fiber_guide && !traced_fade)) { return alpha; }
     let texture_mean = sample_tex_level(rec.tex.x, uv, 32.0).a;
@@ -1018,7 +1018,7 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
     if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && (frame_light_mode_w() & TRACED_BLEND_DEPTH) != 0u;
     if (!fiber) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
@@ -1254,7 +1254,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
     // a PBR face without a metallic-roughness map reads the white texture:
     // no occlusion. AURORA_PBR_OCCLUSION=0 (sky_ll.z = 0) leaves it out.
-    m.ao = select(1.0, mr_s.r, (rec.flags.x & FLAG_PBR) != 0u && frame.sky_ll.z > 0.5);
+    m.ao = select(1.0, mr_s.r, (rec.flags.x & FLAG_PBR) != 0u && frame_sky_ll().z > 0.5);
     // TE glow is not emissive: it only feeds the glow pass (fs_glow)
     m.emissive = rec.emissive.rgb * srgb_to_linear(em_s.rgb);
     if (deferred_emissive_off() && !hud_pass && (rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR) {
@@ -1861,36 +1861,36 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let in_depth = (frame.light_mode.z & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);
-        let screen = frame.misc.x > 0.5;
-        let contact = frame.contact.x > 0.5 && frame.contact.y > 0.5;
+        let screen = frame_misc().x > 0.5;
+        let contact = frame_contact().x > 0.5 && frame_contact().y > 0.5;
         var on = 0.0;
         if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
         }
         screen_share = select(0.0, max(share, on), in_depth);
-        contact_share = max(select(0.0, share, frame.contact.y > 0.5), select(0.0, on, contact));
+        contact_share = max(select(0.0, share, frame_contact().y > 0.5), select(0.0, on, contact));
         // the depth holds the texel from SCREEN_BLEND_ALPHA: under it, the
         // traced surface is what the layer lies on
         contact_glass = select(0.0, share, in_depth);
-        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && (frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u) {
+        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && (frame_light_mode_w() & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u) {
             let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-            if ((frame.light_mode.w & TRACED_INDIRECT) != 0u) { screen_gi_weight = blend_screen_share(mean); }
-            fiber_direct = mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+            if ((frame_light_mode_w() & TRACED_INDIRECT) != 0u) { screen_gi_weight = blend_screen_share(mean); }
+            fiber_direct = mean < SCREEN_SOLID_ALPHA && (frame_light_mode_w() & TRACED_BLEND_DEPTH) != 0u;
             if (fiber_direct) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
         if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
-                ((frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame.light_mode.z & LOCAL_TRACED) != 0u)) {
+                ((frame_light_mode_w() & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame.light_mode.z & LOCAL_TRACED) != 0u)) {
             // The last mip gives the face's typical coverage, independent
             // of zoom. A tinted or uniformly translucent pane keeps the
             // room's light. A fading texel of solid fur gets its own light.
             let mean_alpha = sample_tex_level(rec.tex.x, in.uv, 32.0).a * rec.base_color.a;
             traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
-            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u) {
+            if (traced_room_share < 1.0 && (frame_light_mode_w() & TRACED_BLEND_DEPTH) != 0u) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
-            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_INDIRECT) != 0u) {
+            if (traced_room_share < 1.0 && (frame_light_mode_w() & TRACED_INDIRECT) != 0u) {
                 layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
@@ -3833,7 +3833,7 @@ fn vs_pick(in: VsIn) -> PickOut {
 
 // Only fragments covering the 2 x 2 pick target need this test.
 fn pick_clip(rec: DrawRecord, world_pos: vec3<f32>) {
-    if (frame.soft.w != 0.0 && (rec.flags.w & FLAG_IGNORE_OBJECT_PICK) != 0u) {
+    if (frame_soft().w != 0.0 && (rec.flags.w & FLAG_IGNORE_OBJECT_PICK) != 0u) {
         discard;
     }
     portal_clip(rec, world_pos);

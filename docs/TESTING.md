@@ -14432,6 +14432,7 @@ What the inventory must show with these scenarios:
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -15673,6 +15674,28 @@ What the inventory must show with these scenarios:
   `off` while the seconds of the clock, divided by five, are even: nothing
   may change on screen, and with `AURORA_PROFILE=1` the `g_ssao` of the
   `perf summary` lines goes up and down with them. Main view only.
+- **`AURORA_PIPELINE_FOLD=off|alt`**: what a frame turns on or off (the
+  ambient occlusion in use, the contact and soft shadows, the probes'
+  walk, the traced passes, the water's reflection...) reaches the scene's
+  shaders as uniforms, tested at every fragment. By default the main
+  view's heaviest pipelines (scene pass A's sky, terrain, opaque and
+  masked faces, and the exact blend order's `blend once`) are compiled
+  again, on worker threads, with those switches as constants of their
+  fragment stage, and drawn in the place of the generic ones while the
+  frame's switches are the ones they were made for (`pipeline_fold.rs`;
+  #5563: NVIDIA's driver does the same by itself, for a while, which gave
+  the same frame two speeds). A set is compiled once its switches have
+  held 15 frames (the log says `pipeline fold: a set made for the frame's
+  switches`, after pipeline_batch's line with the time it took); until
+  then, and in every other view, the generic pipelines draw. The image is
+  the same. `off`: the generic pipelines only, as before. `alt`: five
+  seconds each, generic while the seconds of the clock, divided by five,
+  are even: nothing may change on screen, and with `AURORA_PROFILE=1` the
+  `g_objects`, `g_terrain_sky` and `g_transparent` of the `perf summary`
+  lines go up and down with them (the lines whose second lies whole in
+  one state give both figures from one session, one place). Measure with
+  a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
+  comes and goes under both states.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With

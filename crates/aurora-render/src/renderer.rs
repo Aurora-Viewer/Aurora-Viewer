@@ -1312,6 +1312,10 @@ struct Pipelines {
     /// `Exact`: every blended face once, lit and filed in the front of its
     /// pixels (`fs_blend_once`), into the targets of the haze.
     blend_once: SidedPipelines,
+    /// The main view's `sky`, `terrain`, `terrain_pbr`, `opaque`,
+    /// `opaque_2s`, `mask`, `mask_2s` and `blend_once` compiled again for the
+    /// frame's switches (pipeline_fold.rs).
+    fold: pipeline_fold::Folder,
     /// `Exact`, between runs of blended faces: the cut of each pixel into
     /// the depth of the pass (`fs_blend_cut`).
     blend_cut: wgpu::RenderPipeline,
@@ -3205,6 +3209,9 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
 
+#[path = "pipeline_fold.rs"]
+mod pipeline_fold;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObjectHighlight {
     Wire,
@@ -3508,7 +3515,8 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, soft: bool) -> Strin
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
         src.push_str(BARYCENTRIC_WIRE_SHADER);
     }
-    src
+    // (the frame's switches as pipeline constants: pipeline_fold.rs)
+    pipeline_fold::overridable(&src)
 }
 
 /// Rain prototype: the wetness memory's bookkeeping. The memory covers
@@ -4012,6 +4020,20 @@ fn rain_constants() -> &'static [(&'static str, f64)] {
 }
 
 fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, d: PipeDesc) -> wgpu::RenderPipeline {
+    make_pipeline_folded(device, module, layout, d, &[])
+}
+
+/// [`make_pipeline`], with `fold` added to the constants of the fragment
+/// stage alone (pipeline_fold.rs): the vertex stage is compiled as the
+/// generic pipeline's, so that the positions and the depths of the two are
+/// the same.
+fn make_pipeline_folded(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    d: PipeDesc,
+    fold: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
     let mesh_bufs = [Some(vertex_layout()), Some(skin_layout())];
     let part_bufs = [Some(particle_layout())];
     let sprite_bufs = [Some(sprite_layout())];
@@ -4049,13 +4071,18 @@ fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wg
         constants: d.constants,
         ..Default::default()
     };
+    let fragment_constants: Vec<(&str, f64)> = d.constants.iter().chain(fold).copied().collect();
+    let fragment_options = wgpu::PipelineCompilationOptions {
+        constants: &fragment_constants,
+        ..Default::default()
+    };
     device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
         label: Some(d.label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
             entry_point: Some(d.vs),
-            compilation_options: options.clone(),
+            compilation_options: options,
             buffers: match d.vb {
                 Vb::None => &[],
                 Vb::Mesh => &mesh_bufs,
@@ -4092,7 +4119,7 @@ fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wg
         fragment: d.fs.map(|fs| wgpu::FragmentState {
             module,
             entry_point: Some(fs),
-            compilation_options: options,
+            compilation_options: fragment_options,
             targets: &targets,
         }),
         multiview_mask: None,
@@ -6547,6 +6574,13 @@ impl Backend {
         // compiled together once every one is described (pipeline_batch.rs)
         let batch = pipeline_batch::Batch::default();
         let pipe = |d: PipeDesc| batch.add(&module, &scene_layout, d);
+        // the main view's heaviest pipelines, described once more for the
+        // sets compiled for the frame's switches (pipeline_fold.rs)
+        let fold = pipeline_fold::Recorder::default();
+        let fold_pipe = |slot, d: PipeDesc| {
+            fold.note(slot, &module, &scene_layout, d);
+            pipe(d)
+        };
         let hud_constants = [("HUD_SRGB_TARGET", if surface_format.is_srgb() { 1.0 } else { 0.0 })];
         let hud_desc = |label, blend, depth_write| PipeDesc {
             format: Some(surface_format),
@@ -6578,15 +6612,18 @@ impl Backend {
             "HUD transparency blue",
             &[("debug_r", 0.0), ("debug_g", 0.2), ("debug_b", 1.0), ("debug_a", 0.35)],
         );
-        let sky = pipe(PipeDesc {
-            vb: Vb::None,
-            cull: None,
-            depth_write: false,
-            depth_compare: wgpu::CompareFunction::Always,
-            gbuf,
-            albedo,
-            ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
-        });
+        let sky = fold_pipe(
+            pipeline_fold::Slot::Sky,
+            PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                gbuf,
+                albedo,
+                ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
+            },
+        );
         let clouds_weather = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -6598,31 +6635,43 @@ impl Backend {
             write_mask: wgpu::ColorWrites::ALL,
             ..base("cloud weather", "vs_sky", "fs_cloud_weather")
         });
-        let terrain = pipe(PipeDesc {
-            gbuf,
-            albedo,
-            ..base("terrain", "vs_terrain", g("fs_terrain", "fs_terrain_g"))
-        });
-        let terrain_pbr = pipe(PipeDesc {
-            gbuf,
-            albedo,
-            ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
-        });
-        let opaque = pipe(PipeDesc {
-            gbuf,
-            albedo,
-            ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
-        });
+        let terrain = fold_pipe(
+            pipeline_fold::Slot::Terrain,
+            PipeDesc {
+                gbuf,
+                albedo,
+                ..base("terrain", "vs_terrain", g("fs_terrain", "fs_terrain_g"))
+            },
+        );
+        let terrain_pbr = fold_pipe(
+            pipeline_fold::Slot::TerrainPbr,
+            PipeDesc {
+                gbuf,
+                albedo,
+                ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
+            },
+        );
+        let opaque = fold_pipe(
+            pipeline_fold::Slot::Opaque,
+            PipeDesc {
+                gbuf,
+                albedo,
+                ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
+            },
+        );
         let creation_preview = pipe(PipeDesc {
             depth_write: false,
             ..base("creation hologram", "vs_main", "fs_opaque")
         });
-        let opaque_2s = pipe(PipeDesc {
-            cull: None,
-            gbuf,
-            albedo,
-            ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
-        });
+        let opaque_2s = fold_pipe(
+            pipeline_fold::Slot::Opaque2s,
+            PipeDesc {
+                cull: None,
+                gbuf,
+                albedo,
+                ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
+            },
+        );
         // Without MSAA, scene pass A starts from the single-sample prepass,
         // which already holds the masked faces' depth (fs_depth_mask, the
         // same alpha test, the same vs_main): only the surface it kept
@@ -6637,25 +6686,31 @@ impl Backend {
         // depth (alpha to coverage) and write it as before.
         // AURORA_MASK_DEPTH=write|test restores the old states for A/B.
         let (mask_depth_write, mask_depth_compare) = mask_depth().state(samples);
-        let mask = pipe(PipeDesc {
-            a2c: samples > 1,
-            depth_write: mask_depth_write,
-            depth_compare: mask_depth_compare,
-            gbuf,
-            albedo,
-            constants: &a2c,
-            ..base("mask", "vs_main", g("fs_mask", "fs_mask_g"))
-        });
-        let mask_2s = pipe(PipeDesc {
-            a2c: samples > 1,
-            depth_write: mask_depth_write,
-            depth_compare: mask_depth_compare,
-            cull: None,
-            gbuf,
-            albedo,
-            constants: &a2c,
-            ..base("mask 2s", "vs_main", g("fs_mask", "fs_mask_g"))
-        });
+        let mask = fold_pipe(
+            pipeline_fold::Slot::Mask,
+            PipeDesc {
+                a2c: samples > 1,
+                depth_write: mask_depth_write,
+                depth_compare: mask_depth_compare,
+                gbuf,
+                albedo,
+                constants: &a2c,
+                ..base("mask", "vs_main", g("fs_mask", "fs_mask_g"))
+            },
+        );
+        let mask_2s = fold_pipe(
+            pipeline_fold::Slot::Mask2s,
+            PipeDesc {
+                a2c: samples > 1,
+                depth_write: mask_depth_write,
+                depth_compare: mask_depth_compare,
+                cull: None,
+                gbuf,
+                albedo,
+                constants: &a2c,
+                ..base("mask 2s", "vs_main", g("fs_mask", "fs_mask_g"))
+            },
+        );
         // pass B
         let hardware_water_depth = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
         log::info!(
@@ -6845,7 +6900,7 @@ impl Backend {
             operation: wgpu::BlendOperation::Add,
         };
         let haze_blend = crate::blend_exact::once_blend();
-        let blend_once = order_sided(PipeDesc {
+        let once = PipeDesc {
             blend: Some(haze_blend),
             write_mask: wgpu::ColorWrites::ALL,
             format: Some(crate::blend_exact::HAZE_FORMAT),
@@ -6855,7 +6910,18 @@ impl Backend {
             depth_compare: static_compare,
             constants: &[("WATER_CLIP", 1.0)],
             ..base("blend once", "vs_main", "fs_blend_once")
-        });
+        };
+        let blend_once = order_sided(once);
+        for (side, slot) in [pipeline_fold::Slot::BlendOnce, pipeline_fold::Slot::BlendOnce2s]
+            .into_iter()
+            .enumerate()
+        {
+            let sided = PipeDesc {
+                cull: blend_cull(side != 0),
+                ..once
+            };
+            fold.note(slot, &module, &vis_layout, sided);
+        }
         let blend_cut = batch.add(
             &module,
             &vis_layout,
@@ -7803,6 +7869,7 @@ impl Backend {
         );
         let mut done = batch.run(device);
         Pipelines {
+            fold: fold.finish(pipeline_fold::foldable(&src)),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
             physics_wire: physics_wire.resolve(&mut done),
@@ -13300,6 +13367,25 @@ impl Backend {
             main.features[3] = 1;
         }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
+        // the pipelines compiled for these switches, once they are made:
+        // scene pass A and the exact blend order draw with them, and they
+        // read this buffer alone (pipeline_fold.rs)
+        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none();
+        let folded = self.pipelines.fold.frame(
+            &self.device,
+            &mut self.pipeline_workers,
+            &pipeline_fold::Words {
+                light_mode_w: main.light_sets.mode[3],
+                sky_ll: main.sky_ll,
+                contact: main.contact,
+                misc: main.misc,
+                soft: main.soft,
+                photo: main.photo,
+                water_air: main.water_air,
+            },
+            pipelines_settled,
+        );
+        let folded = folded.as_deref();
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
@@ -15745,7 +15831,7 @@ impl Backend {
             });
             bind_mesh(&mut pass, &self.groups.a);
             if !f.cutout && !f.hide_sky {
-                pass.set_pipeline(&self.pipelines.sky);
+                pass.set_pipeline(folded.map_or(&self.pipelines.sky, |s| &s.sky));
                 pass.draw(0..3, 0..1);
                 // the clouds over the sky: dst * T + L
                 if self.clouds_now
@@ -15764,15 +15850,21 @@ impl Backend {
                 }
             }
             pass_mark(&mut pass, MARK_SKY_END);
-            draw(&mut pass, &self.pipelines.terrain, rg.terrain);
-            draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
-            draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
+            // (compiled for the frame's switches where that set is made)
+            let p = &self.pipelines;
+            let [terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s] = match folded {
+                Some(s) => [&s.terrain, &s.terrain_pbr, &s.opaque, &s.opaque_2s, &s.mask, &s.mask_2s],
+                None => [&p.terrain, &p.terrain_pbr, &p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s],
+            };
+            draw(&mut pass, terrain, rg.terrain);
+            draw(&mut pass, terrain_pbr, rg.terrain_pbr);
+            draw(&mut pass, terrain_pbr, rg.terrain_mask);
             pass_mark(&mut pass, MARK_TERRAIN_END);
             let scene_pipes = [
-                (&self.pipelines.opaque, rg.opaque),
-                (&self.pipelines.opaque_2s, rg.opaque_2s),
-                (&self.pipelines.mask, rg.mask),
-                (&self.pipelines.mask_2s, rg.mask_2s),
+                (opaque, rg.opaque),
+                (opaque_2s, rg.opaque_2s),
+                (mask, rg.mask),
+                (mask_2s, rg.mask_2s),
             ];
             for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
                 draw(&mut pass, pipe, r);
@@ -16527,7 +16619,7 @@ impl Backend {
                     }
                     draw_sided(
                         &mut pass,
-                        &self.pipelines.blend_once,
+                        folded.map_or(&self.pipelines.blend_once, |s| &s.blend_once),
                         (b0 + u64::from(from) * stride, to - from),
                         from,
                     );

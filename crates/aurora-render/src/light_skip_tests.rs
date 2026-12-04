@@ -1,7 +1,7 @@
 //! The lighting's shortcuts (common.wgsl `light_skip`) leave the image as it
 //! is: the production lighting functions, run on the GPU with and without
 //! what the shortcuts leave out.
-use crate::blend_tests::{evaluate, shader_function};
+use crate::blend_tests::{evaluate, frame_accessors, shader_function};
 
 /// The source of the shader struct `name`.
 fn shader_struct(shader: &str, name: &str) -> String {
@@ -106,7 +106,7 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
     ] {
         source += &shader_function(common, name, &[]);
     }
-    source + &shader_function(common, "light_skip", &["LIGHT_SKIP_OFF"])
+    source + &shader_function(common, "light_skip", &["LIGHT_SKIP_OFF"]) + &frame_accessors(common, &["frame_soft", "frame_light_mode_w"])
 }
 
 /// (angle of the normal from the sun, shadow, third value, grey of the

@@ -221,6 +221,7 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
 #[test]
 fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rules() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let accessors = frame_accessors(&include_str!("shaders/common.wgsl").replace("\r\n", "\n"), &["frame_soft"]);
     let cutoff = object
         .lines()
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
@@ -245,6 +246,7 @@ const FLAG_PICK_IGNORES_ALPHA:u32={ignores_alpha}u;
 const FLAG_IGNORE_OBJECT_PICK:u32={ignore_object}u;
 struct Frame {{ soft:vec4<f32> }};
 var<private> frame:Frame;
+{accessors}
 override WORLD_LEFT_PICK:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
@@ -450,6 +452,26 @@ pub(crate) fn shader_function(shader: &str, name: &str, constants: &[&str]) -> S
     source.push_str(&shader[start..end]);
     source.push('\n');
     source
+}
+
+/// The production accessors `names` of the frame's folded switches
+/// (common.wgsl), with the constants they read: off, as in every pipeline
+/// that is not folded, so they give the uniform's fields.
+pub(crate) fn frame_accessors(common: &str, names: &[&str]) -> String {
+    let functions: String = names.iter().map(|name| shader_function(common, name, &[])).collect();
+    let mut constants = String::new();
+    for line in common.lines().filter(|line| line.starts_with("const FOLD_")) {
+        let name = line["const ".len()..].split(':').next().expect("a constant's name");
+        if functions.contains(name) {
+            constants.push_str(line);
+            constants.push('\n');
+        }
+    }
+    assert!(
+        constants.contains("const FOLD_FRAME: bool = false;"),
+        "the accessors read the uniform"
+    );
+    constants + &functions
 }
 
 /// `rule(v: vec4<f32>) -> f32` of `source` for each of `inputs`, run on
@@ -947,7 +969,8 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
     ) + &shader_function(&common, "fiber_guide_coverage", &[])
         + &shader_function(&common, "traced_fade_coverage", &[])
         + &shader_function(&object, "receiver_coverage", &[])
-        + &shader_function(&object, "depth_contact_none", &[]);
+        + &shader_function(&object, "depth_contact_none", &[])
+        + &frame_accessors(&common, &["frame_misc", "frame_light_mode_w"]);
     for limit in [
         0.5,
         crate::renderer::SCREEN_BLEND_ALPHA as f32,
