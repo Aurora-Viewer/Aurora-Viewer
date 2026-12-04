@@ -70,6 +70,29 @@ pub fn paces(period: Option<Duration>) -> bool {
     }
 }
 
+/// Messages other threads sent may be delivered during a frame
+/// (sent_messages.rs): only with the procedure hook in place, which keeps a
+/// sent `WM_PAINT` away from winit then, and never while Windows holds the
+/// window (the helper sends `WM_PAINT`).
+fn may_deliver(hooked: bool, held: bool) -> bool {
+    hooked && !held
+}
+
+/// `may_deliver` for the viewer's windows, on the main thread.
+pub fn may_deliver_sent() -> bool {
+    #[cfg(windows)]
+    return may_deliver(imp::hooked(), imp::held());
+    #[cfg(not(windows))]
+    may_deliver(false, false)
+}
+
+/// sent_messages.rs is delivering sent messages: a `WM_PAINT` is left for
+/// the loop meanwhile.
+#[cfg(windows)]
+pub fn delivering_sent(on: bool) {
+    imp::delivering(on);
+}
+
 /// Called for every main window (at start and after a GPU recovery), on
 /// the thread that created it.
 pub fn install(window: &Window) {
@@ -109,7 +132,7 @@ mod imp {
         Graphics::Gdi::{RDW_INTERNALPAINT, RDW_UPDATENOW, RedrawWindow},
         UI::WindowsAndMessaging::{
             CallWindowProcW, GWLP_WNDPROC, GetCursorPos, SC_MOVE, SC_SIZE, SetWindowLongPtrW, WM_ENTERMENULOOP, WM_EXITMENULOOP,
-            WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WNDPROC,
+            WM_NCLBUTTONDOWN, WM_PAINT, WM_SYSCOMMAND, WNDPROC,
         },
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -131,8 +154,20 @@ mod imp {
     /// The cursor counts as moving for this long after its last move.
     const MOVING_FOR: Duration = Duration::from_millis(150);
 
-    fn held() -> bool {
+    /// sent_messages.rs delivers messages other threads sent, inside a frame.
+    static DELIVERING: AtomicBool = AtomicBool::new(false);
+
+    pub fn held() -> bool {
         HOLDS.load(Ordering::Acquire) > 0 || MENU.load(Ordering::Acquire)
+    }
+
+    /// Our procedure is in front of winit's.
+    pub fn hooked() -> bool {
+        PREVIOUS.load(Ordering::Acquire) != 0
+    }
+
+    pub fn delivering(on: bool) {
+        DELIVERING.store(on, Ordering::Release);
     }
 
     pub fn paces(period: Duration) -> bool {
@@ -253,6 +288,13 @@ mod imp {
     }
 
     unsafe extern "system" fn hook(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // a WM_PAINT sent while sent_messages.rs delivers inside a frame:
+        // winit would raise RedrawRequested, the one event it cannot buffer
+        // there. The window stays to be painted, so Windows makes the
+        // WM_PAINT again once the loop reads its queue.
+        if msg == WM_PAINT && DELIVERING.load(Ordering::Acquire) {
+            return 0;
+        }
         // SAFETY: `PREVIOUS` holds the value `SetWindowLongPtrW` returned for
         // this window: a window procedure (or a handle to one, which
         // `CallWindowProcW` accepts), never 0 once the hook is installed.
@@ -291,6 +333,19 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    /// Sent messages are delivered inside a frame only with the hook that
+    /// keeps WM_PAINT from winit, and never while Windows holds the window
+    /// (its helper sends WM_PAINT then).
+    #[test]
+    fn sent_messages_are_delivered_only_hooked_and_not_held() {
+        assert!(may_deliver(true, false));
+        assert!(!may_deliver(true, true));
+        assert!(!may_deliver(false, false));
+        assert!(!may_deliver(false, true));
+        #[cfg(not(windows))]
+        assert!(!may_deliver_sent());
+    }
 
     #[test]
     fn a_still_cursor_keeps_the_pace_of_the_limiter() {

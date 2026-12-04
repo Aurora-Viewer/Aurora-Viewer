@@ -28894,7 +28894,9 @@ fn wait_until(until: Instant) {
     }
     let rest = until - now;
     if rest > Duration::from_millis(2) {
-        std::thread::sleep(rest - Duration::from_millis(1));
+        // (on Windows, answering what other programs send the windows
+        // meanwhile, sent_messages.rs)
+        crate::sent_messages::sleep(rest - Duration::from_millis(1));
     }
     while Instant::now() < until {
         std::hint::spin_loop();
