@@ -1280,6 +1280,11 @@ builds GitHub's latest `main` with `--release` into `..\RELEASE\`.
 Every build carries the emoji font (Noto Color Emoji, 10.7 MB) inside the
 exe, so the exe works from any folder.
 
+The local chat translation (a proof of concept) is an optional feature, off
+by default and in the published builds:
+`cargo build --release -p aurora-viewer --features aurora-viewer/translate`
+(its test switches in [docs/TESTING.md](docs/TESTING.md)).
+
 ### macOS
 
 Apple Silicon Macs draw through Metal (`aurora_render::BACKENDS`), Windows
