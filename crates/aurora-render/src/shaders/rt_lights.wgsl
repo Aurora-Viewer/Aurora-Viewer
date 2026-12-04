@@ -496,8 +496,21 @@ fn light_fresh(i: u32) -> f32 {
 // curved pixel, whose ray meets the faces from both sides where the panes
 // are met from their front (`SHADOW_CULL`): its glass keeps a ray of its
 // own. One query serves every trace: a pass pays for each ray query its
-// shader holds, run or not.
-fn lamp_trace(origin: vec3<f32>, dir: vec3<f32>, reach: f32, last: f32, past: bool, posed: bool, curved: bool, own: f32, lying: f32) -> vec4<f32> {
+// shader holds, run or not. `moving`: set where what stopped the ray is one
+// of the posed level's (an avatar, what it wears, a part that moves), left
+// as it is otherwise; never in xyz, which is light and nothing else.
+fn lamp_trace(
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+    reach: f32,
+    last: f32,
+    past: bool,
+    posed: bool,
+    curved: bool,
+    own: f32,
+    lying: f32,
+    moving: ptr<function, bool>,
+) -> vec4<f32> {
     var through = vec3<f32>(1.0);
     // (the light's own panes let it through wherever the ray meets them)
     let own_pane = select(0.0, own, past);
@@ -515,7 +528,7 @@ fn lamp_trace(origin: vec3<f32>, dir: vec3<f32>, reach: f32, last: f32, past: bo
             }
         }
         var hit = rayQueryGetCommittedIntersection(&rq);
-        var moves = 0.0;
+        var moves = false;
         if (hit.kind == RAY_QUERY_INTERSECTION_NONE && posed) {
             rayQueryInitialize(&rq, posed_tlas, ray);
             while (rayQueryProceed(&rq)) {
@@ -524,10 +537,11 @@ fn lamp_trace(origin: vec3<f32>, dir: vec3<f32>, reach: f32, last: f32, past: bo
                 }
             }
             hit = rayQueryGetCommittedIntersection(&rq);
-            moves = 1.0;
+            moves = true;
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-            return vec4<f32>(moves, 0.0, 0.0, hit.t);
+            *moving = *moving || moves;
+            return vec4<f32>(0.0, 0.0, 0.0, hit.t);
         }
     }
     let near = max(reach, 0.0);
@@ -541,7 +555,7 @@ fn lamp_trace(origin: vec3<f32>, dir: vec3<f32>, reach: f32, last: f32, past: bo
             }
         }
         var hit = rayQueryGetCommittedIntersection(&rq);
-        var moves = 0.0;
+        var moves = false;
         if (hit.kind == RAY_QUERY_INTERSECTION_NONE && posed) {
             rayQueryInitialize(&rq, posed_tlas, ray);
             while (rayQueryProceed(&rq)) {
@@ -550,10 +564,11 @@ fn lamp_trace(origin: vec3<f32>, dir: vec3<f32>, reach: f32, last: f32, past: bo
                 }
             }
             hit = rayQueryGetCommittedIntersection(&rq);
-            moves = 1.0;
+            moves = true;
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-            return vec4<f32>(moves, 0.0, 0.0, hit.t);
+            *moving = *moving || moves;
+            return vec4<f32>(0.0, 0.0, 0.0, hit.t);
         }
     }
     // a curved pixel's glass, over the same way: every pane is a
@@ -612,9 +627,11 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
 // light `i` shows it: w -1 when nothing stands in its way, xyz then what
 // the glass on its way leaves of the light (`lamp_trace`); else w the
 // width of the penumbra there (m): the light's width seen through what
-// stopped the ray, from as far behind it as the pixel is. `flat` is the
-// normal of the pixel's triangle.
-fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>) -> vec4<f32> {
+// stopped the ray, from as far behind it as the pixel is, and xyz 0: a
+// stopped ray brings no light, and `cs_layer_direct` adds xyz as the light
+// that arrives, whatever w says. `flat` is the normal of the pixel's
+// triangle. `moving`: as `lamp_trace`'s.
+fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, moving: ptr<function, bool>) -> vec4<f32> {
     let lt = lights[i];
     let size = light_size(i);
     // the sphere about the light's prim, and the disc the rays aim at (a
@@ -645,12 +662,12 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>) -> vec4<f
     let past = !EMITTER_SPHERE && own > 0.5 && last > max(reach, 0.0);
     // (the glass but the layers lying on the surface, `lying_on`)
     let lying = lying_on(flat, dir, distance(origin, params.camera.xyz));
-    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying);
+    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, moving);
     if (traced.w < 0.0) {
         return traced;
     }
     let t = traced.w;
-    return vec4<f32>(traced.x, 0.0, 0.0, min(2.0 * size * t / max(span - t, 0.05), 4.0));
+    return vec4<f32>(vec3<f32>(0.0), min(2.0 * size * t / max(span - t, 0.05), 4.0));
 }
 
 // The number that draws a pixel's light this frame: with rt_view.wgsl
@@ -1000,7 +1017,8 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
             let t = (f32(r)+0.5)/f32(count);
             let i = weighted_light(t, total, reaching, world, n);
             let tint = light_tint(i);
-            let ray = light_ray(i, origin, flat, vec2<f32>(t, fract(f32(r)*0.618034)));
+            var moves = false;
+            let ray = light_ray(i, origin, flat, vec2<f32>(t, fract(f32(r)*0.618034)), &moves);
             sent += tint;
             arrived += tint * ray.rgb;
         }
@@ -1095,13 +1113,14 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
             if (reset) {
                 to = weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n);
             }
-            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)));
+            var moves = false;
+            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &moves);
             if (ray.w < 0.0) {
                 arrived |= 1u << r;
                 through[r] = ray.xyz;
             } else {
                 penumbra = ray.w;
-                if (ray.x > 0.5) {
+                if (moves) {
                     word |= MID_MOVING;
                 }
             }
