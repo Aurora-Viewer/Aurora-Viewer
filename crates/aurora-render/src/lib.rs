@@ -20,6 +20,7 @@ pub mod adapter_choice;
 #[cfg(test)]
 mod alpha_mask_tests;
 pub mod arena;
+mod aurora_map;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]
