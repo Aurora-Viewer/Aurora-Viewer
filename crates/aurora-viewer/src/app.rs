@@ -358,6 +358,7 @@ mod texture_library;
 mod texture_refresh;
 mod toolbar_items;
 mod toolbar_notecards;
+#[cfg(feature = "translate")]
 mod translate;
 mod ui_image_cache;
 mod ui_refine;
@@ -709,6 +710,7 @@ pub struct App {
     chat_ui: ChatUi,
     /// The local translation of the chat: its worker, the lines asked
     /// (`translate.rs`).
+    #[cfg(feature = "translate")]
     translation: crate::translate::Service,
     toolbar_ui: ui::toolbar::ToolbarUi,
     /// The skin's toolbar as the dock of the islands has it by default.
@@ -2374,6 +2376,7 @@ impl App {
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
             chat_ui,
+            #[cfg(feature = "translate")]
             translation: Default::default(),
             toolbar_ui: Default::default(),
             dock_layout: Default::default(),
@@ -11936,6 +11939,7 @@ impl App {
             self.media.set_pack_dir(self.plugin_pack.dir());
         }
         // the download of a translation model, whatever the screen
+        #[cfg(feature = "translate")]
         self.translate_download();
         self.options_ui.media_pack = self.plugin_pack.state();
         ui::web_view::set_plugins_status(&self.egui_ctx, self.plugin_pack.state());
@@ -16002,6 +16006,7 @@ impl App {
             }
         }
         // AURORA_DEMO_TRANSLATE: foreign lines in the nearby chat and an IM
+        #[cfg(feature = "translate")]
         if self.demo && crate::demo::translate::active() {
             let agent = self.world.agent_id;
             for event in crate::demo::translate::events(self.frame_count, agent) {
@@ -19630,6 +19635,7 @@ impl App {
         let mut open = self.panels.settings;
         self.options_ui.cache_usage = self.disk_cache.usage();
         self.options_ui.cache_clearing = self.disk_cache.is_clearing();
+        #[cfg(feature = "translate")]
         self.translate_options();
         self.options_ui.legacy_lists_ready = self.in_world() && self.world.login.is_some();
         // before a folder picked is taken: a change that failed puts the
@@ -20063,6 +20069,7 @@ impl App {
             self.busy_pause_notice(&ctx, &p);
             self.video_memory_notice(&ctx, &p);
             self.media_pack_card(&ctx, &p);
+            #[cfg(feature = "translate")]
             self.translate_offer_card(&ctx, &p);
         }
         // the far avatars posed for Inspect's 3D view, named again while it
@@ -21886,14 +21893,17 @@ impl App {
                 // the lines' local translations and the fields' button
                 // (AURORA_TRANSLATE_MODEL and AURORA_DEMO_TRANSLATE over the
                 // settings, for the run alone)
-                if self.demo {
-                    self.translation.demo_off = crate::demo::translate::off(self.frame_count);
-                }
-                let translate = translate::effective(&self.settings, self.demo, &self.translation);
-                self.translation
-                    .frame(&self.world, &mut self.chat_ui.translations, &translate, &ctx);
-                if self.demo {
-                    crate::demo::translate::frame(self.frame_count, &mut self.chat_ui);
+                #[cfg(feature = "translate")]
+                {
+                    if self.demo {
+                        self.translation.demo_off = crate::demo::translate::off(self.frame_count);
+                    }
+                    let translate = translate::effective(&self.settings, self.demo, &self.translation);
+                    self.translation
+                        .frame(&self.world, &mut self.chat_ui.translations, &translate, &ctx);
+                    if self.demo {
+                        crate::demo::translate::frame(self.frame_count, &mut self.chat_ui);
+                    }
                 }
                 // the cards under links, their videos played by the media
                 // plugins' browser
@@ -22207,35 +22217,38 @@ impl App {
                 }
                 // the translate button's menu: its language kept (in the
                 // demo for the session alone), its settings entry
-                if let Some(language) = self.chat_ui.translations.chosen.take() {
-                    if self.demo {
-                        self.translation.session_outgoing = Some(language);
-                    } else if self.settings.translate.outgoing_language != language.code() {
-                        language.code().clone_into(&mut self.settings.translate.outgoing_language);
-                        self.settings.save();
-                    }
-                }
-                if let Some((id, rule)) = self.chat_ui.translations.chosen_conversation.take() {
-                    if self.demo {
-                        self.translation.session_conversations.insert(id, rule);
-                    } else {
-                        let stored = crate::translate::ConversationRule {
-                            mode: rule.mode,
-                            peer_language: rule.peer_language.map(|l| l.code().to_owned()),
-                        };
-                        if stored.is_empty() {
-                            if self.settings.translate.conversations.remove(&id).is_some() {
-                                self.settings.save();
-                            }
-                        } else if self.settings.translate.conversations.get(&id) != Some(&stored) {
-                            self.settings.translate.conversations.insert(id, stored);
+                #[cfg(feature = "translate")]
+                {
+                    if let Some(language) = self.chat_ui.translations.chosen.take() {
+                        if self.demo {
+                            self.translation.session_outgoing = Some(language);
+                        } else if self.settings.translate.outgoing_language != language.code() {
+                            language.code().clone_into(&mut self.settings.translate.outgoing_language);
                             self.settings.save();
                         }
                     }
-                }
-                if std::mem::take(&mut self.chat_ui.translations.open_settings) {
-                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
-                    self.options_ui.open_translation();
+                    if let Some((id, rule)) = self.chat_ui.translations.chosen_conversation.take() {
+                        if self.demo {
+                            self.translation.session_conversations.insert(id, rule);
+                        } else {
+                            let stored = crate::translate::ConversationRule {
+                                mode: rule.mode,
+                                peer_language: rule.peer_language.map(|l| l.code().to_owned()),
+                            };
+                            if stored.is_empty() {
+                                if self.settings.translate.conversations.remove(&id).is_some() {
+                                    self.settings.save();
+                                }
+                            } else if self.settings.translate.conversations.get(&id) != Some(&stored) {
+                                self.settings.translate.conversations.insert(id, stored);
+                                self.settings.save();
+                            }
+                        }
+                    }
+                    if std::mem::take(&mut self.chat_ui.translations.open_settings) {
+                        ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                        self.options_ui.open_translation();
+                    }
                 } // a YouTube video playing in its window, or a card's that
                 // stopped being drawn
                 self.chat_ui.previews.player_window(&ctx, &p);

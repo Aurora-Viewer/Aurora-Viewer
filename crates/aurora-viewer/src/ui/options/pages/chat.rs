@@ -415,6 +415,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             });
             link_previews(cx);
             gifs(cx);
+            #[cfg(feature = "translate")]
             translation(cx);
         }
         1 => notifications(cx),
@@ -853,6 +854,7 @@ const KLIPY_KEYS: &str = "https://partner.klipy.com/";
 /// floater_translation_settings.xml) with a model file on this PC in place
 /// of its web services and their keys, and Aurora's language of the fields'
 /// translate button.
+#[cfg(feature = "translate")]
 fn translation(cx: &mut Cx) {
     use aurora_i18n::tr;
     use aurora_translate::Language;
@@ -1002,6 +1004,7 @@ fn translation(cx: &mut Cx) {
 }
 
 /// A language among `choices` (codes and names) for a code setting.
+#[cfg(feature = "translate")]
 fn language_combo(ui: &mut egui::Ui, setting: &mut String, choices: &[(&'static str, &str)]) -> bool {
     let mut code = choices
         .iter()
@@ -1016,6 +1019,7 @@ fn language_combo(ui: &mut egui::Ui, setting: &mut String, choices: &[(&'static 
 
 /// Incoming languages left untranslated in addition to the target language,
 /// chosen from a multi-select dropdown.
+#[cfg(feature = "translate")]
 fn skip_languages_combo(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut crate::translate::Settings) -> bool {
     use aurora_translate::Language;
     let target = crate::translate::target(&s.language, aurora_i18n::grid_language());
