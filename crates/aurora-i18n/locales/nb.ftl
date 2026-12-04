@@ -14497,7 +14497,6 @@ wearable-not-worn = Ta på dette plagget før du redigerer det.
 wearable-changed = Dette plagget er endret eller er ikke lenger på. Åpne det igjen for å redigere det.
 wearable-error = Denne utseenderessursen kunne ikke leses eller lagres.
 wearable-readonly = Denne gjenstanden kan ikke endres.
-wearable-texture-inventory = Velg en tekstur fra beholdningen din.
 wearable-local-preview = Ved lagring beholdes referansene til de lokale teksturene uten at bildene lastes opp.
 wearable-loading = Laster inn plagg…
 wearable-saving = Lagrer…

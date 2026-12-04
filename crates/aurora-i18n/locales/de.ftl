@@ -14653,7 +14653,6 @@ wearable-not-worn = Ziehen Sie dieses Objekt an, bevor Sie es bearbeiten.
 wearable-changed = Dieses Aussehen-Objekt hat sich geändert oder wird nicht mehr getragen. Öffnen Sie es erneut, um es zu bearbeiten.
 wearable-error = Dieses Aussehen-Asset konnte nicht gelesen oder gespeichert werden.
 wearable-readonly = Dieses Objekt kann nicht bearbeitet werden.
-wearable-texture-inventory = Wählen Sie eine Textur aus Ihrem Inventar.
 wearable-local-preview = Beim Speichern bleiben die lokalen Texturreferenzen erhalten, ohne dass die Bilder hochgeladen werden müssen.
 wearable-loading = Aussehens-Objekt wird geladen…
 wearable-saving = Wird gespeichert…

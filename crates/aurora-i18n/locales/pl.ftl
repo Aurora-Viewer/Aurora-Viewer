@@ -14855,7 +14855,6 @@ wearable-not-worn = Przed edycją należy założyć ten przedmiot.
 wearable-changed = Ten element wyglądu zmienił się lub nie jest już założony. Otwórz go ponownie, aby go edytować.
 wearable-error = Nie udało się odczytać ani zapisać tego zasobu wyglądu.
 wearable-readonly = Tego przedmiotu nie można modyfikować.
-wearable-texture-inventory = Wybierz teksturę z szafy.
 wearable-local-preview = Zapisanie zachowuje odwołania do lokalnych tekstur bez przesyłania obrazów.
 wearable-loading = Wczytywanie elementu wyglądu…
 wearable-saving = Zapisywanie…

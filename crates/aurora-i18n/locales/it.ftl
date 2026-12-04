@@ -14497,7 +14497,6 @@ wearable-not-worn = Indossare questo oggetto prima di modificarlo.
 wearable-changed = Questo oggetto indossabile è cambiato o non è più indossato. Riaprirlo per modificarlo.
 wearable-error = Non è stato possibile leggere o salvare questo asset di aspetto.
 wearable-readonly = Questo oggetto non può essere modificato.
-wearable-texture-inventory = Scegliere una texture dall'inventario.
 wearable-local-preview = Salvare mantiene i riferimenti alle texture locali senza caricare le immagini.
 wearable-loading = Caricamento dell'oggetto indossabile…
 wearable-saving = Salvataggio…
