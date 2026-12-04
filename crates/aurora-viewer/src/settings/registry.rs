@@ -142,7 +142,14 @@ impl Locks {
 
 /// Whether the setting is kept out of the list, whatever its value.
 fn hidden(key: &str) -> bool {
-    HIDDEN.contains(&key) || super::backup::is_this_pc(key)
+    HIDDEN.contains(&key) || super::backup::is_this_pc(key) || without_its_feature(key)
+}
+
+/// The settings of a feature this build leaves out: the file keeps them for
+/// a build that has it, and the list neither shows nor changes them (local
+/// chat translation, the `translate` Cargo feature).
+fn without_its_feature(key: &str) -> bool {
+    cfg!(not(feature = "translate")) && key.starts_with("translate.")
 }
 
 /// A UUID anywhere in `text`: 8-4-4-4-12 hexadecimal digits.
@@ -388,6 +395,19 @@ mod tests {
                 e.key
             );
         }
+    }
+
+    /// The rows of local chat translation are listed in the builds that
+    /// have it only: elsewhere nothing reads them.
+    #[test]
+    fn the_translation_rows_are_listed_only_in_builds_that_translate() {
+        let list = entries(&Settings::default(), &defaults());
+        let rows = list.iter().filter(|e| e.key.starts_with("translate.")).count();
+        assert_eq!(rows > 0, cfg!(feature = "translate"), "{rows} translation rows");
+        let mut s = Settings::default();
+        let changed = set(&mut s, "translate.incoming", json!(true));
+        assert_eq!(changed.is_ok(), cfg!(feature = "translate"), "{changed:?}");
+        assert_eq!(s.translate.incoming, cfg!(feature = "translate"));
     }
 
     #[test]
