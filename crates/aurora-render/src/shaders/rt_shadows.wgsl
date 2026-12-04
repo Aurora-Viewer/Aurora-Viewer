@@ -10,7 +10,8 @@
 // for rt_lights.wgsl to average over the frames and rt_denoise.wgsl to
 // filter, which write the mask; `.b` is how wide the penumbra of what
 // stopped it is on the screen (rt_sun_ray.wgsl `pack_penumbra`, 0 for a ray
-// nothing stopped).
+// nothing stopped), `.a` how fast the shadow of what stopped it moves
+// (rt_sun_ray.wgsl `shadow_haste`, 0 for one that stands).
 // Sharp (`soft.x` 0): the ray goes to the disc's centre and the result is
 // the mask the frame binds in the contact shadows' place (binding 13 of
 // the frame group): `.r` is 0 lit, 1 in shadow, the darker of the traced
@@ -96,14 +97,16 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = ray_origin(world, n, dist);
     let dir = sun_direction(params.light.xyz, params.soft.x, disc_point(id.xy, u32(params.soft.y)));
     var far = 0.0;
-    var moving = false;
-    let sun = sun_ray(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, &far, &moving);
+    var shift = 0.0;
+    let sun = sun_ray(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, &far, &shift);
     let shadow = 1.0 - sun.w;
     // how wide the penumbra of what stopped the ray is here, for
     // rt_lights.wgsl to tell a sharp shadow from a soft one, and in alpha
-    // whether that moves (`sun_ray`): its shadow is not one to average
-    // over many frames
-    let wide = pack_penumbra(penumbra_pixels(far, params.soft.x, pixel_width(pixel, depth)));
+    // how fast that shadow moves (`shadow_haste`, 0 for one that stands):
+    // it is averaged over no more frames than it stays true for
+    let across = pixel_width(pixel, depth);
+    let penumbra = penumbra_pixels(far, params.soft.x, across);
+    let wide = pack_penumbra(penumbra);
     textureStore(out_glass, pixel, vec4<f32>(sun.rgb, 1.0));
     textureStore(
         out_tex,
@@ -112,7 +115,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             select(max(shadow, contact), contact, soft),
             shadow,
             select(0.0, wide, soft && shadow > 0.5),
-            select(0.0, 1.0, soft && moving),
+            select(0.0, shadow_haste(shift, penumbra * across, across), soft),
         ),
     );
 }
