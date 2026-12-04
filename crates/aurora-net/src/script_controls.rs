@@ -122,9 +122,13 @@ impl ScriptControls {
     /// simulator's ScriptControlChange for that capture can arrive: the
     /// count of Up holders at that moment is the other scripts'.
     pub fn set_own_capture(&mut self, requested: bool) {
-        if requested && !self.own_capture {
+        // Only the simulator's messages change what is known of the holders:
+        // a request that ends and starts again before the bridge let go (it
+        // drops a superseded release by its sequence number) keeps the
+        // bridge's counted hold. Without a request nothing more is awaited.
+        if requested && !self.own_capture && self.own_up != OwnUp::Counted {
             self.own_up = if self.taken[UP_BIT] == 0 { OwnUp::Awaited } else { OwnUp::Unknown };
-        } else if !requested {
+        } else if !requested && self.own_up == OwnUp::Awaited {
             self.own_up = OwnUp::Unknown;
         }
         self.own_capture = requested;
@@ -421,6 +425,30 @@ mod tests {
         assert!(c.up_grabbed_by_scripts(true), "the vehicle still holds Up");
         c.apply(true, BRIDGE, false);
         assert!(c.up_grabbed_by_scripts(true));
+    }
+
+    /// The request ends and starts again before the bridge lets go (it drops
+    /// the superseded release): the bridge's counted hold stays its own.
+    /// Only a control change from the simulator makes it a script's (#3827).
+    #[test]
+    fn a_request_toggled_before_the_bridge_lets_go_keeps_its_hold() {
+        let mut c = ScriptControls::default();
+        c.set_own_capture(true);
+        c.apply(true, BRIDGE, false);
+        c.set_own_capture(false);
+        assert!(c.up_grabbed_by_scripts(false), "no capture confirmed: Firestorm's upGrabbed");
+        c.set_own_capture(true);
+        assert!(!c.up_grabbed_by_scripts(true), "still the bridge's own");
+        // a script's take meanwhile makes every holder a script's
+        c.apply(true, VEHICLE, false);
+        assert!(c.up_grabbed_by_scripts(true));
+        // a take while nothing is asked is never awaited
+        let mut c = ScriptControls::default();
+        c.set_own_capture(true);
+        c.set_own_capture(false);
+        c.apply(true, BRIDGE, false);
+        c.set_own_capture(true);
+        assert!(c.up_grabbed_by_scripts(true), "taken before the request: a script's");
     }
 
     /// The bridge's take alone: its hold is left out while its capture is
