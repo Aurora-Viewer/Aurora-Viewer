@@ -4,7 +4,7 @@
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   newview/llchathistory.cpp, newview/llchathistory.h, llui/llconsole.cpp,
 //   llui/llconsole.h, newview/llfloaterpreference.cpp,
-//   newview/llfloaterpreference.h
+//   newview/llfloaterpreference.h, newview/lltranslate.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Holy Gavenkrantz (FS:HG, moderator name and text styles),
@@ -17,7 +17,8 @@
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (timestamp options)
-//   newview/skins/default/xui/en/panel_preferences_general.xml
+//   newview/skins/default/xui/en/panel_preferences_general.xml,
+//   newview/skins/default/xui/en/floater_translation_settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Arrehn Oberlander (sit when away)
