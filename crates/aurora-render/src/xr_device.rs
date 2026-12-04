@@ -16,9 +16,6 @@ pub(crate) struct Graphics {
     /// The instance carries the DLSS extensions (a build with DLSS whose
     /// files are set up, dlss.rs): the device is then asked for DLSS's too.
     with_dlss: bool,
-    /// The instance was made through Streamline's interposer (Windows,
-    /// dlss.rs `xr_entry`), which then attaches to the device made on it.
-    through_interposer: bool,
 }
 /// The OpenXR loader: built in on Windows (the `static` feature), the
 /// distribution's on Linux, which its runtimes install.
@@ -111,7 +108,6 @@ impl Graphics {
         let interposer = crate::dlss::xr_entry();
         #[cfg(not(windows))]
         let interposer: Option<ash::Entry> = None;
-        let through_interposer = interposer.is_some();
         let vk_entry = match interposer {
             Some(entry) => entry,
             // SAFETY: ash loads the system Vulkan loader; all handles below belong to it.
@@ -189,7 +185,6 @@ impl Graphics {
             raw_instance,
             physical,
             with_dlss,
-            through_interposer,
         })
     }
     pub fn open(&self, adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
@@ -200,7 +195,6 @@ impl Graphics {
             raw_instance,
             physical,
             with_dlss,
-            through_interposer,
             ..
         } = self;
         // the device opened for DLSS before is forgotten, whatever happens
@@ -289,7 +283,7 @@ impl Graphics {
             )?
         };
         let result = unsafe { adapter.create_device_from_hal::<hal::api::Vulkan>(hd, descriptor)? };
-        crate::dlss::opened_for_xr(adapter, &result.0, with_dlss, *through_interposer);
+        crate::dlss::opened_for_xr(adapter, &result.0, with_dlss);
         Ok(result)
     }
 }
