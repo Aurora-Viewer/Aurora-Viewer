@@ -127,6 +127,11 @@ pub struct Inventory {
     /// The folder each entry of the Trash came from (`trash_origins`),
     /// loaded for the account at login.
     pub trash_origins: trash_origins::TrashOrigins,
+    /// The user names of the residents keyed calling cards name, once known
+    /// (`name_calling_cards`): a card read again takes its name at once.
+    pub(crate) card_names: HashMap<Uuid, String>,
+    /// Keyed calling cards waiting for their resident's name.
+    pub(crate) cards_to_name: HashSet<Uuid>,
 }
 
 /// Failed read results before the automatic producer's retry budget ends.
@@ -556,7 +561,7 @@ impl Inventory {
             self.gave_up_at.remove(&it.id);
             self.give_up_rounds.remove(&it.id);
             self.preserve_favorite(&mut it);
-            calling_card_target(&mut it);
+            calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
             if !it.parent.is_nil() && self.repaired_parents.get(&it.id).is_some_and(|parent| *parent != it.parent) {
                 self.repaired_parents.remove(&it.id);
                 self.pending_parent_repairs.remove(&it.id);
@@ -580,6 +585,52 @@ impl Inventory {
             }
             self.items.insert(it.id, it);
         }
+    }
+
+    /// The calling cards waiting for their resident's name get it once
+    /// `user_name` knows it (LLAvatarNameCache::get, then
+    /// LLViewerInventoryItem::onCallingCardNameLookup,
+    /// indra/newview/llviewerinventory.cpp: `rename(getUserName())`), in our
+    /// copy only, and take their sorted place again. `user_name` may queue
+    /// the lookup of a name it does not know yet. Returns whether a card
+    /// was renamed.
+    pub fn name_calling_cards(&mut self, user_name: impl Fn(Uuid) -> Option<String>) -> bool {
+        if self.cards_to_name.is_empty() {
+            return false;
+        }
+        let mut renamed = false;
+        for id in std::mem::take(&mut self.cards_to_name) {
+            let Some(target) = self.items.get(&id).and_then(calling_card_key) else {
+                continue;
+            };
+            let Some(name) = user_name(target).filter(|n| !n.is_empty()) else {
+                self.cards_to_name.insert(id);
+                continue;
+            };
+            self.card_names.insert(target, name.clone());
+            let Some(item) = self.items.get_mut(&id) else { continue };
+            if item.name == name {
+                continue;
+            }
+            item.name = name;
+            // `sort_children`'s order
+            let (parent, key) = (item.parent, crate::natural_order::key(&item.name));
+            let items = &self.items;
+            if let Some(f) = self.folders.get_mut(&parent)
+                && let Some(at) = f.items.iter().position(|other| *other == id)
+            {
+                f.items.remove(at);
+                let at = f
+                    .items
+                    .partition_point(|other| items.get(other).is_some_and(|o| crate::natural_order::key(&o.name) <= key));
+                f.items.insert(at, id);
+            }
+            renamed = true;
+        }
+        if renamed {
+            self.generation += 1;
+        }
+        renamed
     }
 
     /// A BulkUpdateInventory (a delivery, a gift, an unpack): applied like
@@ -612,7 +663,7 @@ impl Inventory {
             self.preserve_favorite(item);
             // before the comparison below: a card's record is otherwise
             // always "changed"
-            calling_card_target(item);
+            calling_card_target(item, &self.card_names, &mut self.cards_to_name);
         }
         let mut changed = HashSet::new();
         // Folders whose subfolders changed, sorted again below; moved items
@@ -1029,7 +1080,7 @@ impl Inventory {
             let mut listed = Vec::with_capacity(c.items.len());
             for mut it in c.items {
                 // caches written before the cards' target was read
-                calling_card_target(&mut it);
+                calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
                 if !self.items.contains_key(&it.id) {
                     listed.push(it.id);
                     self.items.insert(it.id, it);
@@ -1065,14 +1116,27 @@ impl Inventory {
 /// by key in its description. That key becomes the card's creator, which
 /// every calling card action reads: without it, opening the card showed our
 /// own profile. The friendship cards made by the server have no key there.
-fn calling_card_target(item: &mut InvItem) {
-    // LLUUID::set accepts the 36-character hyphenated form
-    if item.asset_type == 2
-        && item.desc.len() == 36
-        && let Ok(id) = Uuid::try_parse(&item.desc)
-    {
-        item.creator = id;
+/// The card is also renamed to the resident's user name, here and only
+/// here (never sent): at once with the name last given to a card of theirs
+/// (`names`), and by `Inventory::name_calling_cards` from the name cache
+/// (`pending`), as LLViewerInventoryItem::onCallingCardNameLookup does. Such a card can
+/// arrive with no name at all (#3473).
+fn calling_card_target(item: &mut InvItem, names: &HashMap<Uuid, String>, pending: &mut HashSet<Uuid>) {
+    let Some(id) = calling_card_key(item) else { return };
+    item.creator = id;
+    if let Some(name) = names.get(&id) {
+        item.name = name.clone();
     }
+    // asked again of the name cache, which may know a newer name
+    pending.insert(item.id);
+}
+
+/// The resident a calling card names by key in its description.
+fn calling_card_key(item: &InvItem) -> Option<Uuid> {
+    // LLUUID::set accepts the 36-character hyphenated form
+    (item.asset_type == 2 && item.desc.len() == 36)
+        .then(|| Uuid::try_parse(&item.desc).ok())
+        .flatten()
 }
 
 /// One folder of the cache file: the version it was saved at and its items,
