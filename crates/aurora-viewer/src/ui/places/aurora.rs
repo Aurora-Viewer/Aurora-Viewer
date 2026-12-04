@@ -2442,10 +2442,6 @@ mod tests {
             }]);
         }
         let cat = model::catalog(&world.inventory, &world.landmarks, &world.map, &[], false);
-        let env = Env {
-            sort: PlacesSort::default(),
-            favorites: &[],
-        };
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let mut places = PlacesUi {
@@ -2465,7 +2461,7 @@ mod tests {
                 },
                 |ui| {
                     ids = [111, 126, 150].map(|n| ui.make_persistent_id(("places-folder", id(n))));
-                    places.rail(ui, &p, &world, &cat, &env);
+                    places.rail(ui, &p, &world, &cat);
                 },
             );
             output.textures_delta.clear();
