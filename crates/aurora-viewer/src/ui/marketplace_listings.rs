@@ -347,7 +347,7 @@ impl ListingsUi {
             super::widgets::open_floater(ctx, WINDOW, &mut self.open);
         }
         panel.begin();
-        self.expanded.extend(panel.reveal());
+        self.expanded.extend(panel.take_reveal());
         let work = super::layout::work_area(ctx);
         let size = DEFAULT_SIZE.min(work.size() - Vec2::splat(2.0 * super::layout::GAP)).max(MIN_SIZE);
         let default = Rect::from_min_size((work.center() - size * 0.5).round(), size);
@@ -447,6 +447,7 @@ impl ListingsUi {
             widgets::tabs(ui, p, &mut self.tab, &labels);
             ui.add_space(6.0);
             let count = self.listings_tree(ui, p, icons, inv, worn, root, panel, actions);
+            panel.drop_hidden_reveal();
             self.footer(ui, p, inv, worn, root, home, panel, count, actions);
             return;
         }
@@ -593,6 +594,10 @@ impl ListingsUi {
                 panel.state.selected = Some(id);
                 panel.state.selection.clear();
                 panel.state.selection.insert(id);
+                // its name opens for editing once it exists, as Firestorm's
+                // setNeedsAutoRename after createNewCategory here; a paste or
+                // a drop into the listings never does (#5375)
+                panel.state.new_folders.insert(id);
             }
             // onAuditButtonClicked: the whole listings, nothing changed
             if widgets::icon_button(ui, p, "clipboard-text-filled", aurora_i18n::tr!("marketplace-listings-audit"), true) {
@@ -668,6 +673,7 @@ impl ListingsUi {
             })
             .inner;
         if !renaming {
+            panel.scroll_revealed(ui, id, &response);
             panel.drag_source(ui, id, true, &response);
             panel.interact(ui, inv, id, &response);
             if response.double_clicked() {
@@ -1212,6 +1218,52 @@ mod tests {
             ui.data.apply(inv, root, &request, reply, std::time::Instant::now());
         }
         ui
+    }
+
+    /// A listing revealed (pasted) waits for a frame that draws the tree:
+    /// kept while the listings load, dropped once the tree is drawn without
+    /// its row (another tab), so the list does not jump to it later.
+    #[test]
+    fn a_revealed_listing_waits_for_the_tree_and_is_dropped_off_its_tab() {
+        let mut inv = demo_inventory();
+        let mut loading = ListingsUi::default();
+        let ctx = egui::Context::default();
+        loading.open(&ctx);
+        let mut listed_tab = merchant(&inv);
+        listed_tab.tab = TABS.iter().position(|t| *t == Tab::Listed).expect("Listed tab");
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::load(&ctx, None);
+        let mut prefs = super::super::inventory::InventoryPreferences::default();
+        let facts = super::super::inventory::Facts::default();
+        let mut state = super::super::inventory::InventoryUi::default();
+        state.show_created(&inv, demo::LANTERN);
+        let mut frame = |listings: &mut ListingsUi, state: &mut super::super::inventory::InventoryUi| {
+            let mut panel = Panel {
+                state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                listings.show(ui.ctx(), &p, &icons, &mut inv, &HashSet::new(), None, &mut panel);
+            }));
+            // the reveal left, and whether the lantern's row was drawn
+            (panel.revealed(), panel.drew(demo::LANTERN))
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                frame(&mut loading, &mut state),
+                (Some(demo::LANTERN), false),
+                "kept while the listings load"
+            );
+        }
+        // the lantern was never associated: not on the Listed tab, so not
+        // drawn (not scrolled to), and its reveal dropped
+        assert_eq!(frame(&mut listed_tab, &mut state), (None, false), "dropped off its tab");
     }
 
     #[test]

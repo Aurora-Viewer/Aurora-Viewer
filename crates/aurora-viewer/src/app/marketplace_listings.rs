@@ -171,6 +171,7 @@ impl App {
 
     pub(super) fn show_marketplace_listings(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         if !self.listings_ui.open {
+            self.inventory_ui.forget_listings_reveal();
             return;
         }
         let worn = self.worn_items();

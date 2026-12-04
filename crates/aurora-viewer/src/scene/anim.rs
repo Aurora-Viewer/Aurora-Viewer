@@ -2322,7 +2322,7 @@ impl AnimStreamer {
                 let path = crate::cache::path(&self.cache_dir, "anim", &id, "anim");
                 let tx = self.tx.clone();
                 let rig = rig.clone();
-                jobs.spawn(move || {
+                jobs.kept().spawn(move || {
                     // (a failed parse counts as a failure: retried later)
                     let a = super::jobs::caught(|| {
                         let a = aurora_assets::anim::parse_animation_with_constraints(&d).ok();

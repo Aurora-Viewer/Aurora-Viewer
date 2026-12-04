@@ -9,6 +9,9 @@
 //   newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llinventorypanel.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -337,7 +340,10 @@ impl BuildTool {
     }
 
     /// A picker choice (OK, or a live one) with the inventory item behind it:
-    /// the item's rules first (`admit_item`), once per choice.
+    /// the item's rules first, once per choice. The picker's own filter
+    /// (`texture_drop::picker_takes`), checked again here: a greyed-out row
+    /// is never applied, whichever way it was chosen (Firestorm's
+    /// list cannot select it). Then `admit_item`.
     fn apply_choice(&mut self, world: &mut World, env: &mut Env, id: Uuid, item: Option<Uuid>) {
         if let Some(item) = item
             && let Some(session) = &self.ui.texture_edit
@@ -345,6 +351,13 @@ impl BuildTool {
         {
             let target = session.target;
             let sel = session.resolve(self, world);
+            if !super::texture::texture_drop::picker_takes(world, &sel, target, item) {
+                world.system_notice(
+                    aurora_i18n::tr!("build-ui-texture-drop-restricted"),
+                    crate::world::notice_topics::Topic::Items,
+                );
+                return;
+            }
             if let Err(text) = self.admit_item(world, item, &admit_targets(target, &sel)) {
                 world.system_notice(text, crate::world::notice_topics::Topic::Items);
                 return;
@@ -1023,6 +1036,147 @@ mod tests {
                         assert_eq!(texture(world, idx, 0), texture_before);
                     }
                 }
+            });
+        }
+    }
+
+    /// The fixture's prims with a base material on face 0 and the maps 400
+    /// and 401 in its override, on objects the agent owns and does not sell
+    /// (their contents listed), and one inventory texture of the map 400
+    /// with `owner_mask`.
+    fn pbr_map_faces(world: &mut World, tool: &mut BuildTool, prims: &[usize], owner_mask: u32) -> Uuid {
+        use crate::world::inventory::actions;
+        let (root, item) = (Uuid::from_u128(10), Uuid::from_u128(11));
+        world.inventory.root = root;
+        world.inventory.folders.insert(
+            root,
+            Folder {
+                info: InvFolder {
+                    id: root,
+                    name: "Textures".into(),
+                    ..Default::default()
+                },
+                children: vec![],
+                items: vec![item],
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        world.inventory.items.insert(
+            item,
+            InvItem {
+                id: item,
+                parent: root,
+                asset_id: Uuid::from_u128(400),
+                inv_type: 0,
+                name: "A map".into(),
+                owner: world.agent_id,
+                base_mask: actions::FULL,
+                owner_mask,
+                ..Default::default()
+            },
+        );
+        for (n, &idx) in prims.iter().enumerate() {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+            o.extra.render_materials.push((0, Uuid::from_u128(300 + n as u128)));
+            let (key, object) = (o.key, o.full_id);
+            world.gltf_overrides.insert(
+                key,
+                Arc::from(vec![(
+                    0,
+                    PbrOverride {
+                        textures: [Uuid::from_u128(400 + n as u128); 4],
+                        ..Default::default()
+                    },
+                )]),
+            );
+            tool.props.insert(
+                object,
+                aurora_net::build::ObjectProps {
+                    object_id: object,
+                    full: true,
+                    ..Default::default()
+                },
+            );
+            tool.contents_ready(world, idx);
+            tool.on_task_inventory(world, object, Some(1), Vec::new());
+        }
+        item
+    }
+
+    #[test]
+    fn a_pbr_map_picker_on_faces_that_differ_never_confirms_a_greyed_out_map() {
+        // FSPanelFace::postBuild filters the PBR map swatches to copy and
+        // transfer, and LLInventoryPanel::setSelectionByID selects only an
+        // item that passes that filter: the picker opened on faces whose maps
+        // differ stays tentative, OK off, while the first face's map is held
+        // only by an item the filter greys out.
+        use crate::world::inventory::actions;
+        let (copy, modify, transfer) = (actions::COPY, actions::MODIFY, actions::TRANSFER);
+        for (owner_mask, taken) in [
+            (actions::FULL, true),
+            (copy | transfer, true),
+            (copy | modify, false),
+            (modify | transfer, false),
+        ] {
+            fixture(|world, tool, env, prims| {
+                let item = pbr_map_faces(world, tool, prims, owner_mask);
+                let map = Uuid::from_u128(400);
+                let ctx = egui::Context::default();
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let before: Vec<_> = prims.iter().map(|&idx| BuildTool::gltf_override(world, idx, 0)).collect();
+                assert_ne!(before[0], before[1]);
+                open_from_swatch(tool, PickTarget::PbrMap(0), map);
+                let positions = settle(&ctx, tool, world, env, 0.0);
+                assert_eq!(tool.ui.picker.tentative(), !taken, "mask {owner_mask:#x}");
+                click(&ctx, tool, world, env, 1.0, positions[aurora_i18n::tr!("common-ok")]);
+                if taken {
+                    assert!(!tool.ui.picker.open, "mask {owner_mask:#x}: OK takes the highlighted map");
+                    for &idx in prims {
+                        assert_eq!(BuildTool::gltf_override(world, idx, 0).textures[0], map);
+                    }
+                } else {
+                    assert!(tool.ui.picker.open, "mask {owner_mask:#x}: OK is greyed out");
+                    for (&idx, over) in prims.iter().zip(&before) {
+                        assert_eq!(&BuildTool::gltf_override(world, idx, 0), over, "mask {owner_mask:#x}");
+                    }
+                    assert!(world.inventory.items.contains_key(&item));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_picker_choice_is_checked_again_with_the_picker_filter() {
+        // Whichever way a picker choice was made, the item behind it goes on
+        // the faces only if the picker would take it (`picker_takes`): one
+        // rule for the greyed-out rows and for what is applied.
+        use crate::world::inventory::actions;
+        let (copy, modify, transfer) = (actions::COPY, actions::MODIFY, actions::TRANSFER);
+        for (owner_mask, taken) in [
+            (actions::FULL, true),
+            (copy | transfer, true),
+            (copy | modify, false),
+            (modify | transfer, false),
+        ] {
+            fixture(|world, tool, env, prims| {
+                let item = pbr_map_faces(world, tool, prims, owner_mask);
+                let map = Uuid::from_u128(400);
+                // one object, map 401: a no-copy item could go on it
+                let idx = prims[1];
+                tool.selection = vec![world.objects.get(idx).unwrap().key];
+                open(tool, world, env, PickTarget::PbrMap(0));
+                let before = BuildTool::gltf_override(world, idx, 0);
+                tool.apply_choice(world, env, map, Some(item));
+                let after = BuildTool::gltf_override(world, idx, 0);
+                if taken {
+                    assert_eq!(after.textures[0], map, "mask {owner_mask:#x}");
+                } else {
+                    assert_eq!(after, before, "mask {owner_mask:#x}: the map stays");
+                    assert!(world.inventory.items.contains_key(&item), "mask {owner_mask:#x}: the item stays");
+                }
+                tool.dismiss_texture_picker();
             });
         }
     }

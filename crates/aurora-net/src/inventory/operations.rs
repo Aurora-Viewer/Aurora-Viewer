@@ -1275,8 +1275,7 @@ async fn upload_content(http: &reqwest::Client, cap: &str, body: &Llsd, data: Ve
             value0 = format!("{}", response.status().as_u16())
         ));
     }
-    let bytes = response
-        .bytes()
+    let bytes = crate::http_body::read(response, crate::http_body::SMALL_REPLY)
         .await
         .map_err(|_| aurora_i18n::tr!("common-interrupted-response").to_owned())?;
     let ack = aurora_llsd::from_xml(&bytes).map_err(|_| aurora_i18n::tr!("inventory-operations-unreadable-response").to_owned())?;

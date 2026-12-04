@@ -84,10 +84,14 @@ pub(crate) struct Restaging {
 }
 
 impl Restaging {
-    pub fn start(mut images: Vec<PreparedImage>, pool: Arc<StagingPool>) -> Self {
+    /// On a job of `jobs`, which the quit waits for before it drops the
+    /// renderer (`Jobs::finish_for_exit`): the job holds the staging memory.
+    /// Not started once the quit has drawn its last frame
+    /// (`Jobs::run_skipped_at_quit`): `done` then gives nothing staged.
+    pub fn start(mut images: Vec<PreparedImage>, pool: Arc<StagingPool>, jobs: &crate::scene::jobs::Jobs) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let weak = Arc::downgrade(&pool);
-        rayon::spawn(move || {
+        jobs.run_skipped_at_quit(move || {
             let mut done = HashMap::new();
             restage(&mut images, Some(&pool), &mut done);
             let _ = tx.send(done);
