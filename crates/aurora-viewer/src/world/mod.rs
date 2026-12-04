@@ -56,7 +56,8 @@
 //   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
 //   newview/llstatusbar.h, newview/llteleporthistory.cpp,
 //   newview/llteleporthistory.h, newview/llteleporthistorystorage.cpp,
-//   newview/llteleporthistorystorage.h, newview/lltexturectrl.cpp,
+//   newview/llteleporthistorystorage.h,
+//   llmessage/lltemplatemessagebuilder.cpp, newview/lltexturectrl.cpp,
 //   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
 //   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
 //   llui/llurlregistry.cpp, llui/llurlregistry.h, newview/llviewerchat.cpp,
@@ -555,6 +556,28 @@ pub fn object_speaker_name(name: String, mark: bool) -> String {
         true if mark => aurora_i18n::tr!("world-chat-unnamed-object").to_owned(),
         true => String::new(),
     }
+}
+
+/// The bytes of a teleport offer's text StartLure's Message can carry: a
+/// Variable 1 field, of which the Legacy Viewer's message builder keeps 254
+/// bytes and their NUL (LLTemplateMessageBuilder::addData,
+/// indra/llmessage/lltemplatemessagebuilder.cpp).
+const LURE_MESSAGE_BYTES: usize = 254;
+
+/// A teleport offer's text as it leaves: within [`LURE_MESSAGE_BYTES`], cut
+/// at a character boundary (the Legacy Viewer cuts the bytes wherever they
+/// fall), so that what leaves is what the Chat Service keeps and what its
+/// capture holds (#4891): an invitation of multibyte characters with our
+/// SLURL overruns it well within the window's 178 characters.
+fn lure_message(mut message: String) -> String {
+    if message.len() > LURE_MESSAGE_BYTES {
+        let mut end = LURE_MESSAGE_BYTES;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+    }
+    message
 }
 
 /// Whether a nearby line makes its speaker the last one heard: a resident
@@ -1104,6 +1127,10 @@ pub struct World {
     /// An object with an empty name speaks as "(no name)" (FSMarkObjects,
     /// from the settings; `object_speaker_name`).
     pub mark_unnamed_objects: bool,
+    /// Preferences › Chat's "Show usernames in chat" turned off
+    /// (`AURORA_CHAT_USERNAMES` for a launch), from the settings: the names
+    /// chat paints outside the message headers go through `chat_name`.
+    pub chat_hide_usernames: bool,
     /// Objects' "returned to your inventory" messages dropped
     /// (FSDisableReturnObjectNotification, from the settings).
     pub hide_object_returns: bool,
@@ -1459,6 +1486,7 @@ impl World {
             fly_after_teleport: false,
             show_back_slurl: true,
             mark_unnamed_objects: false,
+            chat_hide_usernames: false,
             hide_object_returns: false,
             render_exceptions: Default::default(),
             tp_back_slurl: None,
@@ -5732,7 +5760,7 @@ impl World {
         // (LLUrlRegistry::containsAgentMention)
         if matches!(kind, ChatKind::Local(_)) && crate::ui::chat::mentions(&c.message, &self.agent_id) {
             let notice = attention::Notice {
-                title: from.clone(),
+                title: self.chat_name(&c.source_id, &from).into_owned(),
                 body: c.message.clone(),
                 open: attention::Open::NearbyChat,
             };
@@ -5847,9 +5875,12 @@ impl World {
             return;
         }
         // processNewMessage: every dialog, before it is handled
+        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
         if !self.omnifilter_im(&mut im) {
             return;
         }
+        // an offer's service copy keeps the body a rule replaced (#4891)
+        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -7030,6 +7061,21 @@ impl World {
             .or_else(|| self.social.names.get(id).cloned())
     }
 
+    /// A resident's complete name `from` as chat shows it: the display name
+    /// alone while Preferences › Chat hides usernames
+    /// (`AvatarNames::without_username`), in the lines and cards over the
+    /// world, the cards of a conversation and the alerts of its lines.
+    pub fn chat_name<'a>(&self, id: &Uuid, from: &'a str) -> std::borrow::Cow<'a, str> {
+        match self
+            .chat_hide_usernames
+            .then(|| self.social.avatar_names.without_username(id, from))
+            .flatten()
+        {
+            Some(name) => std::borrow::Cow::Owned(name),
+            None => std::borrow::Cow::Borrowed(from),
+        }
+    }
+
     pub fn region_name(&self) -> String {
         self.main().map(|r| r.name.clone()).unwrap_or_default()
     }
@@ -7170,10 +7216,21 @@ impl World {
     /// invitee, and the TeleportOfferSent notice of each.
     pub fn offer_teleport(&mut self, to: Vec<Uuid>, message: &str) -> aurora_net::NetCommand {
         let message = format!("{message}\r\n{}", crate::slurl::make(&self.region_name(), self.agent.position));
-        for id in &to {
-            self.teleport_offer_sent(*id);
+        let message = lure_message(message);
+        let offer = aurora_net::NetCommand::OfferTeleport { to, message };
+        // the body the service keeps, as it leaves (`App::send` lets RLVa
+        // hide it): the copy of each invitee pairs with their notice (#4891)
+        let mut sent = offer.clone();
+        self.rlva_filter_lure(&mut sent);
+        let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
+            return offer;
+        };
+        for id in to {
+            let context = self.direct_outgoing_context(id);
+            self.teleport_offer_sent(id);
+            self.direct_offer_sent(id, context, &body);
         }
-        aurora_net::NetCommand::OfferTeleport { to, message }
+        offer
     }
 
     /// A teleport offer went out (send_lures, llviewermessage.cpp): the

@@ -177,6 +177,7 @@ impl App {
     fn forget_gpu_scene(&mut self, old: &mut Renderer) {
         self.scene.forget_gpu(old);
         self.blender_live.forget_gpu();
+        self.director_cards_forget_gpu();
         self.probes.reset();
         self.forget_gpu_requests();
     }

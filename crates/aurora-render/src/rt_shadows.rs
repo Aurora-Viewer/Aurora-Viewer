@@ -2234,10 +2234,9 @@ pub(crate) struct ReflectTargets {
     fed: wgpu::TextureView,
 }
 
-/// The traced point lights' choices and share (two of each: one read while
-/// the other is written), and the sun's mask before the share joins it.
+/// The traced point lights' share (two: one read while the other is
+/// written), and the sun's mask before the share joins it.
 pub(crate) struct LightTargets {
-    choice: [wgpu::TextureView; 2],
     share: [wgpu::TextureView; 2],
     /// The share's denoiser guide, beside it (rt_denoise.wgsl).
     guide: [wgpu::TextureView; 2],
@@ -2260,7 +2259,6 @@ pub(crate) struct LightTargets {
     glass: [wgpu::TextureView; 2],
 }
 
-const CHOICE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -2323,7 +2321,7 @@ struct Lights {
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     denoise: Denoise,
-    /// Last frame's lights: the same list keeps last frame's choices.
+    /// The lights listed this frame (the timer's log counts them).
     listed: Vec<TracedLightU>,
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
@@ -2428,7 +2426,8 @@ struct Denoise {
     /// The variance under which a pixel is left as it is.
     floor: f32,
     /// The à-trous passes `encode` runs, of [`ATROUS_PASSES`]: the lamps'
-    /// take fewer at a lower ray tracing quality ([`LampQuality`]).
+    /// take their ray tracing quality's ([`LampQuality`]), all of them at
+    /// every level today.
     passes: usize,
     /// What says it still runs when Ray Reconstruction takes the traced
     /// passes undenoised (`set_raw`): `KEEP_GI`, `KEEP_REFLECTIONS` or
@@ -3750,7 +3749,6 @@ impl Targets {
             // (the passes bind a tint whether they keep one or not)
             let tint = |label: &'static str| sized(label, SHARE_FORMAT, if options.lights { size } else { (1, 1) });
             LightTargets {
-                choice: [view("rt light choices", CHOICE_FORMAT), view("rt light choices", CHOICE_FORMAT)],
                 share: [view("rt light share", SHARE_FORMAT), view("rt light share", SHARE_FORMAT)],
                 guide: [view("rt light guide", GUIDE_FORMAT), view("rt light guide", GUIDE_FORMAT)],
                 ping: [view("rt light denoise", DENOISE_FORMAT), view("rt light denoise", DENOISE_FORMAT)],
@@ -4783,9 +4781,8 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// the temporal history stays, as RR alone left a static of single bright
 /// samples in dim interiors with many lights on the grid, though in
 /// demo it took away the history's blotches. Forced for a comparison by
-/// `AURORA_RT_RAW`: `1` both skipped (ReSTIR's reuse of last frame's light
-/// choices stays: it draws the samples, it does not average them),
-/// `spatial` the à-trous filter only, `0` neither, even under RR.
+/// `AURORA_RT_RAW`: `1` both skipped, `spatial` the à-trous filter only,
+/// `0` neither, even under RR.
 ///
 /// GI's à-trous filter stays under RR unless forced: its half-size rays,
 /// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
@@ -5291,11 +5288,9 @@ impl Lights {
                 uniform_entry::<LightsU>(),
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 lights_entry,
-                texture_entry(3, unfiltered),
                 tlas_entry(5),
                 tlas_entry(6),
                 texture_entry(12, unfiltered),
-                texture_entry(13, unfiltered),
                 storage_texture_entry(15, MID_FORMAT),
             ],
         });
@@ -5317,7 +5312,6 @@ impl Lights {
                 uniform_entry::<LightsU>(),
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 lights_entry,
-                storage_texture_entry(4, CHOICE_FORMAT),
                 texture_entry(7, unfiltered),
                 storage_texture_entry(8, SHARE_FORMAT),
                 texture_entry(10, unfiltered),
@@ -5418,16 +5412,14 @@ fn emitter_key(source_id: u32) -> f32 {
 
 /// The lamps' part of a ray tracing quality, which trades their shadows'
 /// noise for time (RtTuning's `lamps` and `lamp_*`): how many lights cast
-/// traced shadows ([`traced_count`]), the lights a pixel weighs to draw
-/// the one it traces (rt_lights.wgsl `candidates`), the neighbours whose
-/// samples it reuses (`neighbours`), and the denoiser's à-trous passes
+/// traced shadows ([`traced_count`]), the neighbours whose samples a pixel
+/// reuses (`neighbours`), and the denoiser's à-trous passes
 /// over their share ([`Denoise::passes`]). Each ray tracing quality keeps
 /// every lamp's shadow on: one ray a pixel, at its full resolution.
 /// [`LampQuality::HIGH`] is the pass as it was before the qualities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LampQuality {
     pub lamps: u32,
-    pub candidates: u32,
     pub reuse: u32,
     pub denoise: u32,
 }
@@ -5435,28 +5427,30 @@ pub struct LampQuality {
 impl LampQuality {
     pub const HIGH: Self = Self {
         lamps: 64,
-        candidates: 8,
         reuse: 4,
         denoise: 4,
     };
+    /// Medium and Low filter with High's passes: two reach 3 pixels each
+    /// way and three 7, and what the history leaves on a surface under
+    /// several lamps is wider, so it crawled from frame to frame on floors
+    /// and on avatars' skin, more so under DLSS Ray Reconstruction (grid
+    /// report, 2026-12-02). They save on the lamps traced and on the
+    /// neighbours reused.
     pub const MEDIUM: Self = Self {
         lamps: 16,
-        candidates: 4,
         reuse: 3,
-        denoise: 3,
+        denoise: 4,
     };
     pub const LOW: Self = Self {
         lamps: 8,
-        candidates: 2,
         reuse: 2,
-        denoise: 2,
+        denoise: 4,
     };
 
     /// What `tuning` asks for, within what the passes do.
     pub fn of(tuning: crate::RtTuning) -> Self {
         Self {
             lamps: traced_count(tuning) as u32,
-            candidates: tuning.lamp_candidates.clamp(1, Self::HIGH.candidates),
             reuse: tuning.lamp_reuse.min(Self::HIGH.reuse),
             denoise: tuning.lamp_denoise.clamp(1, ATROUS_PASSES as u32),
         }
@@ -5466,7 +5460,6 @@ impl LampQuality {
     pub fn apply(self, tuning: crate::RtTuning) -> crate::RtTuning {
         crate::RtTuning {
             lamps: self.lamps,
-            lamp_candidates: self.candidates,
             lamp_reuse: self.reuse,
             lamp_denoise: self.denoise,
             ..tuning
@@ -5679,7 +5672,6 @@ impl RtShadows {
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
         let listed = if l.points { lamps } else { Vec::new() };
-        let same_lights = listed == l.listed;
         l.listed = listed;
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
@@ -5701,11 +5693,7 @@ impl RtShadows {
                 l.listed.len() as f32,
                 if self.posed_live { 1.0 } else { 0.0 },
                 (l.frame % (1 << 20)) as f32,
-                match (valid, same_lights) {
-                    (false, _) => 0.0,
-                    (true, false) => 1.0,
-                    (true, true) => 3.0,
-                },
+                if valid { 1.0 } else { 0.0 },
             ],
             changed: changed.places,
             changes: [changed.count as f32, 0.0, changed.flags()[2], 0.0],
@@ -5719,8 +5707,8 @@ impl RtShadows {
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
             tuning: {
-                let q = LampQuality::of(tuning);
-                [tuning.lamp_softness.max(0.0), q.candidates as f32, q.reuse as f32, 0.0]
+                // (y: unused)
+                [tuning.lamp_softness.max(0.0), 0.0, LampQuality::of(tuning).reuse as f32, 0.0]
             },
             sun: self.sun.light,
             history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
@@ -5774,7 +5762,6 @@ impl RtShadows {
                     binding: 2,
                     resource: self.lamps.as_entire_binding(),
                 },
-                view(3, &lt.choice[read]),
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::AccelerationStructure(tlas),
@@ -5785,7 +5772,6 @@ impl RtShadows {
                     resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
                 },
                 view(12, motion),
-                view(13, &lt.guide[read]),
                 view(15, &lt.mid),
             ],
         });
@@ -5799,7 +5785,6 @@ impl RtShadows {
                     binding: 2,
                     resource: self.lamps.as_entire_binding(),
                 },
-                view(4, &lt.choice[write]),
                 view(7, &lt.share[read]),
                 view(8, &lt.share[write]),
                 view(10, &lt.sun),
@@ -8404,21 +8389,23 @@ mod tests {
     }
 
     /// High is the lamps' pass as it was: the defaults, and the shader's
-    /// most; Medium and Low cost less at every knob and keep a ray a
-    /// pixel; what a setting asks is kept within what the passes do.
+    /// most; Medium and Low trace fewer lamps and reuse fewer neighbours,
+    /// filter with High's passes (fewer let the lamps' noise crawl), and
+    /// keep a ray a pixel; what a setting asks is kept within what the
+    /// passes do.
     #[test]
     fn rt_shadows_the_lamps_quality_tiers() {
         let default = crate::RtTuning::default();
         assert_eq!(LampQuality::of(default), LampQuality::HIGH);
         assert_eq!(LampQuality::HIGH.apply(default), default);
         let lights = include_str!("shaders/rt_lights.wgsl");
-        assert!(lights.contains(&format!("const CANDIDATES: u32 = {}u;", LampQuality::HIGH.candidates)));
         assert!(lights.contains(&format!("const NEIGHBOURS: u32 = {}u;", LampQuality::HIGH.reuse)));
         assert_eq!(LampQuality::HIGH.denoise as usize, ATROUS_PASSES);
         assert_eq!(LampQuality::HIGH.lamps as usize, MAX_TRACED_LIGHTS);
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
-            assert!(worse.lamps < better.lamps && worse.candidates < better.candidates, "{worse:?}");
-            assert!(worse.reuse < better.reuse && worse.denoise < better.denoise, "{worse:?}");
+            assert!(worse.lamps < better.lamps, "{worse:?}");
+            assert!(worse.reuse < better.reuse, "{worse:?}");
+            assert_eq!(worse.denoise, LampQuality::HIGH.denoise, "{worse:?}");
             assert_eq!(LampQuality::of(worse.apply(default)), worse);
         }
         // AURORA_RT_LAMPS's names
@@ -8429,13 +8416,12 @@ mod tests {
         assert_eq!(LampQuality::named("ultra"), None);
         let asked = crate::RtTuning {
             lamps: 0,
-            lamp_candidates: 0,
             lamp_reuse: 9,
             lamp_denoise: 0,
             ..default
         };
         let kept = LampQuality::of(asked);
-        assert_eq!((kept.lamps, kept.candidates, kept.reuse, kept.denoise), (1, 1, 4, 1));
+        assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
     }
 
     #[test]
