@@ -1777,7 +1777,7 @@ pub struct Settings {
     /// Local chat translation (Preferences › Chat › Translation; the Legacy
     /// Viewer's TranslateChat and TranslateLanguage, a model on this PC
     /// instead of its web services; `translate.rs`).
-    pub translate: crate::translate::Settings,
+    pub translate: crate::translate_settings::Settings,
     /// The Legacy Viewer's conversation options of Preferences › Chat: tab
     /// order and names, moderators, "(You)", brackets, history fade, opening
     /// on offline messages (`ui/chat/conversation_options.rs`).
@@ -3490,6 +3490,7 @@ pub fn media_plugins_dir() -> PathBuf {
 /// plugins, outside the cache (a model is no cache asset) and shared by the
 /// demo and the real sessions, as a model weighs up to some GB.
 /// `AURORA_TRANSLATE_MODELS_DIR` names another folder for a launch.
+#[cfg(feature = "translate")]
 pub fn translate_models_dir() -> PathBuf {
     if let Some(root) = unit_test_root() {
         return root.join("models");
@@ -4360,7 +4361,8 @@ impl Settings {
         } else {
             10.0
         };
-        self.translate = self.translate.sanitized();
+        #[cfg(feature = "translate")]
+        crate::translate::sanitize_settings(&mut self.translate);
         self
     }
 

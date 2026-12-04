@@ -93,6 +93,10 @@ mod stage;
 pub mod suggest;
 mod thread;
 pub mod thumbnails;
+#[cfg(feature = "translate")]
+pub mod translation;
+#[cfg(not(feature = "translate"))]
+#[path = "chat/translation_stub.rs"]
 pub mod translation;
 mod typing;
 mod view;
@@ -3697,11 +3701,14 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         },
         previews: Some(&mut st.previews),
         moderators: st.selected.and_then(|id| w.groups.sessions.get(&id)).map(|s| &s.moderators),
+        #[cfg(feature = "translate")]
         translations: st
             .selected
             .and_then(|id| st.translations.conversations.get(&id))
             .is_none_or(|c| c.mode != crate::translate::ConversationMode::Never)
             .then_some(&st.translations),
+        #[cfg(not(feature = "translate"))]
+        translations: None,
     };
     let wash = find::wash(p);
     let current = search.find.as_ref().and_then(|f| f.current_line(view));
@@ -3911,6 +3918,7 @@ pub(crate) struct LineEnv<'a> {
     /// The lines' local translations, drawn under them in the conversations
     /// (`translation.rs`); None in the History window and the on-screen
     /// chat.
+    #[cfg_attr(not(feature = "translate"), allow(dead_code))]
     pub translations: Option<&'a translation::Translations>,
 }
 

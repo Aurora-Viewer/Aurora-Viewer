@@ -434,6 +434,7 @@ pub mod toasts;
 pub mod tortured_prims;
 /// Foreign lines in the nearby chat and an IM, translated on this PC
 /// (AURORA_DEMO_TRANSLATE).
+#[cfg(feature = "translate")]
 #[path = "demo_translate.rs"]
 pub mod translate;
 /// Fast camera turns (AURORA_DEMO_TURN).

@@ -480,6 +480,7 @@ pub(super) fn more_items(
         }
         // Per-conversation translation override (only offered while the global
         // incoming translation switch is enabled).
+        #[cfg(feature = "translate")]
         if st.translations.incoming_enabled
             && let Some(other) = selected
         {
@@ -495,6 +496,7 @@ pub(super) fn more_items(
     }
 }
 
+#[cfg(feature = "translate")]
 fn conversation_translation_menu(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, id: uuid::Uuid, group: bool) {
     use crate::translate::ConversationMode;
     use aurora_translate::Language;
