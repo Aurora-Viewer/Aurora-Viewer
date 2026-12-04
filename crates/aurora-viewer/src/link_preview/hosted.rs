@@ -428,6 +428,18 @@ fn regional_player(url: &Url, host: &str, parts: &[&str]) -> Option<(String, Str
             ))
         }
         ("m.naver.com", ["shorts", "oembed"]) => super::services::naver_tv_urls(url),
+        ("v.qq.com", ["x", "page", page]) => tencent_video_player(page.strip_suffix(".html")?),
+        ("v.qq.com" | "m.v.qq.com", ["x", "m", "play"]) | ("v.qq.com", ["iframe", "player.html"] | ["txp", "iframe", "player.html"]) => {
+            if url.query_pairs().any(|(key, _)| key == "cid") {
+                return None;
+            }
+            let mut ids = url.query_pairs().filter(|(key, _)| key == "vid");
+            let (_, id) = ids.next()?;
+            if ids.next().is_some() {
+                return None;
+            }
+            tencent_video_player(&id)
+        }
         ("vod.sooplive.com" | "vod.sooplive.co.kr", ["player", id, "embed"]) if digits(id, 1, 24) => Some((
             format!("https://{host}/player/{id}"),
             format!("https://{host}/player/{id}/embed?autoPlay=true&showChat=false&mutePlay=false"),
@@ -470,6 +482,43 @@ fn regional_player(url: &Url, host: &str, parts: &[&str]) -> Option<(String, Str
             vk_player(player_host, owner, id, None)
         }
         _ => None,
+    }
+}
+
+fn tencent_video_player(id: &str) -> Option<(String, String)> {
+    if id.len() != 11 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((
+        format!("https://v.qq.com/x/page/{id}.html"),
+        format!("https://v.qq.com/txp/iframe/player.html?vid={id}&autoplay=false"),
+    ))
+}
+
+#[test]
+fn tencent_public_video_and_share_embeds_use_the_same_player() {
+    let page = "https://v.qq.com/x/page/r0017ae7sdh.html";
+    let player = "https://v.qq.com/txp/iframe/player.html?vid=r0017ae7sdh&autoplay=false";
+    let parse = |url: &str| Hosted::of(&Url::parse(url).unwrap());
+    for url in [
+        page,
+        player,
+        "https://m.v.qq.com/x/m/play?vid=r0017ae7sdh&tracking=remove",
+        "https://v.qq.com/iframe/player.html?vid=r0017ae7sdh&auto=1",
+    ] {
+        let clip = parse(url).unwrap();
+        assert!(clip.requires_player_click());
+        assert_eq!(clip.page(), page);
+        assert_eq!(clip.player(), player);
+    }
+    for url in [
+        "https://v.qq.com/txp/iframe/player.html?vid=r0017ae7sdh&vid=v3308e31l25",
+        "https://v.qq.com/txp/iframe/player.html?vid=h0025x3mn7z&cid=m441e3rjq9kwpsc",
+        "https://v.qq.com/x/page/bad.html",
+        "https://v.qq.com/x/cover/m441e3rjq9kwpsc/h0025x3mn7z.html",
+        "https://v.qq.com.example.org/x/page/r0017ae7sdh.html",
+    ] {
+        assert!(parse(url).is_none());
     }
 }
 
