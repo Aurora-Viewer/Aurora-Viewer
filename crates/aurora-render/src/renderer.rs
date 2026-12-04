@@ -9730,7 +9730,7 @@ impl Backend {
             },
             build.samples,
             build.gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
-            if build.soft { "on" } else { "off" },
+            if build.paths.soft { "on" } else { "off" },
             if made.changed.is_empty() {
                 "nothing".to_string()
             } else {
