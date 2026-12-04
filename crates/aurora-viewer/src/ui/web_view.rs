@@ -133,6 +133,7 @@ pub struct WebView {
     /// Page to show (loaded once the plugin runs).
     url: String,
     nav_pending: bool,
+    spotify_preview: bool,
     size: (i32, i32),
     failed: Option<String>,
     /// The page has the keyboard (clicked; a click elsewhere releases it).
@@ -199,6 +200,13 @@ pub struct JoinRequest {
 }
 
 impl WebView {
+    pub(super) fn spotify_preview() -> Self {
+        Self {
+            spotify_preview: true,
+            ..Self::default()
+        }
+    }
+
     /// The system id of this page's browser process, while one runs.
     pub fn process_id(&self) -> Option<u32> {
         self.plugin.as_ref().and_then(|p| p.pid())
@@ -309,8 +317,23 @@ impl WebView {
         cookie: Option<&Cookie>,
         size: Vec2,
     ) -> egui::Response {
+        self.show_sized(ui, pal, paths, browser, cookie, size, 0.0)
+    }
+
+    /// Render at the provider's minimum width and scale both the texture and
+    /// pointer coordinates to the space available in the conversation.
+    pub(super) fn show_sized(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &crate::theme::Palette,
+        paths: Option<&PluginPaths>,
+        browser: &BrowserSettings,
+        cookie: Option<&Cookie>,
+        size: Vec2,
+        minimum_width: f32,
+    ) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-        let ppp = ui.ctx().pixels_per_point();
+        let ppp = ui.ctx().pixels_per_point() * (minimum_width / size.x.max(1.0)).max(1.0);
         let px = ((size.x * ppp).round().max(16.0) as i32, (size.y * ppp).round().max(16.0) as i32);
         ui.painter().rect_filled(rect, 0.0, pal.field);
         if self.plugin.is_none()
@@ -447,6 +470,16 @@ impl WebView {
             if let Some(command) = trusted_folder_command(&ev, self.trusted.as_deref(), self.document.as_deref()) {
                 self.folder_commands.push(command);
                 continue;
+            }
+            if self.spotify_preview {
+                let link = match &ev {
+                    MediaEvent::ClickLinkHref { url, .. } => Some(url.as_str()),
+                    _ => ev.clicked_url(),
+                };
+                if let Some(page) = link.and_then(crate::link_preview::spotify_catalog_from_click) {
+                    super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(page));
+                    continue;
+                }
             }
             if let Some(url) = ev.clicked_url() {
                 super::context::request(ui.ctx(), clicked_link_action(url));

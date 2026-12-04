@@ -201,6 +201,13 @@ pub fn blocked_rows(lines: &VecDeque<ChatLine>, first: u64, blocked: Blocked, se
     rows
 }
 
+/// The virtual transcript resolves the requested player after its row grows.
+pub(super) fn reveal_player(ui: &egui::Ui, rect: egui::Rect) {
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("chat_player_reveal"), (pass, rect)));
+}
+
 #[derive(Default)]
 pub struct View {
     token: u64,
@@ -235,6 +242,11 @@ pub struct View {
     /// window got shorter (its bottom then short of the end) and nobody
     /// scrolled.
     anchored_top: Option<f32>,
+    /// Stable line number and the expanded player's bounds within its row.
+    player_reveal: Option<(u64, std::ops::Range<f32>)>,
+    /// The row whose music player last expanded. Its cached height can
+    /// outlive the player when the row scrolls out of sight.
+    player_row: Option<u64>,
     /// How far the viewport's bottom stood above the end at the last `show`
     /// (0 against the end).
     below: f32,
@@ -749,7 +761,16 @@ impl View {
         let at_end = self.resume_following
             || (self.paused.is_none()
                 && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| (viewport.top() - t).abs() < 0.5)));
-        let target = self.scroll_to.take().filter(|&t| t < self.rows.len());
+        let player_reveal = if ui.is_sizing_pass() {
+            None
+        } else {
+            self.player_reveal.take().and_then(|(seq, bounds)| {
+                let index = self.rows.iter().position(|row| first + row.line as u64 == seq)?;
+                Some((index, bounds))
+            })
+        };
+        let scroll_to = self.scroll_to.take().filter(|&t| t < self.rows.len());
+        let target = player_reveal.as_ref().map(|(row, _)| *row).or(scroll_to);
         let anchored = at_end && target.is_none();
 
         // ---- heights that must be exact before anything is placed: the
@@ -757,6 +778,28 @@ impl View {
         // bring in sight, a viewport's height on each side. Then the others,
         // outward from the viewport, within the frame's budget.
         let mut shift_above = 0.0;
+        if let Some((next, _)) = &player_reveal {
+            let seq = self.seq(first, *next);
+            if let Some(previous) = self.player_row.replace(seq).filter(|&previous| previous != seq)
+                && let Some(index) = self.rows.iter().position(|row| first + row.line as u64 == previous)
+            {
+                // The previous player may be far outside the measured area.
+                // Collapse its cached row before positioning the next player.
+                let row = &mut self.rows[index];
+                let above = row.y + row.h <= viewport.top();
+                if row.measured {
+                    row.measured = false;
+                    self.unmeasured += 1;
+                }
+                let delta = self.measure(ui, first, index, draw);
+                if above {
+                    shift_above += delta;
+                }
+                if delta != 0.0 {
+                    self.reflow(index);
+                }
+            }
+        }
         if anchored && self.unmeasured > 0 {
             // the rows a viewport's height up from the end: exact, as the
             // rows above them no longer place them
@@ -897,8 +940,21 @@ impl View {
         if let Some(r) = target.and_then(|t| self.rows.get(t)) {
             // at once: an animated scroll would run over the corrections of
             // the offset made while rows are measured
-            let to = egui::Rect::from_min_size(egui::pos2(rect.left(), base + r.y), egui::vec2(width, r.h));
-            ui.scroll_to_rect_animation(to, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+            let (bounds, align) = match player_reveal {
+                Some((_, bounds)) => {
+                    // Keep the full player clear of the edges of the resettled transcript.
+                    let align = if bounds.end - bounds.start > ui.clip_rect().height() {
+                        egui::Align::Min
+                    } else {
+                        egui::Align::Center
+                    };
+                    (bounds, align)
+                }
+                None => (0.0..r.h, egui::Align::Center),
+            };
+            let y = base + r.y;
+            let to = egui::Rect::from_min_max(egui::pos2(rect.left(), y + bounds.start), egui::pos2(rect.right(), y + bounds.end));
+            ui.scroll_to_rect_animation(to, Some(align), egui::style::ScrollAnimation::none());
         }
         let mut i = self.rows.partition_point(|r| r.y + r.h <= view_top);
         let mut changed_from = usize::MAX;
@@ -922,6 +978,23 @@ impl View {
                     .max_rect(row_rect),
             );
             draw(&mut child, &row, true);
+            if real_pass
+                && let Some((pass, rect)) = ui.ctx().data_mut(|data| {
+                    let id = egui::Id::unique("chat_player_reveal");
+                    let request = data.get_temp::<(u64, egui::Rect)>(id);
+                    if request.is_some() {
+                        data.remove::<(u64, egui::Rect)>(id);
+                    }
+                    request
+                })
+                && pass == ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT)
+            {
+                self.player_reveal = Some((
+                    first + row.line as u64,
+                    (rect.top() - row_rect.top())..(rect.bottom() - row_rect.top()),
+                ));
+                ui.ctx().request_repaint();
+            }
             let h = child.min_rect().height() + GAP;
             if (h - row.h).abs() > 0.25 || !row.measured {
                 self.set_height(first, i, h);
@@ -1395,6 +1468,125 @@ mod tests {
         }
         let first = bottoms[1];
         assert!(bottoms[1..].iter().all(|b| (b - first).abs() < 0.5), "{bottoms:?}");
+    }
+
+    #[test]
+    fn expanding_a_music_player_reveals_it_while_following_live_chat() {
+        let lines: VecDeque<ChatLine> = (0..40).map(|i| line("Jane", &format!("line {i}"), i * 600)).collect();
+        let clock = LineClock::default();
+        let mut view = View::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut opened = false;
+        let mut player_in_view = false;
+        for frame in 0..7 {
+            frames.run(Vec::new(), |ui| {
+                let mut player = None;
+                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "music")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(300.0)
+                    .min_scrolled_height(300.0)
+                    .show_viewport(ui, |ui, viewport| {
+                        let source = Source {
+                            lines: &lines,
+                            clock,
+                            filter: "",
+                            find: "",
+                            layout: Layout::Aurora,
+                            first_unread: None,
+                            blocked: Blocked::default(),
+                        };
+                        view.sync(&source, 400.0);
+                        view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                            ui.allocate_space(egui::vec2(400.0, 20.0));
+                            if row.line == 32 {
+                                let clicked = painted && frame == 2;
+                                opened |= clicked;
+                                if opened {
+                                    let rect = ui.allocate_space(egui::vec2(280.0, 220.0)).1;
+                                    if clicked {
+                                        reveal_player(ui, rect);
+                                    }
+                                    if painted {
+                                        player = Some(rect);
+                                    }
+                                }
+                            }
+                        });
+                    });
+                player_in_view =
+                    player.is_some_and(|r| r.top() >= out.inner_rect.top() + 12.0 && r.bottom() <= out.inner_rect.bottom() - 12.0);
+            });
+        }
+        assert!(opened, "the music card was visible before it expanded");
+        assert!(player_in_view, "the expanded player should stay fully in the viewport");
+    }
+
+    #[test]
+    fn switching_music_players_collapses_an_offscreen_row_before_revealing_the_next_player() {
+        let lines: VecDeque<ChatLine> = (0..48).map(|i| line("Jane", &format!("line {i}"), i * 600)).collect();
+        let clock = LineClock::default();
+        let source = Source {
+            lines: &lines,
+            clock,
+            filter: "",
+            find: "",
+            layout: Layout::Aurora,
+            first_unread: None,
+            blocked: Blocked::default(),
+        };
+        let mut view = View::default();
+        view.sync(&source, 400.0);
+        let old = view.rows.iter().position(|row| row.line == 8).unwrap();
+        for i in 0..view.rows.len() {
+            let player_height = if i == old { 420.0 } else { 0.0 };
+            view.set_height(clock.first, i, 20.0 + GAP + player_height);
+        }
+        view.reflow(0);
+        view.player_row = Some(clock.first + 8);
+
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut active = 8;
+        let mut player_in_view = false;
+        for frame in 0..8 {
+            frames.run(Vec::new(), |ui| {
+                let mut player = None;
+                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "switch_music")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(300.0)
+                    .min_scrolled_height(300.0)
+                    .show_viewport(ui, |ui, viewport| {
+                        if frame == 2 {
+                            assert!(view.rows[old].y + view.rows[old].h <= viewport.top());
+                        }
+                        view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                            ui.allocate_space(egui::vec2(400.0, 20.0));
+                            let clicked = painted && frame == 2 && row.line == 40;
+                            if clicked {
+                                active = row.line;
+                            }
+                            if row.line == active {
+                                let height = if active == 8 { 420.0 } else { 240.0 };
+                                let rect = ui.allocate_space(egui::vec2(280.0, height)).1;
+                                if clicked {
+                                    reveal_player(ui, rect);
+                                }
+                                if painted && active == 40 {
+                                    player = Some(rect);
+                                }
+                            }
+                        });
+                    });
+                player_in_view =
+                    player.is_some_and(|r| r.top() >= out.inner_rect.top() + 12.0 && r.bottom() <= out.inner_rect.bottom() - 12.0);
+            });
+        }
+        assert_eq!(active, 40, "the second card was visible and clicked");
+        assert_eq!(view.rows[old].h, 20.0 + GAP, "the closed player no longer takes space");
+        assert!(player_in_view, "the new player should remain in view");
     }
 
     /// A conversation just opened measures its rows out of sight a few per
