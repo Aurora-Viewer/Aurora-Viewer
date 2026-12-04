@@ -4200,19 +4200,19 @@ impl RtShadows {
                     cpu.set_us as f64 / 1000.0 / cpu.sets.max(1) as f64,
                     cpu.slowest,
                 );
-            }
-            // what the skeletons' levels asked of video memory since
-            if let Some(m) = self.poser.memory.as_mut().map(std::mem::take) {
-                const MB: f64 = (1 << 20) as f64;
-                log::info!(
-                    "rt shadows memory: {} skeletons' levels made ({:.0} MB, the largest {:.0} MB); their builds' scratch {:.0} MB in {} frames, {:.0} MB at most in one",
-                    m.made,
-                    m.made_bytes as f64 / MB,
-                    m.largest as f64 / MB,
-                    m.scratch as f64 / MB,
-                    m.frames,
-                    m.scratch_most as f64 / MB,
-                );
+                // what the skeletons' levels asked of video memory since the last report
+                if let Some(m) = self.poser.memory.as_mut().map(std::mem::take) {
+                    const MB: f64 = (1 << 20) as f64;
+                    log::info!(
+                        "rt shadows memory: {} skeletons' levels made ({:.0} MB, the largest {:.0} MB); their builds' scratch {:.0} MB in {} frames, {:.0} MB at most in one",
+                        m.made,
+                        m.made_bytes as f64 / MB,
+                        m.largest as f64 / MB,
+                        m.scratch as f64 / MB,
+                        m.frames,
+                        m.scratch_most as f64 / MB,
+                    );
+                }
             }
             // the frames whose build took long, with what each built
             let now = std::time::Instant::now();
