@@ -467,6 +467,9 @@ mod tests {
         let dragged = f.height.effective();
         assert_ne!(dragged, 0.2);
         f.frame(vec![button(point, false)]);
+        // the region hears of the crouch once it has lasted (the app sets the posture every frame)
+        f.height
+            .set_posture_at(Posture::Crouching, std::time::Instant::now() + hover_height::CROUCH_SETTLE);
         let Some(NetCommand::SetHoverHeight { value, .. }) = f.height.next_update(Some(1)) else {
             panic!("crouching commit");
         };

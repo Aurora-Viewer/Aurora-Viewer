@@ -35,6 +35,11 @@ pub const FILE: &str = "hover_height.json";
 /// new value at once. The user chooses it in the Crouching tab.
 pub const DEFAULT_CROUCH_GLIDE: f32 = 0.3;
 pub const MAX_CROUCH_GLIDE: f32 = 1.0;
+/// How long a crouch, or getting up from one, must last before the region
+/// is told: a tap, a 3D mouse's jitter or the frames of a landing send
+/// nothing, and a crouch costs at most one write each way (other viewers
+/// write the hover only on a slider release). Drawing does not wait.
+pub const CROUCH_SETTLE: Duration = Duration::from_millis(250);
 
 /// A saved glide time, in seconds: 0 (a jump) to 1.
 pub fn glide_seconds(value: f32) -> f32 {
@@ -78,11 +83,21 @@ pub enum Posture {
 
 /// Whether our avatar is crouched, for its crouching height: the controls
 /// last sent held the down key (in place, crouch-walking, or latched by the
-/// crouch toggle) while it walks on the ground. Flying and swimming descend
-/// with that key instead, and a script that took CONTROL_DOWN without passing
-/// it on (LLAgent's isControlGrabbed) keeps the avatar from crouching.
-pub fn crouching(down_sent: bool, flying: bool, swimming: bool, down_grabbed: bool) -> bool {
-    down_sent && !flying && !swimming && !down_grabbed
+/// crouch toggle) while it walks on the ground. Flying, swimming and walking
+/// on water descend or dive with that key instead; in the air (falling,
+/// jumping: the region's own animations on us) the region does not crouch
+/// us; and a script that took CONTROL_DOWN without passing it on (LLAgent's
+/// isControlGrabbed) keeps the avatar from crouching.
+pub fn crouching(down_sent: bool, walking: bool, airborne: bool, down_grabbed: bool) -> bool {
+    down_sent && walking && !airborne && !down_grabbed
+}
+
+/// Standing to crouching or back: the changes that glide and settle.
+fn crouch_change(from: Posture, to: Posture) -> bool {
+    matches!(
+        (from, to),
+        (Posture::Standing, Posture::Crouching) | (Posture::Crouching, Posture::Standing)
+    )
 }
 
 impl Posture {
@@ -196,6 +211,12 @@ pub struct HoverHeight {
     /// Saved, and sent to the simulator.
     committed: Saved,
     posture: Posture,
+    /// The posture whose height goes to the region: `posture`, once a crouch
+    /// or getting up from one has lasted `CROUCH_SETTLE`.
+    sent_posture: Posture,
+    posture_since: Option<Instant>,
+    /// The value of the last failed write, while `failed`.
+    failed_value: Option<f32>,
     region: Option<RegionHandle>,
     sent: Option<f32>,
     pending: Option<(u64, RegionHandle, f32)>,
@@ -302,23 +323,29 @@ impl HoverHeight {
         self.set_posture_at(posture, Instant::now());
     }
 
-    /// Starting or ending a crouch glides; sitting down and standing up
-    /// still jump, as the avatar itself does.
+    /// Starting or ending a crouch glides, and reaches the region once it
+    /// has lasted `CROUCH_SETTLE`; sitting down and standing up still jump
+    /// and are sent at once, as before. Called every frame.
     pub fn set_posture_at(&mut self, posture: Posture, now: Instant) {
         if let Some((_, since)) = self.glide
             && now.saturating_duration_since(since) >= self.glide_time()
         {
             self.glide = None;
         }
-        if posture == self.posture {
-            return;
+        if posture != self.posture {
+            let crouch = crouch_change(self.posture, posture);
+            self.glide = (crouch && !self.glide_time().is_zero()).then(|| (self.drawn_at(now), now));
+            self.posture = posture;
+            self.posture_since = Some(now);
         }
-        let crouch = matches!(
-            (self.posture, posture),
-            (Posture::Standing, Posture::Crouching) | (Posture::Crouching, Posture::Standing)
-        );
-        self.glide = (crouch && !self.glide_time().is_zero()).then(|| (self.drawn_at(now), now));
-        self.posture = posture;
+        if self.sent_posture != self.posture
+            && (!crouch_change(self.sent_posture, self.posture)
+                || self
+                    .posture_since
+                    .is_none_or(|since| now.saturating_duration_since(since) >= CROUCH_SETTLE))
+        {
+            self.sent_posture = self.posture;
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -416,7 +443,11 @@ impl HoverHeight {
             self.preview = self.committed;
         }
         let region = region?;
-        let target = self.committed.height(self.posture);
+        let target = self.committed.height(self.sent_posture);
+        // A failed write blocks only its own value: a new posture or edit goes out.
+        if self.failed && self.failed_value != Some(target) {
+            self.failed = false;
+        }
         if self.loading || self.pending.is_some() || self.failed || self.sent == Some(target) {
             return None;
         }
@@ -440,7 +471,8 @@ impl HoverHeight {
                 self.sent = Some(value);
             }
             // A failed older value must not block a newer user edit or posture.
-            self.failed = !success && self.committed.height(self.posture) == value;
+            self.failed = !success && self.committed.height(self.sent_posture) == value;
+            self.failed_value = self.failed.then_some(value);
         }
     }
 }
@@ -585,8 +617,11 @@ mod tests {
         height.commit();
         let (first, _) = request(&mut height, 1);
         height.reply(first, 1, true);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
         // Off by default: a crouch keeps the standing height, nothing is sent.
-        height.set_posture(Posture::Crouching);
+        height.set_posture_at(Posture::Crouching, start);
+        height.set_posture_at(Posture::Crouching, at(300));
         assert_eq!(height.effective(), 0.2);
         assert!(height.next_update(Some(1)).is_none());
         height.set_separate(Posture::Crouching, true);
@@ -596,7 +631,10 @@ mod tests {
         let (second, value) = request(&mut height, 1);
         assert_eq!(value, -0.12);
         height.reply(second, 1, true);
-        height.set_posture(Posture::Standing);
+        height.set_posture_at(Posture::Standing, at(400));
+        assert_eq!(height.effective(), 0.2, "drawn standing at once");
+        assert!(height.next_update(Some(1)).is_none(), "the region waits for the settle");
+        height.set_posture_at(Posture::Standing, at(650));
         let (third, value) = request(&mut height, 1);
         assert_eq!(value, 0.2, "standing up again sends the usual height");
         height.reply(third, 1, true);
@@ -647,6 +685,64 @@ mod tests {
     }
 
     #[test]
+    fn a_crouch_reaches_the_region_once_it_has_lasted_and_taps_send_nothing() {
+        let mut height = HoverHeight::default();
+        height.set_separate(Posture::Crouching, true);
+        height.preview_seated(Posture::Crouching, -0.3);
+        height.commit_seated(Posture::Crouching);
+        let (first, _) = request(&mut height, 1);
+        height.reply(first, 1, true);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // taps and jitter: crouched and up again within the settle time
+        for (ms, posture) in [
+            (0, Posture::Crouching),
+            (100, Posture::Standing),
+            (200, Posture::Crouching),
+            (300, Posture::Standing),
+            (500, Posture::Standing),
+        ] {
+            height.set_posture_at(posture, at(ms));
+            assert!(height.next_update(Some(1)).is_none(), "nothing sent at {ms} ms");
+        }
+        // a held crouch: one write once it has lasted
+        height.set_posture_at(Posture::Crouching, at(600));
+        height.set_posture_at(Posture::Crouching, at(800));
+        assert!(height.next_update(Some(1)).is_none());
+        height.set_posture_at(Posture::Crouching, at(850));
+        let (second, value) = request(&mut height, 1);
+        assert_eq!(value, -0.3);
+        height.reply(second, 1, true);
+        // sitting down from a crouch is sent at once, as before
+        height.set_posture_at(Posture::OnObject, at(900));
+        assert_eq!(request(&mut height, 1).1, 0.0);
+    }
+
+    #[test]
+    fn a_failed_crouch_write_does_not_block_the_next_crouch() {
+        let mut height = HoverHeight::default();
+        height.set_separate(Posture::Crouching, true);
+        height.preview_seated(Posture::Crouching, -0.3);
+        height.commit_seated(Posture::Crouching);
+        let (first, _) = request(&mut height, 1);
+        height.reply(first, 1, true);
+        let start = Instant::now();
+        height.set_posture_at(Posture::Crouching, start);
+        height.set_posture_at(Posture::Crouching, start + CROUCH_SETTLE);
+        let (second, _) = request(&mut height, 1);
+        height.reply(second, 1, false); // still crouched: the failure is shown
+        assert!(height.failed);
+        assert!(height.next_update(Some(1)).is_none(), "the same value waits for Retry");
+        height.set_posture_at(Posture::Standing, start + CROUCH_SETTLE * 2);
+        height.set_posture_at(Posture::Standing, start + CROUCH_SETTLE * 3);
+        assert!(height.next_update(Some(1)).is_none(), "the region kept the standing height");
+        assert!(!height.failed, "no stale error once up");
+        height.set_posture_at(Posture::Crouching, start + CROUCH_SETTLE * 4);
+        height.set_posture_at(Posture::Crouching, start + CROUCH_SETTLE * 5);
+        assert_eq!(request(&mut height, 1).1, -0.3, "the next crouch is sent again");
+    }
+
+    #[test]
     fn the_glide_time_is_the_users_and_zero_jumps() {
         let mut height = HoverHeight::default();
         height.set_separate(Posture::Crouching, true);
@@ -670,11 +766,14 @@ mod tests {
 
     #[test]
     fn only_the_down_key_on_the_ground_is_a_crouch() {
-        assert!(crouching(true, false, false, false));
-        assert!(!crouching(false, false, false, false), "no down key");
-        assert!(!crouching(true, true, false, false), "flying descends");
-        assert!(!crouching(true, false, true, false), "swimming descends");
-        assert!(!crouching(true, false, false, true), "a script took the key");
+        assert!(crouching(true, true, false, false));
+        assert!(!crouching(false, true, false, false), "no down key");
+        assert!(!crouching(true, false, false, false), "flying, swimming or on water: descends");
+        assert!(
+            !crouching(true, true, true, false),
+            "falling or jumping: the region does not crouch"
+        );
+        assert!(!crouching(true, true, false, true), "a script took the key");
     }
 
     #[test]
