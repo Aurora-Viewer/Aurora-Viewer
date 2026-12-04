@@ -316,6 +316,56 @@ fn contents_readonly_and_filtered_selection_do_not_fall_back_to_object_delete() 
     assert_no_object_delete(&inspector);
 }
 
+/// Someone else's object they let us modify (#3701): the object and its
+/// items are theirs, its flags give us Modify.
+fn friends_object(inspector: &mut Inspector, object: uuid::Uuid) -> uuid::Uuid {
+    let friend = uuid::Uuid::from_u128(4242);
+    let props = inspector.tool.props.get_mut(&object).unwrap();
+    props.owner_id = friend;
+    props.group_id = uuid::Uuid::nil();
+    for item in &mut inspector.tool.contents.objects.get_mut(&object).unwrap().items {
+        item.owner_id = friend;
+    }
+    let idx = inspector.world.objects.index_of_uuid(&object).unwrap();
+    let flags = &mut inspector.world.objects.get_mut(idx).unwrap().update_flags;
+    *flags |= crate::ui::context::flags::OBJECT_MODIFY;
+    *flags &= !crate::ui::context::flags::OBJECT_YOU_OWNER;
+    assert!(!inspector.tool.contents_editable(&inspector.world, idx), "New Script stays theirs");
+    friend
+}
+
+#[test]
+fn contents_delete_works_on_a_modifiable_object_someone_else_owns() {
+    let (mut inspector, object, ids) = fixture();
+    friends_object(&mut inspector, object);
+    click(&mut inspector, 1, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(removed(&inspector), [ids[1]]);
+    assert_no_object_delete(&inspector);
+}
+
+#[test]
+fn contents_rename_on_a_friends_object_needs_their_modify_grant() {
+    let (mut inspector, object, ids) = fixture();
+    let friend = friends_object(&mut inspector, object);
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::F2, egui::Modifiers::NONE);
+    assert!(inspector.tool.ui.rename.is_none(), "their item, no grant: everyone's mask");
+    inspector.world.social.friends.push(crate::world::social::Friend {
+        id: friend,
+        online: true,
+        rights_given: 0,
+        rights_has: crate::world::social::rights::MODIFY_OBJECTS,
+    });
+    key(&mut inspector, egui::Key::F2, egui::Modifiers::NONE);
+    assert_eq!(inspector.tool.ui.rename.as_ref().unwrap().item, ids[0]);
+    inspector.show(vec![egui::Event::Text("Renamed".into())]);
+    key(&mut inspector, egui::Key::Enter, egui::Modifiers::NONE);
+    let sent = renamed(&inspector);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].item_id, sent[0].name.as_str()), (ids[0], "Renamed"));
+}
+
 #[test]
 fn contents_f2_renames_one_item_and_enter_commits_without_deleting_text_as_an_item() {
     let (mut inspector, object, ids) = fixture();
