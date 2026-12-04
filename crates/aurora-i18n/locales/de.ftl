@@ -15170,7 +15170,6 @@ ui-weather-northern-lights-direction-tip = Wo das Polarlicht steht, wie auf eine
 ui-weather-northern-lights-height = Höhe
 ui-weather-northern-lights-height-tip = Wie hoch sein Fuß zu sehen ist: tief über dem Horizont oder hoch über dem Kopf
 ui-weather-northern-lights-colours = Farben
-ui-weather-northern-lights-colours-tip = Durchgehend grün, oder grün unter Violett, oder unter Rot wie bei einem starken Sturm
 ui-weather-northern-lights-green = Grün
 ui-weather-northern-lights-violet = Violett
 ui-weather-northern-lights-red = Rot

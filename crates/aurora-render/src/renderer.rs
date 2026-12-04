@@ -1590,7 +1590,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 41;
+const GPU_MARKS: u32 = 42;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1677,7 +1677,7 @@ const MARK_ST_DEPTH_END: u32 = 36;
 const MARK_ST_ACCUM_END: u32 = 37;
 const MARK_ST_COMPOSITE_END: u32 = 38;
 /// After the volumetric clouds' compute (clouds.rs), which follow
-/// `MARK_DEPTH_MSAA_END`; inside the terrain and sky element's range.
+/// `MARK_AURORA_END`; inside the terrain and sky element's range.
 const MARK_CLOUDS_END: u32 = 39;
 /// After the soft sun shadows, which follow the contact shadows (written
 /// there when they are off); in the effects' range from `MARK_SSAO_END` to
@@ -1688,6 +1688,10 @@ const MARK_SOFT_END: u32 = 40;
 /// drawn).
 const MARK_FOG_BEGIN: u32 = 41;
 const MARK_FOG_END: u32 = 42;
+/// After the northern lights' sky map (aurora_map.rs), between
+/// `MARK_DEPTH_MSAA_END` and the clouds; inside the terrain and sky
+/// element's range (written right after the first when it is not drawn).
+const MARK_AURORA_END: u32 = 43;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1871,7 +1875,7 @@ impl GpuTimer {
                             self.last_depth = Some(d);
                             self.last_ssao = Some(ms(MARK_DEPTH_END, MARK_SSAO_END));
                             self.last_contact = Some(ms(MARK_SSAO_END, MARK_CONTACT_END));
-                            self.last_clouds = Some(ms(MARK_DEPTH_MSAA_END, MARK_CLOUDS_END));
+                            self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
                             self.last_st = None;
@@ -2443,6 +2447,14 @@ pub(crate) struct Backend {
     stars: wgpu::Buffer,
     /// The Milky Way map (stars.rs milky_way_texels), made once.
     milky_way: wgpu::TextureView,
+    /// The northern lights' sky map, drawn each frame they show; made the
+    /// first time they do (about 25 MB), the frame groups reading black
+    /// until then.
+    aurora_map: Option<crate::aurora_map::AuroraMap>,
+    /// Its pipelines, while a thread of their own makes them.
+    aurora_making: Option<std::sync::mpsc::Receiver<Option<crate::aurora_map::Pipelines>>>,
+    /// The frames since the lights last showed, while the map is kept.
+    aurora_idle: u32,
     contact: crate::contact_shadows::ContactShadows,
     /// The volumetric clouds (clouds.rs), made while the setting is on.
     clouds: Option<crate::clouds::Clouds>,
@@ -3882,6 +3894,64 @@ impl Backend {
             self.remake_frame_groups();
         }
     }
+
+    /// The northern lights' sky map (aurora_map.rs): made while they show,
+    /// gone a while after them (the frame groups read black without it); refused by
+    /// the memory, the sky goes without.
+    fn prepare_aurora(&mut self, f: &FrameParams) {
+        if !crate::aurora_map::wanted(f.rain_look.aurora, f.sky.sun_dir) {
+            self.aurora_idle = self.aurora_idle.saturating_add(1);
+            if self.aurora_idle > crate::aurora_map::KEPT_FRAMES && self.aurora_map.take().is_some() {
+                self.remake_frame_groups();
+            }
+            return;
+        }
+        self.aurora_idle = 0;
+        let quality = f.rain_look.quality.min(2);
+        if self.aurora_map.as_ref().is_some_and(|m| m.ready(quality)) {
+            return;
+        }
+        let old = self.aurora_map.take();
+        let had = old.is_some();
+        // the pipelines first, made by a thread: no lights until they are
+        // there (again after a refusal, once the memory allows)
+        let mut pipelines = None;
+        if !had && self.oom.extras_ready(Instant::now()) {
+            use std::sync::mpsc::TryRecvError;
+            let making = self
+                .aurora_making
+                .get_or_insert_with(|| crate::aurora_map::Pipelines::start(&self.device));
+            match making.try_recv() {
+                Ok(made) => {
+                    self.aurora_making = None;
+                    if made.is_none() && !self.lost.get() {
+                        first_use(&mut self.oom, "northern lights", false, true);
+                    }
+                    pipelines = made;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.aurora_making = None;
+                    first_use(&mut self.oom, "northern lights", false, true);
+                }
+            }
+        }
+        if had || pipelines.is_some() {
+            self.aurora_map = extra(&mut self.oom, &self.device, self.lost.get(), "northern lights", |d| {
+                let mut map = match (old, pipelines) {
+                    (Some(map), _) => map,
+                    (None, Some(p)) => crate::aurora_map::AuroraMap::new(d, p),
+                    (None, None) => return None,
+                };
+                map.ensure(d, quality);
+                Some(map)
+            })
+            .flatten();
+        }
+        if had || self.aurora_map.is_some() {
+            self.remake_frame_groups();
+        }
+    }
 }
 
 /// How far the camera goes from the shelter map's centre before the map
@@ -5316,6 +5386,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // the northern lights' sky map (aurora_map.rs)
+            wgpu::BindGroupLayoutEntry {
+                binding: 37,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // the soft shadows' mask (soft_shadows.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 30,
@@ -5795,6 +5876,7 @@ impl Backend {
             &milky_way,
             None,
             None,
+            None,
         );
         let indirect = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("indirect"),
@@ -5907,6 +5989,9 @@ impl Backend {
             water_effects,
             stars,
             milky_way,
+            aurora_map: None,
+            aurora_making: None,
+            aurora_idle: 0,
             contact,
             clouds: None,
             clouds_now: false,
@@ -8146,6 +8231,7 @@ impl Backend {
         milky_way: &wgpu::TextureView,
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
+        aurora_map: Option<&wgpu::TextureView>,
     ) -> FrameGroups {
         let mk = |label: &str,
                   buffer: &wgpu::Buffer,
@@ -8177,6 +8263,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 25,
                         resource: wgpu::BindingResource::TextureView(milky_way),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 37,
+                        resource: wgpu::BindingResource::TextureView(aurora_map.unwrap_or(&dummies.black)),
                     },
                     // the soft shadows' mask (main view only; any texture of
                     // the format elsewhere, never read: `Frame.soft.x` is 0)
@@ -8669,6 +8759,7 @@ impl Backend {
             &self.milky_way,
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
+            self.aurora_map.as_ref().map(|m| &m.view),
         );
     }
 
@@ -11929,6 +12020,7 @@ impl Backend {
         if self.remake && self.oom.targets_due(Instant::now()) {
             self.remake_refused(&packet.scene, packet.settings);
         }
+        self.prepare_aurora(&packet.params);
         let FramePacket {
             output,
             index,
@@ -15355,6 +15447,23 @@ impl Backend {
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_prepass[slot].set(prepass_wanted);
         }
+        // ---- the northern lights' sky map (aurora_map.rs), read by the sky
+        // (the planar reflections and the probes' captures, drawn before, show
+        // last frame's)
+        if crate::aurora_map::wanted(f.rain_look.aurora, f.sky.sun_dir)
+            && let Some(map) = &mut self.aurora_map
+        {
+            map.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                f.rain_look.aurora,
+                f.rain_look.quality.min(2),
+                f.time,
+                index,
+            );
+        }
+        mark(&mut encoder, MARK_AURORA_END);
         // ---- volumetric clouds: the weather map when its parameters changed,
         // the noise slice, the trace and the reconstruction (clouds.rs)
         let scene_samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
@@ -18816,6 +18925,7 @@ mod tests {
         MARK_SCENE_BEGIN,
         MARK_WATER_INTERFACE_END,
         MARK_DEPTH_MSAA_END,
+        MARK_AURORA_END,
         MARK_CLOUDS_END,
         MARK_FOG_BEGIN,
         MARK_FOG_END,

@@ -15011,7 +15011,6 @@ ui-weather-northern-lights-direction-tip = Dove si trova l'aurora, come su una b
 ui-weather-northern-lights-height = Altezza
 ui-weather-northern-lights-height-tip = A che altezza se ne vede la base: bassa sull'orizzonte o alta sopra la testa
 ui-weather-northern-lights-colours = Colori
-ui-weather-northern-lights-colours-tip = Verde ovunque, oppure verde sotto il viola, o sotto il rosso come in una forte tempesta
 ui-weather-northern-lights-green = Verde
 ui-weather-northern-lights-violet = Viola
 ui-weather-northern-lights-red = Rosso
