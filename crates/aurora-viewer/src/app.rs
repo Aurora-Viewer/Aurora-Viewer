@@ -21205,10 +21205,15 @@ impl App {
                     edges.bottom &= !open.contains('b');
                 }
                 ui::layout::set_window_edges(ui.ctx(), edges);
-                // AURORA_DEMO_WINDOW_TEAR_OFF=1: a drag past the edge sends the
-                // window outside for the run, nothing saved
-                let tear_off =
-                    self.settings.windows_tear_off || self.demo && std::env::var("AURORA_DEMO_WINDOW_TEAR_OFF").is_ok_and(|v| v == "1");
+                // AURORA_DEMO_WINDOW_TEAR_OFF=1|0: a drag past the edge sends
+                // the window outside, or slides it off the screen, for the
+                // run, nothing saved
+                let demo_tear_off = std::env::var("AURORA_DEMO_WINDOW_TEAR_OFF").ok().filter(|_| self.demo);
+                let tear_off = match demo_tear_off.as_deref() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => self.settings.windows_tear_off,
+                };
                 ui::layout::set_window_tear_off(ui.ctx(), tear_off);
                 ui::layout::frame(ui.ctx(), &p, self.settings.snap_windows);
                 // A press the animation timeline acted on is its alone:

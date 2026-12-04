@@ -7324,7 +7324,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 |---|---|
 | `AURORA_DEMO_WINDOWS=<mode>` | Collapse, move and restore of the inventory title bar |
 | `AURORA_DEMO_WINDOW_EDGES=<l\|r\|b…>` | Screen edges the windows may cross for the run |
-| `AURORA_DEMO_WINDOW_TEAR_OFF=1` | A title bar dragged past the viewer's edge sends its window outside, for the run |
+| `AURORA_DEMO_WINDOW_TEAR_OFF=1\|0` | A title bar dragged past the viewer's edge sends its window outside (`1`) or slides it off the screen (`0`), for the run |
 | `AURORA_DEMO_MINIMIZED=<mode>` | Minimized Conversations: short bar, unread outline, expanded by its toolbar button |
 | `AURORA_DEMO_SNAP=<mode>` | Window snapping: Alt attachment, free move, detachment, grouped move, resize |
 | `AURORA_DEMO_RESIZE=<mode>[,<window>]` | Resize marks of a window: corner or edge hovered, corner or edge dragged or swept in and out |
@@ -8656,7 +8656,9 @@ failure. Grid validation and any paid upload are performed by the human.
   one), a window dragged past the bottom over the chat bar stops with the
   top 16 points of its title above it and stays there once let go, and an
   edge whose stop is on keeps the window whole on the screen. Capture at
-  `690,760` with `AURORA_FPS_LIMIT=60`.
+  `690,760` with `AURORA_FPS_LIMIT=60`. The drags past an edge take
+  `AURORA_DEMO_WINDOW_TEAR_OFF=0`: with tear-off on (the default) the
+  inventory leaves the viewer's window instead.
 - **`AURORA_DEMO_WINDOW_EDGES=<l|r|b…>`**: the left (`l`), right (`r`) or
   bottom (`b`) edge lets the windows cross it for the run (Preferences ›
   Interface, "Windows stop at the screen edges", not saved): past the right
@@ -8665,11 +8667,12 @@ failure. Grid validation and any paid upload are performed by the human.
   chat bar, 16 points of its title above the bar. With
   `AURORA_DEMO_WINDOWS=reach-right` (`r`), `reach-left` (`l`), `reach-down`
   or `reach-chat` (`b`).
-- **`AURORA_DEMO_WINDOW_TEAR_OFF=1`**: as Preferences › Interface, "Drag a
-  window outside the viewer's window", for the run, not saved: a window
-  whose title bar is dragged past the viewer's edge becomes a window of its
-  own outside the viewer's. Without it (the default, as in Firestorm) the
-  window slides off the screen and stays inside.
+- **`AURORA_DEMO_WINDOW_TEAR_OFF=1|0`**: as Preferences › Interface, "Drag
+  a window outside the viewer's window", for the run, not saved. `1` (the
+  default): a window whose title bar is dragged past the viewer's edge
+  becomes a window of its own outside the viewer's. `0`: the window slides
+  off the screen and stays inside, as in Firestorm. Unset, the setting
+  decides.
 - **`AURORA_DEMO_MINIMIZED=1|expand`**: double-clicks the real title bar of
   Conversations at frames 600–605; the window becomes a bar 200 points wide
   at most, outlined in the accent while messages are unread (the demo group
