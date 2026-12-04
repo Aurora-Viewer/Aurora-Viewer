@@ -143,7 +143,14 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.add_enabled_ui(!busy && matches!(entry.status, Status::Ready | Status::Error(_)), |ui| {
+                            // a file that could not be read (an unsupported type) has
+                            // nothing to upload: it stays unchecked and never holds back
+                            // the rest of the batch
+                            if entry.source.is_none() {
+                                entry.selected = false;
+                            }
+                            let checkable = entry.source.is_some() && matches!(entry.status, Status::Ready | Status::Error(_));
+                            ui.add_enabled_ui(!busy && checkable, |ui| {
                                 checkbox(ui, p, &mut entry.selected, "");
                             });
                             let kind = Imports::type_choice(entry);

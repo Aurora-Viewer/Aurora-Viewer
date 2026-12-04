@@ -945,6 +945,8 @@ impl Imports {
         self.pending_files = Some(request);
         self.picker_files = false;
         self.pending_file_choice = Some(if local { Choice::Local } else { choice });
+        // the last upload's payment is not the price of the files coming
+        self.spent = 0;
         let native = !matches!(selection, Selection::Paths(_));
         let cancellation = file_picker::Cancellation::default();
         if native {
