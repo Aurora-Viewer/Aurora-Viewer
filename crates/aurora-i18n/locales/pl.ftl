@@ -2076,7 +2076,6 @@ keybinds-numpad-2 = + (blok numeryczny)
 keybinds-numpad-3 = - (blok numeryczny)
 ui-land-dialogs-select = - Wybierz -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit wymaga wartości od 1 do 500
-cli-login-requires-three-values = --login wymaga imienia, nazwiska i hasła
 cli-unknown-grid = Nieznany świat dla --grid: { $grid } (agni, aditi, nazwa zapisanego świata lub URI logowania)
 keybinds-numpad-4 = . (blok numeryczny)
 keybinds-numpad-5 = / (blok numeryczny)
@@ -3577,8 +3576,6 @@ common-debug = Debugowanie
 world-mod-requesting-teleport = Wysyłanie prośby o teleport…
 common-request-teleport = Poproś o teleport
 ui-contacts-ask-to-teleport-you = { "Poprosić osobę " }{ $value0 }{ " o teleport?" }
-ui-contacts-message-hint = Wiadomość (opcjonalnie)
-ui-contacts-enter-to-confirm = Naciśnij Enter, aby potwierdzić
 ui-contacts-offer-teleport-to = { "Zaproponować osobie " }{ $value0 }{ " teleport do bieżącego położenia z następującą wiadomością?" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] Zaproponować { $count } rezydentowi teleport do bieżącego położenia z następującą wiadomością?
@@ -7098,7 +7095,6 @@ ui-options-mouse = Mysz
 keybinds-mouse-back = Mysz: wstecz
 keybinds-mouse-forward = Mysz: do przodu
 keybinds-mouse = { "Mysz " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Pod imieniem w tagach imion, obok imienia w czacie
 ui-options-below-the-name-from-green-to-red-based-on = Pod imieniem, od zielonego do czerwonego według limitu złożoności (jak w Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Pod imieniem, od zielonego do czerwonego według limitu złożoności (jak w Legacy Viewer); szary dla własnego awatara
 common-subdivide = Podziel
@@ -9469,7 +9465,6 @@ hud-move-locked = Zablokuj szybkie przesuwanie
 hud-local-scale-reset = Przywróć 100%
 hud-local-scale-forget = Zapomnij zapisany rozmiar
 hud-local-scale-help = Przytrzymaj klawisz HUD: przeciąganie lewym przyciskiem przesuwa, kółko zmienia rozmiar, Shift daje drobniejsze kroki. Rozmiar jest zapisywany na tym komputerze według nazwy i twórcy, dla tego konta. Podczas edycji HUD-a kółko bez tego klawisza przybliża widok wszystkich HUD-ów.
-cli-help = { "Aurora Viewer\u000A\u000AUżycie: aurora-viewer [--title <tekst>] [--fps-limit <fps>] [--vr] [--language <kod>] [--grid <nazwa>]\u000A                      [--login <imię> <nazwisko> <hasło>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <tekst>  Nadaje nazwę temu oknu (\"Aurora Viewer <wersja> - <tekst>\") i jego plikowi\u000A                   dziennika (aurora-<tekst>.log, aurora-demo-<tekst>.log w trybie demo)\u000A  --fps-limit <fps>  Ogranicza ten proces do 1..500 FPS bez zapisywania ustawień\u000A  --language <kod>  Zastępuje język interfejsu tego procesu (" }{ $languages }{ ")\u000A  --grid <nazwa>   Uruchamia w agni, aditi, zapisanym świecie lub pod URI logowania (także --loginuri <uri>)\u000A  --login <imię> <nazwisko> <hasło>  Od razu loguje na to konto\u000A  <slurl>, --url <slurl>  Uruchamia w tym miejscu; nic po nim nie jest czytane. Przeglądarka,\u000A                   która już działa, otrzymuje go zamiast tego\u000A  --vr             Wchodzi w VR, gdy pojawi się świat (podłączone gogle)\u000A  -V, --version   Pokazuje skompilowaną wersję przeglądarki bez jej uruchamiania\u000A  --uninstall      Usuwa to, co Aurora zarejestrowała poza swoimi folderami (obsługa linków,\u000A                   magazyn danych logowania, dodatek Blendera), wypisuje to i pozostałe foldery, po czym kończy\u000A  -h, --help       Pokazuje tę pomoc\u000A\u000APrzełączniki testowe to zmienne środowiskowe (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Azobacz README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Media Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Kliknięto!'\" style='font-size:48px;padding:10px 40px'>Kliknij</button><br><input placeholder='Pisz tutaj' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Kino na placu</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Kino</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Sąsiednia działka</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Po sąsiedzku</h1></body></html>" }
@@ -14860,7 +14855,6 @@ wearable-not-worn = Przed edycją należy założyć ten przedmiot.
 wearable-changed = Ten element wyglądu zmienił się lub nie jest już założony. Otwórz go ponownie, aby go edytować.
 wearable-error = Nie udało się odczytać ani zapisać tego zasobu wyglądu.
 wearable-readonly = Tego przedmiotu nie można modyfikować.
-wearable-texture-inventory = Wybierz teksturę z szafy.
 wearable-local-preview = Zapisanie zachowuje odwołania do lokalnych tekstur bez przesyłania obrazów.
 wearable-loading = Wczytywanie elementu wyglądu…
 wearable-saving = Zapisywanie…
@@ -15384,7 +15378,6 @@ ui-weather-northern-lights-direction-tip = Gdzie stoi zorza, jak na kompasie (0�
 ui-weather-northern-lights-height = Wysokość
 ui-weather-northern-lights-height-tip = Jak wysoko widać jej podstawę: nisko nad horyzontem lub wysoko nad głową
 ui-weather-northern-lights-colours = Kolory
-ui-weather-northern-lights-colours-tip = Cała zielona, zielona pod fioletem lub pod czerwienią jak przy silnej burzy
 ui-weather-northern-lights-green = Zielona
 ui-weather-northern-lights-violet = Fioletowa
 ui-weather-northern-lights-red = Czerwona

@@ -1127,6 +1127,10 @@ pub struct World {
     /// An object with an empty name speaks as "(no name)" (FSMarkObjects,
     /// from the settings; `object_speaker_name`).
     pub mark_unnamed_objects: bool,
+    /// Preferences › Chat's "Show usernames in chat" turned off
+    /// (`AURORA_CHAT_USERNAMES` for a launch), from the settings: the names
+    /// chat paints outside the message headers go through `chat_name`.
+    pub chat_hide_usernames: bool,
     /// Objects' "returned to your inventory" messages dropped
     /// (FSDisableReturnObjectNotification, from the settings).
     pub hide_object_returns: bool,
@@ -1482,6 +1486,7 @@ impl World {
             fly_after_teleport: false,
             show_back_slurl: true,
             mark_unnamed_objects: false,
+            chat_hide_usernames: false,
             hide_object_returns: false,
             render_exceptions: Default::default(),
             tp_back_slurl: None,
@@ -3283,7 +3288,7 @@ impl World {
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id {
             return if self.hover_height_available() {
-                self.hover_height.effective()
+                self.hover_height.drawn()
             } else {
                 0.0
             };
@@ -5755,7 +5760,7 @@ impl World {
         // (LLUrlRegistry::containsAgentMention)
         if matches!(kind, ChatKind::Local(_)) && crate::ui::chat::mentions(&c.message, &self.agent_id) {
             let notice = attention::Notice {
-                title: from.clone(),
+                title: self.chat_name(&c.source_id, &from).into_owned(),
                 body: c.message.clone(),
                 open: attention::Open::NearbyChat,
             };
@@ -7054,6 +7059,21 @@ impl World {
             .complete_in(scope, id)
             .or_else(|| self.scene_name(id))
             .or_else(|| self.social.names.get(id).cloned())
+    }
+
+    /// A resident's complete name `from` as chat shows it: the display name
+    /// alone while Preferences › Chat hides usernames
+    /// (`AvatarNames::without_username`), in the lines and cards over the
+    /// world, the cards of a conversation and the alerts of its lines.
+    pub fn chat_name<'a>(&self, id: &Uuid, from: &'a str) -> std::borrow::Cow<'a, str> {
+        match self
+            .chat_hide_usernames
+            .then(|| self.social.avatar_names.without_username(id, from))
+            .flatten()
+        {
+            Some(name) => std::borrow::Cow::Owned(name),
+            None => std::borrow::Cow::Borrowed(from),
+        }
     }
 
     pub fn region_name(&self) -> String {

@@ -304,8 +304,6 @@ pub(super) struct Snapshots {
     pub(super) click: Option<aurora_audio::SoundClip>,
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
-    /// The camera pad rises or lowers the free camera (−1 to 1).
-    pub(super) vf_free_up: f32,
     /// The field of view before the viewfinder opened: its focal length
     /// is the photo's, the view gets this back when it closes.
     pub(super) fov_before: Option<f32>,
@@ -530,7 +528,6 @@ impl Default for Snapshots {
             tick: None,
             click: None,
             vf_tick_slot: None,
-            vf_free_up: 0.0,
             fov_before: None,
             quality_drawn: None,
             roll_kept: 0.0,
@@ -2879,21 +2876,31 @@ LUT_3D_SIZE {n}
     }
 
     /// The free camera this frame: the movement keys, the Controls window's
-    /// buttons (`i`, held like the keys) and its joysticks move it, Shift
-    /// faster, Ctrl slower; with collisions it stops short of the objects
-    /// and the ground and slides along them.
+    /// buttons (`i`, held like the keys) and its joysticks move it, and the
+    /// photo viewfinder's pad with them; Shift faster, Ctrl slower; with
+    /// collisions it stops short of the objects and the ground and slides
+    /// along them.
     pub(super) fn photo_free_move(&mut self, i: &crate::agent::MoveInput, dt: f32) {
         use crate::camera::free::{self, FreeMove};
         let Some(mut cam) = self.camera.free().copied() else {
             return;
         };
-        let (stick, look) = self.controls_free;
+        // the pad adds to the joysticks: either one alone, or both pushed
+        // the same way, goes at the full rate
+        let pad = if self.viewfinder_on() {
+            super::viewfinder::free_pad(self.snapshots.vf.pad)
+        } else {
+            Default::default()
+        };
+        let full = egui::Vec2::splat(1.0);
+        let stick = (self.controls_free.0 + pad.fly).clamp(-full, full);
+        let look = (self.controls_free.1 + pad.look).clamp(-full, full);
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         let m = FreeMove {
             forward: axis(i.forward, i.back) + stick.y,
             // the turn keys slide: the free camera turns with the mouse
             left: axis(i.turn_left || i.strafe_left, i.turn_right || i.strafe_right) - stick.x,
-            up: axis(i.up, i.down) + self.snapshots.vf_free_up,
+            up: axis(i.up, i.down) + pad.rise,
             fast: self.shift,
             slow: self.ctrl,
         };

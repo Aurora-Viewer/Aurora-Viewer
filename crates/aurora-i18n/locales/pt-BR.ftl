@@ -2047,7 +2047,6 @@ keybinds-numpad-2 = + (teclado numérico)
 keybinds-numpad-3 = - (teclado numérico)
 ui-land-dialogs-select = - Selecione -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit requer um valor entre 1 e 500
-cli-login-requires-three-values = --login requer um nome, um sobrenome e uma senha
 cli-unknown-grid = grid desconhecida para --grid: { $grid } (agni, aditi, um nome de grid salvo ou um URI de login)
 keybinds-numpad-4 = . (teclado numérico)
 keybinds-numpad-5 = / (teclado numérico)
@@ -3542,8 +3541,6 @@ common-debug = Debug
 world-mod-requesting-teleport = Solicitando teleporte…
 common-request-teleport = Solicitar teleporte
 ui-contacts-ask-to-teleport-you = { "Pedir a " }{ $value0 }{ " que teleporte você?" }
-ui-contacts-message-hint = Mensagem (opcional)
-ui-contacts-enter-to-confirm = Pressione Enter para confirmar
 ui-contacts-offer-teleport-to = { "Oferecer a " }{ $value0 }{ " um teleporte para sua localização com a seguinte mensagem?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -7029,7 +7026,6 @@ ui-options-mouse = Mouse
 keybinds-mouse-back = Botão Voltar do mouse
 keybinds-mouse-forward = Botão Avançar do mouse
 keybinds-mouse = { "Mouse " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Abaixo do nome nas etiquetas de nome, ao lado dele no chat
 ui-options-below-the-name-from-green-to-red-based-on = Abaixo do nome, de verde a vermelho com base no limite de complexidade (como o Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Abaixo do nome, de verde a vermelho com base no limite de complexidade (como o Legacy Viewer); cinza para você
 common-subdivide = Subdividir
@@ -9387,7 +9383,6 @@ hud-move-locked = Bloquear movimento rápido
 hud-local-scale-reset = Redefinir para 100%
 hud-local-scale-forget = Esquecer o tamanho salvo
 hud-local-scale-help = Segure a tecla HUD: arraste com o botão esquerdo para mover, use a roda para redimensionar, Shift para passos mais precisos. O tamanho é salvo neste PC por nome e criador, para esta conta. Ao editar um HUD, a roda sem esta tecla amplia a visualização de todos os HUDs.
-cli-help = { "Aurora Viewer\u000A\u000AUso: aurora-viewer [--title <texto>] [--fps-limit <fps>] [--vr] [--language <código>] [--grid <nome>]\u000A                    [--login <nome> <sobrenome> <senha>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <texto>   Nomeia esta janela (\"Aurora Viewer <versão> - <texto>\") e seu registro\u000A                    (aurora-<texto>.log ou aurora-demo-<texto>.log no modo de demonstração)\u000A  --fps-limit <fps>  Limita este processo a 1–500 FPS sem salvar preferências\u000A  --language <código>  Seleciona o idioma da interface só para este processo (" }{ $languages }{ ")\u000A  --grid <nome>    Inicia em agni, aditi, um grid salvo ou um URI de login (também --loginuri <uri>)\u000A  --login <nome> <sobrenome> <senha>  Entra imediatamente nesta conta\u000A  <slurl>, --url <slurl>  Inicia neste lugar e ignora os argumentos seguintes. Se o viewer\u000A                        já estiver aberto, a instância em execução recebe o link\u000A  --vr             Entra em VR ao abrir o mundo (headset conectado)\u000A  -V, --version   Mostra a versão sem abrir o viewer\u000A  --uninstall      Remove os registros do Aurora fora das próprias pastas (links, armazenamento\u000A                   de credenciais e complemento do Blender), mostra o que restou e sai\u000A  -h, --help       Mostra esta ajuda\u000A\u000AUse variáveis de ambiente para testes (AURORA_DEMO=1, AURORA_CAPTURE=...).\u000AConsulte README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Mídia do Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicou!'\" style='font-size:48px;padding:10px 40px'>Clique</button><br><input placeholder='Digite aqui' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Cinema da praça</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcela ao lado</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Ao lado</h1></body></html>" }
@@ -14657,7 +14652,6 @@ wearable-not-worn = Vista este item antes de editá-lo.
 wearable-changed = Este item de aparência mudou ou não está mais vestido. Abra-o novamente para editá-lo.
 wearable-error = Este ativo de aparência não pôde ser lido ou salvo.
 wearable-readonly = Este item não pode ser modificado.
-wearable-texture-inventory = Escolha uma textura do seu inventário.
 wearable-local-preview = Salvar mantém as referências a texturas locais sem enviar as imagens.
 wearable-loading = Carregando item de aparência…
 wearable-saving = Salvando…
@@ -15175,7 +15169,6 @@ ui-weather-northern-lights-direction-tip = Posição da aurora na bússola (0° 
 ui-weather-northern-lights-height = Altura
 ui-weather-northern-lights-height-tip = Altura da base da aurora, baixa no horizonte ou alta acima da cabeça.
 ui-weather-northern-lights-colours = Cores
-ui-weather-northern-lights-colours-tip = Toda verde, verde sob violeta ou verde sob vermelho como em uma tempestade forte.
 ui-weather-northern-lights-green = Verde
 ui-weather-northern-lights-violet = Violeta
 ui-weather-northern-lights-red = Vermelho

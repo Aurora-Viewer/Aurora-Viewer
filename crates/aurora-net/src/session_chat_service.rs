@@ -81,10 +81,10 @@ async fn request(http: &reqwest::Client, url: &str, body: Option<&Llsd>) -> (u16
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("application/llsd+xml"));
-    let bytes = match resp.bytes().await {
+    let bytes = match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await {
         Ok(bytes) => bytes,
         Err(e) => {
-            log::info!("chat service history: reading the answer failed ({})", e.without_url());
+            log::info!("chat service history: reading the answer failed ({e})");
             finish(timed, 0, 0, false);
             return (0, None);
         }
