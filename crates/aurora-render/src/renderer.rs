@@ -13318,6 +13318,7 @@ impl Backend {
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
         let main_vp = Mat4::from_cols_array_2d(&main.view_proj);
         // (asked in window pixels: a photo frame answers none of them)
@@ -15023,6 +15024,8 @@ impl Backend {
                 sky_horizon: fu_sky[1],
                 ground_color: fu_sky[2],
                 pbr_occlusion: pbr_occlusion_now(),
+                sky_rows: fu_sky_rows,
+                indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -16075,6 +16078,8 @@ impl Backend {
                         sky_horizon: fu_sky[1],
                         ground_color: fu_sky[2],
                         pbr_occlusion: pbr_occlusion_now(),
+                        sky_rows: fu_sky_rows,
+                        indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                     };
                     rt.encode_reflections(
                         &self.device,
