@@ -527,3 +527,28 @@ fn a_saved_gesture_keeps_the_others_with_its_shortcut_active() {
     assert_eq!(played, BTreeSet::from([kept, saved]), "either gesture on the shared key plays");
     assert_eq!(manager.key_trigger(b'7', 0), Some(other));
 }
+
+/// The keys the active gestures play from, for the toolbar's shortcut
+/// window: none of an inactive gesture, of one without a key, nor while
+/// gestures are off.
+#[test]
+fn the_active_gestures_keys_are_listed_while_gestures_are_on() {
+    let mut m = Manager::default();
+    let entry = |key: u8, mask: u32, trigger: &str| Entry {
+        asset: Uuid::nil(),
+        definition: Gesture {
+            key,
+            mask,
+            trigger: trigger.into(),
+            ..Default::default()
+        },
+    };
+    let (wave, idle, silent) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+    m.entries.insert(wave, entry(0xa5, 4, "/wave"));
+    m.entries.insert(idle, entry(0xa6, 0, "/idle"));
+    m.entries.insert(silent, entry(KEY_NONE, 0, "/silent"));
+    m.active.extend([wave, silent]);
+    assert_eq!(m.keys().collect::<Vec<_>>(), [(wave, 0xa5, 4, "/wave")]);
+    m.enabled = false;
+    assert_eq!(m.keys().count(), 0);
+}

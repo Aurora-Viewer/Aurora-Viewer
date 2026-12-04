@@ -1,4 +1,7 @@
 //! Portable toolbar presentation and its Aurora/Legacy base; no live viewer data.
+//! An inventory item's button (`items`) goes with it, by its asset's id and
+//! the name it was dropped with: only an asset held with full permissions
+//! makes one, so the id is free to travel.
 //! Versioned notecard text is fully validated before replacing a toolbar.
 use std::collections::{BTreeMap, HashSet};
 
@@ -25,7 +28,7 @@ const DRAWER_FIELDS: [&str; 9] = [
     "floating",
 ];
 const PROFILE_FIELDS: [&str; 7] = ["name", "look", "closes", "vertical", "hides_button", "close_button", "id"];
-const FIELDS: [&str; 25] = [
+const FIELDS: [&str; 26] = [
     "buttons",
     "locked",
     "vr_button_migrated",
@@ -47,6 +50,7 @@ const FIELDS: [&str; 25] = [
     "hidden_interfaces",
     "hidden_blocks",
     "shortcuts",
+    "item_names",
     "menu_layout",
     "address_visible",
     "composed",
@@ -190,6 +194,7 @@ fn valid(toolbar: &ToolbarSettings) -> bool {
             toolbar.appearance.len(),
             toolbar.separators.len(),
             toolbar.shortcuts.len(),
+            toolbar.item_names.len(),
             toolbar.menu_layout.len(),
         ]
         .into_iter()
@@ -246,6 +251,10 @@ fn valid(toolbar: &ToolbarSettings) -> bool {
         })
         || !toolbar.hidden_interfaces.iter().chain(&toolbar.hidden_blocks).all(|key| id(key))
         || !shortcuts_valid(toolbar)
+        || !toolbar
+            .item_names
+            .iter()
+            .all(|(key, name)| id(key) && super::items::target(key).is_some() && caption(name))
         || !toolbar
             .appearance
             .iter()
@@ -461,10 +470,19 @@ mod tests {
             toolbar
                 .separators
                 .insert(gap, structure::SeparatorStyle { size: 48.0, stretch: true });
+            // an inventory item's button, named by "Edit button…"
+            let item = super::super::items::command(super::super::items::Kind::Landmark(uuid::Uuid::from_u128(0x17e4)));
+            toolbar.top.push(ToolButton {
+                command: item.clone(),
+                icon: "Inv_Landmark".into(),
+                tooltip: "Home".into(),
+            });
+            toolbar.item_names.insert(item, "Welcome area (128, 128, 23)".into());
             let text = write(&toolbar, &layout, islands).expect("portable interface");
             let profile = read(&text).expect("validated interface");
             assert_eq!(profile.base, Base::from_islands(islands));
             let mut loaded = profile.toolbar;
+            assert_eq!(loaded.item_names, toolbar.item_names);
             assert!(!loaded.migrate_vr_button(), "a snapshot retains deliberately absent controls");
             assert_eq!(loaded.appearance, toolbar.appearance);
             assert_eq!(loaded.drawers, toolbar.drawers);

@@ -6,6 +6,9 @@
 //   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/rlvdefines.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -949,7 +952,11 @@ fn build_mode(
             Command::Links(id),
         );
     }
-    extra::similar(&mut c, &organize, inv, id, single, all);
+    // Aurora's own advanced search runs in the list it was asked from: the
+    // texture picker's list has none (nor has the Legacy Viewer the entry)
+    if st.ui_id != super::picker_menu::PICKER || all {
+        extra::similar(&mut c, &organize, inv, id, single, all);
+    }
     if item.is_some() || all {
         c.add(
             "replace-links",
@@ -1330,10 +1337,7 @@ pub(super) fn execute(
         Command::Extra(command) => extra::execute(command, ui, inv, st, prefs, facts, actions),
         Command::Invoke(action) => actions.push(action),
         // nil: from Recent, Worn or Favorites, at the top
-        Command::Folder(id) => submit(rules::create_folder(
-            if id.is_nil() { inv.root } else { id },
-            crate::text_validation::default_name("common-new-folder"),
-        )),
+        Command::Folder(id) => super::context::new_folder(st, actions, if id.is_nil() { inv.root } else { id }, false),
         Command::Upload(slot, id) => prefs.upload_folders[slot] = id,
         Command::Empty(id) => st.dialog = Some(EditDialog::Empty(id)),
         Command::DefaultFolder(ids) => {
@@ -1414,13 +1418,17 @@ pub(super) fn execute(
         Command::Copy(ids, cut) => clipboard::store(ui.ctx(), st, ids, cut),
         Command::Move(id) => st.begin_move_to(id),
         Command::Paste(id, link) => clipboard::paste(inv, id, link, st, prefs, facts, actions),
+        // The picker's list shows no search: the original is shown in the
+        // main inventory, as show_item_original does for any panel
+        // (indra/newview/llinventoryfunctions.cpp).
+        Command::Original(id) if st.ui_id == super::picker_menu::PICKER => actions.push(InvAction::ShowMain(id)),
         Command::Original(id) => st.show_original(inv, id),
-        Command::Links(id) if st.ui_id == super::listings::PANEL => actions.push(InvAction::FindLinks(id)),
+        Command::Links(id) if super::hosted_panel(st.ui_id) => actions.push(InvAction::FindLinks(id)),
         Command::Links(id) => {
             st.find_links(id);
         }
         Command::Replace(id) => st.begin_replace_links(id),
-        Command::Group(ids) => submit(rules::group(inv, &ids, &prefs.protected, &facts.worn)),
+        Command::Group(ids) => super::context::submit_named(st, actions, rules::group(inv, &ids, &prefs.protected, &facts.worn)),
         Command::Ungroup(id) => st.dialog = Some(EditDialog::Ungroup(id)),
         Command::Favorite(ids, favorite) => submit(if ids.len() == 1 {
             rules::toggle_favorite(inv, ids[0])
@@ -1826,6 +1834,48 @@ mod tests {
             assert_eq!(c.entries.iter().find(|e| e.id == "delete").unwrap().zone, "bottom");
             let cids: BTreeSet<_> = c.entries.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(cids.len(), c.entries.len(), "duplicate identity {number}");
+        }
+    }
+    #[test]
+    fn the_menus_new_folder_and_create_folder_from_selection_open_its_name() {
+        // menu_create_inventory_item asks for the rename (setNeedsAutoRename);
+        // a folder made from the selection is named in place
+        // (`context::submit_named`). Both through the menu's command (#5375)
+        let item = Uuid::from_u128(8104);
+        for key in ["new-folder", "group-selection"] {
+            let mut inv = inventory();
+            let mut st = InventoryUi::default();
+            st.selection.insert(item);
+            st.selected = Some(item);
+            let (mut prefs, facts) = (InventoryPreferences::default(), facts());
+            let mut menu = build(&inv, item, &st, &prefs, &facts);
+            let entry = menu.entries.iter().find(|entry| entry.id == key).expect(key);
+            assert!(entry.enabled, "{key}");
+            let Kind::Action(index) = entry.kind else {
+                panic!("{key} is an action")
+            };
+            let mut command = menu.commands[index].take();
+            let mut actions = Vec::new();
+            let ctx = egui::Context::default();
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let command = command.take().expect("its command, run once");
+                execute(command, ui, &inv, &mut st, &mut prefs, &facts, &mut actions);
+            }));
+            let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+                panic!("{key}: one inventory change");
+            };
+            // what `App::submit_inventory_edit` and `inventory_result` do
+            let rename = st.take_new_folder(&change);
+            st.expect_created(&change, None, rename);
+            let agent = inv.owner;
+            let reply = rules::demo_mutate(&mut inv, agent, change).expect("the demo applies the change");
+            st.finish_created(&inv, &reply.created);
+            let id = st.selected.expect("the new folder is selected");
+            assert!(inv.folders.contains_key(&id), "{key}: a folder");
+            assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "{key}: its name opens for editing");
+            if key == "group-selection" {
+                assert_eq!(inv.items.get(&item).map(|it| it.parent), Some(id), "the selection moved into it");
+            }
         }
     }
     #[test]
