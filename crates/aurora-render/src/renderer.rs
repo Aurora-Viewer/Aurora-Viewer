@@ -372,12 +372,25 @@ struct PostU {
     /// A cut-out photo (cutout.rs): 1 the snapshot, 2 the live view over
     /// its checkerboard, 3 the live view over `cutout_key`.
     cutout: f32,
-    _pad: f32,
+    /// One step of a color channel of the target ([`dither_step`]).
+    dither: f32,
     /// The part of the photo the frame draws ([`photo_part`]).
     photo_part: [f32; 4],
     /// The key color of a cut-out live view (`FrameParams::cutout_key`),
     /// linear RGB.
     cutout_key: [f32; 4],
+}
+
+/// One step of a color channel of `format`, for the noise the post pass
+/// adds before the target rounds its color (post.wgsl `dithered`): 0 for a
+/// format with no steps to hide (floats) or one this does not know.
+fn dither_step(format: wgpu::TextureFormat) -> f32 {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb => 1.0 / 255.0,
+        F::Rgb10a2Unorm => 1.0 / 1023.0,
+        _ => 0.0,
+    }
 }
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
@@ -13618,7 +13631,21 @@ impl Backend {
                 (true, false, None) => 2.0,
                 (true, false, Some(_)) => 3.0,
             },
-            _pad: 0.0,
+            dither: {
+                // AURORA_DITHER=0: the image as the target rounds it, to
+                // compare the bands
+                static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *OFF.get_or_init(|| std::env::var("AURORA_DITHER").is_ok_and(|v| v.trim() == "0")) {
+                    0.0
+                } else {
+                    // (SMAA's image is 8 bits whatever the surface's)
+                    dither_step(if self.smaa_targets.is_some() {
+                        Smaa::LDR
+                    } else {
+                        self.config.format
+                    })
+                }
+            },
             photo_part: photo_part(f.photo_tile),
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
         };
@@ -18543,6 +18570,60 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// post.wgsl `post_noise`.
+    fn post_noise(x: f32, y: f32) -> f32 {
+        (52.982_918_f32 * (x * 0.067_110_56 + y * 0.005_837_15).fract()).fract()
+    }
+
+    /// post.wgsl `dithered`, one channel (the red one's noise).
+    fn dithered(c: f32, x: f32, y: f32, step: f32) -> f32 {
+        let noise = post_noise(x, y) + post_noise(x + 13.0, y + 101.0) - 1.0;
+        let room = (c.min(1.0 - c) / step).clamp(0.0, 1.0);
+        (c + noise * step * room).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn the_dither_keeps_a_level_between_two_steps_and_leaves_black_and_white_exact() {
+        let step = dither_step(wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(step, 1.0 / 255.0);
+        assert_eq!(dither_step(wgpu::TextureFormat::Rgb10a2Unorm), 1.0 / 1023.0);
+        // a float target has no steps to hide
+        assert_eq!(dither_step(wgpu::TextureFormat::Rgba16Float), 0.0);
+        // what an 8-bit target keeps of a level, averaged over a patch of
+        // 256 x 256 pixels (pixel centres, as the shader's `clip.xy`)
+        let kept = |level: f32, noise: bool| -> (f32, f32, f32) {
+            let (mut sum, mut least, mut most) = (0.0f64, f32::MAX, f32::MIN);
+            for y in 0..256 {
+                for x in 0..256 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let c = if noise { dithered(level, px, py, step) } else { level };
+                    let q = (c * 255.0).round();
+                    sum += f64::from(q);
+                    least = least.min(q);
+                    most = most.max(q);
+                }
+            }
+            ((sum / 65536.0) as f32, least, most)
+        };
+        // levels between two steps (the shade's floor of the report: about
+        // 46 of 255) come out as their own mean, where rounding alone gives
+        // the nearest step: the bands
+        for level in [46.0f32, 46.25, 46.5, 46.75, 8.3, 200.6] {
+            let (mean, least, most) = kept(level / 255.0, true);
+            assert!((mean - level).abs() < 0.03, "level {level}: mean {mean}");
+            // never further than the two steps around the noise's reach
+            assert!(
+                least >= level.floor() - 1.0 && most <= level.ceil() + 1.0,
+                "level {level}: {least} to {most}"
+            );
+        }
+        let (mean, ..) = kept(46.25 / 255.0, false);
+        assert_eq!(mean, 46.0);
+        // black and white stay exact, everywhere
+        assert_eq!(kept(0.0, true), (0.0, 0.0, 0.0));
+        assert_eq!(kept(1.0, true), (255.0, 255.0, 255.0));
+    }
 
     #[test]
     fn reflex_alone_logs_once_at_the_first_real_frame_and_each_600th() {
