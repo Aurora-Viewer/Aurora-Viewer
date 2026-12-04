@@ -6629,7 +6629,7 @@ impl App {
             && !self.ctrl
             && !self.shift
             && !self.build.open
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || self.settings.camera.mouselook_free_cursor)
             && let Some(d) = shown
             && let Some(target) = crate::interaction::target(&self.world, d.idx, &self.interactions.props)
         {
@@ -6655,7 +6655,7 @@ impl App {
             && !self.ctrl
             && !self.shift
             && !self.build.open
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || self.settings.camera.mouselook_free_cursor)
             && let Some(point) = hit
             && let Some(pick_ray) = ray
             && let Some(idx) = self.scene.left_interaction_at_ray(&self.world, point, pick_ray, true)
@@ -10731,7 +10731,8 @@ impl App {
         // reads `free_turn`). The lens is session only: it leaves with
         // mouselook or the mode.
         if self.free_mouselook_zoom() {
-            i.free_turn = true;
+            // (`self.input` was copied from `i` above: the agent reads it)
+            self.input.free_turn = true;
             let orbit_rate = std::f32::consts::FRAC_PI_2;
             let yaw = (rate[1] - rate[0]) * orbit_rate * dt;
             let pitch = (rate[2] - rate[3]) * orbit_rate * dt;
@@ -10743,6 +10744,13 @@ impl App {
                 let aspect = self.view_aspect();
                 let normal = self.settings.camera.fov;
                 self.camera.nudge_free_lens(delta, normal, aspect);
+            }
+            // the third person's "both buttons walk forward" (Preferences ›
+            // Camera): the same here, and the right button's release opens no
+            // menu for that walk
+            if self.settings.world_mouse_walk && self.left_down && self.right_drag {
+                self.input.forward = true;
+                self.right_gesture.walked = true;
             }
         } else {
             self.camera.clear_free_lens();
