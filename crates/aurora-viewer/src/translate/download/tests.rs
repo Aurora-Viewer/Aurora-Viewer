@@ -422,6 +422,19 @@ fn the_test_server_is_one_of_this_pc() {
     );
 }
 
+/// With a test server, the licence text comes from it too, never from
+/// Hugging Face.
+#[test]
+fn the_licence_comes_from_the_test_server_too() {
+    let model = catalog::recommended();
+    assert_eq!(license_url(model, None), model.license_url);
+    let server = Server::start(b"Apache License".to_vec(), Behaviour::default());
+    let url = license_url(model, Some(&server.base));
+    assert_eq!(url, format!("{}/LICENSE.txt", server.base));
+    let client = client().expect("client");
+    assert_eq!(runtime().block_on(fetch_text(&client, &url)), Ok("Apache License".to_owned()));
+}
+
 #[test]
 fn a_content_range_gives_its_start_and_total() {
     assert_eq!(content_range("bytes 100-299/300"), Some((100, 300)));

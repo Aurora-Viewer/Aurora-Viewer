@@ -139,10 +139,11 @@ impl App {
                             crate::ui::options::translate_download::LicenseModal::Fetching(model);
                         if let Some(client) = crate::translate::download::client() {
                             let (tx, rx) = tokio::sync::oneshot::channel();
-                            let url = model.license_url;
+                            // (a test server's too: `AURORA_TRANSLATE_DOWNLOAD_BASE`)
+                            let url = crate::translate::download::license_url(model, env.download_base.as_deref());
                             let wake = self.egui_ctx.clone();
                             self.net.runtime().spawn(async move {
-                                let res = crate::translate::download::fetch_text(&client, url).await;
+                                let res = crate::translate::download::fetch_text(&client, &url).await;
                                 let _ = tx.send(res);
                                 wake.request_repaint();
                             });
