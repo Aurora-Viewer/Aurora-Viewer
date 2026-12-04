@@ -116,9 +116,10 @@ fn each_service_s_page_links_are_recognized() {
         "https://np.reddit.com/user/aurora_demo/comments/demo01/a_new_build/",
         "https://reddit.com/comments/demo01",
         "https://redd.it/demo01",
+        "https://www.reddit.com/gallery/demo01?utm_source=share",
     ] {
         let path = Url::parse(url).unwrap();
-        let path = if path.host_str() == Some("redd.it") {
+        let path = if path.host_str() == Some("redd.it") || path.path().starts_with("/gallery/") {
             "/comments/demo01/"
         } else {
             path.path()
@@ -153,6 +154,7 @@ fn each_service_s_page_links_are_recognized() {
         "https://prnt.sc/",
         "https://www.reddit.com/r/AuroraDemo/",
         "https://www.reddit.com/r/AuroraDemo/comments/DEMO01/",
+        "https://www.reddit.com/gallery/demo01/extra",
         "https://www.reddit.com/r/AuroraDemo/s/AbCd%2FEf1234",
         // look-alikes and other sites
         "https://gyazo.com.evil.example/0a1b2c3d4e5f60718293a4b5c6d7e8f9",

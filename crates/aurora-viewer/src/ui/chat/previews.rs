@@ -648,8 +648,7 @@ impl Previews {
             let result = match &target {
                 Target::Picture => lp::fetch_picture(&client, &url).await.map(Content::Picture),
                 Target::Video(v) => lp::fetch_video(&client, v).await.map(Content::Video),
-                // nothing reaches the site before it plays
-                Target::Clip(clip) => Ok(Content::Clip(lp::fetch_clip(&client, clip).await)),
+                Target::Clip(clip) => lp::fetch_clip(&client, clip).await.map(Content::Clip),
                 Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
             };
             let _ = tx.send((url, result));
@@ -1112,7 +1111,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
             too_large(ui, p, url, size, width);
             return;
         }
-        (Entry::Failed(Failure::Unavailable), Target::Page(_)) => {
+        (Entry::Failed(Failure::Unavailable), Target::Page(_) | Target::Clip(_)) => {
             let row = ui.horizontal(|ui| {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-chat-preview-unavailable")).color(p.muted));
                 ui.small_button(aurora_i18n::tr!("ui-chat-preview-retry")).clicked()

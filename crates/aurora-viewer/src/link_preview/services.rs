@@ -302,13 +302,13 @@ pub(super) fn recognize(url: &str) -> Option<(Service, Step)> {
                 return picture_host_ok(Service::Reddit, &inner).then_some((Service::Reddit, Step::Direct(inner)));
             }
             let id = match (host.as_str(), segs.as_slice()) {
-                ("redd.it", [id]) => id,
+                ("redd.it", [id]) | ("reddit.com", ["gallery", id]) => id,
                 ("reddit.com", ["r" | "user" | "u", _, "comments", id, ..]) => id,
                 ("reddit.com", ["comments", id, ..]) => id,
                 _ => return None,
             };
             reddit_id(id).then(|| {
-                let page = if host == "redd.it" {
+                let page = if host == "redd.it" || segs.first() == Some(&"gallery") {
                     format!("https://www.reddit.com/comments/{id}/")
                 } else {
                     format!("https://www.reddit.com{}", parsed.path())
@@ -830,14 +830,14 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
                 })
         }
         ("bbc.com" | "bbc.co.uk", ["iplayer", "episode", id, ..] | ["programmes", id]) => slug(id),
-        ("ardmediathek.de", ["video", id] | ["video", _, _, _, id]) => {
+        ("ardmediathek.de", ["video" | "embed", id] | ["video", _, _, _, id]) => {
             (30..=256).contains(&id.len())
                 && id.starts_with("Y3JpZDovL")
                 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         }
         ("dzen.ru", ["video", "watch", id]) => alnum(id, 6, 80),
         ("tver.jp", ["episodes", id]) => slug(id),
-        ("nicovideo.jp" | "sp.nicovideo.jp", ["watch", id]) | ("nico.ms", [id]) => {
+        ("nicovideo.jp" | "sp.nicovideo.jp" | "embed.nicovideo.jp", ["watch", id]) | ("nico.ms", [id]) => {
             ["sm", "so", "nm"].iter().any(|prefix| id.strip_prefix(prefix).is_some_and(digits))
         }
         ("chzzk.naver.com", ["video", id]) => digits(id),
@@ -863,7 +863,10 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         ("redgifs.com", ["ifr", id]) => Url::parse(&format!("https://www.redgifs.com/watch/{id}")).ok()?,
         ("pornhub.com", ["embed", id]) => Url::parse(&format!("https://www.pornhub.com/view_video.php?viewkey={id}")).ok()?,
         ("xvideos.com", ["embedframe", id]) => Url::parse(&format!("https://www.xvideos.com/video{id}")).ok()?,
-        ("nico.ms", [id]) | ("sp.nicovideo.jp", ["watch", id]) => Url::parse(&format!("https://www.nicovideo.jp/watch/{id}")).ok()?,
+        ("ardmediathek.de", ["embed", id]) => Url::parse(&format!("https://www.ardmediathek.de/video/{id}")).ok()?,
+        ("nico.ms", [id]) | ("sp.nicovideo.jp" | "embed.nicovideo.jp", ["watch", id]) => {
+            Url::parse(&format!("https://www.nicovideo.jp/watch/{id}")).ok()?
+        }
         ("iesdouyin.com", ["share", "video", id]) => Url::parse(&format!("https://www.douyin.com/video/{id}")).ok()?,
         ("v.qq.com", ["x", "m", "play"]) => Url::parse(&format!("https://v.qq.com/x/page/{}.html", video_id?)).ok()?,
         ("v.youku.com", ["video"]) => Url::parse(&format!("https://v.youku.com/v_show/id_{}.html", video_id?)).ok()?,
@@ -890,6 +893,20 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         }
     }
     Some((Service::Site, Step::Publisher(page.into())))
+}
+
+#[test]
+fn ard_and_niconico_embed_links_use_metadata_from_the_same_public_item() {
+    let id = "Y3JpZDovL3RhZ2Vzc2NoYXUuZGUvN2Y0NzZkMDgtNzlhNC00Njk5LWExY2QtYmZhNGEwN2I1ODgxLVNFTkRVTkdTVklERU8";
+    assert_eq!(
+        recognize(&format!("https://www.ardmediathek.de/embed/{id}?tracking=example")),
+        Some((Service::Site, Step::Publisher(format!("https://www.ardmediathek.de/video/{id}"))))
+    );
+    assert_eq!(
+        recognize("https://embed.nicovideo.jp/watch/sm9?autoplay=1"),
+        Some((Service::Site, Step::Publisher("https://www.nicovideo.jp/watch/sm9".to_owned())))
+    );
+    assert!(recognize("https://embed.nicovideo.jp/watch/not-a-video").is_none());
 }
 
 /// Use an ARTE player only when the programme advertises its own embed URL.

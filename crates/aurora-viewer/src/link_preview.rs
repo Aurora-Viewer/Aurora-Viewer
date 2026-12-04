@@ -1406,9 +1406,11 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                 }
                 if let Ok(xml) = answer {
                     if let Some(found) = services::clip_from_feed(&xml)
-                        && stream_aspect(client, &found.clip).await.is_some()
+                        && let Ok(aspect) = stream_info(client, &found.clip).await
                     {
-                        return Ok(Content::Clip(fetch_found_clip(client, found).await));
+                        let mut info = fetch_found_clip(client, found).await;
+                        info.aspect = aspect.or(info.aspect);
+                        return Ok(Content::Clip(info));
                     }
                     if let Some(post) = services::reddit_feed(&xml) {
                         let picture = reddit_post_picture(client, &page, &share_image, Some(&xml)).await;
@@ -1501,7 +1503,7 @@ async fn configured_direct_media(client: &reqwest::Client, page: &str) -> Option
         }
         "video/mp4" | "video/webm" => {
             let clip = Clip::configured_file(page)?;
-            Some(Content::Clip(fetch_clip(client, &clip).await))
+            fetch_clip(client, &clip).await.ok().map(Content::Clip)
         }
         _ => None,
     }
@@ -1538,14 +1540,17 @@ async fn reddit_embed_preview(client: &reqwest::Client, page: &str) -> Option<Co
         }));
     }
     if let Some(clip) = entry.clip {
-        let aspect = if clip.native_video() {
-            stream_aspect(client, &clip).await
+        let stream = if clip.native_video() {
+            stream_info(client, &clip).await
         } else {
-            picture
-                .as_ref()
-                .and_then(|(p, _)| aspect(f64::from(p.size[0]), f64::from(p.size[1])))
+            Ok(None)
         };
-        if !clip.native_video() || aspect.is_some() {
+        if let Ok(aspect_from_stream) = stream {
+            let aspect = aspect_from_stream.or_else(|| {
+                picture
+                    .as_ref()
+                    .and_then(|(p, _)| aspect(f64::from(p.size[0]), f64::from(p.size[1])))
+            });
             return Some(Content::Clip(ClipInfo {
                 clip,
                 title: entry.post.title,
@@ -1639,15 +1644,9 @@ async fn fetch_found_clip(client: &reqwest::Client, found: services::FoundClip) 
             break;
         }
     }
-    let stream_shape = if found.clip.native_video() {
-        stream_aspect(client, &found.clip).await
-    } else {
-        None
-    };
     let aspect = found
         .size
         .and_then(|(w, h)| aspect(w, h))
-        .or(stream_shape)
         .or_else(|| thumbnail.as_ref().and_then(|t| aspect(f64::from(t.size[0]), f64::from(t.size[1]))));
     ClipInfo {
         clip: found.clip,
@@ -1658,21 +1657,55 @@ async fn fetch_found_clip(client: &reqwest::Client, found: services::FoundClip) 
     }
 }
 
-async fn stream_aspect(client: &reqwest::Client, clip: &Clip) -> Option<f32> {
+async fn stream_info(client: &reqwest::Client, clip: &Clip) -> Result<Option<f32>, Failure> {
     let (body, _) = download(client, &clip.player(), "application/vnd.apple.mpegurl", 64 * 1024)
         .await
-        .ok()?;
-    std::str::from_utf8(&body).ok()?.lines().find_map(|line| {
-        let dimensions = line
-            .strip_prefix("#EXT-X-STREAM-INF:")?
-            .split(',')
-            .find_map(|part| part.strip_prefix("RESOLUTION="))?;
-        let (width, height) = dimensions.split_once('x')?;
-        aspect(width.parse().ok()?, height.parse().ok()?)
-    })
+        .map_err(|_| Failure::Unavailable)?;
+    parse_stream_manifest(std::str::from_utf8(&body).map_err(|_| Failure::Unavailable)?)
 }
 
-pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> ClipInfo {
+/// A media playlist need not declare dimensions. Require a rendition or segment
+/// before showing Play, even when a server answers with HTTP 200.
+fn parse_stream_manifest(text: &str) -> Result<Option<f32>, Failure> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    if lines.next() != Some("#EXTM3U") {
+        return Err(Failure::Unavailable);
+    }
+    let mut playable = false;
+    let mut tag = None;
+    for line in lines {
+        if line.starts_with('#') {
+            if line.starts_with("#EXT-X-STREAM-INF:") || line.starts_with("#EXTINF:") {
+                tag = Some(line);
+            }
+        } else if let Some(tag) = tag.take() {
+            playable = true;
+            let dimensions = tag
+                .strip_prefix("#EXT-X-STREAM-INF:")
+                .and_then(|attrs| attrs.split(',').find_map(|part| part.strip_prefix("RESOLUTION=")));
+            if let Some((width, height)) = dimensions.and_then(|dimensions| dimensions.split_once('x'))
+                && let (Ok(width), Ok(height)) = (width.parse(), height.parse())
+                && let Some(aspect) = aspect(width, height)
+            {
+                return Ok(Some(aspect));
+            }
+        }
+    }
+    if playable { Ok(None) } else { Err(Failure::Unavailable) }
+}
+
+#[test]
+fn reddit_stream_requires_media_without_requiring_dimensions() {
+    assert_eq!(
+        parse_stream_manifest("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=360x640\nvideo.m3u8").unwrap(),
+        Some(360.0 / 640.0)
+    );
+    assert_eq!(parse_stream_manifest("#EXTM3U\n#EXTINF:2.0,\nsegment.ts").unwrap(), None);
+    assert!(parse_stream_manifest("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=360x640").is_err());
+    assert!(parse_stream_manifest("<html>Video unavailable</html>").is_err());
+}
+
+pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> Result<ClipInfo, Failure> {
     let mut info = ClipInfo {
         clip: clip.clone(),
         title: String::new(),
@@ -1681,11 +1714,11 @@ pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> ClipInfo {
         aspect: None,
     };
     if clip.native_video() {
-        info.aspect = stream_aspect(client, clip).await;
-        return info;
+        info.aspect = stream_info(client, clip).await?;
+        return Ok(info);
     }
     let ClipSource::Hosted(video) = &clip.0 else {
-        return info;
+        return Ok(info);
     };
     info.aspect = video.aspect();
     let Some(endpoint) = video.oembed() else {
@@ -1699,7 +1732,7 @@ pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> ClipInfo {
                 info.thumbnail = fetch_picture(client, &poster).await.ok();
             }
         }
-        return info;
+        return Ok(info);
     };
     if let Some(data) = download(client, &endpoint, "application/json", 64 * 1024)
         .await
@@ -1716,7 +1749,7 @@ pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> ClipInfo {
             info.thumbnail = fetch_picture(client, &poster).await.ok();
         }
     }
-    info
+    Ok(info)
 }
 
 /// Title, channel and picture of a video.
