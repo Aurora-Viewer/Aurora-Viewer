@@ -404,9 +404,9 @@ struct Seen {
 
 // Last frame's lit colour where the view sees `p` (the view's depth this
 // frame finds it in front), met along `dir`; `seen` false where it does
-// not. Its normal is the depth's there, turned to face the ray: the hit's
-// own (rt_common.wgsl `surface_at`) reads its face's vertices, a quarter
-// of the pass's time when every hit asked for it.
+// not. Its normal is the depth's there: the hit's own (rt_common.wgsl
+// `surface_at`) reads its face's vertices, a quarter of the pass's time
+// when every hit asked for it.
 fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     var out = Seen(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), false);
     if (params.scene.w > 0.5) {
@@ -449,7 +449,8 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
         return out;
     }
     let there = unproject(px, d);
-    if (distance(there, p) > 0.05 + 0.01 * distance(p, params.camera.xyz)) {
+    let eye_dist = distance(p, params.camera.xyz);
+    if (distance(there, p) > 0.05 + 0.01 * eye_dist) {
         return out;
     }
     let before = scene_pixel(p);
@@ -457,6 +458,18 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
         return out;
     }
     let n = normal_at(px, d);
+    // The hit is the face the view shows only if it lies in that face and
+    // the ray met it from its front. Within the reach above there is also
+    // the other side of what is thin, and what touches it: the sole of a
+    // foot, a few centimetres under the lit top of the shoe the view shows
+    // and over the ground. A ray from the ground under the foot took the
+    // sunlit shoe's colour for the sole's, and the ground glowed in the
+    // avatar's own shadow, more at each frame where the view showed the
+    // ground itself there (2026-12-03, grid report: a "heat" under the
+    // feet). Such a hit is lit as one the view does not show.
+    if (dot(n, dir) > 0.0 || abs(dot(n, there - p)) > 0.01 + 0.003 * eye_dist) {
+        return out;
+    }
     // Last frame showed `p` there only if its surface there was `p`, as its
     // guide says (half resolution: the distance from last frame's eye and
     // the normal, which faced that eye). A view that went through a thin
@@ -476,7 +489,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     // crawled over the leaves).
     let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
     out.light = textureLoad(scene_tex, shown_at, 0).rgb;
-    out.normal = select(n, -n, dot(n, dir) > 0.0);
+    out.normal = n;
     out.seen = true;
     return out;
 }

@@ -33,7 +33,11 @@
 //! shaded floor as the view moves, and uncover it. `,round` makes the
 //! wheels cylinders, which rest on the slab along a line as a tyre does:
 //! the floor beside it is under the wheel's curve, a few centimetres from
-//! it.
+//! it. `,sheet` leaves the slab without its underside, as a floor modelled
+//! to be seen from above: from under the ground (`AURORA_CAMERA_LIMITS=0`)
+//! the view passes through it and shows the underside of what stands on
+//! it, a few centimetres from a floor the screen does not show
+//! (`balls,sheet,clearance=0.05`: the soles of an avatar on such a floor).
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (open land: "80,100").
 
@@ -82,8 +86,9 @@ pub const POLISHED: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_
 
 /// What AURORA_DEMO_PARKED asks for: the body, the polished slab's
 /// roughness when it is, whether a chassis hangs under the body, whether
-/// its wheels are round, the body's clearance over the slab (m), and the
-/// width of the gap between `slit`'s sheets (m).
+/// its wheels are round, the body's clearance over the slab (m), the
+/// width of the gap between `slit`'s sheets (m), and whether the slab has
+/// no underside.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Asked {
     variant: Variant,
@@ -92,6 +97,7 @@ struct Asked {
     round: bool,
     clearance: f32,
     gap: f32,
+    sheet: bool,
 }
 
 fn asked(value: &str) -> Option<Asked> {
@@ -127,6 +133,7 @@ fn asked(value: &str) -> Option<Asked> {
         round: rest.contains(&"round"),
         clearance,
         gap,
+        sheet: rest.contains(&"sheet"),
     })
 }
 
@@ -156,6 +163,7 @@ pub fn events() -> Vec<NetEvent> {
         round,
         clearance: floor,
         gap,
+        sheet,
     }) = variant()
     else {
         return Vec::new();
@@ -180,7 +188,7 @@ pub fn events() -> Vec<NetEvent> {
     let paint = [0.85, 0.86, 0.9, 1.0];
     let tyre = [0.08, 0.08, 0.09, 1.0];
     // (the last: without its bottom face)
-    let mut boxes = vec![(Vec3::new(0.0, 0.0, -0.1), Vec3::new(9.0, 12.0, 0.2), grey, false)];
+    let mut boxes = vec![(Vec3::new(0.0, 0.0, -0.1), Vec3::new(9.0, 12.0, 0.2), grey, sheet)];
     let wheel = floor + 0.3;
     let wheels = [(-1.0, -1.7), (1.0, -1.7), (-1.0, 1.7), (1.0, 1.7)].map(|(x, y)| Vec3::new(x * 0.85, y, wheel * 0.5));
     let body = !matches!(variant, Variant::Balls | Variant::Slit);
@@ -340,6 +348,7 @@ mod tests {
             round: false,
             clearance: CLEARANCE,
             gap: GAP,
+            sheet: false,
         };
         let solid = plain(Variant::Solid);
         assert_eq!(asked("1"), Some(plain(Variant::Shell)));
@@ -389,6 +398,14 @@ mod tests {
             asked("balls,polished=0.2"),
             Some(Asked {
                 polished: polished(0.2),
+                ..plain(Variant::Balls)
+            })
+        );
+        assert_eq!(
+            asked("balls,sheet,clearance=0.05"),
+            Some(Asked {
+                clearance: 0.05,
+                sheet: true,
                 ..plain(Variant::Balls)
             })
         );
