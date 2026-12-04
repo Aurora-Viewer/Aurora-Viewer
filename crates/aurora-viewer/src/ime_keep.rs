@@ -212,7 +212,11 @@ pub mod win32 {
                 // pointers are live u32s the call writes.
                 let read = unsafe { ImmGetConversionStatus(himc, &mut conversion, &mut sentence) } != 0;
                 let open = unsafe { ImmGetOpenStatus(himc) } != 0;
-                read.then_some(Status { open, conversion, sentence })
+                read.then_some(Status {
+                    open,
+                    conversion,
+                    sentence,
+                })
             })
             .flatten()
         }
@@ -230,7 +234,10 @@ pub mod win32 {
                     ImmSetOpenStatus(himc, 0);
                 }
             });
-            log::debug!("ime: closed while no field has the keyboard ({})", if closed.is_some() { "done" } else { "no context" });
+            log::debug!(
+                "ime: closed while no field has the keyboard ({})",
+                if closed.is_some() { "done" } else { "no context" }
+            );
         }
 
         fn restore(&mut self, status: Status) {
@@ -241,7 +248,10 @@ pub mod win32 {
                     ImmSetConversionStatus(himc, status.conversion, status.sentence);
                 }
             });
-            log::debug!("ime: put back for the field ({})", if restored.is_some() { "done" } else { "no context" });
+            log::debug!(
+                "ime: put back for the field ({})",
+                if restored.is_some() { "done" } else { "no context" }
+            );
         }
     }
 
