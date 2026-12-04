@@ -972,12 +972,21 @@ impl Modal {
             // made before the contents: their own widgets keep their drags
             if movable && let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(rect_id)) {
                 let drag = ui.interact(rect, layer.id.with("modal_drag"), egui::Sense::drag());
+                let start_id = layer.id.with("modal_drag_start");
+                if drag.drag_started() {
+                    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+                    ctx.data_mut(|d| d.insert_temp(start_id, offset));
+                }
                 if drag.dragged() {
-                    // read before the data lock: the delta takes the context's
-                    let (room, delta) = (((ctx.content_rect().size() - rect.size()) / 2.0).max(Vec2::ZERO), drag.drag_delta());
+                    // from where it was grabbed, by the whole drag: stopped at
+                    // an edge, it comes back under the cursor only when the
+                    // cursor does. Read before the data lock: the delta takes
+                    // the context's.
+                    let room = ((ctx.content_rect().size() - rect.size()) / 2.0).max(Vec2::ZERO);
+                    let moved = drag.total_drag_delta().unwrap_or_default();
                     ctx.data_mut(|d| {
-                        let offset = d.get_temp_mut_or_default::<Vec2>(offset_id);
-                        *offset = (*offset + delta).clamp(-room, room);
+                        let start = d.get_temp::<Vec2>(start_id).unwrap_or_default();
+                        d.insert_temp(offset_id, (start + moved).clamp(-room, room));
                     });
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 }

@@ -552,4 +552,22 @@ fn the_image_preview_can_be_dragged_around() {
     let moved = after.min - before.min;
     assert!((moved - egui::vec2(-150.0, 60.0)).length() < 1.0, "moved by {moved:?}");
     assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "still open");
+    // pushed far past the left edge, then back by as much: it stops at the
+    // edge, and is back where it was grabbed, under the cursor
+    let grab = after.left_center() - egui::vec2(8.0, 0.0);
+    let far = grab - egui::vec2(2000.0, 0.0);
+    frame(&mut f, vec![egui::Event::PointerMoved(grab)]);
+    frame(&mut f, vec![press(grab, true)]);
+    for step in 1..=5 {
+        frame(&mut f, vec![egui::Event::PointerMoved(grab + (far - grab) * step as f32 / 5.0)]);
+    }
+    frame(&mut f, Vec::new());
+    let stopped = frame(&mut f, Vec::new());
+    assert!(stopped.min.x > 0.0, "kept on the screen: {stopped:?}");
+    for step in 1..=5 {
+        frame(&mut f, vec![egui::Event::PointerMoved(far + (grab - far) * step as f32 / 5.0)]);
+    }
+    frame(&mut f, vec![press(grab, false)]);
+    let back = frame(&mut f, Vec::new());
+    assert!((back.min - after.min).length() < 1.0, "back under the cursor: {back:?} {after:?}");
 }
