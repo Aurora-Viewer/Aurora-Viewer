@@ -60,6 +60,13 @@ fn digits(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Apple Music redirects an ID-only catalog URL to the same item with a slug.
+pub(super) fn same_catalog_page(from: &Url, to: &Url) -> bool {
+    from.host_str() == Some("music.apple.com")
+        && to.host_str() == from.host_str()
+        && Music::of(from).is_some_and(|item| Music::of(to).as_ref() == Some(&item))
+}
+
 /// Convert a clicked catalog link or app URI from the Spotify embed into an
 /// HTTPS URL. The embed may prefer a native app, even when none is open.
 pub(crate) fn spotify_catalog_from_click(link: &str) -> Option<String> {
@@ -335,11 +342,18 @@ fn page_metadata(provider: Provider, html: &str) -> Metadata {
     match provider {
         Provider::AppleMusic => {
             title = field("apple:title").or(title);
-            if let Some(artist) = apple_artist(html) {
-                detail = Some(detail.map_or_else(|| artist.clone(), |description| format!("{artist} · {description}")));
+            if let Some(credit) = apple_credit(html) {
+                detail = Some(detail.map_or_else(|| credit.clone(), |description| format!("{credit} · {description}")));
             }
         }
-        Provider::Suno => detail = field("music:musician_description"),
+        Provider::Suno => {
+            detail = field("music:musician_description").or_else(|| {
+                // The public song's description starts with "<title> by <name> (@<handle>)".
+                let description = field("description")?;
+                let credit = description.strip_prefix(title.as_deref()?)?.strip_prefix(" by ")?;
+                display_text(credit.split_once(" (@")?.0)
+            });
+        }
         _ => {}
     }
     Metadata {
@@ -349,7 +363,7 @@ fn page_metadata(provider: Provider, html: &str) -> Metadata {
     }
 }
 
-fn apple_artist(html: &str) -> Option<String> {
+fn apple_credit(html: &str) -> Option<String> {
     for script in html.split("<script").skip(1) {
         let (attributes, body) = script.split_once('>')?;
         if super::services::attribute(attributes, "type") != Some("application/ld+json") {
@@ -366,6 +380,11 @@ fn apple_artist(html: &str) -> Option<String> {
         });
         if name.is_some() {
             return name;
+        }
+        if data["@type"] == "MusicPlaylist"
+            && let Some(author) = data["author"]["name"].as_str().and_then(display_text)
+        {
+            return Some(author);
         }
     }
     None
@@ -434,7 +453,7 @@ mod tests {
             assert_eq!(spotify_catalog_from_click(url), None, "{url}");
         }
     }
-    use crate::link_preview::{Place, Sender, Settings, Start, Target, decide, target};
+    use crate::link_preview::{Load, Place, Sender, Settings, Start, Target, decide, target};
 
     #[test]
     fn spotify_page_requests_playback_and_keeps_a_manual_player_fallback() {
@@ -490,6 +509,16 @@ mod tests {
         );
         assert_eq!(apple.title.as_deref(), Some("Dreams"));
         assert_eq!(apple.detail.as_deref(), Some("Fleetwood Mac · Song · 1977 · Duration 4:17"));
+        let apple_playlist = page_metadata(
+            Provider::AppleMusic,
+            r#"
+            <meta name="apple:title" content="Today’s Hits">
+            <meta property="og:description" content="Playlist · 50 Songs">
+            <script type="application/ld+json">{"@type":"MusicPlaylist","author":{"name":"Apple Music Hits"}}</script>
+        "#,
+        );
+        assert_eq!(apple_playlist.title.as_deref(), Some("Today’s Hits"));
+        assert_eq!(apple_playlist.detail.as_deref(), Some("Apple Music Hits · Playlist · 50 Songs"));
         let soundcloud = oembed_metadata(
             Provider::SoundCloud,
             br#"{"title":"Poland by Erased Tapes","author_name":"Erased Tapes"}"#,
@@ -499,10 +528,30 @@ mod tests {
         assert_eq!(soundcloud.detail.as_deref(), Some("Erased Tapes"));
         let suno = page_metadata(
             Provider::Suno,
-            r#"<meta property="og:title" content="Don&#x27;t"><meta property="og:description" content="Listen on Suno">"#,
+            r#"
+            <meta property="og:title" content="Don&#x27;t  Look at Me">
+            <meta name="description" content="Don&#x27;t   Look at Me by Creator (@creator). Listen and make your own on Suno.">
+            <meta property="og:image" content="https://cdn2.suno.ai/cover.jpeg">
+        "#,
         );
-        assert_eq!(suno.title.as_deref(), Some("Don't"));
-        assert!(suno.detail.is_none());
+        assert_eq!(suno.title.as_deref(), Some("Don't Look at Me"));
+        assert_eq!(suno.detail.as_deref(), Some("Creator"));
+        assert!(suno.artwork.is_some());
+    }
+
+    #[test]
+    fn apple_music_metadata_redirects_stay_on_the_same_catalog_item() {
+        let original = Url::parse("https://music.apple.com/us/album/594061854?i=594061856").unwrap();
+        let canonical = Url::parse("https://music.apple.com/us/album/dreams/594061854?i=594061856").unwrap();
+        assert!(same_catalog_page(&original, &canonical));
+        for elsewhere in [
+            "https://music.apple.com/us/album/dreams/594061854",
+            "https://music.apple.com/us/album/dreams/594061854?i=594061857",
+            "https://music.apple.com.example.net/us/album/dreams/594061854?i=594061856",
+            "http://music.apple.com/us/album/dreams/594061854?i=594061856",
+        ] {
+            assert!(!same_catalog_page(&original, &Url::parse(elsewhere).unwrap()), "{elsewhere}");
+        }
     }
 
     #[test]
@@ -631,5 +680,36 @@ mod tests {
         assert!(decide(&settings, Place::Nearby, Sender::Resident, url).is_none());
         settings.hidden_sites = vec!["spotify.com".into()];
         assert!(decide(&settings, Place::Im, Sender::Resident, url).is_none());
+    }
+
+    #[test]
+    fn public_music_cards_load_metadata_without_a_click_when_allowed() {
+        let settings = Settings::default();
+        let manual = Settings {
+            load: Load::Never,
+            ..settings.clone()
+        };
+        for url in [
+            "https://music.apple.com/us/album/dreams/594061854?i=594061856",
+            "https://music.apple.com/us/album/1989/1440935467",
+            "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
+            "https://suno.com/song/015e1b03-5f5e-428c-9a5b-4da71ae8338f",
+            "https://soundcloud.com/erasedtapes/olafur-arnalds-poland",
+            "https://soundcloud.com/monstercat/sets/monstercat-uncaged-vol-1",
+        ] {
+            assert_eq!(crate::link_trust::classify(url), crate::link_trust::Trust::Unknown);
+            assert!(matches!(
+                decide(&settings, Place::Im, Sender::Resident, url),
+                Some((Target::Music(_), Start::Load))
+            ));
+            assert!(matches!(
+                decide(&settings, Place::Im, Sender::Object, url),
+                Some((Target::Music(_), Start::Ask))
+            ));
+            assert!(matches!(
+                decide(&manual, Place::Im, Sender::Resident, url),
+                Some((Target::Music(_), Start::Ask))
+            ));
+        }
     }
 }

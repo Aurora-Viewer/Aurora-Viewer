@@ -726,7 +726,8 @@ pub fn decide(s: &Settings, place: Place, from: Sender, url: &str) -> Option<(Ta
     let start = match crate::link_trust::classify(url) {
         Trust::Dangerous(_) => return None,
         Trust::Trusted if s.load != Load::Never => Start::Load,
-        Trust::Unknown if s.load == Load::All => Start::Load,
+        // Recognized music items use the provider's catalog metadata only.
+        Trust::Unknown if s.load == Load::All || (s.load == Load::Trusted && matches!(target, Target::Music(_))) => Start::Load,
         _ => Start::Ask,
     };
     // only a preview about to load by itself is looked at further
@@ -809,7 +810,12 @@ pub fn client(trusted_only: bool) -> Option<reqwest::Client> {
 fn configure(trusted_only: bool, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         let to = attempt.url().as_str();
-        let off_trusted = trusted_only && crate::link_trust::classify(to) != Trust::Trusted;
+        let off_trusted = trusted_only
+            && crate::link_trust::classify(to) != Trust::Trusted
+            && !attempt
+                .previous()
+                .first()
+                .is_some_and(|from| music::same_catalog_page(from, attempt.url()));
         // a redirect never leads a preview to a region (`waits_for_click`):
         // only a link the user clicked may name one
         if attempt.previous().len() >= MAX_REDIRECTS || off_trusted || waits_for_click(to) || crate::link_trust::leads_to_local_network(to)
