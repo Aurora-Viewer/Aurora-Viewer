@@ -676,7 +676,7 @@ impl PlacesUi {
         egui::ScrollArea::vertical()
             .id_salt("places-rail")
             .auto_shrink([false, false])
-            .show(&mut r, |ui| self.rail(ui, p, c.world, cat, env));
+            .show(&mut r, |ui| self.rail(ui, p, c.world, cat));
 
         let mut l = ui.new_child(egui::UiBuilder::new().max_rect(list));
         l.set_clip_rect(list);
@@ -761,7 +761,7 @@ impl PlacesUi {
     }
 
     /// The rail: the three sources, then the landmark folders.
-    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, cat: &Catalog, env: &Env) {
+    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, cat: &Catalog) {
         ui.spacing_mut().item_spacing.y = 1.0;
         let favorites = cat.landmarks.iter().filter(|place| place.favorite.is_some()).count();
         let sources = [
