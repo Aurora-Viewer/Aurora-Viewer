@@ -93,12 +93,24 @@ fn an_interrupt_without_a_composition_is_dropped_and_kept_during_one() {
     let out = frame(&mut keep, &mut imm, field(true)).expect("a field's request");
     assert!(!out.should_interrupt_composition);
     keep.on_ime(&Ime::Preedit("か".into(), Some((0, 3))));
-    assert!(frame(&mut keep, &mut imm, field(true)).expect("a field's request").should_interrupt_composition);
+    assert!(
+        frame(&mut keep, &mut imm, field(true))
+            .expect("a field's request")
+            .should_interrupt_composition
+    );
     keep.on_ime(&Ime::Commit("か".into()));
-    assert!(!frame(&mut keep, &mut imm, field(true)).expect("a field's request").should_interrupt_composition);
+    assert!(
+        !frame(&mut keep, &mut imm, field(true))
+            .expect("a field's request")
+            .should_interrupt_composition
+    );
     // an empty preedit is no composition
     keep.on_ime(&Ime::Preedit(String::new(), None));
-    assert!(!frame(&mut keep, &mut imm, field(true)).expect("a field's request").should_interrupt_composition);
+    assert!(
+        !frame(&mut keep, &mut imm, field(true))
+            .expect("a field's request")
+            .should_interrupt_composition
+    );
 }
 
 /// No field yet: egui-winit is handed nothing, winit keeps the IME detached
@@ -244,5 +256,9 @@ fn a_composition_in_progress_is_cancelled_when_the_field_lets_go() {
     frame(&mut keep, &mut imm, None);
     assert_eq!(imm.calls, ["cancel+close"]);
     // the next interrupt finds no composition
-    assert!(!frame(&mut keep, &mut imm, field(true)).expect("a field's request").should_interrupt_composition);
+    assert!(
+        !frame(&mut keep, &mut imm, field(true))
+            .expect("a field's request")
+            .should_interrupt_composition
+    );
 }
