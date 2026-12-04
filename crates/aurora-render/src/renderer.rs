@@ -14965,8 +14965,9 @@ impl Backend {
         // shadows). Before the blended faces' motion below: a blended face
         // behind a card fails the depth test there and leaves the card's
         // pixel without its motion. (Not what was drawn before the cards:
-        // a moving prepass surface behind one, or with the occlusion on a
-        // blended face solid to the eye, still gives that pixel its motion)
+        // a moving prepass surface behind one, or with the occlusion or ray
+        // tracing on a blended face from `SCREEN_BLEND_ALPHA`, still gives
+        // that pixel its motion)
         if let (Some((_, view)), true, true) = (
             &self.targets.ao_depth,
             n_sprites > 0 && taa_blend_motion(),
