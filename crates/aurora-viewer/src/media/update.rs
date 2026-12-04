@@ -365,7 +365,7 @@ impl MediaManager {
     }
 
     fn fetch_media_data(&mut self, scene: &Scene, f: &MediaFrame) {
-        let Some((rt, http)) = f.net.as_ref() else {
+        let Some(MediaNet { rt, caps_http: http, .. }) = f.net.as_ref() else {
             return;
         };
         // LLMediaDataClientObjectImpl::getMediaInterest: the focused object
@@ -690,8 +690,10 @@ impl MediaManager {
                 if m.probe.is_none() {
                     match aurora_media::mime_from_scheme(&m.url) {
                         Some(t) => m.mime = t,
+                        // the address is the parcel's or the object's, not the
+                        // simulator's: the client without extra authorities
                         None => match f.net.as_ref() {
-                            Some((rt, http)) => m.probe = Some(probe_mime(rt, http.clone(), m.url.clone())),
+                            Some(net) => m.probe = Some(probe_mime(net.rt, net.web_http.clone(), m.url.clone())),
                             None => m.mime = "text/html".into(),
                         },
                     }
@@ -848,7 +850,7 @@ impl MediaManager {
                 }
             }
         }
-        let Some((rt, http)) = f.net.as_ref() else {
+        let Some(MediaNet { rt, caps_http: http, .. }) = f.net.as_ref() else {
             return;
         };
         for (object, face, url) in navs {
