@@ -60,6 +60,7 @@ impl App {
                     Folder::LegacyLogs => aurora_i18n::tr!("ui-options-chat-logs-import-choose"),
                     Folder::LegacyTeleports(_) => aurora_i18n::tr!("ui-places-legacy-history-folder"),
                     Folder::LanguageFile => aurora_i18n::tr!("language-file-choose"),
+                    #[cfg(feature = "translate")]
                     Folder::TranslateModel => aurora_i18n::tr!("ui-options-translate-model-choose"),
                     _ => aurora_i18n::tr!("ui-options-change-folder"),
                 };
@@ -69,6 +70,7 @@ impl App {
                         aurora_i18n::tr!("language-file-filter"),
                         &["ftl"],
                     )),
+                    #[cfg(feature = "translate")]
                     Folder::TranslateModel => Some((
                         self.settings.translate.model.trim(),
                         aurora_i18n::tr!("ui-options-translate-model-filter"),
@@ -148,6 +150,7 @@ impl App {
                 }
             }
             // the model is loaded with the next line to translate
+            #[cfg(feature = "translate")]
             Folder::TranslateModel => {
                 if self.settings.translate.model != location {
                     self.settings.translate.model = location;
