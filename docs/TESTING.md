@@ -13428,7 +13428,15 @@ separate searches enabled and disabled; that preference controls only the text.
   only the rows in sight were laid out) and no slow frame when it opens; an
   update costs one frame of about 6 ms.
 - `animation-open`, `animation-properties`, `image`, `image-photo`,
-  `image-picker`: the five reference panels.
+  `image-picker`: the five reference panels. In the Image editor (#5719),
+  drag one copy/transfer texture onto the preview: only release assigns it;
+  restricted textures, non-textures and busy targets refuse the drop. Copy
+  a confirmed snapshot thumbnail while the system clipboard holds unrelated
+  text, switch to another item or folder, and Paste repeatedly, including
+  after closing and reopening the editor or removing the original picture.
+  A private thumbnail copy must not expose its UUID to the system clipboard.
+  Replacing the clipboard with an eligible texture UUID must paste that
+  texture instead. Test both inventory styles and confirm grid read-back.
 - `animation-play-local`, `animation-play-world`: open an animation through
   the ordinary inventory action, then start local or public playback. Exactly
   one animation preview must remain, with Stop in the selected mode and the
