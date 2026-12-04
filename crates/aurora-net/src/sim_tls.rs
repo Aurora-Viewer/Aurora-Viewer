@@ -3,6 +3,9 @@
 //   llcorehttp/httpoptions.cpp
 //     Copyright (C) 2012-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llsechandler_basic.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -28,6 +31,45 @@
 //! Linden Lab can get a public certificate for its domains. Other grids
 //! (OpenSim) get the browser rule: a public chain and their own host name.
 //!
+//! Extra trust anchors (`proxy.extra_ca_pem` in the settings, installed
+//! once at startup by `install_extra_anchors`) are for a local companion
+//! proxy that terminates the simulator's TLS, as the users of the Second Life
+//! viewer and Firestorm add such an authority to their ca-bundle.crt, which
+//! then trusts it for every host they contact; here it is stricter on purpose:
+//!
+//! - only the clients of the simulator's capability traffic take them
+//!   (`client_config`): the capabilities (the voice provisioning and
+//!   signalling ones, the postcard and legacy materials ones included), the
+//!   event queue, the asset downloads (ViewerAsset and the bake service the
+//!   simulator names), the LSL bridge and the release notes capability;
+//! - every other use of this verifier (`web_client_config`: the map tiles,
+//!   the OpenID cookie of the login, the media type probes of arbitrary web
+//!   addresses) has an empty extra store, so an extra anchor never vouches
+//!   for a web host, and the login, the voice and audio streams, the web
+//!   browser and the media players keep their own roots;
+//! - a chain to one must be valid for the exact host asked for, the browser
+//!   rule: neither of the Linden tolerances above extends to them, whatever
+//!   their subject, since both rest on nobody but Linden Lab holding Linden's
+//!   authority or a public certificate for Linden's domains, and a local
+//!   authority can sign any name;
+//! - they only ever add trust: a chain that also reaches a public root keeps
+//!   the public rules;
+//! - a certificate is checked as an authority when the value is read, in the
+//!   way of the store of the Second Life viewer and Firestorm
+//!   (`LLBasicCertificateStore::validate`
+//!   with `VALIDATION_POLICY_SSL`, and `load_from_file`, which drops what is
+//!   outside its validity; indra/newview/llsechandler_basic.cpp): one with a
+//!   basicConstraints extension without CA:TRUE, or a keyUsage extension
+//!   without keyCertSign, is refused (one with neither, a v1 certificate, is
+//!   taken), and so is one that has expired or is not valid yet. Aurora is
+//!   stricter in two ways: it checks keyUsage on every extra anchor, where the
+//!   Second Life viewer and Firestorm check it only for an anchor the server
+//!   sends in its chain,
+//!   and it enforces the anchor's own pathLenConstraint, which webpki ignores
+//!   for an anchor. It reads it as RFC 5280 does: N intermediates at most, so
+//!   0 means the anchor must sign the server's certificate itself (the Second
+//!   Life viewer and Firestorm read 0 as unlimited).
+//!
 //! The log says once per host which rule accepted it, and once per host and
 //! reason why a certificate was refused (host and certificate names only,
 //! never a URL path: capability paths are secrets).
@@ -39,16 +81,18 @@
 //! the test `the_bundle_holds_one_current_authority` pins the file, and any
 //! other certificate added to it must be current.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::pem::{Error as PemError, PemObject};
+use rustls::pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{CertificateError, DigitallySignedStruct, Error, RootCertStore, SignatureScheme};
+use x509_parser::certificate::X509Certificate;
+use x509_parser::x509::AttributeTypeAndValue;
 
 /// Linden Lab's domains: their hosts, and only theirs, may present a public
 /// certificate of another Linden name (bridge.rs checks the same list).
@@ -75,15 +119,28 @@ pub(crate) fn is_linden_host(host: &str) -> bool {
         .any(|domain| host == *domain || host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.')))
 }
 
-/// A reqwest client configuration with the simulator rules, for
-/// `ClientBuilder::tls_backend_preconfigured`. HTTP/1.1 only, as the
-/// clients it replaces (reqwest is built without HTTP/2 here).
+/// A reqwest client configuration with the simulator rules, extra trust
+/// anchors included, for `ClientBuilder::tls_backend_preconfigured`. For the
+/// clients of the simulator's capability traffic only (see the top of this
+/// file). HTTP/1.1 only, as the clients it replaces (reqwest is built
+/// without HTTP/2 here).
 pub(crate) fn client_config() -> Result<rustls::ClientConfig, Error> {
+    config(verifier())
+}
+
+/// The same rules without extra trust anchors, for what is not capability
+/// traffic: web hosts the simulator or the login names (map tiles, the OpenID
+/// cookie) and addresses chosen by whoever set a parcel's media.
+pub(crate) fn web_client_config() -> Result<rustls::ClientConfig, Error> {
+    config(web_verifier())
+}
+
+fn config(verifier: Arc<SimulatorVerifier>) -> Result<rustls::ClientConfig, Error> {
     let provider = provider();
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(verifier())
+        .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
@@ -97,16 +154,566 @@ fn provider() -> Arc<CryptoProvider> {
         .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
 }
 
-/// One verifier for every simulator client, so that the log names each
+/// One verifier for every capability client, so that the log names each
 /// host once per session whichever client reached it.
+static VERIFIER: OnceLock<Arc<SimulatorVerifier>> = OnceLock::new();
+
+/// The verifier of the clients that must never take an extra anchor.
+static WEB_VERIFIER: OnceLock<Arc<SimulatorVerifier>> = OnceLock::new();
+
+/// The extra trust anchors, set once by `install_extra_anchors`; the first
+/// verifier fixes it to empty when nothing was installed before it.
+static EXTRA: OnceLock<ExtraStore> = OnceLock::new();
+
 fn verifier() -> Arc<SimulatorVerifier> {
-    static VERIFIER: OnceLock<Arc<SimulatorVerifier>> = OnceLock::new();
     VERIFIER
         .get_or_init(|| {
             let (linden, public) = bundled_roots();
-            Arc::new(SimulatorVerifier::new(linden, public, provider().signature_verification_algorithms))
+            Arc::new(SimulatorVerifier::new(
+                linden,
+                public,
+                extra_for_verifier(&EXTRA),
+                provider().signature_verification_algorithms,
+            ))
         })
         .clone()
+}
+
+fn web_verifier() -> Arc<SimulatorVerifier> {
+    WEB_VERIFIER.get_or_init(|| Arc::new(new_web_verifier())).clone()
+}
+
+/// A verifier with the shipped roots and an empty extra store, whatever was
+/// installed.
+fn new_web_verifier() -> SimulatorVerifier {
+    let (linden, public) = bundled_roots();
+    SimulatorVerifier::new(linden, public, ExtraStore::default(), provider().signature_verification_algorithms)
+}
+
+/// The extra anchors the verifier takes: what was installed, else empty
+/// for good, so that an install that comes too late cannot change a verifier
+/// already in use (it fails closed: no extra trust).
+fn extra_for_verifier(slot: &OnceLock<ExtraStore>) -> ExtraStore {
+    slot.get_or_init(ExtraStore::default).clone()
+}
+
+/// The extra trust anchors a verifier holds: the store webpki takes, and the
+/// pathLenConstraint of the anchors that have one, which webpki does not read
+/// for an anchor.
+#[derive(Debug, Clone)]
+pub(crate) struct ExtraStore {
+    roots: RootCertStore,
+    /// By what identifies a trust anchor to webpki: its subject and its
+    /// subjectPublicKeyInfo.
+    path_len: HashMap<(Vec<u8>, Vec<u8>), u32>,
+}
+
+impl Default for ExtraStore {
+    fn default() -> Self {
+        ExtraStore {
+            roots: RootCertStore::empty(),
+            path_len: HashMap::new(),
+        }
+    }
+}
+
+impl ExtraStore {
+    fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.roots.len()
+    }
+}
+
+fn anchor_key(anchor: &TrustAnchor<'_>) -> (Vec<u8>, Vec<u8>) {
+    (anchor.subject.as_ref().to_vec(), anchor.subject_public_key_info.as_ref().to_vec())
+}
+
+/// A webpki refusal as the error of a handshake: the limit this module sets
+/// on a path (the one error webpki's own search cannot raise for an anchor)
+/// by its own error, the usual ones as rustls names them, anything else by
+/// webpki's own words, so that the log says the real reason. A chain is never
+/// accepted by this conversion.
+fn webpki_error(e: webpki::Error) -> Error {
+    use webpki::Error as W;
+    let cert = |e: CertificateError| Error::InvalidCertificate(e);
+    match e {
+        W::PathLenConstraintViolated => cert(CertificateError::Other(rustls::OtherError(Arc::new(PathLenExceeded)))),
+        W::BadDer | W::BadDerTime | W::TrailingData(_) => cert(CertificateError::BadEncoding),
+        W::CertNotValidYet { time, not_before } => cert(CertificateError::NotValidYetContext { time, not_before }),
+        W::CertExpired { time, not_after } => cert(CertificateError::ExpiredContext { time, not_after }),
+        W::InvalidCertValidity => cert(CertificateError::Expired),
+        W::UnknownIssuer => cert(CertificateError::UnknownIssuer),
+        W::InvalidSignatureForPublicKey => cert(CertificateError::BadSignature),
+        other => cert(CertificateError::Other(rustls::OtherError(Arc::new(WebpkiRefusal(
+            other.to_string(),
+        ))))),
+    }
+}
+
+/// A webpki refusal this module has no rustls name for.
+#[derive(Debug)]
+struct WebpkiRefusal(String);
+
+impl std::fmt::Display for WebpkiRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WebpkiRefusal {}
+
+/// The error of a chain that has more intermediates than its anchor allows.
+#[derive(Debug)]
+struct PathLenExceeded;
+
+impl std::fmt::Display for PathLenExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("more intermediate certificates than the extra trust anchor's pathLenConstraint allows")
+    }
+}
+
+impl std::error::Error for PathLenExceeded {}
+
+/// Larger than any sensible bundle of a few authorities: the value is
+/// refused whole past it, so a damaged settings file costs nothing.
+const EXTRA_MAX_BYTES: usize = 256 * 1024;
+
+/// Distinct anchors kept at most; the rest are refused.
+const EXTRA_MAX_ANCHORS: usize = 16;
+
+/// PEM blocks examined at most, broken ones included.
+const EXTRA_MAX_BLOCKS: usize = 64;
+
+/// Refusal reasons listed at most; the rest are counted in one more line,
+/// so a damaged value cannot flood the log.
+const EXTRA_MAX_REASONS: usize = 8;
+
+/// Characters of a subject shown in the log and the Preferences.
+const SUBJECT_MAX_CHARS: usize = 200;
+
+/// The subject of an extra trust anchor, as far as it can be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnchorSubject {
+    /// "CN=…, O=…, OU=…", bounded and without control or invisible
+    /// characters.
+    Named(String),
+    /// A readable subject with none of these attributes.
+    NoName,
+    /// A subject this reader does not understand.
+    Unreadable,
+}
+
+/// The English form, for the log only: the interface words `NoName` and
+/// `Unreadable` itself, in the user's language.
+impl std::fmt::Display for AnchorSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AnchorSubject::Named(name) => f.write_str(name),
+            AnchorSubject::NoName => f.write_str("(no name)"),
+            AnchorSubject::Unreadable => f.write_str("(unreadable subject)"),
+        }
+    }
+}
+
+/// One extra trust anchor that can be used.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExtraAnchor {
+    /// The certificate's subject, for the log and the Preferences.
+    pub subject: AnchorSubject,
+    /// SHA-256 of the certificate, uppercase hexadecimal pairs joined by
+    /// colons (as certificate viewers show it).
+    pub sha256: String,
+    anchor: TrustAnchor<'static>,
+    /// The certificate's pathLenConstraint, if it has one.
+    path_len: Option<u32>,
+}
+
+impl std::fmt::Debug for ExtraAnchor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // names it without dumping the certificate
+        f.debug_struct("ExtraAnchor")
+            .field("subject", &self.subject)
+            .field("sha256", &self.sha256)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One part of a value of `proxy.extra_ca_pem` that was ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// Why, for the log; never any of the value's text.
+    pub reason: String,
+    /// The entries it stands for: 1 for a block or a whole value, more for a
+    /// line that sums up several (blocks past a limit, reasons not listed).
+    pub entries: usize,
+}
+
+/// What a value of `proxy.extra_ca_pem` holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtraAnchors {
+    /// The usable anchors, each certificate once.
+    pub anchors: Vec<ExtraAnchor>,
+    /// What was ignored, for the log: at most `EXTRA_MAX_REASONS` blocks
+    /// each, then one line for the others examined, then one for the
+    /// certificate blocks past a limit. Blocks that are not certificates (a
+    /// private key, say) are not entries.
+    pub refused: Vec<Refusal>,
+}
+
+impl ExtraAnchors {
+    /// How many entries of the value were ignored: the certificate blocks
+    /// refused, every one past a limit, or 1 for a value refused whole (too
+    /// large, or text with no certificate). Duplicates are not counted: they
+    /// load once.
+    pub fn refused_entries(&self) -> usize {
+        self.refused.iter().map(|r| r.entries).sum()
+    }
+}
+
+/// The refusals of one value, the listed ones bounded so that a damaged
+/// value cannot flood the log.
+#[derive(Default)]
+struct Refusals {
+    listed: Vec<Refusal>,
+    unlisted: usize,
+}
+
+impl Refusals {
+    fn add(&mut self, reason: impl Into<String>) {
+        if self.listed.len() < EXTRA_MAX_REASONS {
+            self.listed.push(Refusal {
+                reason: reason.into(),
+                entries: 1,
+            });
+        } else {
+            self.unlisted += 1;
+        }
+    }
+
+    fn into_list(mut self) -> Vec<Refusal> {
+        if self.unlisted > 0 {
+            self.listed.push(Refusal {
+                reason: format!("{} more entries ignored", self.unlisted),
+                entries: self.unlisted,
+            });
+        }
+        self.listed
+    }
+}
+
+/// The value cut before each line that starts a PEM block, so that a block
+/// whose end line is missing costs only itself: the PEM reader takes a
+/// second start line inside an open block as a new label and keeps the text
+/// read so far, which would swallow the next block. Text before the first
+/// block holds no block and is left out.
+fn pem_segments(pem: &str) -> Vec<&str> {
+    const START: &str = "-----BEGIN ";
+    let bytes = pem.as_bytes();
+    // a line starts at 0 or after '\n' or '\r', where the PEM reader cuts
+    let starts: Vec<usize> = pem
+        .match_indices(START)
+        .map(|(at, _)| at)
+        .filter(|&at| at == 0 || matches!(bytes.get(at - 1), Some(b'\n' | b'\r')))
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &start)| pem.get(start..starts.get(i + 1).copied().unwrap_or(pem.len())))
+        .collect()
+}
+
+/// Whether a segment of `pem_segments` is a CERTIFICATE block, a damaged one
+/// included: its start line says so. Blocks of another kind (a private key
+/// pasted beside the certificate, say) are none of this reader's business.
+fn is_certificate_block(segment: &str) -> bool {
+    segment
+        .lines()
+        .next()
+        .and_then(|line| line.trim_end().strip_prefix("-----BEGIN CERTIFICATE"))
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Reads the extra trust anchors of `pem`: the CERTIFICATE blocks of PEM
+/// text, anything outside them (comment lines) ignored. A certificate is
+/// refused as an authority when it has a basicConstraints extension without
+/// CA:TRUE or a keyUsage extension without keyCertSign (one with neither, a v1
+/// certificate, is taken), and when it has expired or is not valid yet: the
+/// checks of the Second Life viewer and Firestorm
+/// (`LLBasicCertificateStore::validate`,
+/// `load_from_file`, indra/newview/llsechandler_basic.cpp), with the keyUsage
+/// one on every anchor. The host name is checked all the same. Never fails:
+/// what cannot be used is described in `refused`.
+pub fn describe_extra_anchors(pem: &str) -> ExtraAnchors {
+    describe_extra_anchors_at(pem, UnixTime::now())
+}
+
+/// `describe_extra_anchors` as of `now`, which the validity of the
+/// certificates is checked against.
+fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
+    let mut out = ExtraAnchors::default();
+    if pem.len() > EXTRA_MAX_BYTES {
+        out.refused.push(Refusal {
+            reason: format!("the value is larger than {} KiB", EXTRA_MAX_BYTES / 1024),
+            entries: 1,
+        });
+        return out;
+    }
+    let mut refusals = Refusals::default();
+    let mut limit = None;
+    let mut certificates = 0usize;
+    let segments = pem_segments(pem);
+    // the certificate blocks from `index` on, which a limit leaves unread
+    let left = |index: usize| segments[index..].iter().filter(|segment| is_certificate_block(segment)).count();
+    for (index, segment) in segments.iter().enumerate() {
+        if index == EXTRA_MAX_BLOCKS {
+            limit = Some((format!("more than {EXTRA_MAX_BLOCKS} blocks: the rest ignored"), left(index)));
+            break;
+        }
+        if !is_certificate_block(segment) {
+            continue;
+        }
+        certificates += 1;
+        // one start line per segment: one certificate or one error
+        let der = match CertificateDer::pem_slice_iter(segment.as_bytes()).next() {
+            Some(Ok(der)) => der,
+            Some(Err(e)) => {
+                refusals.add(pem_error_reason(&e));
+                continue;
+            }
+            None => {
+                refusals.add("a certificate block is not readable");
+                continue;
+            }
+        };
+        let Ok(anchor) = webpki::anchor_from_trusted_cert(&der) else {
+            refusals.add("a certificate block is not usable as a trust anchor");
+            continue;
+        };
+        let Ok((_, cert)) = x509_parser::parse_x509_certificate(&der) else {
+            refusals.add("a certificate block cannot be read");
+            continue;
+        };
+        let sha256 = fingerprint(der.as_ref());
+        let subject = subject_of(&cert);
+        if let Some(why) = not_an_authority(&cert) {
+            // named, so that a user can tell which entry it was; the
+            // subject is bounded and clean, the fingerprint hexadecimal
+            refusals.add(format!("{subject} (SHA-256 {sha256}) is not an authority: {why}"));
+            continue;
+        }
+        if let Some(why) = outside_validity(&cert, now) {
+            refusals.add(format!("{subject} (SHA-256 {sha256}) {why}"));
+            continue;
+        }
+        if out.anchors.iter().any(|a| a.sha256 == sha256) {
+            continue;
+        }
+        if out.anchors.len() >= EXTRA_MAX_ANCHORS {
+            limit = Some((format!("more than {EXTRA_MAX_ANCHORS} certificates: the rest ignored"), left(index)));
+            break;
+        }
+        let path_len = cert.basic_constraints().ok().flatten().and_then(|b| b.value.path_len_constraint);
+        out.anchors.push(ExtraAnchor {
+            subject,
+            sha256,
+            anchor: anchor.to_owned(),
+            path_len,
+        });
+    }
+    out.refused = refusals.into_list();
+    if let Some((reason, entries)) = limit.filter(|(_, entries)| *entries > 0) {
+        out.refused.push(Refusal { reason, entries });
+    }
+    if certificates == 0 && out.refused.is_empty() {
+        let has_text = pem.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#'));
+        if has_text {
+            out.refused.push(Refusal {
+                reason: "no certificate found".to_owned(),
+                entries: 1,
+            });
+        }
+    }
+    out
+}
+
+/// Why a certificate is no authority, by the checks of the Second Life viewer and Firestorm for an
+/// issuer: an extension that is there must allow signing certificates. An
+/// extension that cannot be read counts against it.
+fn not_an_authority(cert: &X509Certificate<'_>) -> Option<&'static str> {
+    match cert.basic_constraints() {
+        Ok(Some(constraints)) if !constraints.value.ca => return Some("basicConstraints is not CA:TRUE"),
+        Ok(_) => {}
+        Err(_) => return Some("basicConstraints cannot be read"),
+    }
+    match cert.key_usage() {
+        Ok(Some(usage)) if !usage.value.key_cert_sign() => Some("keyUsage lacks keyCertSign"),
+        Ok(_) => None,
+        Err(_) => Some("keyUsage cannot be read"),
+    }
+}
+
+/// Why a certificate cannot be used at `now`: webpki never looks at the dates
+/// of a trust anchor, the store of the Second Life viewer and Firestorm drops such a
+/// certificate.
+fn outside_validity(cert: &X509Certificate<'_>, now: UnixTime) -> Option<&'static str> {
+    let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+    let validity = cert.validity();
+    if now < validity.not_before.timestamp() {
+        Some("is not valid yet")
+    } else if now > validity.not_after.timestamp() {
+        Some("has expired")
+    } else {
+        None
+    }
+}
+
+/// A reason for a PEM error, without the text that caused it (the error's
+/// own message can quote a line of the value).
+fn pem_error_reason(e: &PemError) -> &'static str {
+    match e {
+        PemError::MissingSectionEnd { .. } => "a certificate block has no end line",
+        PemError::IllegalSectionStart { .. } => "a block's start line is malformed",
+        PemError::Base64Decode(_) => "a certificate block is not valid base64",
+        PemError::SectionTooLarge => "a certificate block is too large",
+        _ => "the value is not readable PEM",
+    }
+}
+
+/// The store the simulator verifier trusts under the browser rule: the
+/// anchors as describe_extra_anchors parsed them (RootCertStore::add would
+/// only parse them again), with their path length limits.
+fn extra_store(described: &ExtraAnchors) -> ExtraStore {
+    ExtraStore {
+        roots: RootCertStore {
+            roots: described.anchors.iter().map(|a| a.anchor.clone()).collect(),
+        },
+        path_len: described.anchors.iter().fold(HashMap::new(), |mut limits, a| {
+            // two certificates can share a subject and a key: webpki sees one
+            // anchor, so the strictest limit counts, and one without a limit
+            // never lifts another's
+            if let Some(limit) = a.path_len {
+                limits
+                    .entry(anchor_key(&a.anchor))
+                    .and_modify(|kept: &mut u32| *kept = (*kept).min(limit))
+                    .or_insert(limit);
+            }
+            limits
+        }),
+    }
+}
+
+/// Installs the extra trust anchors of `pem` (`proxy.extra_ca_pem`) for the
+/// simulator clients. Called once at startup, before the first simulator
+/// client: once that client has built the verifier, or after a first call,
+/// it only logs a warning (a change applies at the next start). A value that
+/// cannot be used is logged and ignored; it never stops the viewer.
+pub fn install_extra_anchors(pem: &str) {
+    install_into(&EXTRA, pem, UnixTime::now());
+}
+
+/// `install_extra_anchors` on a given slot; whether it was installed.
+fn install_into(slot: &OnceLock<ExtraStore>, pem: &str, now: UnixTime) -> bool {
+    let described = describe_extra_anchors_at(pem, now);
+    if slot.set(extra_store(&described)).is_err() {
+        log::warn!("simulator TLS: extra trust anchors not installed: the simulator client was already set up");
+        return false;
+    }
+    for anchor in &described.anchors {
+        log::info!(
+            "simulator TLS: extra trust anchor loaded: {}, SHA-256 {}",
+            anchor.subject,
+            anchor.sha256
+        );
+    }
+    for refusal in &described.refused {
+        log::warn!("simulator TLS: extra trust anchor ignored: {}", refusal.reason);
+    }
+    if !described.anchors.is_empty() {
+        // one line a session that says what the setting costs, apart from
+        // the per-anchor lines above
+        log::warn!(
+            "simulator TLS: {} extra trust anchor(s) active (proxy.extra_ca_pem); whoever holds them can read simulator traffic",
+            described.anchors.len()
+        );
+    }
+    true
+}
+
+/// Uppercase hexadecimal pairs joined by colons.
+fn fingerprint(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+}
+
+/// "CN=…, O=…, OU=…" of a certificate's subject; other attributes are left
+/// out. A name x509-parser cannot read as text (it reads the UTF-8,
+/// printable, IA5 and numeric strings) gives `Unreadable`: the bytes come
+/// from a file the user (or another program) wrote.
+fn subject_of(cert: &X509Certificate<'_>) -> AnchorSubject {
+    let name = cert.subject();
+    let mut parts = Vec::new();
+    let read = push_attributes(&mut parts, "CN", name.iter_common_name())
+        && push_attributes(&mut parts, "O", name.iter_organization())
+        && push_attributes(&mut parts, "OU", name.iter_organizational_unit());
+    if !read {
+        return AnchorSubject::Unreadable;
+    }
+    if parts.is_empty() {
+        return AnchorSubject::NoName;
+    }
+    let text: String = parts.join(", ").chars().filter(|&c| shown(c)).collect();
+    if text.chars().count() > SUBJECT_MAX_CHARS {
+        let mut cut: String = text.chars().take(SUBJECT_MAX_CHARS).collect();
+        cut.push('…');
+        AnchorSubject::Named(cut)
+    } else {
+        AnchorSubject::Named(text)
+    }
+}
+
+/// Adds "key=value" for each attribute; false when one is not text.
+fn push_attributes<'a>(parts: &mut Vec<String>, key: &str, attributes: impl Iterator<Item = &'a AttributeTypeAndValue<'a>>) -> bool {
+    for attribute in attributes {
+        let Ok(value) = attribute.as_str() else {
+            return false;
+        };
+        parts.push(format!("{key}={value}"));
+    }
+    true
+}
+
+/// Whether a character of a subject is shown: control characters, and the
+/// invisible ones that could hide or reorder text in the log or the
+/// Preferences (soft hyphen, bidi marks and overrides, zero-width
+/// characters, line and paragraph separators, word joiners and invisible
+/// operators, the byte order mark, interlinear annotations, the blank Hangul
+/// fillers, the combining grapheme joiner, variation selectors and tags),
+/// are dropped.
+fn shown(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0100}'..='\u{E01EF}'
+        )
 }
 
 /// Linden Lab's authority alone, and the public roots with the rest of the
@@ -148,6 +755,8 @@ pub(crate) enum Accepted {
     PublicName,
     /// A public chain for another Linden name, on a Linden host.
     LindenName,
+    /// A chain to an extra trust anchor, valid for the host asked for.
+    ExtraAnchor,
 }
 
 impl Accepted {
@@ -156,6 +765,7 @@ impl Accepted {
             Accepted::LindenAuthority => "Linden Lab authority",
             Accepted::PublicName => "public authority, host name checked",
             Accepted::LindenName => "public authority, certificate of another Linden name",
+            Accepted::ExtraAnchor => "extra trust anchor, host name checked",
         }
     }
 }
@@ -164,16 +774,19 @@ impl Accepted {
 pub(crate) struct SimulatorVerifier {
     linden: RootCertStore,
     public: RootCertStore,
+    /// The user's extra anchors: the browser rule only, never Linden's.
+    extra: ExtraStore,
     algorithms: WebPkiSupportedAlgorithms,
     /// (host, rule or reason) already logged
     seen: Mutex<HashSet<(String, String)>>,
 }
 
 impl SimulatorVerifier {
-    pub(crate) fn new(linden: RootCertStore, public: RootCertStore, algorithms: WebPkiSupportedAlgorithms) -> Self {
+    pub(crate) fn new(linden: RootCertStore, public: RootCertStore, extra: ExtraStore, algorithms: WebPkiSupportedAlgorithms) -> Self {
         SimulatorVerifier {
             linden,
             public,
+            extra,
             algorithms,
             seen: Mutex::new(HashSet::new()),
         }
@@ -194,7 +807,28 @@ impl SimulatorVerifier {
         if !self.linden.is_empty() && signed_by(&self.linden).is_ok() {
             return Ok(Accepted::LindenAuthority);
         }
-        signed_by(&self.public)?;
+        // An extra anchor accepts the exact name only: the Linden-name
+        // tolerance below rests on who can get a public certificate, which
+        // says nothing of a local authority. It only ever widens trust: a
+        // chain that also reaches a public root still gets the public rules
+        // (a user may paste a whole public bundle).
+        let mut extra_error = None;
+        if !self.extra.is_empty() {
+            match self.extra_chain(&cert, end_entity, intermediates, now) {
+                Ok(()) => match rustls::client::verify_server_name(&cert, server_name) {
+                    Ok(()) => return Ok(Accepted::ExtraAnchor),
+                    Err(e) => extra_error = Some(e),
+                },
+                // not a chain to an extra anchor: the public rules decide
+                Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)) => {}
+                // a chain to one that fails for another reason (expired, a
+                // bad signature...): that reason, not "unknown issuer"
+                Err(e) => extra_error = Some(e),
+            }
+        }
+        if let Err(public_error) = signed_by(&self.public) {
+            return Err(extra_error.unwrap_or(public_error));
+        }
         let name_error = match rustls::client::verify_server_name(&cert, server_name) {
             Ok(()) => return Ok(Accepted::PublicName),
             Err(e) => e,
@@ -208,6 +842,50 @@ impl SimulatorVerifier {
             return Ok(Accepted::LindenName);
         }
         Err(name_error)
+    }
+
+    /// Whether `cert` chains to an extra anchor, with the anchor's own
+    /// pathLenConstraint kept: webpki ignores it for an anchor (it enforces
+    /// the intermediates' own), so the path it finds is looked at once more.
+    /// RFC 5280 reading: N intermediates at most, self-issued ones left out,
+    /// 0 meaning the anchor signs the server's certificate itself (stricter
+    /// than the Second Life viewer and Firestorm, which treat 0 as unlimited). A path refused
+    /// here is not the only one
+    /// webpki tries: another path to another anchor may still do.
+    fn extra_chain(
+        &self,
+        cert: &ParsedCertificate<'_>,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<(), Error> {
+        rustls::client::verify_server_cert_signed_by_trust_anchor(cert, &self.extra.roots, intermediates, now, self.algorithms.all)?;
+        if self.extra.path_len.is_empty() {
+            return Ok(());
+        }
+        let end_entity =
+            webpki::EndEntityCert::try_from(end_entity).map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+        let within_limit = |path: &webpki::VerifiedPath<'_>| {
+            // RFC 5280 6.1.4(l): a self-issued intermediate (its subject is
+            // its issuer, as in a key rollover) does not count
+            let counted = path.intermediate_certificates().filter(|c| c.subject() != c.issuer()).count();
+            match self.extra.path_len.get(&anchor_key(path.anchor())) {
+                Some(&limit) if counted > limit as usize => Err(webpki::Error::PathLenConstraintViolated),
+                _ => Ok(()),
+            }
+        };
+        end_entity
+            .verify_for_usage(
+                self.algorithms.all,
+                &self.extra.roots.roots,
+                intermediates,
+                now,
+                webpki::KeyUsage::server_auth(),
+                None,
+                Some(&within_limit),
+            )
+            .map(|_| ())
+            .map_err(webpki_error)
     }
 
     /// Log `what` for `host` the first time only.
@@ -300,7 +978,7 @@ impl ServerCertVerifier for SimulatorVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType, DnValue, IsCa, KeyPair, KeyUsagePurpose};
 
     struct Ca {
         issuer: CertifiedIssuer<'static, KeyPair>,
@@ -326,6 +1004,14 @@ mod tests {
             let params = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
             params.signed_by(&KeyPair::generate().unwrap(), &self.issuer).unwrap().der().clone()
         }
+
+        /// A leaf valid between two dates only.
+        fn leaf_between(&self, names: &[&str], from: (i32, u8, u8), to: (i32, u8, u8)) -> CertificateDer<'static> {
+            let mut params = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
+            params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
+            params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+            params.signed_by(&KeyPair::generate().unwrap(), &self.issuer).unwrap().der().clone()
+        }
     }
 
     struct Setup {
@@ -337,7 +1023,12 @@ mod tests {
     fn setup() -> Setup {
         let linden = Ca::new("Test Linden authority");
         let public = Ca::new("Test public authority");
-        let verifier = SimulatorVerifier::new(linden.store(), public.store(), provider().signature_verification_algorithms);
+        let verifier = SimulatorVerifier::new(
+            linden.store(),
+            public.store(),
+            ExtraStore::default(),
+            provider().signature_verification_algorithms,
+        );
         Setup { linden, public, verifier }
     }
 
@@ -496,5 +1187,840 @@ mod tests {
             .tls_backend_preconfigured(config)
             .build()
             .unwrap();
+    }
+
+    // Extra trust anchors. The fixtures (sim_tls/fixtures/README.md) are a
+    // throwaway local authority, valid from 2026-11-01 to 2036-11-01, and a
+    // leaf it signed for one simulator host, valid from 2026-11-01 to
+    // 2027-11-01: the tests check them at a fixed time inside that range.
+
+    const EXTRA_CA: &str = include_str!("sim_tls/fixtures/ca.pem");
+    const EXTRA_CHAIN: &str = include_str!("sim_tls/fixtures/leaf-chain.pem");
+    const FIXTURE_HOST: &str = "simhost-0a1b2c3d4e5f60718.agni.secondlife.io";
+
+    fn at(unix_seconds: u64) -> UnixTime {
+        UnixTime::since_unix_epoch(std::time::Duration::from_secs(unix_seconds))
+    }
+
+    /// 2027-01-01T00:00:00Z
+    fn fixture_now() -> UnixTime {
+        at(1_798_761_600)
+    }
+
+    /// `describe_extra_anchors` at the fixed time of these tests.
+    fn describe(pem: &str) -> ExtraAnchors {
+        describe_extra_anchors_at(pem, fixture_now())
+    }
+
+    /// The leaf, then the authority.
+    fn fixture_chain() -> Vec<CertificateDer<'static>> {
+        let chain: Vec<_> = CertificateDer::pem_slice_iter(EXTRA_CHAIN.as_bytes())
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(chain.len(), 2);
+        chain
+    }
+
+    /// The shipped roots, and `extra_pem` installed as startup would.
+    fn fixture_verifier(extra_pem: &str) -> SimulatorVerifier {
+        let (linden, public) = bundled_roots();
+        let extra = extra_store(&describe(extra_pem));
+        SimulatorVerifier::new(linden, public, extra, provider().signature_verification_algorithms)
+    }
+
+    fn decide_at(verifier: &SimulatorVerifier, chain: &[CertificateDer<'static>], host: &str) -> Result<Accepted, Error> {
+        decide_at_time(verifier, chain, host, fixture_now())
+    }
+
+    fn decide_at_time(
+        verifier: &SimulatorVerifier,
+        chain: &[CertificateDer<'static>],
+        host: &str,
+        now: UnixTime,
+    ) -> Result<Accepted, Error> {
+        let name = ServerName::try_from(host.to_owned()).unwrap();
+        verifier.decide(&chain[0], &chain[1..], &name, now)
+    }
+
+    fn not_valid_for_name(result: Result<Accepted, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. }
+            ))
+        )
+    }
+
+    #[test]
+    fn extra_anchor_accepts_the_fixture_for_its_own_host() {
+        let verifier = fixture_verifier(EXTRA_CA);
+        let chain = fixture_chain();
+        // with the authority sent as an intermediate, as a proxy does
+        assert_eq!(decide_at(&verifier, &chain, FIXTURE_HOST), Ok(Accepted::ExtraAnchor));
+        // and the leaf alone
+        assert_eq!(decide_at(&verifier, &chain[..1], FIXTURE_HOST), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_refuses_another_host() {
+        let verifier = fixture_verifier(EXTRA_CA);
+        let chain = fixture_chain();
+        for host in [
+            "simhost-ffffffffffffffff0.agni.secondlife.io",
+            "grid.example",
+            // a Linden host: the public chain's Linden-name tolerance would
+            // take a certificate of another Linden name, this rule does not
+            "map.secondlife.com",
+        ] {
+            assert!(not_valid_for_name(decide_at(&verifier, &chain, host)), "{host}");
+        }
+    }
+
+    #[test]
+    fn extra_anchor_refused_with_the_setting_empty() {
+        let chain = fixture_chain();
+        for value in ["", "  \n\r\n", "# only a comment\n"] {
+            assert_eq!(describe(value), ExtraAnchors::default(), "{value:?}");
+            let verifier = fixture_verifier(value);
+            assert_eq!(
+                decide_at(&verifier, &chain, FIXTURE_HOST),
+                Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_web_verifier_refuses_the_chain_the_capability_verifier_accepts() {
+        let chain = fixture_chain();
+        // the capability verifier, with the anchor installed
+        assert_eq!(
+            decide_at(&fixture_verifier(EXTRA_CA), &chain, FIXTURE_HOST),
+            Ok(Accepted::ExtraAnchor)
+        );
+        // the one the map tiles, the OpenID cookie and the media probes use:
+        // the same rules, no extra store, whatever was installed
+        let web = new_web_verifier();
+        assert_eq!(
+            decide_at(&web, &chain, FIXTURE_HOST),
+            Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+        );
+        let name = ServerName::try_from(FIXTURE_HOST).unwrap();
+        assert!(web.verify_server_cert(&chain[0], &chain[1..], &name, &[], fixture_now()).is_err());
+        // the shipped roots still decide: Linden's authority needs no name
+        let (linden, public) = bundled_roots();
+        assert!(!linden.is_empty() && public.len() > 100);
+        // and the configuration builds a client
+        reqwest::Client::builder()
+            .no_proxy()
+            .tls_backend_preconfigured(web_client_config().unwrap())
+            .build()
+            .unwrap();
+    }
+
+    #[test]
+    fn extra_anchor_never_gets_the_linden_rules() {
+        // an extra authority that names itself as Linden's own
+        let impostor = Ca::new("Linden Lab Certificate Authority");
+        let described = describe(&impostor.issuer.pem());
+        assert_eq!((described.anchors.len(), described.refused.len()), (1, 0));
+        let linden = Ca::new("Test Linden authority");
+        let public = Ca::new("Test public authority");
+        let verifier = SimulatorVerifier::new(
+            linden.store(),
+            public.store(),
+            extra_store(&described),
+            provider().signature_verification_algorithms,
+        );
+        let leaf = impostor.leaf(&["simhost-0a1b.agni.secondlife.io"]);
+        let name = |host: &str| ServerName::try_from(host.to_owned()).unwrap();
+        let decide = |leaf: &CertificateDer<'_>, host: &str| verifier.decide(leaf, &[], &name(host), UnixTime::now());
+        // no any-name rule of Linden's authority
+        assert!(not_valid_for_name(decide(&leaf, "simhost-ffff.agni.secondlife.io")));
+        assert!(not_valid_for_name(decide(&leaf, "grid.example")));
+        // no Linden-name tolerance either
+        let wildcard = impostor.leaf(&["*.secondlife.io"]);
+        assert!(not_valid_for_name(decide(&wildcard, "simhost-0a1b.agni.secondlife.io")));
+        // only the exact name
+        assert_eq!(decide(&leaf, "simhost-0a1b.agni.secondlife.io"), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_comment_lines_around_the_pem_are_ignored() {
+        // the fence a companion proxy writes around its block, and a comment
+        // of the user's before it
+        let value = format!(
+            "# my notes\n\
+             # ---- companion proxy: added automatically ----\n\
+             {EXTRA_CA}\
+             # ---- end companion proxy ----\n"
+        );
+        let described = describe(&value);
+        assert_eq!((described.anchors.len(), described.refused.len()), (1, 0), "{described:?}");
+        assert_eq!(
+            decide_at(&fixture_verifier(&value), &fixture_chain(), FIXTURE_HOST),
+            Ok(Accepted::ExtraAnchor)
+        );
+    }
+
+    #[test]
+    fn extra_anchor_fingerprint_and_subject_of_the_fixture() {
+        let described = describe(EXTRA_CA);
+        assert!(described.refused.is_empty(), "{described:?}");
+        let [anchor] = described.anchors.as_slice() else {
+            panic!("one anchor expected: {described:?}");
+        };
+        assert_eq!(
+            anchor.subject,
+            AnchorSubject::Named("CN=Aurora test local proxy CA, O=Aurora test".into())
+        );
+        // computed apart from this code (openssl x509 -noout -fingerprint
+        // -sha256 on the certificate)
+        assert_eq!(
+            anchor.sha256,
+            "E6:6C:3E:42:A7:81:1A:64:57:22:06:98:B1:16:2B:2B:AC:89:4B:82:26:FA:27:16:97:FF:9D:9B:0A:8C:77:4F"
+        );
+        // the Debug form names the anchor without dumping the certificate
+        let debug = format!("{anchor:?}");
+        assert!(
+            debug.contains("E6:6C:3E") && !debug.contains("TrustAnchor") && !debug.contains("Der"),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn extra_anchor_duplicates_are_loaded_once() {
+        let described = describe(&format!("{EXTRA_CA}{EXTRA_CA}"));
+        assert_eq!((described.anchors.len(), described.refused.len()), (1, 0));
+        assert_eq!(extra_store(&described).len(), 1);
+    }
+
+    /// Deterministic noise, so a failure can be replayed.
+    fn noise(len: usize, mut seed: u64) -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn extra_anchor_garbage_is_ignored_without_panicking() {
+        use base64::Engine as _;
+        let block = |body: &str| format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+        let broken_base64 = block("!!!! not base64 @@@@");
+        let not_der = block(&base64::engine::general_purpose::STANDARD.encode(noise(600, 7)));
+        let oversize = format!("{EXTRA_CA}{}", "#".repeat(EXTRA_MAX_BYTES));
+        let many: String = (0..=EXTRA_MAX_ANCHORS)
+            .map(|i| Ca::new(&format!("Authority {i}")).issuer.pem())
+            .collect();
+        // (value, anchors, refused)
+        let cases: Vec<(&str, String, usize, usize)> = vec![
+            ("text", "not a pem".to_owned(), 0, 1),
+            ("broken base64", broken_base64.clone(), 0, 1),
+            ("valid then broken", format!("{EXTRA_CA}{broken_base64}"), 1, 1),
+            (
+                "valid then unterminated",
+                format!("{EXTRA_CA}-----BEGIN CERTIFICATE-----\nMIID\n"),
+                1,
+                1,
+            ),
+            ("not a certificate", not_der, 0, 1),
+            ("oversize", oversize, 0, 1),
+            ("17 certificates", many, EXTRA_MAX_ANCHORS, 1),
+        ];
+        for (what, value, anchors, refused) in cases {
+            let described = describe(&value);
+            assert_eq!(
+                (described.anchors.len(), described.refused.len()),
+                (anchors, refused),
+                "{what}: {described:?}"
+            );
+            assert_eq!(extra_store(&described).len(), anchors, "{what}");
+            // one entry each: no summary line in these
+            assert_eq!(described.refused_entries(), refused, "{what}");
+            // the reasons never repeat the value
+            for refusal in &described.refused {
+                let reason = &refusal.reason;
+                assert!(!reason.contains("not base64") && !reason.contains("MII"), "{what}: {reason}");
+            }
+        }
+        assert_eq!(describe("not a pem").refused[0].reason, "no certificate found");
+        // whatever noise holds, it is described without a panic
+        for seed in 1..64 {
+            let described = describe(&String::from_utf8_lossy(&noise(4096, seed)));
+            extra_store(&described);
+            let described = describe(&block(&String::from_utf8_lossy(&noise(512, seed))));
+            assert!(described.anchors.is_empty());
+        }
+    }
+
+    #[test]
+    fn extra_anchor_blocks_that_are_not_certificates_are_no_refused_certificates() {
+        let key = "-----BEGIN PRIVATE KEY-----\n!!!! broken @@@@\n-----END PRIVATE KEY-----\n";
+        let unterminated_key = "-----BEGIN PRIVATE KEY-----\nMIIE\n";
+        let request = "-----BEGIN CERTIFICATE REQUEST-----\n!!!!\n-----END CERTIFICATE REQUEST-----\n";
+        for other in [key, unterminated_key, request] {
+            // before and after the certificate: it loads, nothing is refused
+            for value in [format!("{other}{EXTRA_CA}"), format!("{EXTRA_CA}{other}")] {
+                let described = describe(&value);
+                assert_eq!((described.anchors.len(), described.refused_entries()), (1, 0), "{described:?}");
+            }
+        }
+        // a value with no certificate in it says so once
+        let described = describe(key);
+        assert_eq!((described.anchors.len(), described.refused_entries()), (0, 1));
+        assert_eq!(described.refused[0].reason, "no certificate found");
+        // blocks of another kind past the limit are not ignored certificates
+        let keys = key.repeat(EXTRA_MAX_BLOCKS + 10);
+        let described = describe(&keys);
+        assert_eq!(described.refused_entries(), 1);
+        assert_eq!(described.refused[0].reason, "no certificate found");
+        // certificates past it are
+        let value = format!("{}{EXTRA_CA}{EXTRA_CA}", key.repeat(EXTRA_MAX_BLOCKS));
+        let described = describe(&value);
+        assert!(described.anchors.is_empty());
+        assert_eq!(described.refused_entries(), 2, "{described:?}");
+        assert_eq!(
+            described.refused[0].reason,
+            format!("more than {EXTRA_MAX_BLOCKS} blocks: the rest ignored")
+        );
+    }
+
+    /// A self-signed certificate, for the authority rules: the subject is
+    /// "CN=<name>", `configure` sets what else the certificate carries.
+    fn self_signed_pem(name: &str, configure: impl FnOnce(&mut CertificateParams)) -> String {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, name);
+        configure(&mut params);
+        params.self_signed(&KeyPair::generate().unwrap()).unwrap().pem()
+    }
+
+    #[test]
+    fn extra_anchor_authority_rule() {
+        // CA:TRUE, with or without a key usage that allows signing
+        let ca = self_signed_pem("Test CA", |p| p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained));
+        let ca_usage = self_signed_pem("Test CA with usage", |p| {
+            p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        });
+        // neither extension (the old version 1 certificates carry none)
+        let bare = self_signed_pem("Test bare certificate", |_| {});
+        let described = describe(&format!("{ca}{ca_usage}{bare}"));
+        assert_eq!((described.anchors.len(), described.refused_entries()), (3, 0), "{described:?}");
+
+        // basicConstraints present and not CA:TRUE
+        let not_ca = self_signed_pem("Test leaf", |p| p.is_ca = IsCa::ExplicitNoCa);
+        // keyUsage present without keyCertSign, even for a CA
+        let no_sign = self_signed_pem("Test CA without keyCertSign", |p| {
+            p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        });
+        // and a certificate with a key usage only
+        let usage_only = self_signed_pem("Test key usage only", |p| p.key_usages = vec![KeyUsagePurpose::DigitalSignature]);
+        for (pem, name, why) in [
+            (&not_ca, "Test leaf", "basicConstraints is not CA:TRUE"),
+            (&no_sign, "Test CA without keyCertSign", "keyUsage lacks keyCertSign"),
+            (&usage_only, "Test key usage only", "keyUsage lacks keyCertSign"),
+        ] {
+            let described = describe(pem);
+            assert!(described.anchors.is_empty(), "{name}: {described:?}");
+            assert_eq!(described.refused_entries(), 1, "{name}");
+            // logged with the subject, the fingerprint and the reason,
+            // never the certificate
+            let reason = &described.refused[0].reason;
+            assert!(reason.contains(&format!("CN={name}")) && reason.contains(why), "{reason}");
+            assert!(reason.contains("SHA-256 ") && reason.contains(':'), "{reason}");
+            assert!(!reason.contains("MII") && !reason.contains("CERTIFICATE"), "{reason}");
+        }
+        // one refused among others: the others load
+        let described = describe(&format!("{not_ca}{EXTRA_CA}{no_sign}"));
+        assert_eq!((described.anchors.len(), described.refused_entries()), (1, 2), "{described:?}");
+        // the authority among the refused ones serves as before
+        let verifier = {
+            let (linden, public) = bundled_roots();
+            SimulatorVerifier::new(
+                linden,
+                public,
+                extra_store(&described),
+                provider().signature_verification_algorithms,
+            )
+        };
+        assert_eq!(decide_at(&verifier, &fixture_chain(), FIXTURE_HOST), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_outside_its_validity_is_refused() {
+        let at_dates = |from: (i32, u8, u8), to: (i32, u8, u8)| {
+            self_signed_pem("Test dated CA", |p| {
+                p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+                p.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
+                p.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+            })
+        };
+        // fixed time: 2027-01-01
+        for (pem, why) in [
+            (at_dates((2019, 1, 1), (2020, 1, 1)), "has expired"),
+            (at_dates((2040, 1, 1), (2041, 1, 1)), "is not valid yet"),
+        ] {
+            let described = describe(&pem);
+            assert!(described.anchors.is_empty(), "{described:?}");
+            assert_eq!(described.refused_entries(), 1);
+            let reason = &described.refused[0].reason;
+            assert!(
+                reason.starts_with("CN=Test dated CA (SHA-256 ") && reason.ends_with(why),
+                "{reason}"
+            );
+        }
+        // valid then: loaded
+        let valid = at_dates((2026, 1, 1), (2030, 1, 1));
+        assert_eq!(describe(&valid).anchors.len(), 1);
+        // the same certificate is refused once its end has passed
+        let later = describe_extra_anchors_at(&valid, at(1_956_528_000)); // 2031-12-31
+        assert!(later.anchors.is_empty());
+        assert!(later.refused[0].reason.ends_with("has expired"));
+        // the fixture authority is valid on the test's date
+        assert_eq!(describe(EXTRA_CA).anchors.len(), 1);
+        // and a value with an expired one among others loads the others
+        let mixed = format!("{}{EXTRA_CA}", at_dates((2019, 1, 1), (2020, 1, 1)));
+        let described = describe(&mixed);
+        assert_eq!((described.anchors.len(), described.refused_entries()), (1, 1));
+    }
+
+    /// A self-signed root authority with a path length limit, or none.
+    fn root_issuer(path_len: Option<u8>, key: KeyPair) -> CertifiedIssuer<'static, KeyPair> {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, "Test path length root");
+        params.is_ca = IsCa::Ca(path_len.map_or(BasicConstraints::Unconstrained, BasicConstraints::Constrained));
+        CertifiedIssuer::self_signed(params, key).unwrap()
+    }
+
+    /// What `chain_from` built below a root.
+    struct Below {
+        /// The intermediate authorities, the root's child first.
+        intermediate_pems: Vec<String>,
+        /// The leaf for "sim.grid.example", then the intermediates.
+        chain: Vec<CertificateDer<'static>>,
+    }
+
+    /// `intermediates` intermediate authorities below `root`, and a leaf at
+    /// the bottom. With `self_issued`, the first intermediate has the root's
+    /// own name (a key rollover) and another key.
+    fn chain_from(root: CertifiedIssuer<'static, KeyPair>, intermediates: usize, self_issued: bool) -> Below {
+        let mut chain = Vec::new();
+        let mut intermediate_pems = Vec::new();
+        let mut last = root;
+        for n in 0..intermediates {
+            let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            let name = if self_issued && n == 0 {
+                "Test path length root".to_owned()
+            } else {
+                format!("Test intermediate {n}")
+            };
+            params.distinguished_name.push(DnType::CommonName, name);
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let next = CertifiedIssuer::signed_by(params, KeyPair::generate().unwrap(), &last).unwrap();
+            chain.push(next.der().clone());
+            intermediate_pems.push(next.pem());
+            last = next;
+        }
+        let params = CertificateParams::new(vec!["sim.grid.example".to_owned()]).unwrap();
+        let leaf = params.signed_by(&KeyPair::generate().unwrap(), &last).unwrap().der().clone();
+        chain.insert(0, leaf);
+        Below { intermediate_pems, chain }
+    }
+
+    /// The verdict on `chain` for the host, with `extra_pem` as extra anchors.
+    fn verdict(extra_pem: &str, chain: &[CertificateDer<'static>]) -> Result<Accepted, Error> {
+        let described = describe(extra_pem);
+        let verifier = SimulatorVerifier::new(
+            Ca::new("Test Linden authority").store(),
+            Ca::new("Test public authority").store(),
+            extra_store(&described),
+            provider().signature_verification_algorithms,
+        );
+        decide_at(&verifier, chain, "sim.grid.example")
+    }
+
+    /// Refused because of the anchor's path length, not another reason.
+    fn path_len_exceeded(result: Result<Accepted, Error>) -> bool {
+        matches!(result, Err(Error::InvalidCertificate(CertificateError::Other(e))) if e.to_string().contains("pathLenConstraint"))
+    }
+
+    #[test]
+    fn extra_anchor_path_length_of_the_anchor_is_enforced() {
+        let outcome = |root_path_len: Option<u8>, intermediates: usize| {
+            let root = root_issuer(root_path_len, KeyPair::generate().unwrap());
+            let root_pem = root.pem();
+            verdict(&root_pem, &chain_from(root, intermediates, false).chain)
+        };
+        // RFC 5280: N intermediates at most, 0 means the anchor signs the leaf
+        assert_eq!(outcome(Some(0), 0), Ok(Accepted::ExtraAnchor));
+        assert!(path_len_exceeded(outcome(Some(0), 1)));
+        assert_eq!(outcome(Some(1), 1), Ok(Accepted::ExtraAnchor));
+        assert!(path_len_exceeded(outcome(Some(1), 2)));
+        // no limit: as many as webpki takes
+        assert_eq!(outcome(None, 0), Ok(Accepted::ExtraAnchor));
+        assert_eq!(outcome(None, 2), Ok(Accepted::ExtraAnchor));
+        // the limit is the anchor's own
+        let root = root_issuer(Some(0), KeyPair::generate().unwrap());
+        let other_root = root_issuer(None, KeyPair::generate().unwrap());
+        let both = format!("{}{}", root.pem(), other_root.pem());
+        // The unconstrained anchor shares the subject but not the key, so
+        // webpki also tries it for this chain and its signature check fails.
+        // webpki keeps the most specific of the errors it met, by a fixed
+        // rank (Error::rank in rustls-webpki 0.103.17): a bad signature
+        // outranks a path length error, so the reason named here is
+        // BadSignature, not the length error that `outcome(Some(0), 1)`
+        // gives for this root alone. Either way the
+        // chain is refused, and only an error of those two kinds is right:
+        // the other anchor does not lift the limit of the root that signed.
+        let refused = verdict(&both, &chain_from(root, 1, false).chain);
+        assert!(
+            path_len_exceeded(refused.clone()) || refused == Err(Error::InvalidCertificate(CertificateError::BadSignature)),
+            "{refused:?}"
+        );
+        // while a chain under the unconstrained one is taken
+        assert_eq!(verdict(&both, &chain_from(other_root, 1, false).chain), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_path_length_leaves_self_issued_intermediates_out() {
+        // RFC 5280 6.1.4(l): a key rollover under a root with a limit of 0
+        let root = root_issuer(Some(0), KeyPair::generate().unwrap());
+        let root_pem = root.pem();
+        let below = chain_from(root, 1, true);
+        assert_eq!(verdict(&root_pem, &below.chain), Ok(Accepted::ExtraAnchor));
+        // one that is not self-issued still counts
+        let root = root_issuer(Some(0), KeyPair::generate().unwrap());
+        let root_pem = root.pem();
+        assert!(path_len_exceeded(verdict(&root_pem, &chain_from(root, 1, false).chain)));
+        // and a limit of 1 takes a rollover and one more
+        let root = root_issuer(Some(1), KeyPair::generate().unwrap());
+        let root_pem = root.pem();
+        assert_eq!(verdict(&root_pem, &chain_from(root, 2, true).chain), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_path_length_of_duplicate_anchors_is_the_strictest() {
+        // three certificates of one subject and one key: webpki sees one
+        // anchor
+        let key = KeyPair::generate().unwrap();
+        let copy = || KeyPair::from_pem(&key.serialize_pem()).unwrap();
+        let limits = |values: &[Option<u8>]| {
+            let pem: String = values.iter().map(|v| root_issuer(*v, copy()).pem()).collect();
+            let described = describe(&pem);
+            assert_eq!(described.anchors.len(), values.len(), "{described:?}");
+            extra_store(&described).path_len.into_values().collect::<Vec<_>>()
+        };
+        assert_eq!(limits(&[Some(2), None, Some(0)]), [0]);
+        assert_eq!(limits(&[Some(0), Some(2)]), [0]);
+        assert_eq!(limits(&[None, Some(1)]), [1]);
+        assert_eq!(limits(&[Some(1), None]), [1]);
+        assert!(limits(&[None, None]).is_empty());
+        // and the chain is judged by it, in whichever order they were pasted
+        let strict = root_issuer(Some(0), copy());
+        let strict_pem = strict.pem();
+        let loose_pem = root_issuer(None, copy()).pem();
+        let chain = chain_from(strict, 1, false).chain;
+        assert!(path_len_exceeded(verdict(&format!("{strict_pem}{loose_pem}"), &chain)));
+        assert!(path_len_exceeded(verdict(&format!("{loose_pem}{strict_pem}"), &chain)));
+        assert_eq!(verdict(&loose_pem, &chain), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_a_path_refused_for_one_anchor_can_succeed_through_another() {
+        // the root, which allows no intermediate, and its intermediate, both
+        // pasted as anchors
+        let root = root_issuer(Some(0), KeyPair::generate().unwrap());
+        let root_pem = root.pem();
+        let below = chain_from(root, 1, false);
+        let value = format!("{root_pem}{}", below.intermediate_pems[0]);
+        // the root alone refuses the chain through the intermediate
+        assert!(path_len_exceeded(verdict(&root_pem, &below.chain)));
+        // the leaf with the intermediate: the intermediate is an anchor too
+        assert_eq!(verdict(&value, &below.chain), Ok(Accepted::ExtraAnchor));
+        // the leaf alone
+        assert_eq!(verdict(&value, &below.chain[..1]), Ok(Accepted::ExtraAnchor));
+    }
+
+    #[test]
+    fn extra_anchor_a_refused_leaf_is_no_anchor_for_its_host() {
+        // a server certificate pasted as an anchor (CA:FALSE) would make
+        // itself valid for its own name only; the rule keeps it out
+        let ca = Ca::new("Test local authority");
+        let leaf_pem = {
+            let mut params = CertificateParams::new(vec!["sim.grid.example".to_owned()]).unwrap();
+            params.is_ca = IsCa::ExplicitNoCa;
+            params.self_signed(&KeyPair::generate().unwrap()).unwrap()
+        };
+        let described = describe(&leaf_pem.pem());
+        assert!(described.anchors.is_empty());
+        assert_eq!(described.refused_entries(), 1);
+        let verifier = SimulatorVerifier::new(
+            ca.store(),
+            ca.store(),
+            extra_store(&described),
+            provider().signature_verification_algorithms,
+        );
+        let name = ServerName::try_from("sim.grid.example").unwrap();
+        assert!(verifier.decide(leaf_pem.der(), &[], &name, UnixTime::now()).is_err());
+    }
+
+    #[test]
+    fn extra_anchor_subject_shapes() {
+        let subject = |configure: &dyn Fn(&mut DistinguishedName)| {
+            let pem = self_signed_pem("unused", |p| {
+                p.distinguished_name = DistinguishedName::new();
+                configure(&mut p.distinguished_name);
+            });
+            let described = describe(&pem);
+            assert_eq!(described.refused_entries(), 0, "{described:?}");
+            described.anchors[0].subject.clone()
+        };
+        // the common name, the organisation and the unit, in that order
+        assert_eq!(
+            subject(&|dn| {
+                dn.push(DnType::OrganizationalUnitName, "Unit");
+                dn.push(DnType::OrganizationName, "Org");
+                dn.push(DnType::CommonName, "Name");
+                dn.push(DnType::CountryName, "FR");
+            }),
+            AnchorSubject::Named("CN=Name, O=Org, OU=Unit".into())
+        );
+        // a readable subject with none of these attributes, or none at all
+        assert_eq!(subject(&|dn| dn.push(DnType::CountryName, "FR")), AnchorSubject::NoName);
+        assert_eq!(subject(&|_| {}), AnchorSubject::NoName);
+        // a name that is not one of the text types the reader takes
+        let bmp = rcgen::string::BmpString::try_from("Name").unwrap();
+        assert_eq!(
+            subject(&|dn| dn.push(DnType::CommonName, DnValue::BmpString(bmp.clone()))),
+            AnchorSubject::Unreadable
+        );
+        // the English forms of the two placeholders, for the log
+        assert_eq!(AnchorSubject::NoName.to_string(), "(no name)");
+        assert_eq!(AnchorSubject::Unreadable.to_string(), "(unreadable subject)");
+        // ordinary non-ASCII text stays
+        assert_eq!(
+            subject(&|dn| dn.push(DnType::CommonName, "Æsir 東京")),
+            AnchorSubject::Named("CN=Æsir 東京".into())
+        );
+        // long names are cut
+        let long = subject(&|dn| dn.push(DnType::CommonName, "x".repeat(300)));
+        let AnchorSubject::Named(long) = long else {
+            panic!("a name expected");
+        };
+        assert_eq!(long.chars().count(), SUBJECT_MAX_CHARS + 1);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn extra_anchor_subject_drops_control_and_invisible_characters() {
+        let shown_subject = |name: &str| {
+            let pem = self_signed_pem(name, |_| {});
+            describe(&pem).anchors[0].subject.to_string()
+        };
+        // control characters
+        assert_eq!(shown_subject("a\u{7}b\nc\u{1b}[31m"), "CN=abc[31m");
+        // a right-to-left override would show "CN=evil" reordered in the log
+        assert_eq!(
+            shown_subject("a\u{202E}b\u{200B}c\u{FEFF}d\u{00AD}e\u{2066}f\u{061C}g\u{FFF9}h"),
+            "CN=abcdefgh"
+        );
+        assert_eq!(shown_subject("x\u{2028}y\u{2029}z"), "CN=xyz");
+        // blank fillers, the grapheme joiner, variation selectors and tags
+        let blank = "a\u{034F}b\u{115F}c\u{1160}d\u{3164}e\u{FFA0}f\u{FE0F}g\u{E0041}h\u{E0100}i";
+        assert_eq!(shown_subject(blank), "CN=abcdefghi");
+    }
+
+    #[test]
+    fn extra_anchor_trait_path_accepts_the_fixture_like_decide() {
+        let verifier = fixture_verifier(EXTRA_CA);
+        let chain = fixture_chain();
+        let verify = |host: &str| {
+            let name = ServerName::try_from(host.to_owned()).unwrap();
+            verifier.verify_server_cert(&chain[0], &chain[1..], &name, &[], fixture_now())
+        };
+        assert!(verify(FIXTURE_HOST).is_ok());
+        assert!(verify("grid.example").is_err());
+    }
+
+    #[test]
+    fn extra_anchor_only_widens_trust() {
+        // a public authority pasted into the setting as well (a whole public
+        // bundle, say): its chains keep every public rule
+        let s = setup();
+        let verifier = SimulatorVerifier::new(
+            s.linden.store(),
+            s.public.store(),
+            extra_store(&describe(&s.public.issuer.pem())),
+            provider().signature_verification_algorithms,
+        );
+        let decide = |leaf: &CertificateDer<'_>, host: &str| {
+            let name = ServerName::try_from(host.to_owned()).unwrap();
+            verifier.decide(leaf, &[], &name, UnixTime::now())
+        };
+        // another Linden name on a Linden host: still the Linden-name rule
+        let wildcard = s.public.leaf(&["*.secondlife.io"]);
+        assert_eq!(decide(&wildcard, "simhost-0a1b.agni.secondlife.io"), Ok(Accepted::LindenName));
+        let shared = s.public.leaf(&["map.secondlife.com"]);
+        assert_eq!(decide(&shared, "slm-assets.secondlife.com"), Ok(Accepted::LindenName));
+        // the exact name: the extra store is tried first, and its rule (the
+        // exact name) is the public one, so it is named ExtraAnchor
+        let exact = s.public.leaf(&["sim.grid.example"]);
+        assert_eq!(decide(&exact, "sim.grid.example"), Ok(Accepted::ExtraAnchor));
+        // still refused where the public rules refuse
+        assert!(not_valid_for_name(decide(&exact, "other.grid.example")));
+        assert!(not_valid_for_name(decide(&shared, "grid.example")));
+        // Linden's authority decides as before
+        let linden = s.linden.leaf(&["simhost.internal"]);
+        assert_eq!(decide(&linden, "simhost-0a1b.agni.secondlife.io"), Ok(Accepted::LindenAuthority));
+        assert_eq!(decide(&linden, "grid.example"), Ok(Accepted::LindenAuthority));
+    }
+
+    #[test]
+    fn extra_anchor_chain_failures_keep_their_own_error() {
+        let verifier = fixture_verifier(EXTRA_CA);
+        let chain = fixture_chain();
+        let expired = |result: Result<Accepted, Error>| {
+            matches!(
+                result,
+                Err(Error::InvalidCertificate(
+                    CertificateError::Expired | CertificateError::ExpiredContext { .. }
+                ))
+            )
+        };
+        let not_yet = |result: Result<Accepted, Error>| {
+            matches!(
+                result,
+                Err(Error::InvalidCertificate(
+                    CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }
+                ))
+            )
+        };
+        // 2028-01-01: the leaf has expired, which is what is reported, not
+        // the public path's "unknown issuer"
+        assert!(expired(decide_at_time(&verifier, &chain, FIXTURE_HOST, at(1_830_297_600))));
+        // 2026-01-01: not valid yet
+        assert!(not_yet(decide_at_time(&verifier, &chain, FIXTURE_HOST, at(1_767_225_600))));
+        // a leaf a generated authority signed for a past year
+        let ca = Ca::new("Test local authority");
+        let past = ca.leaf_between(&["sim.grid.example"], (2019, 1, 1), (2020, 1, 1));
+        let verifier = SimulatorVerifier::new(
+            ca.store(),
+            Ca::new("Test public authority").store(),
+            extra_store(&describe(&ca.issuer.pem())),
+            provider().signature_verification_algorithms,
+        );
+        let name = ServerName::try_from("sim.grid.example").unwrap();
+        assert!(expired(verifier.decide(&past, &[], &name, UnixTime::now())));
+        // no extra anchor behind the chain: "unknown issuer", as before
+        let stranger = Ca::new("Test stranger").leaf(&["sim.grid.example"]);
+        assert_eq!(
+            verifier.decide(&stranger, &[], &name, UnixTime::now()),
+            Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+        );
+    }
+
+    #[test]
+    fn extra_anchor_after_a_broken_block_still_loads() {
+        // the user's broken block first, the companion program's fenced
+        // block last
+        for broken in [
+            "-----BEGIN CERTIFICATE-----\n!!!! not base64 @@@@\n-----END CERTIFICATE-----\n",
+            "-----BEGIN CERTIFICATE----\nMIIB\n",
+            // no end line: the next start line ends it, it does not swallow
+            // the next block
+            "-----BEGIN CERTIFICATE-----\nMIIB\n",
+        ] {
+            let value = format!("{broken}# ---- companion proxy: added automatically ----\n{EXTRA_CA}# ---- end companion proxy ----\n");
+            let described = describe(&value);
+            assert_eq!((described.anchors.len(), described.refused.len()), (1, 1), "{described:?}");
+            assert_eq!(described.refused_entries(), 1);
+            assert_eq!(
+                decide_at(&fixture_verifier(&value), &fixture_chain(), FIXTURE_HOST),
+                Ok(Accepted::ExtraAnchor)
+            );
+        }
+    }
+
+    #[test]
+    fn extra_anchor_reads_windows_line_ends() {
+        let value = format!("# comment\r\n{}", EXTRA_CA.replace('\n', "\r\n"));
+        let described = describe(&value);
+        assert_eq!((described.anchors.len(), described.refused_entries()), (1, 0), "{described:?}");
+        // a start line in the middle of a line is not one
+        assert_eq!(pem_segments("x -----BEGIN CERTIFICATE-----\n").len(), 0);
+        assert_eq!(pem_segments("-----BEGIN A-----\r-----BEGIN B-----\n").len(), 2);
+    }
+
+    #[test]
+    fn extra_anchor_many_broken_blocks_are_bounded() {
+        let value = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n".repeat(4000);
+        assert!(value.len() <= EXTRA_MAX_BYTES, "{}", value.len());
+        let described = describe(&value);
+        assert!(described.anchors.is_empty());
+        // 8 reasons, the rest of the 64 blocks examined counted, then the limit
+        assert_eq!(described.refused.len(), EXTRA_MAX_REASONS + 2, "{described:?}");
+        assert!(
+            described.refused[..EXTRA_MAX_REASONS]
+                .iter()
+                .all(|r| r.reason == "a certificate block is not valid base64" && r.entries == 1)
+        );
+        let summary = &described.refused[EXTRA_MAX_REASONS];
+        assert_eq!(
+            summary.reason,
+            format!("{} more entries ignored", EXTRA_MAX_BLOCKS - EXTRA_MAX_REASONS)
+        );
+        assert_eq!(summary.entries, EXTRA_MAX_BLOCKS - EXTRA_MAX_REASONS);
+        let limit = &described.refused[EXTRA_MAX_REASONS + 1];
+        assert_eq!(limit.reason, format!("more than {EXTRA_MAX_BLOCKS} blocks: the rest ignored"));
+        // every block counts as ignored, the ones past the limit included
+        assert_eq!(limit.entries, 4000 - EXTRA_MAX_BLOCKS);
+        assert_eq!(described.refused_entries(), 4000);
+    }
+
+    #[test]
+    fn extra_anchor_host_name_variants() {
+        let verifier = fixture_verifier(EXTRA_CA);
+        let chain = fixture_chain();
+        // webpki compares DNS names without case, and takes an absolute
+        // reference name (trailing dot) for the relative name it holds
+        let upper = FIXTURE_HOST.to_ascii_uppercase();
+        assert_eq!(decide_at(&verifier, &chain, &upper), Ok(Accepted::ExtraAnchor));
+        assert_eq!(decide_at(&verifier, &chain, &format!("{FIXTURE_HOST}.")), Ok(Accepted::ExtraAnchor));
+        // an address is not the name the certificate holds
+        assert!(matches!(ServerName::try_from("127.0.0.1"), Ok(ServerName::IpAddress(_))));
+        assert!(not_valid_for_name(decide_at(&verifier, &chain, "127.0.0.1")));
+        // a longer or shorter name is another host
+        assert!(not_valid_for_name(decide_at(&verifier, &chain, &format!("x.{FIXTURE_HOST}"))));
+        assert!(not_valid_for_name(decide_at(&verifier, &chain, "agni.secondlife.io")));
+    }
+
+    #[test]
+    fn extra_anchor_a_late_install_is_ignored() {
+        // the verifier first: it fixes the slot to empty, and an install that
+        // comes after it changes nothing (no extra trust)
+        let slot = OnceLock::new();
+        assert!(extra_for_verifier(&slot).is_empty());
+        assert!(!install_into(&slot, EXTRA_CA, fixture_now()));
+        let extra = extra_for_verifier(&slot);
+        assert!(extra.is_empty());
+        let (linden, public) = bundled_roots();
+        let verifier = SimulatorVerifier::new(linden, public, extra, provider().signature_verification_algorithms);
+        assert_eq!(
+            decide_at(&verifier, &fixture_chain(), FIXTURE_HOST),
+            Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+        );
+        // installed first: the verifier takes it, and a second install is
+        // ignored
+        let slot = OnceLock::new();
+        assert!(install_into(&slot, EXTRA_CA, fixture_now()));
+        assert!(!install_into(&slot, "", fixture_now()));
+        assert_eq!(extra_for_verifier(&slot).len(), 1);
     }
 }
