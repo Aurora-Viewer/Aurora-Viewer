@@ -368,6 +368,9 @@ impl World {
             name = agent_link(im.from_agent_id),
             message = body
         ));
+        if !godlike {
+            self.direct_offer_logged(im.from_agent_id, ChatKind::Invite(invite), &line);
+        }
         self.transcript_only(im.from_agent_id, &line);
     }
 
@@ -414,6 +417,7 @@ impl World {
             name = agent_link(im.from_agent_id),
             message = message
         ));
+        self.direct_offer_logged(im.from_agent_id, ChatKind::Invite(invite), &line);
         self.transcript_only(im.from_agent_id, &line);
     }
 

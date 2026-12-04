@@ -29,6 +29,7 @@
 //! which are newest-first like LLIMSession::mMsgs.
 
 use super::message::{HistoryMessage, TimeSource};
+use crate::world::chat_log::format::pacific_offset_hours;
 use aurora_net::chat_service::{TimeUuidKey, parse_time_uuid};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, VecDeque};
@@ -164,14 +165,118 @@ pub fn same_direct_history_occurrence(history: &HistoryMessage, timed: &HistoryM
 
     // Offline IMs are logged when delivered, possibly days after they were
     // sent: the line's minute is the logging minute.
-    let Some(wall) = history.legacy_wall_time else {
+    legacy_minute_matches(history, timed.log_timestamp.unwrap_or(timestamp as i32))
+}
+
+fn legacy_minute_matches(line: &HistoryMessage, timestamp: i32) -> bool {
+    let Some(wall) = line.legacy_wall_time else {
         return false;
     };
-    let logged = f64::from(timed.log_timestamp.unwrap_or(timestamp as i32));
+    let logged = f64::from(timestamp);
     SLT_OFFSETS.iter().any(|&offset| {
         let minute = wall + offset as f64;
         logged >= minute && logged < minute + 60.0
     })
+}
+
+/// Offsets which actually apply to a dated SLT minute. Both occurrences
+/// of the repeated autumn hour are possible; a skipped hour has neither.
+fn archive_offsets(wall: f64) -> impl Iterator<Item = i64> {
+    SLT_OFFSETS
+        .into_iter()
+        .filter(move |&offset| pacific_offset_hours(wall as i64 + offset) * 3600 == -offset)
+}
+
+/// The seam may match a transcript's rendered notice rather than the raw
+/// service body.
+fn same_legacy_occurrence(line: &HistoryMessage, row: &HistoryMessage) -> bool {
+    if matches!(row.dialog, None | Some(0 | 3)) && same_direct_history_occurrence(line, row) {
+        return true;
+    }
+    row.timestamp
+        .is_some_and(|timestamp| timestamp > 0 && legacy_minute_matches(line, timestamp))
+        && same_legacy_copy(line, row)
+}
+
+fn same_legacy_copy(line: &HistoryMessage, row: &HistoryMessage) -> bool {
+    row.legacy_copies.iter().any(|(sender, text)| {
+        line.message == *text
+            && match line.from_id {
+                Some(id) => id == *sender,
+                None => row.from_id == Some(*sender) && same_direct_sender_name(&line.from, &row.from),
+            }
+    })
+}
+
+/// A live card may have logged a separate, filtered system notice. Only
+/// its captured text and actual logging minute can consume that notice.
+fn same_live_plaintext(line: &HistoryMessage, delivery: &HistoryMessage) -> bool {
+    same_direct_history_occurrence(line, delivery)
+        || (same_legacy_copy(line, delivery)
+            && line.legacy_wall_time.zip(delivery.log_timestamp).is_some_and(|(wall, timestamp)| {
+                archive_offsets(wall).any(|offset| {
+                    let minute = wall as i64 + offset;
+                    (minute..minute + 60).contains(&i64::from(timestamp))
+                })
+            }))
+}
+
+/// The saved IM prefix contains the original send minute, which can be
+/// days before the transcript's logging minute. Extract a possible body
+/// only for indexing; the complete localized prefix is verified below.
+fn saved_body(text: &str) -> Option<&str> {
+    if text.starts_with('(') {
+        text.split_once(") ").map(|(_, body)| body)
+    } else if text.starts_with('（') {
+        text.split_once("） ").map(|(_, body)| body)
+    } else {
+        None
+    }
+}
+
+fn reconcile_saved(legacy: &mut Messages, remaining: &BTreeMap<i64, Vec<&HistoryMessage>>) {
+    if !legacy.iter().any(|line| saved_body(&line.message).is_some()) {
+        return;
+    }
+    let mut by_body: BTreeMap<&str, Vec<&HistoryMessage>> = BTreeMap::new();
+    for &row in remaining.values().flatten() {
+        if matches!(row.dialog, None | Some(0)) && row.timestamp.is_some_and(|t| t > 0) {
+            by_body.entry(&row.message).or_default().push(row);
+        }
+    }
+    legacy.retain(|line| {
+        let Some(wall) = line.legacy_wall_time else { return true };
+        let Some(candidates) = saved_body(&line.message).and_then(|body| by_body.get_mut(body)) else {
+            return true;
+        };
+        let found = candidates.iter().position(|row| {
+            let timestamp = row.timestamp.unwrap_or(0);
+            let same_sender = match (line.from_id, row.from_id) {
+                (Some(left), Some(right)) => left == right,
+                _ => same_direct_sender_name(&line.from, &row.from),
+            };
+            same_sender
+                && f64::from(timestamp) < wall + SLT_OFFSETS[1] as f64 + 60.0
+                && line.message == crate::world::saved_prefix(timestamp as u32) + &row.message
+        });
+        if let Some(found) = found {
+            candidates.remove(found);
+            return false;
+        }
+        true
+    });
+}
+
+/// Interpret a dated SLT minute using the same Pacific time rule as the
+/// displayed transcript. A repeated autumn hour uses its first occurrence.
+fn legacy_order_time(wall: f64) -> i64 {
+    let wall = wall as i64;
+    let daylight = wall + SLT_OFFSETS[0];
+    if pacific_offset_hours(daylight) == -7 {
+        daylight
+    } else {
+        wall + SLT_OFFSETS[1]
+    }
 }
 
 /// A timed live or service occurrence within one sender/body group.
@@ -510,8 +615,11 @@ fn filter_history_duplicates(history: &[HistoryMessage], live: &[HistoryMessage]
                 let line = &history[row];
                 !removed[row]
                     && !line.is_service()
-                    && same_direct_history_occurrence(line, delivery)
-                    && matched[pos].is_none_or(|taken| !same_direct_history_occurrence(line, &history[taken]))
+                    && same_live_plaintext(line, delivery)
+                    && matched[pos].is_none_or(|taken| {
+                        !(same_direct_history_occurrence(line, &history[taken])
+                            || (same_legacy_copy(line, delivery) && same_legacy_occurrence(line, &history[taken])))
+                    })
             });
             if let Some(row) = found {
                 if let Some(matches) = matches.as_deref_mut() {
@@ -552,7 +660,7 @@ fn retain_history_anchors(retained: &mut Messages, matches: &[Match], loaded: &[
         if !row.is_service() {
             if rows
                 .iter()
-                .any(|candidate| !candidate.is_service() && same_direct_history_occurrence(candidate, live))
+                .any(|candidate| !candidate.is_service() && same_live_plaintext(candidate, live))
             {
                 rows.push_front(row.clone());
             }
@@ -601,9 +709,14 @@ pub fn interleave_direct_history(history: Messages, live: Messages) -> Messages 
     let mut result = Vec::with_capacity(history.len() + live.len());
     let mut live = live.into_iter().peekable();
     for message in history {
-        let timestamp = message.timestamp.unwrap_or(0);
+        let timestamp = message
+            .timestamp
+            .filter(|t| *t > 0)
+            .map(i64::from)
+            .or_else(|| message.legacy_wall_time.map(legacy_order_time))
+            .unwrap_or(0);
         while let Some(row) = live.next_if(|row| {
-            let at = row.timestamp.unwrap_or(0);
+            let at = i64::from(row.timestamp.unwrap_or(0));
             timestamp <= 0 || at <= 0 || at >= timestamp
         }) {
             result.push(row);
@@ -656,7 +769,7 @@ fn consume_parts(line: &HistoryMessage, candidates: &mut Vec<&HistoryMessage>) -
             message: part.to_owned(),
             ..line.clone()
         };
-        let Some(pos) = (0..candidates.len()).find(|i| !found.contains(i) && same_direct_history_occurrence(&piece, candidates[*i])) else {
+        let Some(pos) = (0..candidates.len()).find(|i| !found.contains(i) && same_legacy_occurrence(&piece, candidates[*i])) else {
             return false;
         };
         found.push(pos);
@@ -683,10 +796,10 @@ fn reconcile(legacy: &mut Messages, own: &BTreeMap<TimeUuidKey, HistoryMessage>,
         let Some(wall) = line.legacy_wall_time else {
             return true;
         };
-        for offset in SLT_OFFSETS {
+        for offset in archive_offsets(wall) {
             let minute = (wall as i64 + offset) / 60;
             if let Some(candidates) = added.get_mut(&minute) {
-                if let Some(found) = candidates.iter().position(|row| same_direct_history_occurrence(line, row)) {
+                if let Some(found) = candidates.iter().position(|row| same_legacy_occurrence(line, row)) {
                     candidates.remove(found);
                     return false;
                 }
@@ -695,16 +808,37 @@ fn reconcile(legacy: &mut Messages, own: &BTreeMap<TimeUuidKey, HistoryMessage>,
                 }
             }
         }
+        // The logged notice and service may straddle a minute boundary.
+        // Only an exact known notice copy can use this narrow margin.
+        for offset in archive_offsets(wall) {
+            let minute = (wall as i64 + offset) / 60;
+            for adjacent in [minute - 1, minute + 1] {
+                if let Some(candidates) = added.get_mut(&adjacent)
+                    && let Some(found) = candidates.iter().position(|row| {
+                        row.timestamp
+                            .is_some_and(|t| (minute * 60 - 5..minute * 60 + 65).contains(&i64::from(t)))
+                            && same_legacy_copy(line, row)
+                    })
+                {
+                    candidates.remove(found);
+                    return false;
+                }
+            }
+        }
         true
     });
+    reconcile_saved(legacy, &added);
 }
 
 /// Union two oldest-first seams, each already reconciled with its own
 /// service ids: only the ids one side lacks consume its plaintext; equal
 /// plaintext lines count once (a repeated line keeps the larger count of
-/// the two windows) and are sorted by wall time, undated ones last; then
-/// every service row in TimeUUID order, the loaded side's value winning.
-/// Port of LLChatServiceHistoryCore::mergeDirectHistory.
+/// the two windows). The dated plaintext and service rows are interleaved
+/// by time before the display cap, keeping TimeUUID order for service rows
+/// and stable ordering within a plaintext minute. Undated plaintext keeps
+/// its order after the dated plaintext, before any remaining service rows.
+/// The loaded side's value wins for an equal service id. Port of
+/// LLChatServiceHistoryCore::mergeDirectHistory, with gap retention (#5728).
 pub fn merge_direct_history(loaded: &[HistoryMessage], incoming: &[HistoryMessage]) -> Messages {
     let mut left = Seam::of(loaded);
     let mut right = Seam::of(incoming);
@@ -730,8 +864,19 @@ pub fn merge_direct_history(loaded: &[HistoryMessage], incoming: &[HistoryMessag
     for (key, row) in right.service {
         left.service.entry(key).or_insert(row);
     }
-    left.legacy.extend(left.service.into_values());
-    left.legacy
+    let mut service = left.service.into_values().peekable();
+    let mut result = Vec::with_capacity(left.legacy.len() + service.len());
+    for line in left.legacy {
+        if let Some(wall) = line.legacy_wall_time {
+            let timestamp = legacy_order_time(wall);
+            while let Some(row) = service.next_if(|row| row.timestamp.is_some_and(|t| t > 0 && i64::from(t) < timestamp)) {
+                result.push(row);
+            }
+        }
+        result.push(line);
+    }
+    result.extend(service);
+    result
 }
 
 /// The history of one view (an IM session or a conversation preview).

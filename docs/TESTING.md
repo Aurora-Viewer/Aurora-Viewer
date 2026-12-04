@@ -11373,6 +11373,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     (the transcript alone) while the requests still run. Erase (Delete
     Transcripts) removes the transcripts and the service's archives; a
     failure shows the LL notice and keeps the history hidden.
+  - Missing IMs (#5728): `cargo test --workspace incomplete_service_archive_does_not_hide_plaintext_messages` loads identical five-line transcripts under two residents, one with a valid two-row archive and one without it. Both must show all five in order, without duplicate archive copies. The History window limit, capped tail and an arriving preview that covers the previously missing row are also checked. The regression originally showed only three lines for the archived resident. `cargo test --workspace chat_service::stitch` also exercises an exact logged offer/automatic-response copy, an ordinary IM with the same wire body, saved offline messages and split-message matching.
   - `service:skew` (#4233): `service` on a demo grid whose clock is 133 s
     ahead of the computer's (the login's `seconds_since_epoch`), as the
     reporter's computer was behind the grid. Nova also sends a live IM at
