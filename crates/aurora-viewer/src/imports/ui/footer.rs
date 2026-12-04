@@ -31,6 +31,12 @@ pub(super) fn show(
     {
         ui.add(egui::Label::new(RichText::new(error).color(p.warn)).wrap());
     }
+    // a file that could not be read (an unsupported type, a failed reload) has
+    // nothing to upload: it never stays checked, so it never holds back the
+    // rest of the batch, even scrolled out of the queue's view
+    for entry in imports.entries.iter_mut().filter(|entry| entry.source.is_none()) {
+        entry.selected = false;
+    }
     // the last upload's payment, until the queue is emptied or new files come
     if imports.entries.is_empty() {
         imports.spent = 0;
