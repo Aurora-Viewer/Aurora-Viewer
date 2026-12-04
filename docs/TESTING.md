@@ -14856,7 +14856,9 @@ What the inventory must show with these scenarios:
   in a 1226 x 2055 window and a capture at frame 645, the strand cards keep
   the outline they have with SMAA (`AURORA_AA=6`), softer; with `0` they
   are dragged to one side of the head (#5681). `AURORA_DEBUG_MOTION=1`
-  shows the cards with the avatar's motion, not the background's. What
+  shows the cards with the avatar's motion, not the background's, where
+  a surface is behind them (that view reads the scene's depth: against
+  the sky it shows the camera's motion). What
   does not move is the same in both (`AURORA_DEMO_GLASS_PATCH=30,0.3`,
   frame 500); hair on an avatar that stands still follows its idle
   animation.
