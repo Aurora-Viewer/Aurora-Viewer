@@ -217,15 +217,15 @@ fn random_ssrc() -> u32 {
 
 /// A free port of llwebrtc's range, probed from a random start like the
 /// ephemeral port-range allocator of webrtc 0.17 (`EphemeralUDP`), which
-/// 0.21 no longer has.
-fn free_udp_port() -> Option<u16> {
+/// 0.21 no longer has. Probed on `ip`, the address the sockets will take.
+fn free_udp_port(ip: Ipv4Addr) -> Option<u16> {
     let span = UDP_PORT_MAX - UDP_PORT_MIN + 1;
     let start = (clock_nanos() % u32::from(span)) as u16;
     (0..span)
         .map(|i| UDP_PORT_MIN + (start + i) % span)
         // proxy-guard: a local bind probe, nothing sent; voice itself waits for
         // aurora_proxy::Rule::voice_allowed (the viewer's voice.rs)
-        .find(|&port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok())
+        .find(|&port| UdpSocket::bind((ip, port)).is_ok())
 }
 
 /// Whether an interface has an IPv6 address a peer can reach. Without one a
@@ -243,12 +243,18 @@ fn has_routable_ipv6() -> bool {
 /// default network types), on one port of the llwebrtc range. webrtc 0.21
 /// expands each wildcard into one socket per routable interface address.
 fn udp_bind_addrs() -> Vec<String> {
-    let port = free_udp_port().unwrap_or_else(|| {
+    // The loopback tests probe on 127.0.0.1 too: a probe on every interface
+    // has Windows Firewall ask about the test executable, each build anew
+    #[cfg(test)]
+    let loopback = tests::LOOPBACK_ONLY.load(Ordering::Relaxed);
+    #[cfg(not(test))]
+    let loopback = false;
+    let probe = if loopback { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+    let port = free_udp_port(probe).unwrap_or_else(|| {
         log::warn!("voice: cannot restrict UDP ports: no free port in {UDP_PORT_MIN}..={UDP_PORT_MAX}");
         0
     });
-    #[cfg(test)]
-    if tests::LOOPBACK_ONLY.load(Ordering::Relaxed) {
+    if loopback {
         return vec![format!("127.0.0.1:{port}")];
     }
     let mut addrs = vec![format!("0.0.0.0:{port}")];
