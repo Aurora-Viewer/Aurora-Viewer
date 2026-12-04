@@ -20,13 +20,13 @@ pub enum Look {
     Legacy,
 }
 
-/// Every choice of the page set to one look (the colored sky ambient
-/// included), and Aurora's water with it;
+/// Every choice of the page set to one look;
 /// the avatar plates' own settings and the filing of received items are
 /// left as they are, and so is a gaze on the point under the cursor: the
 /// Aurora look does not choose to show others what the cursor is over.
-/// Nor does it turn on the Instant movement, still experimental: only its
-/// own row does; the Legacy look turns it off.
+/// Nor does it turn on the Instant movement, Aurora's water or the colored
+/// sky ambient, still experimental: only their own rows do; the Legacy look
+/// turns them off.
 pub fn set_all(s: &mut Settings, look: Look) {
     let aurora = look == Look::Aurora;
     s.chat_style = if aurora { ChatStyle::Aurora } else { ChatStyle::Legacy };
@@ -67,14 +67,18 @@ pub fn set_all(s: &mut Settings, look: Look) {
     s.classic_controls = !aurora;
     s.classic_restart_alert = !aurora;
     s.classic_chat_lines = !aurora;
+    // Preferences › Chat's usernames: Firestorm's chat headers name them
+    // (FSChatHistoryHeader, fschathistory.cpp), the Aurora look leaves the
+    // display name alone (the human's decision of 2026-12-03)
+    s.chat_show_usernames = !aurora;
     s.classic_rez_effect = !aurora;
     s.classic_hover_tips = !aurora;
     if !aurora {
         s.predict_own_motion = false;
+        s.water_effects.enabled = false;
+        s.colored_sky_ambient = false;
     }
-    s.water_effects.enabled = aurora;
     s.synchronize_animations = aurora;
-    s.colored_sky_ambient = aurora;
 }
 
 /// The aurora gradient at `t` (0 at its start, 1 at its end): the brand's
@@ -559,12 +563,18 @@ mod tests {
     }
 
     #[test]
-    fn the_two_buttons_set_the_colored_sky_ambient_too() {
+    fn the_aurora_button_never_turns_on_the_experimental_rendering() {
         let mut s = Settings::default();
-        assert!(!s.colored_sky_ambient, "off by default");
         set_all(&mut s, Look::Aurora);
-        assert!(s.colored_sky_ambient);
+        assert!(!s.water_effects.enabled, "only its own row turns Aurora's water on");
+        assert!(!s.colored_sky_ambient, "only its own row turns the colored ambient on");
+        s.water_effects.enabled = true;
+        s.colored_sky_ambient = true;
+        set_all(&mut s, Look::Aurora);
+        assert!(s.water_effects.enabled, "a water chosen on its own row stays");
+        assert!(s.colored_sky_ambient, "a colored ambient chosen on its own row stays");
         set_all(&mut s, Look::Legacy);
+        assert!(!s.water_effects.enabled);
         assert!(!s.colored_sky_ambient);
     }
 
@@ -579,6 +589,15 @@ mod tests {
         assert!(s.volumetric_clouds, "nor off by the Legacy one");
         set_all(&mut s, Look::Aurora);
         assert!(s.volumetric_clouds);
+    }
+
+    #[test]
+    fn the_looks_set_the_chat_usernames() {
+        let mut s = Settings::default();
+        set_all(&mut s, Look::Legacy);
+        assert!(s.chat_show_usernames, "Firestorm's chat headers name the username");
+        set_all(&mut s, Look::Aurora);
+        assert!(!s.chat_show_usernames, "the Aurora look shows the display name alone");
     }
 
     #[test]
@@ -679,7 +698,7 @@ mod tests {
         set_all(&mut s, Look::Aurora);
         assert!(s.predict_own_motion, "a movement chosen on its own row stays");
         assert!(s.synchronize_animations, "the Aurora bulk choice enables receipt clocks");
-        assert!(s.water_effects.enabled, "the explicit Aurora bulk choice enables water effects");
+        assert!(!s.water_effects.enabled, "the experimental water is never a bulk choice");
         assert!(!fresh.water_effects.enabled, "enhanced water is disabled by default");
         assert!(!fresh.synchronize_animations, "Legacy animation timing is the default");
         assert!(s.plates_friends_only_full);

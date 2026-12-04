@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbanduration.cpp, newview/llfloaterbanduration.h,
+//   newview/llfloaterexperiencepicker.cpp,
+//   newview/llfloaterexperiencepicker.h, newview/llfloaterland.cpp,
+//   newview/llfloaterland.h, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llfloatersellland.cpp,
+//   newview/llfloatersellland.h, newview/llfloaterurlentry.cpp,
+//   newview/llfloaterurlentry.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//   newview/llpanelenvironment.cpp, newview/llpanellandaudio.cpp,
+//   newview/llpanellandmedia.cpp, llui/llresmgr.cpp, llui/llresmgr.h,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "About Land", laid out like Firestorm's LLFloaterLand
 //! (newview/llfloaterland.cpp, llpanellandaudio.cpp, llpanellandmedia.cpp,
 //! llpanelenvironment.cpp, floater_about_land.xml, originally LGPL 2.1):
@@ -336,6 +359,11 @@ pub struct LandUi {
     /// "Buy access" of the ground menu: when it was asked, while the
     /// properties of the parcel it selected are awaited.
     pass_wanted: Option<std::time::Instant>,
+    /// The Buy Land window follows the selection (set by the app each
+    /// frame): closing the floater leaves it the parcel, as
+    /// LLViewerParcelMgr::deselectUnused keeps a selection another holder
+    /// (LLFloaterBuyLandUI's handle) uses.
+    pub buy_land_holds: bool,
     /// Export / import file dialog running.
     file_job: Option<files::Job>,
     /// Offline demo: the region answers LandResources.
@@ -423,6 +451,23 @@ impl LandUi {
     /// The pass question is shown.
     fn asks_pass(&self) -> bool {
         matches!(self.dialog, Some(Dialog::Confirm(dialogs::Confirm::BuyPass)))
+    }
+
+    /// The ground menu's pass question, awaited or shown (EXT-6464), or the
+    /// Buy Land window uses the selection: closing the floater keeps it.
+    pub fn keeps_selection(&self) -> bool {
+        self.pass_wanted.is_some() || self.asks_pass() || self.buy_land_holds
+    }
+
+    /// While `@showloc` hides the floater until its parcel is known: the
+    /// ground menu's pass question goes on and stays drawn, and nothing of
+    /// the floater is drawn or closed.
+    pub fn pass_while_hidden(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World) {
+        self.pass_question(world);
+        if self.asks_pass() {
+            let view = self.view(world);
+            dialogs::show(ctx, p, self, &view, world);
+        }
     }
 
     /// LLPanelLandGeneral::onClickBuyPass, once the parcel asked by the
@@ -604,7 +649,7 @@ impl LandUi {
                 if !self.asks_pass() {
                     self.dialog = None;
                 }
-                if self.pass_wanted.is_none() && !self.asks_pass() {
+                if !self.keeps_selection() {
                     world.land.deselect();
                 }
                 self.scripts.open = false;
@@ -613,14 +658,14 @@ impl LandUi {
                 self.was_open = false;
             }
             // the ground menu's question, without the floater; a selection
-            // only the question used goes with it
+            // only the question used goes with it (the Buy Land window keeps it)
             let asking = self.pass_wanted.is_some() || self.asks_pass();
             self.pass_question(world);
             if self.asks_pass() {
                 let view = self.view(world);
                 dialogs::show(ctx, p, self, &view, world);
             }
-            if asking && self.pass_wanted.is_none() && !self.asks_pass() {
+            if asking && !self.keeps_selection() {
                 world.land.deselect();
             }
             return false;

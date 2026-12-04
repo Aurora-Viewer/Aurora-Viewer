@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llfloatergroupinvite.cpp,
+//   newview/llfloatergroupinvite.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llpanelgroup.cpp, newview/llpanelgroup.h,
+//   newview/llpanelgroupbulkban.cpp, newview/llpanelgroupbulkban.h,
+//   newview/llpanelgroupexperiences.cpp, newview/llpanelgroupexperiences.h,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
+//   newview/llpanelgrouplandmoney.cpp, newview/llpanelgrouplandmoney.h,
+//   newview/llpanelgrouproles.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Group profile window (LLPanelGroup, indra/newview/llpanelgroup.cpp,
 //! llpanelgroupgeneral.cpp, llpanelgrouproles.cpp, llgroupactions.cpp,
 //! fsfloatergroup.cpp, originally LGPL 2.1). A group's name opens it like LLGroupActions::show
@@ -372,6 +394,16 @@ impl GroupProfileUi {
             if compose {
                 w.notices.compose = Some(Default::default());
             }
+        }
+    }
+
+    /// Choose a notice of the Notices tab, as a click on its row does (the
+    /// demo's captures); the caller asks for it (`GroupAction::OpenNotice`).
+    pub fn choose_notice(&mut self, id: Uuid) {
+        if let Some(w) = self.current() {
+            w.show_tab(Tab::Notices);
+            w.notices.selected = Some(id);
+            w.notices.compose = None;
         }
     }
 

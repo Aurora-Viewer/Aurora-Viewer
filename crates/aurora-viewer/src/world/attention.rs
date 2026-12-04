@@ -1,3 +1,34 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/desktopnotifierlinux.cpp
+//     Copyright (c) 2010 Discrete Dreamscape All rights reserved
+//     3-clause BSD
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fskeywords.cpp, newview/fskeywords.h
+//     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/growl_notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/growlnotifierwin.cpp
+//     Copyright (c) 2009, Greg Hendrickson (LordGregGreg Back)
+//     3-clause BSD
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
+//   llwindow/llwindow.cpp, llwindow/llwindow.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // ----------------------------------------------------------------------------
 // Notice of indra/newview/growlmanager.cpp, kept as its licence asks:
 //
@@ -154,6 +185,9 @@ impl World {
         if !crate::keywords::matches(from, text, local) || self.mutes.is_muted_id(&sender) {
             return;
         }
+        // matched on the complete name, shown as chat names the sender
+        let shown = self.chat_name(&sender, from);
+        let from = &*shown;
         let body = emote_line(from, text).unwrap_or_else(|| format!("{from}: {text}"));
         let notice = Notice {
             title: aurora_i18n::tr!("world-keyword-alert").to_owned(),

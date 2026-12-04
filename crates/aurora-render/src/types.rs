@@ -1,3 +1,34 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cofF.glsl,
+//   newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llface.cpp, newview/llface.h, llprimitive/llmaterial.cpp,
+//   llprimitive/llmaterial.h, llprimitive/llmodel.cpp, llprimitive/llmodel.h,
+//   llprimitive/llprimitive.cpp, llprimitive/llprimitive.h,
+//   newview/llreflectionmap.cpp, newview/llreflectionmap.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h, llmath/llvolume.cpp,
+//   llmath/llvolume.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/app_settings/shaders/class1/avatar/objectSkinV.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyV.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2005-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llvopartgroup.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Plain data shared between the world and the renderer.
 
 use crate::HudView;
@@ -340,7 +371,9 @@ pub struct DrawRecord {
     /// x: the face's identity for the order-independent transparency
     /// ([`oit_tie`]: the object's full id and the face's index hashed, the
     /// same on every launch; the stochastic masks are seeded by it and the
-    /// triangle, oit_stochastic.rs). y, z, w: spare.
+    /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
+    /// shared by all its faces in the selection outline (zero is background).
+    /// z, w: spare.
     pub identity: [u32; 4],
 }
 
@@ -493,6 +526,59 @@ impl DrawCmd {
     pub fn with_bounds(mut self, center: Vec3, radius: f32) -> Self {
         self.bounds = center.extend(radius).to_array();
         self
+    }
+}
+
+/// One selected prim whose coverage must survive overlap with other prims.
+#[derive(Debug, Clone)]
+pub struct OutlinePrim {
+    /// Face commands in the enclosing `OutlinePrims::draws`.
+    pub draws: std::ops::Range<usize>,
+    /// Bounding sphere in world or HUD coordinates. A zero radius requires
+    /// the full viewport because the geometry has no reliable static bound.
+    pub bounds: [f32; 4],
+    pub root: bool,
+}
+
+/// Faces are contiguous per prim, with no allocation per selected object.
+#[derive(Debug, Default)]
+pub struct OutlinePrims {
+    pub prims: Vec<OutlinePrim>,
+    pub draws: Vec<DrawCmd>,
+}
+
+impl OutlinePrims {
+    pub fn push(&mut self, root: bool, bounds: [f32; 4], draws: impl IntoIterator<Item = DrawCmd>) {
+        let start = self.draws.len();
+        self.draws.extend(draws);
+        if self.draws.len() > start {
+            self.prims.push(OutlinePrim {
+                draws: start..self.draws.len(),
+                bounds,
+                root,
+            });
+        }
+    }
+
+    /// Join the lists from two independent scene workers.
+    pub fn append(&mut self, other: &mut Self) {
+        let offset = self.draws.len();
+        for prim in &mut other.prims {
+            prim.draws.start += offset;
+            prim.draws.end += offset;
+        }
+        self.draws.append(&mut other.draws);
+        self.prims.append(&mut other.prims);
+    }
+
+    pub fn clear(&mut self) {
+        self.prims.clear();
+        self.draws.clear();
+    }
+
+    fn copy_from(&mut self, src: &Self) {
+        self.prims.clone_from(&src.prims);
+        self.draws.clone_from(&src.draws);
     }
 }
 
@@ -760,11 +846,23 @@ pub struct DrawLists {
     pub debug_yellow: Vec<DrawCmd>,
     /// Parcel ownership and property lines, on existing terrain geometry.
     pub land_overlay: Vec<DrawCmd>,
-    /// Build tools: wireframe of the selected mesh / sculpted objects
-    /// (LLSelectMgr::renderOneSilhouette draws meshes as wireframes), root
-    /// in yellow, other prims of the linkset in blue.
+    /// Hide build highlights behind scene depth. Applies to world and HUD objects.
+    pub selection_occlusion: bool,
+    /// Detailed build selection, root in yellow and linked children in blue.
     pub select_root: Vec<DrawCmd>,
     pub select_child: Vec<DrawCmd>,
+    pub hud_select_root: Vec<DrawCmd>,
+    pub hud_select_child: Vec<DrawCmd>,
+    /// Build selection outlines. All faces of a prim share its record identity
+    /// and use the colour of its root or child role.
+    pub select_outline_root: Vec<DrawCmd>,
+    pub select_outline_child: Vec<DrawCmd>,
+    pub hud_select_outline_root: Vec<DrawCmd>,
+    pub hud_select_outline_child: Vec<DrawCmd>,
+    /// Independently outlined prims: every prim when showing through walls,
+    /// or prims with transparent faces when testing against scene depth.
+    pub select_outline_prims: OutlinePrims,
+    pub hud_select_outline_prims: OutlinePrims,
     /// Selected texture faces (LLPipeline::renderSelectedFaces).
     pub select_faces: Vec<DrawCmd>,
     pub hud_select_faces: Vec<DrawCmd>,
@@ -834,6 +932,22 @@ pub struct ImpostorSprite {
 }
 
 impl DrawLists {
+    /// Remove build object decorations from a photo while retaining HUD
+    /// attachments and the other lists used by photo tools.
+    pub(crate) fn clear_object_highlights(&mut self) {
+        self.selection_occlusion = false;
+        self.select_root.clear();
+        self.select_child.clear();
+        self.hud_select_root.clear();
+        self.hud_select_child.clear();
+        self.select_outline_root.clear();
+        self.select_outline_child.clear();
+        self.hud_select_outline_root.clear();
+        self.hud_select_outline_child.clear();
+        self.select_outline_prims.clear();
+        self.hud_select_outline_prims.clear();
+    }
+
     /// Remove viewer dressing while retaining geometry, particles and required vision restrictions.
     pub(crate) fn strip_viewer_overlays(&mut self) {
         self.hud_view = None;
@@ -848,8 +962,7 @@ impl DrawLists {
         self.debug_green.clear();
         self.debug_yellow.clear();
         self.land_overlay.clear();
-        self.select_root.clear();
-        self.select_child.clear();
+        self.clear_object_highlights();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -910,8 +1023,17 @@ impl DrawLists {
         self.debug_green.clone_from(&src.debug_green);
         self.debug_yellow.clone_from(&src.debug_yellow);
         self.land_overlay.clone_from(&src.land_overlay);
+        self.selection_occlusion = src.selection_occlusion;
         self.select_root.clone_from(&src.select_root);
         self.select_child.clone_from(&src.select_child);
+        self.hud_select_root.clone_from(&src.hud_select_root);
+        self.hud_select_child.clone_from(&src.hud_select_child);
+        self.select_outline_root.clone_from(&src.select_outline_root);
+        self.select_outline_child.clone_from(&src.select_outline_child);
+        self.hud_select_outline_root.clone_from(&src.hud_select_outline_root);
+        self.hud_select_outline_child.clone_from(&src.hud_select_outline_child);
+        self.select_outline_prims.copy_from(&src.select_outline_prims);
+        self.hud_select_outline_prims.copy_from(&src.hud_select_outline_prims);
         self.select_faces.clone_from(&src.select_faces);
         self.hud_select_faces.clone_from(&src.hud_select_faces);
         self.select_pattern.clone_from(&src.select_pattern);
@@ -974,8 +1096,7 @@ impl DrawLists {
         self.debug_green.clear();
         self.debug_yellow.clear();
         self.land_overlay.clear();
-        self.select_root.clear();
-        self.select_child.clear();
+        self.clear_object_highlights();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -1009,10 +1130,13 @@ impl DrawLists {
     }
 }
 
-/// One camera-facing particle quad (instance data, 48 bytes).
+/// One particle quad (instance data, 80 bytes): facing the camera, or for a
+/// ribbon (`particle_flags::RIBBON`) the segment between two links, flat in
+/// the world.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ParticleInstance {
+    /// The quad's centre; for a ribbon, the particle's end of the segment.
     pub pos: [f32; 3],
     /// Bindless texture slot.
     pub texture: u32,
@@ -1021,9 +1145,18 @@ pub struct ParticleInstance {
     pub flags: u32,
     /// Straight RGBA, sRGB encoded.
     pub color: [u8; 4],
-    /// Orientation axis for ribbons / velocity-aligned particles.
+    /// Orientation axis of a velocity-aligned particle or of a line; for a
+    /// ribbon, the width of the particle's end: its direction, as long as
+    /// the ribbon is wide there.
     pub axis: [f32; 3],
     pub glow: f32,
+    /// Ribbons: the parent's end of the segment, and its glow.
+    pub prev_pos: [f32; 3],
+    pub prev_glow: f32,
+    /// Ribbons: the width of the parent's end, as `axis` is the particle's.
+    pub prev_axis: [f32; 3],
+    /// Ribbons: the colour of the parent's end, as `color`.
+    pub prev_color: [u8; 4],
 }
 
 pub mod particle_flags {
@@ -1031,7 +1164,7 @@ pub mod particle_flags {
     pub const EMISSIVE: u32 = 1;
     /// Additive blending (destination factor ONE).
     pub const ADDITIVE: u32 = 2;
-    /// Quad stretched along its world-space `axis` (ribbons).
+    /// Quad facing the camera, stretched along its world-space `axis`.
     pub const AXIS: u32 = 4;
     /// Velocity-oriented billboard: project its axis onto the viewing plane.
     pub const FOLLOW_VELOCITY: u32 = 8;
@@ -1039,6 +1172,11 @@ pub mod particle_flags {
     /// soft across its width only, so that segments end to end make one
     /// unbroken line instead of a string of beads.
     pub const LINE: u32 = 16;
+    /// A ribbon's segment, flat in the world between the particle's end
+    /// (`pos`, `axis`, `color`, `glow`) and its parent's (`prev_*`), as
+    /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
+    /// and does not fade where it lies on a surface.
+    pub const RIBBON: u32 = 32;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1301,11 +1439,9 @@ pub struct RtTuning {
     pub lamps: u32,
     /// The lamps' cost against their noise, for the ray tracing quality
     /// (rt_shadows.rs `LampQuality`; the defaults are its High, the
-    /// pass as it was before them): the lights a pixel weighs to draw the
-    /// one it traces, when more reach it (rt_lights.wgsl `candidates`, 1 to
-    /// 8), the neighbours whose samples it reuses (`neighbours`, 0 to 4),
-    /// and the denoiser's à-trous passes over their share (1 to 4).
-    pub lamp_candidates: u32,
+    /// pass as it was before them): the neighbours whose samples a pixel
+    /// reuses (rt_lights.wgsl `neighbours`, 0 to 4), and the denoiser's
+    /// à-trous passes over their share (1 to 4).
     pub lamp_reuse: u32,
     pub lamp_denoise: u32,
     /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
@@ -1338,7 +1474,6 @@ impl Default for RtTuning {
             sun_softness: 1.0,
             lamp_softness: 1.0,
             lamps: 64,
-            lamp_candidates: 8,
             lamp_reuse: 4,
             lamp_denoise: 4,
             projectors: true,
@@ -1464,6 +1599,62 @@ impl DlssRrModel {
     }
 }
 
+/// NVIDIA Reflex with DLSS (`RenderSettings::dlss_reflex`; `sl::ReflexMode`
+/// in sl_reflex.h): the renderer waits before it reads the input so that
+/// the GPU's queue stays short, Boost also keeps the GPU's clocks up. Frame
+/// generation needs at least On, which it runs whatever this says
+/// ([`DlssReflex::with_fg`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DlssReflex {
+    #[default]
+    Off,
+    On,
+    Boost,
+}
+
+impl DlssReflex {
+    /// What runs: frame generation running raises Off to On (NVIDIA's
+    /// DLSS-G guide: Reflex in low-latency mode whenever frame generation
+    /// is on); On and Boost stay as chosen.
+    pub fn with_fg(self, fg: bool) -> Self {
+        if fg { self.max(DlssReflex::On) } else { self }
+    }
+
+    /// Its `sl::ReflexMode` value: eOff, eLowLatency, eLowLatencyWithBoost.
+    pub fn sl_mode(self) -> u32 {
+        match self {
+            DlssReflex::Off => 0,
+            DlssReflex::On => 1,
+            DlssReflex::Boost => 2,
+        }
+    }
+
+    /// The viewer's setting for the mode ([`DlssReflex::from_index`]'s).
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The viewer's setting (0 Off, 1 On, 2 On + Boost); anything else Off.
+    pub fn from_index(i: u8) -> Self {
+        match i {
+            1 => DlssReflex::On,
+            2 => DlssReflex::Boost,
+            _ => DlssReflex::Off,
+        }
+    }
+
+    /// `AURORA_DLSS_REFLEX`'s value: `0`/`off`, `1`/`on`, `2`/`boost`
+    /// (any case); None for anything else, empty included.
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => Some(DlssReflex::Off),
+            "1" | "on" => Some(DlssReflex::On),
+            "2" | "boost" => Some(DlssReflex::Boost),
+            _ => None,
+        }
+    }
+}
+
 /// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
 /// DLSS is in builds with the `dlss` feature only, from files the user
 /// adds (`dlss.rs`).
@@ -1493,11 +1684,36 @@ pub enum DlssSupport {
     /// a call that had not returned, and is not called beside it; or a
     /// render thread was left behind in a GPU call, its DLSS kept (for the
     /// rest of the run). FSR draws until the viewer restarts (or, after a
-    /// loss, another device opens).
+    /// loss, another device opens). On Windows also after a loss that left
+    /// Streamline started on the lost device: the next device opens with the
+    /// extensions, but DLSS stays off until the viewer restarts.
     Busy,
     /// A build without the `dlss` feature.
     #[default]
     NotBuilt,
+}
+
+/// Why Streamline said DLSS frame generation cannot run on this device
+/// (`slIsFeatureSupported`, and on Windows Reflex): what Preferences says
+/// under the setting in place of a reason it cannot know
+/// ([`crate::dlss_fg_unavailable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssFgUnavailable {
+    /// Windows' hardware-accelerated GPU scheduling is off
+    /// (`eErrorOSDisabledHWS`).
+    GpuSchedulingOff,
+    /// Windows is older than 10 20H1 (`eErrorOSOutOfDate`).
+    WindowsOutOfDate,
+    /// The NVIDIA driver is too old for it (`eErrorDriverOutOfDate`).
+    DriverOutOfDate,
+    /// The DLSS folder has no frame generation library, or it would not
+    /// load (`eErrorFeatureMissing`, `eErrorFeatureFailedToLoad`).
+    FilesMissing,
+    /// The graphics card has no frame generation
+    /// (`eErrorAdapterNotSupported`, `eErrorFeatureNotSupported`).
+    Card,
+    /// Any other answer: its `sl::Result` name, for the user to pass on.
+    Other(&'static str),
 }
 
 /// What drew a frame in FSR's place ([`RenderStats::dlss_drawing`]): the
@@ -1533,10 +1749,18 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
+    /// With DLSS: its frame generation shows a frame made between each two
+    /// drawn, paced by the screen ([`Self::frame_generation`]).
+    pub dlss_fg: bool,
+    /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
+    /// ([`DlssReflex::with_fg`]).
+    pub dlss_reflex: DlssReflex,
     /// The model DLSS draws with.
     pub dlss_model: DlssModel,
     /// The model Ray Reconstruction draws with, when it draws.
     pub dlss_rr_model: DlssRrModel,
+    /// Frame generation (frame_gen.rs): with TAA or FSR, on Vulkan.
+    pub fsr_fg: bool,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -1620,6 +1844,19 @@ impl RenderSettings {
             && crate::dlss::rr_wanted(self.dlss_rr)
             && crate::dlss::rr_device()
     }
+
+    /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
+    /// otherwise): DLSS draws the FSR frames and Streamline, started on the
+    /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
+    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// Windows Streamline, which loaded it at its start, makes the frames
+    /// at the present (dlss.rs, `Dlss::fg_present`).
+    pub fn frame_generation(&self) -> bool {
+        matches!(self.aa, AntiAliasing::Fsr(_))
+            && crate::dlss::wanted(self.dlss)
+            && crate::dlss::fg_wanted(self.dlss_fg)
+            && crate::dlss::fg_ready()
+    }
 }
 
 impl Default for RenderSettings {
@@ -1636,8 +1873,11 @@ impl Default for RenderSettings {
             fsr_sharpness: Some(0.8),
             dlss: false,
             dlss_rr: false,
+            dlss_fg: false,
+            dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
+            fsr_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
@@ -1898,10 +2138,11 @@ pub struct RainLook {
     /// it (unit), z the sine of the glow's height in the sky, w how bright
     /// (0: none).
     pub lightning: [f32; 4],
-    /// The aurora in the night sky (env.wgsl `aurora_sky`): x how bright
-    /// (0: none, 1 a strong display), y the way it stands (rad, clockwise
-    /// from north), z the height of its foot (0 on the horizon, 1 overhead),
-    /// w its colours (0 green, 1 green under violet, 2 green under red).
+    /// The aurora in the night sky (aurora_map.rs, env.wgsl `aurora_sky`): x
+    /// how bright (0: none, 1 a strong display), y the way it stands (rad,
+    /// clockwise from north), z the height of its foot (0 on the horizon, 1
+    /// overhead), w its colours (0 green, 1 green under violet, 2 green under
+    /// red, 3 the brand's teal under violet).
     pub aurora: [f32; 4],
     /// Feet set down this frame: x, y (m), the foot's heading (rad), its half
     /// length (m); the first `snow_stamp_count`.
@@ -2479,6 +2720,11 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of DLSS frame generation's work (ms): its copies, the
+    /// generation, the interface mix and the copies for sl-ngx's
+    /// presenter, after the frame's own GPU time and not in it (None in a
+    /// frame without it, or without timestamps between passes)
+    pub gpu_fg: Option<f32>,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water
@@ -2620,6 +2866,36 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// Frame generation raises Reflex Off to On and leaves the user's On or
+    /// Boost; without it the choice holds, Off included.
+    #[test]
+    fn frame_generation_runs_reflex_at_least_on() {
+        use super::DlssReflex::{Boost, Off, On};
+        assert_eq!(super::DlssReflex::default(), Off);
+        assert_eq!(Off.with_fg(true), On);
+        assert_eq!(On.with_fg(true), On);
+        assert_eq!(Boost.with_fg(true), Boost);
+        for mode in [Off, On, Boost] {
+            assert_eq!(mode.with_fg(false), mode);
+        }
+        // sl::ReflexMode's values, in the setting's order
+        assert_eq!([Off, On, Boost].map(super::DlssReflex::sl_mode), [0, 1, 2]);
+        assert_eq!([0, 1, 2, 3, 255].map(super::DlssReflex::from_index), [Off, On, Boost, Off, Off]);
+    }
+
+    /// `AURORA_DLSS_REFLEX` takes the numbers and the names, in any case;
+    /// anything else (empty included) leaves the setting alone.
+    #[test]
+    fn the_reflex_override_reads_numbers_and_names() {
+        use super::DlssReflex::{Boost, Off, On};
+        for (v, mode) in [("0", Off), ("off", Off), ("1", On), (" On ", On), ("2", Boost), ("BOOST", Boost)] {
+            assert_eq!(super::DlssReflex::parse(v), Some(mode), "{v}");
+        }
+        for v in ["", " ", "3", "low", "on+boost"] {
+            assert_eq!(super::DlssReflex::parse(v), None, "{v}");
+        }
+    }
+
     #[test]
     fn the_normals_keep_16_bits_for_the_reflections_that_show_it() {
         use super::NormalPrecision::{Auto, High, Standard};
@@ -2783,6 +3059,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parallel_outline_lists_rebase_each_prim_onto_its_faces() {
+        let mut left = OutlinePrims::default();
+        let mut right = OutlinePrims::default();
+        left.push(true, [1.0; 4], [cmd(1), cmd(2)]);
+        right.push(false, [0.0; 4], []);
+        right.push(false, [2.0; 4], [cmd(3)]);
+        right.push(true, [3.0; 4], [cmd(4), cmd(5)]);
+        left.append(&mut right);
+        assert!(right.prims.is_empty() && right.draws.is_empty());
+        assert_eq!(left.prims.len(), 3);
+        for (prim, (faces, root, bounds)) in left.prims.iter().zip([
+            (vec![1, 2], true, [1.0; 4]),
+            (vec![3], false, [2.0; 4]),
+            (vec![4, 5], true, [3.0; 4]),
+        ]) {
+            assert_eq!(left.draws[prim.draws.clone()].iter().map(|c| c.record).collect::<Vec<_>>(), faces);
+            assert_eq!((prim.root, prim.bounds), (root, bounds));
+        }
+    }
+
     /// The lists of a frame packet: a full copy of the scene's lists, which
     /// the main thread rebuilds for the next frame while the render thread
     /// still reads the copy.
@@ -2808,7 +3105,16 @@ mod tests {
         scene.blend_double_sided.extend([true, false, true]);
         scene.blend_depth = 1;
         scene.glow.push(cmd(4));
+        scene.selection_occlusion = true;
         scene.select_root.push(cmd(5));
+        scene.hud_select_root.push(cmd(38));
+        scene.hud_select_child.push(cmd(39));
+        scene.select_outline_root.push(cmd(32));
+        scene.select_outline_child.push(cmd(33));
+        scene.hud_select_outline_root.push(cmd(34));
+        scene.hud_select_outline_child.push(cmd(35));
+        scene.select_outline_prims.push(true, [1.0; 4], [cmd(36)]);
+        scene.hud_select_outline_prims.push(false, [2.0; 4], [cmd(37)]);
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -2861,9 +3167,19 @@ mod tests {
         assert_eq!(packet.blend_double_sided, [true, false, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
+        assert!(packet.selection_occlusion);
+        assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
         assert_eq!(packet.select_faces[0].record, 6);
+        assert_eq!(packet.select_outline_root[0].record, 32);
+        assert_eq!(packet.select_outline_child[0].record, 33);
+        assert_eq!(packet.hud_select_outline_root[0].record, 34);
+        assert_eq!(packet.hud_select_outline_child[0].record, 35);
+        assert!(packet.select_outline_prims.prims[0].root);
+        assert_eq!(packet.select_outline_prims.draws[0].record, 36);
+        assert!(!packet.hud_select_outline_prims.prims[0].root);
+        assert_eq!(packet.hud_select_outline_prims.draws[0].record, 37);
         assert_eq!(packet.hud_select_faces[0].record, 22);
         assert_eq!(packet.select_pattern[0].record, 30);
         assert_eq!(packet.hud_select_pattern[0].record, 31);
@@ -2873,6 +3189,11 @@ mod tests {
         // what the earlier frame held is gone, its memory is reused
         assert!(packet.opaque.is_empty());
         assert_eq!((packet.blend.as_ptr(), packet.blend.capacity()), (blend_memory, blend_room));
+        scene.clear_object_highlights();
+        assert!(scene.select_root.is_empty() && scene.hud_select_child.is_empty());
+        assert!(scene.select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.prims.is_empty());
+        assert_eq!(scene.hud_opaque[0].record, 20, "a photo may include HUD attachments");
+        assert_eq!(scene.select_faces[0].record, 6, "other photo tool masks are independent");
         // the scene builds the next frame: the packet does not follow
         scene.clear();
         scene.blend.push(cmd(1));
@@ -2888,6 +3209,11 @@ mod tests {
         assert_eq!(packet.creation_preview[0].record, 25);
         assert!(scene.hud_debug_blue.is_empty());
         assert!(scene.select_faces.is_empty());
+        assert!(!scene.selection_occlusion && scene.hud_select_root.is_empty() && scene.hud_select_child.is_empty());
+        assert!(scene.select_outline_root.is_empty() && scene.select_outline_child.is_empty());
+        assert!(scene.hud_select_outline_root.is_empty() && scene.hud_select_outline_child.is_empty());
+        assert!(scene.select_outline_prims.prims.is_empty() && scene.select_outline_prims.draws.is_empty());
+        assert!(scene.hud_select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.draws.is_empty());
         assert!(scene.hud_select_faces.is_empty());
         assert!(scene.select_pattern.is_empty());
         assert!(scene.hud_select_pattern.is_empty());

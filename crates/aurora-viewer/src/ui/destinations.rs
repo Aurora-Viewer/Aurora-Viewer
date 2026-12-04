@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llfloaterdestinations.cpp, newview/llfloaterdestinations.h,
+//   newview/llmediactrl.cpp, newview/llmediactrl.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llweb.cpp, newview/llweb.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Destination Guide window, like LLFloaterDestinations (indra/newview/
 //! llfloaterdestinations.cpp and skins/default/xui/en/floater_destinations.xml,
 //! originally LGPL 2.1) opened by the toolbar's `destinations` command

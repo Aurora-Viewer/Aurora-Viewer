@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, newview/llinventorybridge.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llmarketplacefunctions.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The merchant's Marketplace listings: LLMarketplaceData (Firestorm
 //! indra/newview/llmarketplacefunctions.cpp) and the marketplace helpers of
 //! llinventoryfunctions.cpp (depth_nesting_in_marketplace, nested_parent_id,

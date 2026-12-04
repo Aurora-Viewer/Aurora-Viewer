@@ -111,38 +111,36 @@ while rethinking the user interface.
   </tr>
 </table>
 
-### New in 0.9.13 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
+### New in 0.9.14 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Ray tracing: Deluxe (RT)</h3>
-      On cards with ray tracing, the Deluxe (RT) level traces the shadows
-      of the sun, the moon and the lamps, exact where things touch, with
-      coloured glass tinting the light, and lets the light bounce into
-      rooms. A ray tracing quality fits it to smaller cards.
+      <h3>Your own interface</h3>
+      Put any button or menu command on four bars, group them into blocks,
+      drawers or floating blocks, save your interfaces and switch in one
+      click, with undo and redo in the editor.
     </td>
     <td width="50%" valign="top">
-      <h3>Windows outside the viewer</h3>
-      Send Conversations, the inventory or any other window to a screen
-      of its own and bring it back; drag and drop still works between
-      them. Voice chat can play on its own output device.
+      <h3>An inventory like a file manager</h3>
+      The wide inventory gets Back and Forward, a breadcrumb, columns,
+      filters, a preview pane, tabs, a split view and undo. Inspect and
+      Area Search are redesigned, with a 3D view.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>A new LiveMesh and photo filters</h3>
-      LiveMesh is rebuilt with live thumbnails, Quick look, a weight bend
-      test and an Undo button. Photo filters become cards you drag, with
-      a catalogue that previews each effect, and Phototools gets its
-      Light and DoF &amp; glow tabs.
+      <h3>LiveMesh for Maya, a new AO</h3>
+      LiveMesh works with Maya 2022 and later, and its Fit lab shows a
+      garment on several bodies at once. The AO window is rebuilt with a 3D
+      preview of your avatar. Voice carries across region borders.
     </td>
     <td valign="top">
-      <h3>Faster textures, a rounder world</h3>
-      aurora-j2k, a JPEG 2000 decoder written in Rust, decodes textures
-      faster. Soft sun shadows and planet curvature are new options, a
-      Mini AO window stays open, and updates install only when signed by
-      the Release workflow.
+      <h3>Light, weather and credits</h3>
+      Sun and moon rays (experimental), adjustable motion blur and fog for
+      Aurora Weather. Ported files carry their authors' copyright notices,
+      listed on the <a href="https://aurora-viewer.org/attributions/">Attributions page</a>.
+      <a href="docs/DLSS.md">NVIDIA DLSS</a> is optional, for a viewer you build yourself.
     </td>
   </tr>
 </table>
@@ -762,7 +760,8 @@ Voice is WebRTC only; Vivox is not supported.
 
 **Planned**
 
-- Frame Generation (under investigation).
+- Frame Generation out of its experimental stage (Preferences › Graphics ›
+  Image, Vulkan).
 - Compression for the textures that fast BC7 encoding would harm (they
   stay uncompressed and are decoded at each visit).
 - The water effects out of their experimental stage.
@@ -1319,7 +1318,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--vr` | Enters VR once the world shows, with a headset connected (Windows and Linux) |
 | `--language <code>` | Forces the language of this instance (`en`, `fr`, `ja`, or another language added to the catalogues), without changing the saved choice |
 | `--grid <name>` | Selects the login grid: `agni`, `aditi`, a saved grid name/nickname or a login URI (`--loginuri <uri>` too) |
-| `--login <first> <last> <password>` | Logs in with this account as soon as the login screen opens |
+| `--login <first> <last>` | Logs in with this account as soon as the login screen opens, with the password remembered for it (never a password on the command line) |
 | `--packaged` | A package manager installs Aurora's updates, as `AURORA_PACKAGED=1` (`docs/LINUX.md`, *Updates*); the link entry Aurora registers passes it, before the link |
 | `<slurl>`, `--url <slurl>` | Starts at this place, or hands it to the viewer already running; must come last |
 | `-h`, `--help` | Shows the help |
@@ -1359,7 +1358,12 @@ exe before publishing; the local build also writes it to `version.txt`.
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single
   user name is written `<name> Resident`. `--grid` alone selects the grid of
-  a new account's form.
+  a new account's form. Aurora takes no password on the command line, where
+  the process list, the shell history and launcher logs would show it: it
+  logs in with the password remembered for the account on that grid, and
+  without one it stops on the account, waiting for the password to be typed.
+  A third value after the name (the Firestorm form) is ignored with a
+  warning.
 
 ### Demo mode and test switches
 
@@ -1385,7 +1389,7 @@ The compact build inspector also accepts `AURORA_DEMO_BUILD_TAB=transform|shape`
 scenarios use the existing inventory, appearance, land, profile, environment
 and preferences switches listed in [docs/TESTING.md](docs/TESTING.md).
 
-Local and editing HUD zoom scenarios (`AURORA_DEMO_HUDS=scale|scale-copy|scale-touch|scale-reset|scale-forget|scale-ctrl|scale-key|scale-secondary|edit-scroll`)
+Local and editing HUD zoom scenarios (`AURORA_DEMO_HUDS=scale|scale-copy|scale-touch|scale-reset|scale-forget|scale-ctrl|scale-key|scale-secondary|media-scale|edit-scroll`)
 are described in [the testing guide](docs/TESTING.md#huds).
 
 The script editor demos (`AURORA_DEMO_SCRIPTS`): `close-brace` /

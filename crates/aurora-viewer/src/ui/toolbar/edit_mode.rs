@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Visual toolbar editing, deliberately available throughout the toybox session
 //! (LLToolBarView::draw only exposes destinations during a drag).
 
@@ -206,7 +217,13 @@ pub(super) fn header(ui: &mut egui::Ui, p: &Palette, settings: &ToolbarSettings)
         widgets::glyph(ui, super::drawers::CUSTOMIZE_ICON, p.violet_light, 16.0);
         ui.label(egui::RichText::new(aurora_i18n::tr!("toolbar-interface-edit")).strong());
     });
-    if settings.locked {
-        ui.label(egui::RichText::new(aurora_i18n::tr!("toolbar-edit-locked")).small().color(p.muted));
+    // the frame's lock is set aside while the editor is open: the saved
+    // one says whether the interface locks again on closing
+    if super::ToolbarUi::lock_shown(ui.ctx(), settings.locked) {
+        ui.label(
+            egui::RichText::new(aurora_i18n::tr!("toolbar-edit-lock-paused"))
+                .small()
+                .color(p.muted),
+        );
     }
 }
