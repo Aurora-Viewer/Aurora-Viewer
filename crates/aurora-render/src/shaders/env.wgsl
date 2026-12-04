@@ -1,3 +1,69 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl
+//     Copyright (C) 2023, Linden Research, Inc.
+//     Copyright © 2015 Inigo Quilez
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   newview/app_settings/shaders/class1/deferred/cloudsF.glsl,
+//   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
+//   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
+//   newview/lldrawpoolwater.cpp, newview/lldrawpoolwater.h,
+//   newview/lldrawpoolwlsky.cpp, newview/lldrawpoolwlsky.h,
+//   newview/llsurfacepatch.cpp, newview/llsurfacepatch.h,
+//   newview/llterrainpaintmap.cpp, newview/llterrainpaintmap.h,
+//   newview/llvosky.cpp, newview/llvosky.h, newview/llvowlsky.cpp,
+//   newview/llvowlsky.h,
+//   newview/app_settings/shaders/class1/deferred/moonF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrterrainF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrterrainV.glsl,
+//   newview/pipeline.cpp, newview/pipeline.h,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyF.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
+//   newview/app_settings/shaders/class1/deferred/starsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/sunDiscF.glsl,
+//   newview/app_settings/shaders/class1/deferred/terrainF.glsl,
+//   newview/app_settings/shaders/class1/deferred/terrainV.glsl,
+//   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl,
+//   newview/app_settings/shaders/class3/environment/waterF.glsl,
+//   newview/app_settings/shaders/class1/environment/waterV.glsl
+//     Copyright (C) 2005-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// The triplanar mapping of the PBR terrain follows, through Firestorm's
+// pbrterrainUtilF.glsl, Inigo Quilez' example shader
+// (https://www.shadertoy.com/view/MtsGWH), MIT License:
+//
+// Copyright (C) 2015 Inigo Quilez
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 // Sky, terrain and water. Concatenated after common.wgsl and object.wgsl.
 //
 // Water wave layering and fresnel follow the Second Life viewer's water
@@ -509,96 +575,30 @@ fn fs_cloud_weather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
     return vec4<f32>(mix(heaps, wc1, sheet), sheet, detail, 0.0);
 }
 
-fn lattice_gradient(i: vec3<f32>) -> vec3<f32> {
-    let h = pcg3(vec3<u32>(vec3<i32>(i) + vec3<i32>(4096)));
-    return normalize(vec3<f32>(h & vec3<u32>(0xffffu)) / 32767.5 - 1.0 + vec3<f32>(1e-4));
-}
+// Aurora Weather: the northern lights, at night (aurora_map.rs). Their
+// curtains are drawn each frame into a map of the sky (aurora_map.wgsl):
+// soft folded sheets, rayed in places, brightest at a green lower edge, the
+// colours chosen toward the top (frame.aurora.w). Here only its look-up, whatever
+// sees the sky (the view, the water, the probes). Columns: azimuth from
+// north, clockwise, with one more on each side (the clamping sampler then
+// wraps); rows: elevation, `(pi / 2) * v * v`.
+const AURORA_MAP_WIDTH: f32 = 2050.0;
+@group(0) @binding(37) var aurora_map: texture_2d<f32>;
 
-fn corner(i: vec3<f32>, f: vec3<f32>, o: vec3<f32>) -> f32 {
-    return dot(lattice_gradient(i + o), f - o);
-}
-
-// Gradient noise in 0..1, quintic fade: no facets along the lattice. The
-// northern lights' folds and rays (the Milky Way, which it was written for,
-// is a texture now).
-fn gradient_noise(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let x00 = mix(corner(i, f, vec3<f32>(0.0, 0.0, 0.0)), corner(i, f, vec3<f32>(1.0, 0.0, 0.0)), u.x);
-    let x10 = mix(corner(i, f, vec3<f32>(0.0, 1.0, 0.0)), corner(i, f, vec3<f32>(1.0, 1.0, 0.0)), u.x);
-    let x01 = mix(corner(i, f, vec3<f32>(0.0, 0.0, 1.0)), corner(i, f, vec3<f32>(1.0, 0.0, 1.0)), u.x);
-    let x11 = mix(corner(i, f, vec3<f32>(0.0, 1.0, 1.0)), corner(i, f, vec3<f32>(1.0, 1.0, 1.0)), u.x);
-    let n = mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
-    return clamp(0.5 + 0.75 * n, 0.0, 1.0);
-}
-
-// Aurora Weather: the aurora (northern lights), at night. Curtains of light
-// stand in a layer high over a flat sky, from their foot (height 1) to their
-// top (3.5), along a line that folds and drifts, `dist` away toward their
-// heading so that their foot is seen at the height chosen (5° to 80° up).
-// The view is marched through the stretch of the layer where it can meet
-// the curtain (16 steps at High, fewer at a lower Weather quality,
-// jittered): each step adds the sheet it passes, thin, streaked with rays
-// that flicker; green at the foot, violet or red toward the top
-// (frame.aurora.w). Seen through more of the layer near the horizon, it
-// brightens there, as a real one does.
 fn aurora_sky(d: vec3<f32>) -> vec3<f32> {
     let a = frame.aurora;
-    if (a.x <= 0.001 || d.z <= 0.005) { return vec3<f32>(0.0); }
-    // night only: from the sun a little under the horizon
+    if (a.x <= 0.001 || d.z <= 0.0) { return vec3<f32>(0.0); }
+    // night only: from the sun a little under the horizon (aurora_map.rs
+    // `night`, which draws the map on the same terms)
     let night = 1.0 - smoothstep(-0.2, 0.0, normalize(frame.sky_sun.xyz).z);
     if (night <= 0.0) { return vec3<f32>(0.0); }
-    let t = frame.camera_pos.w;
-    let toward = vec2<f32>(sin(a.y), cos(a.y));
-    let side = vec2<f32>(toward.y, -toward.x);
-    let elev = mix(0.09, 1.4, clamp(a.z, 0.0, 1.0));
-    let dist = 1.0 / tan(elev);
-    let green = vec3<f32>(0.12, 1.0, 0.38);
-    var top = green * vec3<f32>(0.7, 0.8, 1.2);
-    if (a.w > 1.5) {
-        top = vec3<f32>(1.0, 0.12, 0.22);
-    } else if (a.w > 0.5) {
-        top = vec3<f32>(0.55, 0.2, 1.0);
-    }
-    // the view meets the curtain's line where it is `dist` (give or take
-    // its folds) toward the heading: the march spans only that stretch
-    let k = dot(d.xy, toward) / d.z;
-    if (k <= 0.02) { return vec3<f32>(0.0); }
-    let swing = 0.4 + 0.15 * dist;
-    let reach = 1.6 * swing + 0.3;
-    let h0 = max(1.0, (dist - reach) / k);
-    let h1 = min(3.5, (dist + reach) / k);
-    if (h1 <= h0) { return vec3<f32>(0.0); }
-    // 16 steps at High, 10 at Medium, 6 at Low (the Weather quality)
-    let steps = select(select(16, 10, rain_quality() == 1), 6, rain_quality() <= 0);
-    let dh = (h1 - h0) / f32(steps);
-    let jitter = fract(sin(dot(d.xy * 400.0, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    var col = vec3<f32>(0.0);
-    for (var i = 0; i < steps; i++) {
-        let h = h0 + (f32(i) + jitter) * dh;
-        let p = d.xy * (h / d.z);
-        let u = dot(p, side);
-        let v = dot(p, toward);
-        // the curtain's line: broad folds and smaller kinks, drifting
-        let fold = (gradient_noise(vec3<f32>(u * 0.3, 0.0, t * 0.015)) - 0.5) * 2.4
-            + (gradient_noise(vec3<f32>(u * 1.2, 4.0, t * 0.04)) - 0.5) * 0.7;
-        let across = v - dist - fold * swing;
-        let width = 0.06 + 0.03 * h;
-        if (abs(across) > width * 3.5) { continue; }
-        let sheet = exp(-across * across / (width * width));
-        // its rays: streaks up the curtain, flickering
-        let rays = 0.3 + 0.7 * gradient_noise(vec3<f32>(u * 7.0, 9.0, t * 0.3));
-        // a sharp foot, fading toward the top
-        let rise = smoothstep(1.0, 1.12, h) * exp(-(h - 1.0) * 0.8);
-        // so far along it, around its heading
-        let span = exp(-u * u / (dist * dist * 6.0 + 16.0));
-        col += sheet * rays * rise * span * dh * mix(green, top, smoothstep(1.4, 3.0, h));
-    }
-    // seen through more of the layer the lower the view (to a limit)
-    let path = min(1.0 / d.z, 8.0);
-    let horizon = smoothstep(0.005, 0.06, d.z);
-    return col * path * a.x * night * horizon * 1.5;
+    // (straight up has no azimuth)
+    let az = atan2(d.x, select(d.y, 1.0, all(abs(d.xy) < vec2<f32>(1e-6))));
+    let col = fract(az / (2.0 * PI)) * (AURORA_MAP_WIDTH - 2.0) + 1.0;
+    let row = sqrt(asin(min(d.z, 1.0)) / (0.5 * PI));
+    let light = textureSampleLevel(aurora_map, lin_clamp, vec2<f32>(col / AURORA_MAP_WIDTH, row), 0.0).rgb;
+    // through the haze at the horizon
+    return light * a.x * night * smoothstep(0.0, 0.03, d.z);
 }
 
 // The lightning lights the clouds where it struck: brightest toward it, at
@@ -655,6 +655,7 @@ fn fs_sky_g(in: SkyOut) -> GOut {
     var o: GOut;
     o.color = sky_pixel(in);
     o.gbuf = vec4<f32>(0.5, 0.5, 1.0, 0.0);
+    o.albedo = vec4<f32>(0.0);
     return o;
 }
 
@@ -946,6 +947,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         wet=(1.0-smoothstep(0.05,0.45,in.world_pos.z-level))*smoothstep(-2.0,-0.1,in.world_pos.z-level);
         albedo*=1.0-wet*0.32;
     }
+    g_albedo = albedo;
     let n = normalize(in.normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let dist = distance(in.world_pos, frame.camera_pos.xyz);
@@ -967,6 +969,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         let hazed = ll_haze(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, a) * ll_final_scale() + local + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
         var color=water_scene_lit(hazed,local*a.atten,in.world_pos);
         if(water_fogs_source(in.world_pos)){color=apply_fog(color,in.world_pos);}
+        else{color=weather_fog(color,in.world_pos);}
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
     let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
@@ -983,46 +986,61 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     surface_occlusion = normal_map_occlusion(geo, material.normal, in.world_pos, 1.0 / in.clip.w);
     screen_share = 1.0;
     contact_share = 1.0;
-    if (material.color.a < material.cutoff) { discard; }
-    let n = material.normal;
-    let v = normalize(frame.camera_pos.xyz - in.world_pos);
-    let dist = distance(in.world_pos, frame.camera_pos.xyz);
-    let sh = sun_shadow(in.world_pos, geo, dist, in.clip.xy);
-    let metal = clamp(material.orm.b, 0.0, 1.0);
-    // pbrterrainF.glsl writes the material's ORM unchanged. Broadening its
-    // roughness from normal derivatives washes out terrain relief.
-    let rough = clamp(material.orm.g, 0.03, 1.0);
-    let ao = select(1.0, material.orm.r, frame.sky_ll.z > 0.5);
-    // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
-    let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
-    var color: vec3<f32>;
-    if (is_classic_sky()) {
-        let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
-        let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-        color = (ll_classic_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
-            + emissive) * ll_final_scale() + local;
-        // (the caustics lift the classic sky's shadow themselves, as above)
-        color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
-        if (water_fogs_source(in.world_pos)) {
-            color = apply_fog(water_scene_lit(color, (local + emissive * ll_final_scale()) * a.atten, in.world_pos), in.world_pos);
+    // The shading only on the branch that keeps the fragment, the discard on
+    // the other (see fs_terrain). `!(a < cutoff)` keeps a NaN alpha, as before.
+    var out: Shaded;
+    if (!(material.color.a < material.cutoff)) {
+        let n = material.normal;
+        let v = normalize(frame.camera_pos.xyz - in.world_pos);
+        let dist = distance(in.world_pos, frame.camera_pos.xyz);
+        let sh = sun_shadow(in.world_pos, geo, dist, in.clip.xy);
+        let metal = clamp(material.orm.b, 0.0, 1.0);
+        // pbrterrainF.glsl writes the material's ORM unchanged. Broadening its
+        // roughness from normal derivatives washes out terrain relief.
+        let rough = clamp(material.orm.g, 0.03, 1.0);
+        let ao = select(1.0, material.orm.r, frame.sky_ll.z > 0.5);
+        // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
+        let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
+        var color: vec3<f32>;
+        if (is_classic_sky()) {
+            let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
+            let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
+            color = (ll_classic_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+                + emissive) * ll_final_scale() + local;
+            // (the caustics lift the classic sky's shadow themselves, as above)
+            color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
+            if (water_fogs_source(in.world_pos)) {
+                color = apply_fog(water_scene_lit(color, (local + emissive * ll_final_scale()) * a.atten, in.world_pos), in.world_pos);
+            } else {
+                color = weather_fog(color, in.world_pos);
+            }
+        } else {
+            color = shade_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            let own = shade_pbr_local + emissive;
+            color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
+            color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
         }
+        color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
+        g_albedo = material.color.rgb;
+        out = Shaded(vec4<f32>(light_tiles_checked(color, in.world_pos, in.clip.xy), 1.0), n, rough, metal);
     } else {
-        color = shade_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
-        let own = shade_pbr_local + emissive;
-        color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
-        color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
+        discard;
     }
-    color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
-    return Shaded(vec4<f32>(light_tiles_checked(color, in.world_pos, in.clip.xy), 1.0), n, rough, metal);
+    return out;
 }
 
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
-    let col = terrain_color(in);
-    if (reflection_clip(in.world_pos)) {
+    // The shading only on the branch that keeps the fragment, the discard
+    // on the other: with the discard after it, Apple's shader compiler on
+    // M3 and later (AGX G15/G16) aborts while emitting this pipeline.
+    var out = vec4<f32>(0.0);
+    if (!reflection_clip(in.world_pos)) {
+        out = vec4<f32>(terrain_color(in), 1.0);
+    } else {
         discard;
     }
-    return vec4<f32>(col, 1.0);
+    return out;
 }
 
 @fragment
@@ -1030,6 +1048,7 @@ fn fs_terrain_g(in: TerrainOut) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(terrain_color(in), 1.0);
     o.gbuf = vec4<f32>(oct_encode(normalize(in.normal)), 1.0, 0.0);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -1048,6 +1067,7 @@ fn fs_terrain_pbr_g(in: TerrainPbrOut) -> GOut {
     let shaded = terrain_pbr_shaded(in);
     o.color = shaded.color;
     o.gbuf = gbuffer(shaded);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -1710,6 +1730,9 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // TASKS.md), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
+        // the weather's fog over the surface, once: what is seen through it
+        // took the water's fog alone (apply_fog)
+        color = weather_fog(color, in.world_pos);
     }
     return vec4<f32>(color, 1.0);
 }
@@ -3288,6 +3311,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     if (is_classic_sky()) {
         let a = ll_atmos(world - cam);
         color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint, a);
+        color = weather_fog(color, world);
     } else {
         color = apply_fog(shade_pbr(base, 0.0, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint, world);
     }
@@ -3396,7 +3420,8 @@ fn fs_rain_wet(in: RainWetOut) -> @location(0) vec4<f32> {
     if (rain_debug > 0.5) { return rain_debug_color(world); }
     if (on_deep_snow(world)) { discard; }
     let n = rain_depth_normal(uv, world);
-    let out = with_snow(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), snow_cover(in.clip.xy, world, n));
+    // (the wet ground through the weather's fog; the snow lying fogs itself)
+    let out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), world), snow_cover(in.clip.xy, world, n));
     if (out.a < 0.01) { discard; }
     return out;
 }
@@ -3481,7 +3506,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
     var out: vec4<f32>;
     if (cleared) {
         let flat_n = rain_depth_normal(uv, world);
-        out = with_snow(rain_wet_surface(in.clip.xy, uv, world, flat_n, 0.6, true, 1.0), snow_cover(in.clip.xy, world, flat_n));
+        out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, flat_n, 0.6, true, 1.0), world), snow_cover(in.clip.xy, world, flat_n));
     } else {
         var n = rain_oct_decode(g.xy);
         if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
@@ -3499,7 +3524,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
         if (frame.rain_wet.w > 0.0 && n.z + 0.1 >= 0.5) {
             level = min(rain_build_level(uv, world, n), n.z + 0.1);
         }
-        out = with_snow(rain_wet_surface(in.clip.xy, uv, world, n, porosity, false, level), snow_cover(in.clip.xy, world, n));
+        out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, porosity, false, level), world), snow_cover(in.clip.xy, world, n));
     }
     if (out.a < 0.01) { discard; }
     return out;

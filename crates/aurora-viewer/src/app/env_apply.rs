@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp,
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llfloaterfixedenvironment.cpp, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llinventorybridge.cpp,
+//   newview/llinventorybridge.h, newview/llpanelenvironment.cpp,
+//   newview/llsettingsvo.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The environment editors and the parcel or region environment: "Apply To
 //! Parcel / Region" (LLFloaterEditEnvironmentBase::doApplyEnvironment), the
 //! day cycle editor's parcel and region contexts (About Land's "Custom",

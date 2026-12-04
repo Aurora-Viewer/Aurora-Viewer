@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llsyswellwindow.cpp,
+//   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
+//   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
+//   newview/lltoastnotifypanel.cpp, newview/lltoastnotifypanel.h,
+//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Notification center: bell of the navigation bar (unread badge), the
 //! list it opens and the toasts shown when something arrives — the
 //! Firestorm notification well / toasts, flattened to Aurora cards.
@@ -53,6 +70,11 @@ pub struct NotifUi {
     /// its cards, the friends' toasts at the top right) stands exactly under
     /// it. `None` with Firestorm's bars.
     pub column: Option<egui::Rect>,
+    /// The width the user dragged Aurora's center to (px, 0 = its default
+    /// width), from and back to `Settings::notification_width`.
+    pub width: f32,
+    /// A drag of that width ended, or a double click reset it: save it.
+    pub width_committed: bool,
     /// Aurora's center (`ui::notification_center`).
     pub center: super::notification_center::CenterUi,
 }
@@ -731,9 +753,11 @@ pub(super) fn card(
                 }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does
-                Data::Update { ready, .. } => {
+                Data::Update { ready, blocked } => {
                     let primary = if *ready {
                         aurora_i18n::tr!("update-notice-install")
+                    } else if *blocked {
+                        aurora_i18n::tr!("update-notice-how")
                     } else {
                         aurora_i18n::tr!("update-install")
                     };
@@ -1158,7 +1182,11 @@ pub fn show(
         let clicked_out = ctx.input(|i| i.pointer.any_pressed())
             && ctx.pointer_interact_pos().is_some_and(|pos| {
                 !area.response.rect.contains(pos)
-                    && !egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)).contains(pos)
+                    // the bell where it is drawn (on the screen, at the bars' scale)
+                    && !nui
+                        .bell
+                        .unwrap_or_else(|| egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)))
+                        .contains(pos)
             });
         if clicked_out {
             nui.open = false;

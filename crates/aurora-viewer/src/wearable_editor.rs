@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llwearable.cpp, llappearance/llwearable.h,
+//   newview/lllocalbitmaps.cpp, newview/llpaneleditwearable.cpp,
+//   newview/llpaneleditwearable.h, newview/lltexturectrl.cpp,
+//   newview/lltexturectrl.h, newview/llviewerwearable.cpp,
+//   newview/llviewerwearable.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Skin, hair, eyes and system clothing editing. Behaviour follows
 //! LLPanelEditWearable / LLViewerWearable (indra/newview): edit a worn
 //! original, preserve its complete asset and acknowledge saves before rewearing.
@@ -65,34 +81,28 @@ pub fn color_params(kind: u8) -> Option<[i32; 3]> {
     })
 }
 
-fn texture_allowed(world: &World, draft: &Draft, texture: Uuid) -> bool {
+fn texture_allowed(world: &World, texture: Uuid) -> bool {
     // LLPanelEditWearable / LLWearable::exportStream permit saving local
     // bitmap references too. Saving a wearable does not upload its images.
+    // A local material file is no texture, so it never fits a slot.
     if let Some((_, material)) = world.local_assets.get(&texture) {
         return !material;
     }
-    // Predefined built-in textures (LLFloaterTexturePicker::onBtnBlank, onBtnTransparent,
-    // get_is_predefined_texture, indra/newview/lltexturectrl.cpp) are available to any wearable
-    // without requiring an inventory item.
-    if texture == aurora_prim::te::BLANK_TEXTURE || texture == aurora_prim::te::TRANSPARENT_TEXTURE {
-        return true;
-    }
-    // init_texture_ctrl (indra/newview/llpaneleditwearable.cpp) sets both
-    // filter masks of the wearable swatches to PERM_NONE, so
-    // LLTextureCtrl::allowDrop takes any texture the agent has, whatever
-    // its Copy, Modify or Transfer rights: worn layers routinely use no-copy
-    // or no-transfer textures. The texture must still be an inventory
-    // texture or snapshot (never a typed id), and its asset id is only
-    // stored in the wearable, never shown.
-    let kind = draft.edited.kind;
-    texture == crate::world::inventory::wearable::default_texture(kind)
-        || texture.is_nil() && matches!(kind, 1 | 13 | 14 | 16)
-        || texture == crate::scene::avatar::IMG_INVISIBLE && kind == 13
-        || world
-            .inventory
-            .items
-            .values()
-            .any(|item| matches!(item.asset_type, 0 | 15) && item.asset_id == texture)
+    // Any other id fits, like Firestorm. init_texture_ctrl
+    // (indra/newview/llpaneleditwearable.cpp) sets both filter masks of the
+    // wearable swatches to PERM_NONE, so LLTextureCtrl::allowDrop takes any
+    // texture the agent has, whatever its Copy, Modify or Transfer rights:
+    // worn layers routinely use no-copy or no-transfer textures. A UUID typed
+    // in the picker (LLFloaterTexturePicker::onBtnApplyTexture,
+    // indra/newview/lltexturectrl.cpp) reaches LLTextureCtrl::onFloaterCommit
+    // as PICKER_UNKNOWN, which keeps the id even with no inventory item, and
+    // LLPanelEditWearable::onTexturePickerCommit applies it unchecked: the
+    // UUIDs creators hand out in a notecard for a bake-on-mesh layer. The id
+    // is only stored in the wearable; the picker shows a typed id because the
+    // user typed it, and an inventory one only when
+    // `actions::asset_uuid_shown` allows it, so no asset id is revealed. Drops
+    // still carry only inventory textures and snapshots (`dragged_texture`).
+    true
 }
 
 /// The texture an inventory entry dragged onto a texture swatch carries: a
@@ -113,7 +123,7 @@ pub fn dragged_texture(world: &World, item: Uuid) -> Option<Uuid> {
 /// (LLTextureCtrl::allowDrop refuses a disabled control), so the drop
 /// highlight never promises what `State::set_texture` then refuses.
 pub fn accepts_texture(world: &World, draft: &Draft, slot: u32, texture: Uuid) -> bool {
-    draft.pending.is_none() && draft.can_modify(world) && slots(draft.edited.kind).contains(&slot) && texture_allowed(world, draft, texture)
+    draft.pending.is_none() && draft.can_modify(world) && slots(draft.edited.kind).contains(&slot) && texture_allowed(world, texture)
 }
 
 pub fn has_local_textures(world: &World, draft: &Draft) -> bool {
@@ -447,7 +457,7 @@ impl State {
             return false;
         }
         if !accepts_texture(world, draft, slot, texture) {
-            self.message = aurora_i18n::tr!("wearable-texture-inventory").into();
+            self.message = aurora_i18n::tr!("wearable-texture-not-material").into();
             return false;
         }
         draft.edited.textures.insert(slot, texture);
@@ -552,9 +562,9 @@ impl State {
             .edited
             .textures
             .iter()
-            .any(|(slot, texture)| draft.original.textures.get(slot) != Some(texture) && !texture_allowed(world, draft, *texture))
+            .any(|(slot, texture)| draft.original.textures.get(slot) != Some(texture) && !texture_allowed(world, *texture))
         {
-            self.message = aurora_i18n::tr!("wearable-texture-inventory").into();
+            self.message = aurora_i18n::tr!("wearable-texture-not-material").into();
             return None;
         }
         let data = match draft.edited.encode(name.as_deref().unwrap_or(&current.name)) {

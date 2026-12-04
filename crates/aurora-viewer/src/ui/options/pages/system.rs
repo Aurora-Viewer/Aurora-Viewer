@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_backup.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Language and updates: the interface's language, how the
 //! new versions come, whether the `secondlife:` links of web pages open
 //! in this viewer, the backup of the settings (`options/backup.rs`), and
@@ -91,17 +102,26 @@ pub fn page(cx: &mut Cx) {
         );
     });
     cx.group(tr!("update-settings"), |cx| {
+        // the package manager installs the updates: the mode and the interval
+        // change nothing. The channel stays: the launch check reads the
+        // minimum version to sign in from that channel's latest release.
+        let packaged = crate::updater::packaged();
+        if packaged {
+            cx.note(tr!("update-packaged-settings"));
+        }
         use crate::updater::Mode;
-        cx.combo(
-            tr!("update-settings"),
-            tr!("update-settings-help"),
-            &field!(update_mode),
-            &[
-                (Mode::Disabled, tr!("update-mode-disabled")),
-                (Mode::Ask, tr!("update-mode-ask")),
-                (Mode::Automatic, tr!("update-mode-auto")),
-            ],
-        );
+        if !packaged {
+            cx.combo(
+                tr!("update-settings"),
+                tr!("update-settings-help"),
+                &field!(update_mode),
+                &[
+                    (Mode::Disabled, tr!("update-mode-disabled")),
+                    (Mode::Ask, tr!("update-mode-ask")),
+                    (Mode::Automatic, tr!("update-mode-auto")),
+                ],
+            );
+        }
         use aurora_updater::feed::Channel;
         cx.combo(
             tr!("update-channel"),
@@ -113,6 +133,9 @@ pub fn page(cx: &mut Cx) {
             ],
         );
         use crate::updater::Interval;
+        if packaged {
+            return;
+        }
         cx.combo(
             tr!("update-interval"),
             tr!("update-interval-help"),

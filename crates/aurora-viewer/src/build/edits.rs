@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, newview/llfloatercolorpicker.cpp,
+//   newview/llfloatercolorpicker.h, newview/llpanelface.cpp,
+//   newview/llpanelface.h, newview/llpanelpermissions.cpp,
+//   newview/llpanelpermissions.h, newview/llpanelvolume.cpp,
+//   newview/llpanelvolume.h, llprimitive/llprimitive.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Changes to the selected objects, as LLSelectMgr's selection* functions
 //! make them (indra/newview/llselectmgr.cpp, llviewerobject.cpp, originally
 //! LGPL 2.1): each change is applied to the local copy at once (the scene
@@ -11,7 +28,7 @@ use aurora_net::build::{BuildCmd, PhysicsParams, perm_field};
 use aurora_prim::extra::{self, FlexibleParams, LightImageParams, LightParams, ReflectionProbeParams};
 use aurora_prim::params::SculptParams;
 use aurora_prim::te::TextureFace;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -158,6 +175,35 @@ impl BuildTool {
         self.highlighted(world).into_iter().map(|(i, _)| i).collect()
     }
 
+    /// Keep the current selection's TE counts, including selections larger
+    /// than the cache of recently edited objects. A mesh can gain a finer
+    /// cached LOD without any change to the object's volume parameters.
+    pub fn refresh_selection_face_counts(&mut self, world: &World, mut mesh_count: impl FnMut(&Uuid) -> Option<usize>) {
+        let selected = self.sel_prims(world);
+        for &idx in &selected {
+            let Some(o) = world.objects.get(idx) else { continue };
+            let volume = o.visual_volume();
+            if let Some(mesh) = volume.sculpt.filter(|s| s.is_mesh()) {
+                match (mesh_count(&mesh.texture), self.face_counts.get(&o.full_id)) {
+                    (Some(count), Some(&old)) if count == old && self.face_count_shapes.get(&o.full_id) == Some(&volume) => {}
+                    (Some(count), _) => self.set_face_count(world, idx, count),
+                    (None, Some(_)) => self.forget_face_count(&o.full_id),
+                    (None, None) => {}
+                }
+            } else if !self.face_count_known(world, idx) {
+                self.set_face_count(world, idx, self.num_faces(world, idx));
+            }
+        }
+        if self.face_counts.len() > selected.len().max(1024) {
+            let keep: HashSet<_> = selected
+                .into_iter()
+                .filter_map(|idx| world.objects.get(idx).map(|o| o.full_id))
+                .collect();
+            self.face_counts.retain(|id, _| keep.contains(id));
+            self.face_count_shapes.retain(|id, _| keep.contains(id));
+        }
+    }
+
     /// Number of faces (texture entries) of a prim: those of the local mesh
     /// during a preview, which replaces its volume (VJLocalMeshObject).
     pub fn num_faces(&self, world: &World, idx: usize) -> usize {
@@ -272,28 +318,28 @@ impl BuildTool {
     /// Children inherit their linkset root's right, independently of OwnerID
     /// and the owner's permission mask in ObjectProperties.
     pub fn can_modify(&self, world: &World, idx: usize) -> bool {
-        world
-            .objects
-            .get(super::root_of(world, idx))
-            .is_some_and(|root| root.update_flags & crate::ui::context::flags::OBJECT_MODIFY != 0)
+        !super::worn_by_other(world, idx)
+            && world
+                .objects
+                .get(super::root_of(world, idx))
+                .is_some_and(|root| root.update_flags & crate::ui::context::flags::OBJECT_MODIFY != 0)
     }
 
-    /// LLPanelVolume::getState (indra/newview/llpanelvolume.cpp): "Animated
-    /// Mesh" needs one selected linkset (getRootObjectCount, however many prims
-    /// it has), its root as the primary object, a mesh, and modify rights
-    /// that are not pathfinding-enforced. The other Features need one prim.
+    /// LLPanelVolume::getState (indra/newview/llpanelvolume.cpp): the
+    /// Animated Mesh flag lives on the root volume of one selected linkset.
+    /// A plain prim can be that root. Other Features operate on the selected prim.
     /// ⬜ Not yet: the Legacy Viewer's triangle limit (canBeAnimatedObject) and
     /// worn animesh count (canAttachMoreAnimatedObjects).
-    pub fn animated_mesh_editable(&self, world: &World) -> bool {
-        let Some(idx) = self.selection.first().and_then(|key| world.objects.index_of(key)) else {
-            return false;
-        };
-        let Some(o) = world.objects.get(idx) else { return false };
-        o.parent_id == 0
-            && o.volume.is_mesh()
-            && self.roots(world).len() == 1
-            && self.can_modify(world, idx)
-            && !super::linking::permanent(world, idx)
+    pub fn animated_mesh_root(&self, world: &World) -> Option<(usize, u32, bool)> {
+        let roots = self.roots(world);
+        let &[root] = roots.as_slice() else { return None };
+        let object = world.objects.get(root)?;
+        if object.pcode != aurora_prim::params::LL_PCODE_VOLUME {
+            return None;
+        }
+        // Keep the existing restriction on worn roots until their count is checked.
+        let editable = object.parent_id == 0 && self.can_modify(world, root) && !super::linking::permanent(world, root);
+        Some((root, object.extra.extended_mesh_flags.unwrap_or_default(), editable))
     }
 
     fn by_region(world: &World, idxs: &[usize]) -> HashMap<RegionHandle, Vec<u32>> {

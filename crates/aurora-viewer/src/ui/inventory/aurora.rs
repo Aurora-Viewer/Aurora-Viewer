@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's inventory window (`Settings::classic_inventory` off): one
 //! window that widens. At its default size, the Legacy Viewer's tree under
 //! icon tabs, with the selection's card at the bottom. From ~720 px the
@@ -135,7 +147,9 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-worn-medium"
             | "aurora-delete-confirm-medium"
             | "aurora-gallery-medium"
-            | "aurora-explorer-medium" => egui::vec2(800.0, 640.0),
+            | "aurora-explorer-medium"
+            | "aurora-explorer-enter"
+            | "aurora-explorer-enter-ctrl-a" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
@@ -696,6 +710,10 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
+        // The keys act on the folder listed, as its rows, menus and arrows
+        // do: Enter goes into a folder (`keyboard::open_selected`) instead of
+        // folding it in the tree hidden behind the explorer (#5376).
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
@@ -733,7 +751,10 @@ fn explorer_list(
         _ => toolbar::status_bar(ui, p, st, explore, message),
     });
     ui.advance_cursor_after_rect(room);
-    clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    // the explorer's folder took its keys while it was listed
+    if !explore {
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    }
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 
@@ -1342,9 +1363,18 @@ mod tests {
         );
         // everything selected, as Ctrl+A
         h.st.selection = h.st.flat.order.iter().copied().collect();
-        h.run(vec![egui::Event::Text("demo OBJ".into())]);
+        // "demo OBJ" in English: the demo object's first word and the start
+        // of its last, any case, as this PC's catalogue names it (the demo
+        // names go through `tr!`: "Objet de démonstration" in French)
+        let object = aurora_i18n::tr!("common-demo-object").to_lowercase();
+        let typed = match object.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [first, .., last] => format!("{first} {}", last.chars().take(3).collect::<String>().to_uppercase()),
+            _ => object.clone(),
+        };
+        let words: Vec<String> = typed.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        h.run(vec![egui::Event::Text(typed.clone())]);
         h.frames(3);
-        assert_eq!(h.st.folder_filter.as_deref(), Some("demo OBJ"), "the field has the keyboard");
+        assert_eq!(h.st.folder_filter.as_deref(), Some(typed.as_str()), "the field has the keyboard");
         assert!(
             !h.st.selection.is_empty() && h.st.selection.iter().all(|id| h.st.flat.order.contains(id)),
             "what the filter hides leaves the selection"
@@ -1363,7 +1393,7 @@ mod tests {
                 .collect();
         assert!(!names.is_empty() && names.len() < all, "{names:?}");
         assert!(
-            names.iter().all(|n| n.contains("demo") && n.contains("obj")),
+            names.iter().all(|n| words.iter().all(|w| n.contains(w.as_str()))),
             "every word, any case: {names:?}"
         );
         // a folder with nothing that matches says so; the filter stays open
@@ -1579,7 +1609,24 @@ mod tests {
         // Recent, Worn, Favorites and a search list results, not a folder
         let mut h = Harness::new(WIDE_SIZE);
         h.frames(3);
-        h.st.search = "Demo".into();
+        // the word the demo items' names share in this PC's catalogue
+        // ("Demo", "démonstration"; "デモ", their common start, in Japanese):
+        // the names go through `tr!`
+        let object = aurora_i18n::tr!("common-demo-object");
+        let script = aurora_i18n::tr!("common-demo-script").to_lowercase();
+        h.st.search = object
+            .split_whitespace()
+            .find(|w| w.chars().count() > 2 && script.contains(&w.to_lowercase()))
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                object
+                    .chars()
+                    .zip(script.chars())
+                    .take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
+                    .map(|(a, _)| a)
+                    .collect()
+            });
+        assert!(!h.st.search.is_empty());
         h.frames(6);
         let drawn: Vec<Rect> = (8000..8300u128)
             .filter_map(|n| rows::tests::drawn(&h.ctx, Uuid::from_u128(n)))

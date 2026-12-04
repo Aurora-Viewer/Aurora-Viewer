@@ -1,3 +1,29 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook
+//     originally LGPL 2.1 only
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   newview/llloginhandler.cpp, newview/llloginhandler.h, newview/llslurl.cpp,
+//   newview/llslurl.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewernetwork.cpp, newview/llviewernetwork.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Links from outside the viewer (`external_url.rs`): the startup SLURL,
 //! the ones later launches hand over (`slurl_handoff.rs`), and the
 //! `--login` / `--grid` of the command line (LLAppViewer::initConfiguration,
@@ -239,9 +265,12 @@ impl App {
         }
     }
 
-    /// `--login <first> <last> <password>`: logs in as soon as the login
-    /// screen allows it, on the `--grid` (AutoLogin with the command line's
-    /// credential; the password follows the usual remember choice).
+    /// `--login <first> <last>`: selects the account and logs in as soon as
+    /// the login screen allows it, on the `--grid` (AutoLogin). The Legacy
+    /// Viewer takes the password from the command line too, where the process
+    /// list, the shell history and launcher logs show it: Aurora uses only
+    /// the password remembered for this account on this grid. Without one,
+    /// the screen stays on the account, waiting for the password to be typed.
     pub(super) fn command_line_login(&mut self) {
         if self.login_form.busy || self.external.login.is_none() {
             return;
@@ -262,8 +291,13 @@ impl App {
         };
         apply_grid(&mut self.settings);
         self.login_form.editing = false;
-        self.login_form.password = login.password;
+        self.login_form.password.clear();
         self.sync_remembered_password();
+        if self.login_form.stored.is_none() {
+            log::info!("command line login: no remembered password, waiting for it to be typed");
+            self.login_form.editing = true;
+            return;
+        }
         self.start_login();
     }
 }

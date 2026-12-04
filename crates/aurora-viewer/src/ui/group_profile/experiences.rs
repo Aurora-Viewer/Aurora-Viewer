@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llpanelgroup.cpp, newview/llpanelgroup.h,
+//   newview/llpanelgroupexperiences.cpp, newview/llpanelgroupexperiences.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Experiences tab (LLPanelGroupExperiences, indra/newview/
 //! llpanelgroupexperiences.cpp, originally LGPL 2.1): the experiences the
 //! group owns (LLExperienceCache::getGroupExperiences), each with its name,
@@ -6,7 +19,7 @@
 //! shows the accordion (LLPanelGroup::update).
 
 use super::view::View;
-use super::{GroupAction, GroupProfileUi};
+use super::{GroupAction, GroupWindow};
 use crate::theme::Palette;
 use crate::ui::place_details::Ctx;
 use crate::ui::widgets;
@@ -30,7 +43,7 @@ pub fn visible(v: &View) -> bool {
     v.member.is_some()
 }
 
-pub fn show(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
+pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
     if !visible(v) {
         return;
     }

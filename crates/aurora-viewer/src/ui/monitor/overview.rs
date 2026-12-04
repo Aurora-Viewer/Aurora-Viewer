@@ -23,6 +23,8 @@ struct Tile {
     icon: &'static str,
     label: &'static str,
     right: String,
+    /// Frame generation's tag after `right` (the graphics card's frame rates).
+    right_tag: Option<egui::Color32>,
     value: String,
     unit: String,
     sub: String,
@@ -135,6 +137,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "cpu",
         label: tr!("monitor-tile-cpu"),
+        right_tag: None,
         right: cpu.map_or(String::new(), |c| {
             tr!(
                 "monitor-cores-used",
@@ -166,7 +169,8 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "device-desktop-analytics",
         label: tr!("monitor-tile-gpu"),
-        right: tr!("monitor-fps", fps = aurora_i18n::number(f64::from(s.fps), 0)),
+        right_tag: s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+        right: super::fps_text(s),
         value: gpu.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), 1)),
         unit: tr!("monitor-unit-ms-frame").to_owned(),
         sub: if gpu.is_some() {
@@ -191,6 +195,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "stack-2-filled",
         label: tr!("monitor-tile-ram"),
+        right_tag: None,
         right: s.memory.map_or(String::new(), |mem| {
             tr!("monitor-peak", value = fmt::bytes(mem.peak_working_set as f64))
         }),
@@ -215,6 +220,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "photo-filled",
         label: tr!("monitor-tile-vram"),
+        right_tag: None,
         right: if s.texture.pressure > 0 {
             tr!(
                 "monitor-reduction",
@@ -245,6 +251,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "network",
         label: tr!("monitor-tile-net"),
+        right_tag: None,
         right: tr!("monitor-ping", ms = i64::from(s.net.ping_ms)),
         value,
         unit: tr!("monitor-incoming-unit", unit = unit),
@@ -274,6 +281,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "database-filled",
         label: tr!("monitor-tile-disk"),
+        right_tag: None,
         right: tr!(
             "monitor-cache-of",
             used = fmt::bytes(s.disk.used as f64),
@@ -324,6 +332,10 @@ fn tile(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, t: &Tile, width: f32) {
         widgets::glyph(ui, t.icon, p.muted, 14.0);
         draw::text(ui, t.label, draw::BODY, p.muted);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(fill) = t.right_tag {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                crate::ui::perf::fg_tag(ui, p, draw::BODY, fill);
+            }
             ui.add(egui::Label::new(egui::RichText::new(&t.right).size(draw::BODY).color(p.muted_dim)).truncate());
         });
     });
@@ -380,14 +392,13 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         let thread = s.parts.render_thread.map_or(String::new(), |ms| {
             format!(" · {}", tr!("monitor-render-thread", ms = fmt::ms(f64::from(ms))))
         });
-        draw::card_title(
+        draw::card_title_tagged(
             ui,
             p,
             tr!("monitor-frame-time"),
-            &format!(
-                "{} · {limit}{thread}",
-                tr!("monitor-fps", fps = aurora_i18n::number(f64::from(s.fps), 0))
-            ),
+            &super::fps_text(s),
+            s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+            &format!("{limit}{thread} ·"),
         );
         let names = crate::ui::perf::cpu_part_names();
         bar_block(

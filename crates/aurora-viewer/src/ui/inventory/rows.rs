@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
+//   llui/llfolderviewitem.h, newview/llinventorygallery.cpp,
+//   newview/llinventorygallery.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The plain inventory tree (no search, no filter, the Inventory tab and the
 //! folder windows) as a flat list of rows, rebuilt only when the inventory,
 //! the sort or an open folder changes, and laid out row by row in sight only.
@@ -561,9 +576,7 @@ pub(super) fn scroll(
     let navigated = keyboard::navigate(ui, inv, st, false);
     let now = std::time::Instant::now();
     for id in &st.plain.listed_open {
-        if inv.shown_needs_fetch(*id, now) {
-            inv.request(*id);
-        }
+        inv.request_shown(*id, now);
     }
     let height_of_row = row_height(ui, p, st);
     let pitch = height_of_row + ui.spacing().item_spacing.y;
@@ -669,6 +682,9 @@ fn rows(
                 Kind::Folder { open, branches } => {
                     let mut now = open;
                     folder_row(ui, p, icons, inv, row.id, &mut now, branches, st, prefs, facts, actions);
+                    if now && !open {
+                        inv.open_folder(row.id);
+                    }
                     if now != open && st.aurora.is_none() && st.lists_flat() {
                         // the Legacy-style single folder window goes in
                         // (Aurora's explorer goes in from its own row),

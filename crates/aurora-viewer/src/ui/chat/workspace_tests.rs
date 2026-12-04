@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's workspace through real egui frames: the column, the menu of
 //! a line, the members' panel, the rail and the window that stays in place.
 
@@ -90,6 +108,20 @@ impl Harness {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<crate::ui::widgets::elide_tests::Text> {
+        self.frame_with(events, |frames, events, body| frames.run(events, body))
+    }
+
+    /// One frame's shapes, for what is painted besides texts.
+    fn shapes(&mut self) -> Vec<egui::Shape> {
+        self.frame_with(Vec::new(), |frames, events, body| frames.shapes(events, body))
+    }
+
+    /// One frame of the window, run by `run` (its texts, or its shapes).
+    fn frame_with<R>(
+        &mut self,
+        events: Vec<egui::Event>,
+        run: impl FnOnce(&mut Frames, Vec<egui::Event>, &mut dyn FnMut(&mut egui::Ui)) -> R,
+    ) -> R {
         let p = crate::theme::Theme::default().palette();
         let pics = HashMap::new();
         let Harness {
@@ -126,7 +158,7 @@ impl Harness {
             now: 0.0,
             pics: &pics,
         };
-        let texts = frames.run(events, |ui| {
+        let out = run(frames, events, &mut |ui| {
             // as the app does before any window
             crate::ui::close_key::begin(ui.ctx());
             actions.extend(show(
@@ -159,7 +191,7 @@ impl Harness {
                 st.column_collapsed_by_button(column_setting, *collapsed, *demo);
             }
         }
-        texts
+        out
     }
 
     fn settle(&mut self) -> Vec<crate::ui::widgets::elide_tests::Text> {
@@ -470,6 +502,47 @@ fn a_narrow_window_has_a_rail() {
     let entry = h.rect(entry_id(Pinned::Conversation(BOB)));
     assert!(entry.width() <= super::super::sidebar::RAIL, "{entry:?}");
     assert!(texts.iter().all(|t| t.source != "hello from Bob"), "no sub-line in the rail");
+}
+
+/// How the column marks an unread conversation (Preferences › Chat ›
+/// Unread conversations in the list): a tick against its left edge, a
+/// grey pulse behind the entry with no edge, or a grey glow round
+/// its picture, only the one chosen, wide and in the rail.
+#[test]
+fn an_unread_conversation_wears_the_chosen_mark() {
+    use crate::settings::UnreadMark;
+    let p = crate::theme::Theme::default().palette();
+    for rail in [false, true] {
+        for mark in [UnreadMark::Tick, UnreadMark::Pulse, UnreadMark::Glow] {
+            let mut h = Harness::new(ChatStyle::Aurora);
+            h.st.unread_mark = mark;
+            // Bob's messages unread, the nearby chat shown
+            h.world.social.session_mut(BOB).unread = 2;
+            if rail {
+                crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(460.0, 420.0));
+            }
+            h.settle();
+            assert_eq!(shows_rail(&h), rail);
+            let shapes = h.shapes();
+            let bob = h.rect(entry_id(Pinned::Conversation(BOB)));
+            let rects = || {
+                shapes.iter().filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+            };
+            let tick = rects().any(|r| r.fill == p.ink && r.rect.right() < bob.left() && (r.rect.center().y - bob.center().y).abs() < 1.0);
+            // the flash off (the harness's default): the rest, still
+            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE_REST));
+            let edge = rects().any(|r| r.rect == bob && r.stroke.width > 0.0);
+            let glow = rects().any(|r| r.blur_width > 0.0 && bob.contains(r.rect.center()) && r.rect.width() < bob.height() * 2.0);
+            let case = format!("rail={rail} {mark:?}");
+            assert_eq!(tick, mark == UnreadMark::Tick, "{case}: the tick");
+            assert_eq!(pulse, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert!(!edge, "{case}: no box round the entry");
+            assert_eq!(glow, mark == UnreadMark::Glow, "{case}: the glow");
+        }
+    }
 }
 
 /// A key pressed and released (a key egui still holds down comes back as
@@ -3450,6 +3523,51 @@ fn an_outgoing_call_does_not_take_the_keyboard_when_it_opens_the_window() {
         assert!(
             h.frames.ctx.memory(|m| m.has_focus(egui::Id::unique(("conv_input", Some(BOB))))),
             "{style:?}: a user request takes the keyboard"
+        );
+    }
+}
+
+/// An emoji chosen in the picker takes the caret after it: what is typed
+/// next follows the emoji, in Aurora's box as in the Legacy style's field.
+/// It went to the end of the draft with the caret left where it was, so the
+/// next characters came before it.
+#[test]
+fn an_emoji_of_the_picker_takes_the_caret_after_it() {
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        h.st.selected = Some(JANE);
+        h.st.conv_focus_request = true;
+        h.settle();
+        h.frame(vec![egui::Event::Text("hello".into())]);
+        h.settle();
+        assert_eq!(h.st.draft_mut(Some(JANE)).as_str(), "hello", "{style:?}: typed in the field");
+        h.st.emoji_open = true;
+        h.settle();
+        let picker = h
+            .frames
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(("emoji_picker", Some(JANE)))))
+            .unwrap_or_else(|| panic!("{style:?}: the picker is shown"));
+        // down the picker's first column, to the first emoji met (the
+        // search and the categories write nothing)
+        let mut y = picker.top() + 10.0;
+        while h.st.draft_mut(Some(JANE)).as_str() == "hello" && y < picker.bottom() {
+            h.click(egui::pos2(picker.left() + 21.0, y));
+            y += 12.0;
+        }
+        let picked = h.st.draft_mut(Some(JANE)).clone();
+        assert!(
+            picked.starts_with("hello") && picked.len() > "hello".len(),
+            "{style:?}: an emoji of the picker is written: {picked:?} in {picker:?}"
+        );
+        assert!(!h.st.emoji_open, "{style:?}: the pick closes the picker");
+        h.settle();
+        h.frame(vec![egui::Event::Text("!".into())]);
+        h.settle();
+        assert_eq!(
+            h.st.draft_mut(Some(JANE)).as_str(),
+            format!("{picked}!"),
+            "{style:?}: what is typed next follows the emoji"
         );
     }
 }

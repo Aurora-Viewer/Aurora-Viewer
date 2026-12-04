@@ -67,7 +67,7 @@ pub(super) struct Session {
     kind: Kind,
     settings: PortraitSettings,
     /// What the session changes, as it was.
-    camera: crate::camera::Camera,
+    pub(super) camera: crate::camera::Camera,
     yaw: f32,
     pitch: f32,
     isolation: Isolation,
