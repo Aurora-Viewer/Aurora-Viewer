@@ -139,7 +139,12 @@ try {
     $repo = Join-Path $fixture 'repo'
     $savedGlobal = $env:GIT_CONFIG_GLOBAL; $savedNoSystem = $env:GIT_CONFIG_NOSYSTEM
     $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
-    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+    # The fixture's own repositories are trusted, and nothing else: git sees
+    # no owner on a drive without ownership (exFAT, FAT32, some network
+    # shares) and refuses the repository ("dubious ownership"), which the
+    # PC's own safe.directory, hidden here, would allow.
+    $trusted = @($repo, (Join-Path $fixture 'fork-clone')) | ForEach-Object { "`tdirectory = $($_ -replace '\\', '/')`n" }
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[safe]`n$($trusted -join '')")
     try {
         git init -q $repo
         git -C $repo -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
