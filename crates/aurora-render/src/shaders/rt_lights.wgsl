@@ -244,8 +244,18 @@ const MID_SEEN: u32 = 0x100u;
 const MID_DRAWN: u32 = 0x200u;
 // (its ray was stopped by something whose shadow crosses more than
 // `LAMP_BEHIND` of its own softness within the share's history, `HISTORY`
-// frames: `lamp_moves`)
+// frames: `lamp_frames`)
 const MID_MOVING: u32 = 0x400u;
+// (and then, in the four bits from this one, the frames the share may
+// average of that shadow: `lamp_frames`, rounded up)
+const MID_FRAMES: u32 = 11u;
+// Under so many frames (`MID_FRAMES`) a lamp's shadow moves fast: the
+// share's history is also brought to the rays around where they agree, and
+// for `LAMP_MOVING_KEPT` frames after, which wipes what the shadow leaves
+// behind it. A slower one keeps its history, held to its frames alone: the
+// shadows of an avatar that stands and breathes near a lamp, which the
+// rays around started again every few frames (a grain).
+const LAMP_FAST: f32 = 4.0;
 // Frames for which the share's history remembers that a lamp's ray around
 // the pixel was stopped by something that moves (`MID_MOVING`), as
 // `MOVING_KEPT` for the sun's. Longer: a ray goes to one lamp of those that
@@ -647,7 +657,8 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
 // stopped the ray, from as far behind it as the pixel is, and xyz 0: a
 // stopped ray brings no light, and `cs_layer_direct` adds xyz as the light
 // that arrives, whatever w says. `flat` is the normal of the pixel's
-// triangle. `shift`: as `lamp_trace`'s.
+// triangle. `shift`: raised to how far the shadow of what stopped the ray
+// moved here since last frame (m; `lamp_trace`'s is what casts it).
 fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
     let lt = lights[i];
     let size = light_size(i);
@@ -679,28 +690,37 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     let past = !EMITTER_SPHERE && own > 0.5 && last > max(reach, 0.0);
     // (the glass but the layers lying on the surface, `lying_on`)
     let lying = lying_on(flat, dir, distance(origin, params.camera.xyz));
-    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, shift);
+    var moved = 0.0;
+    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, &moved);
     if (traced.w < 0.0) {
         return traced;
     }
     let t = traced.w;
+    // (the shadow goes further than what casts it, by as much as the
+    // pixel is further from the light)
+    *shift = max(*shift, moved * span / max(span - t, 0.05));
     return vec4<f32>(vec3<f32>(0.0), min(2.0 * size * t / max(span - t, 0.05), 4.0));
 }
 
 // The part of its own softness a lamp's shadow may fall behind in the
-// share's history and still be a still shadow's to it. Nothing bounds that
-// history but this (the rays around say little of one lamp among several:
-// `cs_lights_reuse`), so what it averages trails the shadow by as much: a
-// quarter does not show, a whole softness doubles the penumbra on the side
-// the shadow comes from.
-const LAMP_BEHIND: f32 = 0.25;
-// Whether the shadow a lamp's ray found moves, for the share's history
-// (`MID_MOVING`): what stopped the ray moved by `shift` since last frame
-// (m), its penumbra is `penumbra` wide here (m, `light_ray`) and a pixel
-// `pixel` (m). One that crosses no more than `LAMP_BEHIND` of its own
-// softness in the frames the share averages is a still shadow's to it.
-fn lamp_moves(shift: f32, penumbra: f32, pixel: f32) -> bool {
-    return shadow_haste(shift, penumbra, pixel) * HISTORY > LAMP_BEHIND;
+// share's history. What the history averages trails the shadow by as much:
+// half is a penumbra a little late, a whole softness doubles it on the
+// side the shadow comes from. (A quarter cost an avatar that stands and
+// breathes near lamps a third of its shadows' history, a still view's
+// flicker up by a tenth: a skeleton's pace is its fastest joint's.) The
+// rays around bring the history to them only where they all agree
+// (`lamp_range`): within a wide penumbra they never do, and the shadow of
+// an avatar walking past a large lamp kept twelve frames there, a hard and
+// ragged outline in front and a pale band behind until it stood still
+// (2026-12-04, grid report).
+const LAMP_BEHIND: f32 = 0.5;
+// The frames the share's history may average of the shadow a lamp's ray
+// found: it moved by `shift` here since last frame (m), its penumbra is
+// `penumbra` wide (m, `light_ray`) and a pixel `pixel` (m). As many as it
+// takes the shadow to cross `LAMP_BEHIND` of its own softness; `HISTORY`
+// or more: a still shadow's to the share (`MID_MOVING`).
+fn lamp_frames(shift: f32, penumbra: f32, pixel: f32) -> f32 {
+    return LAMP_BEHIND / max(shadow_haste(shift, penumbra, pixel), 1e-6);
 }
 
 // The number that draws a pixel's light this frame: with rt_view.wgsl
@@ -1145,6 +1165,9 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
         var arrived = 0u;
         var through: array<vec3<f32>, RESET_RAYS>;
         var penumbra = 0.0;
+        // the fewest frames the share may average of a shadow found
+        // (`lamp_frames`)
+        var most = HISTORY;
         for (var r = 0u; r < rays; r++) {
             var to = chosen;
             if (reset) {
@@ -1157,10 +1180,11 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
                 through[r] = ray.xyz;
             } else {
                 penumbra = ray.w;
-                if (lamp_moves(shift, ray.w, across)) {
-                    word |= MID_MOVING;
-                }
+                most = min(most, lamp_frames(shift, ray.w, across));
             }
+        }
+        if (most < HISTORY) {
+            word |= MID_MOVING | (u32(clamp(ceil(most), 1.0, 15.0)) << MID_FRAMES);
         }
         found = bitcast<u32>(penumbra);
         if (reset) {
@@ -1237,8 +1261,10 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var sample = 1.0;
     var tint = vec3<f32>(1.0);
     // whether something that moves stopped a lamp's ray here or around
-    // (`MID_MOVING`), and for how many more frames the history says so
-    var lamp_moves = false;
+    // (`MID_MOVING`): the frames the share may average of its shadow
+    // (`MID_FRAMES`), and for how many more frames the history says that
+    // it moved fast (`LAMP_FAST`)
+    var lamp_most = HISTORY;
     var lamp_kept = 0.0;
     if (total > 0.0 && params.mode.w < 0.5) {
         // a frame with no history: cs_lights traced its share at once
@@ -1299,7 +1325,9 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             seen[samples] = select(vec3<f32>(0.0), unpack4x8unorm(m.z).xyz, arrived);
             away[samples] = far;
             penumbra = max(penumbra, select(bitcast<f32>(m.z), 0.0, arrived));
-            lamp_moves = lamp_moves || (m.x & MID_MOVING) != 0u;
+            if ((m.x & MID_MOVING) != 0u) {
+                lamp_most = min(lamp_most, f32((m.x >> MID_FRAMES) & 15u));
+            }
             samples += 1u;
         }
 
@@ -1385,7 +1413,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         if (total > 0.0 && abs(was_share - sample) > 0.002) {
             // A history this frame's rays disagree with, where something
-            // that moves casts a lamp's shadow or just did: rays that all
+            // that moves fast casts a lamp's shadow or just did: rays that all
             // agree around the pixel (the shadow of an avatar going by on a
             // still wall, a still floor) bring it and its tint to them at
             // once, and its length down by as much (2026-11-22, grid report
@@ -1404,8 +1432,8 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             // still floor (2026-12-03, grid report: noise on the ground
             // with the local lights' shadows on).
             let range = lamp_range(pixel, size);
-            lamp_moves = lamp_moves || range.moving;
-            if (range.lo.w <= range.hi.w && (lamp_moves || past.lamp_moving > 0.5)) {
+            lamp_most = min(lamp_most, range.most);
+            if (range.lo.w <= range.hi.w && (lamp_most < LAMP_FAST || past.lamp_moving > 0.5)) {
                 let within = clamp(was_share, range.lo.w, range.hi.w);
                 frames = max(frames * (1.0 - abs(within - was_share)), 1.0);
                 was_share = within;
@@ -1413,6 +1441,9 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         lamp_kept = max(past.lamp_moving - 1.0, 0.0);
+        // (no further behind a shadow that moves than `LAMP_BEHIND` of its
+        // softness: rt_denoise.wgsl pools the rays the frames lack)
+        frames = min(frames, lamp_most);
         share = mix(was_share, sample, 1.0 / frames);
         moment = mix(back.moment, moment, 1.0 / frames);
         if (tinted) {
@@ -1596,7 +1627,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         sun = select(sun, round(sun), abs(sun - round(sun)) < SUN_SNAP);
         glass = glass_history(pixel, size, history_at(prev_glass, back), glass, sun_frames);
     }
-    lamp_kept = select(lamp_kept, LAMP_MOVING_KEPT, lamp_moves);
+    lamp_kept = select(lamp_kept, LAMP_MOVING_KEPT, lamp_most < LAMP_FAST);
     textureStore(out_share, pixel, vec4<f32>(share, sun, sun_frames_kept(sun_frames, sharp, run, kept_moving), share_frames_kept(frames, lamp_kept)));
     textureStore(out_glass_history, pixel, glass);
     textureStore(out_guide, pixel, vec4<f32>(pack_normal(n), dist, moment));
@@ -1616,14 +1647,16 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
 struct LampRange {
     lo: vec4<f32>,
     hi: vec4<f32>,
-    // something that moves stopped one of the rays (`MID_MOVING`)
-    moving: bool,
+    // the fewest frames the share may average of the shadow of something
+    // that moves, where it stopped one of the rays (`MID_FRAMES`;
+    // `HISTORY` with none)
+    most: f32,
 };
 
 fn lamp_range(pixel: vec2<i32>, size: vec2<i32>) -> LampRange {
     var lo = vec4<f32>(1.0e9);
     var hi = vec4<f32>(-1.0e9);
-    var moving = false;
+    var most = HISTORY;
     for (var y = -SUN_RANGE; y <= SUN_RANGE; y++) {
         for (var x = -SUN_RANGE; x <= SUN_RANGE; x++) {
             if (((x + y) & 1) != 0) {
@@ -1638,10 +1671,12 @@ fn lamp_range(pixel: vec2<i32>, size: vec2<i32>) -> LampRange {
             let v = vec4<f32>(rgb, dot(rgb, LUMA));
             lo = min(lo, v);
             hi = max(hi, v);
-            moving = moving || (m.x & MID_MOVING) != 0u;
+            if ((m.x & MID_MOVING) != 0u) {
+                most = min(most, f32((m.x >> MID_FRAMES) & 15u));
+            }
         }
     }
-    return LampRange(lo, hi, moving);
+    return LampRange(lo, hi, most);
 }
 
 // The colour the glass gives the sun at `pixel` times its light (a stopped
