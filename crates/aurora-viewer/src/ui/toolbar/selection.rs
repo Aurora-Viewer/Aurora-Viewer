@@ -1,5 +1,5 @@
 //! Preset identity is independent of its edited layout and survives restarts.
-//! Only a matching successful upload changes a personal preset's clean snapshot.
+//! Only a save changes a saved interface's clean snapshot.
 use super::{ToolbarSettings, presets::Preset, profile};
 use crate::ui::skin::{Layout, ToolButton};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,17 @@ use uuid::Uuid;
 pub(crate) enum Source {
     Custom,
     Builtin(Preset),
-    Personal { item: Uuid, name: String, owner: Uuid },
+    /// A saved interface of the PC's list (`saved::Library`), by its id.
+    /// `owner` is nil, or the account whose `#Aurora/Aurora Interfaces`
+    /// notecard `item` was when the interfaces were still read from the
+    /// inventory: until that account's notecards are read into the list
+    /// (`notecards::migration`), the interface is only not in it yet.
+    Personal {
+        item: Uuid,
+        name: String,
+        #[serde(default)]
+        owner: Uuid,
+    },
 }
 
 impl Source {
@@ -21,9 +31,11 @@ impl Source {
         }
     }
 
-    pub fn personal(&self, owner: Uuid) -> Option<Uuid> {
+    /// The saved interface it names, whichever account is logged in: the
+    /// list is the PC's (human request, 2026-12-03).
+    pub fn personal(&self) -> Option<Uuid> {
         match self {
-            Self::Personal { item, owner: account, .. } if *account == owner => Some(*item),
+            Self::Personal { item, .. } => Some(*item),
             _ => None,
         }
     }
@@ -33,6 +45,15 @@ impl Source {
 pub(crate) struct Selection {
     pub source: Source,
     pub baseline: profile::Profile,
+    /// The revision of the saved interface (`saved::Entry::revision`) the
+    /// bars were last loaded from or saved to: another one in the list means
+    /// another account saved over it since (`saved::reconcile`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revision: u32,
+}
+
+fn is_zero(revision: &u32) -> bool {
+    *revision == 0
 }
 
 /// A saved selection that no longer reads, such as one of the Aurora Builder
@@ -44,8 +65,8 @@ pub(crate) fn or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<S
 }
 
 impl Selection {
-    pub fn removed(&mut self, owner: Uuid, item: Uuid) -> bool {
-        if self.source.personal(owner) != Some(item) {
+    pub fn removed(&mut self, item: Uuid) -> bool {
+        if self.source.personal() != Some(item) {
             return false;
         }
         self.source = Source::Custom;
@@ -56,6 +77,7 @@ impl Selection {
         Self {
             source: Source::Builtin(preset),
             baseline: profile::snapshot(&preset.layout(layout), layout, preset != Preset::Legacy),
+            revision: 0,
         }
     }
 }
@@ -205,16 +227,15 @@ mod tests {
     fn toolbar_deleted_personal_identity_becomes_unsaved_without_changing_its_layout() {
         let layout = Layout::default();
         let mut selection = Selection::builtin(Preset::Photographer, &layout);
-        let owner = Uuid::new_v4();
         let item = Uuid::new_v4();
         selection.source = Source::Personal {
-            owner,
+            owner: Uuid::nil(),
             item,
             name: "Tools".into(),
         };
         let baseline = selection.baseline.clone();
-        assert!(!selection.removed(owner, Uuid::new_v4()));
-        assert!(selection.removed(owner, item));
+        assert!(!selection.removed(Uuid::new_v4()));
+        assert!(selection.removed(item));
         assert_eq!(selection.source, Source::Custom);
         assert_eq!(selection.baseline, baseline);
         let mut view = View::default();

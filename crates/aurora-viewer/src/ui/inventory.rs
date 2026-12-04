@@ -708,6 +708,7 @@ pub fn resize_for_dual(ctx: &egui::Context, dual: bool) {
 }
 
 const DUAL_SIZE: Vec2 = Vec2::new(900.0, 600.0);
+const DUAL_COMPACT_WIDTH: f32 = 520.0;
 
 /// A window made from a tab: an explorer at the medium width.
 const TORN_SIZE: Vec2 = Vec2::new(820.0, 560.0);
@@ -720,6 +721,13 @@ fn floater_id(id: Uuid) -> String {
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
+}
+
+/// An inventory list with the keyboard, for the tests of `list_keeps_chord`
+/// outside this module.
+#[cfg(test)]
+pub(crate) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    clipboard::focus_list_for_test(ctx, explorer);
 }
 
 /// The events of `window`, one key at a time while an inventory list there
@@ -767,7 +775,9 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
     let item = egui::DragAndDrop::payload::<InvDrag>(ctx)
         .map(|cargo| cargo.0)
         .or_else(|| egui::DragAndDrop::payload::<super::places::drag::PlaceDrag>(ctx).and_then(|cargo| cargo.target.item()))?;
-    if !drag::over_world(ctx) {
+    // (around a bar that takes the item as a button, the drop is the bar's:
+    // `toolbar::items`)
+    if !drag::over_world(ctx) || super::toolbar::items::claims(ctx) {
         return None;
     }
     ctx.input(|i| {
@@ -3243,6 +3253,19 @@ fn title_width_action<'a>(
     }
 }
 
+// Let each pane lay out its own content without increasing the split window's
+// minimum width. Its controls and scroll area belong to the allocated pane.
+fn fixed_dual_pane(ui: &mut egui::Ui, size: Vec2, body: impl FnOnce(&mut egui::Ui)) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut pane = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    pane.set_clip_rect(pane.clip_rect().intersect(rect));
+    body(&mut pane);
+}
+
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
@@ -3553,7 +3576,16 @@ pub fn show(
             let (dot, text) = aurora::sync_state(p, inv, st);
             floater = floater.title_state(dot, text);
         }
-        floater = title_width_action(floater, layout, &mut widen, &mut narrow);
+        let button_layout = if dual.is_some() {
+            if widgets::floater_size(ctx, "inventory").is_some_and(|size| size.x <= DUAL_COMPACT_WIDTH) {
+                aurora::Layout::Compact
+            } else {
+                aurora::Layout::Medium
+            }
+        } else {
+            layout
+        };
+        floater = title_width_action(floater, button_layout, &mut widen, &mut narrow);
     }
     // Ctrl+W closes the focused pane's tab while it has others, the window
     // with its last (Explorer's; `close_key` gives the key to the frontmost
@@ -3581,7 +3613,7 @@ pub fn show(
             let mut next_ratio = ratio;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.allocate_ui_with_layout(Vec2::new(left_width, available.y), egui::Layout::top_down(egui::Align::Min), |ui| {
+                fixed_dual_pane(ui, Vec2::new(left_width, available.y), |ui| {
                     ui.push_id(("inventory_pane", st.ui_id), |ui| {
                         if classic {
                             st.aurora = None;
@@ -3602,20 +3634,16 @@ pub fn show(
                         .vline(handle.center().x, handle.y_range(), super::widgets::divider_stroke(p));
                 }
                 let right_width = (usable_width - left_width).max(1.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(right_width, available.y),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.push_id(("inventory_pane", dual.ui_id), |ui| {
-                            if classic {
-                                dual.aurora = None;
-                                inventory_contents(ui, p, icons, inv, dual, prefs, &facts, &mut dual_actions);
-                            } else {
-                                aurora::contents(ui, p, icons, inv, dual, prefs, &facts, images, &mut dual_actions);
-                            }
-                        });
-                    },
-                );
+                fixed_dual_pane(ui, Vec2::new(right_width, available.y), |ui| {
+                    ui.push_id(("inventory_pane", dual.ui_id), |ui| {
+                        if classic {
+                            dual.aurora = None;
+                            inventory_contents(ui, p, icons, inv, dual, prefs, &facts, &mut dual_actions);
+                        } else {
+                            aurora::contents(ui, p, icons, inv, dual, prefs, &facts, images, &mut dual_actions);
+                        }
+                    });
+                });
             });
             st.dual_split = Some(next_ratio);
         } else if classic {
@@ -3625,10 +3653,13 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
-    if widen {
+    if dual.is_some() && (widen || narrow) {
+        let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
+        let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };
+        widgets::size_floater(ctx, "inventory", Vec2::new(width, height));
+    } else if widen {
         aurora::widen(ctx, "inventory");
-    }
-    if narrow {
+    } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
     st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
@@ -8214,6 +8245,22 @@ mod tests {
 mod dual_size_tests {
     use super::*;
     use crate::ui::widgets;
+
+    #[test]
+    fn a_wide_pane_row_cannot_grow_the_split_layout() {
+        let mut frames = widgets::elide_tests::Frames::new();
+        frames.run(Vec::new(), |ui| {
+            let row = ui.horizontal(|ui| {
+                fixed_dual_pane(ui, Vec2::new(240.0, 100.0), |pane| {
+                    pane.set_min_width(800.0);
+                });
+                fixed_dual_pane(ui, Vec2::new(240.0, 100.0), |pane| {
+                    pane.set_min_width(800.0);
+                });
+            });
+            assert!(row.response.rect.width() < 500.0, "{:?}", row.response.rect);
+        });
+    }
 
     /// The dual-panel button on a minimized Inventory expands it at twice
     /// the width it had expanded, and back to one pane at that width and

@@ -227,6 +227,14 @@ pub(super) fn list_focused_recently(ctx: &egui::Context) -> Option<bool> {
         .map(|(_, explorer)| explorer)
 }
 
+/// A list that had the keyboard in the frame just drawn, for the tests of
+/// the keys it keeps.
+#[cfg(test)]
+pub(super) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(list_focused_id(), (now, explorer)));
+}
+
 pub(super) fn list_has_focus(ui: &egui::Ui, st: &InventoryUi) -> bool {
     ui.is_enabled()
         && st.dialog.is_none()
