@@ -720,6 +720,61 @@ fn pick_moves(hit: vec4<f32>) -> bool {
     return hit.w < 0.0;
 }
 
+// How far each way from a hit from behind its other side is looked for
+// (m).
+const TWIN: f32 = 0.002;
+
+// The face a ray meets from its front in the place of one it met from
+// behind.
+struct OtherSide {
+    record: u32,
+    primitive: u32,
+    bary: vec2<f32>,
+    found: bool,
+};
+
+// The face a ray meets from its front where it met a one-sided face from
+// behind, `t` along it, in that hit's level (`moving`: the posed one);
+// `found` false without one. With one, the two are the sides of one thing:
+// what has no two-sided material is given both by two faces back to back
+// in one place (hair, leaves, cloth), and a ray takes either. Without one,
+// the ray started where no light comes from, inside a closed thing or
+// behind a face the view does not draw from there, and brings none: a
+// one-sided face stops the light that reaches its front, as it stops the
+// sun's (#3895), and its back sends none, as for the probes' rays
+// (gi_trace.wgsl). A pixel's rays start a centimetre or two off its
+// surface (rt_view.wgsl `ray_origin`), which is inside what rests on it or
+// sinks into it: the foot of an avatar on a floor, most of all in
+// mouselook, where the view shows the floor under a body it does not
+// draw. Such a hit was lit as a face turned to the ray, by the probes'
+// light of the open around it, and the floor under the feet took the
+// skin's colour, more as its history filled (2026-12-03, grid report: a
+// "heat" under the feet that stays behind when walking off).
+// (Every face in the stretch is a candidate, the opaque ones too: a
+// skeleton's instance takes no facing cull, rt_shadows.rs.)
+fn other_side(moving: bool, origin: vec3<f32>, dir: vec3<f32>, t: f32) -> OtherSide {
+    var out = OtherSide(0u, 0u, vec2<f32>(0.0), false);
+    let ray = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, max(t - TWIN, 0.0), t + TWIN, origin, dir);
+    var rq: ray_query;
+    if (moving) {
+        rayQueryInitialize(&rq, posed_tlas, ray);
+    } else {
+        rayQueryInitialize(&rq, scene_tlas, ray);
+    }
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.front_face && stops(c, moving, dir)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    let h = rayQueryGetCommittedIntersection(&rq);
+    if (h.kind != RAY_QUERY_INTERSECTION_NONE) {
+        let at = hit_of(moving, h.instance_custom_data, h.geometry_index, h.primitive_index);
+        out = OtherSide(at.record, at.primitive, h.barycentrics, true);
+    }
+    return out;
+}
+
 // Whether a face of the posed level still stands where the pick kept at
 // `hit` met one, seen from `origin`, `dist` from the eye: a short ray
 // across the place. An avatar that walked on is no longer there, and the
@@ -888,6 +943,8 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var primitive = 0u;
         var bary = vec2<f32>(0.0);
         var moving = false;
+        // (the ray met its hit from the face's back, `other_side`)
+        var behind = false;
         rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
         while (rayQueryProceed(&rq)) {
             if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
@@ -901,6 +958,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
             record = h.record;
             primitive = h.primitive;
             bary = hs.barycentrics;
+            behind = !hs.front_face;
         } else if (ray == 0u) {
             // (the scene's faces alone: the avatars hide no sky, `sky_seen`)
             missed = true;
@@ -920,6 +978,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 record = h.record;
                 primitive = h.primitive;
                 bary = hp2.barycentrics;
+                behind = !hp2.front_face;
                 moving = true;
             }
         }
@@ -935,6 +994,16 @@ fn gi_trace_pixel(id: vec3<u32>) {
             one = before.light;
             facing = before.normal;
         } else {
+            if (behind && !two_sided(record)) {
+                let other = other_side(moving, origin, dir, t);
+                // no light: it counts as a ray and is never the pick
+                if (!other.found) {
+                    continue;
+                }
+                record = other.record;
+                primitive = other.primitive;
+                bary = other.bary;
+            }
             let s = surface_at(record, primitive, bary, dir);
             if (before.seen) {
                 one = before.light;

@@ -38,6 +38,11 @@ const FLAG_TERRAIN: u32 = 64u;
 const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
+const FLAG_DOUBLE_SIDED: u32 = 2048u;
+// (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
+const PASS_BITS: u32 = 7u;
+const PASS_OPAQUE_2S: u32 = 2u;
+const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 19u;
@@ -190,6 +195,13 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
         return palettes[flags.y] * record_model(record);
     }
     return record_model(record);
+}
+
+// Whether the view draws a face of `record` from both sides: its pass, or
+// its glTF material (rt_shadows.rs `sides_of`).
+fn two_sided(record: u32) -> bool {
+    let drawn = cull_face(record).bits & PASS_BITS;
+    return drawn == PASS_OPAQUE_2S || drawn == PASS_MASK_2S || (record_vec(record, RECORD_FLAGS).x & FLAG_DOUBLE_SIDED) != 0u;
 }
 
 // The surface under a hit.
