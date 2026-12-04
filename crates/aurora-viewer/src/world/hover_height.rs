@@ -29,10 +29,21 @@ use std::time::{Duration, Instant};
 pub const MIN: f32 = -3.0;
 pub const MAX: f32 = 3.0;
 pub const FILE: &str = "hover_height.json";
-/// How long our avatar takes to glide between its standing and crouching
-/// heights (Aurora addition: other viewers jump, which looks jarring with a
-/// crouching height of its own). The region still gets the new value at once.
-pub const CROUCH_GLIDE: Duration = Duration::from_millis(300);
+/// How long our avatar takes, by default, to glide between its standing and
+/// crouching heights (Aurora addition: other viewers jump, which looks
+/// jarring with a crouching height of its own). The region still gets the
+/// new value at once. The user chooses it in the Crouching tab.
+pub const DEFAULT_CROUCH_GLIDE: f32 = 0.3;
+pub const MAX_CROUCH_GLIDE: f32 = 1.0;
+
+/// A saved glide time, in seconds: 0 (a jump) to 1.
+pub fn glide_seconds(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, MAX_CROUCH_GLIDE)
+    } else {
+        DEFAULT_CROUCH_GLIDE
+    }
+}
 static REQUEST: AtomicU64 = AtomicU64::new(1);
 
 pub fn bounded(value: f32) -> Option<f32> {
@@ -185,6 +196,8 @@ pub struct HoverHeight {
     edited: bool,
     /// Crouching or getting up: the height drawn when it started, and when.
     glide: Option<(f32, Instant)>,
+    /// The user's glide time; None until the app sets it (the default).
+    glide_time: Option<Duration>,
 }
 
 impl HoverHeight {
@@ -253,7 +266,11 @@ impl HoverHeight {
     pub fn drawn_at(&self, now: Instant) -> f32 {
         let target = self.effective();
         let Some((from, since)) = self.glide else { return target };
-        let t = (now.saturating_duration_since(since).as_secs_f32() / CROUCH_GLIDE.as_secs_f32()).min(1.0);
+        let time = self.glide_time().as_secs_f32();
+        if time <= 0.0 {
+            return target;
+        }
+        let t = (now.saturating_duration_since(since).as_secs_f32() / time).min(1.0);
         from + (target - from) * t * t * (3.0 - 2.0 * t)
     }
 
@@ -263,6 +280,15 @@ impl HoverHeight {
 
     /// Sitting down, standing up, crouching or no longer crouching switches
     /// the height that is drawn and sent.
+    fn glide_time(&self) -> Duration {
+        self.glide_time.unwrap_or_else(|| Duration::from_secs_f32(DEFAULT_CROUCH_GLIDE))
+    }
+
+    /// The crouch glide's time, in seconds (`glide_seconds`); 0 jumps.
+    pub fn set_crouch_glide(&mut self, seconds: f32) {
+        self.glide_time = Some(Duration::from_secs_f32(glide_seconds(seconds)));
+    }
+
     pub fn set_posture(&mut self, posture: Posture) {
         self.set_posture_at(posture, Instant::now());
     }
@@ -271,7 +297,7 @@ impl HoverHeight {
     /// still jump, as the avatar itself does.
     pub fn set_posture_at(&mut self, posture: Posture, now: Instant) {
         if let Some((_, since)) = self.glide
-            && now.saturating_duration_since(since) >= CROUCH_GLIDE
+            && now.saturating_duration_since(since) >= self.glide_time()
         {
             self.glide = None;
         }
@@ -282,7 +308,7 @@ impl HoverHeight {
             (self.posture, posture),
             (Posture::Standing, Posture::Crouching) | (Posture::Crouching, Posture::Standing)
         );
-        self.glide = crouch.then(|| (self.drawn_at(now), now));
+        self.glide = (crouch && !self.glide_time().is_zero()).then(|| (self.drawn_at(now), now));
         self.posture = posture;
     }
 
@@ -609,6 +635,28 @@ mod tests {
         height.set_posture_at(Posture::Standing, at(1100));
         height.set_posture_at(Posture::Crouching, at(1200));
         assert_eq!(height.drawn_at(at(1250)), 0.2);
+    }
+
+    #[test]
+    fn the_glide_time_is_the_users_and_zero_jumps() {
+        let mut height = HoverHeight::default();
+        height.set_separate(Posture::Crouching, true);
+        height.preview_seated(Posture::Crouching, -0.4);
+        height.commit_seated(Posture::Crouching);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        height.set_crouch_glide(1.0);
+        height.set_posture_at(Posture::Crouching, start);
+        assert!((height.drawn_at(at(500)) + 0.2).abs() < 1e-5, "halfway after half a second");
+        assert!(height.drawn_at(at(900)) > -0.4);
+        assert_eq!(height.drawn_at(at(1000)), -0.4);
+        height.set_crouch_glide(0.0);
+        height.set_posture_at(Posture::Standing, at(2000));
+        assert_eq!(height.drawn_at(at(2000)), 0.0, "0 s: a jump");
+        assert_eq!(
+            [glide_seconds(f32::NAN), glide_seconds(-1.0), glide_seconds(5.0)],
+            [DEFAULT_CROUCH_GLIDE, 0.0, MAX_CROUCH_GLIDE]
+        );
     }
 
     #[test]

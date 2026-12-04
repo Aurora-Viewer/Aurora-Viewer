@@ -21,6 +21,8 @@ pub struct HoverHeightOptions<'a> {
     pub camera: &'a mut bool,
     pub automatic: &'a mut bool,
     pub offset: &'a mut f32,
+    /// Seconds of the glide between the standing and crouching heights.
+    pub crouch_glide: &'a mut f32,
     pub automatic_base: Option<f32>,
     pub neutral_pose_test: &'a mut Option<bool>,
 }
@@ -40,6 +42,8 @@ pub struct HoverHeightUi {
     seated_rects: Vec<egui::Rect>,
     #[cfg(test)]
     offset_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    glide_rect: Option<egui::Rect>,
     #[cfg(test)]
     manual_rect: Option<egui::Rect>,
     #[cfg(test)]
@@ -66,6 +70,7 @@ impl HoverHeightUi {
             camera,
             automatic,
             offset,
+            crouch_glide,
             automatic_base,
             neutral_pose_test,
         } = options;
@@ -112,6 +117,31 @@ impl HoverHeightUi {
                 #[cfg(test)]
                 {
                     self.seated_rects = _rects.to_vec();
+                }
+                if posture == Posture::Crouching {
+                    let separate = height.seated(posture).separate;
+                    ui.add_enabled_ui(enabled && separate, |ui| {
+                        ui.label(aurora_i18n::tr!("hover-height-crouch-glide"))
+                            .on_hover_text(aurora_i18n::tr!("hover-height-crouch-glide-tip"));
+                        ui.spacing_mut().slider_width = 260.0;
+                        let response = ui.add(
+                            egui::Slider::new(crouch_glide, 0.0..=hover_height::MAX_CROUCH_GLIDE)
+                                .step_by(0.05)
+                                .max_decimals(2)
+                                .trailing_fill(true)
+                                // the knob of the height sliders above (widgets::height_slider)
+                                .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.6 }),
+                        );
+                        #[cfg(test)]
+                        {
+                            self.glide_rect = Some(response.rect);
+                        }
+                        // saved once the drag ends, as the offset slider
+                        if response.drag_stopped() || (response.changed() && !response.dragged()) {
+                            *crouch_glide = hover_height::glide_seconds(*crouch_glide);
+                            preferences_changed = true;
+                        }
+                    });
                 }
             } else {
                 ui.add_enabled_ui(enabled, |ui| {
@@ -320,6 +350,7 @@ mod tests {
         height: HoverHeight,
         automatic: bool,
         offset: f32,
+        glide: f32,
     }
     impl Fixture {
         fn new() -> Self {
@@ -339,6 +370,7 @@ mod tests {
                 height,
                 automatic: true,
                 offset: 0.0,
+                glide: hover_height::DEFAULT_CROUCH_GLIDE,
             }
         }
 
@@ -362,6 +394,7 @@ mod tests {
                             camera: &mut camera,
                             automatic: &mut self.automatic,
                             offset: &mut self.offset,
+                            crouch_glide: &mut self.glide,
                             automatic_base: Some(0.2),
                             neutral_pose_test: &mut neutral,
                         },
@@ -444,6 +477,25 @@ mod tests {
         f.height.set_posture(Posture::Standing);
         f.frame(Vec::new());
         assert_eq!(f.panel.tab, 0, "getting up shows standing again");
+    }
+
+    #[test]
+    fn the_glide_slider_saves_once_on_release() {
+        let mut f = Fixture::new();
+        f.height.set_separate(Posture::Crouching, true);
+        f.height.set_posture(Posture::Crouching);
+        for _ in 0..3 {
+            f.frame(Vec::new());
+        }
+        let rect = f.panel.glide_rect.expect("the glide slider on the Crouching tab");
+        let point = egui::pos2(rect.left() + 255.0, rect.center().y); // the rail, not its number field
+        assert!(
+            !f.frame(vec![egui::Event::PointerMoved(point), button(point, true)]),
+            "not saved while dragging"
+        );
+        assert!(f.glide > 0.9, "{}", f.glide);
+        assert!(f.frame(vec![button(point, false)]), "saved on release");
+        assert!(!f.frame(Vec::new()));
     }
 
     #[test]

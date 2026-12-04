@@ -204,6 +204,7 @@ impl App {
             }
         }
         let crouch_sent = std::mem::take(&mut self.crouch_sent);
+        self.world.hover_height.set_crouch_glide(self.settings.crouch_hover_glide);
         let agent = &self.world.agent;
         self.world.hover_height.set_posture(Posture::of(
             agent.ground_sit,
