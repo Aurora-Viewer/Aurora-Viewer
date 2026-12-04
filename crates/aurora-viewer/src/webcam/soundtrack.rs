@@ -69,7 +69,7 @@ pub(super) fn upload_pieces(pcm: &[i16]) -> Vec<(f32, Sound)> {
                 (i * UPLOAD_SAMPLES) as f32 / RATE as f32,
                 Sound {
                     source_channels: 1,
-                    source_bits: 16,
+                    source_bits: Some(16),
                     mono: samples.iter().map(|&sample| f32::from(sample) / 32768.0).collect(),
                 },
             )
