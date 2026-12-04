@@ -5,7 +5,7 @@
 // See NOTICE.md.
 
 //! Demo of the one place search without a grid or a network:
-//! `AURORA_DEMO_PLACE_SEARCH=bar|typo|discover|place|planet|quick` serves the
+//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|quick` serves the
 //! made-up Destination Guide of `AURORA_DEMO_DESTINATIONS` (its pictures
 //! drawn here), puts the guide's regions on the world map (at made-up grid
 //! squares, a few with people), gives the planet made-up continents, and
@@ -17,6 +17,8 @@
 //! - `menu`: `bar` in Aurora's place menu for this run (the setting
 //!   Preferences › Aurora › Place search is left as it is).
 //! - `typo`: the same with "harbormor" (Harbourmoor, two letters wrong).
+//! - `find`: the same with "moonfall", which no region known is named:
+//!   the last row "Find regions named …" (the grid asked only on a click).
 //! - `discover`: Destinations, widened, on "neonvale": the best match with
 //!   its Teleport, the other sources, then the guide's cards.
 //! - `place`: Destinations on "lantrn isle", the place previewed.
@@ -26,7 +28,8 @@
 //!   Japanese garden) read by the dictionary of themes: Saiko Gardens.
 //! - `all`: Search on "All" with "lantern": the places first.
 //!
-//! Nothing is sent: the demo grid answers nothing about these regions.
+//! Nothing is asked while typing; Enter or "Find regions named …" ask the
+//! demo grid, which answers nothing (Enter then opens Destinations).
 
 use std::sync::OnceLock;
 
@@ -37,6 +40,8 @@ pub enum Mode {
     /// in the place menu) for this run.
     Menu,
     Typo,
+    /// A name no region known has: "Find regions named …".
+    Find,
     Discover,
     Place,
     Planet,
@@ -57,6 +62,7 @@ fn parse(value: &str) -> Option<Mode> {
         "bar" | "1" => Some(Mode::Bar),
         "menu" => Some(Mode::Menu),
         "typo" => Some(Mode::Typo),
+        "find" => Some(Mode::Find),
         "discover" => Some(Mode::Discover),
         "place" => Some(Mode::Place),
         "planet" => Some(Mode::Planet),
@@ -72,6 +78,7 @@ pub fn typed(mode: Mode) -> &'static str {
     match mode {
         Mode::Bar | Mode::Menu => "lantern",
         Mode::Typo => "harbormor",
+        Mode::Find => "moonfall",
         Mode::Discover => "neonvale",
         Mode::Place => "lantrn isle",
         Mode::Planet => "",
@@ -87,7 +94,7 @@ pub const BAR_FRAME: u64 = 320;
 
 /// The place menu opens by itself in these modes.
 pub fn opens_place_menu() -> bool {
-    matches!(mode(), Some(Mode::Bar | Mode::Menu | Mode::Typo))
+    matches!(mode(), Some(Mode::Bar | Mode::Menu | Mode::Typo | Mode::Find))
 }
 
 /// The text the place menu's field takes this frame, in `bar` and `typo`.

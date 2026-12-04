@@ -8459,7 +8459,7 @@ impl App {
             .demo_land(crate::demo::place_search::land_cells());
         self.panels.perf = false;
         match mode {
-            Mode::Bar | Mode::Menu | Mode::Typo => {}
+            Mode::Bar | Mode::Menu | Mode::Typo | Mode::Find => {}
             Mode::Quick => self.quick_place.open_with(typed(mode).to_owned()),
             Mode::Theme => self.open_search_destinations(typed(mode)),
             Mode::All => {

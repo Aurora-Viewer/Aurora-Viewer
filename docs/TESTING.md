@@ -7480,7 +7480,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WEB_BROWSER=<page>` | Toolbar web browser window open at start on this page |
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
-| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|all\|discover\|theme\|place\|planet\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions |
+| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|find\|all\|discover\|theme\|place\|planet\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
 | `AURORA_DEMO_BAN=1` | Ban lines |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
@@ -12021,7 +12021,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   place ("No place with these filters."). `legacy`: the Legacy style for
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
-- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|all|discover|theme|place|planet|quick`**: the
+- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|quick`**: the
   one place search ported from MCD Next (`place_search.rs`,
   `ui/place_search.rs`, `demo_place_search.rs`), on the made-up guide of
   `AURORA_DEMO_DESTINATIONS` (no network), its regions put on the world map
@@ -12033,7 +12033,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   setting is left as it is): Recently visited (Lantern Pier), Regions
   (Lantern Isle), Destinations (Lantern Isle, with its picture), then
   "Search everything for “lantern” in Destinations". `typo`: "harbormor"
-  finds Harbourmoor and Welcome Harbour. `discover`: Search on its Destinations chip
+  finds Harbourmoor and Welcome Harbour. `find`: "moonfall", which no
+  known region is named: the last row is "Find regions named “moonfall”". `discover`: Search on its Destinations chip
   (Search and Destinations are one window in Aurora's style; the toolbar's
   and World › Destinations open it there), widened, on "neonvale": the
   "Best match" card (Neonvale, Teleport to Neonvale, Show on
