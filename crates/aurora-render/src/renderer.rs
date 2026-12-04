@@ -4481,6 +4481,14 @@ struct PipelineBuild {
     albedo: bool,
     /// Compiled with the soft shadows' path (`soft_path`).
     soft: bool,
+    /// The set's name in the pipeline cache, and whether the cache held it
+    /// when the worker started (`pipeline_cache::set_known`).
+    set: u64,
+    cached: bool,
+    /// Asked by a change of the settings, which the interface says
+    /// (`RenderStats::shader_work`): not the start's own set, made behind
+    /// the loading screen when the settings are applied for the first time.
+    noticed: bool,
     started: std::time::Instant,
     done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
 }
@@ -4524,6 +4532,10 @@ enum RtMade {
 /// thread when Preferences turned ray tracing on, they held the picture.
 /// The frames keep the shadow maps and the screen-space effects meanwhile.
 struct RtBuild {
+    /// As [`PipelineBuild`]'s.
+    set: u64,
+    cached: bool,
+    noticed: bool,
     started: std::time::Instant,
     done: std::sync::mpsc::Receiver<RtMade>,
 }
@@ -9509,9 +9521,11 @@ impl Backend {
         match done {
             Ok((scene, impostors)) => {
                 log::info!(
-                    "pipelines for {samples} sample(s) ready in {} ms",
-                    build.started.elapsed().as_millis()
+                    "pipelines for {samples} sample(s) ready in {} ms{}",
+                    build.started.elapsed().as_millis(),
+                    if build.cached { ", from the pipeline cache" } else { "" }
                 );
+                crate::pipeline_cache::set_made(build.set);
                 self.pipeline_build = None;
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
@@ -9632,11 +9646,15 @@ impl Backend {
                 log::error!("cannot start the pipeline worker: {e}");
             })
             .ok();
+        let set = crate::pipeline_cache::set_key(&format!("scene|{samples}|{gbuf:?}|{albedo}|{soft}|{format:?}"));
         let build = PipelineBuild {
             samples,
             gbuf,
             albedo,
             soft,
+            set,
+            cached: crate::pipeline_cache::set_known(set),
+            noticed: self.settings_applied,
             started: std::time::Instant::now(),
             done,
         };
@@ -10049,6 +10067,7 @@ impl Backend {
             match build.done.try_recv() {
                 Ok(made) => {
                     let spent = build.started.elapsed().as_millis();
+                    crate::pipeline_cache::set_made(build.set);
                     self.rt_build = None;
                     self.take_ray_tracing(made, spent);
                 }
@@ -10091,7 +10110,18 @@ impl Backend {
             Ok(worker) => {
                 self.pipeline_workers.retain(|w| !w.is_finished());
                 self.pipeline_workers.push(worker);
-                self.rt_build = Some(RtBuild { started, done });
+                // (what is made depends on the options alone: a tracer made
+                // for some, then its parts for others, leaves the cache what a
+                // tracer made for the others at once needs)
+                let set = crate::pipeline_cache::set_key(&format!("ray tracer|{options:?}"));
+                let cached = crate::pipeline_cache::set_known(set);
+                self.rt_build = Some(RtBuild {
+                    set,
+                    cached,
+                    noticed: self.settings_applied,
+                    started,
+                    done,
+                });
             }
             Err(e) => {
                 log::error!("cannot start the ray tracer's worker: {e}");
@@ -12238,6 +12268,12 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         stats.settings = self.pipeline_build.is_none().then_some(self.settings);
+        // (a development build's shader reload compiles what was just edited)
+        stats.shader_work = ShaderWork::of(
+            (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
+                .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
+                .chain(self.reload_build.as_ref().map(|_| false)),
+        );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
