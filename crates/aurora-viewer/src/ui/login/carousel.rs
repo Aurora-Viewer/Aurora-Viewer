@@ -123,6 +123,25 @@ pub fn show(
     info: &LoginInfo,
     progress: Option<(&str, f32)>,
 ) -> LoginAction {
+    let screen = ui.ctx().content_rect();
+    let host_palette = crate::theme::Palette {
+        violet: crate::theme::hex(vulpex_brand::colors::COPPER),
+        violet_light: crate::theme::hex(vulpex_brand::colors::APRICOT),
+        violet_pale: crate::theme::hex(vulpex_brand::colors::APRICOT),
+        indigo: crate::theme::hex(vulpex_brand::colors::GRAPHITE),
+        indigo_light: crate::theme::hex(vulpex_brand::colors::APRICOT),
+        teal: crate::theme::hex(vulpex_brand::colors::COPPER),
+        navy: crate::theme::hex(vulpex_brand::colors::GRAPHITE),
+        ink: crate::theme::hex(vulpex_brand::colors::CHALK),
+        on_accent: crate::theme::hex(vulpex_brand::colors::GRAPHITE),
+        ..*p
+    };
+    // Honor accessibility palettes; only the wide branded stage changes hue.
+    let p = if screen.width() >= 1500.0 && screen.height() >= 800.0 && !p.high_contrast {
+        &host_palette
+    } else {
+        p
+    };
     super::draw_background(ui, p);
     let ctx = ui.ctx().clone();
     let grids_open = crate::ui::grids::is_open(&ctx);
@@ -174,6 +193,18 @@ pub fn show(
         }
         form.selection_shown_for = Some(current_key.clone());
     }
+    if let Some(stage) = layout.host
+        && !first_account
+    {
+        // Keep the accessibility palette intact rather than forcing a dark
+        // background behind high-contrast controls.
+        if !p.high_contrast {
+            ui.painter()
+                .rect_filled(screen, 0.0, crate::theme::hex(vulpex_brand::colors::GRAPHITE));
+        }
+        let enter = enter_pressed(&ctx, grids_open, form);
+        return show_host(&ctx, p, icons, settings, form, info, progress, stage, enter);
+    }
     let card_width = layout.card_width;
     // The overlay frame includes a one-point stroke on each side.
     let inner_width = card_width - 2.0 * f32::from(layout.margin) - 2.0;
@@ -200,7 +231,9 @@ pub fn show(
         ((screen.height() - 560.0) * 0.15 + 88.0).clamp(88.0, if screen.height() < 800.0 { 100.0 } else { 160.0 }) * layout.scale;
     let place_height = (if screen.height() < 800.0 { 84.0 } else { 112.0 }) * layout.scale;
     let arrow_top = (portrait_height + place_height + 190.0 * layout.text_scale) / 2.0 - 19.0;
-    wheel(&ctx, settings, form, &layout);
+    if layout.host.is_none() {
+        wheel(&ctx, settings, form, &layout);
+    }
     current_key = (settings.login_uri(), settings.username.trim().to_lowercase());
     egui::Area::new(Id::unique("accounts_content"))
         .fixed_pos(egui::pos2(screen.center().x - layout.main_width / 2.0, top))
@@ -232,7 +265,12 @@ pub fn show(
                                     .fit_to_exact_size(Vec2::splat((if screen.height() < 800.0 { 32.0 } else { 64.0 }) * layout.scale)),
                             );
                         }
-                        ui.label(RichText::new("Aurora Viewer").size(28.0 * layout.text_scale).strong().color(p.ink));
+                        ui.label(
+                            RichText::new(vulpex_brand::NAME)
+                                .size(28.0 * layout.text_scale)
+                                .strong()
+                                .color(p.ink),
+                        );
                         ui.label(
                             RichText::new(crate::ui::login::client_tagline())
                                 .size(13.0 * layout.text_scale)
@@ -749,6 +787,308 @@ pub fn show(
     action
 }
 
+fn enter_pressed(ctx: &Context, grids_open: bool, form: &LoginForm) -> bool {
+    !grids_open
+        && !form.signup_open
+        && !egui::Popup::is_any_open(ctx)
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| i.modifiers == egui::Modifiers::NONE && i.key_pressed(egui::Key::Enter))
+}
+
+/// The wide layout is a viewer-native interpretation of a host login: one
+/// selected portrait, a horizontal account rail, and one shared control desk.
+/// Credentials still pass through the viewer's original dialog and login path.
+#[allow(clippy::too_many_arguments)]
+fn show_host(
+    ctx: &Context,
+    p: &Palette,
+    icons: &Icons,
+    settings: &mut Settings,
+    form: &mut LoginForm,
+    info: &LoginInfo,
+    progress: Option<(&str, f32)>,
+    stage: super::layout::HostStage,
+    enter: bool,
+) -> LoginAction {
+    let mut action = LoginAction::None;
+    let selected = index_of(settings, form).unwrap_or(0);
+    form.motion.stop();
+    let per_page = super::layout::Layout::new(ctx.content_rect(), form.accounts.len()).per_page;
+    let account = &form.accounts[selected];
+    let mut connect = false;
+    let mut choose = None;
+    let mut edited = None;
+    let mut hero = Rect::NOTHING;
+    let mut login_action = Rect::NOTHING;
+    // The chrome remains above the stage, as on the compact login.
+    egui::Area::new(Id::unique("host_brand"))
+        .fixed_pos(egui::pos2(stage.hero.left(), ctx.content_rect().top() + 22.0))
+        .show(ctx, |ui| {
+            ui.label(RichText::new(vulpex_brand::NAME).size(23.0).strong().color(p.ink));
+            ui.label(RichText::new(crate::ui::login::client_tagline()).size(12.0).color(p.violet_pale));
+        });
+    egui::Area::new(Id::unique("host_hero")).fixed_pos(stage.hero.min).show(ctx, |ui| {
+        ui.set_width(stage.hero.width());
+        let portrait_height = stage.hero.height() - 70.0;
+        let (portrait, _) = ui.allocate_exact_size(Vec2::new(stage.hero.width(), portrait_height), Sense::hover());
+        // A portrait is content, rather than a second panel over the login background.
+        let mut mesh = egui::Mesh::default();
+        for (at, color) in [
+            (portrait.left_top(), p.violet.gamma_multiply(0.35)),
+            (portrait.right_top(), p.indigo.gamma_multiply(0.45)),
+            (portrait.right_bottom(), p.panel),
+            (portrait.left_bottom(), p.panel),
+        ] {
+            mesh.colored_vertex(at, color);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        if let Some(texture) = account.agent.and_then(|agent| form.portraits.get(&agent)) {
+            let size = texture.size_vec2();
+            let fitted = size * (portrait.width() / size.x).min(portrait.height() / size.y);
+            ui.painter().image(
+                texture.id(),
+                Rect::from_center_size(portrait.center(), fitted),
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                widgets::PICTURE_TINT,
+            );
+        } else {
+            img(
+                ui,
+                icons,
+                "user-filled",
+                Rect::from_center_size(portrait.center(), Vec2::splat(portrait.height() * 0.6)),
+                p.violet_pale,
+            );
+        }
+        ui.add_space(8.0);
+        ui.add(widgets::elided_label(
+            ui,
+            RichText::new(&account.username).size(56.0).strong().color(p.ink),
+            stage.hero.width(),
+        ));
+        hero = ui.min_rect();
+    });
+    egui::Area::new(Id::unique("host_accounts"))
+        .fixed_pos(stage.accounts.min)
+        .show(ctx, |ui| {
+            ui.set_width(stage.accounts.width());
+            if form.busy || form.pending_connect.is_some() {
+                ui.disable();
+            }
+            egui::ScrollArea::horizontal().id_salt("host_account_rail").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, account) in form.accounts.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if let Some(texture) = account.agent.and_then(|agent| form.portraits.get(&agent)) {
+                                if ui
+                                    .add(egui::Image::new(texture).fit_to_exact_size(Vec2::splat(48.0)).sense(Sense::click()))
+                                    .clicked()
+                                {
+                                    choose = Some(index);
+                                }
+                            }
+                            let label = if index == selected {
+                                format!("● {}", account.username)
+                            } else {
+                                account.username.clone()
+                            };
+                            if widgets::action_button(
+                                ui,
+                                p,
+                                "user-filled",
+                                &label,
+                                if index == selected { ActionKind::Primary } else { ActionKind::Flat },
+                                Vec2::new(175.0, 48.0),
+                            )
+                            .clicked()
+                            {
+                                choose = Some(index);
+                            }
+                        });
+                    }
+                    if widgets::action_button(
+                        ui,
+                        p,
+                        "plus",
+                        aurora_i18n::tr!("login-accounts-add"),
+                        ActionKind::Flat,
+                        Vec2::new(145.0, 48.0),
+                    )
+                    .clicked()
+                    {
+                        choose = Some(form.accounts.len());
+                    }
+                    if widgets::action_button(
+                        ui,
+                        p,
+                        "settings-filled",
+                        aurora_i18n::tr!("login-accounts-manage"),
+                        ActionKind::Flat,
+                        Vec2::new(175.0, 48.0),
+                    )
+                    .clicked()
+                    {
+                        form.managing = true;
+                    }
+                });
+            });
+        });
+    egui::Area::new(Id::unique("host_controls"))
+        .fixed_pos(stage.controls.min)
+        .show(ctx, |ui| {
+            ui.set_width(stage.controls.width());
+            if form.busy || form.pending_connect.is_some() {
+                ui.disable();
+            }
+            ui.add_space(8.0);
+            let mut changed = form.accounts[selected].clone();
+            let previous = changed.key();
+            let mut favorites = super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
+            if controls(ui, &mut changed, &mut form.start_slurl, &mut favorites, &settings.grids) {
+                edited = Some((previous.clone(), changed));
+            }
+            favorites.keep(&mut form.start_favorite, previous);
+            ui.add_space(30.0);
+            ui.label(RichText::new(aurora_i18n::tr!("login-accounts-last-place")).color(p.muted));
+            let place_height = (stage.controls.height() * 0.23).clamp(110.0, 200.0);
+            let (place, _) = ui.allocate_exact_size(Vec2::new(stage.controls.width(), place_height), Sense::hover());
+            if let Some(texture) = account.last_place.as_ref().and_then(|location| form.places.get(location)) {
+                let size = texture.size_vec2();
+                let ratio = place.width() / place.height();
+                let source = size.x / size.y;
+                let uv = if source > ratio {
+                    Vec2::new(ratio / source, 1.0)
+                } else {
+                    Vec2::new(1.0, source / ratio)
+                };
+                ui.painter().image(
+                    texture.id(),
+                    place,
+                    Rect::from_center_size(egui::pos2(0.5, 0.5), uv),
+                    widgets::PICTURE_TINT,
+                );
+            } else {
+                ui.painter().rect_filled(place, ui.visuals().window_corner_radius, p.field);
+                img(
+                    ui,
+                    icons,
+                    "map-pin-filled",
+                    Rect::from_center_size(place.center(), Vec2::splat(28.0)),
+                    p.muted,
+                );
+            }
+            ui.add(widgets::elided_label(
+                ui,
+                RichText::new(account.last_place.as_ref().map_or_else(
+                    || aurora_i18n::tr!("login-accounts-place-after-visit"),
+                    |place| place.region.as_str(),
+                ))
+                .color(p.muted),
+                stage.controls.width(),
+            ));
+            ui.add_space(24.0);
+            let response = widgets::action_button_if(
+                ui,
+                p,
+                "login-2",
+                aurora_i18n::tr!("ui-login-log-in"),
+                ActionKind::Primary,
+                Vec2::new(stage.controls.width(), 54.0),
+                form.block_reason.is_none() && !form.busy,
+            );
+            login_action = response.rect;
+            connect = response.clicked();
+            // Keep the existing release/news information reachable in the
+            // right column instead of dropping it in the wide layout.
+            let remaining = stage.controls.bottom() - ui.cursor().top() - 12.0;
+            if remaining >= 130.0 {
+                ui.add_space(12.0);
+                super::news_panel(ui, p, icons, info, remaining);
+            }
+        });
+    if let Some((previous, account)) = edited {
+        let grid_changed = previous.0 != account.uri;
+        form.accounts[selected] = account.clone();
+        if grid_changed {
+            select(settings, form, selected);
+        } else {
+            account.apply(settings);
+        }
+        if std::env::var_os("AURORA_DEMO").is_none() {
+            crate::login_accounts::replace(&mut form.accounts, &previous, account);
+        }
+    }
+    if let Some(index) = choose {
+        if index == form.accounts.len() {
+            begin_adding(settings, form);
+        } else {
+            select(settings, form, index);
+            if form.accounts.len() > 3 {
+                centre(form, index, per_page);
+            }
+            form.selection_shown_for = Some(form.accounts[index].key());
+        }
+    }
+    if !form.editing && !form.managing && !form.show_info && !form.busy && !crate::ui::grids::is_open(ctx) && !egui::Popup::is_any_open(ctx)
+    {
+        if !ctx.egui_wants_keyboard_input() {
+            let direction = ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    1
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    -1
+                } else {
+                    0
+                }
+            });
+            if direction != 0 {
+                let next = (selected as isize + direction).rem_euclid(form.accounts.len() as isize) as usize;
+                select(settings, form, next);
+                if form.accounts.len() > 3 {
+                    centre(form, next, per_page);
+                }
+                form.selection_shown_for = Some(form.accounts[next].key());
+            }
+        }
+        if (enter || connect) && form.block_reason.is_none() {
+            form.pending_connect = Some(selected);
+            form.pending_since = Some(ctx.input(|i| i.time));
+        }
+    }
+    if let Some(index) = form.pending_connect.take() {
+        if form.accounts.get(index).is_some_and(|a| a.uri == settings.login_uri()) {
+            let now = ctx.input(|i| i.time);
+            if ctx.will_discard() || now - form.pending_since.unwrap_or(now) < 0.25 {
+                form.pending_connect = Some(index);
+            } else if form.block_reason.is_none() && (!form.password.is_empty() || form.stored.is_some()) {
+                let chosen = snapshot(
+                    ctx,
+                    egui::LayerId::new(egui::Order::Middle, Id::unique("host_hero")),
+                    hero,
+                    login_action,
+                );
+                form.transition = Some(derez::Transition::new(ctx, chosen, Vec::new()));
+                form.pending_since = None;
+            } else {
+                form.editing = true;
+            }
+        }
+    }
+    let chrome_action = super::chrome::footer(ctx, p, icons, info, false, form);
+    if !matches!(chrome_action, LoginAction::None) {
+        action = chrome_action;
+    }
+    if (form.editing || (form.busy && form.adding)) && super::credentials_form::dialog(ctx, p, icons, settings, form, progress) {
+        action = LoginAction::Login;
+    }
+    if form.managing {
+        super::manager::show(ctx, p, icons, settings, form);
+    }
+    action
+}
+
 /// "Add an account": an empty form over the cards, which returns to the
 /// selected card when cancelled.
 pub(super) fn begin_adding(settings: &mut Settings, form: &mut LoginForm) {
@@ -977,6 +1317,47 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn wide_stage_shows_selected_portrait_controls_and_account_strip() {
+        let ctx = Context::default();
+        let (mut settings, mut form) = fixture(2);
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut output = None;
+        for frame in 0..8 {
+            output = Some(super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    time: Some(frame as f64 / 30.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        &theme.palette(),
+                        &Icons::default(),
+                        None,
+                        &mut settings,
+                        &mut form,
+                        &LoginInfo::preview_release("0.3.0"),
+                        None,
+                    );
+                },
+            )));
+        }
+        let output = output.expect("wide frame");
+        let stage = super::super::layout::Layout::new(ctx.content_rect(), 2).host.expect("host");
+        let title = text_rect(&output, "synthetic-0").expect("selected identity");
+        assert!(stage.hero.contains(title.center()), "selected account must own the hero");
+        assert!(text_rect(&output, aurora_i18n::tr!("ui-login-grid")).is_some());
+        assert!(text_rect(&output, aurora_i18n::tr!("ui-login-start")).is_some());
+        assert!(
+            stage
+                .accounts
+                .contains(text_rect(&output, "synthetic-1").expect("account strip").center())
+        );
     }
 
     #[test]
@@ -1836,8 +2217,7 @@ mod tests {
     }
 
     #[test]
-    fn wide_login_restores_information_and_keeps_actions_near_growing_cards() {
-        let mut spacing = Vec::new();
+    fn wide_stage_and_short_window_keep_information_and_actions_visible() {
         for size in [Vec2::new(1600.0, 900.0), Vec2::new(2560.0, 1440.0), Vec2::new(1440.0, 620.0)] {
             let ctx = Context::default();
             let theme = crate::theme::Theme::default();
@@ -1876,6 +2256,25 @@ mod tests {
                 )));
             }
             let output = output.expect("synthetic frame");
+            let layout = super::super::layout::Layout::new(Rect::from_min_size(egui::Pos2::ZERO, size), 2);
+            if let Some(stage) = layout.host {
+                let selected = text_rect(&output, "synthetic-alpha").expect("selected identity");
+                assert!(stage.hero.contains(selected.center()));
+                assert!(
+                    stage
+                        .accounts
+                        .contains(text_rect(&output, "synthetic-beta").expect("account rail").center())
+                );
+                assert!(
+                    stage.controls.contains(
+                        text_rect(&output, aurora_i18n::tr!("ui-login-log-in"))
+                            .expect("login action")
+                            .center()
+                    )
+                );
+                assert!(text_rect(&output, aurora_i18n::tr!("ui-login-news")).is_some());
+                continue;
+            }
             for label in [
                 "Discord",
                 "GitHub",
@@ -1900,7 +2299,6 @@ mod tests {
             assert!(version.bottom() < area("login_news").top());
             let alpha = text_rect(&output, "synthetic-alpha").expect("first card");
             let beta = text_rect(&output, "synthetic-beta").expect("second card");
-            spacing.push(beta.left() - alpha.left());
             let layout = super::super::layout::Layout::new(Rect::from_min_size(egui::Pos2::ZERO, size), 2);
             assert!(
                 text_rect(&output, aurora_i18n::tr!("ui-login-news")).expect("news column").left()
@@ -1910,7 +2308,6 @@ mod tests {
             let add = text_rect(&output, aurora_i18n::tr!("login-accounts-add")).expect("add button");
             assert!(add.top() > connect.bottom() && add.top() - connect.bottom() < 100.0);
         }
-        assert!(spacing[1] > spacing[0] * 1.15 && spacing[1] <= spacing[0] * 1.25);
     }
 
     #[test]
