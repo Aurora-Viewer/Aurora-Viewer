@@ -17,7 +17,7 @@
 Vulpex puts combat information and tactical coordination inside the viewer. Confirmed kills can appear in an on-screen feed and a session journal. A tap can call out a location without leaving mouselook; a team can keep named positions in region maps and share them later. Combat mode is **off by default**, so the rest of the viewer remains available without the combat interface.
 
 > [!IMPORTANT]
-> Vulpex is not a finished or validated combat release. The interface and simulated events have offline demos and tests; simulator event delivery, the worn helper and two-resident sharing still need live-grid checks. Do not treat demo footage as evidence that those paths work on the grid.
+> Vulpex is a pre-release. Its combat paths have offline demos and tests, and simulator event delivery through the worn helper and two-resident sharing were checked on the live grid on 2026-12-04.
 
 ## What Vulpex adds
 
@@ -93,7 +93,7 @@ Vulpex inherits Aurora's Rust viewer and its inventory, conversations, places, b
 ## Project status
 
 - **Implemented for offline exploration:** combat UI, sample-event demos and tests for feedback, awards, pings and map tools.
-- **Still to validate on the live grid:** death attribution and delivery from the simulator through the worn helper, two-resident pings and acknowledgements, group membership, and marker transfers.
+- **Validated on the live grid (2026-12-04):** death attribution and delivery from the simulator through the worn helper, two-resident pings and acknowledgements, group membership, and marker transfers.
 - **Still in transition:** some executable, setup and repository documentation retains Aurora names while Vulpex is being separated and branded. The screenshots here show the current combat interface, not a fully rebranded release.
 
 For detailed scenarios and outstanding grid checks, see [Combat 2.0 testing](docs/TESTING.md#combat-20). Do not use this pre-release as a substitute for a validated viewer in a live event.
