@@ -36,8 +36,20 @@ const BITS: usize = 32;
 /// CONTROL_UP's bit.
 const UP_BIT: usize = control::UP_POS.trailing_zeros() as usize;
 /// The controls Aurora's bridge takes, all at once (bridge.lsl CONTROLS:
-/// CONTROL_FWD, BACK, LEFT, RIGHT, UP, DOWN).
-const BRIDGE_CONTROLS: u32 = control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG;
+/// CONTROL_FWD, BACK, LEFT, RIGHT, UP, DOWN), as the simulator reports them
+/// in ScriptControlChange: each horizontal LSL control comes with its nudge
+/// flag (FWD = AT_POS | NUDGE_AT_POS…), Up and Down without one. Seen on the
+/// grid on 2026-12-03 as 0x78003f, for the pass-on hold and the capture alike.
+const BRIDGE_CONTROLS: u32 = control::AT_POS
+    | control::AT_NEG
+    | control::LEFT_POS
+    | control::LEFT_NEG
+    | control::UP_POS
+    | control::UP_NEG
+    | control::NUDGE_AT_POS
+    | control::NUDGE_AT_NEG
+    | control::NUDGE_LEFT_POS
+    | control::NUDGE_LEFT_NEG;
 
 /// How many scripts hold each control bit, taken outright or passed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +368,27 @@ mod tests {
     const BRIDGE: u32 = BRIDGE_CONTROLS;
     /// Another script's outright hold of Up (a vehicle's controls).
     const VEHICLE: u32 = control::AT_POS | control::AT_NEG | control::UP_POS | control::UP_NEG | control::YAW_POS | control::YAW_NEG;
+
+    /// The simulator's mask for the bridge's controls, as logged on the grid
+    /// (2026-12-03): the capture arrives as one message that releases the
+    /// pass-on hold and takes the same mask outright.
+    #[test]
+    fn the_bridge_s_capture_as_the_simulator_sends_it_is_recognised() {
+        assert_eq!(BRIDGE, 0x0078_003f);
+        let mut c = ScriptControls::default();
+        c.apply(true, 0x0078_003f, true); // the bridge's hold at attach
+        assert!(!c.up_grabbed());
+        c.set_own_capture(true);
+        c.apply(false, 0x0078_003f, true);
+        c.apply(true, 0x0078_003f, false);
+        assert!(c.up_grabbed(), "Firestorm's upGrabbed sees it");
+        assert!(!c.up_grabbed_by_scripts(true), "but it is the bridge's own");
+        // the capture ends the same way back
+        c.set_own_capture(false);
+        c.apply(false, 0x0078_003f, false);
+        c.apply(true, 0x0078_003f, true);
+        assert!(!c.up_grabbed() && !c.up_grabbed_by_scripts(true));
+    }
 
     /// The bridge's take alone: its hold is left out while its capture is
     /// confirmed, and only then.
