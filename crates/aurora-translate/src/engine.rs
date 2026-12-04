@@ -139,9 +139,24 @@ pub const QWEN3_CONTEXT: u32 = 4096;
 /// - `qwen3.context_length` at most [`QWEN3_CONTEXT`].
 fn prepare_qwen3(metadata: &mut HashMap<String, Value>) -> usize {
     metadata.insert("general.dtype".to_owned(), Value::U32(0));
-    let declared = metadata.get("qwen3.context_length").and_then(|v| v.to_u64().ok());
+    cap_context(metadata, "qwen3.context_length")
+}
+
+/// Sets the `qwen2.context_length` `quantized_qwen2::ModelWeights::from_gguf`
+/// reads (its rotary tables are F32 already), and returns the positions the
+/// model is loaded for: the same bound as Qwen3's. A GGUF that declares none
+/// (candle refuses it) is loaded for [`QWEN3_CONTEXT`] positions.
+fn prepare_qwen2(metadata: &mut HashMap<String, Value>) -> usize {
+    cap_context(metadata, "qwen2.context_length")
+}
+
+/// Writes `key` as the GGUF's context, at most [`QWEN3_CONTEXT`] and that
+/// many when it has none, as a U32 (candle's `to_u32` takes no other type),
+/// and returns it.
+fn cap_context(metadata: &mut HashMap<String, Value>, key: &str) -> usize {
+    let declared = metadata.get(key).and_then(|v| v.to_u64().ok());
     let context = declared.map_or(QWEN3_CONTEXT, |n| n.min(u64::from(QWEN3_CONTEXT)) as u32);
-    metadata.insert("qwen3.context_length".to_owned(), Value::U32(context));
+    metadata.insert(key.to_owned(), Value::U32(context));
     context as usize
 }
 
@@ -477,9 +492,9 @@ impl Engine {
         // (another family: its loader here, its template in prompt.rs)
         let (model, context) = match architecture {
             Architecture::Qwen2 => {
-                let context = content.metadata.get("qwen2.context_length").and_then(|v| v.to_u64().ok());
+                let context = prepare_qwen2(&mut content.metadata);
                 let model = quantized_qwen2::ModelWeights::from_gguf(content, &mut file, &device)?;
-                (Model::Qwen2(model), context.unwrap_or(0) as usize)
+                (Model::Qwen2(model), context)
             }
             Architecture::Qwen3 => {
                 let context = prepare_qwen3(&mut content.metadata);
@@ -885,6 +900,22 @@ mod tests {
         let mut metadata = HashMap::from([("qwen3.context_length".to_owned(), Value::U64(2048))]);
         assert_eq!(prepare_qwen3(&mut metadata), 2048);
         assert_eq!(metadata["qwen3.context_length"].to_u32().ok(), Some(2048));
+    }
+
+    #[test]
+    fn qwen2_without_a_context_length_loads_for_a_chat_line() {
+        // none declared: the Qwen3 bound, written for candle (no room of 0)
+        let mut metadata = HashMap::new();
+        assert_eq!(prepare_qwen2(&mut metadata), QWEN3_CONTEXT as usize);
+        assert_eq!(metadata["qwen2.context_length"].to_u32().ok(), Some(QWEN3_CONTEXT));
+
+        // Qwen2.5's 32768 is capped; a smaller one stays, written as U32
+        let mut metadata = HashMap::from([("qwen2.context_length".to_owned(), Value::U32(32_768))]);
+        assert_eq!(prepare_qwen2(&mut metadata), QWEN3_CONTEXT as usize);
+        let mut metadata = HashMap::from([("qwen2.context_length".to_owned(), Value::U64(2048))]);
+        assert_eq!(prepare_qwen2(&mut metadata), 2048);
+        assert_eq!(metadata["qwen2.context_length"].to_u32().ok(), Some(2048));
+        assert!(!metadata.contains_key("general.dtype"), "Qwen2's tables are F32 already");
     }
 
     fn tokens(list: &[(u32, &str)]) -> Vec<(u32, String)> {
