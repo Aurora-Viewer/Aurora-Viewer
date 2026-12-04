@@ -3708,8 +3708,6 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             .and_then(|id| st.translations.conversations.get(&id))
             .is_none_or(|c| c.mode != crate::translate::ConversationMode::Never)
             .then_some(&st.translations),
-        #[cfg(not(feature = "translate"))]
-        translations: None,
     };
     let wash = find::wash(p);
     let current = search.find.as_ref().and_then(|f| f.current_line(view));
@@ -3922,7 +3920,7 @@ pub(crate) struct LineEnv<'a> {
     /// The lines' local translations, drawn under them in the conversations
     /// (`translation.rs`); None in the History window and the on-screen
     /// chat.
-    #[cfg_attr(not(feature = "translate"), allow(dead_code))]
+    #[cfg(feature = "translate")]
     pub translations: Option<&'a translation::Translations>,
 }
 
@@ -9017,6 +9015,7 @@ mod tests {
                         bubbles: (renderer == 2).then_some(true),
                         previews: None,
                         moderators: None,
+                        #[cfg(feature = "translate")]
                         translations: None,
                     };
                     let look = view::Look {
