@@ -165,6 +165,16 @@ ui-options-dlss-install-intro-windows = DLSS is made by NVIDIA and is not part o
 
 ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 118 MB) and builds its library with g++. Please read and accept NVIDIA's licence first:
 
+ui-options-translate-model-hint-families = A Hy-MT3, Gemma 3 / TranslateGemma, Qwen2.5, Qwen3 Instruct (GGUF), or NLLB-200 (safetensors) model: download one of the specialised models offered, or choose a file with its tokenizer.json beside it when needed.
+
+ui-options-translate-model-hy-mt3-1-8b = Open-source specialised translation model (Apache-2.0, 102 languages): small download (~1.3 GB), fast on CPU, tuned for chat.
+
+ui-options-translate-model-hy-mt3-1-8b-q8 = Open-source specialised translation model in 8-bit precision (Apache-2.0, 102 languages): higher accuracy (~1.8 GB), still fast on CPU.
+
+ui-options-translate-model-hy-mt3-7b = Open-source 7B specialised translation model (Apache-2.0, 102 languages): highest global translation quality (~4.9 GB, slower and higher RAM on CPU).
+
+ui-options-translate-license-fetching = Fetching licence text…
+
 ui-options-colored-sky-ambient = Coloured sky ambient
 
 ui-options-colored-sky-ambient-help = Lights with the sky's ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer
@@ -371,6 +381,8 @@ ui-options-screen-indirect-light-help = Light bounced by the surfaces around (a 
 ui-inventory-controls-favorites-tab = Favourites tab
 
 ui-chat-blocked-show = Lines from residents you blocked: Show puts them here, greyed.
+
+ui-chat-translate-offer = Chat is translated on this PC by a language model, which does not come with the viewer. Choose one of the specialised translation models (for example, { $name } at { $size } MB), downloaded once from Hugging Face and kept on this computer.
 
 common-customize = Customise
 
