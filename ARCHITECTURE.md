@@ -3243,12 +3243,16 @@ deformer (one tiny triangle per joint) with `import_mesh::encode`, reads its
 skin back with the mesh decoder for the preview and builds the regular mesh
 upload request; `save.rs` is the save's state machine (folders Aurora ›
 Appearance › Body Deformers, fee query, the user's yes, upload, wear with
-ATTACHMENT_ADD, then our previous deformer off, then the shape);
-`store.rs` the per-account record (`<account>/advanced_deformation.json`);
-`conflicts.rs` other worn meshes overriding the same joints (and the log line
-describing them); `session.rs` the open Studio's state and undo (numbered
-from `studio::next_step`, like the shape's `History`: Revert and a loaded draft
-give both histories the same step, so one undo takes both back); `demo_body.rs`
+ATTACHMENT_ADD, then our previous deformer off, then the shape) and the
+shape's rights it asks (`shape_permission`: modify on the worn shape);
+`store.rs` the per-account record (`<account>/advanced_deformation.json`),
+never trusted alone (`Store::verified`: the item's creator must be the
+agent); `conflicts.rs` the joints other worn meshes override or are bound to
+(their identities only, never their offsets); `session.rs` the open Studio's
+state and undo (numbered from `studio::next_step`, like the shape's
+`History`: Revert and a loaded draft give both histories the same step, so
+one undo takes both back), the start of a save (`begin_save`, the rights
+asked first) and the fee's answer (`answer_fee`, asked again); `demo_body.rs`
 the demo's stand-in Fitted Mesh body with a Bento head. The preview goes through
 `World::preview_deformation` into `Scene::skeleton_of`, standing in for our
 worn Aurora deformers. `app/deform.rs` drives it and the demo

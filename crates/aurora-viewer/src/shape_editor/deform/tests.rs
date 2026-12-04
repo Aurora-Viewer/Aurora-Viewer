@@ -28,6 +28,9 @@ use std::{
 };
 use uuid::Uuid;
 
+/// The account of the tests.
+const AGENT: Uuid = Uuid::from_u128(0xA6E1);
+
 fn rig() -> Arc<Rig> {
     static LIB: OnceLock<AvatarLibrary> = OnceLock::new();
     LIB.get_or_init(AvatarLibrary::load).rig.clone()
@@ -413,6 +416,7 @@ fn deformer(item: u128, fingerprint: &str) -> Deformer {
         config_version: 1,
         created: 0,
         cost: 10,
+        uploader: Uuid::nil(),
     }
 }
 
@@ -442,11 +446,11 @@ fn the_plan_uploads_only_when_no_deformer_has_these_overrides() {
     // nothing made yet: upload
     assert!(matches!(save::plan(&inputs(&store, &[], "aa", false, &all)), Plan::Upload { .. }));
     // the worn one already matches: nothing but the shape
-    store.record(deformer(1, "aa"));
+    store.record(deformer(1, "aa"), AGENT);
     let worn = [Uuid::from_u128(1)];
     assert_eq!(save::plan(&inputs(&store, &worn, "aa", false, &all)), Plan::ShapeOnly);
     // an earlier deformer matches: reuse it, the worn one comes off
-    store.record(deformer(2, "bb"));
+    store.record(deformer(2, "bb"), AGENT);
     assert_eq!(
         save::plan(&inputs(&store, &worn, "bb", false, &all)),
         Plan::Reuse {
@@ -762,7 +766,7 @@ fn the_record_round_trips_and_drops_unknown_sliders() {
         ..Default::default()
     };
     store.values.insert(Uuid::from_u128(5), values(&[("shoulder_width", 40.0)]));
-    store.record(deformer(1, "aa"));
+    store.record(deformer(1, "aa"), AGENT);
     store.save(&path);
     let back = Store::load(&path);
     assert_eq!(back, store);
@@ -860,25 +864,6 @@ fn fitted_sliders_move_only_collision_volumes_and_fullness_goes_both_ways() {
     }
 }
 
-#[test]
-fn a_foreign_deformer_is_described_for_the_log() {
-    let rig = rig();
-    let base = Base {
-        local_pos: &rig.local_pos,
-        scale: &rig.scale,
-    };
-    let other = resolve(&rig, &values(&[("belly_size", 60.0)]));
-    let other = mesh::model(&rig, &other).expect("model");
-    let skin = mesh::read_skin(&mesh::local_asset(&other).expect("a")).expect("s");
-    let line = conflicts::describe(&rig, &base, &skin).expect("a line");
-    assert!(line.starts_with("3 joints moved"), "{line}");
-    assert!(line.contains("BELLY (+74.9"), "{line}");
-    assert!(line.contains("closest Advanced values: belly_"), "{line}");
-    let empty = resolve(&rig, &values(&[("shoulder_width", 40.0)]));
-    let empty = mesh::read_skin(&mesh::local_asset(&mesh::model(&rig, &empty).expect("m")).expect("a")).expect("s");
-    assert!(!conflicts::describe(&rig, &base, &empty).expect("collars").contains("BELLY"));
-}
-
 /// A body rigged to the main bones only (no collision volumes, no face
 /// bones, like a classic mesh body): the Fitted Mesh and face sliders are
 /// greyed out, those that move its bones are not.
@@ -963,4 +948,459 @@ fn joints_held_by_the_body_move_a_free_bone_above_on_both_sides() {
         engine::resolve_avoiding(&rig, &base, &arm, &cv_taken),
         engine::resolve(&rig, &base, &arm)
     );
+}
+
+// ------------------------------------------------- creator and permissions
+
+/// Someone else: another creator, another account on the same PC.
+const OTHER: Uuid = Uuid::from_u128(0x0B0B);
+/// The shape item `deformer()` records its deformers for.
+const SHAPE: Uuid = Uuid::from_u128(5);
+
+/// A deformer's inventory item: the mesh object `creator` made, `owner` holds.
+fn deformer_item(item: u128, creator: Uuid, owner: Uuid) -> InvItem {
+    InvItem {
+        id: Uuid::from_u128(item),
+        asset_id: Uuid::from_u128(item + 1000),
+        name: "Aurora Body Deformer – Test".into(),
+        asset_type: 6,
+        inv_type: 6,
+        creator,
+        owner,
+        owner_mask: crate::world::inventory::actions::FULL,
+        ..Default::default()
+    }
+}
+
+/// The shape item `SHAPE`, made by someone else, held by `owner`.
+fn shape_item(owner: Uuid, owner_mask: u32, everyone_mask: u32, group_owned: bool) -> InvItem {
+    InvItem {
+        id: SHAPE,
+        asset_id: Uuid::from_u128(0x5A5E),
+        name: "Shape".into(),
+        asset_type: 13,
+        inv_type: 18,
+        flags: 0,
+        creator: OTHER,
+        owner,
+        owner_mask,
+        everyone_mask,
+        group_owned,
+        group_id: if group_owned { Uuid::from_u128(0x6E0) } else { Uuid::nil() },
+        ..Default::default()
+    }
+}
+
+/// A world where our avatar (the demo's) wears the objects of the items
+/// `worn` and, linked in the Current Outfit, `shape`; `items` are in the
+/// inventory too.
+fn wearing(worn: &[Uuid], shape: Option<&InvItem>, items: Vec<InvItem>) -> crate::world::World {
+    use crate::world::inventory::{FetchState, Folder};
+    use aurora_net::{NetEvent, inventory::InvFolder};
+    static LIB: OnceLock<Arc<AvatarLibrary>> = OnceLock::new();
+    let mut world = crate::world::World::new(LIB.get_or_init(|| Arc::new(AvatarLibrary::load())).clone());
+    let me = crate::demo::DEMO_AGENT;
+    world.agent_id = me;
+    let (handle, avatar) = crate::demo::events()
+        .into_iter()
+        .find_map(|ev| match ev {
+            NetEvent::ObjectUpdates { handle, objects } => objects.into_iter().find(|o| o.full_id == me).map(|o| (handle, o)),
+            _ => None,
+        })
+        .expect("the demo has our avatar");
+    world.objects.upsert(handle, avatar.clone());
+    for (n, item) in worn.iter().enumerate() {
+        let mut o = avatar.clone();
+        o.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        o.local_id = avatar.local_id + 1 + n as u32;
+        o.full_id = Uuid::from_u128(0xA770 + n as u128);
+        o.parent_id = avatar.local_id;
+        o.state = 0x20;
+        o.name_values = format!("AttachItemID STRING RW SV {item}");
+        world.objects.upsert(handle, o);
+    }
+    let (root, cof, link) = (Uuid::from_u128(0x700), Uuid::from_u128(0x701), Uuid::from_u128(0x702));
+    world.inventory.root = root;
+    let folder = |id, parent, name: &str, type_default, children, items| Folder {
+        info: InvFolder {
+            id,
+            parent,
+            name: name.into(),
+            type_default,
+            version: 1,
+            ..Default::default()
+        },
+        children,
+        items,
+        state: FetchState::Fetched,
+        library: false,
+    };
+    let links = shape.map(|_| vec![link]).unwrap_or_default();
+    world
+        .inventory
+        .folders
+        .insert(root, folder(root, Uuid::nil(), "My Inventory", 8, vec![cof], Vec::new()));
+    world.inventory.folders.insert(
+        cof,
+        folder(
+            cof,
+            root,
+            "Current Outfit",
+            crate::world::outfit::FT_CURRENT_OUTFIT,
+            Vec::new(),
+            links,
+        ),
+    );
+    if let Some(shape) = shape {
+        world.inventory.items.insert(
+            link,
+            InvItem {
+                id: link,
+                parent: cof,
+                asset_type: 24,
+                inv_type: 18,
+                asset_id: shape.id,
+                ..Default::default()
+            },
+        );
+        world.inventory.items.insert(shape.id, shape.clone());
+    }
+    for item in items {
+        world.inventory.items.insert(item.id, item);
+    }
+    world
+}
+
+/// The record alone never makes a deformer ours: its inventory item must
+/// name this account as its creator, and the record must say this account
+/// uploaded it. Anything not known refuses.
+#[test]
+fn only_a_deformer_this_account_uploaded_and_created_is_ours() {
+    let mut store = Store::default();
+    store.record(deformer(1, "aa"), AGENT);
+    let mine = deformer_item(1, AGENT, AGENT);
+    assert!(store.verified(Some(&mine), AGENT));
+    // the record names it, but another creator made it: bought, given,
+    // passed on, or a record edited by hand
+    assert!(!store.verified(Some(&deformer_item(1, OTHER, AGENT)), AGENT));
+    // creator not known
+    assert!(!store.verified(Some(&deformer_item(1, Uuid::nil(), AGENT)), AGENT));
+    // no inventory item, no account
+    assert!(!store.verified(None, AGENT));
+    assert!(!store.verified(Some(&mine), Uuid::nil()));
+    // our creation, but no record of its upload
+    assert!(!store.verified(Some(&deformer_item(2, AGENT, AGENT)), AGENT));
+    // a record another account of this PC wrote
+    let mut theirs = Store::default();
+    theirs.record(deformer(1, "aa"), OTHER);
+    assert!(!theirs.verified(Some(&mine), AGENT));
+    // logged in as that other account, our deformer is not theirs either
+    assert!(!store.verified(Some(&deformer_item(1, AGENT, OTHER)), OTHER));
+}
+
+/// A record of an earlier version (no uploader) and a record file edited to
+/// claim someone else's deformer verify nothing.
+#[test]
+fn a_record_without_its_uploader_or_edited_by_hand_verifies_nothing() {
+    let dir = std::env::temp_dir().join(format!("aurora-deform-{}", Uuid::new_v4()));
+    let path = dir.join(super::store::FILE);
+    let mut store = Store::default();
+    store.record(deformer(1, "aa"), AGENT);
+    store.save(&path);
+    let edit = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+        let text = std::fs::read_to_string(&path).expect("file");
+        let mut json: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for d in json["deformers"].as_array_mut().expect("deformers") {
+            change(d.as_object_mut().expect("a deformer"));
+        }
+        std::fs::write(&path, serde_json::to_string(&json).expect("json")).expect("write");
+        Store::load(&path)
+    };
+    let older = edit(&|d| {
+        d.remove("uploader");
+    });
+    assert_eq!(older.deformers.len(), 1);
+    assert!(older.deformers[0].uploader.is_nil());
+    assert!(!older.verified(Some(&deformer_item(1, AGENT, AGENT)), AGENT));
+    // the record made to name a foreign deformer: its creator says no
+    let forged = edit(&|d| {
+        d.insert("item".into(), serde_json::json!(Uuid::from_u128(7)));
+        d.insert("uploader".into(), serde_json::json!(AGENT));
+    });
+    assert_eq!(forged.deformers[0].item, Uuid::from_u128(7));
+    assert!(!forged.verified(Some(&deformer_item(7, OTHER, AGENT)), AGENT));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Worn deformers: only those this account made count as ours (to read
+/// back, reuse or take off), and only they are read back into the sliders:
+/// another creator's mesh is not even read.
+#[test]
+fn a_worn_deformer_is_read_back_only_when_this_account_made_it() {
+    let me = crate::demo::DEMO_AGENT;
+    let rig = rig();
+    let r = resolve(&rig, &values(&[("shoulder_width", 40.0)]));
+    let skin = Arc::new(mesh::read_skin(&mesh::local_asset(&mesh::model(&rig, &r).expect("model")).expect("asset")).expect("skin"));
+    let item = Uuid::from_u128(1);
+    let cases = [
+        ("made by this account", deformer_item(1, me, me), true),
+        ("another creator", deformer_item(1, OTHER, me), false),
+        ("creator not known", deformer_item(1, Uuid::nil(), me), false),
+    ];
+    for (case, inv_item, ours) in cases {
+        let world = wearing(&[item], None, vec![inv_item]);
+        let mut session = Session::default();
+        session.store.record(deformer(1, "aa"), me);
+        let read = std::cell::Cell::new(false);
+        let recovered = session.recover_worn(&world, |_| {
+            read.set(true);
+            Some(skin.clone())
+        });
+        assert_eq!(recovered.is_some(), ours, "{case}");
+        assert_eq!(read.get(), ours, "{case}: the mesh read");
+        assert_eq!(session.worn_ours(&world), if ours { vec![item] } else { Vec::new() }, "{case}");
+        // what open() restores: the recovered values, or nothing
+        session.open(SHAPE, || recovered.clone());
+        assert_eq!(session.values.is_neutral(), !ours, "{case}");
+    }
+    // ours, but no record of its upload on this PC: refused
+    let world = wearing(&[item], None, vec![deformer_item(1, me, me)]);
+    let session = Session::default();
+    assert!(session.recover_worn(&world, |_| panic!("the mesh is not read")).is_none());
+    assert!(session.worn_ours(&world).is_empty());
+}
+
+/// The save's own check: the shape being saved must be the worn shape and
+/// grant this account modify, whatever the interface showed. Copy alone,
+/// someone else's, a group's or a Library shape refuse; anything unknown
+/// refuses.
+#[test]
+fn the_save_needs_modify_on_the_worn_shape() {
+    use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER};
+    use save::Refusal::{NoModify, NotWorn, Unknown};
+    let me = crate::demo::DEMO_AGENT;
+    let library = Uuid::from_u128(0x11B);
+    let cases = [
+        ("own, full", shape_item(me, FULL, 0, false), Ok(())),
+        ("own, modify only", shape_item(me, MODIFY, 0, false), Ok(())),
+        ("own, copy only", shape_item(me, COPY, 0, false), Err(NoModify)),
+        ("own, copy and transfer", shape_item(me, COPY | TRANSFER, 0, false), Err(NoModify)),
+        ("own, transfer only", shape_item(me, TRANSFER, 0, false), Err(NoModify)),
+        ("own, no rights", shape_item(me, 0, 0, false), Err(NoModify)),
+        ("group-owned", shape_item(Uuid::from_u128(0x6E0), FULL, COPY, true), Err(NoModify)),
+        ("someone else's", shape_item(OTHER, FULL, COPY, false), Err(NoModify)),
+        ("Library", shape_item(library, FULL, COPY | TRANSFER, false), Err(NoModify)),
+    ];
+    let mut session = Session::default();
+    session.open(SHAPE, || None);
+    for (case, shape, expected) in cases {
+        let world = wearing(&[], Some(&shape), Vec::new());
+        assert_eq!(session.save_permission(&world, Some(SHAPE)), expected, "{case}");
+        assert_eq!(
+            save::shape_permission(world.inventory.items.get(&SHAPE), me, Some(SHAPE)),
+            expected,
+            "{case}"
+        );
+    }
+    let mine = shape_item(me, FULL, 0, false);
+    // in the inventory but not worn
+    let world = wearing(&[], None, vec![mine.clone()]);
+    assert_eq!(session.save_permission(&world, Some(SHAPE)), Err(NotWorn));
+    // not in the inventory: its rights are not known
+    let world = wearing(&[], None, Vec::new());
+    assert_eq!(session.save_permission(&world, Some(SHAPE)), Err(Unknown));
+    // the Studio edits another shape than the values belong to, or none
+    let mut world = wearing(&[], Some(&mine), Vec::new());
+    assert_eq!(session.save_permission(&world, Some(Uuid::from_u128(6))), Err(Unknown));
+    assert_eq!(session.save_permission(&world, None), Err(Unknown));
+    assert_eq!(session.save_permission(&world, Some(SHAPE)), Ok(()));
+    // values restored or recovered change nothing: the shape decides
+    session.values.set("arm_length", 0, 90.0, true);
+    let no_modify = wearing(&[], Some(&shape_item(me, COPY, 0, false)), Vec::new());
+    assert_eq!(session.save_permission(&no_modify, Some(SHAPE)), Err(NoModify));
+    // no account (before the login)
+    world.agent_id = Uuid::nil();
+    assert_eq!(session.save_permission(&world, Some(SHAPE)), Err(Unknown));
+}
+
+/// Another creator's mesh gives which joints it binds or moves, never how
+/// far: what the warnings and the greyed-out sliders need.
+#[test]
+fn a_foreign_mesh_gives_joints_only() {
+    let rig = rig();
+    let other = resolve(&rig, &values(&[("belly_size", 60.0)]));
+    let skin = mesh::read_skin(&mesh::local_asset(&mesh::model(&rig, &other).expect("model")).expect("asset")).expect("skin");
+    let joints = mesh::overridden_joints(&rig, &skin);
+    let expected: Vec<usize> = mesh::overrides_of(&rig, &skin).into_iter().map(|(j, _)| j).collect();
+    assert_eq!(joints, expected);
+    assert!(!joints.is_empty());
+    assert!(joints.iter().all(|j| *j < rig.local_pos.len()));
+    // the joints it moves are taken away from our own sliders' overrides
+    let mine = resolve(&rig, &values(&[("belly_size", 30.0), ("shoulder_width", 40.0)]));
+    let others = [(Uuid::from_u128(9), Arc::new(skin))];
+    let shared = conflicts::shared_joints(&rig, &mine.joints, &others);
+    assert!(!shared.is_empty());
+    assert!(shared.iter().all(|j| joints.contains(j)));
+    let mut sorted = joints.clone();
+    sorted.sort_unstable();
+    assert_eq!(conflicts::taken_joints(&rig, &others), sorted);
+}
+
+// ------------------------------------------- the save, as the app runs it
+
+/// A session open on `SHAPE` with an Advanced value set, unlocked and on:
+/// what the Studio holds when Save is pressed.
+fn edited_session() -> Session {
+    let mut session = Session::default();
+    session.store.unlocked = true;
+    session.open(SHAPE, || None);
+    session.enabled = true;
+    session.values.set("arm_length", 0, 30.0, true);
+    session
+}
+
+/// What `deform_save` hands the app, Save (`None`) or Save As (a name).
+fn press_save(session: &mut Session, world: &crate::world::World, name: Option<&str>) -> Option<Vec<Out>> {
+    match session.begin_save(world, Some(SHAPE), name.map(String::from), 38) {
+        super::session::Begin::Regular => None,
+        super::session::Begin::Handled(outs) => Some(outs),
+    }
+}
+
+/// Whether any output asks the server for a fee or an upload, or wears or
+/// takes something off.
+fn reaches_the_grid(outs: &[Out]) -> bool {
+    outs.iter().any(|o| match o {
+        Out::Send(NetCommand::QuoteMesh { .. } | NetCommand::UploadMesh { .. }) => true,
+        Out::Send(_) => false,
+        Out::Wear(_) | Out::Detach(_) | Out::Record(_) => true,
+        _ => false,
+    })
+}
+
+/// Answers the saver's folder and fee requests until it waits for the
+/// user's answer to the fee.
+fn drive_to_fee(saver: &mut Saver, mut outs: Vec<Out>) {
+    for depth in 0..3 {
+        let commands = sent(&outs);
+        let Some(NetCommand::EditInventory { request, change }) = commands.first() else {
+            panic!("folder {depth}: {outs:?}");
+        };
+        let aurora_net::inventory::operations::Operation::Folder { id, .. } = &change.operations[0] else {
+            panic!("a folder");
+        };
+        let (request, id) = (*request, *id);
+        outs = saver
+            .folder_created(request, &reply(Some((id, Uuid::from_u128(200 + depth as u128)))))
+            .expect("ours");
+    }
+    let commands = sent(&outs);
+    let Some(NetCommand::QuoteMesh { request, .. }) = commands.first() else {
+        panic!("quote: {outs:?}");
+    };
+    let request = *request;
+    let quote = Quote {
+        token: Uuid::from_u128(300),
+        cost: 12,
+        data: aurora_llsd::Llsd::new_map(),
+    };
+    assert!(saver.quoted(request, Ok(quote)).expect("ours").is_empty());
+    assert_eq!(saver.fee(), Some(12));
+}
+
+/// Save and Save As on a shape without modify: refused by the save itself,
+/// with a message, and nothing at all is sent; with modify, the same press
+/// starts the deformer's steps.
+#[test]
+fn save_and_save_as_without_modify_send_nothing() {
+    use crate::world::inventory::actions::{COPY, FULL, TRANSFER};
+    let me = crate::demo::DEMO_AGENT;
+    for rights in [COPY, COPY | TRANSFER, 0] {
+        let world = wearing(&[], Some(&shape_item(me, rights, 0, false)), Vec::new());
+        for name in [None, Some("Copy of my shape")] {
+            let mut session = edited_session();
+            let outs = press_save(&mut session, &world, name).expect("the deformer's save, refused");
+            assert!(outs.is_empty(), "{rights:#x} {name:?}: {outs:?}");
+            assert!(!session.saver.busy());
+            assert!(session.pending.is_none() && session.save_as.is_none());
+            let (text, error) = session.status.clone().expect("a message");
+            assert!(error, "{text}");
+            assert_eq!(text, aurora_i18n::tr!("shape-deform-error-no-modify"));
+        }
+    }
+    // values restored from the record (not edited now) change nothing
+    let world = wearing(&[], Some(&shape_item(me, COPY, 0, false)), Vec::new());
+    let mut session = Session::default();
+    session.store.unlocked = true;
+    session.store.enabled = true;
+    session.store.values.insert(SHAPE, values(&[("arm_length", 30.0)]));
+    session.open(SHAPE, || None);
+    assert!(!session.dirty());
+    let outs = press_save(&mut session, &world, None).expect("refused");
+    assert!(outs.is_empty() && !session.saver.busy());
+    // not worn, or another shape than the values': refused the same way
+    let elsewhere = wearing(&[], None, vec![shape_item(me, FULL, 0, false)]);
+    let mut session = edited_session();
+    assert!(press_save(&mut session, &elsewhere, None).expect("refused").is_empty());
+    let mut session = edited_session();
+    let world = wearing(&[], Some(&shape_item(me, FULL, 0, false)), Vec::new());
+    let other = session.begin_save(&world, Some(Uuid::from_u128(6)), None, 38);
+    assert!(
+        matches!(other, super::session::Begin::Handled(ref outs) if outs.is_empty()),
+        "{other:?}"
+    );
+    // with modify: the same press starts the save (its first folder)
+    for name in [None, Some("Copy of my shape")] {
+        let mut session = edited_session();
+        let outs = press_save(&mut session, &world, name).expect("the deformer's save");
+        assert!(matches!(sent(&outs).first(), Some(NetCommand::EditInventory { .. })), "{outs:?}");
+        assert!(session.saver.busy());
+    }
+}
+
+/// The rights asked again when the fee is accepted: the shape's rights
+/// lowered, the shape taken off or another shape put on while the dialog is
+/// shown turn Upload into Cancel; the fee offer is released and nothing is
+/// uploaded.
+#[test]
+fn a_change_while_the_fee_is_shown_uploads_nothing() {
+    use super::session::FeeAnswer;
+    use crate::world::inventory::actions::{COPY, FULL};
+    let me = crate::demo::DEMO_AGENT;
+    let link = Uuid::from_u128(0x702);
+    let changes: [(&str, &dyn Fn(&mut crate::world::World)); 3] = [
+        ("rights lowered", &|w| {
+            w.inventory.items.get_mut(&SHAPE).expect("shape").owner_mask = COPY;
+        }),
+        ("taken off", &|w| {
+            w.inventory.items.remove(&link);
+        }),
+        ("another shape put on", &|w| {
+            let mut other = shape_item(me, FULL, 0, false);
+            other.id = Uuid::from_u128(0x5B);
+            w.inventory.items.get_mut(&link).expect("link").asset_id = other.id;
+            w.inventory.items.insert(other.id, other);
+        }),
+    ];
+    for (case, change) in changes {
+        let mut world = wearing(&[], Some(&shape_item(me, FULL, 0, false)), Vec::new());
+        let mut session = edited_session();
+        let outs = press_save(&mut session, &world, None).expect("started");
+        drive_to_fee(&mut session.saver, outs);
+        change(&mut world);
+        let (answer, outs) = session.answer_fee(&world, Some(SHAPE), FeeAnswer::Upload);
+        assert_eq!(answer, FeeAnswer::Cancel, "{case}");
+        assert!(!reaches_the_grid(&outs), "{case}: {outs:?}");
+        assert!(sent(&outs).iter().any(|c| matches!(c, NetCommand::DiscardMeshQuote(_))), "{case}");
+        assert!(!session.saver.busy(), "{case}");
+        assert!(session.status.as_ref().is_some_and(|(_, error)| *error), "{case}");
+    }
+    // nothing changed: the upload goes
+    let world = wearing(&[], Some(&shape_item(me, FULL, 0, false)), Vec::new());
+    let mut session = edited_session();
+    let outs = press_save(&mut session, &world, None).expect("started");
+    drive_to_fee(&mut session.saver, outs);
+    let (answer, outs) = session.answer_fee(&world, Some(SHAPE), FeeAnswer::Upload);
+    assert_eq!(answer, FeeAnswer::Upload);
+    assert!(sent(&outs).iter().any(|c| matches!(c, NetCommand::UploadMesh { .. })));
 }

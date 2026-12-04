@@ -5,8 +5,12 @@
 //! the fingerprint of its overrides and the configuration it came from.
 //!
 //! The record is local: a viewer may not hide data of its own in items,
-//! names or assets (AGENTS.md section 2). On another PC the values come
-//! back from the worn deformer's own overrides (`engine::recover`).
+//! names or assets (AGENTS.md section 2). When the record has no values for
+//! the shape, they come back from the worn deformer's own overrides
+//! (`engine::recover`), and only from a deformer this account made: the
+//! record is a file anyone can edit, so it is never trusted alone
+//! (`Store::verified`), and a PC without the record of the upload recovers
+//! nothing.
 
 use super::Values;
 use serde::{Deserialize, Serialize};
@@ -33,6 +37,10 @@ pub struct Deformer {
     /// L$ paid, as the upload's receipt says.
     #[serde(default)]
     pub cost: i32,
+    /// The account that uploaded it. A record without one (an older file)
+    /// is never verified: its deformer is not recovered nor taken off.
+    #[serde(default)]
+    pub uploader: Uuid,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,7 +124,8 @@ impl Store {
         self.deformers.iter().find(|d| d.item == *item)
     }
 
-    /// The deformers with these overrides whose item still exists.
+    /// The deformers with these overrides whose item still exists (`exists`
+    /// is asked for a verified item of this account: `Store::verified`).
     pub fn reusable<'a>(&'a self, fingerprint: &'a str, exists: impl Fn(&Uuid) -> bool + 'a) -> Option<&'a Deformer> {
         self.deformers
             .iter()
@@ -124,11 +133,32 @@ impl Store {
             .find(|d| d.fingerprint == fingerprint && exists(&d.item))
     }
 
+    /// Whether the record names this item at all. Only for our own
+    /// bookkeeping; anything that reads, recovers, wears or takes off a
+    /// deformer asks `verified`.
     pub fn is_ours(&self, item: &Uuid) -> bool {
         self.by_item(item).is_some()
     }
 
-    pub fn record(&mut self, deformer: Deformer) {
+    /// Whether `item` is a deformer this account made: the record says this
+    /// account uploaded it, and the inventory item itself says this account
+    /// created it. The record alone is a local file and proves nothing: a
+    /// bought, given or transferred deformer of another creator never
+    /// passes, whatever the file says. Anything unknown (no item, a nil
+    /// creator or agent, a record without its uploader) fails.
+    pub fn verified(&self, item: Option<&aurora_net::inventory::InvItem>, agent: Uuid) -> bool {
+        let Some(item) = item else {
+            return false;
+        };
+        if agent.is_nil() || item.creator.is_nil() || item.creator != agent {
+            return false;
+        }
+        self.by_item(&item.id).is_some_and(|d| d.uploader == agent)
+    }
+
+    /// Records a deformer `uploader` (this account) just made or found.
+    pub fn record(&mut self, mut deformer: Deformer, uploader: Uuid) {
+        deformer.uploader = uploader;
         self.deformers.retain(|d| d.item != deformer.item);
         self.deformers.push(deformer);
     }

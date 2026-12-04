@@ -10,7 +10,7 @@ use super::{
     PREVIEW_MESH, Preview, Values, catalog, engine,
     engine::{Base, Resolved},
     mesh,
-    save::Saver,
+    save::{self, Saver},
     store::Store,
 };
 use crate::world::World;
@@ -64,8 +64,6 @@ pub struct Session {
     /// rig index: the deformer moves a stand-in instead where it can
     /// (`engine::offsets_avoiding`).
     pub taken: Vec<usize>,
-    /// Other worn meshes whose overrides were written to the log.
-    pub logged: Vec<Uuid>,
     /// The last save's outcome, shown under the sliders.
     pub status: Option<(String, bool)>,
     /// The user's answer to the fee (the dialog), for the app.
@@ -94,6 +92,15 @@ struct Step {
     step: u64,
     values: Values,
     enabled: Option<bool>,
+}
+
+/// What a Save asks of the deformer (`Session::begin_save`).
+#[derive(Debug)]
+pub enum Begin {
+    /// Nothing for it to do: the shape's own save.
+    Regular,
+    /// The deformer steps take the save over, with these outputs first.
+    Handled(Vec<save::Out>),
 }
 
 /// The answers of the fee dialog. Aurora's own, at the author's request
@@ -428,19 +435,180 @@ impl Session {
         self.write_store();
     }
 
-    /// Our deformer items among the worn ones.
+    /// The fee dialog's answer, the shape's rights asked again first: they
+    /// may have changed while it was shown (the shape taken off or swapped,
+    /// its rights changed). A refused Upload becomes Cancel: the fee offer
+    /// is released and nothing is uploaded. Returns the answer kept and what
+    /// the saver sends.
+    pub fn answer_fee(&mut self, world: &World, edited: Option<Uuid>, mut answer: FeeAnswer) -> (FeeAnswer, Vec<save::Out>) {
+        if answer == FeeAnswer::Upload
+            && let Err(refusal) = self.save_permission(world, edited)
+        {
+            log::info!("advanced deformation: upload refused ({refusal:?})");
+            self.status = Some((refusal.text().into(), true));
+            answer = FeeAnswer::Cancel;
+        }
+        let outs = self.saver.confirm(answer == FeeAnswer::Upload);
+        (answer, outs)
+    }
+
+    /// Save / Save As of the Studio for the shape item `edited` (the
+    /// Studio's draft), `name` the Save As name. `Regular` when the deformer
+    /// has nothing to do (the shape's own save follows, with its own
+    /// rights); otherwise the deformer steps take the save over, starting
+    /// with these outputs (none when refused or failed: `status` says why).
+    pub fn begin_save(&mut self, world: &World, edited: Option<Uuid>, name: Option<String>, attachment_limit: usize) -> Begin {
+        if !self.active || !self.unlocked() {
+            return Begin::Regular;
+        }
+        if self.saver.busy() {
+            return Begin::Handled(Vec::new());
+        }
+        let worn = self.worn_ours(world);
+        let clean = !self.dirty();
+        // nothing for the deformer to do: the regular save alone (its own
+        // rights apply there: `ShapeEditor::save`)
+        if clean && self.current(world, &worn) {
+            return Begin::Regular;
+        }
+        // the shape's rights, here in the save and not only in the
+        // interface: before any fee query, upload, wear or take-off, for
+        // Save and Save As alike, whatever the values came from
+        if let Err(refusal) = self.save_permission(world, edited) {
+            log::info!("advanced deformation: save refused ({refusal:?})");
+            self.status = Some((refusal.text().into(), true));
+            return Begin::Handled(Vec::new());
+        }
+        let attachments = world.worn_attachment_points().len();
+        let computed = if self.enabled { self.compute(world) } else { None };
+        if let Some(c) = &computed
+            && let Some(error) = &c.error
+        {
+            self.status = Some((aurora_i18n::tr!("shape-deform-error-build", reason = error.clone()), true));
+            return Begin::Handled(Vec::new());
+        }
+        let fingerprint = computed.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
+        let neutral = computed.as_ref().is_none_or(|c| c.resolved.is_empty());
+        // an unconfirmed earlier upload of the same deformer is reused
+        if !neutral && let Some(record) = self.saver.adopt_uncertain(&world.inventory, &fingerprint) {
+            self.store.record(record, world.agent_id);
+            self.write_store();
+        }
+        // a deformer is reused only when this account made it
+        let (inventory, agent, store) = (&world.inventory, world.agent_id, &self.store);
+        let exists = |item: &Uuid| store.verified(inventory.items.get(item), agent);
+        let plan = save::plan(&save::PlanInputs {
+            store: &self.store,
+            enabled: self.enabled,
+            neutral,
+            fingerprint: &fingerprint,
+            worn_ours: &worn,
+            exists: &exists,
+            attachments,
+            attachment_limit,
+        });
+        log::info!("advanced deformation: save plan {plan:?}");
+        let job = if matches!(plan, save::Plan::Upload { .. }) {
+            let shape_name = name.clone().unwrap_or_else(|| {
+                edited
+                    .and_then(|id| world.inventory.items.get(&id))
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default()
+            });
+            let model = computed.as_ref().and_then(|c| c.model.clone());
+            let request = model.as_ref().map(|model| {
+                mesh::request(
+                    model,
+                    world.inventory.root,
+                    &mesh::item_name(&shape_name),
+                    aurora_i18n::tr!("shape-deform-item-description"),
+                )
+            });
+            match request {
+                Some(Ok(request)) => Some(save::Job {
+                    request,
+                    fingerprint: fingerprint.clone(),
+                    values: self.values.clone(),
+                    shape: self.shape,
+                    detach: Vec::new(),
+                }),
+                Some(Err(error)) => {
+                    self.status = Some((aurora_i18n::tr!("shape-deform-error-build", reason = error.to_string()), true));
+                    return Begin::Handled(Vec::new());
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        self.pending = Some((self.shape, self.values.clone(), self.enabled));
+        self.save_as = Some(name);
+        self.status = Some((aurora_i18n::tr!("shape-deform-saving").into(), false));
+        let folder = save::existing_folder(&world.inventory);
+        Begin::Handled(self.saver.start(plan, job, folder, std::time::Instant::now()))
+    }
+
+    /// Whether the worn deformer state already matches the saved values.
+    fn current(&mut self, world: &World, worn: &[Uuid]) -> bool {
+        if !self.enabled {
+            return worn.is_empty();
+        }
+        let Some(computed) = self.compute(world) else {
+            return true;
+        };
+        match worn {
+            [] => computed.resolved.is_empty(),
+            [one] => self.store.by_item(one).is_some_and(|d| d.fingerprint == computed.fingerprint),
+            _ => false,
+        }
+    }
+
+    /// Whether this account may save Advanced Deformation now
+    /// (`save::shape_permission`): `edited` (the Studio's draft item) is the
+    /// shape the values belong to, worn, and grants modify. What the save
+    /// itself asks, before anything is sent.
+    pub fn save_permission(&self, world: &World, edited: Option<Uuid>) -> Result<(), save::Refusal> {
+        let Some(edited) = edited else {
+            return Err(save::Refusal::Unknown);
+        };
+        if edited.is_nil() || edited != self.shape {
+            return Err(save::Refusal::Unknown);
+        }
+        save::shape_permission(
+            world.inventory.items.get(&edited),
+            world.agent_id,
+            crate::shape_editor::worn_shape(world),
+        )
+    }
+
+    /// Our deformer items among the worn ones: only those this account
+    /// made (`Store::verified`), whatever the local record says. Everything
+    /// that reads, recovers, reuses or takes off a deformer goes through it.
     pub fn worn_ours(&self, world: &World) -> Vec<Uuid> {
         let mut worn: Vec<_> = world
             .worn_attachment_items()
             .into_iter()
-            .filter(|item| self.store.is_ours(item))
+            .filter(|item| self.store.verified(world.inventory.items.get(item), world.agent_id))
             .collect();
         worn.sort();
         worn
     }
 
-    /// Values recovered from a worn Aurora deformer's own overrides.
-    pub fn recover(world: &World, skin: &SkinInfo) -> Values {
+    /// Values recovered from the overrides of a worn deformer this account
+    /// made (`worn_ours`), when the record has no values for the shape (a
+    /// copy of the shape, or values lost). `skin_of` gives a worn item's
+    /// mesh skin, asked only once the item is verified. None when no such
+    /// deformer is worn or it cannot be verified (no record of its upload
+    /// here, as on another PC, or another creator): a bought, given or
+    /// passed-on deformer of another creator is never read back.
+    pub fn recover_worn(&self, world: &World, skin_of: impl Fn(&Uuid) -> Option<Arc<SkinInfo>>) -> Option<Values> {
+        let item = self.worn_ours(world).into_iter().next()?;
+        // asked again on the item itself: the list above already checks it,
+        // this keeps the rule next to the read
+        if !self.store.verified(world.inventory.items.get(&item), world.agent_id) {
+            return None;
+        }
+        let skin = skin_of(&item)?;
         let lib = &world.avatar_lib;
         let rig = &lib.rig;
         let shape = lib.shape_params.shape(world.visual_params(&world.agent_id).unwrap_or(&[]), rig);
@@ -448,6 +616,6 @@ impl Session {
             local_pos: &shape.local_pos,
             scale: &shape.scale,
         };
-        engine::recover(rig, &base, &mesh::overrides_of(rig, skin))
+        Some(engine::recover(rig, &base, &mesh::overrides_of(rig, &skin)))
     }
 }

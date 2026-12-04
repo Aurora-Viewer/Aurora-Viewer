@@ -5,8 +5,8 @@
 use super::*;
 use crate::shape_editor::deform::{
     self, conflicts, mesh,
-    save::{self, Out, Plan, PlanInputs},
-    session::{FeeAnswer, Session},
+    save::{self, Out},
+    session::FeeAnswer,
 };
 
 /// How often the worn attachments are checked for shared joints.
@@ -36,13 +36,16 @@ impl App {
         }
         if !self.shape_ui.deform.active {
             let shape = self.shape_ui.draft.as_ref().map(|d| d.item.id).unwrap_or_default();
-            let worn = self.shape_ui.deform.worn_ours(&self.world);
-            let skin = conflicts::worn_meshes(&self.world, &worn)
-                .first()
-                .and_then(|mesh| self.scene.meshes.meta(mesh))
-                .and_then(|m| m.skin);
-            let world = &self.world;
-            self.shape_ui.deform.open(shape, || skin.map(|skin| Session::recover(world, &skin)));
+            // only a deformer this account made is read back (its creator
+            // is checked, the local record alone is not trusted)
+            let (world, scene) = (&self.world, &self.scene);
+            let recovered = self.shape_ui.deform.recover_worn(world, |item| {
+                conflicts::worn_meshes(world, &[*item])
+                    .first()
+                    .and_then(|mesh| scene.meshes.meta(mesh))
+                    .and_then(|m| m.skin)
+            });
+            self.shape_ui.deform.open(shape, || recovered);
             let exists = |item: &uuid::Uuid| self.world.inventory.items.contains_key(item);
             if self.shape_ui.deform.store.forget_missing(exists) {
                 self.shape_ui.deform.write_store();
@@ -87,24 +90,6 @@ impl App {
                 log::info!("advanced deformation: {} sliders the worn meshes do not follow", ignored.len());
             }
             self.shape_ui.deform.ignored = ignored;
-            // what other worn deformers do, once each, to tune the sliders by
-            let new: Vec<_> = others.iter().filter(|(id, _)| !self.shape_ui.deform.logged.contains(id)).collect();
-            if !new.is_empty() {
-                let lib = &self.world.avatar_lib;
-                let shape = lib
-                    .shape_params
-                    .shape(self.world.visual_params(&self.world.agent_id).unwrap_or(&[]), &lib.rig);
-                let base = deform::engine::Base {
-                    local_pos: &shape.local_pos,
-                    scale: &shape.scale,
-                };
-                for (id, skin) in new {
-                    if let Some(line) = conflicts::describe(&lib.rig, &base, skin) {
-                        log::info!("advanced deformation: worn mesh {id}: {line}");
-                    }
-                    self.shape_ui.deform.logged.push(*id);
-                }
-            }
         }
     }
 
@@ -114,7 +99,9 @@ impl App {
     fn deform_answer(&mut self, answer: FeeAnswer) {
         let name = self.shape_ui.deform.save_as.clone().flatten();
         let close_after = self.shape_ui.close_after_save;
-        let outs = self.shape_ui.deform.saver.confirm(answer == FeeAnswer::Upload);
+        // the rights asked again at the paid step (`Session::answer_fee`)
+        let edited = self.shape_ui.draft.as_ref().map(|d| d.item.id);
+        let (answer, outs) = self.shape_ui.deform.answer_fee(&self.world, edited, answer);
         for out in outs {
             self.deform_out(out);
         }
@@ -169,114 +156,19 @@ impl App {
     }
 
     /// Save / Save As of the Studio. Returns true when the deformer steps
-    /// take the save over (the shape is saved at their end).
+    /// take the save over (the shape is saved at their end): the decision,
+    /// the shape's rights included, is `Session::begin_save`.
     pub(super) fn deform_save(&mut self, name: Option<String>) -> bool {
-        let session = &self.shape_ui.deform;
-        if !session.active || !session.unlocked() {
-            return false;
-        }
-        if session.saver.busy() {
-            return true;
-        }
-        let worn = session.worn_ours(&self.world);
-        let clean = !session.dirty();
-        // nothing for the deformer to do: the regular save alone
-        if clean && self.deform_current(&worn) {
-            return false;
-        }
-        let attachments = self.world.worn_attachment_points().len();
-        let attachment_limit = self.deform_attachment_limit();
-        let computed = if self.shape_ui.deform.enabled {
-            self.shape_ui.deform.compute(&self.world)
-        } else {
-            None
-        };
-        let session = &mut self.shape_ui.deform;
-        if let Some(c) = &computed
-            && let Some(error) = &c.error
-        {
-            session.status = Some((aurora_i18n::tr!("shape-deform-error-build", reason = error.clone()), true));
-            return true;
-        }
-        let fingerprint = computed.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
-        let neutral = computed.as_ref().is_none_or(|c| c.resolved.is_empty());
-        // an unconfirmed earlier upload of the same deformer is reused
-        if !neutral && let Some(record) = session.saver.adopt_uncertain(&self.world.inventory, &fingerprint) {
-            session.store.record(record);
-            session.write_store();
-        }
-        let exists = |item: &uuid::Uuid| self.world.inventory.items.contains_key(item);
-        let plan = save::plan(&PlanInputs {
-            store: &session.store,
-            enabled: session.enabled,
-            neutral,
-            fingerprint: &fingerprint,
-            worn_ours: &worn,
-            exists: &exists,
-            attachments,
-            attachment_limit,
-        });
-        log::info!("advanced deformation: save plan {plan:?}");
-        let job = if matches!(plan, Plan::Upload { .. }) {
-            let shape_name = name.clone().unwrap_or_else(|| {
-                self.shape_ui
-                    .draft
-                    .as_ref()
-                    .and_then(|d| self.world.inventory.items.get(&d.item.id))
-                    .map(|i| i.name.clone())
-                    .unwrap_or_default()
-            });
-            let model = computed.as_ref().and_then(|c| c.model.clone());
-            let request = model.as_ref().map(|model| {
-                mesh::request(
-                    model,
-                    self.world.inventory.root,
-                    &mesh::item_name(&shape_name),
-                    aurora_i18n::tr!("shape-deform-item-description"),
-                )
-            });
-            match request {
-                Some(Ok(request)) => Some(save::Job {
-                    request,
-                    fingerprint: fingerprint.clone(),
-                    values: self.shape_ui.deform.values.clone(),
-                    shape: self.shape_ui.deform.shape,
-                    detach: Vec::new(),
-                }),
-                Some(Err(error)) => {
-                    self.shape_ui.deform.status = Some((aurora_i18n::tr!("shape-deform-error-build", reason = error.to_string()), true));
-                    return true;
+        let edited = self.shape_ui.draft.as_ref().map(|d| d.item.id);
+        let limit = self.deform_attachment_limit();
+        match self.shape_ui.deform.begin_save(&self.world, edited, name, limit) {
+            deform::session::Begin::Regular => false,
+            deform::session::Begin::Handled(outs) => {
+                for out in outs {
+                    self.deform_out(out);
                 }
-                None => None,
+                true
             }
-        } else {
-            None
-        };
-        let session = &mut self.shape_ui.deform;
-        session.pending = Some((session.shape, session.values.clone(), session.enabled));
-        session.save_as = Some(name);
-        session.status = Some((aurora_i18n::tr!("shape-deform-saving").into(), false));
-        let folder = save::existing_folder(&self.world.inventory);
-        let outs = session.saver.start(plan, job, folder, std::time::Instant::now());
-        for out in outs {
-            self.deform_out(out);
-        }
-        true
-    }
-
-    /// Whether the worn deformer state already matches the saved values.
-    fn deform_current(&mut self, worn: &[uuid::Uuid]) -> bool {
-        let session = &mut self.shape_ui.deform;
-        if !session.enabled {
-            return worn.is_empty();
-        }
-        let Some(computed) = session.compute(&self.world) else {
-            return true;
-        };
-        match worn {
-            [] => computed.resolved.is_empty(),
-            [one] => session.store.by_item(one).is_some_and(|d| d.fingerprint == computed.fingerprint),
-            _ => false,
         }
     }
 
@@ -298,8 +190,12 @@ impl App {
                 point: 0,
             }),
             Out::Detach(items) => {
-                // only ever our own deformers
-                let ours: Vec<_> = items.into_iter().filter(|i| self.shape_ui.deform.store.is_ours(i)).collect();
+                // only ever deformers this account made
+                let (store, world) = (&self.shape_ui.deform.store, &self.world);
+                let ours: Vec<_> = items
+                    .into_iter()
+                    .filter(|i| store.verified(world.inventory.items.get(i), world.agent_id))
+                    .collect();
                 if !ours.is_empty() {
                     self.apply_appearance_action(crate::world::appearance::Action::RemoveItems(ours));
                 }
@@ -307,7 +203,7 @@ impl App {
             Out::Record(record) => {
                 let session = &mut self.shape_ui.deform;
                 session.status = Some((aurora_i18n::tr!("shape-deform-uploaded", cost = record.cost as i64), false));
-                session.store.record(record);
+                session.store.record(record, self.world.agent_id);
                 session.write_store();
             }
             Out::SaveShape => {

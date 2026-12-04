@@ -12594,10 +12594,9 @@ hips), `pregnant` the largest belly, `skinny` the slimmest body, `tall` and
 with `AURORA_DEMO_SHAPE_STUDIO=turn` (side view) or `head`. What to check: the tabs, the sliders and their reset / value field / tooltip,
 the L / R rows with symmetry off, the Fitted Mesh tags, the avatar following at
 once, the dialogs in the Studio's look. The log says
-`advanced deformation demo: <mode>` and `advanced deformation: save plan …`;
-with the Studio open, every other worn mesh with joint overrides gets one line
-`advanced deformation: worn mesh <id>: …` (the joints it moves and the closest
-Advanced values), on the grid too.
+`advanced deformation demo: <mode>` and `advanced deformation: save plan …`.
+Other creators' worn meshes are never logged: Aurora reads from them only
+which joints they bind or move, never how far.
 Captures from frame 700 (`AURORA_CAPTURE_FRAMES=700`).
 
 **`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose`**

@@ -66,6 +66,54 @@ pub enum Plan {
     Refuse(String),
 }
 
+/// Why a save may not make, wear or take off a deformer for the shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The shape item is not in the inventory (yet): its rights are unknown.
+    Unknown,
+    /// The edited shape is not the one worn now.
+    NotWorn,
+    /// The shape does not let this account modify it. Copy alone is not
+    /// enough: a deformer is made for one shape and changes how it looks.
+    NoModify,
+}
+
+impl Refusal {
+    /// The message the Studio shows.
+    pub fn text(self) -> &'static str {
+        match self {
+            Refusal::NoModify => aurora_i18n::tr!("shape-deform-error-no-modify"),
+            Refusal::NotWorn | Refusal::Unknown => aurora_i18n::tr!("shape-deform-error-shape-unknown"),
+        }
+    }
+}
+
+/// Whether this account may save Advanced Deformation for the shape item
+/// `shape`: it must be the worn shape and grant modify, as the shape's own
+/// save asks (`ShapeEditor::save`, after LLPanelEditWearable, which edits a
+/// wearable only when LLAgentWearables::isWearableModifiable, that is
+/// LLPermissions::allowModifyBy, indra/newview/llagentwearables.cpp). The
+/// rights come from the shared rule (`actions::agent_mask`); anything not
+/// known refuses. Checked by the save itself, before any fee query,
+/// upload, wear or take-off, for Save and Save As alike, whatever the
+/// values came from (edited, restored from the record, recovered).
+pub fn shape_permission(shape: Option<&aurora_net::inventory::InvItem>, agent: Uuid, worn: Option<Uuid>) -> Result<(), Refusal> {
+    use crate::world::inventory::actions;
+    let Some(shape) = shape else {
+        return Err(Refusal::Unknown);
+    };
+    if shape.id.is_nil() || agent.is_nil() {
+        return Err(Refusal::Unknown);
+    }
+    if worn != Some(shape.id) {
+        return Err(Refusal::NotWorn);
+    }
+    if actions::agent_mask(shape, agent) & actions::MODIFY == 0 {
+        return Err(Refusal::NoModify);
+    }
+    Ok(())
+}
+
 pub struct PlanInputs<'a> {
     pub store: &'a Store,
     pub enabled: bool,
@@ -353,6 +401,8 @@ impl Saver {
                     config_version: super::store::VERSION,
                     created: unix_now,
                     cost: receipt.cost,
+                    // the app records it with this account's id
+                    uploader: Uuid::nil(),
                 };
                 self.stage = Stage::Wearing {
                     item,
@@ -423,6 +473,7 @@ impl Saver {
             config_version: super::store::VERSION,
             created: item.created_at,
             cost: 0,
+            uploader: Uuid::nil(),
         };
         self.uncertain = None;
         Some(record)

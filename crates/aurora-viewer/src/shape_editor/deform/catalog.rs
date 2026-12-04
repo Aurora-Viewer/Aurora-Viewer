@@ -1,7 +1,7 @@
 //! The Advanced Deformation sliders: for each one, the joints it moves, how
 //! and how far. This table is the single source of the slider → bone →
-//! transform mapping (ANALYSE.md section 5): the engine reads it, the
-//! interface lists it, the tests check every joint against the skeleton.
+//! transform mapping: the engine reads it, the interface lists it, the
+//! tests check every joint against the skeleton.
 //!
 //! Only joint *positions* are used: that is the one body change a worn
 //! rigged mesh stores and every viewer reproduces (the joint position

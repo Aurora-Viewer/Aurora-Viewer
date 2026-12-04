@@ -141,8 +141,18 @@ pub fn read_skin(asset: &[u8]) -> Result<SkinInfo, AssetError> {
     aurora_assets::decode_skin(section)
 }
 
+/// The joints a mesh moves (an override past the viewers' threshold), by
+/// identity only: what conflict detection may know of another creator's
+/// mesh. Its offsets are not returned.
+pub fn overridden_joints(rig: &Rig, skin: &SkinInfo) -> Vec<usize> {
+    overrides_of(rig, skin).into_iter().map(|(joint, _)| joint).collect()
+}
+
 /// The overrides a viewer applies for this skin (`JointOverrides::add`'s
 /// reading): joint index and local position, past the viewers' threshold.
+/// Read only for our own deformer: the one just built (`validate`) or a
+/// worn one this account made (`Store::verified`), never another
+/// creator's mesh (`overridden_joints` is what that may give).
 pub fn overrides_of(rig: &Rig, skin: &SkinInfo) -> Vec<(usize, Vec3)> {
     if skin.alt_inverse_bind.len() != skin.joint_names.len() {
         return Vec::new();

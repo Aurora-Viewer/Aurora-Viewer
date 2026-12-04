@@ -17,20 +17,25 @@
 //! the override of the mesh asset with the highest id (LLVector3OverrideMap,
 //! as `scene/joint_overrides.rs` ports it). Aurora cannot choose that id, so
 //! it only tells the user, and never takes the other attachment off.
+//!
+//! Another creator's mesh is read for *which* joints it binds or moves,
+//! never for how far: its offsets are its creator's work. Nothing here
+//! keeps, logs, shows or turns them into slider values (AGENTS.md section
+//! 2, "Creators' permissions"); only our own verified deformer is ever read
+//! back (`Session::recover_worn`).
 
 use aurora_assets::SkinInfo;
 use glam::Vec3;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::engine::{self, Base};
 use crate::scene::anim::Rig;
 
 /// The joints of `ours` that another worn mesh overrides too.
 pub fn shared_joints(rig: &Rig, ours: &[(usize, Vec3)], others: &[(Uuid, Arc<SkinInfo>)]) -> Vec<usize> {
     let mut shared = Vec::new();
     for (_, skin) in others {
-        for (joint, _) in super::mesh::overrides_of(rig, skin) {
+        for joint in super::mesh::overridden_joints(rig, skin) {
             if ours.iter().any(|(j, _)| *j == joint) && !shared.contains(&joint) {
                 shared.push(joint);
             }
@@ -40,20 +45,20 @@ pub fn shared_joints(rig: &Rig, ours: &[(usize, Vec3)], others: &[(Uuid, Arc<Ski
     shared
 }
 
-/// The skins of the rigged meshes our avatar wears, except the meshes in
-/// `skip` (our own deformers).
-/// The joints any of `others` overrides, by rig index, sorted.
+/// The joints any of `others` overrides, by rig index, sorted: identities
+/// only, never their offsets.
 pub fn taken_joints(rig: &Rig, others: &[(Uuid, Arc<SkinInfo>)]) -> Vec<usize> {
     let mut taken: Vec<usize> = others
         .iter()
-        .flat_map(|(_, skin)| super::mesh::overrides_of(rig, skin))
-        .map(|(joint, _)| joint)
+        .flat_map(|(_, skin)| super::mesh::overridden_joints(rig, skin))
         .collect();
     taken.sort_unstable();
     taken.dedup();
     taken
 }
 
+/// The skins of the rigged meshes our avatar wears, except the meshes in
+/// `skip` (our own deformers).
 pub fn worn_skins(world: &crate::world::World, scene: &crate::scene::Scene, skip: &[Uuid]) -> Vec<(Uuid, Arc<SkinInfo>)> {
     let Some(agent) = world.objects.index_of_uuid(&world.agent_id) else {
         return Vec::new();
@@ -151,52 +156,4 @@ pub fn worn_meshes(world: &crate::world::World, items: &[Uuid]) -> Vec<Uuid> {
         }
     }
     meshes
-}
-
-/// A line for the log about another worn mesh's overrides: every joint it
-/// moves against this shape (mm, forward / left / up, largest first), and
-/// the Advanced values that come closest to it. Only read: it helps tune
-/// the sliders against body deformers people wear, nothing is kept.
-pub fn describe(rig: &Rig, base: &Base, skin: &SkinInfo) -> Option<String> {
-    // the pelvis is left out: a deformer never moves it, and meshes carry
-    // their own placement there
-    let overrides: Vec<_> = super::mesh::overrides_of(rig, skin)
-        .into_iter()
-        .filter(|(j, _)| *j != rig.pelvis)
-        .collect();
-    if overrides.is_empty() {
-        return None;
-    }
-    let mut moves: Vec<(usize, Vec3)> = overrides
-        .iter()
-        .map(|(j, p)| (*j, *p - base.local_pos.get(*j).copied().unwrap_or(rig.local_pos[*j])))
-        .collect();
-    moves.sort_by(|a, b| b.1.length().total_cmp(&a.1.length()));
-    let joints: Vec<String> = moves
-        .iter()
-        .map(|(j, d)| {
-            let mm = *d * 1000.0;
-            format!("{} ({:+.1}, {:+.1}, {:+.1})", rig.canonical_names[*j], mm.x, mm.y, mm.z)
-        })
-        .collect();
-    let values = engine::recover(rig, base, &overrides);
-    let mut close: Vec<String> = values
-        .iter()
-        .map(|(id, [l, r])| {
-            if l == r {
-                format!("{id} {l:.0}")
-            } else {
-                format!("{id} {l:.0}/{r:.0}")
-            }
-        })
-        .collect();
-    if close.is_empty() {
-        close.push("none".into());
-    }
-    Some(format!(
-        "{} joints moved, in mm: {}; closest Advanced values: {}",
-        overrides.len(),
-        joints.join(", "),
-        close.join(", ")
-    ))
 }

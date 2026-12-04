@@ -92,11 +92,6 @@ impl Values {
         self.0.clear();
     }
 
-    /// The non-neutral sliders, by id.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, [f32; 2])> {
-        self.0.iter().map(|(id, pair)| (id.as_str(), *pair))
-    }
-
     pub fn is_neutral(&self) -> bool {
         self.0.values().all(|pair| *pair == [0.0; 2])
     }
@@ -145,5 +140,5 @@ impl Preview {
 /// The id the preview's overrides compete under before an upload gives the
 /// real one: the worn deformer's when there is one, so a conflict looks as
 /// it does now; else a fixed id (the real outcome depends on the id the
-/// server will give, ANALYSE.md section 3).
+/// server will give: the larger asset id wins, `scene/joint_overrides.rs`).
 pub const PREVIEW_MESH: Uuid = Uuid::from_u128(0x6175_726f_7261_2d64_6566_6f72_6d65_7200);
