@@ -2015,6 +2015,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-hover-tips-delay"),
         tr!("inventory-hover-tooltips"),
         tr!("inventory-hover-pictures"),
+        tr!("ui-options-camera-free-pointer"),
+        tr!("ui-options-camera-show-interface"),
     ] {
         assert!(shows(key), "{key} on Accessibility");
     }

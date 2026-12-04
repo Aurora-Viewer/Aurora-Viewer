@@ -266,7 +266,8 @@ impl App {
     }
 
     /// Once a frame, before mouselook takes a cursor it does not hold: Alt
-    /// frees it or gives it back to the gun.
+    /// frees it or gives it back to the gun, and the free pointer mode
+    /// (Preferences › Camera › Mouselook) keeps it free the whole time.
     pub(super) fn mouselook_alt_cursor(&mut self) {
         // (AURORA_DEMO_CAMERA scripts the keys: the window needs no focus)
         let focused = self.focused || self.demo && std::env::var_os("AURORA_DEMO_CAMERA").is_some();
@@ -275,7 +276,12 @@ impl App {
             self.release_cursor(false);
         }
         let mouselook = capture && focused && !self.exit_prompt.open;
-        match self.alt_cursor.update(mouselook, self.alt && !self.alt_gr_alone()) {
+        // The free pointer mode holds what Alt holds: the grab tool's cursor,
+        // free for as long as mouselook lasts. It comes from the setting
+        // alone, so no RLVa lock and no focus change takes the cursor back
+        // while the setting is on.
+        let free = self.settings.camera.mouselook_free_cursor;
+        match self.alt_cursor.update(mouselook, free || self.alt && !self.alt_gr_alone()) {
             Some(AltSwitch::Free) => self.release_cursor(false),
             Some(AltSwitch::Take) => self.set_mouselook_grab(true),
             None => {}
@@ -288,9 +294,16 @@ impl App {
         self.down.contains(&super::Input::key(KeyCode::AltRight)) && !self.down.contains(&super::Input::key(KeyCode::AltLeft))
     }
     /// Hide and lock the cursor for mouselook or a camera drag (`on`), or
-    /// give it back.
+    /// give it back. The free pointer mode never takes it: a cursor a setting
+    /// just turned on had already taken is given back here.
     pub(super) fn set_mouselook_grab(&mut self, on: bool) {
         if on {
+            if self.settings.camera.mouselook_free_cursor {
+                if self.cursor_hold.held() {
+                    self.release_cursor(false);
+                }
+                return;
+            }
             self.hold_cursor(false);
         } else {
             self.release_cursor(false);

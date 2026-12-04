@@ -545,6 +545,9 @@ const FLY_TIME: f32 = 0.5;
 /// Radians: a change of the viewing angle below this is not sent in AgentFOV
 /// (an eased FOV zoom creeps toward its target for ever).
 const FOV_SEND_EPSILON: f32 = 1e-3;
+/// Radians per second of the Controls window's zoom buttons in mouselook
+/// with the free pointer (CameraSettings::mouselook_free_cursor).
+const FREE_MOUSELOOK_ZOOM_RATE: f32 = 0.8;
 /// RenderResolutionDivisor while the 3D drawing is paused behind (the 3D
 /// targets of a 3840 x 2054 window at 240 x 128; texture_budget::Background).
 const PAUSED_RESOLUTION_DIVISOR: u32 = 16;
@@ -5613,8 +5616,14 @@ impl App {
         }
         let s = self.settings.mouse_sensitivity;
         if self.camera.mouselook() {
-            // Alt held: the grab tool has the free cursor, the view stays
-            if !self.alt_cursor.free() {
+            // Alt held or the free pointer mode: the grab tool has the cursor,
+            // the view stays. A right drag there orbits nothing: it only tells
+            // that the pointer moved, so that letting go opens no menu.
+            if self.alt_cursor.free() {
+                if self.right_drag {
+                    self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point());
+                }
+            } else {
                 self.camera.look(dx, dy, s, &mut self.world.agent);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
@@ -9678,10 +9687,18 @@ impl App {
 
     /// The right button in mouselook (LLToolCompGun::handleRightMouseDown /
     /// Up): held, it zooms; Alt + right click goes on to the context menu
-    /// only with FSEnableRightclickMenuInMouselook. True when it is handled.
+    /// only with FSEnableRightclickMenuInMouselook. With the free pointer
+    /// (Preferences › Camera › Mouselook) the button is the menu's, as
+    /// outside mouselook: the camera page's zoom takes the held one's place.
+    /// True when it is handled.
     fn mouselook_right_button(&mut self, pressed: bool, over_ui: bool) -> bool {
         if pressed {
             if !self.camera.mouselook() || over_ui || !self.in_world() {
+                return false;
+            }
+            if self.settings.camera.mouselook_free_cursor {
+                // a normal right click: the menu opens on its release, and a
+                // drag moved nothing (camera_mouse_delta)
                 return false;
             }
             if !self.alt {
@@ -9690,6 +9707,11 @@ impl App {
                 return true;
             }
             return !self.settings.camera.mouselook_alt_right_menu;
+        }
+        if self.settings.camera.mouselook_free_cursor {
+            // nothing is held in that mode: only a zoom left by the setting
+            // turning on while the button was down ends here
+            return self.end_mouselook_zoom();
         }
         let handled = self.end_mouselook_zoom() || (self.camera.mouselook() && !self.settings.camera.mouselook_alt_right_menu);
         if handled {
@@ -9740,6 +9762,13 @@ impl App {
             let (w, h) = g.renderer.size();
             w as f32 / h.max(1) as f32
         })
+    }
+
+    /// The free pointer mode's zoom in mouselook (Preferences › Camera ›
+    /// Mouselook): the Controls window's zoom then edits the viewing angle
+    /// instead of the camera distance.
+    pub(super) fn free_mouselook_zoom(&self) -> bool {
+        self.camera.mouselook() && self.settings.camera.mouselook_free_cursor && self.vr_camera.is_none()
     }
 
     fn build_mouse_mods(&self) -> crate::build::Mods {
@@ -10687,6 +10716,20 @@ impl App {
                 }
                 *r = r.max(p);
             }
+        }
+        // The Controls window's zoom in mouselook with the free pointer: the
+        // camera keys' orbit and pan do nothing there (Camera::apply_keys
+        // returns in mouselook), the zoom narrows the viewing angle instead.
+        // The lens is session only: it leaves with mouselook or the mode.
+        if self.free_mouselook_zoom() {
+            let delta = (rate[5] - rate[4]) * FREE_MOUSELOOK_ZOOM_RATE * dt;
+            if delta != 0.0 {
+                let aspect = self.view_aspect();
+                let normal = self.settings.camera.fov;
+                self.camera.nudge_free_lens(delta, normal, aspect);
+            }
+        } else {
+            self.camera.clear_free_lens();
         }
         let keys = crate::camera::CameraKeys {
             orbit_right: rate[0],
@@ -21468,8 +21511,10 @@ impl App {
                     let c = ctx.content_rect().center();
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("xhair")));
                     // LLToolGun::draw: in the middle of the world view; the
-                    // grab tool that Alt brings draws none
-                    if !self.alt_cursor.free() {
+                    // grab tool that Alt brings draws none, the free pointer
+                    // mode keeps it (the pointer aims, the crosshair shows
+                    // where the camera looks)
+                    if !self.alt_cursor.free() || self.settings.camera.mouselook_free_cursor {
                         let demo = ui::crosshair::demo(&self.settings.crosshair);
                         let crosshair = demo.as_ref().unwrap_or(&self.settings.crosshair);
                         let picture = ui::crosshair::picture(&ctx, crosshair);
