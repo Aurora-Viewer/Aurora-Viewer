@@ -4350,8 +4350,7 @@ pub(crate) fn toolbar_row(
         } else if let Some(found) = item_gone {
             let settings = super::toolbar::appearance::settings(ui.ctx());
             format!(
-                "{}
-{}",
+                "{}\n{}",
                 super::toolbar::label(b),
                 super::toolbar::items::reason(&settings, &b.command, found)
             )
