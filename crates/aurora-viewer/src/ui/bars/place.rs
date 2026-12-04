@@ -573,8 +573,11 @@ fn place(
         Some((egui::RectAlign::BOTTOM_START, 10.0)),
         |ui| {
             if let Some(a) = place_menu(ui, p, icons, panels, st) {
+                // "Find regions named …" keeps the menu for the answers
+                if !matches!(a, BarAction::FindRegions(_)) {
+                    ui.close();
+                }
                 action = Some(a);
-                ui.close();
             }
         },
     );
@@ -713,7 +716,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test.
     let index = crate::place_search::index(ui.ctx());
     let limits = crate::place_search::Limits::default();
-    let mut picker = crate::ui::place_search::Picker::load(ui.ctx(), picker_key);
+    let mut picker = crate::ui::place_search::Picker::load(ui.ctx(), picker_key).with_region_lookup();
     picker.refresh(&index, &text, &limits);
     // the arrows and Enter go to the list before the field takes them
     let field_id = ui.ctx().data(|d| d.get_temp::<Id>(field_key));
@@ -736,8 +739,8 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
             ui.ctx().data_mut(|d| d.insert_temp(focused_id, true));
         }
     }
+    // typing searches only what the viewer holds (no request to the grid)
     picker.refresh(&index, dest, &limits);
-    picker.ask_regions(ui.ctx(), dest);
     // what the text finds, under the field, in sections; Enter or a click
     // takes a row
     if !dest.trim().is_empty() && !picker.is_empty() {
@@ -748,11 +751,14 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
         }
     }
     if let Some(pick) = take {
+        if !matches!(pick, crate::ui::place_search::Pick::FindRegions(_)) {
+            dest.clear();
+        }
         action = Some(crate::ui::place_search::bar_action(pick));
-        dest.clear();
     } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         let typed = std::mem::take(dest);
-        if let Some(pick) = crate::ui::place_search::enter_pick(&index, picker.results(), &typed) {
+        let gate = crate::ui::place_search::gate(ui.ctx());
+        if let Some(pick) = crate::ui::place_search::enter_pick(&index, picker.results(), &typed).and_then(|p| gate.filter(p)) {
             action = Some(crate::ui::place_search::bar_action(pick));
         }
     }

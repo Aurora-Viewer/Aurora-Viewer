@@ -324,3 +324,122 @@ fn location_field_direct_or_search() {
         assert!(!is_direct_location(name), "{name}");
     }
 }
+
+#[test]
+fn a_place_hidden_by_showloc_is_never_offered() {
+    // an arrival under RLVa @showloc: the hidden label, handle 0, no position
+    let hidden = TpEntry::hidden("(Hidden parcel)", 10);
+    let session = vec![entry("Morris", 10.0, 10.0), hidden.clone(), hidden];
+    let r = recent_places(&[], &session, 30);
+    assert_eq!(r.len(), 1, "only the place that leads somewhere");
+    assert_eq!(r[0].title, "Morris");
+    assert!(
+        r.iter().all(|p| !matches!(p.target, Target::Session { handle: 0, .. })),
+        "no teleport to the grid's origin"
+    );
+}
+
+fn access(max: &str, preferred: &str) -> aurora_net::search::AgentAccess {
+    aurora_net::search::AgentAccess::from_login(max, preferred)
+}
+
+fn region_names(regions: Vec<(String, u8, Option<u32>)>, a: aurora_net::search::AgentAccess) -> Vec<String> {
+    let all = candidates(&Sources {
+        history: &[],
+        session: &[],
+        landmarks: &[],
+        regions,
+        guide: &[],
+        access: a,
+    });
+    all.into_iter().filter(|c| c.source == Source::Region).map(|c| c.name).collect()
+}
+
+#[test]
+fn regions_follow_the_ratings_the_account_may_see() {
+    let regions = || {
+        vec![
+            ("General".to_owned(), 13, None),
+            ("Moderate".to_owned(), 21, Some(4)),
+            ("Adult".to_owned(), 42, Some(9)),
+            ("Unknown".to_owned(), 0, None),
+            ("Down".to_owned(), 254, None),
+            ("Missing".to_owned(), 255, None),
+        ]
+    };
+    let mut general = region_names(regions(), access("PG", "PG"));
+    general.sort();
+    assert_eq!(
+        general,
+        vec!["General", "Unknown"],
+        "General only; unknown counts as General (isPG)"
+    );
+    let mut moderate = region_names(regions(), access("M", "M"));
+    moderate.sort();
+    assert_eq!(moderate, vec!["General", "Moderate", "Unknown"]);
+    let mut adult = region_names(regions(), access("A", "A"));
+    adult.sort();
+    assert_eq!(
+        adult,
+        vec!["Adult", "General", "Moderate", "Unknown"],
+        "never a region down or missing"
+    );
+    // an adult account that prefers General sees General only
+    let mut prefers = region_names(regions(), access("A", "PG"));
+    prefers.sort();
+    assert_eq!(prefers, vec!["General", "Unknown"]);
+}
+
+#[test]
+fn the_guide_follows_the_ratings_too() {
+    let place = |slug: &str, rating: u8| crate::destination_guide::Place {
+        slug: slug.to_owned(),
+        name: slug.to_owned(),
+        description: String::new(),
+        region: slug.to_owned(),
+        pos: Vec3::new(128.0, 128.0, 20.0),
+        rating,
+        population: 1,
+        published: String::new(),
+        until: None,
+        card: None,
+        photo: None,
+    };
+    let guide = vec![crate::destination_guide::Category {
+        key: "all".into(),
+        name: "All".into(),
+        places: vec![place("g", 13), place("m", 21), place("a", 42)],
+        feed: crate::destination_guide::Feed::Ready,
+    }];
+    let of = |a| {
+        let mut v: Vec<String> = candidates(&Sources {
+            history: &[],
+            session: &[],
+            landmarks: &[],
+            regions: Vec::new(),
+            guide: &guide,
+            access: a,
+        })
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(of(access("PG", "PG")), vec!["g"]);
+    assert_eq!(of(access("M", "M")), vec!["g", "m"]);
+    assert_eq!(of(access("A", "A")), vec!["a", "g", "m"]);
+    assert_eq!(of(access("A", "M")), vec!["g", "m"], "the preference counts");
+}
+
+#[test]
+fn a_region_lookup_sends_what_the_world_map_sends() {
+    assert_eq!(map_search_name("  Lantern Isle "), Some("lantern isle".into()));
+    assert_eq!(map_search_name("ab"), Some("ab#".into()), "under three letters: '#' added");
+    assert_eq!(map_search_name("x"), Some("x#".into()));
+    assert_eq!(map_search_name(""), None);
+    assert_eq!(map_search_name("secondlife://Ahern/128/128/20"), None, "a SLURL goes as it is");
+    assert_eq!(map_search_name("Ahern/128/128/20"), None);
+    assert_eq!(map_search_name(&"a".repeat(36)), None, "longer than any region name");
+    assert!(could_be_region("Lantern Isle") && !could_be_region("1, 2, 3"));
+}

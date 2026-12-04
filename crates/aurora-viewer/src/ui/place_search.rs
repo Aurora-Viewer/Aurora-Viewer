@@ -9,10 +9,26 @@
 //! the quick place search (Ctrl+J) show it: Recently visited, Landmarks,
 //! Regions and Destinations (with their picture), each best first, then
 //! "Search everything for … in Discover". The arrows choose a row, Enter or
-//! a click takes it; Enter with no row chosen goes to a SLURL or
-//! coordinates as typed, to the region named exactly like the text, else
-//! opens Discover on the text (MCD Next's PlaceSuggest and QuickResults).
-//! The hits are `place_search`'s, over the index the app publishes.
+//! a click takes it (MCD Next's PlaceSuggest and QuickResults). The hits
+//! are `place_search`'s, over the index the app publishes.
+//!
+//! Typing only searches what the viewer already holds: nothing goes to the
+//! grid while the text changes, as in the Legacy Viewer's location field
+//! (LLLocationInputCtrl::onTextEntry / onLocationPrearrange, local only).
+//! The grid is asked by deliberate actions alone:
+//! - Enter with no row chosen: a SLURL or coordinates go as typed; any other
+//!   text is looked up once by name and teleported to, or opens Discover on
+//!   it when no region has that name (LLNavigationBar::onLocationSelection,
+//!   onRegionNameResponse and invokeSearch, SearchFromAddressBar on);
+//! - the row "Find regions named …" of the location field and of Ctrl+J:
+//!   one MapNameRequest for the text, as the world map's Search button
+//!   (LLFloaterWorldMap::onLocationCommit); the regions it finds join the
+//!   list.
+//!
+//! A row the agent may not teleport to under RLVa (@tplm for a landmark,
+//! @tploc or @unsit for a place) is greyed and cannot be taken, as the
+//! Legacy Viewer greys its place windows' Teleport button; the app's
+//! teleport refuses it anyway (`World::rlva_allows_command`).
 //!
 //! The pictures are the Destination Guide's (`destination_guide.rs`), asked
 //! through `picture`: the app hands them over from the guide each frame.
@@ -32,6 +48,72 @@ pub enum Pick {
     Discover(String),
     /// Teleport to the text as typed: a SLURL, Region/x/y/z, coordinates.
     Typed(String),
+    /// Enter on a text that is no SLURL and no region the viewer knows: the
+    /// region of that name is looked up once and teleported to, else
+    /// Discover opens on the text (the Legacy Viewer's location bar).
+    Lookup(String),
+    /// "Find regions named …": one region lookup by name, the list stays.
+    FindRegions(String),
+}
+
+/// Whether a target may be teleported to now (RLVa): published by the app
+/// each frame, read by every list and window that offers a teleport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gate {
+    /// RlvActions::canTeleportToLocation (no @tploc, free to stand up).
+    pub location: bool,
+    /// A landmark's teleport (no @tplm, free to stand up).
+    pub landmark: bool,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Gate {
+            location: true,
+            landmark: true,
+        }
+    }
+}
+
+impl Gate {
+    pub fn allows(&self, target: &Target) -> bool {
+        match target {
+            Target::Landmark(_) => self.landmark,
+            _ => self.location,
+        }
+    }
+
+    /// Whether a pick may go ahead: a teleport the gate refuses is dropped
+    /// (Enter's lookup then only opens Discover: nothing is asked of the
+    /// grid for a teleport that cannot happen).
+    pub fn filter(&self, pick: Pick) -> Option<Pick> {
+        match pick {
+            Pick::Go(t) => self.allows(&t).then_some(Pick::Go(t)),
+            Pick::Typed(t) => self.location.then_some(Pick::Typed(t)),
+            Pick::Lookup(t) if !self.location => Some(Pick::Discover(t)),
+            other => Some(other),
+        }
+    }
+}
+
+fn gate_id() -> egui::Id {
+    egui::Id::unique("aurora_place_search_gate")
+}
+
+pub fn publish_gate(ctx: &egui::Context, gate: Gate) {
+    ctx.data_mut(|d| d.insert_temp(gate_id(), gate));
+}
+
+/// The gate as the world says it now (RLVa).
+pub fn gate_of(world: &crate::world::World) -> Gate {
+    Gate {
+        location: world.rlva_can_teleport_location(),
+        landmark: world.rlva_can_teleport_landmark(),
+    }
+}
+
+pub fn gate(ctx: &egui::Context) -> Gate {
+    ctx.data(|d| d.get_temp::<Gate>(gate_id())).unwrap_or_default()
 }
 
 /// One row of the list.
@@ -39,6 +121,8 @@ pub enum Pick {
 enum RowKind {
     /// `results.hits[i]`.
     Hit(usize),
+    /// One region lookup for the text (the location field and Ctrl+J).
+    FindRegions,
     Discover,
 }
 
@@ -53,15 +137,20 @@ pub struct Picker {
     chosen: Option<usize>,
     /// The arrows moved the choice this frame (the row scrolls into view).
     moved: bool,
-    /// When the text last changed (egui time), and the text whose region
-    /// names were asked of the grid.
-    changed_at: f64,
-    asked: String,
+    /// The list offers "Find regions named …" (the location field, Ctrl+J;
+    /// not the Search window's "All", whose text may name people or groups).
+    find_regions: bool,
 }
 
 impl Picker {
     pub fn load(ctx: &egui::Context, id: egui::Id) -> Picker {
         ctx.data(|d| d.get_temp::<Picker>(id)).unwrap_or_default()
+    }
+
+    /// A list that offers "Find regions named …".
+    pub fn with_region_lookup(mut self) -> Picker {
+        self.find_regions = true;
+        self
     }
 
     pub fn store(self, ctx: &egui::Context, id: egui::Id) {
@@ -76,44 +165,19 @@ impl Picker {
         }
         if self.key.as_ref().is_none_or(|k| k.0 != key.0) {
             self.chosen = None;
-            self.changed_at = f64::NAN;
         }
         self.results = index.search(&key.0, limits);
         self.rows = (0..self.results.hits.len()).map(RowKind::Hit).collect();
         if !key.0.is_empty() && !place_search::is_direct_location(&key.0) {
+            if self.find_regions && self.results.top.is_none() && place_search::could_be_region(&key.0) {
+                self.rows.push(RowKind::FindRegions);
+            }
             self.rows.push(RowKind::Discover);
         }
         if self.chosen.is_some_and(|c| c >= self.rows.len()) {
             self.chosen = None;
         }
         self.key = Some(key);
-    }
-
-    /// After a pause in the typing (0.35 s), the regions whose names start
-    /// like the text are asked of the grid (MapNameRequest, the server's
-    /// prefix match), and those starting like its first four letters, so a
-    /// typo further on still brings the region (MCD Next's location field).
-    /// The map keeps the answers; the next index has them.
-    pub fn ask_regions(&mut self, ctx: &egui::Context, text: &str) {
-        let now = ctx.input(|i| i.time);
-        if self.changed_at.is_nan() {
-            self.changed_at = now;
-        }
-        let t = text.trim();
-        if t.chars().count() < 3 || self.asked == t || place_search::is_direct_location(t) {
-            return;
-        }
-        if now - self.changed_at < 0.35 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(360));
-            return;
-        }
-        self.asked = t.to_owned();
-        let mut names = vec![t.to_owned()];
-        let head: String = t.chars().take(4).collect();
-        if head.chars().count() == 4 && head != t {
-            names.push(head);
-        }
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(asks_id()).extend(names));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -153,10 +217,11 @@ impl Picker {
         if !enter {
             return None;
         }
+        let gate = gate(ui.ctx());
         if let Some(row) = self.chosen.and_then(|c| self.rows.get(c)) {
-            return Some(self.pick(index, *row, text));
+            return gate.filter(self.pick(index, *row, text));
         }
-        enter_pick(index, &self.results, text)
+        enter_pick(index, &self.results, text).and_then(|p| gate.filter(p))
     }
 
     fn pick(&self, index: &Index, row: RowKind, text: &str) -> Pick {
@@ -165,6 +230,7 @@ impl Picker {
                 Some(c) => Pick::Go(c.target.clone()),
                 None => Pick::Discover(text.trim().to_owned()),
             },
+            RowKind::FindRegions => Pick::FindRegions(text.trim().to_owned()),
             RowKind::Discover => Pick::Discover(text.trim().to_owned()),
         }
     }
@@ -185,6 +251,7 @@ impl Picker {
     pub fn rows(&mut self, ui: &mut egui::Ui, p: &Palette, index: &Index, text: &str) -> Option<Pick> {
         let mut picked = None;
         let moved = std::mem::take(&mut self.moved);
+        let gate = gate(ui.ctx());
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut section = None;
         for (r, row) in self.rows.iter().enumerate() {
@@ -197,10 +264,25 @@ impl Picker {
                         section = Some(c.source);
                         menu::heading(ui, p, section_title(c.source));
                     }
-                    hit_row(ui, p, c, chosen)
+                    let allowed = gate.allows(&c.target);
+                    ui.add_enabled_ui(allowed, |ui| hit_row(ui, p, c, chosen)).inner
+                }
+                RowKind::FindRegions => {
+                    menu::heading(ui, p, aurora_i18n::tr!("place-search-actions"));
+                    let label = aurora_i18n::tr!("place-search-find-regions", text = text.trim().to_owned());
+                    menu::suggestion_row(
+                        ui,
+                        p,
+                        "world-search",
+                        &label,
+                        aurora_i18n::tr!("place-search-find-regions-detail"),
+                        chosen,
+                    )
                 }
                 RowKind::Discover => {
-                    menu::heading(ui, p, aurora_i18n::tr!("place-search-actions"));
+                    if !self.rows.contains(&RowKind::FindRegions) {
+                        menu::heading(ui, p, aurora_i18n::tr!("place-search-actions"));
+                    }
                     let label = aurora_i18n::tr!("place-search-discover", text = text.trim().to_owned());
                     menu::suggestion_row(
                         ui,
@@ -216,7 +298,7 @@ impl Picker {
                 resp.scroll_to_me(None);
             }
             if resp.clicked() {
-                picked = Some(self.pick(index, *row, text));
+                picked = gate.filter(self.pick(index, *row, text));
             }
         }
         picked
@@ -241,8 +323,9 @@ pub fn all_sections(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<Pick> 
         region: 3,
         destination: 4,
     };
+    // local only: the text of "All" may name people or groups, and is never
+    // sent as a region name
     picker.refresh(&index, text, &limits);
-    picker.ask_regions(&ctx, text);
     let pick = if picker.is_empty() {
         None
     } else {
@@ -253,8 +336,9 @@ pub fn all_sections(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<Pick> 
 }
 
 /// Enter with no row chosen (MCD Next's location field and Ctrl+J): a SLURL
-/// or coordinates go as typed; the region named exactly like the text is
-/// gone to; else Discover opens on the text.
+/// or coordinates go as typed; the region the viewer knows by exactly that
+/// name is gone to; any other text is looked up by name, as the Legacy
+/// Viewer's location bar does (`Pick::Lookup`).
 pub fn enter_pick(index: &Index, results: &Results, text: &str) -> Option<Pick> {
     let t = text.trim();
     if t.is_empty() {
@@ -269,7 +353,7 @@ pub fn enter_pick(index: &Index, results: &Results, text: &str) -> Option<Pick> 
     {
         return Some(Pick::Go(c.target.clone()));
     }
-    Some(Pick::Discover(t.to_owned()))
+    Some(Pick::Lookup(t.to_owned()))
 }
 
 pub fn section_title(s: Source) -> &'static str {
@@ -436,25 +520,9 @@ pub fn bar_action(pick: Pick) -> crate::ui::bars::BarAction {
         Pick::Go(Target::Guide { region, pos, .. }) => BarAction::TeleportTo(crate::slurl::make(&region, pos)),
         Pick::Discover(text) => BarAction::Discover(text),
         Pick::Typed(text) => BarAction::TeleportTo(text),
+        Pick::Lookup(text) => BarAction::LookUpPlace(text),
+        Pick::FindRegions(text) => BarAction::FindRegions(text),
     }
-}
-
-fn asks_id() -> egui::Id {
-    egui::Id::unique("aurora_place_search_region_asks")
-}
-
-/// A region to ask the grid by name (the distance to a place, the places
-/// on the map).
-pub fn ask_region(ctx: &egui::Context, name: &str) {
-    let name = name.trim().to_owned();
-    if !name.is_empty() {
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(asks_id()).push(name));
-    }
-}
-
-/// The region names to ask the grid (`Picker::ask_regions`).
-pub fn take_region_asks(ctx: &egui::Context) -> Vec<String> {
-    ctx.data_mut(|d| d.remove_temp::<Vec<String>>(asks_id())).unwrap_or_default()
 }
 
 // ------------------------------------------------------- picks from windows
@@ -524,7 +592,7 @@ impl QuickPlace {
         let id = egui::Id::unique("quick_place_search");
         let picker_id = id.with("picker");
         let field_id = id.with("field");
-        let mut picker = Picker::load(ctx, picker_id);
+        let mut picker = Picker::load(ctx, picker_id).with_region_lookup();
         picker.refresh(&index, &self.text, &limits);
         let mut picked = None;
         let resp = widgets::Modal::new(id).show(ctx, |ui| {
@@ -564,7 +632,6 @@ impl QuickPlace {
                 self.focus = !field.has_focus();
             }
             picker.refresh(&index, &self.text, &limits);
-            picker.ask_regions(ui.ctx(), &self.text);
             ui.add_space(6.0);
             if !picker.is_empty()
                 && let Some(pick) = picker.show(ui, p, &index, &self.text, 420.0)
@@ -588,9 +655,13 @@ impl QuickPlace {
         let close = resp.should_close();
         let field = resp.inner;
         if picked.is_none() && field.lost_focus() && ui_enter(ctx) {
-            picked = enter_pick(&index, picker.results(), &self.text);
+            picked = enter_pick(&index, picker.results(), &self.text).and_then(|p| gate(ctx).filter(p));
         }
         picker.store(ctx, picker_id);
+        // "Find regions named …" keeps the list open for the answers
+        if matches!(picked, Some(Pick::FindRegions(_))) {
+            return picked;
+        }
         if picked.is_some() || close {
             self.close();
         }
@@ -600,4 +671,98 @@ impl QuickPlace {
 
 fn ui_enter(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::place_search::Candidate;
+
+    fn index() -> Index {
+        let region = |name: &str| Candidate::new(Source::Region, name, name, Target::Region(name.to_owned()));
+        let landmark = Candidate::new(Source::Saved, "My hideout", "", Target::Landmark(uuid::Uuid::from_u128(7)));
+        Index::new(vec![region("Lantern Isle"), region("Harbourmoor"), landmark], 1)
+    }
+
+    #[test]
+    fn typing_never_asks_the_grid_and_only_a_lookup_list_offers_find_regions() {
+        let index = index();
+        let limits = Limits::default();
+        // the location field and Ctrl+J: "Find regions named …" for a text
+        // no known region has exactly
+        let mut field = Picker::default().with_region_lookup();
+        field.refresh(&index, "lant", &limits);
+        assert!(field.rows.contains(&RowKind::FindRegions));
+        assert_eq!(field.pick(&index, RowKind::FindRegions, "lant"), Pick::FindRegions("lant".into()));
+        // an exact region needs no lookup
+        field.refresh(&index, "Lantern Isle", &limits);
+        assert!(!field.rows.contains(&RowKind::FindRegions));
+        // a SLURL or coordinates: neither lookup nor Discover
+        field.refresh(&index, "Ahern/128/128/20", &limits);
+        assert!(field.rows.is_empty());
+        // Search's "All" (people, groups…): never a region lookup
+        let mut all = Picker::default();
+        all.refresh(&index, "john smith", &limits);
+        assert!(!all.rows.contains(&RowKind::FindRegions));
+        assert_eq!(all.rows.last(), Some(&RowKind::Discover));
+    }
+
+    #[test]
+    fn enter_teleports_to_a_known_region_else_looks_the_name_up() {
+        let index = index();
+        let results = index.search("harbourmoor", &Limits::default());
+        assert_eq!(
+            enter_pick(&index, &results, "harbourmoor"),
+            Some(Pick::Go(Target::Region("Harbourmoor".into())))
+        );
+        let results = index.search("harbormor", &Limits::default());
+        assert_eq!(enter_pick(&index, &results, "harbormor"), Some(Pick::Lookup("harbormor".into())));
+        let results = index.search("Ahern/128/128/20", &Limits::default());
+        assert_eq!(
+            enter_pick(&index, &results, "Ahern/128/128/20"),
+            Some(Pick::Typed("Ahern/128/128/20".into()))
+        );
+        assert_eq!(enter_pick(&index, &results, "  "), None);
+    }
+
+    #[test]
+    fn the_gate_refuses_what_rlva_refuses() {
+        let landmark = Pick::Go(Target::Landmark(uuid::Uuid::from_u128(7)));
+        let region = Pick::Go(Target::Region("Ahern".into()));
+        let typed = Pick::Typed("Ahern/1/2/3".into());
+        let open = Gate::default();
+        for pick in [landmark.clone(), region.clone(), typed.clone(), Pick::Lookup("x".into())] {
+            assert_eq!(open.filter(pick.clone()), Some(pick));
+        }
+        // @tplm: no landmark; places still go
+        let tplm = Gate {
+            location: true,
+            landmark: false,
+        };
+        assert_eq!(tplm.filter(landmark.clone()), None);
+        assert_eq!(tplm.filter(region.clone()), Some(region.clone()));
+        // @tploc: no place, no typed location; a lookup only searches
+        let tploc = Gate {
+            location: false,
+            landmark: true,
+        };
+        assert_eq!(tploc.filter(region), None);
+        assert_eq!(tploc.filter(typed), None);
+        assert_eq!(tploc.filter(landmark.clone()), Some(landmark));
+        assert_eq!(tploc.filter(Pick::Lookup("ahern".into())), Some(Pick::Discover("ahern".into())));
+        // searching is never refused
+        assert_eq!(tploc.filter(Pick::Discover("a".into())), Some(Pick::Discover("a".into())));
+        assert_eq!(tploc.filter(Pick::FindRegions("a".into())), Some(Pick::FindRegions("a".into())));
+    }
+
+    #[test]
+    fn every_pick_goes_through_the_bar_s_teleports() {
+        use crate::ui::bars::BarAction;
+        assert!(matches!(
+            bar_action(Pick::Go(Target::Landmark(uuid::Uuid::nil()))),
+            BarAction::TeleportLandmark(_)
+        ));
+        assert!(matches!(bar_action(Pick::Lookup("a".into())), BarAction::LookUpPlace(_)));
+        assert!(matches!(bar_action(Pick::FindRegions("a".into())), BarAction::FindRegions(_)));
+    }
 }

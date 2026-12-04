@@ -210,33 +210,8 @@ fn nothing_is_asked_while_the_window_is_closed_and_the_demo_fills_it_when_open()
     }
     assert_eq!(guide.load, Load::Ready);
     assert_eq!(guide.categories[0].key, HOT);
-    // the viewer's 12 categories are read at once; the whole guide's 10
-    // (secondlife.com/destinations) wait until one is opened or searched
-    assert_eq!(guide.categories.len(), 22);
-    assert!(guide.categories.iter().filter(|c| c.featured).all(|c| c.feed == Feed::Ready));
-    assert_eq!(guide.categories.iter().filter(|c| c.featured).count(), 12);
-    assert!(
-        guide
-            .categories
-            .iter()
-            .filter(|c| !c.featured)
-            .all(|c| c.feed == Feed::Idle && c.places.is_empty())
-    );
-    guide.want("beaches", None);
-    guide.poll(&ctx, None, source, adult, true, now);
-    let beaches = guide
-        .categories
-        .iter()
-        .find(|c| c.key == "beaches")
-        .expect("a category of the whole guide");
-    assert_eq!(beaches.feed, Feed::Ready);
-    assert!(!beaches.places.is_empty());
-    guide.want_all(None);
-    for _ in 0..6 {
-        guide.poll(&ctx, None, source, adult, true, now);
-        guide.want_all(None);
-    }
-    assert!(guide.categories.iter().all(|c| c.feed == Feed::Ready), "a search reads them all");
+    assert_eq!(guide.categories.len(), 12);
+    assert!(guide.categories.iter().all(|c| c.feed == Feed::Ready));
     assert!(guide.updated.is_some());
     // asked again after REFRESH only, or by the button once idle
     let generation = guide.generation;

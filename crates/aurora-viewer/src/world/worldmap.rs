@@ -331,6 +331,16 @@ pub struct WorldMap {
     pub overlays: HashMap<RegionHandle, (u32, u32, Vec<u8>)>,
     /// Bumped when an overlay changes (mini-map property lines redraw).
     pub overlay_generation: u64,
+    /// Bumped when a reply changes what the map knows of its regions (a
+    /// MapBlockReply) or of their people (a MapItemReply of agent counts):
+    /// the place search and the planet follow it, so that a new count or
+    /// rating shows even when the number of regions stays the same.
+    pub regions_generation: u64,
+    /// Names a name search found no region for (lower case), and when: the
+    /// reply's last block repeats the name asked with access 255
+    /// (MapSearchModule's terminator; LLWorldMapMessage::processMapBlockReply
+    /// hands it to the location bar's callback, which then searches).
+    pub names_not_found: HashMap<String, Instant>,
     /// Latest collision parcel and the last "Cannot enter parcel" alert.
     pub collision: Option<Collision>,
     pub blocked_alert: Option<Instant>,
@@ -531,7 +541,26 @@ impl WorldMap {
         }
     }
 
+    /// The region the map knows by exactly this name (any case): its square.
+    pub fn named_square(&self, name: &str) -> Option<(u32, u32)> {
+        let name = name.trim();
+        self.sims.iter().find(|(_, s)| s.name.eq_ignore_ascii_case(name)).map(|(k, _)| *k)
+    }
+
+    /// Whether a name search answered, after `since`, that no region has
+    /// this name.
+    pub fn name_not_found_since(&self, name: &str, since: Instant) -> bool {
+        self.names_not_found.get(&name.trim().to_lowercase()).is_some_and(|at| *at >= since)
+    }
+
+    /// What the map knows of its regions and their people, as a stamp that
+    /// changes with any reply and with any region added or dropped.
+    pub fn regions_stamp(&self) -> (u64, usize, usize) {
+        (self.regions_generation, self.sims.len(), self.agents.len())
+    }
+
     pub fn apply_blocks(&mut self, blocks: Vec<MapBlock>) {
+        self.regions_generation += 1;
         // slots of this reply with no region, named or not: a tracked spot
         // in one of them is invalid (insertRegion)
         let mut no_region = Vec::new();
@@ -541,6 +570,15 @@ impl WorldMap {
             // its name: a name search ends on a block that repeats the
             // requested name with this access, away from the real region
             if b.access == SIM_ACCESS_NONE {
+                if !b.name.is_empty() {
+                    let name = b.name.trim().trim_end_matches('#').to_lowercase();
+                    if !self.sims.values().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                        if self.names_not_found.len() > 256 {
+                            self.names_not_found.clear();
+                        }
+                        self.names_not_found.insert(name, Instant::now());
+                    }
+                }
                 no_region.push(key);
                 if b.name.is_empty() {
                     self.null_sims.insert(key);
@@ -620,6 +658,7 @@ impl WorldMap {
                 }
             }
             self.agents.extend(by_sim);
+            self.regions_generation += 1;
             return;
         }
         let list = self.items.entry(item_type).or_default();
@@ -1126,6 +1165,62 @@ mod tests {
         map.want_named_region(" Ahern ");
         map.want_named_region("ahern");
         assert!(matches!(map.take_commands().as_slice(), [NetCommand::MapNameRequest { name }] if name == "ahern"));
+    }
+
+    fn named(x: u16, y: u16, name: &str, access: u8) -> MapBlock {
+        MapBlock {
+            x,
+            y,
+            name: name.into(),
+            access,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        }
+    }
+
+    #[test]
+    fn a_new_count_of_people_changes_the_stamp_even_with_as_many_regions() {
+        let mut map = WorldMap::default();
+        map.apply_blocks(vec![named(1000, 1000, "Ahern", 13)]);
+        let item = |extra| MapItem {
+            x: 1000 * 256 + 128,
+            y: 1000 * 256 + 128,
+            id: Uuid::nil(),
+            extra,
+            extra2: 0,
+            name: String::new(),
+        };
+        map.apply_items(map_item::AGENT_LOCATIONS, vec![item(3)]);
+        let before = map.regions_stamp();
+        map.apply_items(map_item::AGENT_LOCATIONS, vec![item(9)]);
+        assert_eq!(map.sims.len(), 1);
+        assert_ne!(map.regions_stamp(), before, "same regions, new people");
+        let before = map.regions_stamp();
+        // a rating that changes, same region
+        map.apply_blocks(vec![named(1000, 1000, "Ahern", 21)]);
+        assert_ne!(map.regions_stamp(), before);
+    }
+
+    #[test]
+    fn a_name_search_says_when_no_region_has_the_name() {
+        let mut map = WorldMap::default();
+        let asked = Instant::now();
+        // the prefix matches, then the terminator repeating the name asked
+        map.apply_blocks(vec![named(1000, 1000, "Harbourmoor", 13), named(0, 0, "harbormor", 255)]);
+        assert!(map.name_not_found_since("Harbormor", asked));
+        assert!(!map.name_not_found_since("harbourmoor", asked));
+        assert_eq!(map.named_square("HARBOURMOOR"), Some((1000, 1000)));
+        assert_eq!(map.named_square("harbour"), None, "exact names only");
+        // a found region is never "not found", even from its own terminator
+        map.apply_blocks(vec![named(1000, 1000, "Harbourmoor", 13), named(0, 0, "harbourmoor", 255)]);
+        assert!(!map.name_not_found_since("harbourmoor", asked));
+        // a short name's '#' is not part of it
+        map.apply_blocks(vec![named(0, 0, "zq#", 255)]);
+        assert!(map.name_not_found_since("zq", asked));
     }
 
     fn remote_friend() -> (super::super::World, Uuid) {

@@ -12045,19 +12045,24 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Destinations with "ruhiger japanischer Garten" (Saiko Gardens). Check in each:
   ↑ / ↓ choose a row, Enter or a click goes (a teleport, a landmark, the
   region), Enter with no row chosen goes to a SLURL or coordinates as typed,
-  to the region named exactly like the text, else opens Destinations on the
-  text; Escape closes. Search's "All" lists the same places first, above
-  the directories. Destinations lists every category of the whole guide
-  under "All categories" (the demo's: Adventure & Fantasy, Beaches…, read
-  when opened), filters the crowd (busy 20+, quiet 5 or fewer), sorts the
+  to a region the map already knows by that name, else asks the grid for
+  the region (one MapNameRequest, as the world map's search and Firestorm's
+  location bar do on Enter) and teleports when it exists, or opens
+  Destinations on the text when it does not (the demo grid answers nothing:
+  Destinations opens at once); Escape closes. Typing reads only what the
+  viewer already holds: nothing is asked while typing. When no region
+  matches, the last row "Find regions named …" asks the grid once. Search's "All" lists the same places first, above
+  the directories. Destinations filters the crowd (busy 20+, quiet 5 or fewer), sorts the
   nearest first and shows the places listed on the world map ("On the
   map"); a sentence or a theme is read with a small dictionary ("japanische
   Stadt mit vielen Geschäften", "Strand", "Mittelalter", "Hogwarts"). The
   Legacy style's location field keeps the Legacy
-  Viewer's list (`AURORA_DEMO_BARS=legacy,locations`). Typing stops for
-  0.35 s: the region names starting like the text and like its first four
-  letters are asked of the grid (MapNameRequest; the demo grid answers
-  nothing).
+  Viewer's list (`AURORA_DEMO_BARS=legacy,locations`). The planet draws the
+  regions the map already knows and asks nothing by itself; a click on an
+  unknown place asks its region once. Under Reduce motion the planet does
+  not turn or drift and jumps to a picked place. RLVa (@tploc, @tplm,
+  @unsit while seated) greys the teleport rows and buttons; Enter then
+  opens Destinations.
 - **`AURORA_DEMO_DESTINATIONS=<page>|sl`**: the Destination Guide
   (toolbar `destinations`, World › Destinations after Places,
   LLFloaterDestinations) stands for this page in demo and opens at start;

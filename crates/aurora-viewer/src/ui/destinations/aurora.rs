@@ -235,6 +235,9 @@ pub struct AuroraState {
     /// The squares of the regions the map knows (lower-case names), and how
     /// many regions the map knew when they were taken.
     grids: (usize, HashMap<String, (u32, u32)>),
+    /// Where the agent stands may be used ("Nearest first"): not under
+    /// RLVa @showloc, which hides where we are (the app gives no position).
+    distance_ok: bool,
 }
 
 /// What the window shows.
@@ -271,6 +274,7 @@ impl Default for AuroraState {
             marks_cache: Vec::new(),
             map_open: false,
             grids: (usize::MAX, HashMap::new()),
+            distance_ok: false,
         }
     }
 }
@@ -379,11 +383,7 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
         .iter()
         .map(|c| c.places.iter().filter(|p| rating_ok(p.rating, on)).count())
         .collect();
-    // the viewer's categories with places, then every category of the whole
-    // guide (its places are read when it is opened)
-    let shown: Vec<usize> = (0..categories.len())
-        .filter(|&i| !categories[i].places.is_empty() || !categories[i].featured)
-        .collect();
+    let shown: Vec<usize> = (0..categories.len()).filter(|&i| !categories[i].places.is_empty()).collect();
     let needle = filter.trim().to_lowercase();
     let mut found: Vec<(usize, usize)> = Vec::new();
     // the search's (full, score) of each place found, by slug
@@ -478,7 +478,12 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
 }
 
 /// The guide's link of `place`, read as the web view reads it.
+/// Nothing under RLVa @tploc (or seated under @unsit): the buttons are
+/// greyed, and the app's teleport refuses it too.
 fn teleport(ctx: &egui::Context, place: &Place) {
+    if !crate::ui::place_search::gate(ctx).location {
+        return;
+    }
     if let Some(link) = crate::slurl::place_link(&place.teleport_link()) {
         request(ctx, CtxAction::TeleportToPlace(link.location.target(), link.location.pos));
     }
@@ -576,7 +581,15 @@ impl AuroraState {
                     request_ctx(&ctx, CtxAction::ShowPlace(top.region.clone(), glam::Vec3::new(128.0, 128.0, 0.0)));
                 }
                 let go = aurora_i18n::tr!("place-search-teleport-to", name = top.name.clone());
-                if widgets::action_button(ui, p, "location-filled", &go, ActionKind::Primary, Vec2::new(190.0, 32.0)).clicked() {
+                // greyed when RLVa refuses it (@tplm, @tploc), as the
+                // Legacy Viewer's place windows grey their Teleport button
+                let allowed = crate::ui::place_search::gate(&ctx).allows(&top.target);
+                let resp = ui
+                    .add_enabled_ui(allowed, |ui| {
+                        widgets::action_button(ui, p, "location-filled", &go, ActionKind::Primary, Vec2::new(190.0, 32.0))
+                    })
+                    .inner;
+                if resp.clicked() {
                     request(&ctx, Pick::Go(top.target.clone()));
                 }
             });
@@ -595,7 +608,11 @@ impl AuroraState {
                     crate::ui::menu::heading(ui, p, crate::ui::place_search::section_title(source));
                 }
                 let detail = crate::ui::place_search::detail(c);
-                if crate::ui::menu::suggestion_row(ui, p, crate::ui::place_search::source_icon(source), &c.name, &detail, false).clicked() {
+                let allowed = crate::ui::place_search::gate(&ctx).allows(&c.target);
+                let row = ui.add_enabled_ui(allowed, |ui| {
+                    crate::ui::menu::suggestion_row(ui, p, crate::ui::place_search::source_icon(source), &c.name, &detail, false)
+                });
+                if row.inner.clicked() {
                     picked = Some(c.target.clone());
                 }
             }
@@ -653,23 +670,8 @@ impl AuroraState {
     pub fn body(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, env: &Env) -> Option<Action> {
         let wide = ui.max_rect().width() >= WIDE;
         self.prepare(guide, env, wide);
-        if self.map_results || self.sort == Sort::Distance {
+        if self.map_results {
             self.serve_map(ui.ctx(), guide);
-        }
-        // a category of the whole guide is read when it is opened; a search
-        // reads them all, a few at a time
-        let rt = guide.runtime();
-        if self.filter.trim().is_empty() {
-            if let Some(key) = self
-                .cache
-                .as_ref()
-                .and_then(|c| guide.categories.get(c.key.category))
-                .map(|c| c.key.clone())
-            {
-                guide.want(&key, rt.as_ref());
-            }
-        } else {
-            guide.want_all(rt.as_ref());
         }
         let mut action = None;
         let (mut list, foot) = widgets::above_footer(ui);
@@ -693,7 +695,7 @@ impl AuroraState {
         let chosen = self
             .category
             .as_deref()
-            .and_then(|k| categories.iter().position(|c| c.key == k && (!c.places.is_empty() || !c.featured)))
+            .and_then(|k| categories.iter().position(|c| c.key == k && !c.places.is_empty()))
             .or_else(|| categories.iter().position(|c| !c.places.is_empty()))
             .unwrap_or(0);
         let key = Key {
@@ -714,6 +716,7 @@ impl AuroraState {
                 map.sims.iter().map(|(k, s)| (s.name.trim().to_lowercase(), *k)).collect(),
             );
         }
+        self.distance_ok = env.me.is_some();
         let near = env.me.map(|me| Near { grids: &self.grids.1, me });
         let extra = (self.people, self.grids.0, near.is_some());
         let fresh = self
@@ -751,15 +754,6 @@ impl AuroraState {
                 Load::Failed => aurora_i18n::tr!("destinations-failed"),
                 _ => aurora_i18n::tr!("destinations-loading"),
             }
-        } else if empty
-            && self.filter.trim().is_empty()
-            && self
-                .category
-                .as_deref()
-                .and_then(|k| guide.categories.iter().find(|c| c.key == k))
-                .is_some_and(|c| matches!(c.feed, guide::Feed::Waiting | guide::Feed::Idle))
-        {
-            aurora_i18n::tr!("destinations-loading")
         } else if empty {
             aurora_i18n::tr!("destinations-empty")
         } else {
@@ -959,29 +953,24 @@ impl AuroraState {
         }
     }
 
-    /// The regions of the places listed that the map does not know yet are
-    /// asked by name (the distance, the map); the places on the map
-    /// published for the world map.
+    /// The places listed whose region the viewer knows, published for the
+    /// world map. Nothing is asked of the grid for the others: a region is
+    /// looked up only when one place is shown on the map (its own Map
+    /// button, LLFloaterWorldMap::trackURL), never in bulk.
     fn serve_map(&mut self, ctx: &egui::Context, guide: &DestinationGuide) {
         let Some(cache) = &self.cache else { return };
-        let mut asks = 0;
         let mut marks = Vec::new();
         self.marks_cache.clear();
         for item in &cache.items {
             let place = &guide.categories[item.cat].places[item.idx];
             let key = place.region.trim().to_lowercase();
             self.marks_cache.push((place.region.clone(), place.pos));
-            match self.grids.1.get(&key) {
-                Some(&(gx, gy)) => marks.push(crate::place_search::MapMark {
+            if let Some(&(gx, gy)) = self.grids.1.get(&key) {
+                marks.push(crate::place_search::MapMark {
                     name: place.name.clone(),
                     x: gx as f64 * 256.0 + place.pos.x as f64,
                     y: gy as f64 * 256.0 + place.pos.y as f64,
-                }),
-                None if asks < 5 => {
-                    asks += 1;
-                    crate::ui::place_search::ask_region(ctx, &place.region);
-                }
-                None => {}
+                });
             }
         }
         if self.map_results {
@@ -1004,7 +993,9 @@ impl AuroraState {
                 (Sort::Newest, "calendar-filled"),
                 (Sort::Distance, "route"),
             ] {
-                if menu::check(ui, p, icon, by.label(), self.sort == by, true) {
+                // no position (RLVa @showloc, or not in world): no distance
+                let enabled = by != Sort::Distance || self.distance_ok;
+                if menu::check(ui, p, icon, by.label(), self.sort == by, enabled) {
                     self.sort = by;
                 }
             }
@@ -1227,13 +1218,7 @@ impl AuroraState {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let mut heading = false;
                 for &ci in &cache.shown {
-                    if !guide.categories[ci].featured && !heading {
-                        heading = true;
-                        ui.add_space(6.0);
-                        crate::ui::menu::heading(ui, p, aurora_i18n::tr!("destinations-all-categories"));
-                    }
                     let hot = guide.categories[ci].key == guide::HOT;
                     let (icon, tint) = if hot {
                         ("sparkles-filled", p.amber)
@@ -1241,9 +1226,7 @@ impl AuroraState {
                         ("map-pin-filled", p.muted)
                     };
                     let on = ci == cache.key.category && self.filter.trim().is_empty() && self.page == Page::Guide;
-                    // a category not read yet has no count
-                    let count = (guide.categories[ci].feed != guide::Feed::Idle).then_some(cache.counts[ci]);
-                    if widgets::rail_row(ui, p, icon, tint, &cache.labels[ci], count, on, 0).clicked() {
+                    if widgets::rail_row(ui, p, icon, tint, &cache.labels[ci], Some(cache.counts[ci]), on, 0).clicked() {
                         pick = Some(ci);
                     }
                 }

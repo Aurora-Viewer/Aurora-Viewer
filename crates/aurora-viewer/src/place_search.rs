@@ -356,7 +356,10 @@ pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -
         });
     }
     for e in session.iter().rev() {
-        if e.region.trim().is_empty() {
+        // an arrival under RLVa @showloc keeps no place: it leads nowhere
+        // and is no place to offer (LLTeleportHistoryItem with a zero
+        // global position, LLTeleportHistory::updateCurrentLocation)
+        if e.region.trim().is_empty() || e.is_hidden() {
             continue;
         }
         let (ox, oy) = aurora_net::handle_to_origin(e.handle);
@@ -394,6 +397,33 @@ pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -
     out.truncate(max);
     out
 }
+
+/// The name a region lookup sends for a text typed in a place search, as
+/// the world map's search does (LLFloaterWorldMap::onLocationCommit):
+/// trimmed and lowercased, "#" added to a name shorter than three letters
+/// (the server's prefix search needs it). None for an empty text, a SLURL
+/// or coordinates, or what cannot be a region name (longer than the 35
+/// characters a region name may have, or holding a '/').
+pub fn map_search_name(text: &str) -> Option<String> {
+    let t = text.trim();
+    if !could_be_region(t) {
+        return None;
+    }
+    let mut name = t.to_lowercase();
+    if name.chars().count() < 3 {
+        name.push('#');
+    }
+    Some(name)
+}
+
+/// Whether a text could be (the start of) a region name.
+pub fn could_be_region(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty() && t.chars().count() <= MAX_REGION_NAME && !t.contains('/') && !is_direct_location(t)
+}
+
+/// The longest region name the grid accepts (LLRegionNameValidator: 35).
+const MAX_REGION_NAME: usize = 35;
 
 /// True when the text is a place to go to as it is: a SLURL or
 /// `secondlife://` link, "Region/x/y/z", "Region (x, y, z)", "Region, x, y,
@@ -460,6 +490,10 @@ pub struct Sources<'a> {
 /// The recent places kept as candidates.
 const MAX_RECENT: usize = 30;
 
+/// Whether a rating may be offered: Moderate and Adult only within the
+/// account's access and the maturity it prefers (LLAgentAccess::
+/// canAccessMature / canAccessAdult, preference included). An unknown
+/// rating (SIM_ACCESS_MIN, 0) counts as General, as LLSimInfo::isPG does.
 fn allowed(access: aurora_net::search::AgentAccess, rating: u8) -> bool {
     match rating {
         42 => access.can_access_adult(),
@@ -467,6 +501,17 @@ fn allowed(access: aurora_net::search::AgentAccess, rating: u8) -> bool {
         _ => true,
     }
 }
+
+/// A region the map knows that is no place to go: down (SIM_ACCESS_DOWN,
+/// which the Legacy Viewer's map neither tracks nor teleports to,
+/// LLFloaterWorldMap::trackLocation, LLWorldMapView::handleDoubleClick) or
+/// the "no such region" terminator of a name search (255).
+fn unreachable(access: u8) -> bool {
+    access == SIM_ACCESS_DOWN || access == 255
+}
+
+/// SIM_ACCESS_DOWN (indra_constants.h).
+const SIM_ACCESS_DOWN: u8 = 254;
 
 /// Every candidate of `s`.
 pub fn candidates(s: &Sources) -> Vec<Candidate> {
@@ -482,7 +527,7 @@ pub fn candidates(s: &Sources) -> Vec<Candidate> {
     }
     let mut seen = std::collections::HashSet::new();
     for (name, rating, people) in &s.regions {
-        if name.trim().is_empty() || !allowed(s.access, *rating) || !seen.insert(name.to_lowercase()) {
+        if name.trim().is_empty() || unreachable(*rating) || !allowed(s.access, *rating) || !seen.insert(name.to_lowercase()) {
             continue;
         }
         let mut c = Candidate::new(Source::Region, name.clone(), name.clone(), Target::Region(name.clone()));

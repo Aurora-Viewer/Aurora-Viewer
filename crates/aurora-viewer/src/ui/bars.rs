@@ -26,6 +26,10 @@
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
+// The location field as the one place search (inline_place_search): ported
+// from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp),
+// Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under
+// GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! Firestorm-like chrome: menu/status bar and navigation bar at the top,
@@ -214,6 +218,13 @@ pub enum BarAction {
     /// Discover (the Destinations window) opened on a search, from the
     /// Aurora style's location field or the quick place search.
     Discover(String),
+    /// Enter on a name in the place search: the region of that name is
+    /// looked up once and teleported to, else Discover opens on the text
+    /// (LLNavigationBar::onLocationSelection / onRegionNameResponse).
+    LookUpPlace(String),
+    /// "Find regions named …": one region lookup by name (MapNameRequest,
+    /// as the world map's Search button), the list stays open.
+    FindRegions(String),
     /// The quick place search (Ctrl+J).
     QuickPlaceSearch,
     /// Communicate > Online status changed.
@@ -1431,9 +1442,12 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         {
             super::widgets::toggle_floater(ui.ctx(), super::destinations::WINDOW, &mut panels.destinations);
         }
-        // MCD Next's quick place search, beside the guide (Ctrl+J)
+        // MCD Next's quick place search, beside the guide (Ctrl+J); Aurora's
+        // bars only (the Legacy ones keep the Legacy Viewer's location field)
         let quick = crate::keybinds::chord_label("KeyJ", true, false, false);
-        if menu::command(ui, p, "place-search-quick-title").item_keys("search", aurora_i18n::tr!("place-search-quick-title"), &quick) {
+        if !st.classic_bars
+            && menu::command(ui, p, "place-search-quick-title").item_keys("search", aurora_i18n::tr!("place-search-quick-title"), &quick)
+        {
             *action = BarAction::QuickPlaceSearch;
         }
         // menu_viewer.xml: Parcel Details (About Land), then Region Details
@@ -2827,7 +2841,7 @@ fn location_field_scoped(
 /// Ported from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp, the
 /// user's own logic).
 fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, w: f32, id: egui::Id) -> Option<BarAction> {
-    use crate::ui::place_search::{Picker, bar_action, enter_pick, mark_active};
+    use crate::ui::place_search::{Pick, Picker, bar_action, enter_pick, gate, mark_active};
     let ctx = ui.ctx().clone();
     let slurl = st.slurl.clone();
     let mut text = panels.nav_edit.clone().unwrap_or_default();
@@ -2837,7 +2851,7 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     let index = crate::place_search::index(&ctx);
     let limits = crate::place_search::Limits::default();
     let (list_id, picker_key) = (id.with("mcd_list"), id.with("mcd_picker"));
-    let mut picker = Picker::load(&ctx, picker_key);
+    let mut picker = Picker::load(&ctx, picker_key).with_region_lookup();
     picker.refresh(&index, &query(&text), &limits);
     let mut take = if !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
         picker.keys(ui, id, &index, &query(&text))
@@ -2869,7 +2883,6 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     }
     let q = query(&text);
     picker.refresh(&index, &q, &limits);
-    picker.ask_regions(&ctx, &q);
     mark_active(&ctx);
     // the list under the field, as wide as the place island at least
     let mut footer = None;
@@ -2914,6 +2927,11 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
         ui.memory_mut(|m| m.surrender_focus(id));
     };
     if let Some(pick) = take {
+        // "Find regions named …" keeps the field and its list for the answers
+        if let Pick::FindRegions(name) = pick {
+            panels.nav_edit = Some(text);
+            return Some(BarAction::FindRegions(name));
+        }
         close(panels, ui);
         return Some(bar_action(pick));
     }
@@ -2939,7 +2957,9 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
         if text == slurl {
             return None;
         }
-        return enter_pick(&index, &results, &text).map(bar_action);
+        return enter_pick(&index, &results, &text)
+            .and_then(|p| gate(&ctx).filter(p))
+            .map(bar_action);
     }
     // a click elsewhere in the viewer closes it (not the window losing the
     // system's focus, nor the frame the field is still taking the keyboard)

@@ -11875,7 +11875,6 @@ destinations-empty = No place with these filters.
 destinations-same-category = In the same category
 destinations-no-same = No other place for now.
 destinations-here-only = A landmark is made where you stand: teleport there first.
-destinations-all-categories = All categories
 destinations-sort-distance = Nearest first
 destinations-people-any = Any crowd
 destinations-people-busy = Busy (20+)
@@ -11896,6 +11895,8 @@ place-search-destinations = Destinations
 place-search-actions = Search
 place-search-discover = Search everything for “{ $text }” in Destinations
 place-search-discover-detail = Guide, regions, places
+place-search-find-regions = Find regions named “{ $text }”
+place-search-find-regions-detail = Asks the grid, as the world map’s search does
 place-search-people = { $count ->
     [one] { $count } person here
    *[other] { $count } people here

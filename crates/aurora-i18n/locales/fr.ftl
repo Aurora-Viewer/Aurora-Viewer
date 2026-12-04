@@ -11880,7 +11880,6 @@ destinations-empty = Aucun lieu avec ces filtres.
 destinations-same-category = Dans la même catégorie
 destinations-no-same = Aucun autre lieu pour l’instant.
 destinations-here-only = Un repère se crée là où vous êtes : téléportez-vous d’abord.
-destinations-all-categories = Toutes les catégories
 destinations-sort-distance = Les plus proches
 destinations-people-any = Toute affluence
 destinations-people-busy = Animés (20+)
@@ -11901,6 +11900,8 @@ place-search-destinations = Destinations
 place-search-actions = Recherche
 place-search-discover = Tout chercher pour « { $text } » dans Destinations
 place-search-discover-detail = Guide, régions, lieux
+place-search-find-regions = Chercher les régions nommées « { $text } »
+place-search-find-regions-detail = Demande à la grille, comme la recherche de la carte du monde
 place-search-people = { $count ->
     [one] { $count } personne ici
    *[other] { $count } personnes ici

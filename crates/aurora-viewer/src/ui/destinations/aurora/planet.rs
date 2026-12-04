@@ -12,11 +12,15 @@
 //! it, the wheel zooms, a click picks a place and turns the globe to it;
 //! beside it the picked place (Teleport, Details) and the busiest places.
 //!
-//! The network follows the viewer's own ways: the places' regions are found
-//! by name (MapNameRequest, `WorldMap::want_named_region`, at most five
-//! names a second and twice a name, the busiest first), the tiles come
-//! through the world map's tile cache. Nothing is asked while the planet is
-//! not drawn. The land is kept in the cache folder for the next start.
+//! The network follows the viewer's own ways. The places drawn are those
+//! whose region the viewer already knows (the world map's regions, from its
+//! own browsing, the place search's lookups, teleports); nothing is looked
+//! up in bulk. A place picked in the side list whose region is not known
+//! yet is looked up once by name (MapNameRequest, as the world map's
+//! trackURL does for a place shown on it), then the globe turns to it. The
+//! land comes from the world map's level-8 tiles, through its tile cache,
+//! only while the planet is drawn, and is kept per grid in the cache folder
+//! for the next start.
 
 use super::{Category, DestinationGuide, Place, guide, rating_ok, teleport};
 use crate::place_search::planet::{self, CELL, Heat, Land, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View};
@@ -28,10 +32,6 @@ use std::time::{Duration, Instant};
 
 /// The planet is let go this long after it was last drawn.
 const IDLE: Duration = Duration::from_secs(3);
-/// Region names asked: one every 200 ms, twice a name at most.
-const ASK_EVERY: Duration = Duration::from_millis(200);
-const ASK_AGAIN: Duration = Duration::from_secs(12);
-const MAX_TRIES: u8 = 2;
 /// Tiles looked at, and decoded, per frame.
 const TILES_PER_FRAME: usize = 24;
 const DECODES_PER_FRAME: usize = 2;
@@ -61,11 +61,15 @@ pub struct PlanetUi {
     tiles: Vec<TileState>,
     tiles_done: usize,
     cursor: usize,
-    /// The regions the map knows (lower case): grid square and people.
+    /// The regions the map knows (lower case): grid square and people
+    /// (none for a region whose rating the account may not see).
     regions: HashMap<String, (u32, u32, Option<u32>)>,
-    sims_seen: usize,
-    asked: HashMap<String, (Instant, u8)>,
-    last_ask: Option<Instant>,
+    /// The map's `regions_stamp` they were taken at.
+    regions_seen: Option<(u64, usize, usize)>,
+    /// The region of a place picked in the side list, to look up once.
+    lookup: Option<String>,
+    /// The grid the land belongs to (its file in the cache folder).
+    grid: String,
     /// The picked place, by slug.
     pub selected: Option<String>,
     show_destinations: bool,
@@ -102,9 +106,9 @@ impl Default for PlanetUi {
             tiles_done: 0,
             cursor: 0,
             regions: HashMap::new(),
-            sims_seen: usize::MAX,
-            asked: HashMap::new(),
-            last_ask: None,
+            regions_seen: None,
+            lookup: None,
+            grid: String::new(),
             selected: None,
             show_destinations: true,
             show_events: true,
@@ -268,8 +272,34 @@ pub fn glass_card(ui: &egui::Ui, p: &Palette, rect: Rect) {
     );
 }
 
-fn land_file() -> std::path::PathBuf {
-    crate::settings::cache_dir().join("planet_land.bin")
+/// The land of one grid (`social_history::grid_key`: agni, aditi, or a
+/// custom grid's digest), never another grid's.
+fn land_file(grid: &str) -> std::path::PathBuf {
+    crate::settings::cache_dir().join("planet").join(format!("{grid}.bin"))
+}
+
+/// The regions the map knows, by lower-case name: square and people. The
+/// people of a region rated above what the account may see are left out
+/// (no crowd lights there), as the place search leaves such regions out.
+fn region_table(
+    map: &crate::world::worldmap::WorldMap,
+    access: aurora_net::search::AgentAccess,
+) -> HashMap<String, (u32, u32, Option<u32>)> {
+    map.sims
+        .iter()
+        .map(|(&(gx, gy), sim)| {
+            let seen = match sim.access {
+                42 => access.can_access_adult(),
+                21 => access.can_access_mature(),
+                _ => true,
+            };
+            let people: i32 = map.agents.get(&(gx, gy)).map_or(0, |a| a.iter().map(|(_, _, n)| *n).sum());
+            (
+                sim.name.trim().to_lowercase(),
+                (gx, gy, (seen && people > 0).then_some(people as u32)),
+            )
+        })
+        .collect()
 }
 
 /// The guide's places, each once, busiest first.
@@ -307,15 +337,30 @@ impl PlanetUi {
         self.last_paint.is_some_and(|at| at.elapsed() < IDLE)
     }
 
+    /// The grid the planet shows: its land file. Another grid forgets the
+    /// land and the regions held (the land of the next is read again).
+    pub fn set_grid(&mut self, grid: &str) {
+        if self.grid != grid {
+            let view = self.view;
+            *self = PlanetUi {
+                view,
+                grid: grid.to_owned(),
+                ..PlanetUi::default()
+            };
+        }
+    }
+
     /// The regions and tiles it needs, each frame while it is drawn: the
-    /// map's regions taken in, the next region names asked, the next tiles
-    /// read. `me`: the agent's grid position.
+    /// map's regions taken in (again whenever the map learns something),
+    /// the picked place's region looked up, the next tiles read. `me`: the
+    /// agent's grid position (none under RLVa @showloc); `access`: the
+    /// ratings the account may see, for the regions' crowds.
     pub fn serve(
         &mut self,
         map: &mut crate::world::worldmap::WorldMap,
         tiles: &mut crate::ui::map_tiles::MapTiles,
-        guide: &DestinationGuide,
         me: Option<(f64, f64)>,
+        access: aurora_net::search::AgentAccess,
     ) {
         if !self.visible() {
             return;
@@ -323,42 +368,27 @@ impl PlanetUi {
         self.me = me;
         if !self.land_read {
             self.land_read = true;
-            if let Ok(bytes) = std::fs::read(land_file())
+            if !self.grid.is_empty()
+                && let Ok(bytes) = std::fs::read(land_file(&self.grid))
                 && let Some(land) = Land::from_bytes(&bytes)
             {
                 self.land_saved = land.count();
                 self.land = land;
             }
         }
-        // the regions the map knows: land, and where the places are
-        if map.sims.len() != self.sims_seen {
-            self.sims_seen = map.sims.len();
-            for (&(gx, gy), sim) in &map.sims {
-                let people: i32 = map.agents.get(&(gx, gy)).map_or(0, |a| a.iter().map(|(_, _, n)| *n).sum());
-                self.regions
-                    .insert(sim.name.trim().to_lowercase(), (gx, gy, (people > 0).then_some(people as u32)));
+        // the regions the map knows: land, where the places are, and their
+        // people, taken again whenever a reply changed them
+        let stamp = map.regions_stamp();
+        if self.regions_seen != Some(stamp) {
+            self.regions_seen = Some(stamp);
+            self.regions = region_table(map, access);
+            for &(gx, gy, _) in self.regions.values() {
                 self.land.mark_region(gx, gy);
             }
         }
-        let now = Instant::now();
-        // the places' regions by name, the busiest (and the picked one) first
-        if self.last_ask.is_none_or(|at| now.duration_since(at) >= ASK_EVERY) {
-            let all = places(&guide.categories);
-            let picked = self.selected.as_deref().and_then(|s| all.iter().find(|p| p.slug == s).copied());
-            for p in picked.into_iter().chain(all.iter().copied()) {
-                let key = p.region.trim().to_lowercase();
-                if key.is_empty() || self.regions.contains_key(&key) {
-                    continue;
-                }
-                let (at, tries) = self.asked.get(&key).copied().unwrap_or((now - ASK_AGAIN * 2, 0));
-                if tries >= MAX_TRIES || now.duration_since(at) < ASK_AGAIN {
-                    continue;
-                }
-                map.want_named_region(&p.region);
-                self.asked.insert(key, (now, tries + 1));
-                self.last_ask = Some(now);
-                break;
-            }
+        // the picked place's region, once (the map keeps it a minute)
+        if let Some(region) = self.lookup.take() {
+            map.want_named_region(&region);
         }
         // the land from the level-8 tiles, a few each frame
         if tiles.enabled() && self.tiles_done < self.tiles.len() {
@@ -393,9 +423,13 @@ impl PlanetUi {
                     Err(false) => {}
                 }
             }
-            if self.tiles_done == self.tiles.len() && self.land.count() != self.land_saved {
+            if self.tiles_done == self.tiles.len() && self.land.count() != self.land_saved && !self.grid.is_empty() {
                 self.land_saved = self.land.count();
-                if let Err(e) = crate::atomic_file::write(&land_file(), &self.land.to_bytes()) {
+                let file = land_file(&self.grid);
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(e) = crate::atomic_file::write(&file, &self.land.to_bytes()) {
                     log::warn!("planet: the land could not be kept: {e}");
                 }
             }
@@ -423,12 +457,22 @@ impl PlanetUi {
         Some((gx as f64 + place.pos.x as f64 / 256.0, gy as f64 + place.pos.y as f64 / 256.0))
     }
 
-    /// Pick a place and turn the globe to it.
+    /// Pick a place and turn the globe to it; a place whose region is not
+    /// known yet has it looked up (once: the user's own pick), and the
+    /// globe turns once it is found.
     pub fn pick(&mut self, place: &Place) {
         self.selected = Some(place.slug.clone());
-        if let Some((gx, gy)) = self.grid_of(place) {
-            let (lat, lon) = self.spread.lat_lon(gx, gy);
-            self.view.focus(lat, lon);
+        match self.grid_of(place) {
+            Some((gx, gy)) => {
+                let (lat, lon) = self.spread.lat_lon(gx, gy);
+                self.view.focus(lat, lon);
+            }
+            None => {
+                if !place.region.trim().is_empty() {
+                    self.lookup = Some(place.region.clone());
+                }
+                self.autofocus = true;
+            }
         }
     }
 
@@ -540,7 +584,8 @@ impl PlanetUi {
         let dt = self.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f64());
         self.last_tick = Some(now);
         // Reduce motion (Preferences, egui's animation time at 0): the lights
-        // and the sky hold still, the globe does not drift
+        // and the sky hold still, the globe neither drifts nor swings, and
+        // a picked place is turned to at once (`View::tick`)
         let still = ui.ctx().global_style().animation_time == 0.0;
         let time = if still {
             0.0
@@ -566,10 +611,6 @@ impl PlanetUi {
                 self.view.wheel(scroll as f64);
             }
         }
-        if still {
-            // no drift
-            self.view.idle = 0.0;
-        }
         self.update_spread(guide);
         // the first time, turn to the picked place once its region is known
         if self.autofocus
@@ -583,7 +624,7 @@ impl PlanetUi {
             let (lat, lon) = self.spread.lat_lon(gx, gy);
             self.view.focus(lat, lon);
         }
-        let moving = self.view.tick(dt);
+        let moving = self.view.tick(dt, still);
         self.update_map(guide, on);
         let spread = self.spread;
         let view = self.view;
@@ -850,16 +891,19 @@ impl PlanetUi {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let tp_w = (width - 96.0).max(80.0);
-                if widgets::action_button(
-                    ui,
-                    p,
-                    "location-filled",
-                    aurora_i18n::tr!("common-teleport-3"),
-                    widgets::ActionKind::Primary,
-                    Vec2::new(tp_w, 32.0),
-                )
-                .clicked()
-                {
+                // greyed under RLVa @tploc (or seated under @unsit)
+                let allowed = crate::ui::place_search::gate(ui.ctx()).location;
+                let go = ui.add_enabled_ui(allowed, |ui| {
+                    widgets::action_button(
+                        ui,
+                        p,
+                        "location-filled",
+                        aurora_i18n::tr!("common-teleport-3"),
+                        widgets::ActionKind::Primary,
+                        Vec2::new(tp_w, 32.0),
+                    )
+                });
+                if go.inner.clicked() {
                     teleport(ui.ctx(), place);
                 }
                 if widgets::action_button(
@@ -892,5 +936,103 @@ impl PlanetUi {
         ui.add_space(10.0);
         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("planet-note")).size(11.0).color(p.muted_dim)).wrap());
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::worldmap::{SimInfo, WorldMap};
+
+    fn sim(name: &str, access: u8) -> SimInfo {
+        SimInfo {
+            name: name.into(),
+            access,
+            flags: 0,
+            image: uuid::Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        }
+    }
+
+    #[test]
+    fn the_crowds_follow_the_ratings_the_account_may_see() {
+        let mut map = WorldMap::default();
+        map.sims.insert((1, 1), sim("Calm", 13));
+        map.sims.insert((2, 2), sim("Night", 42));
+        map.agents.insert((1, 1), vec![(300, 300, 4)]);
+        map.agents.insert((2, 2), vec![(600, 600, 7)]);
+        let general = aurora_net::search::AgentAccess::from_login("PG", "PG");
+        let t = region_table(&map, general);
+        assert_eq!(t["calm"], (1, 1, Some(4)));
+        assert_eq!(t["night"], (2, 2, None), "the land is drawn, its crowd is not");
+        let adult = aurora_net::search::AgentAccess::from_login("A", "A");
+        assert_eq!(region_table(&map, adult)["night"].2, Some(7));
+    }
+
+    #[test]
+    fn new_people_show_with_as_many_regions_and_nothing_is_asked_by_itself() {
+        let mut ui = PlanetUi::default();
+        ui.land_read = true;
+        ui.tiles_done = ui.tiles.len();
+        ui.last_paint = Some(Instant::now());
+        let mut map = WorldMap::default();
+        let mut tiles = crate::ui::map_tiles::MapTiles::new();
+        let access = aurora_net::search::AgentAccess::from_login("A", "A");
+        map.sims.insert((1, 1), sim("Calm", 13));
+        map.agents.insert((1, 1), vec![(300, 300, 2)]);
+        ui.serve(&mut map, &mut tiles, None, access);
+        assert_eq!(ui.regions["calm"].2, Some(2));
+        // the same region, more people (a MapItemReply)
+        map.apply_items(
+            aurora_net::map_item::AGENT_LOCATIONS,
+            vec![aurora_net::MapItem {
+                x: 300,
+                y: 300,
+                id: uuid::Uuid::nil(),
+                extra: 11,
+                extra2: 0,
+                name: String::new(),
+            }],
+        );
+        ui.serve(&mut map, &mut tiles, None, access);
+        assert_eq!(ui.regions["calm"].2, Some(11));
+        assert!(map.take_commands().is_empty(), "no region looked up by itself");
+        // a place picked whose region is unknown: one lookup, once
+        let place = Place {
+            slug: "far".into(),
+            name: "Far".into(),
+            description: String::new(),
+            region: "Faraway".into(),
+            pos: glam::Vec3::new(1.0, 2.0, 3.0),
+            rating: 13,
+            population: 0,
+            published: String::new(),
+            until: None,
+            card: None,
+            photo: None,
+        };
+        ui.pick(&place);
+        ui.serve(&mut map, &mut tiles, None, access);
+        ui.serve(&mut map, &mut tiles, None, access);
+        let asked = map.take_commands();
+        assert!(matches!(asked.as_slice(), [aurora_net::NetCommand::MapNameRequest { name }] if name == "faraway"));
+    }
+
+    #[test]
+    fn each_grid_keeps_its_own_land() {
+        assert_ne!(land_file("agni"), land_file("aditi"));
+        assert!(land_file("custom-ab").ends_with(std::path::Path::new("planet").join("custom-ab.bin")));
+        let mut ui = PlanetUi::default();
+        ui.set_grid("agni");
+        ui.regions.insert("ahern".into(), (1, 1, None));
+        ui.land.mark_region(1000, 1000);
+        ui.set_grid("agni");
+        assert!(!ui.regions.is_empty(), "the same grid keeps what it holds");
+        ui.set_grid("aditi");
+        assert!(
+            ui.regions.is_empty() && ui.land.count() == 0 && !ui.land_read,
+            "another grid starts afresh"
+        );
     }
 }

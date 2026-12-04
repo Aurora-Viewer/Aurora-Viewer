@@ -210,10 +210,22 @@ impl View {
     }
 
     /// Advance `dt` seconds: turning to the target, else a slow drift once
-    /// nobody touched it for 6 s. Whether it still moves.
-    pub fn tick(&mut self, dt: f64) -> bool {
+    /// nobody touched it for 6 s. Whether it still moves. `still` (Reduce
+    /// motion): no drift and no swing; a target is reached at once.
+    pub fn tick(&mut self, dt: f64, still: bool) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         self.idle += dt;
+        if still {
+            self.spin = (0.0, 0.0);
+            return match self.target.take() {
+                Some((lon, tilt)) => {
+                    self.lon0 = wrap180(lon);
+                    self.tilt = tilt;
+                    true
+                }
+                None => false,
+            };
+        }
         if self.spin.0.abs() > 0.5 || self.spin.1.abs() > 0.5 {
             self.lon0 = wrap180(self.lon0 + self.spin.0 * dt);
             self.tilt = (self.tilt + self.spin.1 * dt).clamp(-70.0, 70.0);
@@ -616,10 +628,10 @@ mod tests {
         let mut v = View::default();
         v.fling(500.0, 0.0);
         let start = v.lon0;
-        assert!(v.tick(0.05));
+        assert!(v.tick(0.05, false));
         assert!(v.lon0 < start, "a drag to the right turns the west in");
         for _ in 0..200 {
-            v.tick(0.05);
+            v.tick(0.05, false);
         }
         assert_eq!(v.spin, (0.0, 0.0));
         v.zoom = 3.0;
@@ -665,16 +677,34 @@ mod tests {
         v.focus(20.0, 120.0);
         // three seconds: turned, and not yet drifting (that comes after six)
         for _ in 0..60 {
-            v.tick(0.05);
+            v.tick(0.05, false);
         }
         assert!((v.lon0 - 120.0).abs() < 0.1 && (v.tilt - 20.0).abs() < 0.1);
         assert!(v.target.is_none());
         let before = v.lon0;
         v.idle = 0.0;
-        assert!(!v.tick(0.05), "touched lately: still");
+        assert!(!v.tick(0.05, false), "touched lately: still");
         v.idle = 10.0;
-        assert!(v.tick(0.05));
+        assert!(v.tick(0.05, false));
         assert!(v.lon0 > before, "left alone: drifts east");
+    }
+
+    #[test]
+    fn reduce_motion_never_drifts_and_jumps_to_a_place() {
+        let mut v = View::default();
+        let start = (v.lon0, v.tilt);
+        v.idle = 60.0;
+        for _ in 0..100 {
+            assert!(!v.tick(0.05, true), "no idle drift, nothing to redraw");
+        }
+        assert_eq!((v.lon0, v.tilt), start);
+        v.fling(800.0, 0.0);
+        assert!(!v.tick(0.05, true), "no swing either");
+        assert_eq!(v.lon0, start.0);
+        v.focus(20.0, 120.0);
+        assert!(v.tick(0.05, true), "one redraw for the jump");
+        assert!((v.lon0 - 120.0).abs() < 1e-9 && (v.tilt - 20.0).abs() < 1e-9);
+        assert!(!v.tick(0.05, true));
     }
 
     #[test]

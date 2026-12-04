@@ -283,45 +283,6 @@ pub fn categories_json(fixture: Fixture) -> String {
     Value::Array(list).to_string()
 }
 
-/// The whole guide's categories of the demo (as secondlife.com/destinations
-/// lists them): (key, name, the regions of its places).
-const WEB_CATEGORIES: [(&str, &str, &[&str]); 10] = [
-    ("adventure", "Adventure & Fantasy", &["Amberhold", "Farlight Point"]),
-    ("anime", "Anime", &["Saikomori"]),
-    ("beaches", "Beaches", &["Surfcrest", "Wavelight", "Lantern Isle"]),
-    ("cafes", "Cafes & Hangouts", &["Harbourmoor", "Lowerbrook"]),
-    ("castles", "Castles & Ruins", &["Amberhold"]),
-    ("international", "International", &["Saikomori"]),
-    ("photogenic", "Photogenic Spots", &["Lantern Isle", "Farlight Point", "Saikomori"]),
-    ("romance", "Romance", &["Velvetmere", "Lantern Isle"]),
-    ("scifi", "Sci-Fi", &["Neonvale", "Pixelreach"]),
-    ("urban_noir", "Urban/Noir", &["Neonvale", "Lowerbrook"]),
-];
-
-/// The whole feed's categories (`categories/`), each with its channels:
-/// the viewer's, then the whole guide's of the demo.
-pub fn all_categories_json(fixture: Fixture) -> String {
-    if fixture == Fixture::Empty {
-        return "[]".into();
-    }
-    let mut list: Vec<Value> = CATEGORIES
-        .iter()
-        .enumerate()
-        .map(|(i, (key, name))| json!({"id": 100 + i, "name": name, "simple_name": key, "count": 1, "channels": ["viewer_dg"]}))
-        .collect();
-    list.extend(WEB_CATEGORIES.iter().enumerate().map(|(i, (key, name, regions))| {
-        json!({
-            "id": 300 + i,
-            "name": name,
-            "simple_name": key,
-            "count": regions.len(),
-            "order": [{"name": "secondlife_dg", "order": i}],
-            "channels": ["secondlife_dg"],
-        })
-    }));
-    Value::Array(list).to_string()
-}
-
 /// A category's places as the feed sorts them (by population); What's Hot
 /// Now as the feed limits it (20 people and more, General and Moderate).
 pub fn places_json(fixture: Fixture, key: &str) -> String {
@@ -329,15 +290,12 @@ pub fn places_json(fixture: Fixture, key: &str) -> String {
         return "[]".into();
     }
     let hot = key == crate::destination_guide::HOT;
-    let web = WEB_CATEGORIES.iter().find(|(k, _, _)| *k == key).map(|(_, _, regions)| *regions);
     let mut list: Vec<(usize, &Spot)> = SPOTS
         .iter()
         .enumerate()
         .filter(|(_, s)| {
             if hot {
                 s.people >= 20 && s.rating != "A"
-            } else if let Some(regions) = web {
-                regions.contains(&s.region)
             } else {
                 s.cats.contains(&key)
             }
