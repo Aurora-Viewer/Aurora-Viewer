@@ -1466,7 +1466,7 @@ mod tests {
         for preset in Preset::ALL {
             let v = preset.values();
             assert!((crate::settings::DRAW_DISTANCE_MIN..=crate::settings::DRAW_DISTANCE_MAX).contains(&v.draw_distance));
-            assert!((0.5..=4.0).contains(&v.lod_factor));
+            assert!((crate::settings::LOD_FACTOR_MIN..=crate::settings::LOD_FACTOR_MAX).contains(&v.lod_factor));
             assert!((1..=100).contains(&v.max_avatars));
             assert!(v.max_particles <= 8192);
             assert!(v.shadow_quality <= 4 && v.ssao <= 2 && v.reflection_probes <= 3);
