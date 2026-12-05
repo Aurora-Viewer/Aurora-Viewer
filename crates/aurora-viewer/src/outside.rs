@@ -677,6 +677,8 @@ struct Native {
     /// The window's events of the system, as egui reads them.
     input: egui_winit::State,
     text_menu: crate::ui::text_menu::TextMenu,
+    /// Its IME kept attached, opened and closed instead (ime_keep.rs).
+    ime_keep: crate::ime_keep::ImeKeep,
     focused: bool,
     /// A field or a menu of the window read the keyboard at its last pass.
     reads_keys: bool,
@@ -1377,6 +1379,7 @@ impl Outside {
                 title: None,
                 input,
                 text_menu: Default::default(),
+                ime_keep: Default::default(),
                 focused,
                 reads_keys: false,
                 pass: None,
@@ -1542,6 +1545,9 @@ impl Outside {
         let (viewport, native) = shared.windows.iter_mut().find(|(_, native)| native.window.id() == id)?;
         // (what egui answers is about the viewer's own window between two
         // frames: `reads_keys`, from the window's last pass, is its own)
+        if let WindowEvent::Ime(ime) = event {
+            native.ime_keep.on_ime(ime);
+        }
         let _ = native.input.on_window_event(&native.window, event);
         if matches!(event, WindowEvent::RedrawRequested) {
             native.asked_for = true;
@@ -1606,6 +1612,13 @@ impl Outside {
     pub fn platform(&mut self, event_loop: &ActiveEventLoop) {
         for native in self.shared.borrow_mut().windows.values_mut() {
             if let Some(output) = native.output.take() {
+                // its IME stays attached, opened and closed instead (#2161)
+                #[cfg(windows)]
+                let output = {
+                    let mut output = output;
+                    crate::ime_keep::win32::frame(&mut native.ime_keep, &native.window, &mut output.ime);
+                    output
+                };
                 native
                     .input
                     .handle_platform_output_with_event_loop(&native.window, event_loop, output);
