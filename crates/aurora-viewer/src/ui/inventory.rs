@@ -104,6 +104,7 @@ pub(crate) mod listings;
 mod markdown;
 pub use markdown::View as NotecardView;
 mod move_to;
+mod multi_rename;
 pub use document::document_demo_events;
 pub(crate) mod permissions;
 pub(crate) mod picker_menu;
@@ -915,6 +916,8 @@ pub struct InventoryUi {
     pub expand_all: Option<bool>,
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
+    /// F2 over several rows: every name edited at once (`multi_rename`).
+    multi_rename: Option<multi_rename::MultiRename>,
     reveal: Option<Uuid>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
@@ -2813,6 +2816,9 @@ fn row_width(
 }
 
 fn rename_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid, st: &mut InventoryUi, actions: &mut Vec<InvAction>) -> bool {
+    if multi_rename::row(ui, p, st, id) {
+        return true;
+    }
     if st.rename.is_none()
         && st.selected == Some(id)
         && st.selection.len() == 1
@@ -2945,6 +2951,7 @@ fn finish_rename(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<InvAct
 }
 
 fn finish_hidden_rename(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<InvAction>) {
+    multi_rename::finish(inv, st, actions);
     // Closing the window, filtering or collapsing a parent also ends editing.
     if st.rename.as_ref().is_some_and(|edit| !st.visible.contains(&edit.id)) {
         finish_rename(inv, st, actions);

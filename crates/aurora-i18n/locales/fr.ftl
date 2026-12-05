@@ -1553,6 +1553,10 @@ inventory-history-delete = { $count ->
    *[other] la suppression de { $count } éléments
     }
 inventory-history-rename = le changement de nom
+inventory-history-renames = { $count ->
+    [one] le changement de nom d’un élément
+   *[other] le changement de nom de { $count } éléments
+    }
 inventory-history-new-folder = la création du dossier
 inventory-history-copy = { $count ->
     [one] la copie d’un élément
