@@ -17048,3 +17048,6 @@ toolbar-item-source = インベントリのアイテム：{ $name }
 toolbar-item-place = このアカウントのインベントリ内で名前から探します：{ $folder }
 toolbar-item-missing = このアカウントの{ $folder }に「{ $name }」はありません。
 toolbar-item-loading = インベントリのフォルダがまだ読み込まれていません。
+
+ui-options-friends-sounds = ジェスチャーと装着物の音をフレンドのみに制限
+ui-options-friends-sounds-help = 自分とフレンドのジェスチャー・装着物の音だけを再生します。ワールドに置かれた通常のオブジェクトには影響しません。アカウントごとに保存されます。

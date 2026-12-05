@@ -17265,3 +17265,6 @@ toolbar-item-source = Élément de l’inventaire : { $name }
 toolbar-item-place = Cherché par son nom dans l’inventaire de ce compte, dans : { $folder }
 toolbar-item-missing = Ce compte n’a pas de « { $name } » dans { $folder }.
 toolbar-item-loading = Son dossier de l’inventaire n’est pas encore chargé.
+
+ui-options-friends-sounds = Sons des gestes et accessoires des amis uniquement
+ui-options-friends-sounds-help = Entendre vos sons de gestes et accessoires et ceux de vos amis. Les objets posés dans le monde ne sont pas concernés. Réglage enregistré séparément pour chaque compte.

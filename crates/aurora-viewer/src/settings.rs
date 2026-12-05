@@ -56,6 +56,7 @@ pub mod autotune;
 pub mod backup;
 mod chat_log;
 pub mod draw_stepping;
+mod friend_sounds;
 mod hover_height;
 pub mod interface_account;
 pub mod registry;
@@ -2289,6 +2290,12 @@ pub struct Settings {
     pub(crate) legacy_toolbars: std::collections::HashMap<uuid::Uuid, crate::ui::toolbar::ToolbarSettings>,
     /// Volumes and toggles (Firestorm volume panel).
     pub audio: AudioSettings,
+    pub(crate) friend_sounds_accounts: std::collections::HashMap<uuid::Uuid, bool>,
+    pub(crate) friend_sounds_legacy: Option<bool>,
+    #[serde(skip)]
+    pub(crate) friend_sounds_account: Option<uuid::Uuid>,
+    #[serde(skip)]
+    pub(crate) friend_sounds_demo: Option<(bool, Option<uuid::Uuid>)>,
     /// Parcel media and media on a prim.
     pub media: crate::media::MediaSettings,
     /// Name tag, minimap and chat colors (Firestorm color preferences).
@@ -2643,6 +2650,8 @@ pub struct AudioSettings {
     /// Doppler shift of moving world sounds, 0 (off) to 2: the Legacy
     /// Viewer's is a fixed 1 (AUDIO_LEVEL_DOPPLER, llvieweraudio.cpp).
     pub doppler: f32,
+    /// Gesture and attachment sounds from ourselves and friends only (off).
+    pub gesture_sounds_friends_only: bool,
     /// World sounds muffled behind walls and objects (Aurora's own, on;
     /// off: heard unobstructed, as in the Legacy Viewer).
     pub sound_occlusion: bool,
@@ -2711,6 +2720,7 @@ impl Default for AudioSettings {
             gesture_sounds: true,
             media_sounds_ear: VoiceEar::Camera,
             doppler: 1.0,
+            gesture_sounds_friends_only: false,
             sound_occlusion: true,
             sound_hrtf: false,
             sound_reverb: false,
@@ -2801,6 +2811,10 @@ impl Default for Settings {
             auto_hover_offset: 0.0,
             crouch_hover_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
             hover_height_accounts: None,
+            friend_sounds_accounts: Default::default(),
+            friend_sounds_legacy: None,
+            friend_sounds_account: None,
+            friend_sounds_demo: None,
             hover_height_account: None,
             contacts: Default::default(),
             radar: Default::default(),
@@ -4395,6 +4409,10 @@ impl Settings {
             graphics_saved: old.graphics_saved,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
+            friend_sounds_accounts: old.friend_sounds_accounts,
+            friend_sounds_legacy: old.friend_sounds_legacy,
+            friend_sounds_account: old.friend_sounds_account,
+            friend_sounds_demo: old.friend_sounds_demo,
             hover_height_account: old.hover_height_account,
             autoresponse_imported: old.autoresponse_imported,
             chat_log_accounts: old.chat_log_accounts,
@@ -4461,6 +4479,11 @@ impl Settings {
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
+        copy.restore_friend_sounds_demo();
+        copy.remember_friend_sounds_account();
+        if let Some(legacy) = copy.friend_sounds_legacy {
+            copy.audio.gesture_sounds_friends_only = legacy;
+        }
         if let Some(mut held) = copy.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(&copy);
