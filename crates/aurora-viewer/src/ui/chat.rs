@@ -3703,6 +3703,8 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
     let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    // our own live line brings the end back; others stay put (#5590)
+    let mut follow_own = false;
     let out = area
         .stick_to_bottom(!paused)
         // the view moves the offset before this frame's wheel (`View::show`)
@@ -3714,6 +3716,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             let Some(lines) = lines else {
                 return;
             };
+            follow_own = view.note_own_send(lines, clock, !ui.is_sizing_pass());
             let width = (ui.available_width() * 2.0).round() / 2.0;
             let clearing_filter = view.is_filtered() && filter.is_empty();
             view.set_group_emotes(st.group_emotes);
@@ -3845,7 +3848,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         })
     });
     let latest_id = ui.scope_id().with(("latest", st.selected));
-    if resume || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
+    if resume || follow_own || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
         // past the end: the scroll area stops there and sticks to it again
         offset.y = out.content_size.y;
         store = true;
