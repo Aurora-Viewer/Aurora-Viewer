@@ -826,6 +826,13 @@ struct TabFilters {
     similar: bool,
     links_filter: Option<Uuid>,
 }
+/// A search on the Recent tab, as `LLSaveFolderState` keeps it: the folders
+/// closed before it started, and those it has already opened.
+#[derive(Default)]
+struct RecentSearch {
+    saved: HashSet<Uuid>,
+    opened: HashSet<Uuid>,
+}
 
 #[derive(Default)]
 pub struct InventoryUi {
@@ -928,6 +935,9 @@ pub struct InventoryUi {
     received_shown: HashSet<Uuid>,
     /// Recent folders already shown once (closed on their arrival, #5606).
     recent_shown: HashSet<Uuid>,
+    /// A search on Recent in progress: the folders that were closed when it
+    /// started, to put back when it is cleared (#5606).
+    recent_search: Option<RecentSearch>,
     received_badge: received::Badge,
     pub selection: HashSet<Uuid>,
     anchor: Option<Uuid>,
@@ -3103,23 +3113,46 @@ fn list(
             st.received_badge.acknowledge(inv, &st.view.results);
         }
         if st.tab == RECENT_TAB {
-            // The same arrival rule as Received Items (#5606): a folder
-            // closes once, when it first shows up, then keeps what the
-            // resident chose. One that arrives later (after Collapse all
-            // too) starts closed. My Inventory is left as it is.
-            // Always show folders (#2853) still opens only the folders of
-            // the matches, as LLOpenFilteredFolders does
-            // (TreeState::prepare). The arrival is recorded either way, so
-            // turning that option off keeps the choice instead of closing
-            // every folder once.
-            let open_matches = st.filters.always_folders && st.filters.smart.is_none();
-            let fresh: Vec<Uuid> = st
-                .view
-                .result_folders()
-                .filter(|id| *id != root && st.recent_shown.insert(*id))
-                .collect();
-            if !open_matches && !fresh.is_empty() {
-                st.result_tree.collapse_folders(fresh, RECENT_TAB);
+            // Recent follows Firestorm's panel: `LLPanelMainInventory::postBuild`
+            // (indra/newview/llpanelmaininventory.cpp) marks the Recent filter as
+            // default, so `LLFolderView::update` never auto-opens its folders.
+            // Each folder closes once, when it first shows up, then keeps what the
+            // resident chose; one that arrives later (after Collapse all too)
+            // starts closed. My Inventory is left as it is (#5606).
+            // A search is the other case: typing makes the filter non-default, and
+            // `LLOpenFilteredFolders` opens the parents of every match; clearing it
+            // puts back the state saved when it started (`LLSaveFolderState`, run
+            // by `LLPanelMainInventory::onFilterEdit`). So while a search text or an
+            // Advanced search is set, the folders of the matches are open and no
+            // arrival is recorded; when it is cleared the folders are put back.
+            // Always show folders (#2853) still opens only the folders of the
+            // matches, as LLOpenFilteredFolders does (TreeState::prepare). The
+            // arrival is recorded either way, so turning that option off keeps the
+            // choice instead of closing every folder once.
+            let searching = !st.search.trim().is_empty() || st.filters.smart.is_some();
+            if searching {
+                let search = st.recent_search.get_or_insert_with(|| RecentSearch {
+                    saved: st.result_tree.closed_folders(RECENT_TAB),
+                    opened: HashSet::new(),
+                });
+                for id in st.view.result_folders().filter(|id| *id != root) {
+                    if search.opened.insert(id) {
+                        st.result_tree.expand_folder(id, RECENT_TAB);
+                    }
+                }
+            } else {
+                if let Some(search) = st.recent_search.take() {
+                    st.result_tree.restore_closed(search.saved, RECENT_TAB);
+                }
+                let open_matches = st.filters.always_folders && st.filters.smart.is_none();
+                let fresh: Vec<Uuid> = st
+                    .view
+                    .result_folders()
+                    .filter(|id| *id != root && st.recent_shown.insert(*id))
+                    .collect();
+                if !open_matches && !fresh.is_empty() {
+                    st.result_tree.collapse_folders(fresh, RECENT_TAB);
+                }
             }
         }
         prepare_result_tree(st, inv, root);
@@ -7239,6 +7272,24 @@ mod tests {
         assert_eq!(open(&st, arrived), Some(false), "a folder that arrives with items starts closed");
         assert!(!st.result_tree.order.contains(&shoes));
         assert_eq!(open(&st, gifts), Some(false), "the folder the resident closed stays closed");
+
+        // A search on Recent opens the folders of the matches, and clearing it
+        // brings the closed folders back as they were (#5606, Firestorm's
+        // LLOpenFilteredFolders and LLSaveFolderState).
+        st.search = "Hat".into();
+        frame(&mut inv, &mut st);
+        frame(&mut inv, &mut st);
+        assert_eq!(open(&st, gifts), Some(true), "searching Recent opens the folder of the match");
+        assert!(
+            st.result_tree.order.contains(&hat),
+            "the match is listed, not hidden in a closed folder"
+        );
+        st.search.clear();
+        frame(&mut inv, &mut st);
+        frame(&mut inv, &mut st);
+        assert_eq!(open(&st, gifts), Some(false), "clearing the search brings Gifts back closed");
+        assert!(!st.result_tree.order.contains(&hat));
+        assert_eq!(open(&st, arrived), Some(false), "a folder closed before the search is closed again");
 
         // My Inventory is not part of the arrival rule: a search there still
         // opens the folder that holds the match.
