@@ -8107,10 +8107,15 @@ impl App {
         self.instances.leave();
         // closed while the graphics card still holds a frame, from its
         // notice or not: reported, and the next start offers the safe
-        // graphics (app/gpu_stall.rs)
-        if let Some(stalled) = self.gfx.as_ref().and_then(|g| g.renderer.stalled_for()) {
+        // graphics (app/gpu_stall.rs); a frame held in the render thread's
+        // setup too (a setup that hangs), the setup named in the record
+        if let Some((stalled, setup)) = self
+            .gfx
+            .as_ref()
+            .and_then(|g| g.renderer.stalled_for().map(|s| (s, gpu_stall::setup_note(&g.renderer))))
+        {
             // the whole stall and where the render thread is now
-            crate::crash::gpu_stalled(stalled.as_secs());
+            crate::crash::gpu_stalled(stalled.as_secs(), setup.as_deref());
             crate::crash::gpu_closed();
         }
         self.sync_local_picker_bindings();
