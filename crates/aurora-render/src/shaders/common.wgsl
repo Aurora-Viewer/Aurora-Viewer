@@ -355,6 +355,9 @@ const MORE_PROBES: u32 = 64u;   // probe_set.enabled
 // are given it (pipeline_fold.rs `Switches::elsewhere`): with that code the
 // pass is 12 % faster on the same card and shells, every other group folded
 // (6.70 -> 5.90 ms), and the opaque faces, given it too, 0.08 ms slower.
+// Asked for only (AURORA_PIPELINE_FOLD_MORE=ff): in a busy place of the grid
+// the two were measured alike (23.34 and 23.12 ms, one session), and the
+// code is what TRACE_PATH takes out for the integrated GPUs.
 const MORE_LOCAL_KEPT: u32 = 128u;
 
 fn frame_light_mode_y() -> u32 {
@@ -2406,8 +2409,8 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
 // no point light, on any face.
 fn local_traced(frag: vec2<f32>) -> bool {
     // (the uniform in a folded pipeline too: folded, `blend once` is slower;
-    // and kept in the folded `blend once` without the traced path, where the
-    // bit is never set: MORE_LOCAL_KEPT)
+    // and kept in the folded `blend once` without the traced path when that
+    // group is asked for, where the bit is never set: MORE_LOCAL_KEPT)
     return (TRACE_PATH || (FOLD_MORE & MORE_LOCAL_KEPT) != 0u) && (frame_light_mode_z_uniform() & LOCAL_TRACED) != 0u && !in_reflection_pass();
 }
 
@@ -2418,9 +2421,9 @@ fn local_traced(frag: vec2<f32>) -> bool {
 // this source with the line below set to `false` (renderer.rs
 // `common_shader_for`), as `SOFT_PATH` is. Those reads and the registers
 // they hold then leave the shaders: on an integrated GPU the object
-// shaders spill fewer registers with ray tracing off. One exception, the
-// folded `blend once`, which keeps `local_traced` (MORE_LOCAL_KEPT). The
-// line is matched as it stands.
+// shaders spill fewer registers with ray tracing off. One exception, asked
+// for only: the folded `blend once` given MORE_LOCAL_KEPT keeps
+// `local_traced`. The line is matched as it stands.
 const TRACE_PATH: bool = true;
 
 // Whether the frame's `light_mode.w` holds one of the traced bits (TRACED_SKY,

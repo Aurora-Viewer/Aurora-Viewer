@@ -36,7 +36,8 @@
 //! alternates them with the first folding alone ([`More`]). Three switches
 //! stay uniforms: folded, each was measured to slow `blend once` down
 //! (common.wgsl, above `MORE_MODES`). One group folds nothing and keeps
-//! code instead ([`more::LOCAL_KEPT`]), in `blend once` alone.
+//! code instead ([`more::LOCAL_KEPT`]), in `blend once` alone, and only
+//! when asked for.
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
@@ -131,11 +132,15 @@ pub(super) mod more {
     /// No switch: where the scene's shaders are compiled without the ray
     /// tracer's path (common.wgsl `TRACE_PATH` false), the folded `blend
     /// once` keeps `local_traced`'s test of its uniform, never set then, and
-    /// the code it guards. Without them the pass is slower (common.wgsl
-    /// `MORE_LOCAL_KEPT`); the set's other pipelines, slower with them,
-    /// never take it ([`super::Switches::elsewhere`]).
+    /// the code it guards. Without them the pass is slower in the demo
+    /// (common.wgsl `MORE_LOCAL_KEPT`); the set's other pipelines, slower
+    /// with them, never take it ([`super::Switches::elsewhere`]). Not one of
+    /// [`DEFAULT`]: no gain was measured in a scene of the grid, and what
+    /// it costs an integrated GPU is not known.
     pub const LOCAL_KEPT: u32 = 128;
     pub const ALL: u32 = 255;
+    /// The groups folded when none is asked for: every one that folds.
+    pub const DEFAULT: u32 = ALL & !LOCAL_KEPT;
 }
 
 /// `AURORA_PIPELINE_FOLD_MORE`: the groups of [`more`] that are folded.
@@ -152,7 +157,8 @@ pub(crate) struct More {
 
 impl More {
     /// `off`, a mask of groups in hexadecimal, `alt`, `alt:` and a mask, or
-    /// `alt:`, a mask, `:` and the mask of the other half.
+    /// `alt:`, a mask, `:` and the mask of the other half. No mask, or one
+    /// that cannot be read: [`more::DEFAULT`].
     fn parse(value: Option<&str>) -> Self {
         let value = value.map_or("", str::trim);
         let (alternate, masks) = match value.strip_prefix("alt") {
@@ -164,7 +170,7 @@ impl More {
             _ => (masks, 0),
         };
         Self {
-            groups: Self::mask(mask, more::ALL),
+            groups: Self::mask(mask, more::DEFAULT),
             alternate,
             base,
         }
@@ -804,18 +810,21 @@ mod tests {
 
     #[test]
     fn the_other_switches_are_asked_for_by_groups() {
-        assert_eq!(More::parse(None).groups, more::ALL);
+        // unasked: every group that folds, not the one that keeps code
+        assert_eq!(more::DEFAULT, 0x7f);
+        assert_eq!(more::DEFAULT, more::ALL & !more::LOCAL_KEPT);
+        assert_eq!(More::parse(None).groups, more::DEFAULT);
         assert_eq!(More::parse(Some(" off ")).groups, 0);
         assert_eq!(More::parse(Some("41")).groups, more::MODES | more::PROBES);
         assert_eq!(More::parse(Some("0x1ff")).groups, more::ALL);
         assert_eq!(More::parse(Some("ff")).groups, more::ALL);
-        assert_eq!(More::parse(Some("what")).groups, more::ALL);
+        assert_eq!(More::parse(Some("what")).groups, more::DEFAULT);
         let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
         assert!(!More::parse(Some("3")).alternate && More::parse(Some("3")).groups(at(10)) == 3);
         // the alternation: the first folding alone on the seconds
         // `AURORA_PIPELINE_FOLD=alt` draws generic
         for (text, groups, base) in [
-            ("alt", more::ALL, 0),
+            ("alt", more::DEFAULT, 0),
             ("alt:22", 0x22, 0),
             ("alt:off", 0, 0),
             // against other groups than none: the code kept, all else folded
@@ -833,7 +842,7 @@ mod tests {
         // every group but the one that folds nothing has constants, and no
         // constant is of a group unknown
         let named = EXTRA.iter().fold(0, |all, (_, group, _)| all | group);
-        assert_eq!(named, more::ALL & !more::LOCAL_KEPT);
+        assert_eq!(named, more::DEFAULT);
     }
 
     #[test]
