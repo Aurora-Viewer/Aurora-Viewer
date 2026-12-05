@@ -1447,10 +1447,27 @@ fn joint_drift(built: &[[[f32; 4]; 4]], now: &[[[f32; 4]; 4]], allowed: f32) -> 
     most
 }
 
-/// The drift a skeleton at `distance` may have before its shadow shows it:
-/// the trace's ray start offset there (rt_shadows.wgsl).
+/// The least drift a skeleton's level is built again for (m): what a pixel
+/// shows of a face seen from 20 cm.
+const DRIFT_LEAST: f32 = 0.0002;
+/// The drift a skeleton may have besides, by metre from the eye: a pixel
+/// of a view 1,000 high, and half of what a ray's start is lifted by
+/// there (rt_view.wgsl `ray_origin`).
+const DRIFT_FAR: f32 = 0.001;
+
+/// The drift a skeleton whose anchor is `distance` from the eye may have
+/// before its shadow shows it: about a pixel where it is nearest the eye,
+/// its vertices taken within [`JOINT_REACH`] of its anchor. It was the
+/// whole lift of a ray's start, a centimetre and more: a level kept its
+/// pose until a vertex had gone that far, then jumped to the new one.
+/// Seen close, the old pose stood through the drawn skin in places and
+/// shadowed it: pale patches under the eyes and over the lip of a mesh
+/// head, in the sun and under the lamps, which grew and jumped while the
+/// avatar's idle animation went on (2026-12-04, grid report: "the shadow
+/// does not follow the animation"). A level so stays under the part of a
+/// ray's lift that is along the surface's normal, at any distance.
 fn drift_allowed(distance: f32) -> f32 {
-    0.01 + 0.002 * distance
+    DRIFT_LEAST + DRIFT_FAR * (distance - JOINT_REACH).max(0.0)
 }
 
 fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
@@ -7795,8 +7812,8 @@ mod tests {
         assert_eq!(choose(&mut t), vec![(0, true)]);
         // its faces are not read again while none changes
         assert_eq!(choose(&mut t), vec![(0, false)]);
-        // less than the ray's start offset at 5 m (0.02 m): kept
-        read(&mut t, 0, &[1], 300, 5.015);
+        // less than a pixel shows at 5 m (`drift_allowed`: 4.2 mm): kept
+        read(&mut t, 0, &[1], 300, 5.003);
         assert_eq!(choose(&mut t), vec![(0, false)]);
         // further: built again
         read(&mut t, 0, &[1], 300, 5.05);
@@ -8177,7 +8194,7 @@ mod tests {
         assert_eq!(choose(&palettes, std::slice::from_ref(&(stride + 7..stride + 8))), [false, true]);
         assert_eq!(choose(&palettes, std::slice::from_ref(&(0..2 * stride))), [false, false]);
         // a little: kept, even written
-        palettes[3][3][0] = 0.005;
+        palettes[3][3][0] = 0.003;
         assert_eq!(choose(&palettes, std::slice::from_ref(&(0..stride))), [false, false]);
         // only what was written is read: the first one's anchor alone,
         // then the joint that moved, in a range that starts before it
@@ -8193,6 +8210,57 @@ mod tests {
         merge(&mut ranges);
         assert_eq!(ranges, [0..12, 40..60, 70..71]);
         merge(&mut Vec::new());
+    }
+
+    /// A level follows its skeleton to about a pixel ([`drift_allowed`]):
+    /// one the eye is close to is built again as soon as it moves, one far
+    /// away keeps its level through what no pixel shows.
+    #[test]
+    fn rt_shadows_a_level_follows_its_skeleton_to_a_pixel() {
+        assert_eq!(drift_allowed(0.3), DRIFT_LEAST);
+        assert_eq!(drift_allowed(JOINT_REACH), DRIFT_LEAST);
+        // the lift of a ray's start, whose part along the normal is at
+        // least cos 45° of it (the start leans to the eye by half)
+        assert!(include_str!("shaders/rt_view.wgsl").contains("0.01 + 0.002 * dist"));
+        for distance in [0.0f32, 1.0, 2.0, 5.0, 20.0, 100.0, 400.0] {
+            let near = (distance - JOINT_REACH).max(0.0);
+            let allowed = drift_allowed(distance);
+            // a pixel of a view 1,000 high and 60° from top to bottom
+            assert!(
+                allowed <= DRIFT_LEAST + near * 2.0 * 30f32.to_radians().tan() / 1000.0,
+                "{distance}"
+            );
+            assert!(allowed < std::f32::consts::FRAC_1_SQRT_2 * (0.01 + 0.002 * near), "{distance}");
+        }
+        let stride = crate::types::PALETTE_STRIDE as usize;
+        let mut palettes = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); 2 * stride];
+        let mut t = BTreeMap::new();
+        read(&mut t, 0, &[1], 300, 0.5);
+        read(&mut t, stride as u32, &[2], 300, 30.0);
+        let mut choose = |palettes: &[[[f32; 4]; 4]]| {
+            let mut out = Faces::default();
+            let written = 0..2 * stride;
+            choose_rebuilds(
+                palettes,
+                std::slice::from_ref(&written),
+                glam::Vec3::ZERO,
+                None,
+                NEAREST_VERTICES,
+                &mut t,
+                &mut out,
+            );
+            out.groups.iter().map(|g| g.rebuild).collect::<Vec<_>>()
+        };
+        assert_eq!(choose(&palettes), [true, true]);
+        assert_eq!(choose(&palettes), [false, false]);
+        // a joint of each goes 2 mm: 10 pixels on a face seen close, a
+        // tenth of one at 30 m
+        palettes[3][3][0] = 0.002;
+        palettes[stride + 3][3][0] = 0.002;
+        assert_eq!(choose(&palettes), [true, false]);
+        // then 4 cm more: the far one too
+        palettes[stride + 3][3][0] = 0.042;
+        assert_eq!(choose(&palettes), [false, true]);
     }
 
     #[test]
