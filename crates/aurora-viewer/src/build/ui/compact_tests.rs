@@ -1194,6 +1194,153 @@ fn general_name_edit_commits_to_each_selected_object_root() {
     assert_eq!(changed[0].0, &keys.iter().map(|key| key.local_id).collect::<Vec<_>>());
 }
 
+/// Edit Linked Parts, root and child selected: the General tab says the
+/// selection is multiple, and a committed name (and description) updates
+/// both prims. Children alone, and a linkset with linked editing off, stay
+/// on the previous rule (#5442).
+#[test]
+fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
+    use aurora_net::{NetCommand, build::BuildCmd};
+
+    let (mut world, mut tool, _) = fixture();
+    let root_idx = tool.roots(&world)[0];
+    let root = world.objects.get(root_idx).unwrap();
+    let (root_key, root_id) = (root.key, root.full_id);
+    let child_idx = world
+        .objects
+        .iter()
+        .find(|(idx, object)| *idx != root_idx && !object.is_avatar() && object.key.region == root_key.region)
+        .expect("a second prim in the root's region")
+        .0;
+    let child = world.objects.get_mut(child_idx).unwrap();
+    child.parent_id = root_key.local_id;
+    child.parent_region = root_key.region;
+    let (child_key, child_id) = (child.key, child.full_id);
+    assert_eq!(crate::build::root_of(&world, child_idx), root_idx);
+    let full = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+    for (id, local_id) in [(root_id, root_key.local_id), (child_id, child_key.local_id)] {
+        tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                name: format!("Part {local_id}"),
+                description: format!("About {local_id}"),
+                owner_id: world.agent_id,
+                creator_id: world.agent_id,
+                owner_mask: full,
+                base_mask: full,
+                ..Default::default()
+            },
+        );
+    }
+    tool.selection_linked = true;
+    tool.selection = vec![root_key, child_key];
+    assert_eq!(tool.prop_targets(&world), vec![root_idx], "permissions stay on the root");
+    assert_eq!(tool.sel_prims(&world), vec![root_idx, child_idx]);
+    tool.out.clear();
+
+    let p = crate::theme::Theme::default().palette();
+    let ctx = egui::Context::default();
+    let mut show = |events| frame(&ctx, events, |ui| general::show(ui, &p, &mut tool, &mut world, false));
+    let mut texts = show(vec![]);
+    for _ in 0..3 {
+        texts = show(vec![]);
+    }
+    let name_field = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("build-ui-general-multiple-selection"))
+        .expect("root plus child is a multiple selection")
+        .1
+        .center();
+    show(vec![egui::Event::PointerMoved(name_field)]);
+    for pressed in [true, false] {
+        show(vec![egui::Event::PointerButton {
+            pos: name_field,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    show(vec![
+        egui::Event::ModifiersChanged(select_all),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: select_all,
+        },
+    ]);
+    show(vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        egui::Event::Text("Both parts".into()),
+    ]);
+    show(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+
+    let changed: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|command| match command {
+            NetCommand::Build(BuildCmd::SetName { local_ids, name, .. }) => Some((local_ids.clone(), name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changed.len(), 1, "one region packet: {:?}", tool.out);
+    assert_eq!(changed[0].1, "Both parts");
+    assert_eq!(changed[0].0, vec![root_key.local_id, child_key.local_id]);
+    assert_eq!(tool.props.get(&root_id).unwrap().name, "Both parts");
+    assert_eq!(tool.props.get(&child_id).unwrap().name, "Both parts");
+
+    tool.out.clear();
+    tool.set_name(&world, "Both notes", true);
+    let described: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|command| match command {
+            NetCommand::Build(BuildCmd::SetDescription {
+                local_ids, description, ..
+            }) => Some((local_ids.clone(), description.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(described, vec![(vec![root_key.local_id, child_key.local_id], "Both notes".into())]);
+
+    tool.selection = vec![child_key];
+    tool.out.clear();
+    tool.set_name(&world, "Child only", false);
+    assert!(matches!(
+        tool.out.as_slice(),
+        [NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })]
+            if local_ids == &[child_key.local_id] && name == "Child only"
+    ));
+
+    tool.selection_linked = false;
+    tool.selection = vec![root_key];
+    tool.out.clear();
+    tool.set_name(&world, "Root only", false);
+    assert!(
+        matches!(
+            tool.out.as_slice(),
+            [NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })]
+                if local_ids == &[root_key.local_id] && name == "Root only"
+        ),
+        "linked editing off renames the root: {:?}",
+        tool.out
+    );
+}
+
 #[test]
 fn megaprim_edit_keeps_server_dimensions_until_a_size_edit() {
     for legacy in [false, true] {
