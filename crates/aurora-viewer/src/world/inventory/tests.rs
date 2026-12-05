@@ -1071,6 +1071,48 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
 }
 
 #[test]
+fn an_asset_label_names_the_item_and_shows_a_uuid_only_where_the_rule_allows() {
+    let (agent, someone, library) = (id(9811), id(9812), id(9813));
+    let asset = id(9814);
+    let empty = Inventory::default();
+    assert_eq!(asset_label(&empty, asset, false), None, "not in the inventory: protected");
+    assert_eq!(asset_label(&empty, asset, true), Some(asset.to_string()), "a god sees the UUID");
+    let blank = aurora_prim::te::BLANK_TEXTURE;
+    assert_eq!(asset_label(&empty, blank, false), Some(blank.to_string()), "a built-in texture");
+    // the eight cases of AGENTS.md: the label is the item's name, never the UUID
+    let cases: [(&str, Uuid, bool, u32, u32); 8] = [
+        ("own item", agent, false, FULL, 0),
+        ("group-owned", agent, true, FULL, COPY),
+        ("someone else's", someone, false, FULL, COPY | TRANSFER),
+        ("Library", library, false, FULL, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0),
+        ("no transfer", agent, false, COPY | MODIFY, 0),
+        ("no modify", agent, false, COPY | TRANSFER, 0),
+        ("full permissions", agent, false, FULL, FULL),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+        let mut inv = Inventory {
+            owner: agent,
+            ..Default::default()
+        };
+        inv.items.insert(
+            id(9815),
+            InvItem {
+                id: id(9815),
+                name: "Brick wall".into(),
+                asset_id: asset,
+                owner,
+                group_owned,
+                owner_mask,
+                everyone_mask,
+                ..Default::default()
+            },
+        );
+        assert_eq!(asset_label(&inv, asset, false).as_deref(), Some("Brick wall"), "{case}");
+    }
+}
+
+#[test]
 fn the_agent_holds_the_owner_mask_of_its_items_and_the_everyone_mask_of_others() {
     let (agent, library) = (id(9901), id(9902));
     let item = |owner, group_owned| InvItem {

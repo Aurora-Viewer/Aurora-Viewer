@@ -314,6 +314,19 @@ pub fn asset_uuid_shown_to(inv: &Inventory, asset: Uuid, god: bool) -> bool {
     god || asset_uuid_shown(inv, asset)
 }
 
+/// The words that name an asset picked from the inventory, such as a
+/// material's map: the name of an item that holds it, else its UUID when
+/// [`asset_uuid_shown_to`] allows it, else `None` (the caller says the map is
+/// protected). LLMaterialEditor shows a map by its texture's name and never by
+/// a UUID the agent may not see (indra/newview/llmaterialeditor.cpp).
+pub fn asset_label(inv: &Inventory, asset: Uuid, god: bool) -> Option<String> {
+    inv.items
+        .values()
+        .find(|item| item.asset_id == asset)
+        .map(|item| item.name.clone())
+        .or_else(|| asset_uuid_shown_to(inv, asset, god).then(|| asset.to_string()))
+}
+
 pub fn parent(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     inv.folders
         .get(&id)
