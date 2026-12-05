@@ -452,6 +452,12 @@ pub(super) fn card(
     };
     // the text and the answers line up after the kind's icon
     let indent = if aurora { 0.0 } else { 22.0 };
+    // A title with no body under it is the whole message (a resident's
+    // inventory offer: "X gives you «item»"): it wraps instead of cutting the
+    // item off, like Firestorm's toast, which shows the whole text
+    // (LLToastNotifyPanel, lltoastnotifypanel.cpp). A long title over a body
+    // keeps one line.
+    let wrap_title = world.notification_body(n).is_empty();
     let mut content = |ui: &mut egui::Ui| {
         {
             if script {
@@ -490,13 +496,15 @@ pub(super) fn card(
                             &n.name_links,
                             12.5,
                             p.ink,
-                            true,
+                            !wrap_title,
                             true,
                             world.notifications.names_of(n),
                         );
                     }
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // beside a wrapped title, the time and the close button stay on its first line
+                let align = if wrap_title { egui::Align::Min } else { egui::Align::Center };
+                ui.with_layout(egui::Layout::right_to_left(align), |ui| {
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, ui.visuals().window_corner_radius, p.raised);
@@ -2390,5 +2398,72 @@ mod tests {
         let cut = message_excerpt(&world, &long);
         assert_eq!(cut.chars().count(), MESSAGE_CHARS + 1, "{cut}");
         assert!(cut.ends_with(" Lune…") && !cut.contains("secondlife:"), "{cut}");
+    }
+
+    /// #4752: a resident's inventory offer has no body, its title is the
+    /// whole message: the toast wraps it and shows the item's name to its
+    /// end, in both styles, where a single line cut it after "gives you".
+    #[test]
+    fn an_offer_title_with_no_body_wraps_to_the_item_name() {
+        let title = "Jane Doe gives you «Spring outfit with every colour of the shop»";
+        for aurora in [false, true] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            list.push(
+                Kind::Inventory,
+                title,
+                "",
+                Data::Inventory {
+                    from: JANE,
+                    tx: Uuid::from_u128(3),
+                    asset_type: 7,
+                    object: Uuid::nil(),
+                    task: false,
+                    task_offer: None,
+                },
+            );
+            let notification = list.last_id();
+            list.link_name(notification, "Jane Doe", crate::world::notifications::NameTarget::Avatar(JANE));
+            let mut shown = None;
+            for frame in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(frame as f64 * 0.016),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(320.0);
+                        card(
+                            ui,
+                            &p,
+                            &icons,
+                            &world,
+                            &HashMap::new(),
+                            &mut HashSet::new(),
+                            &mut list.list[0],
+                            true,
+                            aurora,
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                shown = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Jane Doe") => {
+                        Some((t.galley.text().to_owned(), t.galley.rows.len(), t.galley.elided))
+                    }
+                    _ => None,
+                });
+            }
+            let (text, rows, elided) = shown.expect("title drawn");
+            assert_eq!(text, title, "the whole title, aurora={aurora}");
+            assert!(!elided, "nothing cut off, aurora={aurora}");
+            assert!(rows > 1, "wrapped over {rows} rows, aurora={aurora}");
+        }
     }
 }
