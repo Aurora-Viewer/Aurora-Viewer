@@ -233,7 +233,12 @@ pub(crate) fn input(
     actions: &mut Vec<InvAction>,
     area: egui::Rect,
 ) {
-    if st.dialog.is_some() || st.rename.is_some() || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx()) {
+    if st.dialog.is_some()
+        || st.rename.is_some()
+        || st.multi_rename.is_some()
+        || ui.ctx().text_edit_focused()
+        || egui::Popup::is_any_open(ui.ctx())
+    {
         return;
     }
     // the mouse's side buttons over the window, as in a file manager

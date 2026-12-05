@@ -41,7 +41,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     let mut selected_after_delete = false;
     let selected_by_key = st.keys_before_copied(|st| {
         selected_after_delete = delete::reconcile_selection(inv, st);
-        if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
+        if super::multi_rename::input(ui, inv, st) || !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
             return false;
         }
         let selected_by_key = select_keys::handle(ui, inv, st, explorer);

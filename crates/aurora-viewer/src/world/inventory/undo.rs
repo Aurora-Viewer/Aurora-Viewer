@@ -42,6 +42,14 @@ use uuid::Uuid;
 /// The steps kept, as Explorer's own history.
 pub const LIMIT: usize = 50;
 
+/// One name changed by a multi-rename (F2 over several rows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    pub id: Uuid,
+    pub old: String,
+    pub new: String,
+}
+
 /// One entry moved by a step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moved {
@@ -76,6 +84,10 @@ pub enum Step {
         old: String,
         new: String,
     },
+    /// Several names changed at once, taken back together.
+    Renames {
+        names: Vec<Renamed>,
+    },
     /// The entries a change made in `parent` (the top ones: a copied
     /// folder's contents follow it).
     Created {
@@ -106,6 +118,7 @@ impl Step {
         match self {
             Step::Move { moves, .. } => moves.len(),
             Step::Rename { .. } => 1,
+            Step::Renames { names } => names.len(),
             Step::Created { ids, .. } => ids.len(),
         }
     }
@@ -117,6 +130,7 @@ impl Step {
             Step::Move { trash: true, .. } => aurora_i18n::tr!("inventory-history-delete", count = count),
             Step::Move { .. } => aurora_i18n::tr!("inventory-history-move", count = count),
             Step::Rename { .. } => aurora_i18n::tr!("inventory-history-rename").to_owned(),
+            Step::Renames { .. } => aurora_i18n::tr!("inventory-history-renames", count = count),
             Step::Created { made: Made::Folder, .. } => aurora_i18n::tr!("inventory-history-new-folder").to_owned(),
             Step::Created { made: Made::Copy, .. } => aurora_i18n::tr!("inventory-history-copy", count = count),
             Step::Created { made: Made::Link, .. } => aurora_i18n::tr!("inventory-history-link", count = count),
@@ -191,6 +205,31 @@ impl Step {
                 }
                 let change = rules::patch(inv, *id, llsd_map! { "name" => wanted.as_str() }).map_err(Refusal::Refused)?;
                 Ok((change, self.clone()))
+            }
+            // the names still the step's: one renamed since is left alone
+            Step::Renames { names } => {
+                let mut change = Mutation::default();
+                let mut kept = Vec::new();
+                for n in names {
+                    let (current, wanted) = if undo { (&n.new, &n.old) } else { (&n.old, &n.new) };
+                    if !(inv.items.contains_key(&n.id) || inv.folders.contains_key(&n.id)) || rules::name(inv, n.id) != *current {
+                        continue;
+                    }
+                    if !rules::renameable(inv, n.id) {
+                        return Err(Refusal::Refused(
+                            aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-or-worn-item").into(),
+                        ));
+                    }
+                    let one = rules::patch(inv, n.id, llsd_map! { "name" => wanted.as_str() }).map_err(Refusal::Refused)?;
+                    change.operations.extend(one.operations);
+                    change.refresh.extend(one.refresh);
+                    kept.push(n.clone());
+                }
+                if kept.is_empty() {
+                    return Err(Refusal::Gone);
+                }
+                finish(&mut change);
+                Ok((change, Step::Renames { names: kept }))
             }
             Step::Created { made, parent, ids } => {
                 let trash =
@@ -311,6 +350,27 @@ fn kept_out(inv: &Inventory, change: &Mutation) -> bool {
 /// or a change that only makes folders, links and copies in one folder.
 /// None for anything else, and for what touches the current outfit or the
 /// Marketplace.
+/// A change of names only, over several entries (`ui::inventory::multi_rename`):
+/// those it really changes. None for any other change.
+fn renames(inv: &Inventory, change: &Mutation) -> Option<Vec<Renamed>> {
+    if change.operations.len() < 2 || !change.copies.is_empty() {
+        return None;
+    }
+    let names = change
+        .operations
+        .iter()
+        .map(|op| match op {
+            Operation::Patch { id, body, .. } if body.as_map().is_some_and(|m| m.len() == 1 && m.contains_key("name")) => Some(Renamed {
+                id: *id,
+                old: rules::name(inv, *id),
+                new: body["name"].to_string_value(),
+            }),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(names.into_iter().filter(|n| n.old != n.new).collect())
+}
+
 pub fn draft(inv: &Inventory, change: &Mutation) -> Option<Draft> {
     if change.operations.is_empty() && change.copies.is_empty() || kept_out(inv, change) {
         return None;
@@ -345,6 +405,9 @@ pub fn draft(inv: &Inventory, change: &Mutation) -> Option<Draft> {
         let old = rules::name(inv, *id);
         let new = body["name"].to_string_value();
         return (old != new).then_some(Draft::Ready(Step::Rename { id: *id, old, new }));
+    }
+    if let Some(names) = renames(inv, change) {
+        return (!names.is_empty()).then_some(Draft::Ready(Step::Renames { names }));
     }
     // made: folders, links and copies only, their tops in one folder
     let local: HashSet<Uuid> = change
