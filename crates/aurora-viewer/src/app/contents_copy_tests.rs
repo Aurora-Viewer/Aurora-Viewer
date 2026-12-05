@@ -168,6 +168,30 @@ fn receive(inv: &mut Inventory, folder: Uuid, id: u128, name: &str, asset_type: 
 }
 
 #[test]
+fn a_created_folder_is_empty_while_the_simulator_has_more_items_to_deliver() {
+    let (mut copy, mut inv, now) = fixture(false);
+    let folder = copy.folder;
+    let info = inv.folders.remove(&folder).expect("fixture folder").info;
+    inv.created_folders(vec![info]);
+    inv.request(folder);
+
+    assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+    assert!(inv.folders[&folder].items.is_empty());
+    assert!(
+        inv.queue.is_empty(),
+        "opening a newly created folder does not read its contents again"
+    );
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+
+    receive(&mut inv, folder, 201, "Instructions", 7, 7);
+    assert_eq!(copy.poll(&inv, now + Duration::from_secs(5)), CopyState::Pending);
+    assert_eq!(copy.arrived, 1);
+    receive(&mut inv, folder, 202, "Instructions", 7, 7);
+    receive(&mut inv, folder, 203, "Outfit", 5, 18);
+    assert_eq!(copy.poll(&inv, now + Duration::from_secs(12)), CopyState::Complete);
+}
+
+#[test]
 fn contents_copy_waits_for_actual_records_and_matches_types_and_duplicate_names() {
     for wear in [false, true] {
         let (mut copy, mut inv, now) = fixture(wear);

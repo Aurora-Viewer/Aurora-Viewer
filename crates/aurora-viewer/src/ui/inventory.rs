@@ -987,6 +987,7 @@ pub struct InventoryUi {
     copy_jobs: progress::CopyJobs,
     notice: Option<(String, std::time::Instant)>,
     contents_notice: Option<progress::Notice>,
+    contents_deliveries: std::collections::HashMap<Uuid, (usize, usize)>,
     thumbnail_notice: Option<progress::Notice>,
     pub message: String,
     pub dialog: Option<EditDialog>,
@@ -3552,6 +3553,7 @@ pub fn show(
         dual.copy_jobs.clone_from(&st.copy_jobs);
         dual.notice.clone_from(&st.notice);
         dual.contents_notice.clone_from(&st.contents_notice);
+        dual.contents_deliveries.clone_from(&st.contents_deliveries);
         dual.thumbnail_notice.clone_from(&st.thumbnail_notice);
         dual.merchant = st.merchant;
         dual.marketplace_commands.clone_from(&st.marketplace_commands);
@@ -3836,6 +3838,7 @@ pub fn show(
         w.state.copy_jobs.clone_from(&st.copy_jobs);
         w.state.notice.clone_from(&st.notice);
         w.state.contents_notice.clone_from(&st.contents_notice);
+        w.state.contents_deliveries.clone_from(&st.contents_deliveries);
         w.state.thumbnail_notice.clone_from(&st.thumbnail_notice);
         w.state.merchant = st.merchant;
         w.state.marketplace_commands.clone_from(&st.marketplace_commands);

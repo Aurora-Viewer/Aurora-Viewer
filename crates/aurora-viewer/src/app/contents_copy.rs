@@ -620,15 +620,15 @@ impl App {
             self.contents_copy_failed(id, aurora_i18n::tr!("task-transfer-source-gone").to_owned());
             return;
         }
+        let copy = PendingCopy::new(id, folder, &request, Instant::now());
+        self.inventory_ui.set_contents_delivery(folder, 0, copy.count);
         self.inventory_ui.show_original(&self.world.inventory, folder);
         if !self.contents_copies.copies.is_empty() {
             let name = crate::build::task_inventory::contents_folder_name(&request.name);
             self.inventory_ui
                 .update_contents_copy(id, aurora_i18n::tr!("contents-copy-waiting", folder = name.as_str()));
         }
-        self.contents_copies
-            .copies
-            .push(PendingCopy::new(id, folder, &request, Instant::now()));
+        self.contents_copies.copies.push(copy);
     }
 
     fn refresh_copied_source(&mut self, copy: &PendingCopy) {
@@ -684,6 +684,7 @@ impl App {
             }
             Err(reason) => {
                 let copy = self.contents_copies.copies.remove(0);
+                self.inventory_ui.clear_contents_delivery(copy.folder);
                 copy.progress.cancel();
                 self.refresh_copied_source(&copy);
                 self.report_incomplete_copy(&copy, &reason);
@@ -698,6 +699,7 @@ impl App {
             self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-folder-timeout", folder = name.as_str()));
         }
         for (mut copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
+            self.inventory_ui.clear_contents_delivery(copy.folder);
             copy.progress.cancel();
             let moved = copy.confirm_moves(&self.world.inventory);
             remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
@@ -731,6 +733,7 @@ impl App {
             && copy.reported != Some(copy.arrived)
         {
             copy.reported = Some(copy.arrived);
+            self.inventory_ui.set_contents_delivery(copy.folder, copy.arrived, copy.count);
             self.inventory_ui.update_contents_copy(
                 copy.request,
                 aurora_i18n::tr!(

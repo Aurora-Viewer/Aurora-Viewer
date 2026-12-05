@@ -27,7 +27,25 @@ pub(super) struct Notice {
     result: Option<(bool, Instant)>,
 }
 
+fn contents_delivery_text(arrived: usize, expected: usize) -> String {
+    aurora_i18n::tr!("contents-copy-delivering", received = arrived, count = expected)
+}
+
 impl InventoryUi {
+    pub fn set_contents_delivery(&mut self, folder: Uuid, arrived: usize, expected: usize) {
+        self.contents_deliveries.insert(folder, (arrived, expected));
+    }
+
+    pub fn clear_contents_delivery(&mut self, folder: Uuid) {
+        self.contents_deliveries.remove(&folder);
+    }
+
+    pub(super) fn contents_delivery(&self, folder: Uuid) -> Option<String> {
+        self.contents_deliveries
+            .get(&folder)
+            .map(|&(arrived, expected)| contents_delivery_text(arrived, expected))
+    }
+
     pub fn begin_contents_copy(&mut self, request: Uuid, text: String) {
         self.message.clear();
         if self.thumbnail_notice.as_ref().is_some_and(|notice| notice.result.is_some()) {
@@ -362,6 +380,25 @@ mod tests {
                 assert_eq!(st.status_message(&p, now), Some((st.pending_status(now), p.ink)));
             }
         }
+    }
+
+    #[test]
+    fn contents_copy_delivery_is_scoped_to_the_folder_and_cleared_when_finished() {
+        let folder = Uuid::from_u128(1);
+        let another_folder = Uuid::from_u128(2);
+        let request = Uuid::from_u128(3);
+        let mut st = InventoryUi::default();
+        let now = Instant::now();
+        st.begin_contents_copy(request, "Requested".into());
+        st.set_contents_delivery(folder, 0, 5);
+        st.set_contents_delivery(another_folder, 1, 3);
+        assert_eq!(st.contents_delivery(folder), Some(contents_delivery_text(0, 5)));
+        st.set_contents_delivery(folder, 2, 5);
+        assert_eq!(st.contents_delivery(folder), Some(contents_delivery_text(2, 5)));
+        assert_eq!(st.contents_notice(now), Some(("Requested", None)));
+        st.clear_contents_delivery(folder);
+        assert!(st.contents_delivery(folder).is_none());
+        assert!(st.contents_delivery(another_folder).is_some());
     }
 
     #[test]

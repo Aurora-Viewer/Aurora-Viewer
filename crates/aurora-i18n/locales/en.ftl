@@ -11139,6 +11139,7 @@ contents-copy-move-more = { $count ->
    *[other] …and { $count } more items
     }
 contents-copy-requested = Copy of the contents to "{ $folder }" requested.
+contents-copy-delivering = Copying contents… { $received } / { $count } received
 contents-copy-folder-timeout = Creation of "{ $folder }" was not confirmed within 60 seconds. No contents were transferred.
 contents-copy-complete = { $count ->
     [one] Contents copied to "{ $folder }": { $count } item received.
