@@ -572,7 +572,7 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("gpu_peak_ms", "Longest GPU frame in 10 s (ms, up to a GPU loss)"),
     ("gpu_peak_pass", "Heaviest pass of that frame"),
     ("gpu_peak_ao_contact", "Ambient occlusion / contact shadows of that frame (ms)"),
-    ("gpu_peak_traced", "Ray-traced passes of that frame (ms)"),
+    ("gpu_peak_traced", "Ray-traced passes of that frame, reflections aside (ms)"),
     ("gpu_last_pass", "Heaviest pass of the last frame"),
     ("uploads", "Texture uploads since the previous note (count / MB)"),
     ("upload_peak_mb", "Largest upload of one frame (MB)"),
