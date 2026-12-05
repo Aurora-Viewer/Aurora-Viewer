@@ -3,8 +3,8 @@
 //! and every row or tile it touches is selected; Ctrl or Shift adds to the
 //! selection already there; near the list's top or bottom edge the list
 //! scrolls (the drag's own edge scrolling, `drag_navigation::scroll`). A
-//! band only selects: nothing is picked up while it is out
-//! (`drag::source`). Aurora's own: Firestorm's folder view has no band.
+//! band only selects: nothing is picked up while one is out (`active`,
+//! `drag::source`). Aurora's own: Firestorm's folder view has no band.
 //!
 //! The rows are virtualised (only those in sight are drawn), so each row
 //! drawn while the band is out is remembered where it sits in the list's
@@ -57,25 +57,31 @@ impl Marquee {
         Pos2::new(pos.x, pos.y - self.top + self.offset)
     }
 
-    /// A band is out: nothing is picked up while it is (`drag::source`).
+    /// A band is out in this list.
+    #[cfg(test)]
     pub(crate) fn drawing(&self) -> bool {
         self.start.is_some()
     }
+}
 
-    /// A band already out, for the tests of what it holds back.
-    #[cfg(test)]
-    pub(crate) fn banding_for_test() -> Self {
-        Self {
-            start: Some(Pos2::ZERO),
-            ..Default::default()
-        }
-    }
+/// A band out in the frame being drawn, for the tests of what it holds
+/// back (`drag::source`).
+#[cfg(test)]
+pub(crate) fn hold_for_test(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(active_id(), frame));
 }
 
 /// Before the list draws: the empty space under its rows takes a drag. The
 /// rows, laid out after, keep their own clicks and drags.
 pub(crate) fn begin(ui: &mut egui::Ui, st: &mut InventoryUi, list: Rect) {
     let m = &mut st.marquee;
+    // a band whose list stopped being drawn (another view, a narrower
+    // window) is over: `end` did not see its release
+    if m.start.is_some() && !active(ui.ctx()) {
+        m.start = None;
+        m.seen.clear();
+    }
     m.offset = m
         .scroll
         .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))

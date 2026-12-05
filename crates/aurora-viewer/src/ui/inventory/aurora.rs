@@ -1715,6 +1715,40 @@ mod tests {
         assert!(h.st.selection.contains(&Uuid::from_u128(8001)), "banded: {:?}", h.st.selection);
     }
 
+    /// A band whose list stops being drawn before its release (another
+    /// view) is over: the rows drag again once the list is back.
+    #[test]
+    fn a_band_cut_short_by_another_view_leaves_the_rows_draggable() {
+        let mut h = explorer();
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
+        let from = blank(h.row(8103));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.run(vec![button(from, true)]);
+        for step in 1..=4 {
+            h.run(vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 12.0 * step as f32))]);
+        }
+        assert!(h.st.marquee.drawing(), "a band is out");
+        // the Combination view draws no band: the release is not seen there
+        h.prefs.explorer.view = view::ExplorerView::Combination;
+        h.frames(2);
+        h.run(vec![button(from - egui::vec2(0.0, 48.0), false)]);
+        h.prefs.explorer.view = view::ExplorerView::List;
+        h.frames(3);
+        assert!(!h.st.marquee.drawing(), "the band is over");
+        let row = h.row(8103);
+        let name = egui::pos2(row.left() + 40.0, row.center().y);
+        let to = egui::pos2(name.x, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, name, to), "the name carries the row again");
+    }
+
     /// An item's row takes a drop for the folder it is listed in (Firestorm's
     /// LLFolderViewItem::handleDragAndDrop): in the explorer that is the
     /// folder the row came from, so nothing moves.
