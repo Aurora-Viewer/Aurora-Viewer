@@ -70,8 +70,9 @@ pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
-    /// the scene pass's G-buffer and base colour, for Ray Reconstruction's
-    /// guides (`RenderSettings::rr_guides`); None without them
+    /// the scene pass's G-buffer and base colour (the blended faces opaque
+    /// to the eye drawn into it too: renderer.rs `rr_blend`), for Ray
+    /// Reconstruction's guides (`RenderSettings::rr_guides`); None without them
     pub gbuf: Option<&'a wgpu::TextureView>,
     pub albedo: Option<&'a wgpu::TextureView>,
 }
@@ -5428,8 +5429,9 @@ mod imp {
     }
 
     /// The guides' pass reads the depth, the G-buffer and the base colour,
-    /// and the motion and the colour for the blended faces the renderer
-    /// marked there (renderer.rs `RrInputs`).
+    /// the blended faces the renderer marked there included (their normal
+    /// in the motion, their base colour in the albedo: renderer.rs
+    /// `RrInputs`).
     fn guides_group(
         device: &wgpu::Device,
         pipeline: &wgpu::RenderPipeline,
@@ -5454,7 +5456,6 @@ mod imp {
                     resource: buffer.as_entire_binding(),
                 },
                 view(5, inputs.motion),
-                view(6, inputs.color),
             ],
         })
     }

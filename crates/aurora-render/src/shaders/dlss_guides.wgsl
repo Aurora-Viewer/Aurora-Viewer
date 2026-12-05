@@ -13,10 +13,11 @@
 // surface (renderer.rs `RrInputs`: its depth and motion are the face's, its
 // normal in the motion's xy marked by NORMAL_RR_FACE on y), the guides are
 // that face's too, as NVIDIA's RR guide asks of depth, motion and normal
-// (one surface for all three, 3.4.1): its mesh normal, matte, and the
-// colour drawn as its albedo, as the impostor cards give theirs
-// (object.wgsl fs_impostor_g). Fainter blended faces and the water keep the
-// surface behind them (3.4.1, 3.5): only their colour is theirs.
+// (one surface for all three, 3.4.1): its mesh normal, matte, and its base
+// colour, drawn into the albedo (object.wgsl `fs_depth_rr_face`). Its lit
+// colour in its place carried the traced indirect light's noise, which RR
+// kept as the skin's texture (#5822). Fainter blended faces and the water
+// keep the surface behind them (3.4.1, 3.5): only their colour is theirs.
 //
 // fs_show, a debug pass at the display size: one guide drawn over DLSS's
 // image (AURORA_DLSS_RR_SHOW).
@@ -33,8 +34,6 @@ struct U {
 // xy: the octahedral normal (object.wgsl depth_normal; plus
 // NORMAL_COMPOSITION on x, plus NORMAL_RR_FACE on y on a blended face)
 @group(0) @binding(5) var motion_tex: texture_2d<f32>;
-// the scene, HDR, at the render size
-@group(0) @binding(6) var color_tex: texture_2d<f32>;
 
 // object.wgsl NORMAL_RR_FACE, common.wgsl NORMAL_COMPOSITION
 const NORMAL_RR_FACE: f32 = 2.0;
@@ -90,7 +89,6 @@ struct Guides {
     if (m.y >= NORMAL_RR_FACE - 0.5) {
         let e = m - vec2<f32>(select(0.0, NORMAL_COMPOSITION, m.x >= NORMAL_COMPOSITION - 0.5), NORMAL_RR_FACE);
         g = vec4<f32>(e, 1.0, 0.0);
-        base = min(textureLoad(color_tex, p, 0).rgb, vec3<f32>(1.0));
     }
     let n = oct_decode(g.xy);
     let roughness = g.z;

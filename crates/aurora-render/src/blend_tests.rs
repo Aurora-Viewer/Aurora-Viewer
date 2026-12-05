@@ -920,7 +920,7 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
             "{name}"
         );
     }
-    for name in ["vs_main", "vs_depth_mask_normal"] {
+    for name in ["vs_main", "vs_depth_mask_normal", "vs_depth_rr_face"] {
         assert!(
             body(&object, name).contains("let rec = records[in.instance];\n    if (depth_contact_none(rec)) {"),
             "{name}: before any of its work"

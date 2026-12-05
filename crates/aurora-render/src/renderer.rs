@@ -1149,9 +1149,13 @@ fn rr_inputs_behind() -> bool {
 /// (the prepass's and the cards'). Then the blended faces opaque to the eye
 /// (`SCREEN_BLEND_ALPHA`, the heads, bodies and hair that look solid) are
 /// drawn over both (`rr_blend`), their mesh normal marked in the motion's
-/// xy (object.wgsl `NORMAL_RR_FACE`), where the guides take that face's normal and
-/// colour instead of scene pass A's G-buffer (dlss_guides.wgsl): a blended
-/// avatar moving over a wall keeps its own history. Fainter blended faces
+/// xy (object.wgsl `NORMAL_RR_FACE`), where the guides take that face's normal
+/// instead of scene pass A's G-buffer (dlss_guides.wgsl), and its base colour
+/// drawn over scene pass A's in the albedo: a blended avatar moving over a
+/// wall keeps its own history. Its lit colour taken as its albedo, as
+/// before, carried the traced indirect light's noise into the guide, which
+/// Ray Reconstruction keeps as the skin's own texture: grain and blotches on
+/// shadowed skin (#5822). Fainter blended faces
 /// and the water keep the surface behind them in all three (the guide's
 /// choice for a transparent surface without specular motion, 3.4.1, and
 /// for refraction, 3.5): they are in the colour alone.
@@ -1199,7 +1203,8 @@ struct Targets {
     /// Base colour beside it, for Ray Reconstruction (`rr_guides`).
     albedo_msaa: Option<wgpu::TextureView>,
     pub(crate) albedo: Option<wgpu::TextureView>,
-    /// Ray Reconstruction's depth and motion, with its base colour.
+    /// Ray Reconstruction's depth and motion; the blended faces opaque to
+    /// the eye write their base colour into `albedo`.
     rr_inputs: Option<RrInputs>,
     /// SSAO raw and blurred (half resolution).
     ao: Option<(wgpu::TextureView, wgpu::TextureView, u32, u32)>,
@@ -1422,7 +1427,7 @@ struct Pipelines {
     /// Ray Reconstruction only (made with its guides' pipelines): the
     /// blended faces opaque to the eye (`SCREEN_BLEND_ALPHA`), with their
     /// motion and normal marked (object.wgsl `fs_depth_rr_face`), into its copies of the
-    /// depth and the motion (`RrInputs`).
+    /// depth and the motion (`RrInputs`), and their base colour into `albedo`.
     rr_blend: Option<SidedPipelines>,
     /// Depth prepass into the scene pass's own multisampled depth (MSAA
     /// only): ordinary / portal-clipped, each one-sided and two-sided.
@@ -3317,7 +3322,8 @@ struct PipeDesc<'a> {
     a2c: bool,
     samples: u32,
     format: Option<wgpu::TextureFormat>,
-    /// Second color target (G-buffer for SSR), of this format.
+    /// Second color target, of this format: the G-buffer for SSR, or
+    /// Ray Reconstruction's albedo for `rr_blend`.
     gbuf: Option<wgpu::TextureFormat>,
     /// With `gbuf`, a third: the base colour, for Ray Reconstruction
     /// (`RenderSettings::rr_guides`).
@@ -7646,8 +7652,11 @@ impl Backend {
                     format: Some(crate::gtao::NORMAL_FORMAT),
                     write_mask: wgpu::ColorWrites::ALL,
                     depth_compare: wgpu::CompareFunction::Greater,
+                    // (the second target: the face's base colour, into the
+                    // albedo scene pass A drew, `RrInputs`)
+                    gbuf: Some(ALBEDO_FORMAT),
                     constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA)],
-                    ..base("dlss rr blended faces", "vs_depth_mask_normal", "fs_depth_rr_face")
+                    ..base("dlss rr blended faces", "vs_depth_rr_face", "fs_depth_rr_face")
                 })
             })
         });
@@ -15909,7 +15918,7 @@ impl Backend {
         // G-buffer, the impostor cards included, before the blended passes
         // write theirs; then the blended faces opaque to the eye over it,
         // into that depth and the motion, their normal marked for the
-        // guides (`RrInputs`)
+        // guides (`RrInputs`), and their base colour into the albedo
         if let Some(rr) = &self.targets.rr_inputs {
             encoder.copy_texture_to_texture(
                 self.targets.depth_ss_tex.as_image_copy(),
@@ -15917,18 +15926,27 @@ impl Backend {
                 self.targets.depth_ss_tex.size(),
             );
             let faces = n_blend > 0 && normals.is_some() && !rr_inputs_behind();
-            if let (true, Some(rr_blend)) = (faces, &self.pipelines.rr_blend) {
+            if let (true, Some(rr_blend), Some(albedo)) = (faces, &self.pipelines.rr_blend, &self.targets.albedo) {
+                let kept = wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("dlss rr blended faces"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &rr.motion.1,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &rr.motion.1,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: kept,
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: albedo,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: kept,
+                        }),
+                    ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &rr.depth.1,
                         depth_ops: Some(wgpu::Operations {
