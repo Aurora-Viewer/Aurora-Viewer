@@ -9,6 +9,9 @@
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
+// The Shape Studio's compare and history follow MCD Next
+// (MCDSLCore/src/appearance.cpp), Copyright (C) 2026 novamcdowell (McDowells),
+// contributed by the author under GPL-3.0-or-later.
 
 //! Editing the worn shape without replacing authoritative server state.
 //! LLPanelEditWearable / LLAgentWearables (Firestorm, originally LGPL 2.1).
@@ -16,8 +19,11 @@
 pub mod camera;
 pub mod catalog;
 pub mod demo;
+pub mod drafts;
 pub(crate) mod material;
+pub mod pose;
 mod preview;
+pub mod studio;
 #[cfg(test)]
 pub(crate) mod tests;
 pub mod xml_export;
@@ -138,6 +144,8 @@ pub struct State {
     pub xml: xml_import::Import,
     /// Export of the draft to an appearance XML.
     pub xml_export: xml_export::Export,
+    /// The Shape Studio (the Aurora style): its history, category, camera.
+    pub studio: studio::Session,
 }
 impl Default for State {
     fn default() -> Self {
@@ -184,6 +192,7 @@ impl Default for State {
             model_requested: Instant::now() - Duration::from_secs(1),
             xml: xml_import::Import::default(),
             xml_export: xml_export::Export::default(),
+            studio: studio::Session::default(),
         }
     }
 }
@@ -268,6 +277,7 @@ impl State {
                     original,
                     pending: None,
                 });
+                self.studio.history.reset(self.draft.as_ref());
                 self.changed(world);
             }
             Ok(_) => self.message = aurora_i18n::tr!("shape-error").into(),
@@ -281,12 +291,22 @@ impl State {
         self.worker_generation.store(self.generation, Ordering::Relaxed);
         self.edited_at = Some(Instant::now());
         if let Some(draft) = &self.draft {
-            let values = world
-                .avatar_lib
-                .shape_params
-                .edit_values(world.server_visual_params(), &draft.edited.params);
+            // the Studio's "hold to compare" shows the saved shape, the
+            // edits stay
+            let params = if self.studio.history.comparing() {
+                &draft.original.params
+            } else {
+                &draft.edited.params
+            };
+            let values = world.avatar_lib.shape_params.edit_values(world.server_visual_params(), params);
             world.preview_shape(Some(values));
         }
+    }
+
+    /// The draft and the Studio's history, borrowed together.
+    pub fn studio_parts(&mut self) -> Option<(&mut Draft, &mut studio::History)> {
+        let draft = self.draft.as_mut()?;
+        Some((draft, &mut self.studio.history))
     }
 
     pub fn close(&mut self, world: &mut World) {
@@ -303,6 +323,9 @@ impl State {
         self.close_confirmation = false;
         self.copy_name = None;
         self.close_after_save = false;
+        self.studio.history.reset(None);
+        self.studio.hover = None;
+        self.studio.drag = None;
         world.preview_shape(None);
     }
 

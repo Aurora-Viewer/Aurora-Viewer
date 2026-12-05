@@ -407,6 +407,38 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// How far along `from`..`to` (metres from `from`) the first wall
+    /// stands, with the faces and the terrain that block a sound; None when
+    /// the way is free. Avatars and what they wear never block. The Shape
+    /// Studio's camera keeps out of walls with it (MCD Next's wall check).
+    /// On the main thread: a few objects, a few times a second.
+    pub fn segment_block(&self, world: &World, from: Vec3, to: Vec3, now: Instant) -> Option<f32> {
+        let mut candidates = Vec::new();
+        self.pick.segment_candidates(&[(from, to)], 0.05, &mut candidates);
+        let surfaces: Vec<Surface> = candidates
+            .iter()
+            .filter_map(|&(idx, _)| self.sound_surface(world, idx, now))
+            .collect();
+        let blocked =
+            |end: Vec3| surfaces.iter().any(|s| crossings(s, from, end) > 0) || terrain_blocks(from, end, |p| world.ground_height(p));
+        if !blocked(to) {
+            return None;
+        }
+        // the first crossing, to a few centimetres
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..10 {
+            let mid = (lo + hi) * 0.5;
+            if blocked(from.lerp(to, mid)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Some(from.distance(to) * hi)
+    }
+}
+
 /// The root of the linkset of object `idx`.
 fn linkset_root(world: &World, mut idx: usize) -> usize {
     for _ in 0..64 {

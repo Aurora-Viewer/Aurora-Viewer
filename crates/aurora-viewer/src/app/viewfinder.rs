@@ -45,6 +45,7 @@ impl App {
         (wanted || self.world.rlva_has_locked_hud())
             && (!self.viewfinder_on() || self.settings.snapshot.huds)
             && !self.director_hides_huds()
+            && !self.shape_studio_hides_huds()
     }
 
     fn vf_now(&self) -> f64 {

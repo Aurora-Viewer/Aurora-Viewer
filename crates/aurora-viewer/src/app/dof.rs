@@ -80,6 +80,10 @@ impl App {
             }
             return Some(dof::lens(&s, d, view, debug));
         }
+        // the Shape Studio: the world blurred behind the avatar
+        if let Some(lens) = self.shape_studio_lens(view) {
+            return Some(lens);
+        }
         // the Director's lens while its window is open with its depth of
         // field on: at its own aperture, focused on the lock's target or at
         // the distance set there

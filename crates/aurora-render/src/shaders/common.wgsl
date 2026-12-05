@@ -1233,10 +1233,64 @@ fn atmos_eval(dir: vec3<f32>, for_clouds: bool) -> Atmos {
     return a;
 }
 
+// The Avatar Studio's backdrop (avatar_studio::Backdrop), chosen by
+// studio_aurora[0].w: 1 the aurora below, 2 a plain colour
+// (studio_aurora[0].rgb, sRGB, times the gain in studio_aurora[1].x), 3 a
+// sunny sea sky. Drawn on this viewer only, for its studio.
+fn studio_sky_color(dir: vec3<f32>) -> vec3<f32> {
+    let mode = frame.studio_aurora[0].w;
+    if (mode > 2.5) {
+        return studio_beach_sky(dir);
+    }
+    if (mode > 1.5) {
+        return srgb_to_linear(frame.studio_aurora[0].rgb) * frame.studio_aurora[1].x;
+    }
+    return studio_aurora_sky(dir);
+}
+
+// A clear day over the sea: blue overhead, paler and warmer at the horizon,
+// the sun behind the camera's left shoulder (it follows the orbit, like the
+// aurora, so the avatar is always lit from the front), a few soft clouds and
+// a low green island far off.
+fn studio_beach_sky(dir: vec3<f32>) -> vec3<f32> {
+    let d = normalize(dir);
+    let yaw = frame.studio_aurora[1].w;
+    let x = -d.x * cos(yaw) - d.y * sin(yaw);
+    let y = d.x * sin(yaw) - d.y * cos(yaw);
+    let u = atan2(y, x);
+    let up = clamp(d.z, -1.0, 1.0);
+    let zenith = vec3<f32>(0.20, 0.46, 0.86);
+    let horizon = vec3<f32>(0.72, 0.86, 0.95);
+    var c = mix(horizon, zenith, pow(clamp(up, 0.0, 1.0), 0.45));
+    // warm haze just over the sea
+    c = mix(c, vec3<f32>(0.96, 0.90, 0.80), exp(-max(up, 0.0) * 28.0) * 0.35);
+    // the sun's glow, high in front of the avatar's left side
+    let sun = normalize(vec3<f32>(-0.55, 0.45, 0.70));
+    let toward = dot(vec3<f32>(x, y, up), sun);
+    c += vec3<f32>(1.0, 0.92, 0.75) * (pow(max(toward, 0.0), 64.0) * 0.6 + pow(max(toward, 0.0), 8.0) * 0.12);
+    // soft clouds: two drifting bands of round puffs
+    let t = frame.studio_aurora[2].w;
+    for (var k = 0u; k < 2u; k++) {
+        let row = select(0.10, 0.22, k == 1u);
+        let puffs = 0.5 + 0.5 * sin(u * select(6.0, 9.0, k == 1u) + t * 0.01 + f32(k) * 2.3)
+                  * (0.6 + 0.4 * sin(u * 17.0 + f32(k) * 4.1));
+        let q = (up - row) / 0.045;
+        let band = exp(-q * q) * smoothstep(0.45, 0.85, puffs);
+        c = mix(c, vec3<f32>(0.98, 0.98, 1.0), band * 0.85);
+    }
+    // a low island on the horizon
+    let n = sin(u * 2.3 + 0.4) * 0.5 + sin(u * 6.1 + 1.3) * 0.3 + sin(u * 15.0) * 0.2;
+    let island = 0.012 * max(sin(u * 1.1 + 0.8), 0.0) * (0.6 + 0.4 * n);
+    c = mix(c, vec3<f32>(0.24, 0.42, 0.30), select(0.0, 1.0, up > 0.0 && up < island));
+    // below the horizon: the sea (mostly drawn by the water plane)
+    c = select(c, mix(vec3<f32>(0.10, 0.48, 0.56), vec3<f32>(0.02, 0.22, 0.34), clamp(-up * 4.0, 0.0, 1.0)), up <= 0.0);
+    return srgb_to_linear(c);
+}
+
 // The login illustration's four curtain waves (ui/aurora_bg.rs), lifted
 // onto sky directions so water and material reflections see the same sky.
 // Palette colours and time are supplied only by the local studio frame.
-fn studio_sky_color(dir: vec3<f32>) -> vec3<f32> {
+fn studio_aurora_sky(dir: vec3<f32>) -> vec3<f32> {
     let d = normalize(dir);
     let yaw = frame.studio_aurora[1].w;
     let x = -d.x * cos(yaw) - d.y * sin(yaw);
@@ -1248,7 +1302,8 @@ fn studio_sky_color(dir: vec3<f32>) -> vec3<f32> {
     let teal = frame.studio_aurora[1].rgb;
     let violet = frame.studio_aurora[2].rgb;
     let indigo = frame.studio_aurora[3].rgb;
-    var c = mix(navy * 0.55, mix(navy, indigo, 0.22), clamp(h, 0.0, 1.0));
+    // a violet night rather than a black one, like the login screen
+    var c = mix(mix(navy, indigo, 0.35) * 0.8, mix(navy, violet, 0.38), clamp(h, 0.0, 1.0));
     let bases = array<f32, 4>(0.30, 0.38, 0.24, 0.46);
     let heights = array<f32, 4>(0.26, 0.20, 0.16, 0.14);
     let speeds = array<f32, 4>(0.050, -0.035, 0.028, -0.020);
@@ -1274,7 +1329,7 @@ fn studio_sky_color(dir: vec3<f32>) -> vec3<f32> {
         let breathe = 0.8 + 0.2 * sin(t * 0.25 + phase + u * 3.0);
         let tint = mix(tops[k], lows[k], 0.5 + 0.5 * sin(u * 3.0 + phase + t * 0.05));
         c += mix(tint, lows[k], clamp(1.0 - q, 0.0, 1.0))
-           * brightness * (0.34 - f32(k) * 0.05) * rays * ends * breathe;
+           * brightness * (0.34 - f32(k) * 0.05) * 1.7 * rays * ends * breathe;
     }
     // Low distant ridgelines, leaving the water and avatar unobstructed.
     for (var k = 0u; k < 2u; k++) {
