@@ -552,7 +552,13 @@ built.
 - The ready-to-launch folder is prepared with Windows PowerShell 5.1 as well
   as with PowerShell 7.
 - `build-release.bat 42` builds PR no. 42 (to test its performance before
-  merging it).
+  merging it). Building a PR runs its code on your PC, so only a team
+  member's PR is built: its branch is in the repository or in its author's
+  own fork. An outside contributor's PR is refused: read it on GitHub, where
+  its CI runs once you approve it. `gh` checks whose PR it is, and the
+  commit built is the one GitHub named (a push in between: run it again).
+  Once done, even after an error, `src` goes back to `main`: the next
+  double-click runs `main`'s script, never the PR's.
 - The OpenXR loader is built in, like in the published zip, when CMake is
   installed (`winget install Kitware.CMake`); without CMake the script says so,
   and VR then needs an `openxr_loader.dll` on the PC.
