@@ -30,10 +30,7 @@ pub fn try_buffer(device: &wgpu::Device, desc: &wgpu::BufferDescriptor) -> Resul
     probe(device, &buffer);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
-    match invalid.or(oom) {
-        None => Ok(buffer),
-        Some(e) => Err(reason(&e.to_string())),
-    }
+    refused(oom, invalid).map(|()| buffer)
 }
 
 /// An invalid buffer only shows when it is used: a clear of its first bytes
@@ -79,10 +76,7 @@ pub fn try_texture(
     let view = texture.create_view(view);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
-    match invalid.or(oom) {
-        None => Ok((texture, view)),
-        Some(e) => Err(reason(&e.to_string())),
-    }
+    refused(oom, invalid).map(|()| (texture, view))
 }
 
 /// A bottom-level acceleration structure of the ray tracer, or why it could
@@ -106,11 +100,13 @@ pub fn try_blas(
     let oom = pollster::block_on(oom.pop());
     // (made for sizes it does not hold: refused whatever wgpu said)
     if injected {
+        note_full();
         return Err("out of video memory (AURORA_GPU_OOM_BLAS)".to_owned());
     }
     for e in oom.iter().chain(&invalid) {
         say(e);
     }
+    note_if_memory(oom.as_ref(), invalid.as_ref());
     // (wgpu gives a handle to every level it made, none to one it refused)
     match (oom.or(invalid), blas.handle()) {
         (None, Some(_)) => Ok(blas),
@@ -122,6 +118,7 @@ pub fn try_blas(
 /// A top-level acceleration structure, or why it could not be made.
 pub fn try_tlas(device: &wgpu::Device, desc: &wgpu::CreateTlasDescriptor) -> Result<wgpu::Tlas, String> {
     if blas_refused() {
+        note_full();
         return Err("out of video memory (AURORA_GPU_OOM_BLAS)".to_owned());
     }
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -132,6 +129,7 @@ pub fn try_tlas(device: &wgpu::Device, desc: &wgpu::CreateTlasDescriptor) -> Res
     for e in oom.iter().chain(&invalid) {
         say(e);
     }
+    note_if_memory(oom.as_ref(), invalid.as_ref());
     match oom.or(invalid) {
         None => Ok(tlas),
         Some(e) => Err(reason(&e.to_string())),
@@ -241,6 +239,19 @@ pub fn scoped<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool) {
 /// said so, an object came back invalid). What worker threads `make`
 /// starts catch in their own scopes counts too ([`on_worker`]).
 pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool) {
+    let (made, oom, invalid, _) = scoped_full(device, make);
+    (made, oom, invalid)
+}
+
+/// [`scoped_apart`] for a caller that must refuse anything the device
+/// refused (shader_reload.rs): the first validation or memory error of
+/// this thread or of the workers it started, as text.
+pub fn scoped_error<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option<String>) {
+    let (made, _, _, error) = scoped_full(device, make);
+    (made, error)
+}
+
+fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool, Option<String>) {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let workers = Arc::new(WorkerRefusals::default());
@@ -263,11 +274,20 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
     for e in oom.iter().chain(&invalid) {
         say(e);
     }
-    (
-        made,
+    let error = oom
+        .iter()
+        .chain(&invalid)
+        .map(crate::main_thread::error_text)
+        .next()
+        .or_else(|| workers.error.lock().ok().and_then(|e| e.clone()));
+    let (oom, is_invalid) = (
         oom.is_some() || workers.oom.load(Ordering::Relaxed),
         is_invalid || workers.invalid.load(Ordering::Relaxed),
-    )
+    );
+    if oom || is_invalid {
+        note_full();
+    }
+    (made, oom, is_invalid, error)
 }
 
 /// What the scopes of worker threads caught for the [`scoped_apart`] whose
@@ -277,6 +297,8 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
 pub struct WorkerRefusals {
     oom: AtomicBool,
     invalid: AtomicBool,
+    /// The first error a worker's scopes caught, whatever it was.
+    error: Mutex<Option<String>>,
 }
 
 thread_local! {
@@ -292,9 +314,12 @@ pub fn enclosing() -> Option<Arc<WorkerRefusals>> {
 /// making thread's [`scoped_apart`], what they catch reported to it.
 pub fn on_worker<T>(device: &wgpu::Device, parent: Option<&WorkerRefusals>, work: impl FnOnce() -> T) -> T {
     let Some(parent) = parent else { return work() };
-    let (made, oom, invalid) = scoped_apart(device, work);
+    let (made, oom, invalid, error) = scoped_full(device, work);
     parent.oom.fetch_or(oom, Ordering::Relaxed);
     parent.invalid.fetch_or(invalid, Ordering::Relaxed);
+    if let (Some(error), Ok(mut first)) = (error, parent.error.lock()) {
+        first.get_or_insert(error);
+    }
     made
 }
 
@@ -339,6 +364,25 @@ fn invalid_for_memory(line: &str) -> bool {
             .any(|kind| line.starts_with(kind))
 }
 
+/// What the error scopes around one object caught: its refusal, noted as
+/// the memory's ([`note_full`]) only when it is (an object come back
+/// invalid for another reason turns nothing off).
+fn refused(oom: Option<wgpu::Error>, invalid: Option<wgpu::Error>) -> Result<(), String> {
+    note_if_memory(oom.as_ref(), invalid.as_ref());
+    match invalid.or(oom) {
+        None => Ok(()),
+        Some(e) => Err(reason(&e.to_string())),
+    }
+}
+
+/// [`note_full`] when what the scopes caught is the memory's refusal.
+fn note_if_memory(oom: Option<&wgpu::Error>, invalid: Option<&wgpu::Error>) {
+    let invalid_text = invalid.map(ToString::to_string);
+    if memory_refused(oom.map(|_| ""), invalid_text.as_deref()) {
+        note_full();
+    }
+}
+
 /// The error's reason (wgpu's text spreads over several lines, the last
 /// one says most).
 fn reason(text: &str) -> String {
@@ -354,9 +398,32 @@ fn reason(text: &str) -> String {
 fn injected_failure(bytes: u64) -> Option<String> {
     static LIMIT: OnceLock<Option<InjectedOom>> = OnceLock::new();
     let limit = *LIMIT.get_or_init(|| std::env::var("AURORA_GPU_OOM").ok().and_then(|v| parse_oom(&v, Instant::now())));
-    limit
+    let refused = limit
         .filter(|oom| bytes >= oom.bytes && oom.active(Instant::now()))
-        .map(|_| "out of video memory (AURORA_GPU_OOM)".to_owned())
+        .map(|_| "out of video memory (AURORA_GPU_OOM)".to_owned());
+    if refused.is_some() {
+        note_full();
+    }
+    refused
+}
+
+/// When video memory last refused something, anywhere: a growth, a set of
+/// targets, or an object wgpu reported out of memory outside any scope
+/// (the device's error handler, main_thread.rs). What can do without its
+/// memory gives it back while this is recent (frame generation,
+/// `frame_gen::memory_settled`).
+static LAST_FULL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Video memory refused something now ([`full_since`]).
+pub fn note_full() {
+    if let Ok(mut last) = LAST_FULL.lock() {
+        *last = Some(Instant::now());
+    }
+}
+
+/// When video memory last refused something ([`note_full`]).
+pub fn full_since() -> Option<Instant> {
+    LAST_FULL.lock().ok().and_then(|last| *last)
 }
 
 /// `AURORA_GPU_OOM`, read.

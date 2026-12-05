@@ -620,6 +620,8 @@ fn vehicle_events(t: f32, origin: Vec3, crash: bool) -> Vec<NetEvent> {
                 camera_eye: Vec3::new(-6.0, 0.0, 2.5),
                 camera_at: Vec3::new(0.0, 0.0, 0.8),
                 force_mouselook: false,
+                auto_pilot: false,
+                sit_rotation: Quat::IDENTITY,
             },
             update(vec![seated_agent(VEHICLE_LOCAL_ID, Vec3::new(0.0, 0.0, 0.9))]),
         ];

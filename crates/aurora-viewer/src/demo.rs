@@ -222,6 +222,10 @@ pub mod keywords;
 /// A lamp switched off and on every few frames (AURORA_DEMO_LAMP_BLINK).
 #[path = "demo_lamp.rs"]
 pub mod lamp;
+/// Many lamps over a floor low walls mostly hide from them
+/// (AURORA_DEMO_LAMP_ROWS).
+#[path = "demo_lamp_rows.rs"]
+pub mod lamp_rows;
 /// About Land answers (AURORA_DEMO_LAND).
 #[path = "demo_land.rs"]
 pub mod land;
@@ -443,6 +447,9 @@ pub mod voice_controls;
 /// of mesh bodies (AURORA_DEMO_WET_LAYER).
 #[path = "demo_wet_layer.rs"]
 pub mod wet_layer;
+/// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window resized at given frames.
+#[path = "demo_window_size.rs"]
+pub mod window_size;
 /// A worn object of ours (AURORA_DEMO_WORN).
 #[path = "demo_worn.rs"]
 pub mod worn;
@@ -830,6 +837,33 @@ fn track_particles(accel: Vec3) -> Vec<u8> {
     out
 }
 
+/// Aura script (legacy block), worn on the avatar: translucent particles
+/// burst all around the body, red fading to white, as wide as the torso,
+/// like a dash or an aura effect. They sit within centimetres of the body,
+/// where the soft fade Aurora had (and the Legacy Viewer has not) erased
+/// them.
+fn aura_particles() -> Vec<u8> {
+    use aurora_prim::particles::*;
+    let ufix16 = |v: f32| ((v * 256.0) as u16).to_le_bytes();
+    let mut out = fountain_particles();
+    out[0..4].copy_from_slice(&0xA0E0_0004u32.to_le_bytes()); // crc
+    out[4..8].copy_from_slice(&0u32.to_le_bytes()); // source flags
+    out[8] = LL_PART_SRC_PATTERN_EXPLODE;
+    out[15..17].copy_from_slice(&ufix16(0.05)); // burst rate
+    out[17..19].copy_from_slice(&ufix16(0.25)); // burst radius
+    out[19..21].copy_from_slice(&ufix16(0.05)); // speed min
+    out[21..23].copy_from_slice(&ufix16(0.2)); // speed max
+    out[23] = 3; // particles per burst
+    out[30..36].copy_from_slice(&[0, 128, 0, 128, 0, 128]); // no acceleration
+    let part = PS_SYS_DATA_BLOCK_SIZE;
+    let flags = LL_PART_INTERP_COLOR_MASK | LL_PART_INTERP_SCALE_MASK | LL_PART_EMISSIVE_MASK;
+    out[part..part + 4].copy_from_slice(&flags.to_le_bytes());
+    out[part + 4..part + 6].copy_from_slice(&ufix16(1.2)); // max age
+    out[part + 6..part + 14].copy_from_slice(&[230, 40, 60, 200, 255, 255, 255, 0]);
+    out[part + 14..part + 18].copy_from_slice(&[(0.5 * 32.0) as u8, (0.5 * 32.0) as u8, 32, 32]);
+    out
+}
+
 /// Two otherwise identical smoke emitters, with only LL_PART_WIND_MASK
 /// differing. Keep the ordinary compressed-update path and default texture.
 fn region_wind_particles(affected: bool) -> Vec<u8> {
@@ -1087,16 +1121,23 @@ fn demo_raw() -> Llsd {
     .iter()
     .enumerate()
     {
+        // a new account: the grid made none of the folders
+        // createCommonSystemCategories adds (#5057)
+        if new_account() && matches!(t, 3 | 14 | 23 | 57) {
+            continue;
+        }
         skel.push(folder(10 + i as u128, 1, name, *t));
     }
     skel.push(folder(PHOTO_ALBUM_FOLDER, 1, aurora_i18n::tr!("demo-photo-album"), 15));
-    skel.push(folder(
-        place::SHOPS_FOLDER,
-        place::LANDMARKS_FOLDER,
-        aurora_i18n::tr!("common-shopping"),
-        -1,
-    ));
-    if place::many_landmarks() {
+    if !new_account() {
+        skel.push(folder(
+            place::SHOPS_FOLDER,
+            place::LANDMARKS_FOLDER,
+            aurora_i18n::tr!("common-shopping"),
+            -1,
+        ));
+    }
+    if place::many_landmarks() && !new_account() {
         skel.push(folder(
             place::CLUBS_FOLDER,
             place::LANDMARKS_FOLDER,
@@ -1436,6 +1477,24 @@ pub fn gifs_scenario() -> Option<Gifs> {
 /// Whether `AURORA_DEMO_RECENT_EMOJIS` is set: the row is shown then.
 pub fn recent_emojis_on() -> bool {
     std::env::var_os("AURORA_DEMO_RECENT_EMOJIS").is_some()
+}
+
+/// AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off: what turns the recent
+/// emojis' row for the run, in place of Preferences › Chat's `chosen`;
+/// nothing saved. Read once (asked every frame).
+pub fn emoji_toggle_or(chosen: crate::settings::RecentEmojisToggle) -> crate::settings::RecentEmojisToggle {
+    use crate::settings::RecentEmojisToggle;
+    static MODE: std::sync::OnceLock<Option<RecentEmojisToggle>> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("AURORA_DEMO_EMOJI_TOGGLE").ok()?.trim() {
+        "right-click" => Some(RecentEmojisToggle::RightClick),
+        "arrow" => Some(RecentEmojisToggle::Arrow),
+        "off" => Some(RecentEmojisToggle::Off),
+        other => {
+            log::warn!("AURORA_DEMO_EMOJI_TOGGLE={other}: unknown");
+            None
+        }
+    });
+    mode.unwrap_or(chosen)
 }
 
 /// AURORA_DEMO_RECENT_EMOJIS=1|<emojis>: the row by the chat fields, the
@@ -3381,6 +3440,15 @@ pub struct OfferCardScene {
     pub reject: bool,
 }
 
+/// `AURORA_DEMO_INVENTORY=new-account` (#5057): the inventory of a new
+/// account, without the Trash, Landmarks, Favorites and Materials folders
+/// the grid leaves to the viewer; the viewer creates them after login
+/// (`Inventory::take_common_folders`), with Calling Cards, Current Outfit,
+/// Settings and Received Items, which the demo never lists.
+pub fn new_account() -> bool {
+    std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode == "new-account")
+}
+
 pub fn offer_card_scene() -> Option<OfferCardScene> {
     let mode = std::env::var("AURORA_DEMO_INVENTORY").ok()?;
     let rest = mode.strip_prefix("offer-card")?;
@@ -4392,6 +4460,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                     camera_eye: Vec3::ZERO,
                     camera_at: Vec3::ZERO,
                     force_mouselook: false,
+                    auto_pilot: false,
+                    sit_rotation: Quat::IDENTITY,
                 },
                 NetEvent::ObjectUpdates {
                     handle: HANDLE,
@@ -4459,6 +4529,8 @@ pub fn sit_on_prim(local_id: u32, full_id: Uuid, size: Vec3) -> Vec<NetEvent> {
             camera_eye: Vec3::ZERO,
             camera_at: Vec3::ZERO,
             force_mouselook: false,
+            auto_pilot: false,
+            sit_rotation: Quat::IDENTITY,
         },
         NetEvent::ObjectUpdates {
             handle: HANDLE,
@@ -6430,6 +6502,7 @@ pub fn events() -> Vec<NetEvent> {
                 || mode == "leash"
                 || mode == "track"
                 || (mode == "worn" && wind)
+                || mode == "aura"
             {
                 continue;
             }
@@ -6488,6 +6561,25 @@ pub fn events() -> Vec<NetEvent> {
             );
             collar.particles = aurora_net::objects::ParticleUpdate::Set(leash_particles(target));
             add(collar);
+            id += 1;
+        }
+        if mode == "aura" {
+            // an aura worn on our avatar's chest, its particles against the
+            // body and the ground (no soft fade, as in the Legacy Viewer)
+            let mut o = prim(
+                id,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::splat(0.05),
+                boxp,
+                te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            );
+            o.particles = aurora_net::objects::ParticleUpdate::Set(aura_particles());
+            o.parent_id = action_avatar(false).local_id;
+            o.state = 0x10; // chest
+            add(o);
             id += 1;
         }
         if mode == "track" {
@@ -7301,6 +7393,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
+    ev.extend(lamp_rows::events());
     ev.extend(veils::events());
     ev.extend(alpha_mask_ab::events());
     ev.extend(oit_column::events());
@@ -9112,10 +9205,12 @@ pub fn lights_events(n: u32) -> Vec<NetEvent> {
 /// texel between 0.25 and 0.75 (a knit), and under it a red layer (a body
 /// add-on), attached first on the same point so that it is drawn after the
 /// dress (#1300).
-/// AURORA_DEMO_SOFT_MASK=1: a skin-tone disc on the groin whose texture is
-/// classified as Mask (mostly binary alpha, short soft fringe). Without the
-/// rigged auto-Mask skip it would be punched out; with it, the soft fringe
-/// stays visible (Physics Cock Max / #1492 class of attachments).
+/// AURORA_DEMO_SOFT_MASK=1 (with or without the others): our avatar also
+/// wears a rigged band around the hips, skin-toned, mapped onto the thin
+/// strip of an atlas texture where the alpha fades from 0.1 to 0.95 and
+/// back. The rest of the atlas is opaque or clear, so the texture counts as
+/// a mask; worn and rigged, the band must still fade softly instead of being
+/// cut (#1492).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HairDemo {
     pub layers: u32,
@@ -9180,15 +9275,20 @@ fn hair_demo_from(v: &str) -> HairDemo {
 /// Knit texture of the dress of AURORA_DEMO_SHEER.
 pub const TEX_SHEER: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0023);
 
-/// Soft-fringe Mask texture of AURORA_DEMO_SOFT_MASK (skin tone disc).
-pub const TEX_SOFT_MASK: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0024);
-
 /// Mesh assets of AURORA_DEMO_SHEER: the dress, and the layer under it.
 pub const SHEER_DRESS_MESH: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0002_0000_0300);
 pub const SHEER_LAYER_MESH: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0002_0000_0301);
 
-/// Mesh asset of AURORA_DEMO_SOFT_MASK (pelvis shell).
-pub const SOFT_MASK_MESH: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0002_0000_0302);
+/// Atlas texture of AURORA_DEMO_SOFT_MASK.
+pub const TEX_SOFT_MASK: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0024);
+
+/// Mesh asset of AURORA_DEMO_SOFT_MASK: the band around the hips.
+pub const SOFT_MASK_MESH: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0002_0000_0400);
+
+/// Rows of [`TEX_SOFT_MASK`] whose alpha fades, the only see-through ones
+/// that are not fully clear: few enough for `classify_alpha` to call the
+/// texture a mask.
+const SOFT_MASK_ROWS: std::ops::Range<u32> = 126..131;
 
 /// Strand texture of the hair demo.
 pub const TEX_HAIR: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0020);
@@ -9349,18 +9449,20 @@ pub fn hair_events(demo: HairDemo, crowd: u32) -> Vec<NetEvent> {
         }
     }
     if demo.soft_mask {
-        // groin attach point 53: state nibbles swapped ((53 & 0x0F) << 4) |
-        // ((53 & 0xF0) >> 4) = 0x53
         let mesh = SculptParams {
             texture: SOFT_MASK_MESH,
             sculpt_type: LL_SCULPT_TYPE_MESH,
         };
+        // the whole band on the fading strip: its width once around the
+        // hips (the mesh's u runs to 4), three rows of it in height
         let mut t = (*te([1.0, 1.0, 1.0, 1.0], 0, false, 0.0)).clone();
         for f in &mut t.faces {
             f.texture = TEX_SOFT_MASK;
+            f.scale_s = 0.25;
+            f.scale_t = 3.0 / 256.0;
         }
-        let mut worn = prim(
-            200_062,
+        let mut band = prim(
+            200_070,
             Vec3::ZERO,
             Quat::IDENTITY,
             Vec3::splat(0.1),
@@ -9375,9 +9477,9 @@ pub fn hair_events(demo: HairDemo, crowd: u32) -> Vec<NetEvent> {
             },
             "",
         );
-        worn.parent_id = 9000;
-        worn.state = 0x53; // groin
-        objects.push(worn);
+        band.parent_id = 9000;
+        band.state = 0x10; // chest
+        objects.push(band);
     }
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
@@ -9577,26 +9679,24 @@ fn sheer_texture() -> (Vec<u8>, u32, u32) {
     (px, N, N)
 }
 
-/// Pixels of [`TEX_SOFT_MASK`] (RGBA8, 256×256): an opaque skin-tone disc
-/// with a two-texel soft fringe. Classifies as Mask; a 0.5 cutoff would
-/// erase the fringe, while Blend keeps it.
+/// Pixels of [`TEX_SOFT_MASK`] (RGBA8, 256×256, no mips): skin above
+/// [`SOFT_MASK_ROWS`], clear below, and on those rows the alpha going from
+/// 0.1 to 0.95 and back across the width.
 fn soft_mask_texture() -> (Vec<u8>, u32, u32) {
     const N: u32 = 256;
-    const R: f32 = 80.0;
-    const SOFT: f32 = 2.0;
+    const SKIN: [u8; 3] = [224, 172, 140];
     let mut px = Vec::with_capacity((N * N * 4) as usize);
-    let c = (N as f32 - 1.0) * 0.5;
     for y in 0..N {
         for x in 0..N {
-            let d = ((x as f32 - c).hypot(y as f32 - c) - R).clamp(0.0, SOFT);
-            let a = if d <= 0.0 {
-                255
-            } else if d >= SOFT {
-                0
+            let alpha = if SOFT_MASK_ROWS.contains(&y) {
+                let across = 1.0 - (2.0 * (x as f32 + 0.5) / N as f32 - 1.0).abs();
+                0.1 + 0.85 * across
+            } else if y < SOFT_MASK_ROWS.start {
+                1.0
             } else {
-                (255.0 * (1.0 - d / SOFT)) as u8
+                0.0
             };
-            px.extend_from_slice(&[200, 160, 140, a]);
+            px.extend_from_slice(&[SKIN[0], SKIN[1], SKIN[2], (255.0 * alpha).round() as u8]);
         }
     }
     (px, N, N)
@@ -9647,7 +9747,6 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || *id == TEX_HAIR_CARD
         || *id == TEX_HAIR_CARD_LAYERED
         || *id == TEX_SHEER
-        || *id == TEX_SOFT_MASK
         || *id == TEX_PROJECTED
         || *id == TEX_FOLIAGE
         || *id == hud::TEX_MASK_PANEL
@@ -9726,18 +9825,6 @@ mod hair_tests {
         }
     }
 
-    /// Soft-fringe genital-class texture: Mask-classified, with a fringe
-    /// that a 0.5 cutoff would erase.
-    #[test]
-    fn soft_mask_texture_is_mask_with_a_soft_fringe() {
-        let (px, w, h) = soft_mask_texture();
-        assert_eq!(px.len(), (w * h * 4) as usize);
-        assert_eq!(classify_alpha(&px), AlphaKind::Mask);
-        let soft = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0 && p[3] < 128).count();
-        let solid = px.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128).count();
-        assert!(solid > soft && soft > 0, "{solid} solid, {soft} soft fringe");
-    }
-
     /// The strands of `AURORA_DEMO_HAIR_CARDS=<n>,layered` are a blended
     /// texture, most of each strand at least half covered (drawn first,
     /// `RiggedBlendDepth::Split`) and a soft edge under it.
@@ -9753,6 +9840,21 @@ mod hair_tests {
         let soft = alphas.iter().filter(|&&a| a > 0 && a < 128).count();
         assert!(half > soft && soft > 0, "{half} half covered, {soft} soft");
         assert!(alphas.contains(&0));
+    }
+
+    /// The atlas of `AURORA_DEMO_SOFT_MASK` counts as a mask, so that the
+    /// scenario shows the faces that must stay blended anyway; the strip the
+    /// band shows fades on both sides of the 0.33 cut-off.
+    #[test]
+    fn the_soft_mask_atlas_is_a_mask_with_a_fading_strip() {
+        let (px, w, h) = soft_mask_texture();
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        assert_eq!(classify_alpha(&px), AlphaKind::Mask);
+        let row = SOFT_MASK_ROWS.start as usize * (w * 4) as usize;
+        let alphas: Vec<u8> = px[row..row + (w * 4) as usize].as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let below = alphas.iter().filter(|&&a| (13..84).contains(&a)).count();
+        let above = alphas.iter().filter(|&&a| (84..243).contains(&a)).count();
+        assert!(below > 0 && above > below, "{below} under the cut-off, {above} over it");
     }
 
     #[test]
@@ -10810,6 +10912,8 @@ pub fn sit_events(frame: u64) -> Vec<NetEvent> {
                 camera_eye: Vec3::new(-3.0, 1.5, 1.5),
                 camera_at: Vec3::new(0.0, 0.0, 0.8),
                 force_mouselook: false,
+                auto_pilot: false,
+                sit_rotation: Quat::IDENTITY,
             },
             update(vec![me(SEAT, Vec3::new(0.0, 0.0, 0.4))]),
             NetEvent::AvatarAnimations {
@@ -11133,5 +11237,45 @@ pub fn terrain_crossing_step(world: &mut crate::world::World, frame: u64) {
             look_at: Vec3::X,
         });
         log::info!("terrain crossing demo: render origin changed at frame {frame}, viewpoint retained");
+    }
+}
+
+/// `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`, with `AURORA_DEMO` only: at
+/// that frame a thread of its own, counted with the background jobs, takes
+/// the renderer's staging memory and keeps it until `<seconds>` (8 by
+/// default) after the quit's 5 s wait for the jobs has begun, past that
+/// wait, so that the quit leaves that memory to the process
+/// (`App::exiting`). The frame and the hold.
+pub fn job_hold() -> Option<(u64, std::time::Duration)> {
+    static HOLD: std::sync::OnceLock<Option<(u64, std::time::Duration)>> = std::sync::OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let value = std::env::var_os("AURORA_DEMO_JOB_HOLD")?;
+        let hold = value.to_str().and_then(parse_job_hold);
+        if hold.is_none() {
+            // (a typo would otherwise run as a quit with no hold)
+            log::warn!("AURORA_DEMO_JOB_HOLD={value:?} not understood, no hold: <frame>[:<seconds>]");
+        }
+        hold
+    })
+}
+
+fn parse_job_hold(value: &str) -> Option<(u64, std::time::Duration)> {
+    let (frame, seconds) = match value.split_once(':') {
+        Some((frame, seconds)) => (frame, seconds.trim().parse().ok()?),
+        None => (value, 8.0),
+    };
+    Some((frame.trim().parse().ok()?, std::time::Duration::try_from_secs_f32(seconds).ok()?))
+}
+
+#[cfg(test)]
+mod job_hold_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn the_job_hold_takes_a_frame_and_seconds() {
+        assert_eq!(super::parse_job_hold("300"), Some((300, Duration::from_secs(8))));
+        assert_eq!(super::parse_job_hold("300:5.5"), Some((300, Duration::from_millis(5500))));
+        assert_eq!(super::parse_job_hold("x:5"), None);
+        assert_eq!(super::parse_job_hold("300:-1"), None);
     }
 }

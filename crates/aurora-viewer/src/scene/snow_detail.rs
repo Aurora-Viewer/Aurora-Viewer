@@ -41,6 +41,16 @@ impl SnowDetail {
         self.slot
     }
 
+    /// The GPU device is lost (`Scene::forget_gpu`): the slots were the lost
+    /// renderer's, and the new one gives those numbers to other textures,
+    /// which the snow then drew as its colour and lumps (a tester's deep
+    /// snow showed an avatar's skin). Made again on the new renderer at the
+    /// next `slot` (the images decoded again: a few milliseconds, once, in a
+    /// recovery that takes hundreds).
+    pub fn forget_gpu(&mut self) {
+        *self = Self::default();
+    }
+
     /// The renderer could not stage the texels of these slots: each of the
     /// two that is is sent again into its slot (a lost first upload left it
     /// the loading placeholder, so a layer is taken again, which video
@@ -111,5 +121,20 @@ mod tests {
             assert_eq!((image.width(), image.height()), (512, 512));
             assert_eq!(image.color(), image::ColorType::Rgba8);
         }
+    }
+
+    #[test]
+    fn a_gpu_loss_forgets_the_lost_renderers_slots() {
+        let mut detail = super::SnowDetail {
+            slot: Some(7 + 9 * super::PACK),
+            tried: true,
+            made: vec![(7, Vec::new()), (9, Vec::new())],
+        };
+        detail.forget_gpu();
+        // nothing of the lost renderer is drawn or sent again, and the next
+        // `slot` uploads both textures to the new one
+        assert_eq!(detail.slot, None);
+        assert!(!detail.tried);
+        assert!(detail.made.is_empty());
     }
 }

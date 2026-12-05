@@ -46,6 +46,10 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+/// How a stored row of an offer or an automatic response reads (#4891),
+/// for the World's conversations and the History window.
+pub mod offers;
+
 pub use manager::Manager;
 
 use crate::world::chat_log::service::csv::ArchiveScan;

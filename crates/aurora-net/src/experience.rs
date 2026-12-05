@@ -6,6 +6,9 @@
 //   newview/llfloaterexperiences.h
 //     Copyright (C) 2012-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llenvironment.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -21,8 +24,12 @@
 //! forgetExperiencePermission). `IsExperienceAdmin` and `UpdateExperience`
 //! let an administrator edit the profile (getExperienceAdmin,
 //! updateExperience, LLFloaterExperienceProfile::updatePackage).
+//! `ExperienceQuery` says which experiences a parcel allows
+//! (DayInjection::testExperiencesOnParcelCoro,
+//! indra/newview/llenvironment.cpp, originally LGPL 2.1).
 
 use crate::caps::CapsError;
+use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use uuid::Uuid;
 
@@ -358,7 +365,9 @@ async fn llsd(request: reqwest::RequestBuilder) -> Result<Llsd, CapsError> {
     if !status.is_success() {
         return Err(CapsError::Status(status.as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| CapsError::Http(e.without_url().to_string()))?;
+    let bytes = http_body::read(resp, http_body::CAPABILITY_REPLY)
+        .await
+        .map_err(|e| CapsError::Http(e.to_string()))?;
     if bytes.is_empty() {
         return Ok(Llsd::Undef);
     }
@@ -483,6 +492,33 @@ pub async fn is_admin(http: &reqwest::Client, cap: Option<&str>, experience: Uui
     }
 }
 
+/// testExperiencesOnParcelCoro: `?parcelid=<local id>&experiences=<id>,<id>`.
+pub fn parcel_query_url(cap: &str, parcel: i32, experiences: &[Uuid]) -> String {
+    let ids: Vec<String> = experiences.iter().map(Uuid::to_string).collect();
+    format!("{cap}?parcelid={parcel}&experiences={}", ids.join(","))
+}
+
+/// testExperiencesOnParcelCoro: the experiences answered false. Only those
+/// asked for count, where Firestorm takes every key: an unreadable one would
+/// read as the null experience, which clears every experience's environment.
+pub fn parse_parcel_query(reply: &Llsd, asked: &[Uuid]) -> Vec<Uuid> {
+    reply["experiences"]
+        .as_map()
+        .into_iter()
+        .flatten()
+        .filter(|(_, allowed)| !allowed.as_bool())
+        .filter_map(|(id, _)| Uuid::parse_str(id).ok())
+        .filter(|id| asked.contains(id))
+        .collect()
+}
+
+/// The experiences of `experiences` a parcel refuses. A failure is an error,
+/// never a refusal: what they pushed stays.
+pub async fn refused_on_parcel(http: &reqwest::Client, cap: &str, parcel: i32, experiences: &[Uuid]) -> Result<Vec<Uuid>, CapsError> {
+    let reply = llsd(http.get(parcel_query_url(cap, parcel, experiences))).await?;
+    Ok(parse_parcel_query(&reply, experiences))
+}
+
 /// updateExperienceCoro: POST the package, read what was saved.
 pub async fn update(http: &reqwest::Client, cap: Option<&str>, experience: Uuid, body: &Llsd) -> Result<ExperienceUpdate, String> {
     let cap = cap.ok_or_else(|| "no UpdateExperience capability".to_owned())?;
@@ -593,6 +629,33 @@ mod tests {
             let d = details.iter().find(|d| d.id == id).expect("unknown kept");
             assert!(d.invalid() && !d.grid_wide() && d.name.is_empty());
         }
+    }
+
+    #[test]
+    fn the_parcel_query_asks_every_experience_and_reads_the_refused_ones() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        assert_eq!(
+            parcel_query_url("https://cap.example/query", 42, &[a, b]),
+            format!("https://cap.example/query?parcelid=42&experiences={a},{b}")
+        );
+        let reply = |answers: &[(String, Llsd)]| {
+            llsd_map! { "experiences" => Llsd::Map(answers.iter().cloned().collect()) }
+        };
+        let answer = reply(&[
+            (a.to_string(), Llsd::Boolean(true)),
+            (b.to_string(), Llsd::Boolean(false)),
+            // not asked for, the null experience and a key that is no id
+            (c.to_string(), Llsd::Boolean(false)),
+            (Uuid::nil().to_string(), Llsd::Boolean(false)),
+            ("broken".into(), Llsd::Boolean(false)),
+        ]);
+        assert_eq!(parse_parcel_query(&answer, &[a, b]), vec![b]);
+        // as a number
+        let answer = reply(&[(a.to_string(), Llsd::Integer(0)), (b.to_string(), Llsd::Integer(1))]);
+        assert_eq!(parse_parcel_query(&answer, &[a, b]), vec![a]);
+        // no answer, or none for an experience, refuses nothing
+        assert!(parse_parcel_query(&Llsd::Undef, &[a]).is_empty());
+        assert!(parse_parcel_query(&reply(&[]), &[a]).is_empty());
     }
 
     #[test]

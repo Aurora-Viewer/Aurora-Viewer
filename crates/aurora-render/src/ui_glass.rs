@@ -67,6 +67,25 @@ fn blur_region(enabled: bool, rect: egui::Rect, radius: f32, opacity: f32, shade
     })
 }
 
+/// A glass region (`glass_region`, `glass_panel`'s blur) drawn `by` times
+/// bigger: its rect is scaled with the shapes around it, its radius is not
+/// (the viewer's bars at their own scale). Whether `shape` was one.
+pub fn scale_glass_radius(shape: &mut egui::Shape, by: f32) -> bool {
+    let egui::Shape::Callback(callback) = shape else {
+        return false;
+    };
+    let Some(region) = callback.callback.downcast_ref::<Region>() else {
+        return false;
+    };
+    callback.callback = Arc::new(Region {
+        radius: region.radius * by,
+        opacity: region.opacity,
+        shade: region.shade,
+        diamond: region.diamond,
+    });
+    true
+}
+
 pub(crate) fn requested(primitives: &[egui::ClippedPrimitive]) -> bool {
     primitives.iter().any(
         |p| matches!(&p.primitive, egui::epaint::Primitive::Callback(c) if c.callback.is::<Region>() && p.clip_rect.intersects(c.rect)),
@@ -301,6 +320,29 @@ fn rounded_mesh(rect: egui::Rect, radius: f32, texture: egui::TextureId, screen:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_glass_region_scaled_keeps_its_look_at_its_new_size() {
+        let mut shape = super::blur_region(
+            true,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0)),
+            6.0,
+            0.5,
+            0.8,
+            false,
+        );
+        assert!(super::scale_glass_radius(&mut shape, 1.5));
+        let egui::Shape::Callback(callback) = &shape else {
+            panic!("a callback")
+        };
+        let region = callback.callback.downcast_ref::<super::Region>().expect("a glass region");
+        assert_eq!(
+            (region.radius, region.opacity, region.shade, region.diamond),
+            (9.0, 0.5, 0.8, false)
+        );
+        let mut other = egui::Shape::Noop;
+        assert!(!super::scale_glass_radius(&mut other, 1.5));
+    }
+
     use super::*;
 
     #[test]
