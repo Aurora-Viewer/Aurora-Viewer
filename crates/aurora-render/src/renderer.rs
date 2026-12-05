@@ -12957,6 +12957,20 @@ impl Backend {
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
         self.rt_now = f.shadows && self.shader_paths.traced && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        // A frame that is not traced drops its faces: the skeletons it built
+        // again are posed again, as never built (`rt_levels::lose_skeleton`).
+        // The main thread counts them as built from the frame it sent them,
+        // and gathers from the moment the ray tracer is made, the loading
+        // screen's frames included, whose `shadows` is off: a worn rigid
+        // object, which never moves nor drifts, was then never posed, and
+        // cast no shadow until something else built it again.
+        if !self.rt_now
+            && let Some(faces) = &rt_faces
+        {
+            for group in faces.groups.iter().filter(|g| g.rebuild) {
+                crate::rt_levels::lose_skeleton(group.key);
+            }
+        }
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
