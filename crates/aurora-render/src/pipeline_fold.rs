@@ -300,6 +300,11 @@ pub(super) struct Switches {
     /// The values of [`EXTRA`], zero for a group that is not folded: frames
     /// that differ only by a switch read from the uniforms share a set.
     extra: [u32; EXTRA.len()],
+    /// The set's fragment stages have a module of their own, made without
+    /// the code these switches turn off (`shader_prune::folded_module`),
+    /// the same image from less code: a set of its own, so that
+    /// `AURORA_SHADER_PRUNE=alt` measures the two in one session.
+    pruned: bool,
 }
 
 impl Switches {
@@ -338,7 +343,14 @@ impl Switches {
             floats,
             more,
             extra,
+            pruned: false,
         })
+    }
+
+    /// These switches, for a set whose fragment stages have their own
+    /// module or the generic one.
+    fn pruned(self, pruned: bool) -> Self {
+        Self { pruned, ..self }
     }
 
     /// The pipeline constants of a fragment stage folded for these.
@@ -418,7 +430,9 @@ impl Recorder {
 
     /// The folding of a `Pipelines` made from a module that is `foldable`
     /// ([`foldable`]).
-    pub(super) fn finish(self, foldable: bool) -> Folder {
+    /// `read`: the scene's module as `shader_prune` read it, for the sets'
+    /// own fragment modules (none: the pruning is off).
+    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>) -> Folder {
         let sources: Vec<Source> = self.sources.into_inner().into_iter().flatten().collect();
         let sources = <[Source; SLOTS]>::try_from(sources).ok().filter(|_| foldable);
         if sources.is_none() {
@@ -427,9 +441,11 @@ impl Recorder {
         }
         Folder {
             sources: sources.map(Arc::new),
+            read,
             fold: Fold::default(),
             mode: Mode::from_env(),
             more: More::from_env(),
+            prune: crate::shader_prune::Mode::from_env(),
         }
     }
 }
@@ -448,15 +464,32 @@ pub(super) struct Set {
 
 /// On a worker: the set of `switches`, or none when the device refused one
 /// of its pipelines.
-fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], switches: Switches) -> Option<Set> {
+/// `read`: the scene's module, to make the set's fragment modules from.
+fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga::Module>, switches: Switches) -> Option<Set> {
     let blend = switches.constants();
     let elsewhere = switches.elsewhere().constants();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
+        // the fragment stages' modules, each for the constants of the
+        // pipelines that take it and no others; none: the generic module
+        let own = |constants: &[(&'static str, f64)]| {
+            let read = read.filter(|_| switches.pruned)?;
+            crate::shader_prune::folded_module(device, "scene folded", read, constants)
+        };
+        let blend_module = own(&blend);
+        let elsewhere_module = if elsewhere == blend {
+            blend_module.clone()
+        } else {
+            own(&elsewhere)
+        };
         let batch = pipeline_batch::Batch::default();
         let slots = std::array::from_fn::<_, SLOTS, _>(|n| {
             let s = &sources[n];
-            let constants = if Slot::blends(n) { &blend } else { &elsewhere };
-            batch.add_folded(&s.module, &s.layout, &s.desc, constants)
+            let (constants, fragment) = if Slot::blends(n) {
+                (&blend, blend_module.as_ref())
+            } else {
+                (&elsewhere, elsewhere_module.as_ref())
+            };
+            batch.add_folded(&s.module, fragment, &s.layout, &s.desc, constants)
         });
         let mut done = batch.run(device);
         slots.resolve(&mut done)
@@ -582,9 +615,12 @@ impl<P> Fold<P> {
 pub(super) struct Folder {
     /// None: nothing is folded (`Recorder::finish`).
     sources: Option<Arc<[Source; SLOTS]>>,
+    /// The scene's module read, for the sets' own fragment modules.
+    read: Option<Arc<naga::Module>>,
     fold: Fold<Set>,
     mode: Mode,
     more: More,
+    prune: crate::shader_prune::Mode,
 }
 
 impl Folder {
@@ -602,12 +638,16 @@ impl Folder {
         let sources = self.sources.as_ref()?;
         let clock = SystemTime::now();
         let folds = self.mode.folds(clock);
-        let now = Switches::of(words, self.more.groups(clock)).filter(|_| folds);
+        let pruned = self.read.is_some() && self.prune.sets(even_five(clock));
+        let now = Switches::of(words, self.more.groups(clock))
+            .filter(|_| folds)
+            .map(|s| s.pruned(pruned));
         if !settled {
             return self.fold.frame_idle(now);
         }
+        let read = &self.read;
         self.fold.frame(now, |switches| {
-            let (done, worker) = start(device, sources, switches)?;
+            let (done, worker) = start(device, sources, read.clone(), switches)?;
             workers.retain(|w| !w.is_finished());
             workers.push(worker);
             Some(done)
@@ -617,7 +657,12 @@ impl Folder {
 
 /// Starts the compiling of the set of `switches` on a thread of its own,
 /// which hands the pipelines to [`pipeline_batch`]'s workers.
-fn start(device: &wgpu::Device, sources: &Arc<[Source; SLOTS]>, switches: Switches) -> Option<(Receiver<Option<Set>>, JoinHandle<()>)> {
+fn start(
+    device: &wgpu::Device,
+    sources: &Arc<[Source; SLOTS]>,
+    read: Option<Arc<naga::Module>>,
+    switches: Switches,
+) -> Option<(Receiver<Option<Set>>, JoinHandle<()>)> {
     let (tx, done) = std::sync::mpsc::sync_channel(1);
     let (device, sources) = (device.clone(), sources.clone());
     // this renderer's cache, as `start_pipeline_build` takes it
@@ -627,7 +672,7 @@ fn start(device: &wgpu::Device, sources: &Arc<[Source; SLOTS]>, switches: Switch
         .spawn(move || {
             let _cache = crate::pipeline_cache::enter(&cache);
             // (refused when the pipelines were made again meanwhile: dropped)
-            let _ = tx.send(compile(&device, &sources, switches));
+            let _ = tx.send(compile(&device, &sources, read.as_deref(), switches));
         })
         .inspect_err(|e| log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}"))
         .ok()
@@ -1001,6 +1046,56 @@ mod tests {
         assert_eq!(started, 1);
         assert_eq!(fold.frame(Some(a), |_| panic!("made already")).as_deref(), Some(&7));
         assert_eq!(fold.sets(), 1);
+    }
+
+    /// A set's own fragment module (`shader_prune::folded_module`) on the
+    /// scene's shader: the generic module less the code the set's switches
+    /// turn off, each fragment entry point still translated with the set's
+    /// constants, for the `blend once` pipelines and for the others.
+    #[test]
+    fn a_sets_own_fragment_module_is_the_generic_one_less_its_dead_code() {
+        use crate::shader_prune::{prune, prune_given, staged};
+        let check = |module: &naga::Module| {
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(module)
+                .unwrap_or_else(|e| panic!("the module is not valid: {e:?}"))
+        };
+        for (name, paths) in [
+            ("all paths", super::super::ShaderPaths::ALL),
+            ("no path", super::super::ShaderPaths::NONE),
+        ] {
+            let source = super::super::scene_shader_source(wgpu::Features::empty(), paths);
+            assert!(foldable(&source));
+            let mut generic = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            check(&generic);
+            prune(&mut generic);
+            let generic_info = check(&generic);
+            let set = switches(0x0903);
+            assert_ne!(set.elsewhere(), set);
+            for (which, constants) in [("blend", set.constants()), ("elsewhere", set.elsewhere().constants())] {
+                let mut folded = generic.clone();
+                let started = std::time::Instant::now();
+                let stats = prune_given(&mut folded, &constants);
+                let took = started.elapsed();
+                assert!(stats.branches > 0, "{name}, {which}: {stats:?}");
+                let info = check(&folded);
+                assert_eq!(folded.overrides.len(), generic.overrides.len());
+                let (mut was_total, mut now_total, mut entries) = (0, 0, 0);
+                for entry in generic.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
+                    let was = staged(&generic, &generic_info, entry.stage, &entry.name, &constants);
+                    let now = staged(&folded, &info, entry.stage, &entry.name, &constants);
+                    assert!(now.0 <= was.0, "{}: functions {} -> {}", entry.name, was.0, now.0);
+                    assert!(now.1 <= was.1, "{}: words {} -> {}", entry.name, was.1, now.1);
+                    was_total += was.1;
+                    now_total += now.1;
+                    entries += 1;
+                }
+                eprintln!(
+                    "scene, {name}, {which}: {stats:?} in {took:?}; {entries} fragment entry points, words {was_total} -> {now_total}"
+                );
+                assert!(now_total < was_total, "{name}, {which}: {was_total} -> {now_total} words");
+            }
+        }
     }
 
     #[test]

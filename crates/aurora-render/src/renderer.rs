@@ -4106,16 +4106,19 @@ fn rain_constants() -> &'static [(&'static str, f64)] {
 }
 
 fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, d: PipeDesc) -> wgpu::RenderPipeline {
-    make_pipeline_folded(device, module, layout, d, &[])
+    make_pipeline_folded(device, module, None, layout, d, &[])
 }
 
 /// [`make_pipeline`], with `fold` added to the constants of the fragment
 /// stage alone (pipeline_fold.rs): the vertex stage is compiled as the
 /// generic pipeline's, so that the positions and the depths of the two are
-/// the same.
+/// the same. `fragment`: the module of the fragment stage where it is not
+/// `module`, the one made without the code `fold` turns off
+/// (`shader_prune::folded_module`).
 fn make_pipeline_folded(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
+    fragment: Option<&wgpu::ShaderModule>,
     layout: &wgpu::PipelineLayout,
     d: PipeDesc,
     fold: &[(&str, f64)],
@@ -4203,7 +4206,7 @@ fn make_pipeline_folded(
             alpha_to_coverage_enabled: d.a2c,
         },
         fragment: d.fs.map(|fs| wgpu::FragmentState {
-            module,
+            module: fragment.unwrap_or(module),
             entry_point: Some(fs),
             compilation_options: fragment_options,
             targets: &targets,
@@ -6623,8 +6626,9 @@ impl Backend {
         // `make_st`, when the method is first on)
         let src = scene_shader_source(device.features(), paths);
         let barycentric_wire = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
-        // (without the code the paths compiled out leave dead)
-        let module = crate::shader_prune::create_shader_module(device, "scene", &src);
+        // (without the code the paths compiled out leave dead; `read`: for
+        // the folded sets' own fragment modules)
+        let (module, read) = crate::shader_prune::create_shader_module_read(device, "scene", &src);
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
@@ -7957,7 +7961,7 @@ impl Backend {
         );
         let mut done = batch.run(device);
         Pipelines {
-            fold: fold.finish(pipeline_fold::foldable(&src)),
+            fold: fold.finish(pipeline_fold::foldable(&src), read),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
             physics_wire: physics_wire.resolve(&mut done),

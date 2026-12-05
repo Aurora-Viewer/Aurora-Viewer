@@ -14437,7 +14437,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OIT=0`, `1` or `alt` | The stochastic transparency off or on for this launch, whatever the setting "Order of transparent surfaces" says (`stochastic` is the same as `1`); `alt`: on two seconds in three, the setting's order the third |
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
-| `AURORA_SHADER_PRUNE=off` | The scene's shader modules given to the drivers with the code their compiled-out paths leave dead, as before `shader_prune.rs`, to measure what its removal gives (start's compile, frame time); the image is the same |
+| `AURORA_SHADER_PRUNE=off`, `paths` or `alt` | The scene's shader modules given to the drivers with the code that cannot run, as before `shader_prune.rs`; or without the code of the compiled-out paths only, the folded sets of `AURORA_PIPELINE_FOLD` made from the generic module; or those sets with and without a fragment module of their own, five seconds each: same image, to measure what the removal gives |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
@@ -15766,6 +15766,29 @@ What the inventory must show with these scenarios:
   once` down when it is (common.wgsl, above `MORE_MODES`): the light
   list's narrowing (`light_mode.x`), `local_traced`'s test of the traced
   lights, and the water effects in use (`water_fx.counts.z`).
+- **`AURORA_SHADER_PRUNE=off|paths|alt`**: the scene's shader modules
+  reach the device without the code that cannot run (`shader_prune.rs`),
+  taken out on naga's form of the module, for every backend alike. Two
+  kinds of code go: the code of the paths compiled out of the shaders (ray
+  tracing, the sun's shadows, the soft shadows), in the modules made at
+  each pipeline set; and the code the frame's switches turn off, in the
+  fragment module each folded set of `AURORA_PIPELINE_FOLD` is given for
+  its own constants (two when its `blend once` pipelines have other
+  constants than the rest; the vertex stages keep the generic module). The
+  log says `shader prune: scene: … branches, … calls…` for the first and
+  `shader prune: scene folded: …` for the second, with the time the pass
+  took. The image is the same: nothing is computed in the shader's place.
+  `off`: the plain WGSL, as before. `paths`: the first kind only, the
+  folded sets made from the generic module. `alt`: the folded sets with
+  the generic module while the seconds of the clock, divided by five, are
+  even, with their own module otherwise: two sets are compiled and kept,
+  nothing may change on screen, and with `AURORA_PROFILE=1` the `perf
+  summary` lines whose second lies whole in one state give both figures
+  from one session (`g_transparent`, `g_objects`), as for
+  `AURORA_PIPELINE_FOLD=alt`; leave that one unset, the two alternate on
+  the same seconds. The start's compile is compared between two launches
+  (`off` against the default), Aurora's pipeline cache and the driver's
+  emptied before each.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With

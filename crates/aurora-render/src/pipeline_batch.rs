@@ -59,6 +59,9 @@ impl Owned {
 
 struct Job<'a> {
     module: &'a wgpu::ShaderModule,
+    /// The fragment stage's module where it is not `module`
+    /// ([`Batch::add_folded`]).
+    fragment: Option<&'a wgpu::ShaderModule>,
     layout: &'a wgpu::PipelineLayout,
     desc: Owned,
 }
@@ -73,6 +76,7 @@ impl Job<'_> {
         make_pipeline_folded(
             device,
             self.module,
+            self.fragment,
             self.layout,
             PipeDesc {
                 label: &d.label,
@@ -97,6 +101,7 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            fragment: None,
             layout,
             desc: Owned::new(d),
         });
@@ -104,10 +109,13 @@ impl<'a> Batch<'a> {
     }
 
     /// A pipeline already described, made again with `fold` as constants of
-    /// its fragment stage (pipeline_fold.rs).
+    /// its fragment stage (pipeline_fold.rs). `fragment`: that stage's
+    /// module when it has one made for these very constants
+    /// (`shader_prune::folded_module`), `module` otherwise.
     pub(super) fn add_folded(
         &self,
         module: &'a wgpu::ShaderModule,
+        fragment: Option<&'a wgpu::ShaderModule>,
         layout: &'a wgpu::PipelineLayout,
         desc: &Owned,
         fold: &[(&str, f64)],
@@ -115,6 +123,7 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            fragment,
             layout,
             desc: Owned {
                 fold: fold.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),

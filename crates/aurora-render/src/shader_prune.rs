@@ -26,6 +26,14 @@
 //! would take the pipeline constants no code reads any more, which a
 //! pipeline that sets one is then refused for.
 //!
+//! A pipeline's own constants (`override`) are followed the same way when
+//! their values are given ([`prune_given`]): pipeline_fold.rs compiles the
+//! main view's scene pipelines with the frame's switches as constants of the
+//! fragment stage, which naga resolves only once the module is made; their
+//! set's fragment module is made here without the code those switches turn
+//! off ([`folded_module`]). The constants stay in the module: the pipelines
+//! still set them, for the reads this pass does not follow.
+//!
 //! Nothing is computed differently: only code that could not run, or whose
 //! result is known before the shader runs, is removed. Floating point
 //! arithmetic is not folded (comparisons of two known numbers are), so that
@@ -88,6 +96,9 @@ struct Globals<'a> {
     types: &'a naga::UniqueArena<naga::Type>,
     constants: &'a naga::Arena<naga::Constant>,
     expressions: &'a naga::Arena<Expression>,
+    overrides: &'a naga::Arena<naga::Override>,
+    /// The pipeline constants whose values are known, by name.
+    given: &'a [(&'a str, f64)],
 }
 
 impl Globals<'_> {
@@ -102,6 +113,22 @@ impl Globals<'_> {
     fn vector_size(&self, ty: Handle<naga::Type>) -> Option<usize> {
         match self.types[ty].inner {
             naga::TypeInner::Vector { size, .. } => Some(size as usize),
+            _ => None,
+        }
+    }
+
+    /// The value its pipelines give a pipeline constant, when it is one of
+    /// the given ones.
+    fn given(&self, handle: Handle<naga::Override>) -> Option<Val> {
+        let constant = &self.overrides[handle];
+        // (one with an id is set by its id)
+        if constant.id.is_some() {
+            return None;
+        }
+        let name = constant.name.as_deref()?;
+        let value = self.given.iter().find(|(given, _)| *given == name)?.1;
+        match self.types[constant.ty].inner {
+            naga::TypeInner::Scalar(scalar) => given_literal(value, scalar).map(Val::Scalar),
             _ => None,
         }
     }
@@ -123,6 +150,28 @@ impl Globals<'_> {
             }
             _ => None,
         }
+    }
+}
+
+/// The number a pipeline gives one of its constants, as naga reads it
+/// (`map_value_to_literal`, back/pipeline_constants.rs): what the shader
+/// would hold. None for a number naga refuses, or a type not followed here.
+fn given_literal(value: f64, scalar: naga::Scalar) -> Option<Literal> {
+    match (scalar.kind, scalar.width) {
+        (naga::ScalarKind::Bool, _) => Some(Literal::Bool(value != 0.0 && !value.is_nan())),
+        (naga::ScalarKind::Uint, 4) => {
+            let value = value.trunc();
+            (value.is_finite() && (0.0..=f64::from(u32::MAX)).contains(&value)).then_some(Literal::U32(value as u32))
+        }
+        (naga::ScalarKind::Sint, 4) => {
+            let value = value.trunc();
+            (value.is_finite() && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value)).then_some(Literal::I32(value as i32))
+        }
+        (naga::ScalarKind::Float, 4) => {
+            let narrow = value as f32;
+            (value.is_finite() && narrow.is_finite()).then_some(Literal::F32(narrow))
+        }
+        _ => None,
     }
 }
 
@@ -292,6 +341,7 @@ impl Pass<'_> {
         match self.expressions[handle] {
             Expression::Literal(literal) => Some(Val::Scalar(literal)),
             Expression::Constant(constant) => self.globals.value(self.globals.constants[constant].init),
+            Expression::Override(constant) => self.globals.given(constant),
             Expression::ZeroValue(ty) => self.globals.zero(ty),
             Expression::Compose { ty, ref components } => {
                 let size = self.globals.vector_size(ty)?;
@@ -625,10 +675,18 @@ fn prune_function(function: &mut Function, globals: &Globals, summaries: &[Summa
 /// documentation), and says how much. The module must be a valid one, and
 /// is still valid afterwards.
 pub fn prune(module: &mut naga::Module) -> Stats {
+    prune_given(module, &[])
+}
+
+/// [`prune`], with the pipeline constants `given` known too: the module is
+/// then only for the stages of pipelines that set every one of them to
+/// these values.
+pub fn prune_given(module: &mut naga::Module, given: &[(&str, f64)]) -> Stats {
     let mut stats = Stats::default();
     let naga::Module {
         types,
         constants,
+        overrides,
         global_expressions,
         functions,
         entry_points,
@@ -638,6 +696,8 @@ pub fn prune(module: &mut naga::Module) -> Stats {
         types,
         constants,
         expressions: global_expressions,
+        overrides,
+        given,
     };
     // (a function calls only functions declared before it: the arena is in
     // that order)
@@ -653,11 +713,45 @@ pub fn prune(module: &mut naga::Module) -> Stats {
     stats
 }
 
-/// `AURORA_SHADER_PRUNE=off`: the modules go to the driver as naga reads
-/// them, to measure what the pruning gives (docs/TESTING.md).
-fn enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("AURORA_SHADER_PRUNE").map_or(true, |v| v.trim() != "off"))
+/// `AURORA_SHADER_PRUNE` (docs/TESTING.md).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Mode {
+    On,
+    /// `off`: the modules go to the driver as naga reads them.
+    Off,
+    /// `paths`: the modules without the code of their compiled-out paths,
+    /// the folded sets with the generic module, as pipeline_fold.rs made
+    /// them before this pass knew their constants.
+    Paths,
+    /// `alt`: the folded sets with their own fragment module and with the
+    /// generic one, five seconds each, to measure both in one session.
+    Alternate,
+}
+
+impl Mode {
+    fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("off") => Self::Off,
+            Some("paths") => Self::Paths,
+            Some("alt") => Self::Alternate,
+            _ => Self::On,
+        }
+    }
+
+    pub(crate) fn from_env() -> Self {
+        static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| Self::parse(std::env::var("AURORA_SHADER_PRUNE").ok().as_deref()))
+    }
+
+    /// Whether a folded set is made with its own fragment module, on the
+    /// half of an alternation `even` says.
+    pub(crate) fn sets(self, even: bool) -> bool {
+        match self {
+            Self::On => true,
+            Self::Off | Self::Paths => false,
+            Self::Alternate => !even,
+        }
+    }
 }
 
 fn valid(module: &naga::Module) -> Result<(), Box<naga::WithSpan<naga::valid::ValidationError>>> {
@@ -667,12 +761,12 @@ fn valid(module: &naga::Module) -> Result<(), Box<naga::WithSpan<naga::valid::Va
         .map_err(Box::new)
 }
 
-/// The module of `wgsl` pruned, or nothing where the plain source is to be
-/// used: the pruning is off, the source is not a valid shader (the device
-/// says why when it is given it), nothing in it is dead, or the pruned
-/// module is not valid (a fault of [`prune`], logged).
-fn pruned_module(label: &str, wgsl: &str) -> Option<naga::Module> {
-    if !enabled() {
+/// The module of `wgsl` read, valid and pruned (whether anything was), or
+/// nothing where the plain source is to be used: the pruning is off, the
+/// source is not a valid shader (the device says why when it is given it),
+/// or the pruned module is not valid (a fault of [`prune`], logged).
+fn read(label: &str, wgsl: &str) -> Option<(naga::Module, bool)> {
+    if Mode::from_env() == Mode::Off {
         return None;
     }
     let started = std::time::Instant::now();
@@ -680,7 +774,7 @@ fn pruned_module(label: &str, wgsl: &str) -> Option<naga::Module> {
     valid(&module).ok()?;
     let stats = prune(&mut module);
     if !stats.any() {
-        return None;
+        return Some((module, false));
     }
     if let Err(error) = valid(&module) {
         log::warn!("shader prune: the pruned `{label}` module is not valid, the plain one is used: {error:?}");
@@ -694,20 +788,90 @@ fn pruned_module(label: &str, wgsl: &str) -> Option<naga::Module> {
         stats.unreachable,
         started.elapsed().as_secs_f64() * 1000.0
     );
-    Some(module)
+    Some((module, true))
 }
 
 /// The shader module of `wgsl`, without the code its constants make dead
-/// (the module's documentation). Draws what the plain source draws.
-pub fn create_shader_module(device: &wgpu::Device, label: &str, wgsl: &str) -> wgpu::ShaderModule {
-    let source = match pruned_module(label, wgsl) {
-        Some(module) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
-        None => wgpu::ShaderSource::Wgsl(wgsl.into()),
+/// (the module's documentation), and what was read of it, for the modules
+/// of its folded sets ([`folded_module`]). Draws what the plain source
+/// draws.
+pub fn create_shader_module_read(
+    device: &wgpu::Device,
+    label: &str,
+    wgsl: &str,
+) -> (wgpu::ShaderModule, Option<std::sync::Arc<naga::Module>>) {
+    let read = read(label, wgsl);
+    let source = match &read {
+        Some((module, true)) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module.clone())),
+        _ => wgpu::ShaderSource::Wgsl(wgsl.into()),
     };
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source,
-    })
+    });
+    (module, read.map(|(module, _)| std::sync::Arc::new(module)))
+}
+
+/// [`create_shader_module_read`], for a module that has no folded sets.
+pub fn create_shader_module(device: &wgpu::Device, label: &str, wgsl: &str) -> wgpu::ShaderModule {
+    create_shader_module_read(device, label, wgsl).0
+}
+
+/// The module `read` of a scene source, for the fragment stages of the
+/// pipelines that set the constants `given`: without the code those values
+/// make dead. None when they make none dead, or when the module pruned is
+/// not valid (logged): the generic module then serves.
+pub fn folded_module(device: &wgpu::Device, label: &str, read: &naga::Module, given: &[(&str, f64)]) -> Option<wgpu::ShaderModule> {
+    let started = std::time::Instant::now();
+    let mut module = read.clone();
+    let stats = prune_given(&mut module, given);
+    if !stats.any() {
+        return None;
+    }
+    if let Err(error) = valid(&module) {
+        log::warn!("shader prune: the `{label}` module pruned for its pipeline constants is not valid, the generic one is used: {error:?}");
+        return None;
+    }
+    log::info!(
+        "shader prune: {label}: {} branches, {} calls, {} values, {} unreachable statements removed in {:.0} ms",
+        stats.branches,
+        stats.calls,
+        stats.values,
+        stats.unreachable,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+    }))
+}
+
+/// One entry point as a backend gets it for a pipeline that sets
+/// `constants` (naga's own preparation, then SPIR-V): its functions and its
+/// size in words.
+#[cfg(test)]
+pub(crate) fn staged(
+    module: &naga::Module,
+    info: &naga::valid::ModuleInfo,
+    stage: naga::ShaderStage,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> (usize, usize) {
+    let constants = constants.iter().map(|(name, value)| (name.to_string(), *value)).collect();
+    let (module, info) = naga::back::pipeline_constants::process_overrides(module, info, Some((stage, entry)), &constants)
+        .unwrap_or_else(|e| panic!("{entry}: {e}"));
+    let options = naga::back::spv::Options {
+        lang_version: (1, 5),
+        ..Default::default()
+    };
+    let pipeline = naga::back::spv::PipelineOptions {
+        shader_stage: stage,
+        entry_point: entry.into(),
+    };
+    let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+        .unwrap_or_else(|e| panic!("{entry}: {e}"))
+        .len();
+    (module.functions.len(), words)
 }
 
 #[cfg(test)]
@@ -1107,23 +1271,120 @@ mod tests {
         assert_eq!((ifs(&module), calls(&module)), (1, 2));
     }
 
-    /// One entry point as a backend gets it for a pipeline (naga's own
-    /// preparation, then SPIR-V): its functions and its size in words.
-    fn staged(module: &naga::Module, info: &naga::valid::ModuleInfo, stage: naga::ShaderStage, entry: &str) -> (usize, usize) {
-        let (module, info) = naga::back::pipeline_constants::process_overrides(module, info, Some((stage, entry)), &Default::default())
-            .unwrap_or_else(|e| panic!("{entry}: {e}"));
-        let options = naga::back::spv::Options {
-            lang_version: (1, 5),
-            ..Default::default()
+    #[test]
+    fn the_mode_reads_off_the_paths_alone_and_the_alternation() {
+        assert_eq!(Mode::parse(None), Mode::On);
+        assert_eq!(Mode::parse(Some("1")), Mode::On);
+        assert_eq!(Mode::parse(Some(" off ")), Mode::Off);
+        assert_eq!(Mode::parse(Some("paths")), Mode::Paths);
+        assert_eq!(Mode::parse(Some("alt")), Mode::Alternate);
+        // a folded set has its own fragment module...
+        assert!(Mode::On.sets(true) && Mode::On.sets(false));
+        assert!(!Mode::Off.sets(true) && !Mode::Off.sets(false));
+        assert!(!Mode::Paths.sets(true) && !Mode::Paths.sets(false));
+        // ...on one half of an alternation
+        assert!(!Mode::Alternate.sets(true) && Mode::Alternate.sets(false));
+    }
+
+    /// The number of a pipeline constant is read as naga reads it for the
+    /// pipeline, or not at all.
+    #[test]
+    fn a_given_number_is_the_one_naga_gives_the_shader() {
+        use naga::Scalar as S;
+        assert_eq!(given_literal(1.0, S::BOOL), Some(Literal::Bool(true)));
+        assert_eq!(given_literal(-2.5, S::BOOL), Some(Literal::Bool(true)));
+        assert_eq!(given_literal(0.0, S::BOOL), Some(Literal::Bool(false)));
+        assert_eq!(given_literal(f64::NAN, S::BOOL), Some(Literal::Bool(false)));
+        assert_eq!(given_literal(3.9, S::U32), Some(Literal::U32(3)));
+        assert_eq!(given_literal(f64::from(0x8100_8402_u32), S::U32), Some(Literal::U32(0x8100_8402)));
+        assert_eq!(given_literal(-1.0, S::U32), None);
+        assert_eq!(given_literal(4_294_967_296.0, S::U32), None);
+        assert_eq!(given_literal(f64::INFINITY, S::U32), None);
+        assert_eq!(given_literal(-3.9, S::I32), Some(Literal::I32(-3)));
+        assert_eq!(given_literal(2_147_483_648.0, S::I32), None);
+        assert_eq!(given_literal(f64::from(-0.5_f32), S::F32), Some(Literal::F32(-0.5)));
+        assert_eq!(given_literal(1e300, S::F32), None);
+        assert_eq!(given_literal(f64::NAN, S::F32), None);
+        assert_eq!(given_literal(1.0, S::F64), None);
+    }
+
+    const FOLDED: &str = "
+        override FOLD: bool = false;
+        override FOLD_X: f32 = 0.0;
+        override FOLD_BITS: u32 = 0u;
+        override OTHER: bool = false;
+        fn misc() -> vec4<f32> {
+            if (FOLD) { return vec4<f32>(FOLD_X, frame.misc.y, 0.0, 0.0); }
+            return frame.misc;
+        }
+        fn costly(uv: vec2<f32>) -> vec4<f32> { return textureSampleLevel(tex, samp, uv, 0.0); }
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4<f32> {
+            return vec4<f32>(misc().x, f32(n), 0.0, 1.0);
+        }
+        @fragment fn fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+            var colour = vec4<f32>(misc().y);
+            if (misc().x > 0.5) { colour += costly(uv); }
+            if ((FOLD_BITS & 4u) != 0u) { colour.x = 1.0; }
+            if (OTHER) { colour.y = 1.0; }
+            return colour;
+        }";
+
+    /// The frame's switches (pipeline_fold.rs) are pipeline constants: with
+    /// their values given, the code they turn off goes like a constant's,
+    /// and the pipeline still sets every one of them.
+    #[test]
+    fn the_pipeline_constants_given_are_followed_and_stay() {
+        let source = format!("{HEAD}{FOLDED}");
+        let plain = parsed(&source);
+        let plain_info = validated(&plain);
+        // nothing is known of a pipeline constant that is not given
+        let mut module = plain.clone();
+        assert!(!prune(&mut module).any());
+        let given = [("FOLD", 1.0), ("FOLD_X", 0.0), ("FOLD_BITS", 3.0)];
+        let stats = prune_given(&mut module, &given);
+        // the accessor's own test, the one on what it returns, the bits'
+        assert_eq!(stats.branches, 3, "{stats:?}");
+        let info = validated(&module);
+        assert_eq!(module.overrides.len(), plain.overrides.len());
+        assert_eq!(ifs(&module), 1, "the constant that is not given is still read");
+        // the fragment stage as its pipeline gets it: the texture read is
+        // gone with its function, and less is translated
+        let was = staged(&plain, &plain_info, naga::ShaderStage::Fragment, "fs", &given);
+        let now = staged(&module, &info, naga::ShaderStage::Fragment, "fs", &given);
+        assert_eq!((was.0, now.0), (2, 1));
+        assert!(now.1 < was.1, "{was:?} -> {now:?}");
+        // and every constant can be set as before, one not given included
+        let all = [("FOLD", 1.0), ("FOLD_X", 0.0), ("FOLD_BITS", 3.0), ("OTHER", 1.0)];
+        staged(&module, &info, naga::ShaderStage::Fragment, "fs", &all);
+    }
+
+    /// Other values, other code: a module made for a set's constants is for
+    /// the stages that set them, each value as the pipeline would read it.
+    #[test]
+    fn the_values_given_choose_the_code_kept() {
+        let source = format!("{HEAD}{FOLDED}");
+        let kept = |given: &[(&str, f64)]| {
+            let mut module = parsed(&source);
+            let stats = prune_given(&mut module, given);
+            let info = validated(&module);
+            let (functions, _) = staged(&module, &info, naga::ShaderStage::Fragment, "fs", given);
+            (stats.branches, ifs(&module), functions)
         };
-        let pipeline = naga::back::spv::PipelineOptions {
-            shader_stage: stage,
-            entry_point: entry.into(),
-        };
-        let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
-            .unwrap_or_else(|e| panic!("{entry}: {e}"))
-            .len();
-        (module.functions.len(), words)
+        // the switch read as on: the texture read stays, without its test
+        assert_eq!(kept(&[("FOLD", 1.0), ("FOLD_X", 1.0), ("FOLD_BITS", 3.0)]), (3, 1, 2));
+        // the bit set: its write stays, without its test
+        assert_eq!(kept(&[("FOLD", 1.0), ("FOLD_X", 0.0), ("FOLD_BITS", 4.0)]), (3, 1, 1));
+        // not folded: the uniform is read, and only the accessor's test goes
+        assert_eq!(kept(&[("FOLD", 0.0), ("FOLD_X", 1.0)]), (1, 3, 2));
+        // a number naga refuses the pipeline for is not followed
+        let mut module = parsed(&source);
+        let refused = [("FOLD", 1.0), ("FOLD_X", 0.0), ("FOLD_BITS", -1.0)];
+        assert_eq!(prune_given(&mut module, &refused).branches, 2);
+        validated(&module);
+        // a constant that is not the module's changes nothing
+        let mut module = parsed(&source);
+        assert!(!prune_given(&mut module, &[("ELSEWHERE", 1.0)]).any());
+        assert_eq!(ifs(&module), 4);
     }
 
     /// The scene's own module: every entry point is still translated once
@@ -1146,8 +1407,8 @@ mod tests {
             assert_eq!(module.entry_points.len(), plain.entry_points.len());
             let (mut was_total, mut now_total) = ((0, 0), (0, 0));
             for entry in &plain.entry_points {
-                let was = staged(&plain, &plain_info, entry.stage, &entry.name);
-                let now = staged(&module, &info, entry.stage, &entry.name);
+                let was = staged(&plain, &plain_info, entry.stage, &entry.name, &[]);
+                let now = staged(&module, &info, entry.stage, &entry.name, &[]);
                 assert!(now.0 <= was.0, "{}: functions {} -> {}", entry.name, was.0, now.0);
                 was_total = (was_total.0 + was.0, was_total.1 + was.1);
                 now_total = (now_total.0 + now.0, now_total.1 + now.1);
@@ -1195,7 +1456,7 @@ mod tests {
                 prune(&mut module);
                 let info = validated(&module);
                 for entry in &module.entry_points {
-                    staged(&module, &info, entry.stage, &entry.name);
+                    staged(&module, &info, entry.stage, &entry.name, &[]);
                 }
             }
         }
