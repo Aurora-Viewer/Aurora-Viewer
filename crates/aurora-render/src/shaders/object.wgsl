@@ -1039,13 +1039,32 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
 const NORMAL_RR_FACE: f32 = 2.0;
 
 // fs_depth_contact_normal with the normal marked (renderer.rs `RrInputs`,
-// `rr_blend`): the guides take this face's normal there.
+// `rr_blend`): the guides take this face's normal there, and its base colour.
+struct RrFaceOut {
+    @location(0) motion: vec4<f32>,
+    // the face's base colour, Ray Reconstruction's albedo there (GOut.albedo)
+    @location(1) albedo: vec4<f32>,
+};
+
+// The base colour eval_material_base takes from the diffuse texture and the
+// face's colour: no light in it. Its lit colour in its place carried the
+// traced indirect light's noise into the guide (#5822).
+fn face_base_color(rec: DrawRecord, uv: vec2<f32>) -> vec3<f32> {
+    let s = sample_tex(rec.tex.x, uv).rgb;
+    if ((rec.flags.x & FLAG_PBR) != 0u) {
+        return srgb_to_linear(s) * rec.base_color.rgb;
+    }
+    // SL multiplies texture and face color in sRGB, then linearizes
+    return srgb_to_linear(s * rec.base_color.rgb);
+}
+
 @fragment
-fn fs_depth_rr_face(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+fn fs_depth_rr_face(in: DepthMaskOut, @builtin(front_facing) front: bool) -> RrFaceOut {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
-    let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
-    return n + vec4<f32>(0.0, NORMAL_RR_FACE, 0.0, 0.0);
+    let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
+    return RrFaceOut(n + vec4<f32>(0.0, NORMAL_RR_FACE, 0.0, 0.0), vec4<f32>(face_base_color(rec, in.uv), 1.0));
 }
 
 // Within how far of the solid surface behind it a fading blended texel

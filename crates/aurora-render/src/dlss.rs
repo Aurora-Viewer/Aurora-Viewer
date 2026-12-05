@@ -5454,7 +5454,6 @@ mod imp {
                     resource: buffer.as_entire_binding(),
                 },
                 view(5, inputs.motion),
-                view(6, inputs.color),
             ],
         })
     }
