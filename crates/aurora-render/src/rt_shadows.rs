@@ -7152,6 +7152,36 @@ mod tests {
         assert_eq!(vec4("RECORD_FLAGS") * 16, std::mem::offset_of!(crate::types::DrawRecord, flags));
     }
 
+    /// The traced light tells a face drawn on both sides as the culling's
+    /// passes and the records' flags do (`sides_of`): rt_common.wgsl
+    /// `two_sided` reads them with its own copies of their constants.
+    #[test]
+    fn rt_two_sided_faces_are_the_cullings() {
+        let rt = include_str!("shaders/rt_common.wgsl");
+        for (name, value) in [
+            ("PASS_BITS", pass::BITS),
+            ("PASS_OPAQUE_2S", pass::OPAQUE_2S),
+            ("PASS_MASK_2S", pass::MASK_2S),
+            ("FLAG_DOUBLE_SIDED", flags::DOUBLE_SIDED),
+        ] {
+            assert!(rt.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+    }
+
+    /// A pick let go with no weight is stored as `-LEFT_WEIGHT` in a 16-bit
+    /// float and read back as none (rt_gi.wgsl `unpack_pick`): the constant
+    /// is a number such a float holds exactly.
+    #[test]
+    fn rt_gi_a_pick_let_go_without_weight_is_read_back_as_none() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        assert!(gi.contains("const LEFT_WEIGHT: f32 = 1.0 / 8192.0;"));
+        assert!(gi.contains("abs(light.a) <= LEFT_WEIGHT"));
+        let left = 1.0f32 / 8192.0;
+        // a power of two among a 16-bit float's normal numbers (2^-14 and up)
+        assert_eq!(left.to_bits() & 0x007f_ffff, 0);
+        assert!(left >= 2.0f32.powi(-14));
+    }
+
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
     /// writes a store of its zero value for a variable declared in a loop's
     /// body, an `OpConstantNull` of `OpTypeRayQueryKHR` for a ray query:
