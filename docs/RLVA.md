@@ -14,7 +14,10 @@ turning it on during a session waits for the next login. Starting with it
 off releases all restrictions and discards queued commands.
 The preference persists; object locks never do. The native next-login flag
 persists separately by avatar UUID after tploc or a locked sitting session,
-forcing the last position while RLVa remains enabled. It initially defaults
+forcing the last position while RLVa remains enabled. It is also kept under a
+one-way hash of the grid and account name, read when the login screen does
+not remember the name (no avatar UUID yet), as Firestorm keeps it per
+account; the file holds no account names. It initially defaults
 to the last position, as in the reference. A start with RLVa off ignores it
 and keeps it: only a running RLVa changes it.
 Its ordered, coalesced writes run off the frame thread and flush at shutdown;
