@@ -1232,6 +1232,17 @@ pub fn toggle(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool) 
     toggle_keys(ui, p, icon, label, on, "")
 }
 
+/// `toggle` with a tooltip.
+pub fn toggle_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, tip: &str) -> bool {
+    let resp = row(ui, p, icon, label, true, End::Check(*on), false);
+    let clicked = resp.clicked();
+    resp.on_hover_text(tip);
+    if clicked {
+        *on = !*on;
+    }
+    clicked
+}
+
 /// `toggle` with the keys of its shortcut (an empty `keys` shows none).
 pub fn toggle_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> bool {
     let end = if keys.is_empty() {
