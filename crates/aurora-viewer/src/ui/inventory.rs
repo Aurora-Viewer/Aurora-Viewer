@@ -360,6 +360,9 @@ pub enum InvAction {
     },
     /// The window's dual-panel button: two panes side by side, or one.
     DualPanel,
+    /// A folder's "Upload images here…": pick image files, upload them as
+    /// textures into this folder (`imports::pinned`).
+    UploadImages(Uuid),
 }
 
 #[derive(Default)]

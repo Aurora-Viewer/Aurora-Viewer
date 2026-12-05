@@ -32,6 +32,7 @@ pub mod maps;
 pub mod mesh;
 pub mod permissions;
 pub mod persistence;
+mod pinned;
 pub mod preview;
 pub mod quick;
 pub mod sound;
@@ -678,6 +679,10 @@ pub struct Imports {
     pub local_rez: Option<local::Rez>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// The file pick whose entries go to one inventory folder (`pinned`).
+    pin_request: Option<(Uuid, Uuid)>,
+    /// Entry id → the folder it uploads to, whatever the routing says.
+    pinned: HashMap<Uuid, Uuid>,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -741,6 +746,8 @@ impl Default for Imports {
             local_rez: None,
             persistence: Default::default(),
             local_status: Default::default(),
+            pin_request: None,
+            pinned: HashMap::new(),
         }
     }
 }
@@ -1342,6 +1349,7 @@ impl Imports {
                             };
                         }
                     }
+                    self.pin_loaded(request, &mut entries);
                     if let Some(entry) = entries.iter().find(|e| e.from_live && self.choice.accepts(e)) {
                         self.active = Some(entry.id);
                     }
