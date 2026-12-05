@@ -314,8 +314,8 @@ pub mod plants;
 /// (AURORA_DEMO_PRESENCE).
 #[path = "demo_presence.rs"]
 pub mod presence;
-/// A pillar on a satin plate, for the reflections of what the view shows
-/// in part (AURORA_DEMO_REFLECT_EDGE).
+/// A matte pillar and a cube before a mirror laid on the ground, for the
+/// reflections of what the view shows in part (AURORA_DEMO_REFLECT_EDGE).
 #[path = "demo_reflect_edge.rs"]
 pub mod reflect_edge;
 /// Region / Estate answers (AURORA_DEMO_REGION).
