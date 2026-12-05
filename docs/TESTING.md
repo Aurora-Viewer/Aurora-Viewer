@@ -3904,7 +3904,7 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|recompile|return|return-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,
 click action, sale type/price and search inclusion, plus actual pathfinding flags.
@@ -3921,7 +3921,23 @@ parser and reply correlation as the live capabilities, reveal the bell and show
 its selected details. Search, select, refresh, Profile, Inspect, Zoom and Copy UUID
 are available; these lists are read-only. `menu-export` opens the seven-profile
 notecard naming dialog; `menu-load` opens the shared searchable COPY-aware picker.
-`reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
+`recompile` recompiles the bell's scripts for Mono, its question answered yes:
+four more scripts join its Door, so that the window shows each result (Door and
+Greeter compile, Visit counter fails with a syntax error, Vendor is skipped for
+its missing copy right, Lua greeter for its language). Check that the errors can
+be selected and copied, that Copy and Copy report put plain text on the
+clipboard, that a row's name or its open button opens the script with its
+error listed (a click on it goes to the line), that the split button reads
+Recompile failed and runs the failure again once Close is enabled, and that
+choosing LSL Legacy in its menu turns it into Recompile (Legacy), which lists
+the bell again and runs every script for LSL2 (Lua greeter skipped again; the
+Lua targets are not listed in the demo's region). The scripts hang under their
+object, which opens by itself once Visit counter fails: check that it folds,
+that its own refresh button recompiles only its failure, that picking LSL
+Legacy in its own chevron menu recompiles all of it at once and shows
+"· Legacy" beside its name, that right-click › Recompile on the bell again adds
+nothing new but lists it again, and that its ✕ closes the window, the last
+object gone. `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
 windows at frame 860. On the grid, the human should save menus of several types,
 alter their arrangements, import the notecard and confirm all seven restore,
 locked; an inventory-menu notecard must be rejected without changing scene menus.

@@ -102,6 +102,7 @@ pub mod particle_editor;
 pub mod place;
 pub mod planar_align;
 mod property_query;
+pub mod recompile;
 pub mod replace;
 #[cfg(test)]
 mod save_to_contents_tests;
