@@ -88,11 +88,13 @@ fn wanted() -> bool {
 /// 101.6556, 101.8860 and 101.9175, Arc and integrated GPUs, at the save
 /// after the start's pipelines or after ray tracing is turned on; never
 /// with `AURORA_PIPELINE_CACHE=0`), so it gets no cache of ours: its own
-/// cache still serves the next start. Intel's Mesa driver (Linux) has
-/// another name and keeps it.
+/// cache still serves the next start. An Intel driver with no name is taken
+/// for that one: a driver without `VK_KHR_driver_properties` gives wgpu
+/// none, and Intel's Mesa driver (Linux), which keeps the cache, has named
+/// itself since 2018.
 pub(crate) fn driver_saves(vendor: u32, driver: &str) -> bool {
     const INTEL: u32 = 0x8086;
-    !(vendor == INTEL && driver.trim() == "Intel Corporation")
+    !(vendor == INTEL && matches!(driver.trim(), "Intel Corporation" | ""))
 }
 
 /// The device feature to ask for, when the adapter has it.
@@ -229,12 +231,14 @@ pub(crate) fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo) {
     // device's cache
     drop(ACTIVE.lock().take());
     LOST.store(false, Ordering::Relaxed);
-    if !wanted() {
-        log::info!("pipeline cache: off (AURORA_PIPELINE_CACHE=0)");
-        return;
-    }
+    // (before the variable: the log then shows the driver was kept out,
+    // whether or not a retest still sets `AURORA_PIPELINE_CACHE=0`)
     if !driver_saves(info.vendor, &info.driver) {
         log::info!("pipeline cache: off on this driver, which crashes saving it (#4502): the driver's own cache only");
+        return;
+    }
+    if !wanted() {
+        log::info!("pipeline cache: off (AURORA_PIPELINE_CACHE=0)");
         return;
     }
     if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
@@ -558,6 +562,8 @@ mod tests {
         // the driver names Vulkan reports (VkPhysicalDeviceDriverProperties),
         // Intel's Windows one as in the crash reports of #4502
         assert!(!driver_saves(0x8086, "Intel Corporation"));
+        // an Intel driver that gives no name (no VK_KHR_driver_properties)
+        assert!(!driver_saves(0x8086, ""));
         assert!(driver_saves(0x8086, "Intel open-source Mesa driver"));
         assert!(driver_saves(0x10de, "NVIDIA"));
         assert!(driver_saves(0x1002, "AMD proprietary driver"));
