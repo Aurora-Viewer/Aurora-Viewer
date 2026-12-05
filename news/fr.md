@@ -320,7 +320,7 @@ La physique du corps, les expressions du visage, les poses des mains et la respi
 L'occlusion ambiante GTAO, les ombres de contact du soleil et l'anticrénelage spéculaire arrivent, avec des niveaux graphiques qui les adaptent à votre machine. Les propriétaires de région ont la fenêtre Région / Domaine complète, en version Aurora ou avec les huit onglets classiques.
 
 ## 2026-10-08 — Bienvenue dans Aurora Viewer
-Un client Second Life moderne en Rust et Vulkan : rendu PBR, ombres, eau et reflets, interface Aurora entièrement personnalisable.
+Une visionneuse moderne pour le monde Second Life®, en Rust et Vulkan : rendu PBR, ombres, eau et reflets, interface Aurora entièrement personnalisable.
 
 ## 2026-10-08 — Voix WebRTC et audio
 Chat vocal des régions, push-to-talk, point de voix animé dans les étiquettes, musique de parcelle et réglage fin des volumes.
