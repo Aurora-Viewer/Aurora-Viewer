@@ -82,6 +82,9 @@ struct Peak {
     /// Its ambient occlusion and contact shadows (ms), both inside the
     /// `effects` pass: what the pass's name alone cannot tell apart (#2238).
     ao_contact: Option<(f32, f32)>,
+    /// Its ray-traced passes (ms), inside the `effects` pass too; None
+    /// while ray tracing is off.
+    traced: Option<f32>,
 }
 
 /// What [`Recent`] gives a note.
@@ -90,6 +93,7 @@ pub(super) struct Sample {
     gpu_ms: Option<f32>,
     peak: Option<(f32, Option<&'static str>)>,
     peak_ao_contact: Option<(f32, f32)>,
+    peak_traced: Option<f32>,
     /// A photo was being drawn in the last [`PEAK_SPAN`].
     photo: bool,
     last_pass: Option<&'static str>,
@@ -142,6 +146,7 @@ impl Recent {
                 ms,
                 pass,
                 ao_contact: stats.gpu_ssao.zip(stats.gpu_contact),
+                traced: stats.gpu_traced,
             });
             self.expire(now);
         }
@@ -183,6 +188,7 @@ impl Recent {
             gpu_ms: self.last_ms,
             peak: peak.map(|p| (p.ms, p.pass)),
             peak_ao_contact: peak.and_then(|p| p.ao_contact),
+            peak_traced: peak.and_then(|p| p.traced),
             photo: self.photo_at.is_some_and(|at| now.saturating_duration_since(at) <= PEAK_SPAN),
             last_pass: self.last_pass,
             uploads: (self.uploads, self.upload_bytes as f32 / MB),
@@ -642,6 +648,7 @@ impl Live {
             gpu_ms,
             peak,
             peak_ao_contact,
+            peak_traced,
             photo,
             last_pass,
             uploads,
@@ -658,6 +665,7 @@ impl Live {
         state.gpu_peak_ms = peak.map(|p| p.0);
         state.gpu_peak_pass = peak.and_then(|p| p.1);
         state.gpu_peak_ao_contact = peak_ao_contact;
+        state.gpu_peak_traced = peak_traced;
         if photo {
             add_photo(&mut state.effects);
         }
@@ -1397,6 +1405,27 @@ mod tests {
         let mut recent = Recent::default();
         recent.frame(t, &stats(900.0, [0.0, 900.0, 0.0, 0.0, 0.0, 0.0, 0.0]), 0, 0);
         assert_eq!(recent.note(t, false).peak_ao_contact, None);
+    }
+
+    #[test]
+    fn the_longest_frame_keeps_its_traced_passes_apart_from_its_contact_shadows() {
+        let mut recent = Recent::default();
+        let t = Instant::now();
+        let frame = |ms: f32, traced: Option<f32>| aurora_render::RenderStats {
+            gpu_ssao: Some(3.0),
+            gpu_contact: Some(0.4),
+            gpu_traced: traced,
+            ..stats(ms, [0.0, ms, 0.0, 0.0, 0.0, 0.0, 0.0])
+        };
+        recent.frame(t, &frame(2600.0, Some(2577.0)), 0, 0);
+        recent.frame(t + s(1), &frame(10.0, Some(5.0)), 0, 0);
+        let sample = recent.note(t + s(2), false);
+        assert_eq!(sample.peak_ao_contact, Some((3.0, 0.4)));
+        assert_eq!(sample.peak_traced, Some(2577.0));
+        // ray tracing off: no traced figure
+        let mut recent = Recent::default();
+        recent.frame(t, &frame(900.0, None), 0, 0);
+        assert_eq!(recent.note(t, false).peak_traced, None);
     }
 
     #[test]

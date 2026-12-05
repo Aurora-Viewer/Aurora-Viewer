@@ -16553,6 +16553,10 @@ parts, against the scene without weather. `--scenes` picks some,
     also counted in `g_effects`;
   - `g_contact`: the sun's contact shadows alone (`AURORA_CONTACT_SHADOWS`),
     also counted in `g_effects`;
+  - `g_traced`: the ray-traced passes alone (their depth layer, the
+    levels' builds, the traced shadows and lights, the indirect light;
+    0 while ray tracing is off), also counted in `g_effects`. Before
+    it, `g_contact` counted them too;
   - `g_soft`: the soft sun shadows alone (`AURORA_SOFT_SHADOWS`, 0 while
     off), also counted in `g_effects`;
   - `g_planar`, `g_probe`, `g_copy`, `g_ssr`: the rest of `g_effects`,
