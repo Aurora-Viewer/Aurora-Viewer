@@ -280,7 +280,9 @@ fn readout_width(text_w: f32) -> f32 {
 
 /// Demo captures (`AURORA_DEMO_BARS`): the menu to open once, at frame 300.
 pub(super) fn demo_open(ctx: &egui::Context, resp: &egui::Response, which: super::demo::Open) {
-    if super::demo::get().open == Some(which) && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) == 300 {
+    // AURORA_DEMO_PLACE_SEARCH=bar|typo opens the place menu too
+    let place_search = which == super::demo::Open::Place && crate::demo::place_search::opens_place_menu();
+    if (super::demo::get().open == Some(which) || place_search) && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) == 300 {
         egui::Popup::open_id(ctx, egui::Popup::default_response_id(resp));
     }
 }
@@ -1489,6 +1491,7 @@ pub(crate) mod tests {
             motd: false,
             grid_help: None,
             classic_bars: false,
+            place_search_inline: false,
             islands: IslandsLook {
                 stretch,
                 rights_text: false,

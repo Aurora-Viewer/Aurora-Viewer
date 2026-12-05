@@ -5054,3 +5054,42 @@ fn rlva_setenv_reset_is_an_unknown_command_like_the_legacy_viewer() {
     assert!(!environment::command_names(true).iter().any(|name| name == "setenv_reset"));
     assert!(!command_list("setenv_;force").split(';').any(|name| name == "setenv_reset"));
 }
+
+#[test]
+fn rlva_the_place_search_greys_and_refuses_what_the_teleports_refuse() {
+    use crate::place_search::Target;
+    use crate::ui::place_search::{Pick, gate_of};
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    for event in crate::demo::events() {
+        world.apply(event);
+    }
+    world.rlva.configure(true);
+    let far = NetCommand::TeleportTo {
+        handle: aurora_net::origin_to_handle(512_000, 512_000),
+        position: glam::Vec3::new(128.0, 128.0, 20.0),
+        look_at: glam::Vec3::X,
+    };
+    let landmark = NetCommand::TeleportLandmark(Uuid::from_u128(9));
+    let lm_pick = Pick::Go(Target::Landmark(Uuid::from_u128(9)));
+    let region_pick = Pick::Go(Target::Region("Faraway".into()));
+    assert!(gate_of(&world).filter(lm_pick.clone()).is_some() && gate_of(&world).filter(region_pick.clone()).is_some());
+    // @tplm: the landmark row greyed, and its teleport refused below it
+    command(&mut world.rlva, A, "@tplm=n");
+    assert!(gate_of(&world).filter(lm_pick.clone()).is_none());
+    assert!(!world.rlva_allows_command(&landmark, Uuid::nil()));
+    assert!(gate_of(&world).filter(region_pick.clone()).is_some());
+    // @tploc: places greyed, Enter only searches, the teleport refused
+    command(&mut world.rlva, A, "@tplm=y,tploc=n");
+    let gate = gate_of(&world);
+    assert!(gate.filter(region_pick.clone()).is_none());
+    assert_eq!(gate.filter(Pick::Lookup("faraway".into())), Some(Pick::Discover("faraway".into())));
+    assert!(!world.rlva_allows_command(&far, Uuid::nil()));
+    assert!(gate.filter(lm_pick.clone()).is_some(), "landmarks follow @tplm alone");
+    // seated under @unsit: nothing goes
+    command(&mut world.rlva, A, "@tploc=y,unsit=n");
+    world.agent.ground_sit = true;
+    let gate = gate_of(&world);
+    assert!(gate.filter(lm_pick).is_none() && gate.filter(region_pick).is_none());
+    assert!(!world.rlva_allows_command(&far, Uuid::nil()) && !world.rlva_allows_command(&landmark, Uuid::nil()));
+    world.agent.ground_sit = false;
+}

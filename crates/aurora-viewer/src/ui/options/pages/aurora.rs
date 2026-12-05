@@ -6,7 +6,7 @@
 
 use super::super::cx::{Cx, F, field};
 use crate::build::MoveHologram;
-use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, Settings, WorldMapStyle};
+use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, PlaceSearchStyle, Settings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::beams::Style as BeamStyle;
 use crate::world::lookat::{Aim, Style};
@@ -237,6 +237,15 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 &[
                     (DestinationsStyle::Aurora, tr!("ui-options-aurora-destinations-aurora"), true),
                     (DestinationsStyle::Legacy, tr!("ui-options-aurora-destinations-classic"), false),
+                ],
+            );
+            cx.wide().choice(
+                tr!("ui-options-aurora-place-search"),
+                tr!("ui-options-aurora-place-search-help"),
+                &field!(place_search_style),
+                &[
+                    (PlaceSearchStyle::Inline, tr!("ui-options-aurora-place-search-inline"), true),
+                    (PlaceSearchStyle::Menu, tr!("ui-options-aurora-place-search-menu"), false),
                 ],
             );
             look(

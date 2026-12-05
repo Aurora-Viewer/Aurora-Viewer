@@ -48,6 +48,10 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     All,
+    /// The Destination Guide, the places of every source and the planet
+    /// (`ui/destinations/aurora.rs`), searched by the same field: Search and
+    /// Destinations in one window (the user's request, 2026-12-03).
+    Discover,
     People,
     Places,
     Events,
@@ -67,8 +71,9 @@ const ASKS_PER_FRAME: usize = 6;
 const DETAILS_W: f32 = 372.0;
 
 impl Kind {
-    const CHIPS: [Kind; 7] = [
+    const CHIPS: [Kind; 8] = [
         Kind::All,
+        Kind::Discover,
         Kind::People,
         Kind::Places,
         Kind::Events,
@@ -93,7 +98,7 @@ impl Kind {
 
     fn tab(self) -> Option<Tab> {
         Some(match self {
-            Kind::All | Kind::Web => return None,
+            Kind::All | Kind::Discover | Kind::Web => return None,
             Kind::People => Tab::People,
             Kind::Places => Tab::Places,
             Kind::Events => Tab::Events,
@@ -114,6 +119,7 @@ impl Kind {
     fn label(self) -> &'static str {
         match self {
             Kind::All => aurora_i18n::tr!("search-aurora-all"),
+            Kind::Discover => aurora_i18n::tr!("toolbar-command-destinations"),
             Kind::People => aurora_i18n::tr!("common-people"),
             Kind::Places => aurora_i18n::tr!("common-places"),
             Kind::Events => aurora_i18n::tr!("search-tab-events"),
@@ -127,6 +133,7 @@ impl Kind {
     fn icon(self) -> &'static str {
         match self {
             Kind::All => "layout-grid-filled",
+            Kind::Discover => "sparkles-filled",
             Kind::People => "user-filled",
             Kind::Places => "map-pin-filled",
             Kind::Events => "calendar-event-filled",
@@ -282,6 +289,29 @@ fn number_field(ui: &mut egui::Ui, label: &str, text: &mut String) -> bool {
 }
 
 impl SearchUi {
+    /// Search on Destinations (the place menu's or Ctrl+J's "Search
+    /// everything", the toolbar's Destinations).
+    pub fn open_discover(&mut self, text: &str) {
+        self.aurora.kind = Kind::Discover;
+        self.aurora.selected = None;
+        if !text.trim().is_empty() {
+            self.aurora.text = text.trim().to_owned();
+        }
+        self.focus = true;
+    }
+
+    /// Search on "All" with a text (the demo).
+    pub fn open_all_on(&mut self, text: &str) {
+        self.aurora.kind = Kind::All;
+        self.aurora.selected = None;
+        self.aurora.text = text.to_owned();
+    }
+
+    /// The Destinations chip is shown.
+    pub fn discover_shown(&self) -> bool {
+        self.aurora.kind == Kind::Discover
+    }
+
     /// The request of a list for Aurora's field and filters. "All" keeps
     /// every category and the current and upcoming events: its line of
     /// filters has the ratings only.
@@ -433,12 +463,15 @@ impl SearchUi {
         pics: &HashMap<Uuid, egui::TextureHandle>,
         settings: &mut SearchSettings,
         web: &WebEnv,
+        discover: Option<&mut crate::ui::destinations::Embedded<'_>>,
         actions: &mut Vec<SearchAction>,
     ) {
         let p = c.p;
         let world = c.world;
         let access = world.agent_access();
         let mut find = false;
+        let mut planet = false;
+        let mut discover = discover;
         // the field
         ui.horizontal(|ui| {
             let hint = if self.aurora.kind == Kind::Land {
@@ -446,12 +479,45 @@ impl SearchUi {
             } else {
                 aurora_i18n::tr!("search-aurora-hint")
             };
-            let field = widgets::clearable_search_box(ui, p, &mut self.aurora.text, hint, ui.available_width());
+            // Discover, beside the field: the guide's planet
+            let discover_w = 118.0;
+            let field = widgets::clearable_search_box(
+                ui,
+                p,
+                &mut self.aurora.text,
+                hint,
+                (ui.available_width() - discover_w - 8.0).max(120.0),
+            );
             if std::mem::take(&mut self.focus) {
                 field.request_focus();
             }
             find |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let on = self.aurora.kind == Kind::Discover
+                && discover
+                    .as_ref()
+                    .is_some_and(|d| d.ui.aurora.page == crate::ui::destinations::aurora::Page::Planet);
+            let kind = if on { ActionKind::Primary } else { ActionKind::Flat };
+            if widgets::action_button(
+                ui,
+                p,
+                "planet",
+                aurora_i18n::tr!("planet-discover"),
+                kind,
+                Vec2::new(discover_w, 28.0),
+            )
+            .on_hover_text(aurora_i18n::tr!("planet-discover-tip"))
+            .clicked()
+            {
+                planet = true;
+            }
         });
+        if planet {
+            self.aurora.kind = Kind::Discover;
+            self.aurora.selected = None;
+            if let Some(d) = discover.as_mut() {
+                d.ui.aurora.show_planet();
+            }
+        }
         ui.add_space(6.0);
         // Counts and translated labels can exceed the minimum width. Wrap
         // whole chips, including Web, so every directory stays reachable.
@@ -486,6 +552,30 @@ impl SearchUi {
                 self.aurora.web_query = self.aurora.text.trim().to_owned();
             }
             actions.extend(self.aurora_search(settings, true).into_iter().map(SearchAction::Find));
+        }
+        // Destinations: the guide's own window, searched by this field
+        if self.aurora.kind == Kind::Discover {
+            ui.add_space(4.0);
+            widgets::divider(ui, p);
+            let text = self.aurora.text.clone();
+            match discover {
+                Some(d) => {
+                    let mut body = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(ui.cursor().min, ui.max_rect().max)));
+                    d.action = d.ui.aurora.embedded(&mut body, p, &mut d.ui.guide, &d.env, &text);
+                    ui.allocate_rect(body.min_rect(), Sense::hover());
+                }
+                None => {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(aurora_i18n::tr!("destinations-unavailable"))
+                                .size(12.5)
+                                .color(p.muted),
+                        )
+                    });
+                }
+            }
+            return;
         }
         if self.aurora.kind != Kind::Web {
             ui.add_space(6.0);
@@ -683,7 +773,7 @@ impl SearchUi {
                             find = true;
                         }
                     }
-                    Kind::All | Kind::Web => {}
+                    Kind::All | Kind::Discover | Kind::Web => {}
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -756,6 +846,7 @@ impl SearchUi {
         let kind = self.aurora.kind;
         let mut asks = 0;
         let mut goto = None;
+        let mut goto_discover = false;
         egui::ScrollArea::vertical()
             .id_salt(("aurora-search-rows", kind as usize))
             .auto_shrink([false, false])
@@ -769,6 +860,15 @@ impl SearchUi {
                     });
                 };
                 if kind == Kind::All {
+                    // the places of every source first: the best match,
+                    // the places visited lately, the landmarks, the regions
+                    // and the guide (the one place search, at once)
+                    let text = self.aurora.text.clone();
+                    match crate::ui::place_search::all_sections(ui, p, &text) {
+                        Some(crate::ui::place_search::Pick::Discover(_)) => goto_discover = true,
+                        Some(pick) => crate::ui::place_search::request(ui.ctx(), pick),
+                        None => {}
+                    }
                     let mut any = false;
                     for tab in SECTIONS {
                         let Some(list) = world.search.list(tab).filter(|_| self.aurora_shows(tab)) else {
@@ -849,6 +949,10 @@ impl SearchUi {
                     ui.add_space(8.0);
                 }
             });
+        if goto_discover {
+            self.aurora.kind = Kind::Discover;
+            self.aurora.selected = None;
+        }
         if let Some(kind) = goto {
             self.aurora.kind = kind;
             self.aurora.selected = None;

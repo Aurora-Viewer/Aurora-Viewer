@@ -164,6 +164,8 @@ fn a_landmark_waits_for_the_places_region() {
         history: &history,
         access: ADULT,
         here,
+        map: None,
+        me: None,
     };
     let upper = place.region.to_uppercase();
     assert!(here(&env(Some(&upper)), place));
