@@ -18,6 +18,12 @@
 //! thread's stack goes to the crash session, so a session closed now is
 //! reported as "GPU not responding" and the next start offers the safe
 //! graphics. When frames come again the box goes away by itself.
+//! The notice counts only the time outside the render thread's setup
+//! (`Renderer::stalled_outside_setup`): NVIDIA's DLSS start after a driver
+//! update rebuilds its cache for seconds in one frame, on a card that
+//! answers, and showed this notice on a tester's PC. The records count the
+//! whole hold, naming the setup in it ([`setup_note`]): a viewer closed
+//! during a setup that hangs offers the safe graphics at the next start.
 //! The Legacy Viewer has no such notice: its LLWatchdog
 //! (indra/llcommon/llwatchdog.cpp) ends a viewer whose main loop stops,
 //! which only happens here if the main thread itself is stuck.
@@ -124,18 +130,22 @@ impl App {
             }
             return;
         }
-        match renderer.stalled_for() {
+        match renderer.stalled_outside_setup() {
             Some(stalled) => {
+                // the whole hold, setup included, is how long the window
+                // has gone without a frame
+                let held = renderer.stalled_for().unwrap_or(stalled);
                 if !stall.noted && stalled >= NOTICE_AFTER {
                     stall.noted = true;
                     log::warn!(
-                        "the graphics card has not finished a frame for {} s: notice shown",
+                        "the graphics card has not finished a frame for {} s ({} s outside setup): notice shown",
+                        held.as_secs(),
                         stalled.as_secs()
                     );
-                    crate::crash::gpu_stalled(stalled.as_secs());
+                    crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref());
                 }
                 if notice_due(stalled, stall.notice.is_some(), stall.waited_at, now) {
-                    let (title, body) = text(stalled.as_secs());
+                    let (title, body) = text(held.as_secs());
                     stall.notice = show(title, body, true);
                 }
             }
@@ -234,6 +244,15 @@ fn show(title: String, body: String, ask: bool) -> Option<Notice> {
             None
         }
     }
+}
+
+/// The render thread's setup inside the frame held now, for the stall's
+/// records (`gpu-stall.txt`'s second line), or `None` without any.
+pub(super) fn setup_note(renderer: &aurora_render::Renderer) -> Option<String> {
+    renderer.stall_setup().map(|(setup, running)| match running {
+        Some(what) => format!("{} s of it, {what} still running", setup.as_secs()),
+        None => format!("{} s of it, all over", setup.as_secs()),
+    })
 }
 
 /// The GPU answered again: the box closes as if "keep waiting" was chosen.

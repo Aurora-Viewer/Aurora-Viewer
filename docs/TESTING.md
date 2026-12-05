@@ -7393,6 +7393,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_UPDATE_NOTICE=1\|ready` | The notice of a new version in the world, or of one downloaded |
 | `AURORA_DEMO_GPU_DRIVER=old\|old-linux\|aged` | Out of date graphics driver warning on the login screen |
 | `AURORA_DEMO_GPU_STALL=<frame>[:<seconds>]` | The render thread holds a frame as a graphics card that stopped answering would |
+| `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
 | `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
@@ -10303,6 +10304,27 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `AURORA_FPS_LIMIT=60`, frame 600 comes about 10 s after the start.
   The window's close button during the stall closes at once (the exit
   prompt cannot be drawn).
+- **`AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: the
+  render thread holds that frame (30 s by default) inside its setup
+  (`setup_work.rs`), as NVIDIA's DLSS start does for about 13 s on the
+  first start after a driver update, while it rebuilds its cache. The log
+  says `AURORA_DEMO_GPU_SETUP: frame <n> held <s> in setup`, then after 2 s
+  `the render thread has held a frame for …, … of it in a demo setup
+  (AURORA_DEMO_GPU_SETUP): frames wait`; the image stays as it was, the
+  window keeps answering, and **no** "the graphics card is not responding"
+  box shows, nor any `notice shown` line. Closing meanwhile is still a
+  stall for the records, as a setup may hang: the crash session holds
+  `gpu-stall.txt`, its second line `In setup: <s> s of it, a demo setup
+  (AURORA_DEMO_GPU_SETUP) still running`, and the next start offers the
+  safe graphics. When the frame ends, `the graphics card finished its
+  frame again: drawing resumes`. Setup past 60 s counts as a stall again
+  (`SETUP_CAP`): with `AURORA_DEMO_GPU_SETUP=300:70` the box shows about
+  66 s in. Compare `AURORA_DEMO_GPU_STALL=300:15`, which shows the box at
+  6 s. The real setups counted (`dlss.rs`) are DLSS's start and its
+  feature's creation; on Windows each feature's first evaluate, where
+  Streamline makes it, and frame generation's first present; on Linux
+  frame generation's presenter and each feature's first generated frame.
+  The log line `DLSS: start took … ms` gives the start's time.
 - **`AURORA_DEMO_GPU_RESTART_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#4508): after the simulated loss, the first start
   of the new renderer fails with the panic wgpu gives on a device lost

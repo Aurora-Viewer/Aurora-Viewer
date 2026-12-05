@@ -219,15 +219,26 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
-    if let Some(seconds) = text("gpu-stall.txt").lines().next().and_then(|line| {
+    let stall_text = text("gpu-stall.txt");
+    if let Some(seconds) = stall_text.lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
             .parse::<u64>()
             .ok()
     }) {
+        // the render thread's setup inside the hold (DLSS's start after a
+        // driver update), from the header's second line; plain words only,
+        // the session folder being local data and the summary published
+        let setup = stall_text
+            .lines()
+            .nth(1)
+            .and_then(|line| line.strip_prefix("In setup: "))
+            .filter(|setup| setup.len() <= 120 && setup.chars().all(|c| c.is_ascii_alphanumeric() || " ',()_.-".contains(c)))
+            .map(|setup| format!("; the render thread's setup: {setup}"))
+            .unwrap_or_default();
         rows.push((
             "GPU not responding",
-            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering"),
+            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}"),
         ));
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
@@ -1979,6 +1990,26 @@ mod tests {
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stall_names_the_render_threads_setup_in_it_in_plain_words_only() {
+        let (dir, record) = session();
+        let stall = |setup: Option<&str>| {
+            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup)).unwrap();
+            build_at(&record, &dir, None).body
+        };
+        let body = stall(Some("7 s of it, DLSS's start still running"));
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering; the render thread's setup: 7 s of it, DLSS's start still running |"),
+            "{body}"
+        );
+        let body = stall(None);
+        assert!(body.contains("the window still answering |") && !body.contains("setup:"), "{body}");
+        // the session folder is local data: no markup reaches the summary
+        let body = stall(Some("[x](https://example.com) | `y`"));
+        assert!(body.contains("the window still answering |") && !body.contains("example"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
