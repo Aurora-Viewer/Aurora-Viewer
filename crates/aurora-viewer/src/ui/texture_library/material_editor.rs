@@ -357,19 +357,8 @@ impl Editor {
                                 .map(|(name, _)| name.clone())
                                 .or_else(|| {
                                     map.map(|id| {
-                                        world
-                                            .inventory
-                                            .items
-                                            .values()
-                                            .find(|it| it.asset_id == id)
-                                            .map(|it| it.name.clone())
-                                            .unwrap_or_else(|| {
-                                                if copy_uuid {
-                                                    id.to_string()
-                                                } else {
-                                                    aurora_i18n::tr!("resource-preview-map-protected").into()
-                                                }
-                                            })
+                                        rules::asset_label(&world.inventory, id, god)
+                                            .unwrap_or_else(|| aurora_i18n::tr!("resource-preview-map-protected").into())
                                     })
                                 })
                                 .unwrap_or_else(|| aurora_i18n::tr!("import-no-map").into()),
