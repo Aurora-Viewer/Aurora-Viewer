@@ -78,6 +78,7 @@ mod gpu_load;
 mod graphics_presets;
 mod grid_status;
 mod grids;
+mod group_spam;
 mod high_contrast;
 mod hover_tips;
 mod ik_edit;

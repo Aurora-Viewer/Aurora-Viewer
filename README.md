@@ -1154,6 +1154,16 @@ The inventory's right-click menu offers "Move to…" for a folder, an item or a
 multiple selection. Type a name in the window's filter, choose the
 destination folder then confirm with Move.
 
+### Group spam filter
+
+A group message that links to a region (a SLURL, a map or teleport link)
+is treated as spam while the filter is on for its group: it is hidden in
+the group's chat and notifies nothing (no sound, toast, flash or unread
+count), and it does not open a closed group chat. Turning the filter off
+shows the hidden messages again. Preferences › Chat › Groups and blocking ›
+Group spam filter switches it for every group (off by default); the **⋯**
+menu of a group chat switches it for that group alone.
+
 ### Reporting a bug during the alpha
 
 The bug icon in the top bar, the Help menu, the login screen and the "Send a
