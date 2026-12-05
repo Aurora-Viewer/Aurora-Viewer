@@ -21719,6 +21719,8 @@ impl App {
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise
                 self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
+                // no request above the account's content access (#5835)
+                self.chat_ui.gifs.access = self.world.agent_access();
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
                 let volume = self.media_volume();
                 self.chat_ui.previews.web = self.chat_ui.previews.playing().then(|| ui::chat::previews::WebEnv {
