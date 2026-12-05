@@ -10320,9 +10320,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   offer. No download and no file replacement. Login
   is inert and the login preferences stay intact.
   After "Skip this version" or "Later", the "Check for
-  updates" button of the Version panel reopens the offer. The `ignored` mode
+  updates" button of the login screen's footer, bottom right beside Quit,
+  reopens the offer. The `ignored` mode
   starts directly with the dialog closed to try this flow.
-  In a small window, the button stays reachable at the top right.
+  In a small window, the button stays in the footer, the version just above
+  it.
   `AURORA_DEMO_UPDATE_MAINTENANCE=cache|settings|both` shows the forced effects;
   when absent, the dialog announces the usual preservation and migrations.
 - **`AURORA_PACKAGED=1`**: set by a distribution package's launcher, whose

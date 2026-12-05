@@ -741,7 +741,8 @@ pub fn show(
         && card_rect.is_positive()
         && super::chrome::sidebar(&ctx, p, icons, info, card_rect, width, screen.bottom() - 92.0)
     {
-        action = LoginAction::CheckUpdates;
+        // "All news": the whole list, in the news dialog
+        form.show_info = true;
     }
     let chrome_action = super::chrome::footer(&ctx, p, icons, info, layout.sidebar.is_some(), form);
     if !matches!(chrome_action, LoginAction::None) {
@@ -1932,18 +1933,27 @@ mod tests {
                 "GitHub",
                 aurora_i18n::tr!("ui-login-website"),
                 aurora_i18n::tr!("ui-login-join-the-community"),
-                aurora_i18n::tr!("ui-login-version"),
                 aurora_i18n::tr!("ui-login-news"),
+                aurora_i18n::tr!("login-news-all"),
+                aurora_i18n::tr!("update-check"),
                 crate::ui::login::client_tagline(),
             ] {
                 assert!(text_rect(&output, label).is_some(), "missing {label}");
             }
             let area = |id| ctx.memory(|m| m.area_rect(egui::Id::unique(id))).expect("login area");
-            let version = area("login_version");
+            let news = area("login_news");
             for id in ["login_settings", "login_accessibility"] {
-                assert!(area(id).bottom() < version.top(), "{size:?}: {id} overlaps version");
+                assert!(area(id).bottom() < news.top(), "{size:?}: {id} overlaps the news");
             }
-            assert!(version.bottom() < area("login_news").top());
+            // the version and its update state sit in the footer, beside or
+            // just above Check for updates and Quit, under the news
+            let (buttons, version) = (area("login_quit"), area("login_footer_version"));
+            assert!(
+                news.bottom() < version.top().min(buttons.top()),
+                "{size:?}: the news reach the footer"
+            );
+            assert!(!version.intersects(buttons), "{size:?}: the version covers the buttons");
+            assert!(version.bottom() <= buttons.bottom() + 0.5);
             let alpha = text_rect(&output, "synthetic-alpha").expect("first card");
             let beta = text_rect(&output, "synthetic-beta").expect("second card");
             spacing.push(beta.left() - alpha.left());

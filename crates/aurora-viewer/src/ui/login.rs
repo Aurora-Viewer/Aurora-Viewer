@@ -19,7 +19,7 @@
 //! their blur needs a world behind, the aurora is soft enough without it.
 
 use super::icons::Icons;
-use super::news::{LoginInfo, VersionState};
+use super::news::LoginInfo;
 use super::widgets::{self, ActionKind};
 use crate::settings::{GridChoice, Settings};
 use crate::theme::Palette;
@@ -664,66 +664,118 @@ fn glass_card<R>(
     response
 }
 
-fn version_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo) -> bool {
-    let mut check_updates = false;
-    card(ui, p, 16, false, |ui| {
-        ui.set_width(ui.available_width());
-        widgets::section_header(ui, p, "tag-filled", aurora_i18n::tr!("ui-login-version"));
-        let current = aurora_version::version();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(aurora_i18n::tr!("ui-login-installed")).size(12.5).color(p.muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // a beta's long number elides beside a longer translated label
-                ui.add(egui::Label::new(RichText::new(format!("v{current}")).size(13.0).strong().color(p.ink)).truncate());
-            });
-        });
-        ui.add_space(2.0);
-        let (icon, text, col) = match &info.version {
-            VersionState::UpToDate => ("circle-check-filled", aurora_i18n::tr!("ui-login-up-to-date").to_owned(), p.success),
-            VersionState::Available { version, .. } => (
-                "sparkles-filled",
-                aurora_i18n::tr!("status-v-version-available", version = version.to_string()),
-                p.amber,
-            ),
-            VersionState::Checking => ("refresh", aurora_i18n::tr!("ui-login-checking").to_owned(), p.muted),
-            VersionState::Failed => ("refresh", aurora_i18n::tr!("ui-login-unable-to-check").to_owned(), p.muted),
-            VersionState::NotConfigured => (
-                "circle-check-filled",
-                aurora_i18n::tr!("ui-login-development-version").to_owned(),
-                p.muted,
-            ),
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(aurora_i18n::tr!("ui-login-latest")).size(12.5).color(p.muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(text).size(12.5).color(col));
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                img(ui, icons, icon, r, col);
-            });
-        });
-        if info.can_check_updates {
-            ui.add_space(8.0);
-            check_updates =
-                super::widgets::flat_button_sized(ui, p, aurora_i18n::tr!("update-check"), Vec2::new(ui.available_width(), 30.0))
-                    .on_hover_text(aurora_i18n::tr!("update-check-hint"))
-                    .clicked();
-        }
-        if let VersionState::Available { url, .. } = &info.version
-            && !url.is_empty()
-        {
-            ui.add_space(8.0);
-            let size = Vec2::new(ui.available_width(), 30.0);
-            let label = aurora_i18n::tr!("ui-login-download-update");
-            if widgets::action_button(ui, p, "download-filled", label, ActionKind::Primary, size).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-            }
-        }
-    });
-    check_updates
-}
-
 /// Side of the mark after the title of a news that opens a link.
 const LINK_MARK: f32 = 13.0;
+
+/// Most news the feed beside the cards shows: "All news" opens the rest.
+const FEED_ITEMS: usize = 3;
+
+/// A text of the news feed, wrapped to `width` on at most `rows` rows, the
+/// last one cut with an ellipsis.
+fn feed_text(ui: &egui::Ui, text: RichText, width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let job = egui::WidgetText::from(text).into_layout_job(ui.style(), egui::TextStyle::Body.into(), egui::Align::Min);
+    let mut job = std::sync::Arc::unwrap_or_clone(job);
+    job.wrap = egui::text::TextWrapping {
+        max_width: width.max(1.0),
+        max_rows: rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
+
+/// The news beside the account cards, as a light feed standing on the sky
+/// rather than a card (the human's choice, 2026-12-05): a header, then the
+/// newest news, each behind a thin line (the newest in the brand colour)
+/// with its date, its title and the start of its summary, as many as
+/// `height` holds and at most `FEED_ITEMS`; then "All news", which opens
+/// them all with their whole summaries (`news_panel`, in a dialog). Returns
+/// true when "All news" was clicked.
+fn news_feed(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, height: f32) -> bool {
+    const INDENT: f32 = 12.0;
+    const GAP: f32 = 14.0;
+    const ALL_HEIGHT: f32 = 22.0;
+    let top = ui.cursor().top();
+    let width = ui.available_width();
+    widgets::section_header(ui, p, "article-filled", aurora_i18n::tr!("ui-login-news"));
+    let spacing = ui.spacing().item_spacing.y;
+    let limit = top + height - ALL_HEIGHT - GAP;
+    for (i, n) in info.news.iter().take(FEED_ITEMS).enumerate() {
+        let has_url = !n.url.is_empty();
+        let room = (width - INDENT - if has_url { LINK_MARK + 4.0 } else { 0.0 }).max(1.0);
+        let date = (!n.date.is_empty()).then(|| feed_text(ui, RichText::new(&n.date).size(11.0).color(p.muted_dim), room, 1));
+        let title = feed_text(ui, RichText::new(&n.title).size(14.0).strong().color(p.ink), room, 2);
+        let summary =
+            (!n.summary.is_empty()).then(|| feed_text(ui, RichText::new(&n.summary).size(12.5).color(p.muted), width - INDENT, 2));
+        let item = date.as_ref().map_or(0.0, |g| g.size().y + 2.0) + title.size().y + summary.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+        // the first news always shows; the others only whole
+        if i > 0 && ui.cursor().top() + item > limit {
+            break;
+        }
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, item), if has_url { Sense::click() } else { Sense::hover() });
+        let hovered = has_url && response.hovered();
+        let line = match (i, hovered) {
+            (_, true) => p.violet_light,
+            (0, false) => p.violet,
+            _ => p.muted_dim.gamma_multiply(0.6),
+        };
+        ui.painter().vline(rect.left() + 1.0, rect.y_range(), egui::Stroke::new(2.0, line));
+        let left = rect.left() + INDENT;
+        let mut y = rect.top();
+        if let Some(date) = date {
+            y += date.size().y + 2.0;
+            ui.painter().galley(egui::pos2(left, rect.top()), date, p.muted_dim);
+        }
+        if has_url {
+            let first_row = title.rows.first().map_or(title.size().y, |row| row.rect().height());
+            let mark = egui::Rect::from_min_size(
+                egui::pos2(left + title.size().x + 4.0, y + (first_row - LINK_MARK) / 2.0),
+                Vec2::splat(LINK_MARK),
+            );
+            img(ui, icons, "external-link-filled", mark, if hovered { p.ink } else { p.muted });
+        }
+        let title_height = title.size().y;
+        ui.painter().galley(egui::pos2(left, y), title, p.ink);
+        if let Some(summary) = summary {
+            ui.painter().galley(egui::pos2(left, y + title_height + 2.0), summary, p.muted);
+        }
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if has_url && response.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&n.url));
+        }
+        ui.add_space((GAP - spacing).max(0.0));
+    }
+    if info.news.is_empty() {
+        return false;
+    }
+    let text = feed_text(
+        ui,
+        RichText::new(aurora_i18n::tr!("login-news-all")).size(12.5).color(p.violet_pale),
+        width - LINK_MARK - 4.0,
+        1,
+    );
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ALL_HEIGHT), Sense::click());
+    let color = if response.hovered() { p.ink } else { p.violet_pale };
+    let at = widgets::row_text_origin(ui.painter(), &text, rect.left() + INDENT, rect.center().y);
+    let text_width = text.size().x;
+    ui.painter().galley(at, text, color);
+    img(
+        ui,
+        icons,
+        "chevron-right",
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + INDENT + text_width + 4.0 + LINK_MARK / 2.0, rect.center().y),
+            Vec2::splat(LINK_MARK),
+        ),
+        color,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
+}
 
 /// News card, `height` tall whatever the number of news (the list scrolls).
 fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, height: f32) {
@@ -1143,24 +1195,9 @@ pub fn show(
             .rect;
         });
 
-    // ---- version + news (right)
-    if wide {
-        if chrome::sidebar(&ctx, p, icons, info, login_card, 330.0, lowest) {
-            action = LoginAction::CheckUpdates;
-        }
-    } else if info.can_check_updates {
-        egui::Area::new(egui::Id::unique("login_check_updates"))
-            // left of the accessibility button and the preferences cogwheel
-            // of `chrome::footer`
-            .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-101.0, 20.0))
-            .show(&ctx, |ui| {
-                if super::widgets::flat_button_sized(ui, p, aurora_i18n::tr!("update-check"), Vec2::new(190.0, 30.0))
-                    .on_hover_text(aurora_i18n::tr!("update-check-hint"))
-                    .clicked()
-                {
-                    action = LoginAction::CheckUpdates;
-                }
-            });
+    // ---- news (right); the version and Check for updates are in the footer
+    if wide && chrome::sidebar(&ctx, p, icons, info, login_card, 330.0, lowest) {
+        form.show_info = true;
     }
 
     let chrome_action = chrome::footer(&ctx, p, icons, info, wide, form);
@@ -1605,9 +1642,8 @@ mod tests {
                 "{size:?}: login card {block:?} over the buttons {quit:?}"
             );
             assert!(news.bottom() <= quit.top(), "{size:?}: news {news:?} over the buttons {quit:?}");
-            // the news keep the height of the login card, on its line (their
-            // frame is drawn around the same height: two pixels more)
-            assert!((news.bottom() - block.bottom()).abs() <= 2.5, "{size:?}: {news:?} / {block:?}");
+            // the news feed ends with its news, never below the login card
+            assert!(news.bottom() <= block.bottom() + 0.5, "{size:?}: {news:?} / {block:?}");
             if room {
                 let middle = size.y / 2.0 + CENTER_OFFSET;
                 assert!(
@@ -1624,7 +1660,7 @@ mod tests {
     }
 
     /// The cogwheel opens the preferences before login, from the top right
-    /// corner, beside the narrow window's update button without covering it.
+    /// corner, clear of the news and of the footer.
     #[test]
     fn the_cogwheel_asks_for_the_preferences_from_the_top_right_corner() {
         let p = crate::theme::Theme::default().palette();
@@ -1656,7 +1692,7 @@ mod tests {
                 cog.right() <= size.x - 20.0 && cog.right() >= size.x - 30.0 && cog.top() <= 25.0,
                 "{size:?}: top right corner ({cog:?})"
             );
-            for other in ["login_check_updates", "login_news", "login_version", "login_area"] {
+            for other in ["login_news", "login_footer_version", "login_quit", "login_area"] {
                 if let Some(r) = rect(other) {
                     assert!(!r.intersects(cog), "{size:?}: {other} {r:?} under the cogwheel {cog:?}");
                 }
@@ -1687,7 +1723,7 @@ mod tests {
                 "{size:?}: left of the cogwheel ({access:?}, {cog:?})"
             );
             assert_eq!(access.size(), cog.size(), "{size:?}: the cogwheel's size");
-            for other in ["login_check_updates", "login_news", "login_version", "login_area"] {
+            for other in ["login_news", "login_footer_version", "login_quit", "login_area"] {
                 if let Some(r) = rect(other) {
                     assert!(
                         !r.intersects(access),
@@ -1837,44 +1873,5 @@ mod tests {
             ("synthetic.resident", "synthetic-input")
         );
         assert!(settings.remember_password);
-    }
-    /// The two lights of a login card spill around it and fade out on their
-    /// own: clipped to the sidebar's column, they ended in a straight edge
-    /// above the Version card.
-    #[test]
-    fn the_cards_light_spill_is_not_cut_at_the_sidebar_column() {
-        let ctx = egui::Context::default();
-        let mut settings = Settings::default();
-        let mut form = LoginForm::default();
-        let p = crate::theme::Theme::default().palette();
-        let icons = Icons::default();
-        let info = LoginInfo::preview_release("0.3.0");
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(2006.0, 1106.0));
-        let mut output = None;
-        for _ in 0..3 {
-            output = Some(test_output(ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| {
-                    show(ui, &p, &icons, None, &mut settings, &mut form, &info, None);
-                },
-            )));
-        }
-        let output = output.expect("three frames");
-        // the lights: wider than the sidebar, reaching above its top
-        let lights: Vec<_> = output
-            .shapes
-            .iter()
-            .filter(|s| {
-                let b = s.shape.visual_bounding_rect();
-                b.left() < screen.right() - 400.0 && b.right() > screen.right() && b.top() < 0.0 && b.width() < screen.width()
-            })
-            .collect();
-        assert!(!lights.is_empty(), "the Version card's lights");
-        for light in lights {
-            assert_eq!(light.clip_rect, screen, "a card's light is clipped short of the screen");
-        }
     }
 }
