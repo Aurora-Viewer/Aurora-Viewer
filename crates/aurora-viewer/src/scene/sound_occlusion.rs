@@ -5,14 +5,29 @@
 //! keeps.
 //!
 //! About ten times a second, for each world sound playing at a place
-//! (`SoundManager::audible`), three rays go from the listener (the camera,
-//! as for the panning) to the source and to two points 30 cm to either side
-//! of it. What a ray crosses is counted in layers: an object it crosses once
-//! or twice (a wall, the box the source sits in) is one layer, three or four
-//! times two, and so on; the terrain (a hill) is one more. A ray's occlusion
-//! is its layers over two, at most 1; the sound's is the mean of its rays:
-//! 0.5 behind one wall, 1 behind two, in between past an edge. The mixer
-//! turns it into a low-pass and a gain cut (`aurora_audio`, `WorldVoice`).
+//! (`SoundManager::audible`), [`RAYS`] rays go from the listener (the
+//! camera, as for the panning) to the source: the straight one, and six
+//! that bend on a ring around its middle, as wide as the first Fresnel zone
+//! of a middle frequency ([`WAVELENGTH`]: the region the sound that reaches
+//! the ear goes through). What a ray crosses is counted in layers: an
+//! object it crosses once or twice (a wall, the box the source sits in) is
+//! one layer, three or four times two, and so on; the terrain (a hill) is
+//! one more. A ray's occlusion is its layers over two, at most 1; the
+//! sound's is the mean of its rays: 0.5 behind one wall, 1 behind two, in
+//! between past an edge. An object smaller than the zone (a post, a chair,
+//! a sign, someone's table) stands in the way of only some of the rays,
+//! and the sound bends around it: muffled a little, or not at all.
+//!
+//! Sound also goes around through openings: for a muffled sound within
+//! [`DETOUR_RANGE`], rays near the horizon leave the listener and the
+//! source ([`PROBE_AZIMUTHS`], turned at each measure, remembered for
+//! [`OPENING_MEMORY`]) and find the openings of the rooms they are in (a
+//! ray that goes on much farther than its neighbours, which met a wall: a
+//! doorway, a window). A way from the listener to the source through one
+//! opening or two that crosses nothing muffles as much as it bends
+//! ([`DETOUR_BASE`], [`DETOUR_PER_RADIAN`]), less than a wall: the sound of
+//! the street comes in through the open door. The sound takes the smaller
+//! of the two.
 //!
 //! What blocks: the faces the scene draws (opaque, masked or blended; a face
 //! at alpha 0 gets no draw record) of objects that are neither avatars, nor
@@ -20,9 +35,10 @@
 //! sound.
 //!
 //! The main thread only gathers: one pass over the pick index's spheres for
-//! the objects near the rays (`PickIndex::segment_candidates`), the
-//! transform and the shared geometry (`Arc`) of those, and the terrain under
-//! the centre rays. The triangles are tested by a background job, the large
+//! the objects near the rays (`PickIndex::segment_candidates`), and while a
+//! sound looks for a way around, those around the listener
+//! (`PickIndex::sphere_candidates`), the transform and the shared geometry
+//! (`Arc`) of those, and the terrain under the centre rays. The triangles are tested by a background job, the large
 //! faces of meshes through their hierarchies (pick_accel.rs); its answer
 //! comes back a frame or more later and goes to the mixer
 //! (`AudioEngine::world_occlusion`), which glides to it.
@@ -37,9 +53,16 @@ use std::time::Duration;
 
 /// Time between two measures.
 const PERIOD: Duration = Duration::from_millis(100);
-/// Rays per sound, and how far beside the source the side ones end (m).
-const RAYS: usize = 3;
-const SIDE: f32 = 0.3;
+/// Rays per sound: the straight one and a ring of six around it.
+const RAYS: usize = 7;
+/// The wavelength (m, about 700 Hz) whose first Fresnel zone the ring
+/// spans: half the root of wavelength times distance at the middle, within
+/// these bounds (m).
+const WAVELENGTH: f32 = 0.5;
+const ZONE: (f32, f32) = (0.3, 2.0);
+/// The ring is flatter, at most this high (m): floors and ceilings reflect
+/// the sound along them rather than stop it.
+const ZONE_HIGH: f32 = 0.6;
 /// Length of each end of a ray where nothing counts (m): the surface the
 /// source stands on, the camera grazing a wall.
 const END_GAP: f32 = 0.15;
@@ -54,6 +77,43 @@ const TERRAIN_MARGIN: f32 = 0.3;
 const TERRAIN_SAMPLES: usize = 128;
 /// Sounds measured at most (one bit each in the candidates' masks).
 const MAX_SOUNDS: usize = 64;
+/// A sound this muffled by the straight way (its last measure), within
+/// this distance of the listener (m), looks for a way around; at most this
+/// many, the nearest.
+const DETOUR_FROM: f32 = 0.15;
+const DETOUR_RANGE: f32 = 12.0;
+const MAX_DETOURS: usize = 6;
+/// How far the openings are looked for from the listener and from a
+/// source (m): every way around stays within [`POOL_RANGE`] of the
+/// listener, the objects gathered (at least [`POOL_MIN_RADIUS`] m, at most
+/// [`MAX_POOL`], those that look largest).
+const PROBE_RANGE: f32 = 12.0;
+const SOURCE_PROBE_RANGE: f32 = 8.0;
+const POOL_RANGE: f32 = 20.0;
+const POOL_MIN_RADIUS: f32 = 0.3;
+const MAX_POOL: usize = 200;
+/// The probes: this many directions round the horizon, at these heights
+/// (the sine: a doorway, a window), turned by a golden angle each measure.
+const PROBE_AZIMUTHS: usize = 12;
+const PROBE_HEIGHTS: [f32; 2] = [0.0, 0.2];
+const GOLDEN: f32 = 2.399_963;
+/// A probe that goes on this many times farther than a neighbour that met
+/// a wall (and this much, m), within [`OPENING_WALL`] m, went through an
+/// opening; the way goes through it this far past that wall (m).
+const OPENING_RATIO: f32 = 1.5;
+const OPENING_GAP: f32 = 1.0;
+const OPENING_WALL: f32 = 8.0;
+const OPENING_PAST: f32 = 0.3;
+/// Openings are remembered this long, at most this many per place, one per
+/// this distance (m).
+const OPENING_MEMORY: Duration = Duration::from_millis(1500);
+const MAX_OPENINGS: usize = 8;
+const OPENING_APART: f32 = 0.4;
+/// The occlusion of a way around: this much, and this much more per radian
+/// it bends, at most [`DETOUR_MAX`] (one wall: 0.5).
+const DETOUR_BASE: f32 = 0.1;
+const DETOUR_PER_RADIAN: f32 = 0.2;
+const DETOUR_MAX: f32 = 0.45;
 /// A sound an object starts again within this long starts at the
 /// occlusion it last had.
 const EMITTER_MEMORY: Duration = Duration::from_secs(10);
@@ -93,33 +153,58 @@ pub(super) struct Surface {
 /// An object that may block some of the rays.
 struct Blocker {
     surface: Surface,
-    /// The sounds whose rays come near it (bits of `Request::sounds`).
+    /// Its bounding sphere in render space.
+    center: Vec3,
+    radius: f32,
+    /// The sounds whose straight rays come near it (bits of
+    /// `Request::sounds`).
     sounds: u64,
+    /// The sounds its linkset plays: it never blocks them.
+    own: u64,
 }
 
 struct SoundRays {
     voice: u64,
     emitter: Uuid,
     from: Vec3,
-    to: [Vec3; RAYS],
+    to: Vec3,
+    /// Where each ray bends ([`bends`]): the straight one at the middle.
+    bends: [Vec3; RAYS],
     /// The terrain rises above the centre ray.
     terrain: bool,
+    /// A way around is looked for, with the source's openings remembered.
+    detour: Option<Vec<Vec3>>,
 }
 
 /// What the job needs, gathered by the main thread.
 struct Request {
     sounds: Vec<SoundRays>,
     blockers: Vec<Blocker>,
+    /// The listener's openings remembered, and the probes' directions of
+    /// this measure (none: no sound looks for a way around).
+    openings: Vec<Vec3>,
+    probes: Vec<Vec3>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Answer {
     voice: u64,
     emitter: Uuid,
     /// 0 clear .. 1.
     amount: f32,
+    /// That of the straight way alone.
+    direct: f32,
     /// Mean layers of the rays (log).
     layers: f32,
+    /// The openings found round the source.
+    openings: Vec<Vec3>,
+}
+
+/// What a measure found.
+struct Measured {
+    answers: Vec<Answer>,
+    /// The openings found round the listener.
+    openings: Vec<Vec3>,
 }
 
 /// What a measure cost (profile).
@@ -137,13 +222,21 @@ struct Stats {
 
 /// The occlusion of the playing sounds, held by the scene.
 pub struct SoundOcclusion {
-    tx: Sender<(Vec<Answer>, Duration)>,
-    rx: Receiver<(Vec<Answer>, Duration)>,
+    tx: Sender<(Measured, Duration)>,
+    rx: Receiver<(Measured, Duration)>,
     /// A measure is in the job.
     waiting: bool,
     next: Option<Instant>,
     /// The amount last sent to the mixer, per voice.
     sent: HashMap<u64, f32>,
+    /// The straight way's amount of the last measure, per voice.
+    direct: HashMap<u64, f32>,
+    /// The openings found round the listener and round each voice's
+    /// source, and when.
+    openings: Vec<(Vec3, Instant)>,
+    source_openings: HashMap<u64, Vec<(Vec3, Instant)>>,
+    /// How far the probes are turned.
+    turn: f32,
     /// The last amount of each emitting object, and when.
     by_emitter: HashMap<Uuid, (f32, Instant)>,
     /// The amount last logged per voice, and when.
@@ -165,6 +258,10 @@ impl Default for SoundOcclusion {
             waiting: false,
             next: None,
             sent: HashMap::new(),
+            direct: HashMap::new(),
+            openings: Vec::new(),
+            source_openings: HashMap::new(),
+            turn: 0.0,
             by_emitter: HashMap::new(),
             logged: HashMap::new(),
             verbose: crate::demo::sound_occlusion::active(),
@@ -177,11 +274,16 @@ impl Default for SoundOcclusion {
 
 impl SoundOcclusion {
     /// The answers of the job: to the mixer, and to the log.
-    fn apply(&mut self, engine: &aurora_audio::AudioEngine, audible: &[Audible], answers: Vec<Answer>, now: Instant) {
-        for a in answers {
+    fn apply(&mut self, engine: &aurora_audio::AudioEngine, audible: &[Audible], measured: Measured, now: Instant) {
+        remember(&mut self.openings, measured.openings, now);
+        for a in measured.answers {
             // (ended meanwhile)
             if !audible.iter().any(|s| s.voice == a.voice) {
                 continue;
+            }
+            self.direct.insert(a.voice, a.direct);
+            if !a.openings.is_empty() {
+                remember(self.source_openings.entry(a.voice).or_default(), a.openings, now);
             }
             if !a.emitter.is_nil() {
                 self.by_emitter.insert(a.emitter, (a.amount, now));
@@ -203,10 +305,11 @@ impl SoundOcclusion {
                 let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
                 log::log!(
                     level,
-                    "sound occlusion: voice {} {:.2} ({:.1} layers) from {}",
+                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}) from {}",
                     a.voice,
                     a.amount,
                     a.layers,
+                    a.direct,
                     a.emitter
                 );
                 self.logged.insert(a.voice, (a.amount, now));
@@ -256,12 +359,12 @@ impl Scene {
         };
         let occ = &mut self.sound_occlusion;
         let audible = self.sounds.audible();
-        while let Ok((answers, job)) = occ.rx.try_recv() {
+        while let Ok((measured, job)) = occ.rx.try_recv() {
             occ.waiting = false;
             occ.stats.job += job;
             occ.stats.job_max = occ.stats.job_max.max(job);
             if enabled {
-                occ.apply(engine, audible, answers, now);
+                occ.apply(engine, audible, measured, now);
             }
         }
         if !enabled {
@@ -272,6 +375,9 @@ impl Scene {
             }
             occ.by_emitter.clear();
             occ.logged.clear();
+            occ.direct.clear();
+            occ.openings.clear();
+            occ.source_openings.clear();
             return;
         }
         // a sound an object starts again: muffled from its first sample;
@@ -296,6 +402,13 @@ impl Scene {
         occ.next = Some(now + PERIOD);
         occ.sent.retain(|v, _| audible.iter().any(|a| a.voice == *v));
         occ.logged.retain(|v, _| audible.iter().any(|a| a.voice == *v));
+        occ.direct.retain(|v, _| audible.iter().any(|a| a.voice == *v));
+        occ.source_openings.retain(|v, _| audible.iter().any(|a| a.voice == *v));
+        occ.openings.retain(|(_, at)| now.duration_since(*at) < OPENING_MEMORY);
+        for o in occ.source_openings.values_mut() {
+            o.retain(|(_, at)| now.duration_since(*at) < OPENING_MEMORY);
+        }
+        occ.turn = (occ.turn + GOLDEN) % std::f32::consts::TAU;
         occ.by_emitter.retain(|_, (_, at)| now.duration_since(*at) < EMITTER_MEMORY);
         occ.summary(now);
         if audible.is_empty() {
@@ -317,8 +430,8 @@ impl Scene {
         let tx = occ.tx.clone();
         self.jobs.run(move || {
             let started = Instant::now();
-            let answers = measure(&request);
-            let _ = tx.send((answers, started.elapsed()));
+            let measured = measure(&request);
+            let _ = tx.send((measured, started.elapsed()));
         });
     }
 
@@ -331,42 +444,108 @@ impl Scene {
         now: Instant,
         candidates: &mut Vec<(usize, u64)>,
     ) -> Request {
+        let occ = &self.sound_occlusion;
+        // the sounds that look for a way around: muffled (or not measured
+        // yet) and near, the nearest
+        let mut near: Vec<(usize, f32)> = audible
+            .iter()
+            .enumerate()
+            .map(|(k, a)| (k, a.pos.distance(listener)))
+            .filter(|&(k, d)| d <= DETOUR_RANGE && occ.direct.get(&audible[k].voice).is_none_or(|a| *a >= DETOUR_FROM))
+            .collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        near.truncate(MAX_DETOURS);
         let sounds: Vec<SoundRays> = audible
             .iter()
-            .map(|a| {
-                let side = (a.pos - listener).cross(Vec3::Z).normalize_or(Vec3::X) * SIDE;
-                SoundRays {
-                    voice: a.voice,
-                    emitter: a.emitter,
-                    from: listener,
-                    to: [a.pos, a.pos + side, a.pos - side],
-                    terrain: terrain_blocks(listener, a.pos, |p| world.ground_height(p)),
-                }
+            .enumerate()
+            .map(|(k, a)| SoundRays {
+                voice: a.voice,
+                emitter: a.emitter,
+                from: listener,
+                to: a.pos,
+                bends: bends(listener, a.pos),
+                terrain: terrain_blocks(listener, a.pos, |p| world.ground_height(p)),
+                detour: near.iter().any(|(j, _)| *j == k).then(|| {
+                    occ.source_openings
+                        .get(&a.voice)
+                        .map(|o| o.iter().rev().take(MAX_OPENINGS).map(|(p, _)| *p).collect())
+                        .unwrap_or_default()
+                }),
             })
             .collect();
-        let segments: Vec<(Vec3, Vec3)> = sounds.iter().map(|s| (s.from, s.to[0])).collect();
-        // (the side rays stay within SIDE of the centre one)
-        self.pick.segment_candidates(&segments, SIDE + 0.05, candidates);
-        let emitters: Vec<Option<usize>> = audible
+        let segments: Vec<(Vec3, Vec3)> = sounds.iter().map(|s| (s.from, s.to)).collect();
+        // (the bent rays stay within their zone of the straight one)
+        let pad = sounds.iter().map(|s| zone_radius(s.from.distance(s.to))).fold(0.0, f32::max) + 0.05;
+        self.pick.segment_candidates(&segments, pad, candidates);
+        let roots: Vec<Option<usize>> = audible
             .iter()
             .map(|a| world.objects.index_of_uuid(&a.emitter).map(|i| linkset_root(world, i)))
             .collect();
-        let mut blockers = Vec::new();
-        for &(idx, mut bits) in candidates.iter() {
+        let own = |idx: usize| {
             let root = linkset_root(world, idx);
-            for (k, emitter) in emitters.iter().enumerate() {
-                if *emitter == Some(root) {
-                    bits &= !(1 << k);
-                }
-            }
+            roots
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| **r == Some(root))
+                .fold(0u64, |m, (k, _)| m | (1 << k))
+        };
+        let mut blockers = Vec::new();
+        let mut taken = HashSet::new();
+        for &(idx, bits) in candidates.iter() {
+            let own = own(idx);
+            let bits = bits & !own;
             if bits == 0 {
                 continue;
             }
-            if let Some(surface) = self.sound_surface(world, idx, now) {
-                blockers.push(Blocker { surface, sounds: bits });
+            if let Some(b) = self.blocker(world, idx, now, bits, own) {
+                blockers.push(b);
+                taken.insert(idx);
             }
         }
-        Request { sounds, blockers }
+        let (mut openings, mut probes) = (Vec::new(), Vec::new());
+        if !near.is_empty() {
+            // what stands round the listener, for the ways around
+            let mut pool = Vec::new();
+            self.pick.sphere_candidates(listener, POOL_RANGE, POOL_MIN_RADIUS, &mut pool);
+            if pool.len() > MAX_POOL {
+                pool.select_nth_unstable_by(MAX_POOL - 1, |a, b| b.1.total_cmp(&a.1));
+                pool.truncate(MAX_POOL);
+            }
+            for (idx, _) in pool {
+                if !taken.contains(&idx)
+                    && let Some(b) = self.blocker(world, idx, now, 0, own(idx))
+                {
+                    blockers.push(b);
+                }
+            }
+            openings = occ
+                .openings
+                .iter()
+                .rev()
+                .map(|(p, _)| *p)
+                .filter(|p| p.distance(listener) <= PROBE_RANGE + 1.0)
+                .take(MAX_OPENINGS)
+                .collect();
+            probes = probe_dirs(occ.turn);
+        }
+        Request {
+            sounds,
+            blockers,
+            openings,
+            probes,
+        }
+    }
+
+    /// Object `idx` as a blocker of the sounds `sounds`, played by `own`.
+    fn blocker(&self, world: &World, idx: usize, now: Instant, sounds: u64, own: u64) -> Option<Blocker> {
+        let g = self.gpu.get(idx)?;
+        Some(Blocker {
+            surface: self.sound_surface(world, idx, now)?,
+            center: g.center,
+            radius: g.radius,
+            sounds,
+            own,
+        })
     }
 
     /// Object `idx` as a surface that stops or reflects sound: its drawn
@@ -437,50 +616,235 @@ fn terrain_blocks(from: Vec3, to: Vec3, ground: impl Fn(Vec3) -> Option<f32>) ->
     })
 }
 
+/// How far the ring of rays reaches beside the middle of a way `len` m long.
+fn zone_radius(len: f32) -> f32 {
+    (0.5 * (WAVELENGTH * len.max(0.0)).sqrt()).clamp(ZONE.0, ZONE.1)
+}
+
+/// Where the rays from `from` to `to` bend: the middle (the straight one),
+/// then a ring around it, flattened ([`ZONE_HIGH`]).
+fn bends(from: Vec3, to: Vec3) -> [Vec3; RAYS] {
+    let mid = (from + to) * 0.5;
+    let axis = (to - from).normalize_or(Vec3::X);
+    let side = axis.cross(Vec3::Z).normalize_or(axis.any_orthonormal_vector());
+    let up = side.cross(axis);
+    let r = zone_radius(from.distance(to));
+    let (wide, high) = (r, r.min(ZONE_HIGH));
+    std::array::from_fn(|i| {
+        if i == 0 {
+            return mid;
+        }
+        let a = (i - 1) as f32 * std::f32::consts::TAU / (RAYS - 1) as f32;
+        mid + side * (a.cos() * wide) + up * (a.sin() * high)
+    })
+}
+
+/// The probes' directions, turned by `turn` (radians): a ring at each of
+/// [`PROBE_HEIGHTS`], one after the other.
+fn probe_dirs(turn: f32) -> Vec<Vec3> {
+    let mut dirs = Vec::with_capacity(PROBE_AZIMUTHS * PROBE_HEIGHTS.len());
+    for &z in &PROBE_HEIGHTS {
+        let flat = (1.0 - z * z).sqrt();
+        for i in 0..PROBE_AZIMUTHS {
+            let a = turn + i as f32 * std::f32::consts::TAU / PROBE_AZIMUTHS as f32;
+            dirs.push(Vec3::new(a.cos() * flat, a.sin() * flat, z));
+        }
+    }
+    dirs
+}
+
+/// The openings `found` added to those remembered in `list` (the newest
+/// kept of those close together, and the newest few).
+fn remember(list: &mut Vec<(Vec3, Instant)>, found: Vec<Vec3>, now: Instant) {
+    for p in found {
+        list.retain(|(q, _)| q.distance(p) > OPENING_APART);
+        list.push((p, now));
+    }
+    let most = MAX_OPENINGS * 2;
+    if list.len() > most {
+        list.drain(..list.len() - most);
+    }
+}
+
 /// The occlusion of every sound of `request` (in the job).
-fn measure(request: &Request) -> Vec<Answer> {
-    request
+fn measure(request: &Request) -> Measured {
+    // the openings round the listener: found now, then remembered
+    let found = match request.sounds.first() {
+        Some(s) if !request.probes.is_empty() => openings(&request.blockers, 0, s.from, &request.probes, PROBE_RANGE),
+        _ => Vec::new(),
+    };
+    let ours: Vec<Vec3> = found.iter().chain(&request.openings).copied().take(MAX_OPENINGS).collect();
+    let answers = request
         .sounds
         .iter()
         .enumerate()
         .map(|(k, s)| {
             let bit = 1u64 << k;
-            let layers: u32 =
-                s.to.iter()
-                    .map(|to| ray_layers(&request.blockers, bit, s.from, *to, s.terrain))
-                    .sum();
+            let layers: u32 = s
+                .bends
+                .iter()
+                .enumerate()
+                .map(|(i, bend)| ray_layers(&request.blockers, bit, s.from, (i > 0).then_some(*bend), s.to, s.terrain))
+                .sum();
             let layers = layers as f32 / RAYS as f32;
+            let direct = (layers / FULL_LAYERS as f32).min(1.0);
+            let mut amount = direct;
+            let mut theirs_found = Vec::new();
+            if let Some(remembered) = &s.detour
+                && direct >= DETOUR_FROM
+            {
+                if !request.probes.is_empty() {
+                    theirs_found = openings(&request.blockers, bit, s.to, &request.probes, SOURCE_PROBE_RANGE);
+                }
+                let theirs: Vec<Vec3> = theirs_found.iter().chain(remembered).copied().take(MAX_OPENINGS).collect();
+                if let Some(around) = detour(&request.blockers, bit, s.from, s.to, &ours, &theirs) {
+                    amount = amount.min(around);
+                }
+            }
             Answer {
                 voice: s.voice,
                 emitter: s.emitter,
-                amount: (layers / FULL_LAYERS as f32).min(1.0),
+                amount,
+                direct,
                 layers,
+                openings: theirs_found,
             }
         })
-        .collect()
+        .collect();
+    Measured { answers, openings: found }
 }
 
-/// The layers between `from` and `to`, at most `FULL_LAYERS`.
-fn ray_layers(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, terrain: bool) -> u32 {
+/// The layers between `from` and `to` (bending at `bend`), at most
+/// `FULL_LAYERS`.
+fn ray_layers(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: Vec3, terrain: bool) -> u32 {
     let mut layers = u32::from(terrain);
     for b in blockers.iter().filter(|b| b.sounds & bit != 0) {
         if layers >= FULL_LAYERS {
             break;
         }
-        layers += crossings(&b.surface, from, to).div_ceil(2);
+        let n = match bend {
+            None => crossings(&b.surface, from, to, (END_GAP, END_GAP)),
+            // (a surface right at the bend counts on the first leg)
+            Some(m) => crossings(&b.surface, from, m, (END_GAP, -SAME_PLACE)) + crossings(&b.surface, m, to, (0.0, END_GAP)),
+        };
+        layers += n.div_ceil(2);
     }
     layers.min(FULL_LAYERS)
 }
 
-/// How many times the segment crosses drawn surfaces of `b`, its ends left
-/// out. Hits at the same place count once: a ray through the edge two
-/// triangles share, or through a corner, meets both.
-fn crossings(b: &Surface, from: Vec3, to: Vec3) -> u32 {
+/// The segment `a`..`b` comes within the bounding sphere of `x`.
+fn near_segment(x: &Blocker, a: Vec3, b: Vec3) -> bool {
+    let ab = b - a;
+    let t = ((x.center - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
+    let r = x.radius * 1.05;
+    (a + ab * t).distance_squared(x.center) <= r * r
+}
+
+/// Nothing but sound `bit`'s own objects between `a` and `b` (the ends'
+/// `gaps` left out, m).
+fn clear(blockers: &[Blocker], bit: u64, a: Vec3, b: Vec3, gaps: (f32, f32)) -> bool {
+    blockers
+        .iter()
+        .filter(|x| x.own & bit == 0 && near_segment(x, a, b))
+        .all(|x| crossings(&x.surface, a, b, gaps) == 0)
+}
+
+/// The distance of the nearest surface along `dir` from `from`, within
+/// `range` (sound `bit`'s own objects left out).
+fn first_hit(blockers: &[Blocker], bit: u64, from: Vec3, dir: Vec3, range: f32) -> Option<f32> {
+    let mut best = range;
+    for x in blockers.iter().filter(|x| x.own & bit == 0) {
+        let to = x.center - from;
+        let along = to.dot(dir);
+        let off = to.length_squared() - along * along;
+        if off > x.radius * x.radius || along + x.radius < 0.0 || along - x.radius > best {
+            continue;
+        }
+        if let Some(t) = nearest_hit(&x.surface, from, dir * best, true) {
+            best *= t;
+        }
+    }
+    (best < range).then_some(best)
+}
+
+/// The openings round `origin`: the probes along `dirs` ([`probe_dirs`])
+/// that go on much farther than a neighbour that met a wall, the point of
+/// each just past that wall.
+fn openings(blockers: &[Blocker], bit: u64, origin: Vec3, dirs: &[Vec3], range: f32) -> Vec<Vec3> {
+    let hits: Vec<Option<f32>> = dirs.iter().map(|d| first_hit(blockers, bit, origin, *d, range)).collect();
+    let mut out = Vec::new();
+    for (row, ring) in hits.chunks(PROBE_AZIMUTHS).enumerate() {
+        let n = ring.len();
+        for i in 0..n {
+            let wall = [ring[(i + n - 1) % n], ring[(i + 1) % n]]
+                .into_iter()
+                .flatten()
+                .filter(|w| *w <= OPENING_WALL)
+                .fold(f32::INFINITY, f32::min);
+            let reach = ring[i].unwrap_or(range);
+            if wall.is_finite() && reach > wall * OPENING_RATIO && reach > wall + OPENING_GAP {
+                out.push(origin + dirs[row * PROBE_AZIMUTHS + i] * (wall + OPENING_PAST));
+            }
+        }
+    }
+    out
+}
+
+/// The occlusion of the best way from `from` to `to` through an opening of
+/// the listener's (`ours`), of the source's (`theirs`), or one of each,
+/// that crosses nothing: by how much it bends.
+fn detour(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, ours: &[Vec3], theirs: &[Vec3]) -> Option<f32> {
+    let cost = |way: &[Vec3]| {
+        let bend: f32 = way.windows(3).map(|w| (w[1] - w[0]).angle_between(w[2] - w[1])).sum();
+        (DETOUR_BASE + DETOUR_PER_RADIAN * bend).min(DETOUR_MAX)
+    };
+    let mut best: Option<f32> = None;
+    let mut consider = |way: &[Vec3], legs: &mut dyn FnMut() -> bool| {
+        let c = cost(way);
+        if best.is_none_or(|b| c < b) && legs() {
+            best = Some(c);
+        }
+    };
+    // each leg tested at most once
+    let leg = |a: Vec3, b: Vec3, gaps: (f32, f32)| clear(blockers, bit, a, b, gaps);
+    let mut memo: HashMap<(u8, u8), bool> = HashMap::new();
+    let mut known = |key: (u8, u8), test: &dyn Fn() -> bool| *memo.entry(key).or_insert_with(test);
+    // (keys: 0 the listener, 1 the source, 2.. ours, 100.. theirs)
+    for (i, p) in ours.iter().enumerate() {
+        let pi = 2 + i as u8;
+        consider(&[from, *p, to], &mut || {
+            known((0, pi), &|| leg(from, *p, (END_GAP, 0.0))) && known((pi, 1), &|| leg(*p, to, (0.0, END_GAP)))
+        });
+    }
+    for (j, q) in theirs.iter().enumerate() {
+        let qj = 100 + j as u8;
+        consider(&[from, *q, to], &mut || {
+            known((0, qj), &|| leg(from, *q, (END_GAP, 0.0))) && known((qj, 1), &|| leg(*q, to, (0.0, END_GAP)))
+        });
+    }
+    for (i, p) in ours.iter().enumerate() {
+        for (j, q) in theirs.iter().enumerate() {
+            let (pi, qj) = (2 + i as u8, 100 + j as u8);
+            consider(&[from, *p, *q, to], &mut || {
+                known((0, pi), &|| leg(from, *p, (END_GAP, 0.0)))
+                    && known((qj, 1), &|| leg(*q, to, (0.0, END_GAP)))
+                    && known((pi, qj), &|| leg(*p, *q, (0.0, 0.0)))
+            });
+        }
+    }
+    best
+}
+
+/// How many times the segment crosses drawn surfaces of `b`, the `gaps`
+/// at its ends left out (m; below 0, a little past the end). Hits at the
+/// same place count once: a ray through the edge two triangles share, or
+/// through a corner, meets both.
+fn crossings(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32)) -> u32 {
     let len = from.distance(to);
-    if len <= 2.0 * END_GAP {
+    if len <= gap_from.max(0.0) + gap_to.max(0.0) || len <= 1e-6 {
         return 0;
     }
-    let range = (END_GAP / len, 1.0 - END_GAP / len);
+    let range = (gap_from / len, 1.0 - gap_to / len);
     // (the segment's parameter is the same in both spaces: the direction
     // is not normalized)
     let o = b.inv.transform_point3(from);
@@ -515,6 +879,44 @@ fn crossings(b: &Surface, from: Vec3, to: Vec3) -> u32 {
     distinct(&mut hits, SAME_PLACE / len)
 }
 
+/// Where the segment `from`..`from + span` first meets a drawn surface of
+/// `s`, as a share of `span` (0..1); `two_sided`: back faces too, else
+/// front faces only, as they are drawn.
+pub(super) fn nearest_hit(s: &Surface, from: Vec3, span: Vec3, two_sided: bool) -> Option<f32> {
+    // (the segment's parameter is the same in both spaces)
+    let o = s.inv.transform_point3(from);
+    let d = s.inv.transform_vector3(span);
+    if !ray_box(o, d, s.geom.min, s.geom.max).is_some_and(|near| near < 1.0) {
+        return None;
+    }
+    let mut best = 1.0f32;
+    for (face, f) in s.geom.pick_faces.iter().enumerate() {
+        let Some(f) = f.as_ref().filter(|_| face < 64 && s.faces & (1 << face) != 0) else {
+            continue;
+        };
+        if s.hierarchy && f.indices.len() >= MIN_TRIANGLES * 3 {
+            best = f
+                .accel
+                .get_or_build(&f.positions, &f.indices)
+                .nearest(&f.positions, &f.indices, o, d, two_sided, best);
+            continue;
+        }
+        for tri in f.indices.as_chunks::<3>().0 {
+            let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
+            let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) else {
+                continue;
+            };
+            if let Some(h) = ray_triangle(o, d, p0, p1, p2, two_sided)
+                && h.t > 0.0
+                && h.t < best
+            {
+                best = h.t;
+            }
+        }
+    }
+    (best < 1.0).then_some(best)
+}
+
 /// The values of `hits` farther than `eps` from the one before, sorted.
 fn distinct(hits: &mut [f32], eps: f32) -> u32 {
     hits.sort_by(f32::total_cmp);
@@ -544,17 +946,24 @@ mod tests {
         }];
         let mut candidates = Vec::new();
         let request = scene.occlusion_request(world, Vec3::new(0.0, 0.0, 50.0), &audible, Instant::now(), &mut candidates);
-        measure(&request)[0].amount
+        measure(&request).answers[0].amount
     }
 
     /// The two objects of `scene_with_two_objects` (a square at x = 2.5
-    /// and one at x = 6.5, facing the origin) in the pick index.
+    /// and one at x = 6.5, facing the origin) in the pick index: walls
+    /// 20 m wide and high.
     fn indexed() -> (World, Scene, usize, usize) {
-        let (world, mut scene, front, back) = scene_with_two_objects();
+        indexed_at(Vec3::new(1.0, 20.0, 20.0))
+    }
+
+    /// The same, the squares `scale` large.
+    fn indexed_at(scale: Vec3) -> (World, Scene, usize, usize) {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
         for idx in [front, back] {
-            let o = world.objects.get(idx).unwrap();
+            let o = world.objects.get_mut(idx).unwrap();
+            o.scale = scale;
             scene.gpu[idx].center = o.position;
-            scene.gpu[idx].radius = 1.0;
+            scene.gpu[idx].radius = scale.length() * 0.5;
             scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
         }
         (world, scene, front, back)
@@ -569,9 +978,25 @@ mod tests {
         // one wall, then two
         assert_eq!(amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody), 0.5);
         assert_eq!(amount(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody), 1.0);
-        // past the edge of the 1 m square: the side rays get through
-        let edge = amount(&world, &scene, Vec3::new(5.0, 0.9, 50.0), nobody);
+        // by the edge of the near wall: some of the rays get past it
+        let edge = amount(&world, &scene, Vec3::new(5.0, 20.0, 50.0), nobody);
         assert!(edge > 0.0 && edge < 0.5, "{edge}");
+    }
+
+    #[test]
+    fn small_objects_between_barely_muffle() {
+        // the two squares 1 m across: the sound bends around them
+        let (world, scene, _, _) = indexed_at(Vec3::ONE);
+        let nobody = Uuid::from_u128(0x5);
+        let one = amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody);
+        let two = amount(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody);
+        assert!(one > 0.0 && one < 0.1, "{one}");
+        // one behind the other: the rays near the middle cross both, the
+        // way round them is clear (two walls: 1)
+        assert!(two > one && two < 0.3, "{two}");
+        // the rays spread wider the farther the sound
+        assert!(zone_radius(1.0) < zone_radius(10.0) && zone_radius(10.0) < zone_radius(40.0));
+        assert_eq!((zone_radius(0.0), zone_radius(1000.0)), ZONE);
     }
 
     #[test]
@@ -627,8 +1052,10 @@ mod tests {
         scene.gpu[front].center.y = 20.0;
         scene.pick.set(front, super::super::hover::PickEntry::of(&scene.gpu[front]));
         let inside = Vec3::new(7.0, 0.0, 50.0);
-        // its sides seen through: one layer for the rays that cross it twice
-        assert_eq!(amount(&world, &scene, Vec3::new(10.0, 0.0, 50.0), Uuid::nil()), 0.5);
+        // behind it: the sound goes around the 2 m box, less muffled than
+        // through it (one layer for the rays that cross it twice)
+        let behind = amount(&world, &scene, Vec3::new(10.0, 0.0, 50.0), Uuid::nil());
+        assert!(behind > 0.2 && behind < 0.5, "{behind}");
         // a sound inside: one crossing, one layer
         assert_eq!(amount(&world, &scene, inside, Uuid::nil()), 0.5);
         // the box's own sound is not muffled by itself
@@ -653,11 +1080,146 @@ mod tests {
                 voice: 7,
                 emitter: Uuid::nil(),
                 from: Vec3::ZERO,
-                to: [Vec3::X * 50.0; RAYS],
+                to: Vec3::X * 50.0,
+                bends: bends(Vec3::ZERO, Vec3::X * 50.0),
                 terrain: true,
+                detour: None,
             }],
             blockers: Vec::new(),
+            openings: Vec::new(),
+            probes: Vec::new(),
         };
-        assert_eq!(measure(&request)[0].amount, 0.5);
+        assert_eq!(measure(&request).answers[0].amount, 0.5);
+    }
+
+    #[test]
+    fn the_rays_bend_on_a_flat_ring_round_the_middle() {
+        let (from, to) = (Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        let b = bends(from, to);
+        assert_eq!(b[0], Vec3::new(5.0, 0.0, 0.0));
+        let r = zone_radius(10.0);
+        for p in &b[1..] {
+            assert!((p.x - 5.0).abs() < 1e-5, "{p}");
+            assert!(p.y.abs() <= r + 1e-5 && p.z.abs() <= ZONE_HIGH + 1e-5, "{p}");
+        }
+        assert!(b[1..].iter().any(|p| (p.y.abs() - r).abs() < 1e-4));
+    }
+
+    /// A solid box (faces outwards) `size` across, centred on `center`,
+    /// blocking every sound.
+    fn slab(center: Vec3, size: Vec3) -> Blocker {
+        let quad = |c: [[f32; 3]; 4]| Some(PickFace::new(c.to_vec(), vec![[0.0, 0.0]; 4], vec![0, 2, 1, 0, 3, 2]));
+        let (l, h) = (-0.5, 0.5);
+        let geom = GpuGeom {
+            faces: Vec::new(),
+            min: Vec3::splat(l),
+            max: Vec3::splat(h),
+            joint_bounds: Vec::new(),
+            pick_faces: vec![
+                quad([[l, l, l], [l, h, l], [l, h, h], [l, l, h]]),
+                quad([[h, l, l], [h, l, h], [h, h, h], [h, h, l]]),
+                quad([[l, l, l], [l, l, h], [h, l, h], [h, l, l]]),
+                quad([[l, h, l], [h, h, l], [h, h, h], [l, h, h]]),
+                quad([[l, l, l], [h, l, l], [h, h, l], [l, h, l]]),
+                quad([[l, l, h], [l, h, h], [h, h, h], [h, l, h]]),
+            ],
+        };
+        Blocker {
+            surface: Surface {
+                geom: Arc::new(geom),
+                inv: (Mat4::from_translation(center) * Mat4::from_scale(size)).inverse(),
+                faces: 0b11_1111,
+                hierarchy: false,
+            },
+            center,
+            radius: size.length() * 0.5,
+            sounds: u64::MAX,
+            own: 0,
+        }
+    }
+
+    /// A room 6 x 6 x 3.4 m round the listener at the origin (its floor
+    /// 1.7 m below), with a doorway 1.2 x 2.3 m in its east wall, open or
+    /// shut.
+    fn room(open: bool) -> Vec<Blocker> {
+        let (h, t, mid) = (3.4, 0.2, 0.0);
+        let mut walls = vec![
+            slab(Vec3::new(-3.1, 0.0, mid), Vec3::new(t, 6.4, h)),
+            slab(Vec3::new(0.0, 3.1, mid), Vec3::new(6.0, t, h)),
+            slab(Vec3::new(0.0, -3.1, mid), Vec3::new(6.0, t, h)),
+            slab(Vec3::new(0.0, 0.0, 1.8), Vec3::new(6.4, 6.4, t)),
+            slab(Vec3::new(3.1, 1.9, mid), Vec3::new(t, 2.6, h)),
+            slab(Vec3::new(3.1, -1.9, mid), Vec3::new(t, 2.6, h)),
+            slab(Vec3::new(3.1, 0.0, 1.15), Vec3::new(t, 1.2, 1.1)),
+        ];
+        if !open {
+            walls.push(slab(Vec3::new(3.1, 0.0, -0.55), Vec3::new(t, 1.2, 2.3)));
+        }
+        walls
+    }
+
+    /// The amounts of a sound at `at` heard from the room's middle over
+    /// `measures` measures, the openings remembered from one to the next.
+    fn through_the_room(open: bool, at: Vec3, measures: usize) -> Vec<f32> {
+        let now = Instant::now();
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        (0..measures)
+            .map(|k| {
+                let request = Request {
+                    sounds: vec![SoundRays {
+                        voice: 1,
+                        emitter: Uuid::nil(),
+                        from: Vec3::ZERO,
+                        to: at,
+                        bends: bends(Vec3::ZERO, at),
+                        terrain: false,
+                        detour: Some(theirs.iter().map(|(p, _)| *p).collect()),
+                    }],
+                    blockers: room(open),
+                    openings: ours.iter().map(|(p, _)| *p).collect(),
+                    probes: probe_dirs(k as f32 * GOLDEN),
+                };
+                let mut m = measure(&request);
+                remember(&mut ours, m.openings, now);
+                let a = m.answers.remove(0);
+                remember(&mut theirs, a.openings, now);
+                a.amount
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sound_comes_in_through_an_open_door() {
+        // outside, north-east: the straight way goes through the wall
+        let street = Vec3::new(6.0, 4.5, 0.0);
+        let shut = through_the_room(false, street, 8);
+        assert!(shut.iter().all(|a| *a == 0.5), "{shut:?}");
+        let open = through_the_room(true, street, 8);
+        let last = *open.last().unwrap();
+        assert!(last > DETOUR_BASE && last < 0.45, "{open:?}");
+        // never more muffled than the straight way
+        assert!(open.iter().all(|a| *a <= 0.5), "{open:?}");
+        // a sound straight out of the doorway: hardly muffled at all
+        let ahead = through_the_room(true, Vec3::new(8.0, 0.0, 0.0), 2);
+        assert!(ahead.iter().all(|a| *a < 0.2), "{ahead:?}");
+    }
+
+    #[test]
+    fn a_doorway_is_an_opening_and_a_corner_is_not() {
+        let blockers = room(true);
+        let mut found = Vec::new();
+        for k in 0..6 {
+            found.extend(openings(&blockers, 0, Vec3::ZERO, &probe_dirs(k as f32 * GOLDEN), PROBE_RANGE));
+        }
+        assert!(!found.is_empty());
+        // all in the doorway, just past the wall
+        for p in &found {
+            assert!(p.x > 3.0 && p.x < 3.8 && p.y.abs() < 0.9, "{p}");
+        }
+        let shut = room(false);
+        for k in 0..6 {
+            let none = openings(&shut, 0, Vec3::ZERO, &probe_dirs(k as f32 * GOLDEN), PROBE_RANGE);
+            assert!(none.is_empty(), "{none:?}");
+        }
     }
 }
