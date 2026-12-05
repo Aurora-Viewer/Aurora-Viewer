@@ -57,9 +57,6 @@ override WORLD_LEFT_PICK: bool = false;
 // AURORA_REFLECT_LATE_MASK=1: fs_reflect lights a fragment before its
 // clip plane and alpha mask, as before (A/B only).
 override REFLECT_LATE_MASK: bool = false;
-// AURORA_SKIP_UNUSED_MAPS=0: always sample all four material maps and run
-// screen/RT blend lookups on fullbright blended faces, as before (A/B only).
-override SKIP_UNUSED_MAPS: bool = true;
 
 // Evaluated after skinning/attachment placement, in every surface/depth pass.
 // Outside the actual ellipse, even geometry beyond the plane stays visible.
@@ -1878,8 +1875,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
     layer_confidence = 0.0;
-    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u
-        && (!SKIP_UNUSED_MAPS || (rec.flags.x & FLAG_FULLBRIGHT) == 0u || (frame.light_mode.z & 0xffu) != 0u)) {
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame.light_mode.z & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);

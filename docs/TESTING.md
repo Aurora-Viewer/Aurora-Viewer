@@ -14280,8 +14280,6 @@ What the inventory must show with these scenarios:
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
-| `AURORA_SKIP_UNUSED_MAPS=0` | Blended faces sample all four material maps (including default white/flat slots) and run screen/RT blend lookups on fullbright faces, as before (A/B) |
-| `AURORA_BLEND_CUT_SINGLE_PASS=1` | Exact blend order runs `blend_once` and `blend_cut` in one render pass with the previous 3-cut schedule, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
@@ -16172,20 +16170,6 @@ What the inventory must show with these scenarios:
   image is the same. This variable restores the old order for an A/B
   (`g_planar` and `g_probe` of `AURORA_PROFILE=1`, the scene of
   `AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at `AURORA_DEMO_POS=70,128`).
-- **`AURORA_SKIP_UNUSED_MAPS=0`**: `eval_material_base` skips sampling
-  default placeholder texture slots (`tex.y == 1` flat normal, `tex.z == 0`
-  white metallic-roughness/specular, `tex.w == 0` or zero `emissive`) and
-  skips normal/MR maps on fullbright blended faces; `shade_material` also
-  skips the `FLAG_ALPHA_BLEND` screen-space AO / RT layer lookups on
-  fullbright faces (matching `fs_sky_layer`). Set `0` to restore the old
-  unconditional sampling for an A/B on stacked blended scenes
-  (`AURORA_DEMO_VEILS=80,80,15` with `AURORA_PROFILE=1`, `g_transparent`).
-- **`AURORA_BLEND_CUT_SINGLE_PASS=1`**: Exact blend order (`blend_exact.rs`)
-  separates `blend_cut` into its own render pass between runs of `blend_once`
-  and begins cutting earlier (`runs(n)`) so dense foreground stacks establish
-  their opaque cut before saturating the page pool. Set `1` to restore the
-  previous single-pass 3-cut path for an A/B on `AURORA_DEMO_VEILS=200,200,8`
-  or `400,200,4` (`g_transparent` and `blend order: a pool of` in the log).
 - **`AURORA_MSAA_PREPASS=0|alt`**: with MSAA, the scene pass has its own
   multisampled depth and cannot reuse that of the single-sample prepass. By
   default, a second prepass fills this depth just before (terrain and

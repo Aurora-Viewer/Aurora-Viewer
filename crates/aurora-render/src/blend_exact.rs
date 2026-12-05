@@ -254,30 +254,18 @@ pub(crate) fn fronts_size(pixels: u64, pages: u64, max_binding: u64) -> Option<u
     (size <= max_binding && size / 4 <= u64::from(u32::MAX) && pages <= POOL_MOST).then_some(size)
 }
 
-/// Ends of the runs of `n` blended faces, nearest first, between which the
-/// cut of the pixels goes into the depth of the pass: starts small so dense
-/// foreground stacks (veils, foliage, fog) establish their opaque cut before
-/// saturating the page pool, then doubles each run up to `n`.
-pub(crate) fn runs(n: u32) -> Vec<u32> {
-    if n <= 32 {
-        return vec![n];
-    }
-    let mut ends = Vec::with_capacity(8);
-    let mut cut = (n / 16).clamp(32, 96);
-    while cut < n && ends.len() < 6 {
-        ends.push(cut);
-        cut = cut.saturating_mul(2);
-    }
-    ends.push(n);
-    ends.dedup();
-    ends
-}
+/// Times the cut of the pixels goes into the depth of the pass of the
+/// blended faces. Each cut is a draw over the screen: three of them, each
+/// run twice the one before, leave out most of what is hidden (2.6 ms of
+/// 28 in a busy region) where a fourth gains nothing more.
+const CUTS: u32 = 3;
 
-/// Previous 3-cut schedule (`n/8, n/4, n/2, n`) for single-binary A/B
-/// (`AURORA_BLEND_CUT_SINGLE_PASS=1`).
-pub(crate) fn runs_legacy(n: u32) -> Vec<u32> {
-    let mut ends: Vec<u32> = (1..=3u32)
-        .map(|k| n.checked_shr(4 - k).unwrap_or(0))
+/// Ends of the runs of `n` blended faces, nearest first, between which the
+/// cut of the pixels goes into the depth of the pass: each run twice the
+/// one before, the nearest faces being those that hide the most.
+pub(crate) fn runs(n: u32) -> Vec<u32> {
+    let mut ends: Vec<u32> = (1..=CUTS)
+        .map(|k| n.checked_shr(CUTS + 1 - k).unwrap_or(0))
         .filter(|end| *end > 0 && *end < n)
         .collect();
     ends.push(n);
@@ -720,18 +708,5 @@ mod tests {
         assert_eq!(range_shift(range_format(WIDE_RANGE)), 0);
         assert_eq!(range_format(wgpu::Features::empty()), HAZE_FORMAT);
         assert!(0x00ff_ffff_u32 >> range_shift(HAZE_FORMAT) < 2048);
-    }
-
-    #[test]
-    fn runs_cut_early_on_large_lists_and_end_at_n() {
-        assert_eq!(runs(0), vec![0]);
-        assert_eq!(runs(16), vec![16]);
-        assert_eq!(runs(32), vec![32]);
-        assert_eq!(runs(2400), vec![96, 192, 384, 768, 1536, 2400]);
-        for n in [1, 33, 100, 500, 2412, 10_000] {
-            let r = runs(n);
-            assert_eq!(r.last().copied(), Some(n));
-            assert!(r.windows(2).all(|w| w[0] < w[1]), "n={n}: {r:?}");
-        }
     }
 }

@@ -1438,42 +1438,6 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         has_line(&fn_lines(src, "te_uv"), "return pbr_uv(uv, rec.uv_st, rec.params.x);", "te_uv PBR");
     }
 
-    /// Fullbright blended faces (fire, embers, glowing fog) do not use
-    /// normal/MR maps, AO, contact shadows or traced indirect layers: keep
-    /// both `eval_material_base` and `shade_material` skipping those lookups,
-    /// and skip default white/flat map slots for all faces.
-    #[test]
-    fn fullbright_blended_faces_skip_unused_maps_and_screen_lookups() {
-        let src = include_str!("shaders/object.wgsl");
-        let material = fn_lines(src, "eval_material_base");
-        has_line(
-            &material,
-            "if (!SKIP_UNUSED_MAPS || (!fullbright_blend && rec.tex.y != 1u)) {",
-            "eval_material_base skips flat/unused normal map",
-        );
-        has_line(
-            &material,
-            "if (!SKIP_UNUSED_MAPS || (!fullbright_blend && rec.tex.z != 0u)) {",
-            "eval_material_base skips white/unused MR map",
-        );
-        has_line(
-            &material,
-            "if (!SKIP_UNUSED_MAPS || (rec.tex.w != 0u && any(rec.emissive.rgb != vec3<f32>(0.0)))) {",
-            "eval_material_base skips unused emissive map",
-        );
-        let shade = fn_lines(src, "shade_material");
-        has_line(
-            &shade,
-            "if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u",
-            "shade_material blended screen/RT guard",
-        );
-        has_line(
-            &shade,
-            "&& (!SKIP_UNUSED_MAPS || (rec.flags.x & FLAG_FULLBRIGHT) == 0u || (frame.light_mode.z & 0xffu) != 0u)) {",
-            "shade_material skips screen/RT lookups on fullbright blended faces",
-        );
-    }
-
     #[test]
     fn ssao_shader_is_valid() {
         validate(crate::SSAO_SHADER);
