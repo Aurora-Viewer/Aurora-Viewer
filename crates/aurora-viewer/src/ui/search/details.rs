@@ -466,7 +466,9 @@ pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, st
         field(ui, p, aurora_i18n::tr!("search-group-founder"), |ui| agent_link(ui, c, g.founder));
         muted(ui, p, aurora_i18n::tr!("search-group-charter"));
         text_box(ui, c, &g.charter, 90.0);
-        if member && !g.member_title.is_empty() {
+        // the group window's "My Group Settings" shows the title worn, and
+        // changes it, under this pane
+        if member && !standalone && !g.member_title.is_empty() {
             text_field(ui, p, aurora_i18n::tr!("search-group-my-title"), &g.member_title);
         }
         // the group's settings, read only here

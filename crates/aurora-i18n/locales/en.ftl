@@ -13021,6 +13021,7 @@ ui-group-profile-online-now-title = Online now
 ui-group-profile-all-members = Members ›
 ui-group-profile-nobody-online = Nobody online right now.
 ui-group-profile-me = Me in this group
+ui-group-profile-my-settings = My group settings
 ui-group-profile-title-shown = Title shown
 ui-group-profile-receive-notices = Receive notices
 ui-group-profile-receive-chat = Receive the chat

@@ -263,6 +263,41 @@ fn the_classic_window_keeps_the_general_pane_and_adds_the_members() {
     assert!(!has(&texts, "ui-group-profile-me"), "the cards are the Aurora look's");
 }
 
+/// LLPanelGroupGeneral's "My Group Settings" in the classic window: a
+/// member's four settings in Firestorm's order, none for a guest; the title
+/// worn is no longer repeated read only above them.
+#[test]
+fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
+    let mut world = world(true, MEMBER);
+    world.search.groups.get_mut(&DEMO_GROUP1).unwrap().member_title = "Group builder".into();
+    let mut st = opened(&mut world);
+    let (texts, _) = texts(&mut st, &world, true);
+    let at = |key: &'static str| {
+        let want = aurora_i18n::text(key);
+        texts
+            .iter()
+            .position(|t| *t == want || *t == want.to_uppercase())
+            .unwrap_or_else(|| panic!("{key} in {texts:?}"))
+    };
+    let order = [
+        "ui-group-profile-my-settings",
+        "ui-group-profile-show-in-profile",
+        "ui-group-profile-receive-notices",
+        "ui-group-profile-receive-chat",
+        "ui-group-profile-title-shown",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{order:?} in {texts:?}");
+    assert!(!has(&texts, "ui-group-profile-active"), "Firestorm's General has no active switch");
+    assert!(!has(&texts, "search-group-my-title"));
+
+    let mut guest = self::world(false, 0);
+    let mut st = opened(&mut guest);
+    let (texts, _) = self::texts(&mut st, &guest, true);
+    assert!(!has(&texts, "ui-group-profile-my-settings"));
+    assert!(!has(&texts, "ui-group-profile-show-in-profile"));
+}
+
 #[test]
 fn classic_general_flows_past_its_old_height_without_clipping_fields() {
     let mut world = world(true, MEMBER);
@@ -328,11 +363,14 @@ fn classic_general_flows_past_its_old_height_without_clipping_fields() {
                     .unwrap_or_else(|| panic!("missing {label} at {width}/{scale}"))
             };
             assert!(!rect(aurora_i18n::tr!("search-group-founder")).intersects(rect("Orion Resident")));
-            assert!(!rect(aurora_i18n::tr!("search-group-my-title")).intersects(rect("Group builder")));
             let fee = rect(aurora_i18n::tr!("search-group-fee"));
             let refresh = rect(aurora_i18n::tr!("search-refresh"));
+            // "My Group Settings" between General's buttons and the sections
+            let listed = rect(aurora_i18n::tr!("ui-group-profile-show-in-profile"));
+            let title = rect(aurora_i18n::tr!("ui-group-profile-title-shown"));
             let members = rect(aurora_i18n::tr!("ui-group-profile-members-and-roles"));
-            assert!(fee.bottom() < refresh.top() && refresh.bottom() < members.top());
+            assert!(fee.bottom() < refresh.top() && refresh.bottom() < listed.top());
+            assert!(listed.bottom() < title.top() && title.bottom() < members.top());
         }
     }
 }
