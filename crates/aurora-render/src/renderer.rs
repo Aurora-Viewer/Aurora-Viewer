@@ -4796,10 +4796,7 @@ impl Impostors {
         albedo: bool,
         paths: ShaderPaths,
     ) -> ImpostorPipelines {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("impostors"),
-            source: wgpu::ShaderSource::Wgsl(Self::shader_source(device.features(), paths).into()),
-        });
+        let module = crate::shader_prune::create_shader_module(device, "impostors", &Self::shader_source(device.features(), paths));
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("impostors"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(layout)],
@@ -6382,10 +6379,7 @@ impl Backend {
         samples: u32,
     ) -> crate::oit_stochastic::Pipes {
         let src = crate::oit_stochastic::st_scene_source(device);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("scene stochastic"),
-            source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
-        });
+        let module = crate::shader_prune::create_shader_module(device, "scene stochastic", &src);
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene stochastic"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
@@ -6590,10 +6584,8 @@ impl Backend {
         // `make_st`, when the method is first on)
         let src = scene_shader_source(device.features(), paths);
         let barycentric_wire = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("scene"),
-            source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
-        });
+        // (without the code the paths compiled out leave dead)
+        let module = crate::shader_prune::create_shader_module(device, "scene", &src);
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
@@ -7438,10 +7430,7 @@ impl Backend {
         });
         let ssr_pipes = ssr.then(|| {
             let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
-            let m = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("ssr"),
-                source: wgpu::ShaderSource::Wgsl(src.into()),
-            });
+            let m = crate::shader_prune::create_shader_module(device, "ssr", &src);
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ssr"),
                 bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
