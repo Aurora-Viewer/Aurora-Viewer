@@ -5397,7 +5397,6 @@ ui-options-stream-title-announce = Отправлять название в ка
 ui-options-stream-title-announce-help = Также отправляет название шёпотом в этот канал, чтобы его могли получить скрипты.
 ui-options-stream-title-channel = Канал
 ui-options-mute-when-minimized = Выключать звук при сворачивании
-ui-options-mute-when-minimized-help = Полностью выключает звук, пока вьюер свёрнут на панель задач. Потери фокуса недостаточно. На Wayland настройка недоступна, поскольку он не сообщает окнам о сворачивании.
 ui-options-camera-smoothing = Сглаживание
 build-land-smooth = Сгладить
 ui-bars-block-list = Список заблокированных

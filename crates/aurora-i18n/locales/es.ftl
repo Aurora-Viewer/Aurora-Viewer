@@ -5280,7 +5280,6 @@ ui-options-stream-title-announce = Enviar el título a un canal
 ui-options-stream-title-announce-help = También envía el título como susurro en este canal para los scripts que lo escuchan.
 ui-options-stream-title-channel = Canal
 ui-options-mute-when-minimized = Silenciar al minimizar
-ui-options-mute-when-minimized-help = Silencia todo el sonido cuando el visor está minimizado en la barra de tareas. Cambiar de ventana no basta. Wayland no notifica al visor que se ha minimizado, así que allí esta opción no se aplica.
 ui-options-camera-smoothing = Suavizado
 build-land-smooth = Suavizar
 ui-bars-block-list = Lista de bloqueados
