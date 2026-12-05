@@ -103,6 +103,9 @@ pub struct State {
     /// The ambient occlusion and contact shadows of that longest frame (ms),
     /// which its `effects` pass gathers with others.
     pub gpu_peak_ao_contact: Option<(f32, f32)>,
+    /// The ray-traced passes of that longest frame (ms), in the same
+    /// `effects` pass; None while nothing is traced.
+    pub gpu_peak_traced: Option<f32>,
     pub gpu_last_pass: Option<&'static str>,
     /// Texture uploads since the previous note: how many and how many MB,
     /// and the most MB one frame uploaded in that time.
@@ -351,6 +354,9 @@ impl State {
         }
         if let Some((ao, contact)) = self.gpu_peak_ao_contact {
             let _ = writeln!(out, "gpu_peak_ao_contact={ao:.1}/{contact:.1}");
+        }
+        if let Some(ms) = self.gpu_peak_traced {
+            let _ = writeln!(out, "gpu_peak_traced={ms:.1}");
         }
         if let Some(pass) = self.gpu_last_pass {
             let _ = writeln!(out, "gpu_last_pass={pass}");

@@ -1494,6 +1494,10 @@ struct GpuTimer {
     /// Those rounds, for each readback slot's frame (0: a frame that
     /// traces nothing over frames, or a photo's own).
     slot_rounds: [std::cell::Cell<u32>; 3],
+    /// Whether each readback slot's frame traced (`rt_now`): its readback
+    /// comes back frames later, after ray tracing may have been turned on
+    /// or off.
+    slot_traced: [std::cell::Cell<bool>; 3],
     /// Marks between and inside passes are written
     /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
     marks: bool,
@@ -1508,6 +1512,11 @@ struct GpuTimer {
     last_ssao: Option<f32>,
     /// Last time of the contact shadows (ms).
     last_contact: Option<f32>,
+    /// Last time of the ray-traced passes (ms): their depth layer, the
+    /// levels' builds, the traced shadows and lights and the indirect light;
+    /// None for a frame that traced nothing. The traced reflections come
+    /// later, in `MARK_COPY_END`'s range.
+    last_traced: Option<f32>,
     /// Last time of the volumetric clouds' compute (ms).
     last_clouds: Option<f32>,
     /// Last time of the soft sun shadows (ms).
@@ -1604,7 +1613,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 42;
+const GPU_MARKS: u32 = 43;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1661,9 +1670,10 @@ const MARK_BLOOM_END: u32 = 22;
 /// The depth prepasses on their own, both counted in the first element:
 /// single-sample prepass with the occlusion culling, multisampled prepass.
 const GPU_DEPTH: [(u32, u32); 2] = [(MARK_SHADOWS_END, MARK_DEPTH_END), (MARK_WATER_INTERFACE_END, MARK_DEPTH_MSAA_END)];
-/// After the contact shadows, which follow the occlusion (written there
-/// when they are off): inside the effects' range from `MARK_SSAO_END` to
-/// `MARK_REFL_END`.
+/// After the contact shadows and the ray-traced passes, which follow the
+/// occlusion in that order (`MARK_TRACE_BEGIN` between the two; written
+/// there when they are off): inside the effects' range from
+/// `MARK_SSAO_END` to `MARK_REFL_END`.
 const MARK_CONTACT_END: u32 = 23;
 const MARK_WATER_INTERFACE_END: u32 = 24;
 const MARK_WATER_AIR_BEGIN: u32 = 25;
@@ -1706,6 +1716,11 @@ const MARK_FOG_END: u32 = 42;
 /// `MARK_DEPTH_MSAA_END` and the clouds; inside the terrain and sky
 /// element's range (written right after the first when it is not drawn).
 const MARK_AURORA_END: u32 = 43;
+/// After the contact shadows, before the ray-traced passes (written
+/// right after `MARK_SSAO_END` when the contact shadows are off): splits
+/// the range up to `MARK_CONTACT_END`, which the crash report and `perf
+/// summary` gave to the contact shadows alone.
+const MARK_TRACE_BEGIN: u32 = 44;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1829,6 +1844,7 @@ impl GpuTimer {
             slot_pixels: Default::default(),
             last_photo_ms: None,
             slot_rounds: Default::default(),
+            slot_traced: Default::default(),
             marks: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
@@ -1837,6 +1853,7 @@ impl GpuTimer {
             last_depth: None,
             last_ssao: None,
             last_contact: None,
+            last_traced: None,
             last_clouds: None,
             last_soft: None,
             last_bloom: None,
@@ -1888,7 +1905,8 @@ impl GpuTimer {
                             let d = GPU_DEPTH.map(|(a, b)| ms(a, b));
                             self.last_depth = Some(d);
                             self.last_ssao = Some(ms(MARK_DEPTH_END, MARK_SSAO_END));
-                            self.last_contact = Some(ms(MARK_SSAO_END, MARK_CONTACT_END));
+                            self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
+                            self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
                             self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
@@ -14144,6 +14162,7 @@ impl Backend {
                 _ => 0,
             };
             t.slot_rounds[slot].set(rounds);
+            t.slot_traced[slot].set(self.rt_now);
         }
         let mut first_pass = true;
         let mut take_first = || {
@@ -14919,6 +14938,7 @@ impl Backend {
             }
             self.contact.encode(&mut encoder, t, more);
         }
+        mark(&mut encoder, MARK_TRACE_BEGIN);
         // Ray Reconstruction denoises the traced passes itself
         let rr_on = self
             .taa
@@ -18374,6 +18394,7 @@ impl Backend {
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
         stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
+        stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
@@ -18998,6 +19019,7 @@ mod tests {
         MARK_SHADOWS_END,
         MARK_DEPTH_END,
         MARK_SSAO_END,
+        MARK_TRACE_BEGIN,
         MARK_CONTACT_END,
         MARK_SOFT_END,
         MARK_WATER_AIR_BEGIN,
