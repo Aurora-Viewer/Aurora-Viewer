@@ -397,10 +397,10 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         ui.painter().set(behind, shape);
         if !own && look.tail {
             let pic = egui::Rect::from_min_size(egui::pos2(rect.left() - PIC_GAP - PIC, rect.bottom() - PIC), egui::Vec2::splat(PIC));
-            sender_picture(ui, env, line, pic, &name, avatar, object, logged);
+            let shown = sender_picture(ui, env, line, pic, &name, avatar, object, logged);
             if object {
                 let cube = ui.interact(pic, ui.scope_id().with("sender"), egui::Sense::click());
-                super::line_object_sender(cube.on_hover_text(name.as_str()), p, world, line, env.menu);
+                super::line_object_picture(cube.on_hover_text(name.as_str()), p, world, line, env.menu, shown);
             } else if !avatar.is_nil() {
                 let resp = ui.interact(pic, ui.scope_id().with("sender"), egui::Sense::click());
                 line_name_menu(&resp, p, world, avatar, env.names, line, env.menu);
@@ -445,14 +445,13 @@ fn sender_picture(
     avatar: uuid::Uuid,
     object: bool,
     logged: bool,
-) {
+) -> bool {
     let p = env.p;
     if object {
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         let (glyph, tint) = super::object_row::object_glyph(line, p, super::super::colors::sender_color(line));
-        if !super::object_row::paint_wearer(ui.painter(), env.world, line, env.pics, env.wanted, rect, 1.0)
-            && let Some(t) = env.icons.get(glyph)
-        {
+        let shown = super::object_row::paint_wearer(ui.painter(), env.world, line, env.pics, env.wanted, rect, 1.0);
+        if !shown && let Some(t) = env.icons.get(glyph) {
             ui.painter().image(
                 t.id(),
                 rect.shrink(5.0),
@@ -460,7 +459,7 @@ fn sender_picture(
                 tint,
             );
         }
-        return;
+        return shown;
     }
     if !avatar.is_nil() {
         env.wanted.insert(avatar);
@@ -470,6 +469,7 @@ fn sender_picture(
         let status = presence::of(env.world, &avatar);
         presence::paint_dot(ui.painter(), p, rect, status, p.field);
     }
+    false
 }
 
 #[cfg(test)]
