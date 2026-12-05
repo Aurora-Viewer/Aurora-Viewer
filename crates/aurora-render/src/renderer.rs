@@ -5046,13 +5046,11 @@ fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
 /// unlit, `nostore` none filed in the fronts, `noboth` both, `nopages` none
 /// filed in pages (those past a pixel's own slots go to the haze),
 /// `nowait` a page opened at once by whoever wants it (pages are lost:
-/// the picture changes), `onecount` one count for all the pages of the
-/// pool instead of its stripes (the same picture), `cycle` the normal pass
-/// and the first three in turn, `pagecycle` normal, `nopages`, `nowait`
-/// and `nostore` in turn, 10 s each, `countcycle` normal and `onecount`,
-/// 5 s each (`blend exact diag` lines for each with `AURORA_PROFILE=1`).
+/// the picture changes), `cycle` the normal pass and the first three in
+/// turn, `pagecycle` normal, `nopages`, `nowait` and `nostore` in turn,
+/// 10 s each (`blend exact diag` lines for each with `AURORA_PROFILE=1`).
 /// 0 when unset: the normal pass. The bits: 1 unlit, 2 unfiled, 4 no
-/// pages, 8 no waits, 16 one count.
+/// pages, 8 no waits.
 fn blend_diag_mode() -> u32 {
     static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
@@ -5071,10 +5069,8 @@ fn blend_diag_parse(v: Option<&str>) -> u32 {
         Some("noboth") => 3,
         Some("nopages") => 4,
         Some("nowait") => 8,
-        Some("onecount") => 16,
         Some("cycle") => 32,
         Some("pagecycle") => 33,
-        Some("countcycle") => 34,
         _ => 0,
     }
 }
@@ -5087,7 +5083,6 @@ fn blend_diag_name(diag: u32) -> &'static str {
         3 => "noboth",
         4 => "nopages",
         8 => "nowait",
-        16 => "onecount",
         _ => "other",
     }
 }
@@ -5104,7 +5099,6 @@ fn blend_diag_at(mode: u32, secs: u64) -> u32 {
     match mode {
         32 => ((secs / 10) % 4) as u32,
         33 => [0, 4, 8, 2][((secs / 10) % 4) as usize],
-        34 => [0, 16][((secs / 5) % 2) as usize],
         m => m.min(31),
     }
 }
@@ -19425,18 +19419,15 @@ mod tests {
                 Some("noboth"),
                 Some("nopages"),
                 Some("nowait"),
-                Some("onecount"),
                 Some("cycle"),
                 Some("pagecycle"),
-                Some("countcycle"),
                 Some("x")
             ]
             .map(blend_diag_parse),
-            [0, 1, 2, 3, 4, 8, 16, 32, 33, 34, 0]
+            [0, 1, 2, 3, 4, 8, 32, 33, 0]
         );
         assert_eq!([0, 9, 10, 25, 39, 40].map(|s| blend_diag_at(32, s)), [0, 0, 1, 2, 3, 0]);
         assert_eq!([0, 10, 20, 30, 40].map(|s| blend_diag_at(33, s)), [0, 4, 8, 2, 0]);
-        assert_eq!([0, 5, 10].map(|s| blend_diag_at(34, s)), [0, 16, 0]);
         assert_eq!([0, 35].map(|s| blend_diag_at(2, s)), [2, 2]);
     }
 

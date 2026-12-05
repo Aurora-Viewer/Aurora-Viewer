@@ -2576,8 +2576,7 @@ struct BlendOrderInfo {
     // AURORA_BLEND_DIAG (#5563, a measure only, the picture changes): bit 0
     // the fragments unlit (their colour by their alpha), bit 1 none filed
     // in the fronts (all of the haze), bit 2 none in pages (past the own
-    // slots, of the haze), bit 3 a page opened at once (no waits), bit 4
-    // one count of the pool for all its pages (`blend_stripes`)
+    // slots, of the haze), bit 3 a page opened at once (no waits)
     diag: u32,
 };
 
@@ -2621,17 +2620,6 @@ const BLEND_CHAIN: u32 = 127u;
 // (`blend_page`), and the turns it looks for its page in all.
 const BLEND_PAGE_WAITS: u32 = 8u;
 const BLEND_PAGE_STEPS: u32 = 32u;
-// The counts of the pages given out: `BLEND_STRIPES` of them, each on a
-// cache line of its own (`BLEND_STRIPE_WORDS` apart) in the head of the
-// pool, which takes the room of `BLEND_POOL_HEAD` pages
-// (`blend_exact::POOL_HEAD`). A pixel takes its pages from one of them,
-// and stripe `s` gives out the pages `BLEND_POOL_HEAD + s`, then each
-// `BLEND_STRIPES` after it. (One count for all was one atomic on the same
-// word for every page of the view: some 5 million a frame among the
-// glowing sculpts of #5563, which the device does one after the other.)
-const BLEND_STRIPES: u32 = 16u;
-const BLEND_STRIPE_WORDS: u32 = 32u;
-const BLEND_POOL_HEAD: u32 = 32u;
 // Under this share of light a fragment is left out: 1/512, half a step of
 // an 8-bit colour for a surface as bright as white.
 const BLEND_CULL: f32 = 0.002;
@@ -2670,38 +2658,9 @@ fn blend_slot_light(s: u32) -> u32 {
 }
 
 // The first word of the page that `link` names: its rank in the pool plus
-// one (the counts of the pool take the room of the pages before the first
-// one given out).
+// one (the words of the pool itself take the room of a page before them).
 fn blend_page_at(link: u32) -> u32 {
     return blend_order.pool + link * BLEND_PAGE_WORDS;
-}
-
-// The stripes of the pool in use: one alone with AURORA_BLEND_DIAG's bit 4
-// (one count for all, as before: a measure).
-fn blend_stripes() -> u32 {
-    return select(BLEND_STRIPES, 1u, (blend_order.diag & 16u) != 0u);
-}
-
-// The stripe of the pool that gives `pixel` its pages: spread by a hash
-// of the pixel, so that the pixels a device lights together, and the views'
-// busy areas, take from all of them.
-fn blend_stripe(pixel: u32) -> u32 {
-    return ((pixel * 0x9e3779b1u) >> 28u) % blend_stripes();
-}
-
-// The word of the count of stripe `s`.
-fn blend_stripe_count(s: u32) -> u32 {
-    return blend_order.pool + s * BLEND_STRIPE_WORDS;
-}
-
-// The page given out `taken`-th (from 0) by stripe `s`, as a link; past the
-// pool when it is beyond `blend_order.pages` pages.
-fn blend_stripe_link(s: u32, taken: u32) -> u32 {
-    return BLEND_POOL_HEAD + s + taken * blend_stripes();
-}
-
-fn blend_pool_has(link: u32) -> bool {
-    return link < BLEND_POOL_HEAD + blend_order.pages;
 }
 
 // The page of rank `want` of a pixel (0: its first), taken from the pool
@@ -2722,8 +2681,6 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
     if (want >= BLEND_CHAIN) {
         return 0u;
     }
-    let stripe = blend_stripe(head / 4u);
-    let count = blend_stripe_count(stripe);
     var spare = 0u;
     var waits = 0u;
     for (var step = 0u; step < BLEND_PAGE_STEPS; step++) {
@@ -2737,7 +2694,7 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
             }
             return page;
         }
-        if (spare == 0u && !blend_pool_has(blend_stripe_link(stripe, atomicLoad(&blend_front[count])))) {
+        if (spare == 0u && atomicLoad(&blend_front[blend_order.pool]) >= blend_order.pages) {
             return 0u;
         }
         if ((have < want || !opens) && waits < BLEND_PAGE_WAITS && (blend_order.diag & 8u) == 0u) {
@@ -2745,8 +2702,8 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
             continue;
         }
         if (spare == 0u) {
-            let got = blend_stripe_link(stripe, atomicAdd(&blend_front[count], 1u));
-            if (!blend_pool_has(got)) {
+            let got = atomicAdd(&blend_front[blend_order.pool], 1u) + 1u;
+            if (got > blend_order.pages) {
                 return 0u;
             }
             // emptied before the pixel has it: it holds what another view

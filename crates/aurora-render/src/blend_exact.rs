@@ -150,52 +150,17 @@ pub(crate) const PAGES: u32 = 6;
 /// of object.wgsl).
 const PIXEL_WORDS: u32 = 4 + 2 * SLOTS;
 
-/// Bytes of the pool's head: its counts, emptied before each view and
-/// read back (`count_pool`).
-const POOL_HEAD_BYTES: u64 = POOL_HEAD as u64 * PAGE_WORDS as u64 * 4;
-
 /// Words of a pixel that are emptied before each view: its head.
 const PIXEL_WORDS_EMPTIED: u32 = 4;
 
 /// Words of a page of the pool (`BLEND_PAGE_WORDS` of object.wgsl): two for
 /// each slot, two of glows, the pages before it, and one to make a cache
-/// line. The counts of the pool take the room of `POOL_HEAD` pages before
-/// them.
+/// line. The count of the pool takes the room of one page before them.
 const PAGE_WORDS: u32 = 2 * SLOTS + 4;
 
-/// The counts of the pages given out (`BLEND_STRIPES` of object.wgsl),
-/// each on a cache line of its own, `STRIPE_WORDS` apart: a pixel takes its
-/// pages from one of them. One count for all the pool was an atomic on the
-/// same word for every page a view takes, which the device does one after
-/// the other: some 5 million a frame among the glowing sculpts of #5563.
-const STRIPES: u32 = 16;
-const STRIPE_WORDS: u32 = 32;
-
-/// Pages whose room the counts take, before the first page given out
-/// (`BLEND_POOL_HEAD` of object.wgsl).
-const POOL_HEAD: u32 = STRIPES * STRIPE_WORDS / PAGE_WORDS;
-
-/// A pixel names a page in so many bits (`BLEND_LINK_BITS` of
-/// object.wgsl), counted from the start of the pool's head.
+/// The most pages a pool has: a pixel names a page in so many bits
+/// (`BLEND_LINK_BITS` of object.wgsl).
 const POOL_MOST: u64 = (1 << 25) - 1;
-
-/// The most pages a pool gives out: those its links can name, past its
-/// head.
-const POOL_PAGES_MOST: u64 = POOL_MOST + 1 - POOL_HEAD as u64;
-
-/// Pages given out in a view, from the counts of its stripes (the words of
-/// the pool's head as read back): each stops at the pages of its stripe,
-/// as the count of a stripe that found it empty goes on (`blend_page`).
-fn pool_taken(head: &[u32], pages: u64) -> u64 {
-    (0..STRIPES)
-        .map(|s| {
-            let count = head.get((s * STRIPE_WORDS) as usize).copied().unwrap_or(0);
-            // stripe s gives out the pages s, s + STRIPES… of the pool
-            let room = pages / u64::from(STRIPES) + u64::from(u64::from(s) < pages % u64::from(STRIPES));
-            u64::from(count).min(room)
-        })
-        .sum()
-}
 
 /// The first target of the pass of the blended faces (`BlendOnce` of
 /// object.wgsl): the light of the haze, and its glow.
@@ -251,14 +216,14 @@ pub(crate) fn range_blend() -> wgpu::BlendState {
 /// that every pixel may hold three times its own slots, or one in three all
 /// that a pixel may hold.
 pub(crate) fn pool_pages(pixels: u64) -> u64 {
-    (pixels.max(1) * 2).min(POOL_PAGES_MOST)
+    (pixels.max(1) * 2).min(POOL_MOST)
 }
 
 /// And at first: one for four pixels (16 bytes a pixel). Most views take
 /// none or a few; the pool then follows what the views take
 /// (`pool_wanted`).
 pub(crate) fn pool_start(pixels: u64) -> u64 {
-    pixels.div_ceil(4).clamp(1, POOL_PAGES_MOST)
+    pixels.div_ceil(4).clamp(1, POOL_MOST)
 }
 
 /// Views in a row that took less than a quarter of their pool before it is
@@ -282,11 +247,11 @@ pub(crate) fn pool_wanted(pages: u64, taken: u64, quiet: u32, least: u64, most: 
 
 /// Bytes of the fronts of a view of `pixels` with a pool of `pages`, when
 /// one binding of the device holds them: the planes of the pixels, the
-/// counts of the pool, the pages.
+/// count of the pool, the pages.
 pub(crate) fn fronts_size(pixels: u64, pages: u64, max_binding: u64) -> Option<u64> {
-    let size = pixels.max(1) * u64::from(PIXEL_WORDS) * 4 + (pages + u64::from(POOL_HEAD)) * u64::from(PAGE_WORDS) * 4;
+    let size = pixels.max(1) * u64::from(PIXEL_WORDS) * 4 + (pages + 1) * u64::from(PAGE_WORDS) * 4;
     // (the shader counts its words in 32 bits)
-    (size <= max_binding && size / 4 <= u64::from(u32::MAX) && pages <= POOL_PAGES_MOST).then_some(size)
+    (size <= max_binding && size / 4 <= u64::from(u32::MAX) && pages <= POOL_MOST).then_some(size)
 }
 
 /// Times the cut of the pixels goes into the depth of the pass of the
@@ -466,7 +431,7 @@ impl Lists {
         if watch.pending || watch.copied {
             return;
         }
-        encoder.copy_buffer_to_buffer(&self.fronts, self.pool, &watch.readback, 0, POOL_HEAD_BYTES);
+        encoder.copy_buffer_to_buffer(&self.fronts, self.pool, &watch.readback, 0, 8);
         watch.copied = true;
     }
 
@@ -476,11 +441,11 @@ impl Lists {
         use std::sync::atomic::Ordering;
         let Ok(mut watch) = self.watch.lock() else { return };
         if watch.pending && watch.ready.load(Ordering::Acquire) {
-            let pages = self.pages;
-            let taken = watch.readback.get_mapped_range(..).ok().map(|view| {
-                let words: Vec<u32> = view.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
-                pool_taken(&words, pages)
-            });
+            let taken = watch
+                .readback
+                .get_mapped_range(..)
+                .ok()
+                .map(|view| u64::from(u32::from_le_bytes([view[0], view[1], view[2], view[3]])));
             if let Some(taken) = taken {
                 watch.taken = taken;
                 watch.quiet = if taken * 4 < self.pages { watch.quiet.saturating_add(1) } else { 0 };
@@ -602,7 +567,7 @@ impl Lists {
         let watch = Watch {
             readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("blend order pool count"),
-                size: crate::readback::readback_size(POOL_HEAD_BYTES),
+                size: crate::readback::readback_size(8),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -638,7 +603,7 @@ impl Lists {
     /// were.)
     pub fn clear(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.fronts, 0, Some(self.emptied));
-        encoder.clear_buffer(&self.fronts, self.pool, Some(POOL_HEAD_BYTES));
+        encoder.clear_buffer(&self.fronts, self.pool, Some(u64::from(PAGE_WORDS) * 4));
     }
 }
 
@@ -683,42 +648,20 @@ mod tests {
     }
 
     #[test]
-    fn the_pages_taken_are_the_counts_of_the_stripes_each_within_its_room() {
-        let mut head = vec![0u32; (STRIPES * STRIPE_WORDS) as usize];
-        assert_eq!(pool_taken(&head, 100), 0);
-        // 100 pages: stripes 0 to 3 have 7, the others 6
-        head[0] = 3;
-        head[STRIPE_WORDS as usize] = 50;
-        head[(15 * STRIPE_WORDS) as usize] = 6;
-        assert_eq!(pool_taken(&head, 100), 3 + 7 + 6);
-        // every stripe past its room: the whole pool
-        head.iter_mut().for_each(|w| *w = 1000);
-        assert_eq!(pool_taken(&head, 100), 100);
-        // the words between the counts are not counts
-        let mut head = vec![9u32; (STRIPES * STRIPE_WORDS) as usize];
-        (0..STRIPES).for_each(|s| head[(s * STRIPE_WORDS) as usize] = 0);
-        assert_eq!(pool_taken(&head, 1 << 20), 0);
-        // a short read counts nothing more
-        assert_eq!(pool_taken(&[5], 100), 5);
-    }
-
-    #[test]
     fn the_fronts_fit_one_binding_or_are_not_made() {
         // 1440p and 4K with the bindings of a desktop card: 64 bytes a
-        // pixel, 64 a page, two pages a pixel, and the counts of the pool
+        // pixel, 64 a page, two pages a pixel, and the count of the pool
         let (qhd, uhd) = (2560 * 1440, 3840 * 2160);
-        assert_eq!(POOL_HEAD_BYTES, 2048);
-        assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 192 + 2048));
-        assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 192 + 2048));
-        assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 2048));
+        assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 192 + 64));
+        assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 192 + 64));
+        assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 64));
         // 4K with bindings of 128 MB
         assert_eq!(fronts_size(uhd, 0, 128 << 20), None);
         // a pixel names a page in 25 bits
-        assert_eq!(pool_pages(1 << 30), POOL_PAGES_MOST);
-        assert_eq!(u64::from(POOL_HEAD) + POOL_PAGES_MOST - 1, POOL_MOST);
-        assert_eq!(fronts_size(1, POOL_PAGES_MOST + 1, u64::MAX), None);
+        assert_eq!(pool_pages(1 << 30), POOL_MOST);
+        assert_eq!(fronts_size(1, POOL_MOST + 1, u64::MAX), None);
         // at first 16 bytes of pool a pixel
-        assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 2048));
+        assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 64));
         assert_eq!(pool_start(0), 1);
     }
 
@@ -763,9 +706,6 @@ mod tests {
         assert!(source.contains(&format!("const BLEND_MOST: u32 = {}u;", SLOTS * (1 + PAGES))));
         assert!(source.contains(&format!("const BLEND_PAGE_WORDS: u32 = {PAGE_WORDS}u;")));
         assert!(source.contains(&format!("const BLEND_LINK_MASK: u32 = {POOL_MOST:#010x}u;")));
-        assert!(source.contains(&format!("const BLEND_STRIPES: u32 = {STRIPES}u;")));
-        assert!(source.contains(&format!("const BLEND_STRIPE_WORDS: u32 = {STRIPE_WORDS}u;")));
-        assert!(source.contains(&format!("const BLEND_POOL_HEAD: u32 = {POOL_HEAD}u;")));
         // four planes of four words, the heads first: they alone are
         // emptied
         assert_eq!((PIXEL_WORDS, PIXEL_WORDS_EMPTIED), (16, 4));
