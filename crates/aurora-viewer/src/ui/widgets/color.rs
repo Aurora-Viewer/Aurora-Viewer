@@ -193,6 +193,71 @@ pub mod pipette {
     }
 }
 
+/// The saved colors shared by every compact picker: the 32 slots of the
+/// construction tools' color picker (`build.color_picker.palette`), which
+/// the application lends at the start of each pass and takes back at its
+/// end, as it does for the eyedropper. The Legacy Viewer's swatches
+/// (LLColorSwatchCtrl, llcolorswatch.cpp) all open LLFloaterColorPicker,
+/// whose ColorPaletteEntry01..32 slots every swatch shares
+/// (llfloatercolorpicker.cpp). Only that behaviour is followed, no code is
+/// ported. A picker drawn where nothing lends the slots shows none.
+pub mod saved {
+    use crate::ui::color_picker::Rgb;
+
+    #[derive(Clone, Default)]
+    struct Shared {
+        /// The slots lent for this pass, with the colors saved since.
+        slots: Option<[Rgb; 32]>,
+        /// Slots saved during this pass, in order, for the settings.
+        stored: Vec<(usize, Rgb)>,
+    }
+
+    fn key() -> egui::Id {
+        egui::Id::unique("aurora_color_saved_slots")
+    }
+
+    fn load(ctx: &egui::Context) -> Shared {
+        ctx.data(|d| d.get_temp(key())).unwrap_or_default()
+    }
+
+    /// Application, before the windows: the slots the pickers show.
+    pub fn lend(ctx: &egui::Context, slots: &[Rgb; 32]) {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                key(),
+                Shared {
+                    slots: Some(*slots),
+                    stored: Vec::new(),
+                },
+            )
+        });
+    }
+
+    /// Application, after the windows: the slots saved during the pass, to
+    /// store in the settings. Nothing is lent until the next `lend`.
+    pub fn take(ctx: &egui::Context) -> Vec<(usize, Rgb)> {
+        let shared = load(ctx);
+        ctx.data_mut(|d| d.remove::<Shared>(key()));
+        shared.stored
+    }
+
+    /// Picker: the slots lent for this pass, if any.
+    pub(super) fn slots(ctx: &egui::Context) -> Option<[Rgb; 32]> {
+        load(ctx).slots
+    }
+
+    /// Picker: save `rgb` in `slot`; the other pickers of the pass show it.
+    pub(super) fn store(ctx: &egui::Context, slot: usize, rgb: Rgb) {
+        let mut shared = load(ctx);
+        let Some(color) = shared.slots.as_mut().and_then(|slots| slots.get_mut(slot)) else {
+            return;
+        };
+        *color = rgb;
+        shared.stored.push((slot, rgb));
+        ctx.data_mut(|d| d.insert_temp(key(), shared));
+    }
+}
+
 /// What a picker keeps between two frames.
 #[derive(Clone, Debug)]
 pub struct ColorPickState {
@@ -479,7 +544,9 @@ fn eyedropper(ui: &mut egui::Ui, p: &Palette, id: egui::Id) {
 
 /// Swatch of `color` that opens the compact picker under it. The response
 /// is the swatch's, `changed()` when the color changed this frame. The
-/// swatch takes the size of a stock control (`spacing.interact_size`).
+/// swatch takes the size of a stock control (`spacing.interact_size`). The
+/// picker shows the saved colors under it (`saved`): a click on a slot
+/// takes its color, a right-click saves the current color there.
 pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt, color: &mut Rgba, alpha: bool) -> egui::Response {
     let id = ui.make_persistent_id(id_salt);
     let (rect, _) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::hover());
@@ -536,6 +603,9 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
                     });
                 });
                 color_panel(ui, p, &mut state, color, alpha);
+                if let Some(slots) = saved::slots(ui.ctx()) {
+                    saved_palette(ui, p, &slots, color);
+                }
                 closed
             })
             .inner
@@ -559,6 +629,62 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
         resp.mark_changed();
     }
     resp
+}
+
+/// Slots of the saved palette, in two rows of 16 like the construction
+/// picker's (`ui/color_picker.rs`). A click takes the slot's color and keeps
+/// the alpha; a right-click saves the current color in the slot, with no
+/// menu: a menu is a pop-up of its own, and a click in it would be a click
+/// away from this one, which closes it.
+fn saved_palette(ui: &mut egui::Ui, p: &Palette, slots: &[crate::ui::color_picker::Rgb; 32], color: &mut Rgba) {
+    use crate::ui::color_picker::{bytes, hex};
+    const COLUMNS: usize = 16;
+    const SLOT_GAP: f32 = 2.0;
+    const SLOT_HEIGHT: f32 = 19.0;
+    ui.label(
+        RichText::new(aurora_i18n::tr!("color-picker-palette"))
+            .size(11.0)
+            .strong()
+            .color(p.muted),
+    );
+    let width = (ui.available_width() - SLOT_GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
+    // the radius of the construction picker's slots: cards, not buttons
+    let radius = ui.visuals().window_corner_radius;
+    let hint = aurora_i18n::tr!("color-picker-slot-hint");
+    // rows of the slots' height, as close as the slots of a row
+    ui.spacing_mut().item_spacing.y = SLOT_GAP;
+    ui.spacing_mut().interact_size.y = SLOT_HEIGHT;
+    for (row, colors) in slots.chunks(COLUMNS).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SLOT_GAP;
+            for (column, &rgb) in colors.iter().enumerate() {
+                let slot = row * COLUMNS + column;
+                // the same bytes and text as the construction picker's slots
+                let [r, g, b] = bytes(rgb);
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, SLOT_HEIGHT), Sense::click());
+                if ui.is_rect_visible(rect) {
+                    let painter = ui.painter().with_clip_rect(rect);
+                    patch(&painter, p, rect, [r, g, b, 255], false, radius);
+                    let edge = if response.hovered() { p.violet_light } else { p.raised };
+                    painter.rect_stroke(rect, radius, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                }
+                if cfg!(test) {
+                    ui.ctx().data_mut(|d| d.insert_temp(palette_slot_id(slot), rect));
+                }
+                if response.clicked() {
+                    color[..3].copy_from_slice(&[r, g, b]);
+                } else if response.secondary_clicked() {
+                    saved::store(ui.ctx(), slot, [color[0], color[1], color[2]].map(|c| f32::from(c) / 255.0));
+                }
+                response.on_hover_text(format!("#{}\n{hint}", hex(rgb)));
+            }
+        });
+    }
+}
+
+/// Where a slot of the saved palette was drawn, for the tests.
+fn palette_slot_id(slot: usize) -> egui::Id {
+    egui::Id::unique(("color_palette_slot", slot))
 }
 
 /// Forget the state of a closed picker, and its eyedropper with it.
@@ -657,6 +783,9 @@ mod tests {
         changed: bool,
         /// False: the swatch is in a greyed part of its window.
         enabled: bool,
+        /// Some: the slots lent to the pickers (`saved`), kept as the
+        /// application keeps them in its settings.
+        palette: Option<crate::ui::color_picker::Preferences>,
     }
 
     const SWATCH: egui::Pos2 = pos2(40.0, 30.0);
@@ -670,9 +799,37 @@ mod tests {
                 id: egui::Id::NULL,
                 changed: false,
                 enabled: true,
+                palette: None,
             };
             bench.frame(vec![]);
             bench
+        }
+
+        fn with_palette(color: Rgba) -> Self {
+            let mut bench = Self::new(color, false);
+            bench.palette = Some(Default::default());
+            bench.frame(vec![]);
+            bench
+        }
+
+        fn slot(&self, slot: usize) -> Rect {
+            self.ctx
+                .data(|d| d.get_temp(palette_slot_id(slot)))
+                .expect("the saved palette is drawn in the pop-up")
+        }
+
+        fn right_click(&mut self, pos: egui::Pos2) {
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) {
@@ -684,6 +841,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    // as the application does around its windows
+                    if let Some(palette) = &self.palette {
+                        saved::lend(ui.ctx(), &palette.palette);
+                    }
                     let slot = Rect::from_min_size(SWATCH, Vec2::new(40.0, 20.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
                         ui.add_enabled_ui(self.enabled, |ui| {
@@ -691,6 +852,12 @@ mod tests {
                             self.changed = color_button(ui, &p, "swatch", &mut self.color, self.alpha).changed();
                         });
                     });
+                    let stored = saved::take(ui.ctx());
+                    if let Some(palette) = &mut self.palette {
+                        for (slot, rgb) in stored {
+                            palette.store(slot, rgb);
+                        }
+                    }
                 },
             );
             output.textures_delta.clear();
@@ -770,6 +937,40 @@ mod tests {
         bench.open();
         bench.click(SWATCH + Vec2::new(8.0, 8.0));
         assert!(bench.state().is_none());
+    }
+
+    #[test]
+    fn the_saved_palette_gives_its_colors_and_keeps_the_current_one() {
+        // where nothing lends the slots, none is drawn
+        let mut plain = Bench::new([10, 20, 30, 77], false);
+        plain.open();
+        assert!(plain.ctx.data(|d| d.get_temp::<Rect>(palette_slot_id(0))).is_none());
+
+        let mut bench = Bench::with_palette([10, 20, 30, 77]);
+        bench.open();
+        let defaults = crate::ui::color_picker::Preferences::default();
+        // a click on a slot takes its color, keeps the alpha and the pop-up
+        assert_eq!(defaults.palette[2], [0.5, 0.0, 0.0]);
+        bench.click(bench.slot(2).center());
+        assert!(bench.changed);
+        assert_eq!(bench.color, [128, 0, 0, 77]);
+        assert!(bench.state().is_some(), "a click on a slot is not a click away");
+        assert_eq!(bench.palette.as_ref().map(|p| p.palette), Some(defaults.palette));
+        // a right-click saves the current color in the slot, and leaves the
+        // color and the pop-up as they are
+        bench.color = [255, 128, 0, 77];
+        bench.frame(vec![]);
+        bench.right_click(bench.slot(31).center());
+        let saved = bench.palette.as_ref().expect("palette").palette;
+        assert_eq!(crate::ui::color_picker::bytes(saved[31]), [255, 128, 0]);
+        assert_eq!(saved[..31], defaults.palette[..31], "the other slots are left alone");
+        assert_eq!(bench.color, [255, 128, 0, 77]);
+        assert!(bench.state().is_some());
+        // and the saved slot gives it back
+        bench.click(bench.slot(0).center());
+        assert_eq!(bench.color, [0, 0, 0, 77]);
+        bench.click(bench.slot(31).center());
+        assert_eq!(bench.color, [255, 128, 0, 77]);
     }
 
     #[test]
