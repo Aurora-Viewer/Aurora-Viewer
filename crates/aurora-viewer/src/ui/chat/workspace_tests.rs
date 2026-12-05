@@ -3181,7 +3181,7 @@ fn the_latest_button_brings_the_end_back() {
             // The saved position survives new lines arriving at the end.
             let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
             let texts = h.settle();
-            h.click(painted(&texts, &back).rect.center());
+            h.click(painted(&texts, back).rect.center());
             let texts = h.settle();
             assert!((painted(&texts, "old 20").rect.top() - old_row).abs() <= 1.0);
             // Returning to old messages must not resurrect the cleared count.
@@ -3233,7 +3233,7 @@ fn sending_our_own_line_returns_to_the_end() {
         );
         assert!(has(&texts, "our line"), "{style:?}: our line is in sight");
         let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
-        h.click(painted(&texts, &back).rect.center());
+        h.click(painted(&texts, back).rect.center());
         let texts = h.settle();
         assert!((painted(&texts, "old 23").rect.top() - old_row).abs() <= 1.0);
         assert!(h.st.views[&Some(JANE)].below() > 300.0);
@@ -3245,7 +3245,7 @@ fn sending_our_own_line_returns_to_the_end() {
         h.world
             .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "sent at the end"));
         let texts = h.settle();
-        assert!(has(&texts, &back), "{style:?}: sending again at the end keeps the return button");
+        assert!(has(&texts, back), "{style:?}: sending again at the end keeps the return button");
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
 }

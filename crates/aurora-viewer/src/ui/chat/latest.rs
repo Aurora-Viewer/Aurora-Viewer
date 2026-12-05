@@ -50,7 +50,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: egui::Id, area: egui::Rec
     let label_id = id.with("label");
     let (label, up) = if wanted {
         let label = if back {
-            aurora_i18n::tr!("ui-chat-back-to-reading-position")
+            aurora_i18n::tr!("ui-chat-back-to-reading-position").to_owned()
         } else {
             aurora_i18n::tr!("ui-chat-latest-new", count = arrived)
         };
