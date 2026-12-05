@@ -8861,6 +8861,89 @@ mod tests {
         assert!(!calm_held(1, false).0 && (2..=SHARE_PASSES).all(|k| calm_held(k, false).0));
     }
 
+    /// The table of the places the see-through rigged layers take their
+    /// light at is laid out as rt_gi.wgsl writes it and common.wgsl reads
+    /// it: the same slots, rows and first slot of a skeleton, and a
+    /// palette entry that comes back whole from two 16-bit floats.
+    #[test]
+    fn rt_shadows_the_fiber_table_is_the_shaders() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        let common = include_str!("shaders/common.wgsl");
+        let slots = format!("const FIBER_SLOTS: u32 = {FIBER_SLOTS}u;");
+        assert!(gi.contains(&slots) && common.contains(&slots));
+        assert!(common.contains(&format!("const FIBER_PROBES: u32 = {FIBER_PROBES}u;")));
+        assert!(common.contains(&format!("const FIBER_ROWS: i32 = {FIBER_ROWS};")));
+        assert!(gi.contains("fibers: array<vec4<f32>, FIBER_SLOTS>,"));
+        // the rows: under the two images of the layers' light, the first
+        // a slot's skeleton, the six after its axes
+        assert!(gi.contains("let at = vec2<i32>(i32(slot), 2 * i32(params.half.y));"));
+        assert!(gi.contains("at + vec2<i32>(0, 1 + i32(a))"));
+        assert!(gi.contains("at + vec2<i32>(0, 7 + i32(a))"));
+        assert!(gi.contains("if (id.y < 6u && id.x < FIBER_SLOTS) {"));
+        assert!(common.contains("top + 6 + rows.x"));
+        assert!(common.contains("let top = size.y - FIBER_ROWS;"));
+        assert!(common.contains("- vec2<i32>(0, FIBER_ROWS)) / vec2<i32>(1, 2);"));
+        assert_eq!(FIBER_ROWS, 1 + 6 + 6);
+        // a skeleton's first slot
+        assert!(common.contains("let first = (base * 0x9E3779B1u) >> 26u;"));
+        assert_eq!(1usize << (32 - 26), FIBER_SLOTS);
+        assert!((0..100_000).all(|base| fiber_slot(base) < FIBER_SLOTS));
+        // its palette entry, in two numbers a 16-bit float holds whole
+        assert!(gi.contains("vec4<f32>(f32(base & 2047u), f32(base >> 11u), 0.0, 1.0)"));
+        assert!(common.contains("u32(head.r) + (u32(head.g) << 11u) != base"));
+        assert_eq!((FIBER_BASES - 1) >> 11, 2047);
+        // (the palette entry plus one is whole in the constants' float)
+        const { assert!(FIBER_BASES < 1 << 24) };
+    }
+
+    /// Each skeleton has a slot the shader finds: its own or one of the
+    /// next few, the nearest to the eye served first, and one whose slots
+    /// are all taken is left out.
+    #[test]
+    fn rt_shadows_each_skeleton_s_place_is_where_the_shader_looks_for_it() {
+        // what common.wgsl `read_fiber_place` finds for a palette entry
+        let found = |table: &[[f32; 4]], base: u32| {
+            (0..FIBER_PROBES)
+                .map(|k| table[(fiber_slot(base) + k) % FIBER_SLOTS])
+                .take_while(|slot| slot[3] > 0.0)
+                .find(|slot| slot[3] as u32 - 1 == base)
+                .map(|slot| glam::Vec3::new(slot[0], slot[1], slot[2]))
+        };
+        let eye = glam::Vec3::new(100.0, 100.0, 25.0);
+        assert!(fiber_table(std::iter::empty(), eye).is_empty());
+        // a crowd, each palette a skeleton's stride after the last
+        let stride = crate::types::PALETTE_STRIDE;
+        let crowd: Vec<(u32, glam::Vec3)> = (0..40)
+            .map(|k| (1 + k * stride, eye + glam::Vec3::new(k as f32, 0.0, 0.0)))
+            .collect();
+        let table = fiber_table(crowd.iter().copied(), eye);
+        assert_eq!(table.len(), FIBER_SLOTS);
+        for &(base, at) in &crowd {
+            assert_eq!(found(&table, base), Some(at), "{base}");
+        }
+        assert_eq!(found(&table, 1 + 40 * stride), None);
+        // skeletons that share a first slot: the nearest ones keep it and
+        // the next few, the farthest is left out, whatever their order
+        let first = fiber_slot(7);
+        let same: Vec<u32> = (0..FIBER_BASES)
+            .filter(|&base| fiber_slot(base) == first)
+            .take(FIBER_PROBES + 1)
+            .collect();
+        let places: Vec<(u32, glam::Vec3)> = same
+            .iter()
+            .enumerate()
+            .map(|(k, &base)| (base, eye + glam::Vec3::new(0.0, (FIBER_PROBES + 1 - k) as f32, 0.0)))
+            .collect();
+        let table = fiber_table(places.iter().copied(), eye);
+        assert_eq!(found(&table, same[0]), None);
+        for &(base, at) in &places[1..] {
+            assert_eq!(found(&table, base), Some(at), "{base}");
+        }
+        // a palette entry the table cannot name, a place that is no number
+        let odd = [(FIBER_BASES, eye), (5, glam::Vec3::NAN)];
+        assert!(fiber_table(odd.into_iter(), eye).is_empty());
+    }
+
     #[test]
     fn the_shares_lack_the_same_rays_in_both_shaders() {
         // rt_gi.wgsl's sky pass marks the tiles whose pixels rt_denoise.wgsl
@@ -9217,89 +9300,6 @@ mod tests {
         };
         let kept = LampQuality::of(asked);
         assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
-    }
-
-    /// The table of the places the see-through rigged layers take their
-    /// light at is laid out as rt_gi.wgsl writes it and common.wgsl reads
-    /// it: the same slots, rows and first slot of a skeleton, and a
-    /// palette entry that comes back whole from two 16-bit floats.
-    #[test]
-    fn rt_shadows_the_fiber_table_is_the_shaders() {
-        let gi = include_str!("shaders/rt_gi.wgsl");
-        let common = include_str!("shaders/common.wgsl");
-        let slots = format!("const FIBER_SLOTS: u32 = {FIBER_SLOTS}u;");
-        assert!(gi.contains(&slots) && common.contains(&slots));
-        assert!(common.contains(&format!("const FIBER_PROBES: u32 = {FIBER_PROBES}u;")));
-        assert!(common.contains(&format!("const FIBER_ROWS: i32 = {FIBER_ROWS};")));
-        assert!(gi.contains("fibers: array<vec4<f32>, FIBER_SLOTS>,"));
-        // the rows: under the two images of the layers' light, the first
-        // a slot's skeleton, the six after its axes
-        assert!(gi.contains("let at = vec2<i32>(i32(slot), 2 * i32(params.half.y));"));
-        assert!(gi.contains("at + vec2<i32>(0, 1 + i32(a))"));
-        assert!(gi.contains("at + vec2<i32>(0, 7 + i32(a))"));
-        assert!(gi.contains("if (id.y < 6u && id.x < FIBER_SLOTS) {"));
-        assert!(common.contains("top + 6 + rows.x"));
-        assert!(common.contains("let top = size.y - FIBER_ROWS;"));
-        assert!(common.contains("- vec2<i32>(0, FIBER_ROWS)) / vec2<i32>(1, 2);"));
-        assert_eq!(FIBER_ROWS, 1 + 6 + 6);
-        // a skeleton's first slot
-        assert!(common.contains("let first = (base * 0x9E3779B1u) >> 26u;"));
-        assert_eq!(1usize << (32 - 26), FIBER_SLOTS);
-        assert!((0..100_000).all(|base| fiber_slot(base) < FIBER_SLOTS));
-        // its palette entry, in two numbers a 16-bit float holds whole
-        assert!(gi.contains("vec4<f32>(f32(base & 2047u), f32(base >> 11u), 0.0, 1.0)"));
-        assert!(common.contains("u32(head.r) + (u32(head.g) << 11u) != base"));
-        assert_eq!((FIBER_BASES - 1) >> 11, 2047);
-        // (the palette entry plus one is whole in the constants' float)
-        const { assert!(FIBER_BASES < 1 << 24) };
-    }
-
-    /// Each skeleton has a slot the shader finds: its own or one of the
-    /// next few, the nearest to the eye served first, and one whose slots
-    /// are all taken is left out.
-    #[test]
-    fn rt_shadows_each_skeleton_s_place_is_where_the_shader_looks_for_it() {
-        // what common.wgsl `read_fiber_place` finds for a palette entry
-        let found = |table: &[[f32; 4]], base: u32| {
-            (0..FIBER_PROBES)
-                .map(|k| table[(fiber_slot(base) + k) % FIBER_SLOTS])
-                .take_while(|slot| slot[3] > 0.0)
-                .find(|slot| slot[3] as u32 - 1 == base)
-                .map(|slot| glam::Vec3::new(slot[0], slot[1], slot[2]))
-        };
-        let eye = glam::Vec3::new(100.0, 100.0, 25.0);
-        assert!(fiber_table(std::iter::empty(), eye).is_empty());
-        // a crowd, each palette a skeleton's stride after the last
-        let stride = crate::types::PALETTE_STRIDE;
-        let crowd: Vec<(u32, glam::Vec3)> = (0..40)
-            .map(|k| (1 + k * stride, eye + glam::Vec3::new(k as f32, 0.0, 0.0)))
-            .collect();
-        let table = fiber_table(crowd.iter().copied(), eye);
-        assert_eq!(table.len(), FIBER_SLOTS);
-        for &(base, at) in &crowd {
-            assert_eq!(found(&table, base), Some(at), "{base}");
-        }
-        assert_eq!(found(&table, 1 + 40 * stride), None);
-        // skeletons that share a first slot: the nearest ones keep it and
-        // the next few, the farthest is left out, whatever their order
-        let first = fiber_slot(7);
-        let same: Vec<u32> = (0..FIBER_BASES)
-            .filter(|&base| fiber_slot(base) == first)
-            .take(FIBER_PROBES + 1)
-            .collect();
-        let places: Vec<(u32, glam::Vec3)> = same
-            .iter()
-            .enumerate()
-            .map(|(k, &base)| (base, eye + glam::Vec3::new(0.0, (FIBER_PROBES + 1 - k) as f32, 0.0)))
-            .collect();
-        let table = fiber_table(places.iter().copied(), eye);
-        assert_eq!(found(&table, same[0]), None);
-        for &(base, at) in &places[1..] {
-            assert_eq!(found(&table, base), Some(at), "{base}");
-        }
-        // a palette entry the table cannot name, a place that is no number
-        let odd = [(FIBER_BASES, eye), (5, glam::Vec3::NAN)];
-        assert!(fiber_table(odd.into_iter(), eye).is_empty());
     }
 
     /// The share's history keeps, with its frames, the frames left to the
