@@ -62,6 +62,7 @@ pub struct WearCopyGroup {
     pub failed: bool,
 }
 mod aurora;
+pub use aurora::marquee::demo_input as marquee_demo_input;
 mod bulk_permissions;
 pub(crate) mod category;
 pub use bulk_permissions::demo_menu as bulk_permissions_demo;
@@ -2178,6 +2179,11 @@ fn item_response(
     drag::source(ui, &r, it.id, false, st);
     clipboard::demo_row(&r, st, it.id);
     task_drop::target(ui, p, &r, inv, it.parent, actions);
+    // An item's row takes a drop for the folder holding it, as Firestorm's
+    // LLFolderViewItem::handleDragAndDrop hands it to mParentFolder
+    // (indra/llui/llfolderviewitem.cpp): the folder the row is listed in,
+    // or the one above it in a tree. A drop from that same folder moves
+    // nothing and is refused (`drag::changes`).
     drag::target(ui, p, &r, inv, it.parent, st, prefs, facts, actions);
     super::widgets::demo::rez_row(&r, it.id);
     super::widgets::demo::worn_row(&r, it.id);

@@ -14409,6 +14409,7 @@ impl App {
                             | "aurora-explorer-enter"
                             | "aurora-explorer-enter-ctrl-a"
                     ) || v.starts_with("note-")
+                        || v.starts_with("aurora-explorer-band")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
                         || v.starts_with("aurora-delete-")
@@ -14508,6 +14509,7 @@ impl App {
             }
             self.wearable_drop_demo_input(&mut raw);
             ui::inventory::drag::demo::input(&ctx, self.frame_count, &self.world.inventory, &self.inventory_ui, &mut raw);
+            ui::inventory::marquee_demo_input(&ctx, self.frame_count, &self.world.inventory, &self.inventory_ui, &mut raw);
             self.gesture_demo_input(&mut raw);
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
@@ -26049,6 +26051,9 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-medium"
                         | "aurora-explorer-enter"
                         | "aurora-explorer-enter-ctrl-a"
+                        | "aurora-explorer-band"
+                        | "aurora-explorer-band-selected"
+                        | "aurora-explorer-band-empty"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
