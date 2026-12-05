@@ -5,7 +5,9 @@
 //! One device, one queue and one egui renderer draw every window: the
 //! textures the interface loaded (the fonts, the pictures) are the main
 //! window's, and nothing is made twice. The main thread opens a surface on
-//! the native window (`Renderer::open_outside`) and hands the window's
+//! the native window (`Renderer::open_outside`; on Windows it reads the
+//! window's handles, and the render thread makes the surface from them,
+//! [`NewSurface`]) and hands the window's
 //! shapes over when what it shows changed (`Renderer::draw_outside`); the
 //! render thread owns the surface from then on. It draws the windows
 //! outside once the viewer's own frame is submitted and presented, each in
@@ -59,11 +61,51 @@ pub enum OutsideEvent {
     Failed(u64, String),
 }
 
+/// The surface of a window outside, as the main thread hands it over: made
+/// there, or on Windows made by the render thread, which destroys it too
+/// (at the renderer's end, the thread that drops the renderer, once the
+/// render thread is joined): Streamline's interposer notes each Win32
+/// surface in a list it does not lock (its `vkCreateWin32SurfaceKHR` and
+/// `vkDestroySurfaceKHR`). There the surface is also set to make its
+/// swapchains past Streamline (dlss.rs `swapchains_past_streamline`,
+/// #5344): true when it was.
+#[cfg(not(windows))]
+pub(crate) type NewSurface = wgpu::Surface<'static>;
+#[cfg(windows)]
+pub(crate) type NewSurface = Box<dyn FnOnce() -> Result<(wgpu::Surface<'static>, bool), String> + Send>;
+
+/// Windows: a native window's handles, read on the event loop's thread
+/// (winit gives a Win32 window's handle to no other, `HandleError::Unavailable`)
+/// for the render thread to make its surface from.
+#[cfg(windows)]
+pub(crate) struct Handles(pub(crate) wgpu::SurfaceTargetUnsafe);
+
+// SAFETY: a Win32 window's handle and its module's are numbers valid on
+// every thread of the process (`vkCreateWin32SurfaceKHR` takes them on
+// any); the change's `keep` holds the window until its surface is gone.
+#[cfg(windows)]
+unsafe impl Send for Handles {}
+
+#[cfg(windows)]
+impl Handles {
+    /// The surface on the window, its swapchains made past Streamline when
+    /// the instance is its interposer's (true then).
+    ///
+    /// # Safety
+    /// The window must outlive the surface.
+    pub(crate) unsafe fn surface(self, instance: &wgpu::Instance) -> Result<(wgpu::Surface<'static>, bool), String> {
+        // SAFETY: the caller's promise, and the handles are the window's own
+        let surface = unsafe { instance.create_surface_unsafe(self.0) }.map_err(|e| e.to_string())?;
+        let past = crate::dlss::swapchains_past_streamline(instance, &surface)?;
+        Ok((surface, past))
+    }
+}
+
 pub(crate) enum Change {
     Open {
         key: u64,
         // dropped before `keep` (field order): the window outlives its surface
-        surface: wgpu::Surface<'static>,
+        surface: NewSurface,
         keep: KeepAlive,
         width: u32,
         height: u32,
@@ -197,6 +239,18 @@ impl Surfaces {
                     height,
                     sync,
                 } => {
+                    #[cfg(windows)]
+                    let (surface, past) = match surface() {
+                        Ok(made) => made,
+                        Err(why) => {
+                            log::warn!("window outside {key:x}: {why}");
+                            drop(keep);
+                            self.events.push(OutsideEvent::Failed(key, why));
+                            continue;
+                        }
+                    };
+                    #[cfg(not(windows))]
+                    let past = false;
                     let made = if adapter.is_surface_supported(&surface) {
                         configuration(&surface.get_capabilities(adapter), format, width, height, sync)
                     } else {
@@ -214,10 +268,11 @@ impl Surfaces {
                                 log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
                             } else {
                                 log::info!(
-                                    "window outside {key:x}: {} x {}, presentation {:?}",
+                                    "window outside {key:x}: {} x {}, presentation {:?}{}",
                                     config.width,
                                     config.height,
-                                    config.present_mode
+                                    config.present_mode,
+                                    if past { ", its swapchain made past Streamline" } else { "" }
                                 );
                             }
                             self.entries.insert(

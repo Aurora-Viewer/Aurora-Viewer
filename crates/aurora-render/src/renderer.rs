@@ -2919,6 +2919,10 @@ impl Drop for Backend {
             // is being dropped.
             unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
         }
+        // the windows outside's surfaces too, before Streamline is shut
+        // down: destroying a surface and the wait before its swapchain goes
+        // still pass through its interposer on Windows
+        drop(std::mem::take(&mut self.outside));
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
