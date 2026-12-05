@@ -16422,6 +16422,38 @@ tex alpha … -> Pass]`) or `left out` with its reason. To check a change of
 these lines, stand the demo avatar near the crowd (`AURORA_DEMO_POS`) and
 grep the session log for `prim ` and `left out`.
 
+## Build and test internals
+
+These variables are set by the build scripts, the build gate or the tests
+themselves: none of them is a test setting to choose by hand.
+
+| Variable | Effect |
+|---|---|
+| `AURORA_BUILD_SLOTS=<n>` | Builds of the viewer crate that may run at once on the PC (default 2), for the build gate and `check.ps1` |
+| `AURORA_GATE_NEXT=<path>` | The compiler wrapper the build gate hands over to (sccache), written by the scripts in `.cargo/config.toml` |
+| `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
+| `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
+| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+
+### Details
+
+- **`AURORA_BUILD_SLOTS`** is the human's setting (AGENTS.md, section 5,
+  "Build slots"); never change it for a test.
+- **`AURORA_GATE_NEXT`** is part of `<project folder>\.cargo\config.toml`,
+  which the scripts write: do not set it, nor change that file.
+- **The compile-time values** are `cargo:rustc-env` lines, read with `env!`:
+  `AURORA_COMPILED_VERSION` is the version the viewer shows (from the Git tag
+  or `AURORA_VERSION_TAG`), `AURORA_LOGIN_VERSION` its four-number form for
+  the login, `AURORA_BUILD_COMMIT` the short commit, `AURORA_UPDATE_TEST_BUILD`
+  `1` for a binary built with `AURORA_UPDATE_TEST_VERSION`, and
+  `AURORA_BUILD_PROFILE` the name of the build folder (`debug`, `release`,
+  `ci`…) that ends the window title. Setting them in the environment changes
+  nothing: set `AURORA_VERSION_TAG` or `AURORA_UPDATE_TEST_VERSION` instead.
+- **The `AURORA_TEST_…_ALONE` variables** mark a test that runs again in a
+  process of its own (a fatal signal, the end of `main`, a language or a
+  layout chosen for the whole process): the outer test sets it on the child
+  and reads its result.
+
 ## Profiling
 
 With `AURORA_PROFILE=1`, each `perf summary` line covers one second. Two
