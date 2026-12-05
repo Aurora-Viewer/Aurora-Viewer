@@ -52,13 +52,7 @@ pub(super) struct Toolbox {
     /// Bumped with every result, so the preview is composed again only when
     /// something it shows changed.
     generation: u64,
-    preview_key: Option<(&'static str, u64, bool, bool, bool, u64)>,
-    /// Every resident a copy may name, with the live values, so that the
-    /// target line and the preview share one list; `residents_revision`
-    /// changes when it does, and the preview is composed again then (a
-    /// name the cache learns after a result was built).
-    residents: Vec<Resident>,
-    residents_revision: u64,
+    preview_key: Option<(&'static str, u64, bool, bool, bool)>,
     /// AURORA_DEMO_TOOLBOX="target:tool": the tool pressed once the world shows.
     pub(super) demo_press: Option<&'static str>,
 }
@@ -526,7 +520,6 @@ impl App {
             self.dev_toolbox.hide_names,
             self.dev_toolbox.with_system,
             self.toolbox.waiting == Some(id),
-            self.toolbox.residents_revision,
         );
         if self.toolbox.preview_key == Some(key) {
             return;
@@ -567,9 +560,10 @@ impl App {
         } else {
             rest.push_str(body);
         }
-        // the header names the build: only what follows is anonymised
+        // the header names the build: only what follows is anonymised, with
+        // the residents known now (a name learned after the result was built)
         if self.dev_toolbox.hide_names {
-            rest = anonymize::anonymize(&rest, &self.toolbox.residents, Some(self.world.agent_id));
+            rest = anonymize::anonymize(&rest, &self.residents(), Some(self.world.agent_id));
         }
         text.push_str(&rest);
         self.toolbox.view.preview = Some(text);
@@ -583,14 +577,7 @@ impl App {
 
     /// The window's live values, the target line and the last warnings.
     fn refresh_toolbox_view(&mut self, renderer: &Renderer) {
-        // The residents a copy may name, built with the live values: the
-        // target line and the preview share this list, and a name learned
-        // later composes the preview again.
-        let residents = anonymize::known_residents(&self.world);
-        if residents != self.toolbox.residents {
-            self.toolbox.residents = residents;
-            self.toolbox.residents_revision = self.toolbox.residents_revision.wrapping_add(1);
-        }
+        let residents = self.residents();
         let ids: Vec<&'static str> = tools::all().filter(|t| t.kind == Kind::Toggle).map(|t| t.id).collect();
         let on = ids.into_iter().filter(|id| self.toggle_on(id)).collect();
         let mut live: HashMap<&'static str, String> = HashMap::new();
@@ -659,7 +646,7 @@ impl App {
             .collect();
         let target = self.target_text();
         self.toolbox.view.target_text = if self.dev_toolbox.hide_names {
-            anonymize::anonymize(&target, &self.toolbox.residents, Some(self.world.agent_id))
+            anonymize::anonymize(&target, &residents, Some(self.world.agent_id))
         } else {
             target
         };
