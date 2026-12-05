@@ -16913,6 +16913,16 @@ ui-options-proxy-direct-media-warning = Media connects directly, around the prox
 ui-options-proxy-direct-media-confirm-title = Play media without the proxy?
 ui-options-proxy-direct-media-confirm-text = Video, and web pages the HTTP proxy does not cover, do not go through the proxy. They connect directly from this computer, so whoever chose the media of a parcel or an object can see your real IP address. Everything else keeps going through the proxy. This takes effect after you restart the viewer.
 ui-options-proxy-direct-media-confirm = Play media directly
+ui-options-proxy-extra-ca = Extra simulator authorities
+ui-options-proxy-extra-ca-help = Certificate authorities that a companion program on this computer, such as a local proxy that reads the simulator's secure traffic, added for the simulator connections only: capabilities (voice setup and signaling included), the event queue, asset downloads, the Aurora bridge and the release notes. Each one is trusted only for the exact host names its certificates are valid for. Login, map tiles, web pages, media, voice audio and audio streams never use them. Removing them applies at the next start. Whoever holds such an authority can read and change these connections: remove it if you do not know the program that added it.
+ui-options-proxy-extra-ca-fingerprint = SHA-256: { $fingerprint }
+ui-options-proxy-extra-ca-no-name = (no name)
+ui-options-proxy-extra-ca-unreadable = (name unreadable)
+ui-options-proxy-extra-ca-refused = { $count ->
+    [one] { $count } entry cannot be used and is ignored
+   *[other] { $count } entries cannot be used and are ignored
+    }
+ui-options-proxy-extra-ca-remove = Remove all
 
 game-control-title = Game Controls
 game-control-about = Map a game controller's inputs to actions in each mode, and send them to scripts in the region.
