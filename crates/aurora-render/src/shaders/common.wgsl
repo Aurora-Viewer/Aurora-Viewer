@@ -1085,7 +1085,12 @@ fn default_probe_outside(frag: vec2<f32>) -> vec4<f32> {
     if (open >= 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    return vec4<f32>(textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb, open);
+    // (a see-through rigged layer: its own place's, not that of the
+    // surface behind it)
+    if (screen_gi_weight <= 0.0) {
+        return vec4<f32>(fiber_bounce, open);
+    }
+    return vec4<f32>(mix(fiber_bounce, textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb, screen_gi_weight), open);
 }
 
 // Where a lookup leaves a box probe, from `lp` inside it (boxIntersect; the
@@ -2264,8 +2269,16 @@ var<private> contact_glass: f32 = 1.0;
 // represents the layer being shaded.
 var<private> traced_room_share: f32 = 1.0;
 // Screen GI describes one receiver per pixel. Overlapping rigged alpha cards
-// instead take their ambient light from the environment probes at the fragment.
+// instead take their ambient light from the environment probes at the
+// fragment, and the traced indirect light of their skeleton's place
+// (`read_fiber_place`).
 var<private> screen_gi_weight: f32 = 1.0;
+// What such a card takes for the share `screen_gi_weight` leaves: what it
+// sees of the sky (x) and how open its place is (y), and the light the
+// faces around bounce onto it. The whole sky and no bounce without a place
+// of its own, as before it had one.
+var<private> fiber_sky: vec2<f32> = vec2<f32>(1.0);
+var<private> fiber_bounce: vec3<f32>;
 var<private> layer_sky: vec2<f32> = vec2<f32>(1.0);
 var<private> layer_bounce: vec3<f32>;
 
@@ -2325,7 +2338,8 @@ fn read_layer_direct(frag: vec2<f32>, dist: f32) {
 // Bilinear reconstruction on the translucent surface alone. A texel
 // can belong to another layer or to no layer at all at a silhouette.
 fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
-    let size = vec2<i32>(textureDimensions(gi_open_tex)) / vec2<i32>(1, 2);
+    // (under the two images, the rows of `read_fiber_place`)
+    let size = (vec2<i32>(textureDimensions(gi_open_tex)) - vec2<i32>(0, FIBER_ROWS)) / vec2<i32>(1, 2);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
@@ -2347,6 +2361,52 @@ fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
     }
     layer_bounce = bounced / max(weights, 1e-6);
     return select(vec2<f32>(1.0), sum / max(weights, 1e-6), weights > 1e-5);
+}
+
+// The table of `read_fiber_place`: its slots, the slots after its own a
+// skeleton may stand in, and its rows (rt_shadows.rs `FIBER_SLOTS`,
+// `FIBER_PROBES`, `FIBER_ROWS`).
+const FIBER_SLOTS: u32 = 64u;
+const FIBER_PROBES: u32 = 4u;
+const FIBER_ROWS: i32 = 13;
+
+// The traced indirect light of the place of the skeleton whose palette
+// starts at `base`, for a see-through rigged layer of it turned along `n`
+// (`fiber_sky`, `fiber_bounce`): what rt_gi.wgsl `fiber_place` read from
+// the probes about the skeleton's chest, in the rows under the layers'
+// light. A slot's first row names its skeleton; the six after hold the
+// light along each axis and its opposite, and the six last how open the
+// place is that way, which the three that `n` faces give by the squares
+// of its components (an ambient cube). Left as they are for a skeleton
+// with no slot (far from the eye among many, or not traced).
+fn read_fiber_place(base: u32, n: vec3<f32>) {
+    let size = vec2<i32>(textureDimensions(gi_open_tex));
+    let top = size.y - FIBER_ROWS;
+    if (top <= 0 || size.x < i32(FIBER_SLOTS)) {
+        return;
+    }
+    let first = (base * 0x9E3779B1u) >> 26u;
+    for (var k = 0u; k < FIBER_PROBES; k++) {
+        let x = i32((first + k) % FIBER_SLOTS);
+        let head = textureLoad(gi_open_tex, vec2<i32>(x, top), 0);
+        if (head.a <= 0.0) {
+            return;
+        }
+        if (u32(head.r) + (u32(head.g) << 11u) != base) {
+            continue;
+        }
+        let rows = vec3<i32>(1, 2, 3) + select(vec3<i32>(3), vec3<i32>(0), n >= vec3<f32>(0.0));
+        let w = n * n / max(dot(n, n), 1e-6);
+        let light = textureLoad(gi_open_tex, vec2<i32>(x, top + rows.x), 0) * w.x
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + rows.y), 0) * w.y
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + rows.z), 0) * w.z;
+        let open = textureLoad(gi_open_tex, vec2<i32>(x, top + 6 + rows.x), 0).r * w.x
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + 6 + rows.y), 0).r * w.y
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + 6 + rows.z), 0).r * w.z;
+        fiber_sky = clamp(vec2<f32>(light.a, open), vec2<f32>(0.0), vec2<f32>(1.0));
+        fiber_bounce = max(light.rgb, vec3<f32>(0.0));
+        return;
+    }
 }
 
 // What the solid surface in the fragment's pixel sees of the sky (x) and
@@ -2779,11 +2839,12 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     if ((frame_light_mode_z() & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
     }
-    if (screen_gi_weight <= 0.0) { return vec3<f32>(0.0); }
+    let fiber = fiber_bounce * (1.0 - screen_gi_weight);
+    if (screen_gi_weight <= 0.0) { return fiber; }
     let foreground = layer_bounce * min(1.0 - traced_room_share, 1.0 - share);
     let ao = screen_ao(frag) * screen_gi_weight;
-    if (share <= 0.0) { return foreground * ao; }
-    return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao;
+    if (share <= 0.0) { return foreground * ao + fiber; }
+    return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao + fiber;
 }
 
 // `screen_sky` and `screen_open` in a reflection pass, which has no screen
@@ -2817,9 +2878,9 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
-    if (screen_gi_weight <= 0.0) { return 1.0; }
+    if (screen_gi_weight <= 0.0) { return fiber_sky.x; }
     let sky = clamp(textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).a, 0.0, 1.0);
-    return mix(1.0, mix(layer_sky.x, sky, traced_room_share), screen_gi_weight);
+    return mix(fiber_sky.x, mix(layer_sky.x, sky, traced_room_share), screen_gi_weight);
 }
 
 // The share of the reflection of the fragment at `frag` that no face of the
@@ -2839,9 +2900,9 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
-    if (screen_gi_weight <= 0.0) { return 1.0; }
+    if (screen_gi_weight <= 0.0) { return fiber_sky.y; }
     let openness = clamp(textureSampleLevel(gi_reflection_open_tex, lin_clamp, screen_uv(frag), 0.0).r, 0.0, 1.0);
-    return mix(1.0, mix(layer_sky.y, openness, traced_room_share), screen_gi_weight);
+    return mix(fiber_sky.y, mix(layer_sky.y, openness, traced_room_share), screen_gi_weight);
 }
 
 // The solid angle two spherical caps share, divided by 2 pi: caps of
