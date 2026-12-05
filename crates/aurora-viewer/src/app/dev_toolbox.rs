@@ -130,6 +130,11 @@ impl App {
             && self.frame_count >= 600
             && let Some(id) = self.toolbox.demo_press.take()
         {
+            // AURORA_DEMO_TOOLBOX=<target>:J3: a warning names a friend who
+            // is not in the scene, for the copy to hide
+            if id == "J3" {
+                self.demo_toolbox_warning();
+            }
             self.press_tool(id, renderer);
             // AURORA_DEMO_TOOLBOX=0:J9: its text in the log, for the demo check
             if id == "J9"
@@ -167,6 +172,26 @@ impl App {
         for action in actions {
             self.toolbox_action(action, renderer);
         }
+    }
+
+    /// AURORA_DEMO_TOOLBOX=<target>:J3: one warning names a friend who is
+    /// not in the scene, so that the capture shows the anonymiser hiding a
+    /// resident only the session's stores know.
+    fn demo_toolbox_warning(&self) {
+        let Some(friend) = self
+            .world
+            .social
+            .friends
+            .iter()
+            .find(|f| self.world.objects.index_of_uuid(&f.id).is_none())
+        else {
+            return;
+        };
+        log::warn!(
+            "demo: friend {} ({}) is not in this region",
+            self.world.social.name_of(&friend.id),
+            friend.id
+        );
     }
 
     fn toolbox_action(&mut self, action: Action, renderer: &Renderer) {
@@ -535,7 +560,8 @@ impl App {
         } else {
             rest.push_str(body);
         }
-        // the header names the build: only what follows is anonymised
+        // the header names the build: only what follows is anonymised, with
+        // the residents known now (a name learned after the result was built)
         if self.dev_toolbox.hide_names {
             rest = anonymize::anonymize(&rest, &self.residents(), Some(self.world.agent_id));
         }
@@ -543,25 +569,10 @@ impl App {
         self.toolbox.view.preview = Some(text);
     }
 
-    /// The residents a copy may name: the avatars in the scene and us.
+    /// The residents a copy may name: every one the session knows, from
+    /// `anonymize::known_residents`.
     pub(super) fn residents(&self) -> Vec<Resident> {
-        let mut out = Vec::new();
-        for (_, o) in self.world.objects.avatars() {
-            let mut names = Vec::new();
-            if let Some(n) = self.world.social.avatar_names.get(&o.full_id) {
-                names.push(format!("{} ({})", n.display_name, n.username));
-                names.push(n.display_name.clone());
-                names.push(n.username.clone());
-                names.push(format!("{} {}", n.legacy_first, n.legacy_last));
-            }
-            names.push(self.world.social.name_of(&o.full_id));
-            if let Some(legacy) = o.display_name() {
-                names.push(legacy);
-            }
-            names.retain(|n| n.trim().chars().count() >= 3 && n != "…");
-            out.push(Resident { id: o.full_id, names });
-        }
-        out
+        anonymize::known_residents(&self.world)
     }
 
     /// The window's live values, the target line and the last warnings.

@@ -573,6 +573,15 @@ impl AvatarNames {
     pub fn raw(&self, id: &Uuid) -> Option<&AvatarName> {
         self.cache.get(id)
     }
+
+    /// Every name the cache holds, expired ones included and in no order:
+    /// the residents a text written by the viewer may name, for the privacy
+    /// filters that rewrite it before it leaves the viewer (the Dev
+    /// Toolbox's copies). Never a display accessor, and it queues nothing:
+    /// `@shownames` hides a name on screen, but a copy must not carry it.
+    pub fn known(&self) -> impl Iterator<Item = (Uuid, &AvatarName)> + '_ {
+        self.cache.iter().map(|(id, n)| (*id, n))
+    }
     /// The display name RlvUtil::filterNames (indra/newview/rlvcommon.cpp)
     /// replaces for `id`: the one LLAvatarNameCache::get gives with the
     /// contact sets' custom name check (indra/llmessage/llavatarnamecache.cpp,
@@ -878,6 +887,21 @@ mod tests {
         assert_eq!(build_legacy_name("Bob (the builder) Smith", true), "Bob (the builder) Smith");
         assert_eq!(build_legacy_name("Bob ()", true), "Bob ()");
         assert_eq!(build_legacy_name("", true), "");
+    }
+
+    #[test]
+    fn every_cached_name_is_known_even_expired_and_without_asking() {
+        let mut names = AvatarNames::default();
+        let (jane, bob) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut expired = named("Jane Doe", "janedoe", "janedoe", "Resident", false);
+        expired.expires = 1.0;
+        names.cache.insert(jane, expired);
+        names.cache.insert(bob, named("Bob", "bob.smith", "Bob", "Smith", false));
+        let mut known: Vec<(Uuid, String)> = names.known().map(|(id, n)| (id, n.display_name.clone())).collect();
+        known.sort();
+        assert_eq!(known, [(jane, "Jane Doe".to_owned()), (bob, "Bob".to_owned())]);
+        // a copy never asks the grid for a name, and an expired one is kept
+        assert!(names.take_asks().is_empty());
     }
 
     #[test]
