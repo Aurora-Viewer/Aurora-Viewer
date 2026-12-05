@@ -81,7 +81,11 @@ pub(crate) fn begin(ui: &mut egui::Ui, st: &mut InventoryUi, list: Rect) {
 }
 
 /// A row or a tile drawn at `rect` this frame.
-pub(crate) fn record(st: &mut InventoryUi, id: Uuid, rect: Rect) {
+pub(crate) fn record(ui: &egui::Ui, st: &mut InventoryUi, id: Uuid, rect: Rect) {
+    if demo_mode().is_some() {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_band_demo_row", st.ui_id, id)), rect));
+    }
     let m = &mut st.marquee;
     if m.start.is_some() {
         let at = rect.translate(egui::vec2(0.0, m.offset - m.top));
@@ -93,6 +97,9 @@ pub(crate) fn record(st: &mut InventoryUi, id: Uuid, rect: Rect) {
 /// touches, and is drawn over the list.
 pub(crate) fn end(ui: &egui::Ui, p: &Palette, st: &mut InventoryUi, list: Rect, scroll: egui::Id, viewport: Rect) {
     let ctx = ui.ctx().clone();
+    if demo_mode().is_some() {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_band_demo_list", st.ui_id)), list));
+    }
     st.marquee.scroll = Some(scroll);
     st.marquee.top = viewport.top();
     let Some(start) = st.marquee.start else { return };
@@ -129,6 +136,83 @@ pub(crate) fn end(ui: &egui::Ui, p: &Palette, st: &mut InventoryUi, list: Rect, 
     painter.rect_filled(band, radius, p.violet.gamma_multiply(0.14));
     painter.rect_stroke(band, radius, egui::Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
     ctx.request_repaint();
+}
+
+/// `AURORA_DEMO_INVENTORY=aurora-explorer-band|-right|-empty`: a band drawn
+/// by the pointer in the wide explorer's right-click tests folder. The
+/// first two press beside the Instructions notecard's name, with the left or
+/// the right button, and let go over the Subfolder's row; `-empty` presses
+/// with the left button under the last row and lets go over the notecard.
+fn demo_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        (std::env::var("AURORA_DEMO").as_deref() == Ok("1"))
+            .then(|| std::env::var("AURORA_DEMO_INVENTORY").ok())
+            .flatten()
+            .filter(|mode| matches!(mode.as_str(), "aurora-explorer-band" | "aurora-explorer-band-right" | "aurora-explorer-band-empty"))
+    })
+    .as_deref()
+}
+
+/// The pointer of the band demo (`demo_mode`), and what it did in the log.
+pub fn demo_input(ctx: &egui::Context, frame: u64, inv: &Inventory, st: &InventoryUi, raw: &mut egui::RawInput) {
+    let Some(mode) = demo_mode() else { return };
+    let note = Uuid::from_u128(8103);
+    let subfolder = Uuid::from_u128(8001);
+    let rect = |key: Uuid| ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("inventory_band_demo_row", st.ui_id, key))));
+    let list = ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("inventory_band_demo_list", st.ui_id))));
+    let (Some(note_row), Some(folder_row), Some(list)) = (rect(note), rect(subfolder), list) else {
+        return;
+    };
+    let empty = mode.ends_with("-empty");
+    // beside the name: past its end, before the columns
+    let (from, to) = if empty {
+        (Pos2::new(note_row.left() + 160.0, list.bottom() - 12.0), note_row.center())
+    } else {
+        let x = note_row.left() + 160.0;
+        (Pos2::new(x, note_row.center().y), Pos2::new(x + 60.0, folder_row.center().y))
+    };
+    let button = if mode.ends_with("-right") {
+        egui::PointerButton::Secondary
+    } else {
+        egui::PointerButton::Primary
+    };
+    const PRESS: u64 = 650;
+    const RELEASE: u64 = 672;
+    let at = |t: f32| from + (to - from) * t.clamp(0.0, 1.0);
+    match frame {
+        PRESS => {
+            raw.events.push(egui::Event::PointerMoved(from));
+            raw.events.push(egui::Event::PointerButton {
+                pos: from,
+                button,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        // a hand's start: 4 then 5 points, between the drag's threshold
+        // (3) and egui's click distance (6), then the rest of the way
+        651 => raw.events.push(egui::Event::PointerMoved(from + (to - from).normalized() * 4.0)),
+        652 => raw.events.push(egui::Event::PointerMoved(from + (to - from).normalized() * 5.0)),
+        f if f > PRESS && f < RELEASE => raw.events.push(egui::Event::PointerMoved(at((f - 652) as f32 / 16.0))),
+        RELEASE => raw.events.push(egui::Event::PointerButton {
+            pos: to,
+            button,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }),
+        660 | 690 => {
+            let mut selection: Vec<_> = st.selection.iter().map(|id| id.as_u128()).collect();
+            selection.sort_unstable();
+            log::info!(
+                "demo inventory band: mode={mode}, frame={frame}, notecard_parent={}, selection={selection:?}, band={}, menu_open={}",
+                inv.items.get(&note).map_or(0, |it| it.parent.as_u128()),
+                st.marquee.start.is_some(),
+                egui::Popup::is_any_open(ctx) || st.row_menu.is_some(),
+            );
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

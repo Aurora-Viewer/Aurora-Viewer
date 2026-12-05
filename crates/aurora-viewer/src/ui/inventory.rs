@@ -62,6 +62,7 @@ pub struct WearCopyGroup {
     pub failed: bool,
 }
 mod aurora;
+pub use aurora::marquee::demo_input as marquee_demo_input;
 mod bulk_permissions;
 pub(crate) mod category;
 pub use bulk_permissions::demo_menu as bulk_permissions_demo;

@@ -28,7 +28,7 @@ mod details;
 pub(super) mod filter;
 mod gallery;
 mod history;
-pub(super) mod marquee;
+pub(crate) mod marquee;
 mod rights;
 pub(super) mod rows;
 mod sidebar;
@@ -160,6 +160,9 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-explorer-path"
             | "aurora-explorer-menu"
             | "aurora-explorer-undo"
+            | "aurora-explorer-band"
+            | "aurora-explorer-band-right"
+            | "aurora-explorer-band-empty"
             | "aurora-explorer-tabs"
             | "aurora-explorer-split"
             | "aurora-combination"

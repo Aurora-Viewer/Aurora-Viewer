@@ -534,7 +534,7 @@ pub(in super::super) fn item(
     #[cfg(test)]
     tests::record(ui, id, rect);
     // the band notes the rows only while it is drawn
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }
@@ -695,7 +695,7 @@ pub(in super::super) fn folder(
     #[cfg(test)]
     tests::record(ui, id, rect);
     // the band notes the rows only while it is drawn
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }
