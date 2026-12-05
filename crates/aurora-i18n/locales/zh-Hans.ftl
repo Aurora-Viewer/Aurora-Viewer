@@ -10323,8 +10323,6 @@ contents-copy-complete = { $count ->
     [one] 内容已复制到“{ $folder }”：收到 { $count } 个项目。
    *[other] 内容已复制到“{ $folder }”：收到 { $count } 个项目。
     }
-contents-copy-timeout = 未能在 60 秒内确认复制到“{ $folder }”。已收到 { $received }/{ $count } 个项目。请检查该文件夹的内容。
-contents-copy-unavailable = 无法确认复制到“{ $folder }”：目标文件夹不存在或无法加载。
 contents-copy-wear-busy = 内容已复制到“{ $folder }”，但另一次装扮更换尚未完成，无法更换您的装扮。请从库存中穿戴该文件夹。
 contents-copy-failed = 无法创建物件内容物文件夹：{ $reason }
 contents-copy-wear-timeout = “{ $folder }”中并非所有项目都到达了您的库存：装扮并未更改。请从库存中穿上该文件夹。
