@@ -178,7 +178,11 @@ pub(super) fn purge(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPref
     }
     let in_trash = ids.iter().all(|id| rules::in_type(inv, *id, 14));
     if in_trash && delete::allowed(inv, &ids, prefs, facts) {
-        st.dialog = Some(EditDialog::Delete(ids, true));
+        st.dialog = Some(EditDialog::Delete {
+            ids,
+            purge: true,
+            from_places: false,
+        });
     } else {
         delete::request(inv, st, prefs, facts, actions);
     }
