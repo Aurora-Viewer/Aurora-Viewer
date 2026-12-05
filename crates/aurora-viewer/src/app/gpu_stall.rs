@@ -84,11 +84,24 @@ fn notice_due(stalled: Duration, shown: bool, waited_at: Option<Instant>, now: I
     !shown && stalled >= NOTICE_AFTER && waited_at.is_none_or(|at| now.duration_since(at) >= NOTICE_AGAIN)
 }
 
-/// Whether to record the stall (after [`NOTICE_AFTER`] of the whole hold
-/// `held`) and whether its notice is due (after as long `stalled` outside
-/// setup), each once per stall.
-fn marks_due(held: Duration, stalled: Duration, recorded: bool, notice_noted: bool) -> (bool, bool) {
-    (!recorded && held >= NOTICE_AFTER, !notice_noted && stalled >= NOTICE_AFTER)
+/// What a frame of a hold does, from the whole hold `held` and its part
+/// `stalled` outside setup.
+#[derive(Debug, PartialEq, Eq)]
+struct Due {
+    /// Record the stall: after [`NOTICE_AFTER`] of `held`, once per stall.
+    record: bool,
+    /// Note the notice as due: after as long of `stalled`, once per stall.
+    notice: bool,
+    /// Show the box ([`notice_due`], on `stalled` too).
+    show: bool,
+}
+
+fn due(held: Duration, stalled: Duration, stall: &GpuStall, now: Instant) -> Due {
+    Due {
+        record: !stall.noted && held >= NOTICE_AFTER,
+        notice: !stall.notice_noted && stalled >= NOTICE_AFTER,
+        show: notice_due(stalled, stall.notice.is_some(), stall.waited_at, now),
+    }
 }
 
 impl App {
@@ -152,7 +165,11 @@ impl App {
                 // task manager, a power cut) still offers the safe graphics
                 // at the next start; recorded again when the notice is
                 // due, with the setup the hold has by then
-                let (record, notice) = marks_due(held, stalled, stall.noted, stall.notice_noted);
+                let Due {
+                    record,
+                    notice,
+                    show: box_due,
+                } = due(held, stalled, stall, now);
                 if record || notice {
                     stall.noted = true;
                     stall.notice_noted |= notice;
@@ -164,7 +181,7 @@ impl App {
                     );
                     crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref());
                 }
-                if notice_due(stalled, stall.notice.is_some(), stall.waited_at, now) {
+                if box_due {
                     let (title, body) = text(held.as_secs());
                     stall.notice = show(title, body, true);
                 }
@@ -515,15 +532,27 @@ mod tests {
     #[test]
     fn a_hold_in_setup_is_recorded_at_6_s_and_its_notice_waits_for_6_s_outside() {
         let s = Duration::from_secs;
-        // a stall with no setup: both at 6 s, as before
-        assert_eq!(marks_due(s(5), s(5), false, false), (false, false));
-        assert_eq!(marks_due(s(6), s(6), false, false), (true, true));
-        // 7 s held, 6 of them in setup: recorded, no notice
-        assert_eq!(marks_due(s(7), s(1), false, false), (true, false));
-        assert_eq!(marks_due(s(20), s(5), true, false), (false, false));
-        // 6 s outside setup: the notice, once
-        assert_eq!(marks_due(s(66), s(6), true, false), (false, true));
-        assert_eq!(marks_due(s(70), s(10), true, true), (false, false));
+        let now = Instant::now();
+        let step = |held, stalled, noted, notice_noted| {
+            let stall = GpuStall {
+                noted,
+                notice_noted,
+                ..GpuStall::default()
+            };
+            let Due { record, notice, show } = due(held, stalled, &stall, now);
+            (record, notice, show)
+        };
+        // a stall with no setup: all at 6 s, as before
+        assert_eq!(step(s(5), s(5), false, false), (false, false, false));
+        assert_eq!(step(s(6), s(6), false, false), (true, true, true));
+        // 7 s held, 6 of them in setup: recorded, no box
+        assert_eq!(step(s(7), s(1), false, false), (true, false, false));
+        // 30 s held, all in setup: no box (the whole hold would show it)
+        assert_eq!(step(s(30), Duration::ZERO, true, false), (false, false, false));
+        assert_eq!(step(s(20), s(5), true, false), (false, false, false));
+        // 6 s outside setup: the box, its line once
+        assert_eq!(step(s(66), s(6), true, false), (false, true, true));
+        assert_eq!(step(s(70), s(10), true, true), (false, false, true));
     }
 
     #[test]

@@ -779,8 +779,9 @@ mod tests {
     }
 
     /// A job held in the worker's setup (NGX's start after a driver
-    /// update) is held, but not held outside setup: the stall notice and
-    /// the crash records count only the rest; the setup is named meanwhile.
+    /// update) is held, but not held outside setup: the stall notice
+    /// counts only the rest (the crash records the whole hold); the setup
+    /// is named meanwhile.
     #[test]
     fn a_job_held_in_setup_is_not_held_outside_it() {
         let (owner, worker) = handoff::<u32, u32>();
