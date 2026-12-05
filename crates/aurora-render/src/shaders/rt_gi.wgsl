@@ -701,8 +701,9 @@ fn unpack_pick(hit: vec4<f32>, light: vec4<f32>) -> Pick {
 // of a pick on something that had moved away (`still_there`): the light it
 // received has just changed, and `cs_gi_reuse` starts its history again.
 // Stored as the sign of the pick's weight, a weight of none as
-// `-LEFT_WEIGHT`.
-const LEFT_WEIGHT: f32 = 1.0e-4;
+// `-LEFT_WEIGHT`: a power of two, which the pick's 16-bit float holds as it
+// is (a ten-thousandth came back a little above itself, and so as a weight).
+const LEFT_WEIGHT: f32 = 1.0 / 8192.0;
 fn pick_left(light: vec4<f32>) -> bool {
     return light.a < 0.0;
 }
