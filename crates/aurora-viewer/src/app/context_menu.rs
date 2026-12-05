@@ -40,10 +40,8 @@ impl App {
     /// the front like LLWeb::loadURLInternal (indra/newview/llweb.cpp).
     pub(super) fn route_web_link(&mut self, url: String, entry: crate::link_trust::BrowserEntryPoint) {
         let marketplace = self.marketplace_home();
-        let marketplace_url = matches!(
-            entry,
-            crate::link_trust::BrowserEntryPoint::MarketplaceLink | crate::link_trust::BrowserEntryPoint::MarketplaceWindow
-        ) || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
+        let marketplace_url = entry == crate::link_trust::BrowserEntryPoint::MarketplaceLink
+            || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
         let system = crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
         if system {
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(url));

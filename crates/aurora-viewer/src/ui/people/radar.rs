@@ -840,16 +840,48 @@ pub(super) fn tool_button<'a>(p: &Palette, icon: &str, enabled: bool) -> egui::B
 
 /// A toolbar button opening a menu.
 pub(super) fn tool_menu(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, content: impl FnOnce(&mut egui::Ui)) {
+    tool_menu_closing(ui, p, icon, tip, enabled, egui::PopupCloseBehavior::CloseOnClick, content);
+}
+
+/// `tool_menu` with its own close behaviour.
+fn tool_menu_closing(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    tip: &str,
+    enabled: bool,
+    close: egui::PopupCloseBehavior,
+    content: impl FnOnce(&mut egui::Ui),
+) {
     if !enabled {
         ui.add_enabled(false, tool_button(p, icon, false)).on_disabled_hover_text(tip);
         return;
     }
-    let (resp, _) = egui::containers::menu::MenuButton::from_button(tool_button(p, icon, true)).ui(ui, content);
+    let config = egui::containers::menu::MenuConfig::new().close_behavior(close);
+    let (resp, _) = egui::containers::menu::MenuButton::from_button(tool_button(p, icon, true))
+        .config(config)
+        .ui(ui, content);
     resp.on_hover_text(tip);
 }
 
+/// Whether the options menu must ignore a click inside it: the pointer was
+/// on the radius value last frame, or its number is being typed. A menu
+/// closing on any click would close on the click that starts typing the
+/// value, leaving only the drag to change it (#5792).
+pub(super) fn options_close_behavior(ctx: &egui::Context) -> egui::PopupCloseBehavior {
+    if ctx.data(|d| d.get_temp::<bool>(options_keep_open_id())).unwrap_or(false) {
+        egui::PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        egui::PopupCloseBehavior::CloseOnClick
+    }
+}
+
+fn options_keep_open_id() -> egui::Id {
+    egui::Id::unique("radar-options-keep-open")
+}
+
 /// Options of the list (menu_fs_radar_options.xml). `blocked` asks for the
-/// block list.
+/// block list. Open it with the close behaviour of `options_close_behavior`.
 pub(super) fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut RadarSettings, blocked: &mut bool) {
     // the value of the entry above it, under its text
     let value_row = |ui: &mut egui::Ui, enabled: bool, label: &str, value: egui::DragValue| {
@@ -857,7 +889,9 @@ pub(super) fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut RadarSettings
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_space(menu::TEXT_INDENT - 6.0);
             ui.add_enabled(enabled, egui::Label::new(egui::RichText::new(label).size(12.5).color(p.muted)));
-            ui.add_enabled(enabled, value);
+            let r = ui.add_enabled(enabled, value);
+            let keep = r.hovered() || r.has_focus() || r.dragged();
+            ui.ctx().data_mut(|d| d.insert_temp(options_keep_open_id(), keep));
         });
     };
     menu::toggle(
@@ -997,7 +1031,8 @@ pub fn tab(
                 }
             },
         );
-        tool_menu(ui, p, "adjustments-filled", aurora_i18n::tr!("radar-options"), true, |ui| {
+        let close = options_close_behavior(ui.ctx());
+        tool_menu_closing(ui, p, "adjustments-filled", aurora_i18n::tr!("radar-options"), true, close, |ui| {
             options_menu(ui, p, data.settings, blocked);
         });
         // `search_box` keeps the field inside what the buttons leave; raw

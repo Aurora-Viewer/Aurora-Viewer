@@ -594,7 +594,7 @@ fn toolbar(ui: &mut egui::Ui, p: &Palette, data: &mut RadarData, st: &mut People
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var("AURORA_DEMO_BRIDGE_QUERY").is_ok_and(|m| m == "radar") {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
         }
-        menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        menu::dropdown(&resp, p, radar::options_close_behavior(ui.ctx()), |ui| {
             radar::options_menu(ui, p, data.settings, blocked);
         });
         density(ui, p, &mut data.settings.compact);
