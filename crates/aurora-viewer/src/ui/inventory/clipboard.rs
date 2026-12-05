@@ -1254,6 +1254,8 @@ mod tests {
         output: egui::FullOutput,
         time: f64,
         classic: bool,
+        cues: crate::ui::sound_cues::SoundCues,
+        sounds: Vec<crate::ui_sound::UiSound>,
     }
 
     impl Harness {
@@ -1300,6 +1302,8 @@ mod tests {
                 output: Default::default(),
                 time: 0.0,
                 classic: true,
+                cues: Default::default(),
+                sounds: Vec::new(),
             };
             harness.st.show_original(&harness.world.inventory, id(8100));
             harness.st.expand_all = Some(true);
@@ -1323,32 +1327,34 @@ mod tests {
             self.st.clipboard_input(&events);
             self.time += 0.3;
             let mut actions = Vec::new();
-            self.output = headless_output(self.ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
-                    events,
-                    time: Some(self.time),
-                    ..Default::default()
-                },
-                |ui| {
-                    actions = show(
-                        ui.ctx(),
-                        &crate::theme::Theme::default().palette(),
-                        &Icons::default(),
-                        &mut self.world,
-                        &mut self.st,
-                        self.prefs.dual_panel.then_some(&mut self.dual),
-                        &mut self.prefs,
-                        &mut true,
-                        false,
-                        &Default::default(),
-                        &Default::default(),
-                        &Default::default(),
-                        &Default::default(),
-                        self.classic,
-                    );
-                },
-            ));
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                events,
+                time: Some(self.time),
+                ..Default::default()
+            };
+            self.cues.before(&self.ctx, &raw);
+            self.output = headless_output(self.ctx.run_ui(raw, |ui| {
+                self.cues.pass_start(ui.ctx());
+                actions = show(
+                    ui.ctx(),
+                    &crate::theme::Theme::default().palette(),
+                    &Icons::default(),
+                    &mut self.world,
+                    &mut self.st,
+                    self.prefs.dual_panel.then_some(&mut self.dual),
+                    &mut self.prefs,
+                    &mut true,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    self.classic,
+                );
+            }));
+            self.sounds
+                .extend(self.cues.after(&self.ctx, &self.output.platform_output.events, true));
             self.st.clipboard_output(&self.output.platform_output.commands);
             actions
         }
@@ -1570,6 +1576,62 @@ mod tests {
                     assert!(h.st.selection.is_empty(), "{classic}, {width}");
                     assert!(h.st.anchor.is_none(), "Shift must not extend a cleared selection");
                 }
+            }
+        }
+    }
+
+    /// The rows click like LLFolderViewItem::handleMouseDown /
+    /// handleRightMouseDown, once: UISndClick for a left click on a row not
+    /// selected yet, nothing for a left click on the selection, UISndClick
+    /// for a right click, and one UISndClick for a double-click. In both
+    /// styles: the Legacy style's rows are selectable buttons, which egui
+    /// reports clicked on their own.
+    #[test]
+    fn a_row_clicks_once_and_only_when_not_selected_yet() {
+        use crate::ui_sound::UiSound;
+        use egui::PointerButton::{Primary, Secondary};
+        let shown = |classic: bool, width: f32| {
+            let mut h = Harness::new();
+            h.classic = classic;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h
+        };
+        // `times` clicks of `button` in one frame; the click sounds they play
+        let clicks = |h: &mut Harness, at: Pos2, button, times| {
+            h.sounds.clear();
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut events = vec![Event::PointerMoved(at)];
+            for _ in 0..times {
+                events.extend([press(true), press(false)]);
+            }
+            h.frame(events);
+            h.frame(Vec::new());
+            let clicks = h.sounds.iter().filter(|s| matches!(s, UiSound::Click | UiSound::ClickRelease));
+            clicks.copied().collect::<Vec<_>>()
+        };
+        for (classic, width) in [(true, 680.0), (false, 440.0)] {
+            for row in [id(8109), id(8001)] {
+                let mut h = shown(classic, width);
+                let at = h.row(row);
+                assert_eq!(clicks(&mut h, at, Primary, 1), vec![UiSound::Click], "{classic}, {row}");
+                assert!(h.st.selection.contains(&row), "{classic}, {row}");
+                assert_eq!(clicks(&mut h, at, Primary, 1), vec![], "selected: {classic}, {row}");
+                assert_eq!(clicks(&mut h, at, Secondary, 1), vec![UiSound::Click], "right: {classic}, {row}");
+                let mut h = shown(classic, width);
+                let at = h.row(row);
+                assert_eq!(
+                    clicks(&mut h, at, Primary, 2),
+                    vec![UiSound::Click],
+                    "double-click: {classic}, {row}"
+                );
             }
         }
     }
