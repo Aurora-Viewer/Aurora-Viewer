@@ -104,7 +104,7 @@ pub struct State {
     /// which its `effects` pass gathers with others.
     pub gpu_peak_ao_contact: Option<(f32, f32)>,
     /// The ray-traced passes of that longest frame (ms), in the same
-    /// `effects` pass; None while ray tracing is off.
+    /// `effects` pass; None while nothing is traced.
     pub gpu_peak_traced: Option<f32>,
     pub gpu_last_pass: Option<&'static str>,
     /// Texture uploads since the previous note: how many and how many MB,

@@ -83,7 +83,7 @@ struct Peak {
     /// `effects` pass: what the pass's name alone cannot tell apart (#2238).
     ao_contact: Option<(f32, f32)>,
     /// Its ray-traced passes (ms), inside the `effects` pass too; None
-    /// while ray tracing is off.
+    /// while nothing is traced.
     traced: Option<f32>,
 }
 
