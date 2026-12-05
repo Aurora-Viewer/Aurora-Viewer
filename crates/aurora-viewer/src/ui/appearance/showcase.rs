@@ -111,15 +111,8 @@ impl State {
             let favorite = |id: &Uuid| inv.folders.get(id).is_some_and(|f| f.info.favorite);
             let pictured: HashSet<Uuid> = shown.iter().copied().filter(|id| st_pictures(*id)).collect();
             let within = |id: &Uuid, folder: Uuid| {
-                let mut at = inv.folders.get(id).map(|f| f.info.parent);
-                for _ in 0..=crate::world::outfit_folders::MAX_DEPTH {
-                    match at {
-                        Some(parent) if parent == folder => return true,
-                        Some(parent) => at = inv.folders.get(&parent).map(|f| f.info.parent),
-                        None => return false,
-                    }
-                }
-                false
+                // at any depth below it (#5488)
+                *id != folder && crate::world::inventory::actions::under(inv, *id, folder)
             };
             let outfits: Vec<Uuid> = shown
                 .iter()
@@ -432,7 +425,7 @@ fn collection_menu(
         for entry in groups {
             let text = format!(
                 "{}{} ({})",
-                "   ".repeat(entry.depth),
+                folders::menu_indent(entry.depth),
                 filter_label(world, Filter::Folder(entry.id)),
                 entry.outfits
             );

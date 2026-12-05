@@ -51,6 +51,8 @@ pub const MAX_PARENT_DEPTH: u8 = 16;
 #[cfg(test)]
 const ALL_TES: u64 = (1u64 << aurora_prim::te::MAX_TES) - 1;
 
+#[cfg(test)]
+mod identity_tests;
 mod local_appearance;
 pub use local_appearance::{LocalAppearance, LocalTextureSlot};
 mod local_duplicates;
@@ -796,6 +798,8 @@ pub struct ObjectStore {
     pub killed: Vec<Vec<usize>>,
     /// Keys changed without the object being removed (`take_rekeyed`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
+    /// Local ids taken from the object that had them (`displace`).
+    displaced: u32,
     /// Objects changed since the scene last took them, each once.
     touched: ChangeFeed,
     /// By slot: a new object the scene has not synced yet.
@@ -1704,6 +1708,46 @@ impl ObjectStore {
         );
     }
 
+    /// `id` comes under a local id another object has: that one stays, with
+    /// what hangs from it, under a key of the store's own until its region
+    /// sends it again. LLViewerObjectList::processObjectUpdate
+    /// (indra/newview/llviewerobjectlist.cpp) finds an object by its UUID
+    /// and only gives it the local id (`setUUIDAndLocal`): who had it before
+    /// is left alone. An avatar would otherwise take the other's place and
+    /// what it wore, and lose its own (issue #1858).
+    fn displace(&mut self, key: ObjKey, id: &Uuid) {
+        let Some(idx) = self.by_key.get(&key).copied() else {
+            return;
+        };
+        let Some(old) = self.get(idx).filter(|o| !id.is_nil() && o.full_id != *id).map(|o| o.full_id) else {
+            return;
+        };
+        let hanging = self.children_of(&key).len();
+        self.displaced += 1;
+        // (below CARRIED_LOCAL_ID, as many as the session needs)
+        let local_id = CARRIED_LOCAL_ID.wrapping_sub(self.displaced);
+        self.rekey(
+            idx,
+            ObjKey {
+                region: key.region,
+                local_id,
+            },
+        );
+        // (one line each at first: a region may renumber thousands)
+        if self.displaced <= 200 {
+            log::info!(
+                "object {old} loses local id {} to {id} ({hanging} hang from it), {} so far",
+                key.local_id,
+                self.displaced
+            );
+        }
+    }
+
+    /// Objects whose local id another one took (`displace`).
+    pub fn displaced(&self) -> u32 {
+        self.displaced
+    }
+
     /// Insert or update from a full update. Returns the slot index.
     #[cfg(test)]
     pub fn upsert(&mut self, region: RegionHandle, u: ObjectUpdate) -> usize {
@@ -1716,11 +1760,11 @@ impl ObjectStore {
             region,
             local_id: u.local_id,
         };
+        self.displace(key, &u.full_id);
         if let Some(&idx) = self.by_key.get(&key) {
             let parent_changed = self
                 .get(idx)
                 .is_some_and(|o| o.parent_id != u.parent_id || o.parent_region != region);
-            let old_uuid = self.get(idx).map(|o| o.full_id);
             if parent_changed {
                 self.unlink(idx);
             }
@@ -1728,16 +1772,8 @@ impl ObjectStore {
             if parent_changed {
                 self.link(idx);
             }
-            let new_uuid = self.get(idx).map(|o| o.full_id);
-            if let (Some(old), Some(new)) = (old_uuid, new_uuid)
-                && old != new
-            {
-                self.by_uuid.remove(&old);
-                self.blinn_phong_previews.remove(&old);
-                self.by_uuid.insert(new, idx);
-            }
             self.touch(idx);
-            self.apply_local_duplicates(idx, old_uuid != new_uuid);
+            self.apply_local_duplicates(idx, false);
             return idx;
         }
         // The same UUID under another key: the simulator renumbered it, or
@@ -2110,8 +2146,10 @@ mod tests {
         assert!(object.visual_scale_at(half).abs_diff_eq(size * 0.15, 1e-5));
         assert_eq!(object.scale, Vec3::splat(2.0));
         update.full_id = Uuid::new_v4();
-        objects.upsert_at(1, update, Some(half), half);
-        assert!(objects.get(index).expect("new object").render.local_fit.is_none());
+        let other = objects.upsert_at(1, update, Some(half), half);
+        assert!(objects.get(other).expect("new object").render.local_fit.is_none());
+        // (the anchor lost its local id, not what it shows)
+        assert_eq!(objects.get(index).expect("anchor").render.local_fit, Some(size));
     }
 
     fn anim(mode: u8, rate: f32) -> TextureAnim {
@@ -2203,7 +2241,7 @@ mod tests {
         assert_eq!(avatar.foot_plane, Some(plane * 2.0));
     }
 
-    fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
+    pub(super) fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
         ObjectUpdate {
             local_id,
             full_id: Uuid::from_u128(local_id as u128),

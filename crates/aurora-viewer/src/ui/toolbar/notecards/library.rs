@@ -11,6 +11,9 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
+//! The inventory folder "Export to notecard" writes to, and the one-time
+//! reading of an account's notecards reads (`migration`): the saved
+//! interfaces themselves are the PC's list (`saved::Library`).
 //! The named inventory path is resolved only after its parents are fetched.
 //! Folder creation uses LLInventoryModel::createNewCategory
 //! (indra/newview/llinventorymodel.cpp) through the shared
@@ -26,6 +29,11 @@ pub(super) enum Path {
     Ready(Uuid),
     Loading,
     Missing { parent: Uuid, brand: bool },
+}
+
+/// The folder's path, as the inventory shows it.
+pub(super) fn path() -> String {
+    format!("{BRAND}/{FOLDER}")
 }
 
 pub(super) fn unavailable() -> String {
@@ -117,59 +125,61 @@ pub(super) fn create(parent: Uuid, brand: bool) -> Mutation {
     change
 }
 
+/// A notecard of the folder.
 pub(super) struct Entry {
     pub id: Uuid,
     pub name: String,
-    pub available: bool,
     pub writable: bool,
-    pub removable: bool,
     pub asset: Uuid,
 }
 
+/// The notecards of the folder, read again when the inventory changes.
 #[derive(Default)]
 pub(super) struct Catalog {
     pub entries: Vec<Entry>,
-    pub loading: bool,
-    pub can_preview: bool,
-    pub owner: Uuid,
-    pub can_save: bool,
     generation: Option<u64>,
     folder: Option<Uuid>,
 }
 
 impl Catalog {
-    pub fn sync(&mut self, inv: &mut Inventory) {
-        let path = resolve(inv);
-        self.owner = inv.owner;
-        self.can_preview = inv.can_preview(7);
-        self.can_save = matches!(path, Ok(Path::Ready(_) | Path::Missing { .. }));
-        self.loading = matches!(path, Ok(Path::Loading));
-        let folder = match path {
-            Ok(Path::Ready(folder)) => Some(folder),
-            _ => None,
-        };
-        if self.generation == Some(inv.generation) && self.folder == folder {
+    pub fn sync(&mut self, inv: &Inventory, folder: Uuid) {
+        if self.generation == Some(inv.generation) && self.folder == Some(folder) {
             return;
         }
         self.generation = Some(inv.generation);
-        self.folder = folder;
-        self.entries = folder
-            .into_iter()
-            .filter_map(|id| inv.folders.get(&id))
-            .flat_map(|folder| &folder.items)
-            .filter_map(|id| inv.items.get(id))
-            .filter(|item| Some(item.parent) == folder && item.asset_type == 7)
+        self.folder = Some(folder);
+        self.entries = notecards(inv, folder)
             .map(|item| Entry {
                 id: item.id,
                 name: item.name.clone(),
-                available: super::context_notecards::available(inv, item.id).is_some(),
                 writable: replaceable(inv, item.id, item.parent, item.asset_id),
-                removable: actions::removable(inv, item.id, &std::collections::HashSet::new()),
                 asset: item.asset_id,
             })
             .collect();
-        self.entries.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.id));
     }
+
+    /// The notecard an export under `name` replaces: the only one of that
+    /// name, when it may be changed. `Ok(None)` writes a new one; two of
+    /// that name, or one that cannot be changed, refuse the export rather
+    /// than add a third or guess which one is meant.
+    pub fn target(&self, name: &str) -> Result<Option<&Entry>, String> {
+        let mut matches = self.entries.iter().filter(|entry| entry.name == name);
+        let first = matches.next();
+        if matches.next().is_some() || first.is_some_and(|entry| !entry.writable) {
+            return Err(aurora_i18n::tr!("toolbar-export-unavailable", name = name, folder = path()));
+        }
+        Ok(first)
+    }
+}
+
+/// The notecards directly in `folder`.
+pub(super) fn notecards(inv: &Inventory, folder: Uuid) -> impl Iterator<Item = &aurora_net::inventory::InvItem> {
+    inv.folders
+        .get(&folder)
+        .into_iter()
+        .flat_map(|folder| &folder.items)
+        .filter_map(|id| inv.items.get(id))
+        .filter(move |item| item.parent == folder && item.asset_type == 7)
 }
 
 // LLPreview::canModify and LLPreviewNotecard::saveIfNeeded (indra/newview/
@@ -178,29 +188,4 @@ impl Catalog {
 pub(super) fn replaceable(inv: &Inventory, item: Uuid, parent: Uuid, asset: Uuid) -> bool {
     super::context_notecards::available(inv, item).is_some_and(|item| item.parent == parent && item.asset_id == asset)
         && crate::world::inventory::preview::can_edit(inv, item, 0)
-}
-
-impl Catalog {
-    pub fn target(&self, name: &str, selected: Option<Uuid>) -> Result<Option<&Entry>, String> {
-        let name = name.trim();
-        let invalid = || aurora_i18n::tr!("toolbar-preset-save-unavailable").to_owned();
-        if name.is_empty() || name.chars().count() > 63 || name.chars().any(char::is_control) || !self.can_save || self.loading {
-            return Err(invalid());
-        }
-        let selected = selected.and_then(|id| self.entries.iter().find(|entry| entry.id == id && entry.name == name));
-        let target = if selected.is_some() {
-            selected
-        } else {
-            let mut matches = self.entries.iter().filter(|entry| entry.name == name);
-            let first = matches.next();
-            if matches.next().is_some() {
-                return Err(invalid());
-            }
-            first
-        };
-        if target.is_some_and(|entry| !entry.writable) {
-            return Err(invalid());
-        }
-        Ok(target)
-    }
 }

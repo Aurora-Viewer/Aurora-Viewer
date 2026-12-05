@@ -203,7 +203,8 @@ impl App {
                 ),
                 Row::text("about-language", aurora_i18n::language()),
                 Row::text("about-window-size", format!("{w} × {h} px")),
-                Row::text("about-ui-scale", format!("{:.0} %", s.ui_scale * 100.0)),
+                Row::text("about-window-scale", format!("{:.0} %", s.ui_scale * 100.0)),
+                Row::text("about-bar-scale", format!("{:.0} %", s.bar_scale * 100.0)),
                 // (RlvHandler::isEnabled: what runs, not the preference)
                 if self.rlva_switch.running() {
                     Row::text("about-rlva", crate::world::rlva::VERSION)

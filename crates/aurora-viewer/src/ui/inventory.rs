@@ -7,7 +7,8 @@
 //   llcommon/llassettype.cpp, llcommon/llassettype.h,
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterchangeitemthumbnail.cpp,
-//   newview/llfloaterchangeitemthumbnail.h, newview/llfloaterproperties.cpp,
+//   newview/llfloaterchangeitemthumbnail.h,
+//   newview/llfloatermarketplacelistings.cpp, newview/llfloaterproperties.cpp,
 //   newview/llfloaterproperties.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
 //   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, llui/llfolderview.cpp,
@@ -91,6 +92,7 @@ pub(crate) mod groups;
 pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
+mod key_order;
 mod keyboard;
 pub(crate) mod listings;
 mod markdown;
@@ -98,6 +100,7 @@ pub use markdown::View as NotecardView;
 mod move_to;
 pub use document::document_demo_events;
 pub(crate) mod permissions;
+pub(crate) mod picker_menu;
 pub mod plays;
 mod progress;
 pub(crate) mod properties;
@@ -569,7 +572,7 @@ pub struct InventoryWindow {
 /// a new window" (true) shows, as LLFloaterReg keys the first and
 /// LLPanelMainInventory::newFolderWindow looks for the second.
 fn shown_folder(w: &InventoryWindow) -> Option<(bool, Uuid)> {
-    if w.id == listings::PANEL || w.additional {
+    if w.hosted() || w.additional {
         None
     } else if w.state.single_folder.is_some() {
         Some((true, w.state.browse))
@@ -607,11 +610,27 @@ impl InventoryWindow {
     /// a single folder ("Open in a new window"), the additional window or
     /// an explorer tab dragged out to a window of its own (`torn_off`).
     /// Every other window (a document, a properties or confirmation
-    /// window, the Marketplace Listings panel) lets the main window
-    /// answer. A new kind of list window is added here.
+    /// window, a hosted panel) lets the main window answer. A new kind of
+    /// list window is added here.
     fn lists_inventory(&self) -> bool {
-        self.id != listings::PANEL && (!self.root.is_nil() || self.additional || self.state.torn_off || self.state.single_folder.is_some())
+        !self.hosted() && (!self.root.is_nil() || self.additional || self.state.torn_off || self.state.single_folder.is_some())
     }
+
+    /// The state of a list another window draws (`hosted_panel`): never a
+    /// window of its own, always kept, its rows and rename its host's.
+    fn hosted(&self) -> bool {
+        hosted_panel(self.id)
+    }
+}
+
+/// The inventory lists other windows draw with the inventory's menus: the
+/// Marketplace listings panel (`listings`) and the texture and material
+/// picker (`picker_menu`). Their host keeps their selection, shown rows and
+/// rename, and their menus offer "Show in Main Panel" (the Legacy Viewer's
+/// for a panel other than the inventory's own, LLInvFVBridge::
+/// getClipboardEntries).
+pub(super) fn hosted_panel(ui_id: Uuid) -> bool {
+    ui_id == listings::PANEL || ui_id == picker_menu::PICKER
 }
 
 /// The inventory changes a list window asked for (`range` of this frame's
@@ -635,11 +654,22 @@ fn tag_window_edits(w: &InventoryWindow, actions: &mut [InvAction], range: std::
     }
 }
 
-/// Whether an inventory window stays in the list this frame: open, the main
+/// The windows kept past this frame (`keeps_window`). A window that closes
+/// hands its New Folder marks to the main window, which answers for it from
+/// then on (`pane_of`), so that a New Folder waiting on the Marketplace
+/// listings' question still opens its name once its window is gone.
+pub(crate) fn keep_windows(main: &mut InventoryUi, windows: &mut Vec<InventoryWindow>) {
+    for w in windows.iter_mut().filter(|w| !w.open) {
+        main.new_folders.extend(w.state.new_folders.drain());
+    }
+    windows.retain(keeps_window);
+}
+
+/// Whether an inventory window stays in the list this frame: open, a hosted
 /// panel, or closed with a document, confirmation or pending Detach and
 /// Delete of its own still running.
 fn keeps_window(w: &InventoryWindow) -> bool {
-    w.id == listings::PANEL
+    w.hosted()
         || w.open
         || w.state.preview.is_some()
         || w.state.dialog.is_some()
@@ -678,6 +708,7 @@ pub fn resize_for_dual(ctx: &egui::Context, dual: bool) {
 }
 
 const DUAL_SIZE: Vec2 = Vec2::new(900.0, 600.0);
+const DUAL_COMPACT_WIDTH: f32 = 520.0;
 
 /// A window made from a tab: an explorer at the medium width.
 const TORN_SIZE: Vec2 = Vec2::new(820.0, 560.0);
@@ -690,6 +721,21 @@ fn floater_id(id: Uuid) -> String {
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
+}
+
+/// An inventory list with the keyboard, for the tests of `list_keeps_chord`
+/// outside this module.
+#[cfg(test)]
+pub(crate) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    clipboard::focus_list_for_test(ctx, explorer);
+}
+
+/// The events of `window`, one key at a time while an inventory list there
+/// has the keyboard: `held` is what its last pass handed on, and keeps what
+/// this one hands to the next (`key_order`). None: a dialog is over the
+/// window, and its keys go to no list.
+pub fn keys_in_order(ctx: &egui::Context, window: Option<egui::ViewportId>, held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) {
+    key_order::in_order(ctx, window, held, events);
 }
 
 /// The user's inventory keys, for this frame's lists (`shortcuts::publish`).
@@ -729,7 +775,9 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
     let item = egui::DragAndDrop::payload::<InvDrag>(ctx)
         .map(|cargo| cargo.0)
         .or_else(|| egui::DragAndDrop::payload::<super::places::drag::PlaceDrag>(ctx).and_then(|cargo| cargo.target.item()))?;
-    if !drag::over_world(ctx) {
+    // (around a bar that takes the item as a button, the drop is the bar's:
+    // `toolbar::items`)
+    if !drag::over_world(ctx) || super::toolbar::items::claims(ctx) {
         return None;
     }
     ctx.input(|i| {
@@ -901,6 +949,16 @@ pub struct InventoryUi {
     pub new_folder_in_all: Option<Uuid>,
     /// The pending change's folder is shown that way (`show_created`).
     pub created_in_all: bool,
+    /// Client folder IDs of New Folder commands (`context::new_folder`, the
+    /// Marketplace listings' "+"), Create folder from selection and New
+    /// Outfit (`context::submit_named`): the one kind of created folder
+    /// whose name opens for editing (`finish_created`). Each is taken by the
+    /// change that creates its folder (`take_new_folder`), never by another
+    /// one sent first; the ID of a change the Marketplace listings refused
+    /// or the user cancelled stays here, matching no other folder.
+    pub new_folders: HashSet<Uuid>,
+    /// The pending change's folder is one of `new_folders`.
+    pub created_rename: bool,
     pub merchant_requested: bool,
     pub merchant: bool,
     pub pending: Option<Uuid>,
@@ -1338,6 +1396,48 @@ impl InventoryUi {
             }
         });
         (parent.unwrap_or(root), true)
+    }
+
+    /// Whether `change`'s first new folder is a New Folder's (`new_folders`),
+    /// its mark taken whether the change is then sent or not: a second New
+    /// Folder before the first one is sent, or another change sent while a
+    /// New Folder waits on the Marketplace listings' question, leaves it.
+    pub fn take_new_folder(&mut self, change: &Mutation) -> bool {
+        created_folder(change).is_some_and(|id| self.new_folders.remove(&id))
+    }
+
+    /// A change about to be sent from this pane: its first new folder is
+    /// selected once the server answers (`finish_created`), shown on the
+    /// All tab when it is `in_all`'s (the mark the "+" left, taken whether
+    /// the change is sent or not), renamed when it is a New Folder's
+    /// (`rename`, from `take_new_folder`).
+    pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, rename: bool) {
+        self.created_selection = created_folder(change);
+        self.created_in_all = in_all.is_some() && in_all == self.created_selection;
+        self.created_rename = rename && self.created_selection.is_some();
+    }
+
+    /// The change `expect_created` saw was accepted (`created`: the
+    /// server's ids of its new folders): its folder is selected, in the
+    /// Marketplace listings window for a listing. Only a New Folder's, a
+    /// New Outfit's or Create folder from selection's opens its name for
+    /// editing:
+    /// Firestorm asks for that (`setNeedsAutoRename`) for what a New menu
+    /// creates (menu_create_inventory_item,
+    /// indra/newview/llviewerinventory.cpp; the Marketplace listings' "+",
+    /// llfloatermarketplacelistings.cpp), never for a pasted, dropped or
+    /// copied folder, whatever it holds (#5375).
+    pub fn finish_created(&mut self, inv: &Inventory, created: &HashMap<Uuid, Uuid>) {
+        let Some(id) = self.created_selection.and_then(|client| created.get(&client).copied()) else {
+            return;
+        };
+        if self.select_created_listing(inv, id, self.created_rename) {
+            return;
+        }
+        self.show_created(inv, id);
+        if self.created_rename {
+            self.begin_rename(inv, id);
+        }
     }
 
     /// A folder this window just created: select it, by the Legacy
@@ -2301,6 +2401,15 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
 // enlarge the scrollable document, rather than the surrounding floater.
 use tree::{height as list_height, scroll as list_scroll};
 
+/// The client ID of the first folder `change` creates: the one selected
+/// once it exists (`InventoryUi::expect_created`).
+fn created_folder(change: &Mutation) -> Option<Uuid> {
+    change.operations.iter().find_map(|op| match op {
+        aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
+        _ => None,
+    })
+}
+
 fn scroll_to_row(ui: &egui::Ui, row: &egui::Response, align: egui::Align) {
     // Reveal vertically while keeping folder carets and the start of names in
     // view. Aligning a whole, potentially very wide label would also pan right.
@@ -2704,7 +2813,18 @@ fn rename_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid, st: &mu
         // before (Aurora difference: the Legacy Viewer's Tab ends the
         // rename only).
         let submitted = keyboard_owner && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab).then_some(i.modifiers.shift));
+        // Tab's own Shift, not the pass's last
+        let tab = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(modifiers.shift),
+                _ => None,
+            })
+        });
         st.rename = Some(edit);
         finish_rename(inv, st, actions);
         if let Some(back) = tab
@@ -3133,6 +3253,19 @@ fn title_width_action<'a>(
     }
 }
 
+// Let each pane lay out its own content without increasing the split window's
+// minimum width. Its controls and scroll area belong to the allocated pane.
+fn fixed_dual_pane(ui: &mut egui::Ui, size: Vec2, body: impl FnOnce(&mut egui::Ui)) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut pane = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    pane.set_clip_rect(pane.clip_rect().intersect(rect));
+    body(&mut pane);
+}
+
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
@@ -3164,6 +3297,9 @@ pub fn show(
         }
         pane => pane,
     };
+    // the texture picker's menu since the last pass: its clipboard and
+    // actions, and its dialogs drawn below with the other windows'
+    picker_menu::receive(ctx, &world.inventory, st, prefs, &mut actions);
     clipboard::prepare(st);
     if !*open {
         st.pending_delete = None;
@@ -3178,7 +3314,7 @@ pub fn show(
         || st.move_to.is_some()
         || st.demo_menu.is_some()
         || st.windows.iter().any(|w| {
-            w.id != listings::PANEL
+            !w.hosted()
                 || w.state.dialog.is_some()
                 || w.state.detach_delete.is_some()
                 || w.state.move_to.is_some()
@@ -3440,7 +3576,16 @@ pub fn show(
             let (dot, text) = aurora::sync_state(p, inv, st);
             floater = floater.title_state(dot, text);
         }
-        floater = title_width_action(floater, layout, &mut widen, &mut narrow);
+        let button_layout = if dual.is_some() {
+            if widgets::floater_size(ctx, "inventory").is_some_and(|size| size.x <= DUAL_COMPACT_WIDTH) {
+                aurora::Layout::Compact
+            } else {
+                aurora::Layout::Medium
+            }
+        } else {
+            layout
+        };
+        floater = title_width_action(floater, button_layout, &mut widen, &mut narrow);
     }
     // Ctrl+W closes the focused pane's tab while it has others, the window
     // with its last (Explorer's; `close_key` gives the key to the frontmost
@@ -3468,7 +3613,7 @@ pub fn show(
             let mut next_ratio = ratio;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.allocate_ui_with_layout(Vec2::new(left_width, available.y), egui::Layout::top_down(egui::Align::Min), |ui| {
+                fixed_dual_pane(ui, Vec2::new(left_width, available.y), |ui| {
                     ui.push_id(("inventory_pane", st.ui_id), |ui| {
                         if classic {
                             st.aurora = None;
@@ -3489,20 +3634,16 @@ pub fn show(
                         .vline(handle.center().x, handle.y_range(), super::widgets::divider_stroke(p));
                 }
                 let right_width = (usable_width - left_width).max(1.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(right_width, available.y),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.push_id(("inventory_pane", dual.ui_id), |ui| {
-                            if classic {
-                                dual.aurora = None;
-                                inventory_contents(ui, p, icons, inv, dual, prefs, &facts, &mut dual_actions);
-                            } else {
-                                aurora::contents(ui, p, icons, inv, dual, prefs, &facts, images, &mut dual_actions);
-                            }
-                        });
-                    },
-                );
+                fixed_dual_pane(ui, Vec2::new(right_width, available.y), |ui| {
+                    ui.push_id(("inventory_pane", dual.ui_id), |ui| {
+                        if classic {
+                            dual.aurora = None;
+                            inventory_contents(ui, p, icons, inv, dual, prefs, &facts, &mut dual_actions);
+                        } else {
+                            aurora::contents(ui, p, icons, inv, dual, prefs, &facts, images, &mut dual_actions);
+                        }
+                    });
+                });
             });
             st.dual_split = Some(next_ratio);
         } else if classic {
@@ -3512,10 +3653,13 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
-    if widen {
+    if dual.is_some() && (widen || narrow) {
+        let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
+        let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };
+        widgets::size_floater(ctx, "inventory", Vec2::new(width, height));
+    } else if widen {
         aurora::widen(ctx, "inventory");
-    }
-    if narrow {
+    } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
     st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
@@ -3632,11 +3776,11 @@ pub fn show(
             continue;
         }
         w.state.ui_id = w.id;
-        if w.id == listings::PANEL && w.state.fetch_all {
+        if w.hosted() && w.state.fetch_all {
             fetch_whole_inventory(&mut world.inventory, &mut w.state);
         }
         w.state.focus_search = w.open && (w.state.focus_search || !w.state.was_open);
-        if w.id != listings::PANEL {
+        if !w.hosted() {
             w.state.visible.clear();
         }
         w.state.clipboard.clone_from(&st.clipboard);
@@ -3760,7 +3904,7 @@ pub fn show(
             .show(p, &world.inventory, prefs, hover_images, &mut w.state.wanted_hover_images);
         w.state.was_open = w.open && !super::widgets::floater_minimized(ctx, &window_id);
         bulk_permissions::show(ctx, p, &mut world.inventory, &mut w.state, world.agent_id, &mut actions);
-        if w.id != listings::PANEL {
+        if !w.hosted() {
             finish_hidden_rename(&world.inventory, &mut w.state, &mut actions);
         }
         controls::dialogs(ctx, p, &mut w.state, prefs);
@@ -3807,7 +3951,7 @@ pub fn show(
         }
         st.consume_clipboard |= w.state.consume_clipboard;
         w.state.consume_clipboard = false;
-        if w.id != listings::PANEL {
+        if !w.hosted() {
             w.state.menu_editor.finish_inventory_frame(ctx, &mut prefs.context_menus);
         }
         remember_recent_filters(&mut w.state, prefs);
@@ -3836,7 +3980,7 @@ pub fn show(
     }
     // Documents and confirmations outlive the inventory window which opened
     // them, just like the main inventory's auxiliary floaters.
-    windows.retain(keeps_window);
+    keep_windows(st, &mut windows);
     windows.append(&mut spawned);
     st.windows = windows;
     if let Some(id) = st.demo_menu {
@@ -3856,6 +4000,7 @@ pub fn show(
     st.menu_editor.finish_inventory_frame(ctx, &mut prefs.context_menus);
     remember_recent_filters(st, prefs);
     context_notecards::show(ctx, p, &mut world.inventory, st, prefs, &mut actions);
+    picker_menu::lend(ctx, st, prefs, appearance_busy);
     actions
 }
 
@@ -4713,6 +4858,297 @@ mod tests {
         assert_eq!(st.tab, RECENT_TAB, "the next folder keeps the tab again");
     }
 
+    /// What `App::submit_inventory_edit` and `inventory_result` do around a
+    /// change with no item to copy: the New Folder marks go with it, then the
+    /// folder it created is shown (and renamed, for a New Folder).
+    fn created_by(inv: &mut Inventory, st: &mut InventoryUi, change: Mutation) -> Uuid {
+        use aurora_net::inventory::operations::Operation;
+        let in_all = std::mem::take(&mut st.new_folder_in_all);
+        let rename = st.take_new_folder(&change);
+        st.expect_created(&change, in_all, rename);
+        let Some(Operation::Folder { id, .. }) = change.operations.first() else {
+            panic!("the change creates a folder first");
+        };
+        let id = *id;
+        assert!(change.copies.is_empty(), "nothing to copy: the branch of #5375");
+        let agent = inv.owner;
+        let reply = rules::demo_mutate(inv, agent, change).expect("the demo applies the change");
+        assert!(reply.copies.is_empty());
+        st.finish_created(inv, &reply.created);
+        id
+    }
+
+    #[test]
+    fn a_pasted_folder_with_nothing_to_copy_is_selected_without_a_rename() {
+        // #5375: Firestorm never renames a pasted folder; only a folder the
+        // user creates (setNeedsAutoRename) opens its name for editing
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let root = inv.root;
+        let (empty, look, link) = (Uuid::from_u128(40), Uuid::from_u128(41), Uuid::from_u128(42));
+        folder(&mut inv, empty, root, "Empty", -1);
+        folder(&mut inv, look, root, "Look", -1);
+        inv.add_items(vec![aurora_net::inventory::InvItem {
+            id: link,
+            parent: look,
+            owner: ids.agent,
+            name: "Shirt".into(),
+            asset_type: 24,
+            inv_type: 5,
+            asset_id: ids.shirt,
+            owner_mask: 0x7fff_ffff,
+            ..Default::default()
+        }]);
+        inv.generation += 1;
+        let none = HashSet::new();
+        for source in [empty, look] {
+            let change = rules::paste(&inv, &[source], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+            let mut st = InventoryUi {
+                // a New Folder whose change never went: its mark is not this one
+                new_folders: HashSet::from([Uuid::new_v4()]),
+                ..Default::default()
+            };
+            let id = created_by(&mut inv, &mut st, change);
+            assert_ne!(id, source, "a copy");
+            assert_eq!(st.selected, Some(id), "the copy of {source} is selected");
+            assert!(st.rename.is_none(), "the copy of {source} is not renamed");
+        }
+    }
+
+    #[test]
+    fn a_new_folder_opens_its_name_for_editing() {
+        use crate::world::inventory::undo::tests_support::fixture;
+        let (mut inv, ids) = fixture();
+        let none = HashSet::new();
+        for group in [false, true] {
+            let mut st = InventoryUi::default();
+            let mut actions = Vec::new();
+            if group {
+                // Create folder from selection, named in place
+                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none, &none));
+            } else {
+                context::new_folder(&mut st, &mut actions, ids.objects, false);
+            }
+            let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+                panic!("one inventory change");
+            };
+            let id = created_by(&mut inv, &mut st, change);
+            assert_eq!(st.selected, Some(id));
+            assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "group: {group}");
+            assert!(st.new_folders.is_empty(), "used once");
+        }
+    }
+
+    #[test]
+    fn a_new_folder_keeps_its_rename_past_other_changes() {
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let (empty, root) = (Uuid::from_u128(40), inv.root);
+        folder(&mut inv, empty, root, "Empty", -1);
+        inv.generation += 1;
+        let none = HashSet::new();
+        let mut st = InventoryUi::default();
+        // two Ctrl+Shift+N in one frame: the first is sent, the second
+        // refused as busy; the first one's name still opens
+        let mut actions = Vec::new();
+        context::new_folder(&mut st, &mut actions, ids.objects, false);
+        context::new_folder(&mut st, &mut actions, ids.objects, false);
+        let Ok([InvAction::Edit(first), InvAction::Edit(second)]) = <[InvAction; 2]>::try_from(actions) else {
+            panic!("two inventory changes");
+        };
+        let id = created_by(&mut inv, &mut st, first);
+        assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "the first New Folder");
+        assert!(st.take_new_folder(&second), "the refused one takes its own mark");
+        assert!(st.new_folders.is_empty());
+        // a New Folder waiting on the Marketplace listings' question while
+        // a paste is sent: the paste is not renamed, the New Folder still is
+        let mut st = InventoryUi::default();
+        let mut actions = Vec::new();
+        context::new_folder(&mut st, &mut actions, ids.objects, false);
+        let Ok([InvAction::Edit(waiting)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+        let paste = rules::paste(&inv, &[empty], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+        let pasted = created_by(&mut inv, &mut st, paste);
+        assert_eq!(st.selected, Some(pasted));
+        assert!(st.rename.is_none(), "the paste is not renamed");
+        let id = created_by(&mut inv, &mut st, waiting);
+        assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "the New Folder, once confirmed");
+    }
+
+    #[test]
+    fn a_folder_created_in_the_listings_is_renamed_only_after_its_plus() {
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, _) = fixture();
+        let root = inv.root;
+        let listings = Uuid::from_u128(50);
+        folder(
+            &mut inv,
+            listings,
+            root,
+            "Marketplace Listings",
+            crate::world::marketplace::LISTINGS,
+        );
+        inv.generation += 1;
+        for plus in [false, true] {
+            let mut st = InventoryUi::default();
+            let mut window = st.take_listings_panel();
+            let change = rules::create_folder(listings, "Listing").expect("a folder");
+            let Some(aurora_net::inventory::operations::Operation::Folder { id: client, .. }) = change.operations.first() else {
+                panic!("a folder");
+            };
+            if plus {
+                window.state.new_folders.insert(*client);
+            }
+            st.put_listings_panel(window);
+            // the window's changes are sent from the main pane, which takes
+            // the mark with the change (`submit_inventory_edit`)
+            let rename = st.take_new_folder(&change);
+            st.expect_created(&change, None, rename);
+            // a second "+" while the first is on its way: refused, its mark
+            // taken with it, the first one's rename kept
+            let second = rules::create_folder(listings, "Listing").expect("a folder");
+            let mut window = st.take_listings_panel();
+            window.state.new_folders.extend(created_folder(&second));
+            st.put_listings_panel(window);
+            assert!(st.take_new_folder(&second), "the second mark reaches the main pane");
+            // the server's id differs from the one the change asked for
+            let id = Uuid::new_v4();
+            folder(&mut inv, id, listings, "Listing", -1);
+            inv.generation += 1;
+            st.finish_created(&inv, &HashMap::from([(*client, id)]));
+            let mut window = st.take_listings_panel();
+            let panel = &mut window.state;
+            assert_eq!(panel.selected, Some(id));
+            assert_eq!(panel.rename.as_ref().map(|r| r.id), plus.then_some(id), "plus: {plus}");
+            assert!(panel.new_folders.is_empty() && st.new_folders.is_empty(), "used once");
+            assert!(st.rename.is_none() && st.selected.is_none(), "the main inventory is left as it was");
+            // the new folder's parents open once, a "+" New Folder's too (its
+            // rename row is drawn only in an open folder), and can be closed
+            // again
+            let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+            let mut listings_panel = listings::Panel {
+                state: panel,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            assert!(listings_panel.take_reveal().contains(&listings), "plus: {plus}");
+            assert!(listings_panel.take_reveal().is_empty(), "taken once");
+        }
+    }
+
+    #[test]
+    fn a_listing_pasted_out_of_view_is_scrolled_to_once() {
+        // the Marketplace listings window has no rename row for a pasted
+        // listing: its row scrolls itself into view (`Panel::scroll_revealed`)
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let mut st = InventoryUi {
+            reveal: Some(Uuid::from_u128(80)),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        let mut offset = 0.0;
+        for _ in 0..3 {
+            let mut panel = listings::Panel {
+                state: &mut st,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                offset = egui::ScrollArea::vertical()
+                    .max_height(100.0)
+                    .show(ui, |ui| {
+                        for row in 0..100u128 {
+                            let response = ui.allocate_response(egui::vec2(200.0, 20.0), egui::Sense::click());
+                            panel.scroll_revealed(ui, Uuid::from_u128(row), &response);
+                        }
+                    })
+                    .state
+                    .unclamped_offset()
+                    .y;
+            }));
+        }
+        assert!(offset > 70.0 * 20.0, "the row is in view: {offset}");
+        assert!(st.reveal.is_none(), "once, so the list can be scrolled away again");
+    }
+
+    #[test]
+    fn a_listing_revealed_on_another_tab_is_not_scrolled_to_later() {
+        // a listing pasted while the listings window shows another tab, or a
+        // filter it does not match: its row is not drawn, and the list does
+        // not jump to it when the user next shows it
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let (inv, ctx) = (Inventory::default(), egui::Context::default());
+        let pasted = Uuid::from_u128(80);
+        for drawn in [false, true] {
+            let mut st = InventoryUi {
+                reveal: Some(pasted),
+                ..Default::default()
+            };
+            let mut panel = listings::Panel {
+                state: &mut st,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            // a frame without the tree (the interface hidden, the listings
+            // loading) keeps the reveal for the frame that draws it
+            panel.begin();
+            panel.finish(&ctx, &inv);
+            assert_eq!(panel.state.reveal, Some(pasted), "no tree drawn, drawn: {drawn}");
+            panel.begin();
+            // the rows of this frame (`Panel::rename` is asked for each one)
+            panel.state.visible.extend((0..10u128).map(Uuid::from_u128));
+            if drawn {
+                panel.state.visible.push(pasted);
+            }
+            panel.drop_hidden_reveal();
+            panel.finish(&ctx, &inv);
+            assert_eq!(st.reveal.is_some(), drawn, "drawn: {drawn}");
+        }
+    }
+
+    #[test]
+    fn a_listing_revealed_while_the_listings_are_closed_is_not_scrolled_to_later() {
+        // a listing pasted from the main inventory while the listings window
+        // is closed: the window does not jump to it, nor open its folders,
+        // when the user next opens it; it stays selected. A New Folder ("+"
+        // clicked, then the window closed before the server answered) keeps
+        // its reveal: its name opens for editing, opened and scrolled to.
+        let (inv, created) = (Inventory::default(), Uuid::from_u128(80));
+        for renamed in [false, true] {
+            let mut st = InventoryUi::default();
+            let window = st.take_listings_panel();
+            st.put_listings_panel(window);
+            let listings = st.windows.iter_mut().find(|w| w.id == listings::PANEL).expect("listings window");
+            listings.state.show_created(&inv, created);
+            listings.state.reveal_path.insert(Uuid::from_u128(81));
+            if renamed {
+                listings.state.begin_rename(&inv, created);
+            }
+            st.forget_listings_reveal();
+            let mut window = st.take_listings_panel();
+            assert_eq!(window.state.reveal.is_some(), renamed, "renamed: {renamed}");
+            assert_eq!(window.state.selected, Some(created), "still selected, renamed: {renamed}");
+            // the window's own frame opens the folders above a New Folder only
+            let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+            let mut panel = listings::Panel {
+                state: &mut window.state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            assert_eq!(!panel.take_reveal().is_empty(), renamed, "renamed: {renamed}");
+        }
+    }
+
     #[test]
     fn a_folder_window_tags_only_its_own_inventory_changes() {
         let edit = || InvAction::Edit(Default::default());
@@ -4775,6 +5211,48 @@ mod tests {
         let mut actions = vec![edit()];
         tag_window_edits(&torn, &mut actions, 0..1);
         assert!(matches!(&actions[0], InvAction::Panel { editor, .. } if *editor == torn.id));
+    }
+
+    /// A folder window closed while its New Folder waits (on the Marketplace
+    /// listings' question) is gone at the end of the inventory's frame, even
+    /// with the inventory closed: its mark goes to the main window first.
+    #[test]
+    fn a_closed_folder_window_hands_its_new_folder_marks_to_the_main_window() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::load(&frames.ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        crate::world::appearance::seed_demo(&mut world.inventory, crate::demo::DEMO_AGENT);
+        let mut st = InventoryUi::default();
+        st.open_folder_window(world.inventory.root);
+        let (window, client) = (st.windows[0].id, Uuid::from_u128(70));
+        st.windows[0].state.new_folders.insert(client);
+        st.windows[0].open = false;
+        let mut prefs = InventoryPreferences::default();
+        let (images, scripts) = (Default::default(), Default::default());
+        frames.run(Vec::new(), |ui| {
+            show(
+                ui.ctx(),
+                &p,
+                &icons,
+                &mut world,
+                &mut st,
+                None,
+                &mut prefs,
+                &mut false,
+                false,
+                &images,
+                &Default::default(),
+                &Default::default(),
+                &scripts,
+                false,
+            );
+        });
+        assert!(st.windows.iter().all(|w| w.id != window), "the closed window is gone");
+        assert!(st.new_folders.contains(&client), "its mark is the main window's");
     }
 
     #[test]
@@ -7767,6 +8245,22 @@ mod tests {
 mod dual_size_tests {
     use super::*;
     use crate::ui::widgets;
+
+    #[test]
+    fn a_wide_pane_row_cannot_grow_the_split_layout() {
+        let mut frames = widgets::elide_tests::Frames::new();
+        frames.run(Vec::new(), |ui| {
+            let row = ui.horizontal(|ui| {
+                fixed_dual_pane(ui, Vec2::new(240.0, 100.0), |pane| {
+                    pane.set_min_width(800.0);
+                });
+                fixed_dual_pane(ui, Vec2::new(240.0, 100.0), |pane| {
+                    pane.set_min_width(800.0);
+                });
+            });
+            assert!(row.response.rect.width() < 500.0, "{:?}", row.response.rect);
+        });
+    }
 
     /// The dual-panel button on a minimized Inventory expands it at twice
     /// the width it had expanded, and back to one pane at that width and

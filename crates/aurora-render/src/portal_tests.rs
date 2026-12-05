@@ -25,6 +25,7 @@ fn portal_aperture_on_gpu_keeps_side_and_corner_geometry_and_matches_picking() {
     normal_passes.push_str(&object[threshold..threshold + object[threshold..].find('\n').unwrap() + 1]);
     for name in [
         "fs_depth_portal_normal",
+        "prepass_mask_alpha",
         "fs_depth_mask_normal",
         "depth_contact",
         "fs_depth_contact_normal",
@@ -112,6 +113,7 @@ fn portal_aperture_on_gpu_keeps_side_and_corner_geometry_and_matches_picking() {
 const FLAG_PORTAL_CLIP:u32=16384u;
 const FLAG_PORTAL_EFFECT:u32=32768u;
 const FLAG_DOUBLE_SIDED:u32=2048u;
+const FLAG_EMISSIVE_MASK:u32=512u;
 const PORTAL_HALF_WIDTH:f32={PORTAL_HALF_WIDTH:.1};
 const PORTAL_HALF_HEIGHT:f32={PORTAL_HALF_HEIGHT:.1};
 const PORTAL_SURFACE_SCALE:f32=1.16;
@@ -121,6 +123,8 @@ struct DepthMaskOut {{world_pos:vec3<f32>,record:u32,uv:vec2<f32>,normal:vec3<f3
 struct Case {{clip:vec4<f32>,point:vec4<f32>,flags:vec4<u32>}};
 @group(0) @binding(0) var<storage,read> cases:array<Case>;
 @group(0) @binding(1) var<storage,read> records:array<DrawRecord>;
+const TRACE_RECEIVER_PASS:bool=false;
+fn receiver_coverage(rec:DrawRecord,uv:vec2<f32>,alpha:f32)->f32{{return alpha;}}
 fn sample_tex(i:u32,uv:vec2<f32>)->vec4<f32>{{return vec4<f32>(1.0);}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32>{{return vec4<f32>(1.0);}}
 fn normal_composition(r:DrawRecord)->f32{{return 0.0;}}

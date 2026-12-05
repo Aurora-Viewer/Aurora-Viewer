@@ -26,17 +26,26 @@ pub enum AuroraColours {
     Violet,
     /// Green under red: a strong storm's.
     Red,
+    /// The brand's: teal under violet, an indigo lower fringe (as the login
+    /// screen's aurora), on the same curtains.
+    Aurora,
 }
 
 impl AuroraColours {
-    pub const ALL: [AuroraColours; 3] = [AuroraColours::Green, AuroraColours::Violet, AuroraColours::Red];
+    pub const ALL: [AuroraColours; 4] = [
+        AuroraColours::Green,
+        AuroraColours::Violet,
+        AuroraColours::Red,
+        AuroraColours::Aurora,
+    ];
 
-    /// Its number in the code and for the shader (env.wgsl `aurora_sky`).
+    /// Its number in the code and for the shader (aurora_map.wgsl `emission`).
     pub fn index(self) -> u8 {
         match self {
             AuroraColours::Green => 0,
             AuroraColours::Violet => 1,
             AuroraColours::Red => 2,
+            AuroraColours::Aurora => 3,
         }
     }
 
@@ -44,6 +53,7 @@ impl AuroraColours {
         match i {
             1 => AuroraColours::Violet,
             2 => AuroraColours::Red,
+            3 => AuroraColours::Aurora,
             _ => AuroraColours::Green,
         }
     }
@@ -232,6 +242,16 @@ pub fn clean_on_arrival(now: &WeatherSettings) -> bool {
     now.fall() <= 0.0
 }
 
+/// The Weather window's main switch turned off (`was_on`: the weather drawn
+/// the frame before): whether what the weather left (lying snow, wet ground
+/// and puddles, footprints, snow on the avatars) goes at once, as with the
+/// clean-up button. Off is no weather at all: left to melt, it lay for half
+/// an hour, and took no footprints (`footprints_pressed`). The Falling card
+/// turned off is snow or rain stopping: what lies melts and dries as usual.
+pub fn clean_on_switch_off(was_on: bool, now: &WeatherSettings) -> bool {
+    was_on && !now.enabled
+}
+
 impl WeatherSettings {
     /// The weather drawn: these settings with what their switches turn off
     /// taken out (`App::update_weather_now`, the window's summary). Off is
@@ -245,7 +265,7 @@ impl WeatherSettings {
             w.enabled = true;
             w.precipitation_on = true;
         }
-        if !w.touched && env_northern_lights().is_some() {
+        if !w.touched && env_northern_lights().is_some_and(|l| l.on) {
             w.enabled = true;
         }
         if !w.touched && fog::env_fog().is_some() {
@@ -318,6 +338,24 @@ impl WeatherSettings {
             return true;
         }
         self.precipitation == Precipitation::Snow
+    }
+
+    /// Snow falls now: chosen, and something falls. `snowing` alone is only
+    /// the card's choice, still Snow with the main switch or the "Falling"
+    /// card off (`in_effect` takes the amount out, not the choice).
+    pub fn snow_falling(&self) -> bool {
+        self.snowing() && self.fall() > 0.0
+    }
+
+    /// The footprints are pressed this frame (`SnowTrails::press`: the
+    /// avatars' skeletons, a scan of the moving prims and ground rays):
+    /// with the window's main switch on, while snow falls or still lies
+    /// (`snow_lying`, the renderer's memory). With the main switch off
+    /// none of it runs, even over snow still melting: it ran every frame
+    /// with weather off and Snow left chosen, and cost a car's driver most
+    /// of the frame (#4399).
+    pub fn footprints_pressed(&self, snow_lying: bool) -> bool {
+        self.enabled && self.snow_footprints && self.snow_settles && (self.snow_falling() || snow_lying)
     }
 
     /// How hard whatever falls falls, rain or snow (0..1): what the drops
@@ -394,13 +432,20 @@ impl WeatherSettings {
     /// The aurora for the renderer (`RainLook::aurora`): none while off.
     pub fn aurora_look(&self) -> [f32; 4] {
         if !self.touched
-            && let Some((brightness, heading, colours)) = env_northern_lights()
+            && let Some(NorthernLights {
+                on,
+                brightness,
+                heading,
+                colours,
+                height,
+            }) = env_northern_lights()
         {
             let lit = WeatherSettings {
-                aurora: true,
+                aurora: on,
                 aurora_intensity: brightness,
                 aurora_heading: heading,
                 aurora_colours: AuroraColours::from_index(colours),
+                aurora_height: height.unwrap_or(self.aurora_height),
                 touched: true,
                 ..self.clone()
             };
@@ -627,14 +672,35 @@ fn env_snow_deep_reach() -> Option<f32> {
     *REACH.get_or_init(|| std::env::var("AURORA_SNOW_DEEP_REACH").ok().and_then(|v| v.trim().parse().ok()))
 }
 
-/// `AURORA_NORTHERN_LIGHTS=<0..1>[,<deg>[,<colours>]]`: the northern lights
-/// until the menu is used (demo captures).
-fn env_northern_lights() -> Option<(f32, f32, u8)> {
-    static LIGHTS: std::sync::OnceLock<Option<(f32, f32, u8)>> = std::sync::OnceLock::new();
+/// What `AURORA_NORTHERN_LIGHTS` asks for: `off`, or the lights; the
+/// height (0..1) keeps the settings' when left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NorthernLights {
+    on: bool,
+    brightness: f32,
+    heading: f32,
+    colours: u8,
+    height: Option<f32>,
+}
+
+/// `AURORA_NORTHERN_LIGHTS=off|<0..1>[,<deg>[,<colours>[,<height>]]]`: the
+/// northern lights until the menu is used (demo captures; `off` for a
+/// profile's night without them, whatever the settings say).
+fn env_northern_lights() -> Option<NorthernLights> {
+    static LIGHTS: std::sync::OnceLock<Option<NorthernLights>> = std::sync::OnceLock::new();
     *LIGHTS.get_or_init(|| std::env::var("AURORA_NORTHERN_LIGHTS").ok().and_then(|v| parse_northern_lights(&v)))
 }
 
-fn parse_northern_lights(spec: &str) -> Option<(f32, f32, u8)> {
+fn parse_northern_lights(spec: &str) -> Option<NorthernLights> {
+    if spec.trim().eq_ignore_ascii_case("off") {
+        return Some(NorthernLights {
+            on: false,
+            brightness: 0.0,
+            heading: 0.0,
+            colours: 0,
+            height: None,
+        });
+    }
     let mut parts = spec.split(',').map(str::trim);
     let brightness = parts.next()?.parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(0.0, 1.0);
     let heading = parts
@@ -642,8 +708,19 @@ fn parse_northern_lights(spec: &str) -> Option<(f32, f32, u8)> {
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
-    let colours = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(2);
-    Some((brightness, heading, colours))
+    let colours = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(3);
+    let height = parts
+        .next()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0));
+    Some(NorthernLights {
+        on: true,
+        brightness,
+        heading,
+        colours,
+        height,
+    })
 }
 
 fn env_rain() -> Option<f32> {
@@ -672,6 +749,55 @@ mod tests {
         assert!(!clean_on_arrival(&weather(Precipitation::Rain, 0.6)));
         assert!(clean_on_arrival(&weather(Precipitation::Snow, 0.0)), "snow at amount 0");
         assert!(clean_on_arrival(&weather(Precipitation::Rain, 0.0)), "rain at amount 0");
+    }
+
+    #[test]
+    fn no_footprint_work_with_the_weather_off_whatever_was_chosen() {
+        // Snow chosen and falling: pressed; with the main switch or the
+        // "Falling" card off, the choice stays Snow and nothing falls
+        let snow = WeatherSettings {
+            enabled: true,
+            precipitation_on: true,
+            precipitation: Precipitation::Snow,
+            amount: 0.8,
+            touched: true,
+            ..WeatherSettings::default()
+        };
+        assert!(snow.in_effect().snow_falling());
+        assert!(snow.in_effect().footprints_pressed(false));
+        let main_off = WeatherSettings {
+            enabled: false,
+            ..snow.clone()
+        }
+        .in_effect();
+        assert!(main_off.snowing() && !main_off.snow_falling(), "the choice stays, nothing falls");
+        assert!(!main_off.footprints_pressed(false));
+        // off, not even over snow still lying from before: none is left,
+        // the main switch turned off cleans the ground up at once
+        assert!(!main_off.footprints_pressed(true));
+        assert!(clean_on_switch_off(true, &main_off), "turned off: cleaned up");
+        assert!(!clean_on_switch_off(false, &main_off), "already off: once only");
+        assert!(!clean_on_switch_off(true, &snow.in_effect()), "still on");
+        // the "Falling" card off with the main switch on: only while snow lies
+        let card_off = WeatherSettings {
+            precipitation_on: false,
+            ..snow.clone()
+        }
+        .in_effect();
+        assert!(!card_off.footprints_pressed(false));
+        assert!(card_off.footprints_pressed(true), "melting snow keeps its footprints");
+        assert!(!clean_on_switch_off(true, &card_off), "snow stopping: it melts as usual");
+        // the footprints' own switches
+        let no_prints = WeatherSettings {
+            snow_footprints: false,
+            ..snow.clone()
+        };
+        assert!(!no_prints.in_effect().footprints_pressed(true));
+        let no_settling = WeatherSettings {
+            snow_settles: false,
+            ..snow
+        };
+        assert!(!no_settling.in_effect().footprints_pressed(true));
     }
 
     #[test]
@@ -777,9 +903,27 @@ mod tests {
         assert!(look[0] > 0.0, "the faintest is still seen");
         assert!((look[1] - 90f32.to_radians()).abs() < 1e-5);
         assert_eq!(look[3], 2.0);
-        assert_eq!(parse_northern_lights("0.8, 270, 1"), Some((0.8, 270.0, 1)));
-        assert_eq!(parse_northern_lights("2"), Some((1.0, 0.0, 0)));
+        let lights = |brightness, heading, colours, height| {
+            Some(NorthernLights {
+                on: true,
+                brightness,
+                heading,
+                colours,
+                height,
+            })
+        };
+        assert_eq!(parse_northern_lights("0.8, 270, 1"), lights(0.8, 270.0, 1, None));
+        assert_eq!(parse_northern_lights("2"), lights(1.0, 0.0, 0, None));
         assert_eq!(parse_northern_lights("x"), None);
+        // the brand's colours, and nothing past them; a height
+        assert_eq!(parse_northern_lights("1,0,3"), lights(1.0, 0.0, 3, None));
+        assert_eq!(parse_northern_lights("1,0,9,0.8"), lights(1.0, 0.0, 3, Some(0.8)));
+        assert_eq!(parse_northern_lights("1,0,0,7"), lights(1.0, 0.0, 0, Some(1.0)));
+        // off, whatever the settings say
+        assert!(parse_northern_lights(" OFF ").is_some_and(|l| !l.on));
+        for c in AuroraColours::ALL {
+            assert_eq!(AuroraColours::from_index(c.index()), c);
+        }
     }
 
     #[test]
