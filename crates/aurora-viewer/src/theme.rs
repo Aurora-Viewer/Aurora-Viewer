@@ -52,7 +52,8 @@ impl Default for Theme {
     /// Brand colors from `scripts/aurora/brand.psd1`; window surfaces follow
     /// the shared hierarchy documented in `docs/BRANDING.md`.
     fn default() -> Self {
-        Theme {
+        // Vulpex: the brand's colours (src/vulpex/theme.rs).
+        crate::vulpex::theme::brand(Theme {
             violet: "#8B5CF6".into(),
             indigo: "#4F46E5".into(),
             teal: "#5EEAD4".into(),
@@ -78,7 +79,7 @@ impl Default for Theme {
             button_radius: 5,
             window_radius: 3,
             font_scale: 1.0,
-        }
+        })
     }
 }
 
