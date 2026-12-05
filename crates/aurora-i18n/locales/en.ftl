@@ -15591,7 +15591,6 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Invalid or duplicate live object identifier.
 blender-live-connection = Connection
 blender-live-objects = Objects
-blender-live-plugins = Plugins
 blender-shape-send = Add a skeleton with my shape
 livemesh-import-connect = Connect Blender with plugin 0.11.0 or later, or Maya with plugin 0.2.0 or later, to prepare the import LODs.
 livemesh-import-preparing = Preparing the object and its LODs in Blender or Maya…
@@ -15615,7 +15614,6 @@ livemesh-shape-success = Shape imported as a new rigged reference body.
 blender-shape-failed = Could not transfer the shape: { $error }
 blender-shape-invalid = This shape does not contain a valid, usable avatar definition.
 blender-shape-too-large = This shape exceeds the 8 MiB transfer limit.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Search for Blender
 blender-live-choose-blender = Install in Blender…
 blender-live-choose-executable = Choose the Blender executable to install the plugin
@@ -15642,7 +15640,6 @@ blender-live-invalid-executable = Choose the Blender executable (blender.exe on 
 blender-live-installer-timeout = Blender did not finish in time. Try again. Previous files are backed up during installation.
 blender-live-installer-no-report = Blender could not complete this operation. Check that this executable starts normally, then try again.
 blender-live-empty = No objects in this preview.
-blender-live-visible = Show this object on my avatar
 blender-live-upload = Import
 blender-live-restore = Restore removed objects
 blender-live-upload-frozen = LiveMesh snapshot. Further live edits do not change this draft. Use Import again for a new snapshot.
@@ -15689,7 +15686,6 @@ blender-live-counts =
         [one] { $triangles } triangle
        *[other] { $triangles } triangles
     }
-blender-live-revision = Revision { $revision }
 blender-live-error = Preview: { $error }
 blender-live-no-avatar = Your avatar is temporarily unavailable. Send again after it appears.
 blender-live-instructions = In Blender, install Aurora LiveMesh, select your meshes, then open Sidebar › Aurora › Connect to Aurora.
@@ -15757,47 +15753,12 @@ blender-object-root = { $name } (root)
 blender-object-child = { $name } — linked to { $root }
 blender-object-child-frame = Position and rotation relative to root: { $root }
 
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } object
-       *[other] { $objects } objects
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
 blender-object-linkset = { $name } — root #1 · { $prims } prims
 blender-object-linked-prim = #{ $number } · { $name }
-blender-live-tab-place = Place
 blender-live-tab-avatar = Avatar
-blender-live-objects-help = The meshes Blender or Maya is sending. Select one to place it, or import it from its menu.
 blender-live-more = More
-blender-live-place = Place
 blender-live-linked-prims = Show or hide the linked prims
 blender-live-tag-rigged = Rigged
-blender-live-card-rigged = { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-card-static = Static · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-card-linkset = Static · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-triangles = { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-place-help = Where the selected static mesh is. Rigged meshes always follow your avatar.
-blender-live-place-none = Select a static object to place it.
 blender-live-where = Where
 blender-live-transform = Position, rotation and size
 blender-live-size-note = Size multiplies what the plugin sends, so later edits in Blender or Maya keep it.
@@ -15853,7 +15814,6 @@ blender-live-levels-pending = Blender or Maya prepares the levels of detail when
 blender-live-levels-note = Prepared in Blender or Maya from each object’s LiveMesh settings.
 blender-live-quick-look-tip = Quick look: see this object larger.
 blender-live-quick-look-drag = Drag to turn it, double-click to face it again.
-blender-live-quick-look-changed = Changed in Blender or Maya { $ago } ago.
 blender-live-quick-look-bend = Bent as in the Avatar tab: elbows { $elbows }°, knees { $knees }°.
 blender-live-undo = Undo
 blender-live-warning-textures = Textures skipped, plain color shown
@@ -15862,6 +15822,88 @@ blender-live-undo-derez = Derezzed { $name } · still in the plugin’s list
 blender-live-undo-detach = Detached { $name } · still in the plugin’s list
 blender-live-undo-drop = Dropped { $name } to the ground
 blender-live-undo-attach = Moved { $name } to { $point }
+livemesh-tab-setup = Setup
+livemesh-connected-blender = Blender { $version } connected
+livemesh-connected-maya = Maya { $version } connected
+livemesh-summary-changed = Revision { $revision } · changed { $ago } ago
+livemesh-summary-nothing = Nothing sent yet
+livemesh-summary-waiting = Connect from the Aurora panel in Blender or Maya
+livemesh-summary-off = Enable it to see your meshes on you, live
+livemesh-figure-objects = Objects
+livemesh-figure-prims = Prims
+livemesh-figure-triangles = Triangles
+livemesh-figure-joints = Joints
+livemesh-figure-materials = Materials
+livemesh-figure-changed = Last change
+livemesh-footer = Only you see this preview
+livemesh-addon-outdated = The Blender plug-in is out of date and cannot connect. Update it in the Setup tab, then restart Blender.
+livemesh-view = View
+livemesh-search-objects = Search objects
+livemesh-sort-by = Sort by
+livemesh-sort-name = Name
+livemesh-sort-changed = Last changed
+livemesh-sort-triangles = Triangles
+livemesh-show = Show
+livemesh-show-all = All
+livemesh-show-rigged = Rigged
+livemesh-show-static = Static
+livemesh-no-match = No object matches the search.
+livemesh-empty-off = The preview is off
+livemesh-empty-off-text = Enable it above, then connect from Blender or Maya. Your meshes show on you, live.
+livemesh-empty-waiting = Nothing from the plug-in yet
+livemesh-empty-waiting-text = In Blender, select your meshes, then open Sidebar › Aurora › Connect to Aurora. In Maya, open LiveMesh from the Aurora shelf.
+livemesh-open-setup = Open Setup
+livemesh-hide-object = Hide from the preview
+livemesh-show-object = Show in the preview
+livemesh-row-open-tip = Open it: Quick look, place and figures
+livemesh-thousands = { $count }k
+livemesh-row-prims = { $prims ->
+        [one] { $prims } prim
+       *[other] { $prims } prims
+    } · { $triangles }
+livemesh-follows-avatar = Follows your avatar
+livemesh-follows-avatar-text = Rigged meshes are worn by you, locally. Bend your elbows and knees to check the weights.
+livemesh-check-weights = Check weights
+livemesh-import-note = Opens in the importer with its levels of detail, ready to price.
+livemesh-import-tip = Blender or Maya prepares its levels of detail, then the importer opens with it
+livemesh-import-busy = The importer is busy with another model.
+livemesh-placing = Placing the object…
+livemesh-bend-only-you = only you see the bend
+livemesh-bend-shown = Elbows { $elbows }°, knees { $knees }° on your avatar and in Quick look
+livemesh-shape-create-title = Add a skeleton with my shape
+livemesh-shape-create-text = A new rigged reference body to model on
+livemesh-shape-apply-title = Apply my shape to the selected skeleton
+livemesh-shape-apply-text = Adapts the skeleton selected in Blender or Maya, and its meshes
+livemesh-get-started = Get started
+livemesh-get-started-note = about a minute
+livemesh-step-install = Install the plug-in
+livemesh-step-install-text = Aurora finds Blender and installs it for you
+livemesh-step-connect = Connect from Blender
+livemesh-step-connect-text = Select your meshes, then Sidebar › Aurora › Connect to Aurora
+livemesh-step-see = See it on you, live
+livemesh-step-see-text = Every edit in Blender shows here within a moment. Only you see it.
+livemesh-blender = Blender
+livemesh-maya = Maya
+livemesh-blender-included = LiveMesh { $version } included
+livemesh-maya-included = LiveMesh for Maya { $version }
+livemesh-not-searched = No Blender searched for yet.
+livemesh-up-to-date = Up to date
+livemesh-install-in-blender = Install in Blender
+livemesh-maya-plugin = Aurora LiveMesh for Maya
+livemesh-save-plugin = Save plug-in
+livemesh-save-blender-plugin = Save Blender plug-in
+livemesh-port-local = on 127.0.0.1, this computer only
+livemesh-port-note = The port can change only while the preview is off.
+fit-lab-note = mannequins only you see
+fit-lab-bodies = Bodies, dressed in what you wear
+fit-lab-motion-range-short = Range
+fit-lab-clip-out = Body comes out
+fit-lab-clip-meet = Body and garment meet
+fit-lab-place-short = Bring here
+fit-lab-standing = { $count ->
+        [one] One mannequin stands in front of you
+       *[other] { $count } mannequins stand in front of you
+    }
 
 inventory-bulk-permissions = Bulk permissions
 inventory-bulk-adjust = Adjust item permissions

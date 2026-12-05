@@ -54,11 +54,13 @@ fn blender_live_window_stays_steady_at_reported_ui_scales() {
         let label = aurora_i18n::tr!("blender-live-clear");
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "blender_live",
-            &[egui::vec2(400.0, 660.0), egui::vec2(340.0, 350.0)],
+            &[egui::vec2(420.0, 760.0), egui::vec2(360.0, 380.0)],
             &[(0.94, 1.0), (0.947, 1.0), (0.953, 1.0)],
             || {
+                // the Connection section is the Setup tab's
                 let mut live = Live {
                     open: true,
+                    tab: Tab::Setup,
                     ..Default::default()
                 };
                 live.receive(prepare(&triangle()).expect("one local mesh enables the Clear button"));
@@ -933,17 +935,57 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
         }
         frame(live, can_upload, vec![])
     }
-    // Hide all, then Show all
+    // the View sheet holds Hide all, then Show all
+    let view = positions(&out, aurora_i18n::tr!("livemesh-view"))[0];
+    let out = press(&mut frame, &mut live, true, view);
+    assert!(live.view.sheet, "View opens its sheet");
     let hide = positions(&out, aurora_i18n::tr!("blender-live-hide-all"))[0];
     let out = press(&mut frame, &mut live, true, hide);
     assert!(sources.iter().all(|id| live.state(*id) == SourceState::Hidden));
     let show = positions(&out, aurora_i18n::tr!("blender-live-show-all"))[0];
-    let out = press(&mut frame, &mut live, true, show);
+    press(&mut frame, &mut live, true, show);
     assert!(sources.iter().all(|id| live.state(*id) == SourceState::Visible));
-    // a card's name selects its object
+    // the search keeps the rows whose name it holds
+    live.view.query = "other".into();
+    let out = frame(&mut live, true, vec![]);
+    assert!(positions(&out, "Test garment").is_empty());
+    assert_eq!(positions(&out, "Other garment").len(), 1);
+    live.view.query.clear();
+    live.view.sheet = false;
+    let out = frame(&mut live, true, vec![]);
+    assert!(
+        positions(&out, aurora_i18n::tr!("blender-live-upload")).is_empty(),
+        "Import is in the opened row, not on the list"
+    );
+    // a row's name opens it in place and selects its object; a second click
+    // closes it
     let other = positions(&out, "Other garment")[0];
-    press(&mut frame, &mut live, true, other);
+    let out = press(&mut frame, &mut live, false, other);
     assert_eq!(live.selected, Some(sources[1]));
+    assert_eq!(live.quick_look, Some(sources[1]), "the row opens in place");
+    // a busy importer refuses; then Import takes the opened row's object
+    // (the row scrolls into view as it opens: each click where the last
+    // frame drew the button)
+    let import = positions(&out, aurora_i18n::tr!("blender-live-upload"))[0];
+    press(&mut frame, &mut live, false, import);
+    assert!(live.upload_requested.is_none(), "busy importer cannot receive another draft");
+    // (egui hits what the previous frame drew: an enabled button first)
+    frame(&mut live, true, vec![]);
+    let out = frame(&mut live, true, vec![]);
+    let import = positions(&out, aurora_i18n::tr!("blender-live-upload"))[0];
+    let out = press(&mut frame, &mut live, true, import);
+    assert_eq!(live.upload_requested.take(), Some(sources[1]), "Import takes the opened object");
+    let other = positions(&out, "Other garment")[0];
+    let out = press(&mut frame, &mut live, true, other);
+    assert_eq!(live.quick_look, None, "a second click closes the row");
+    let setup_tab = positions(&out, aurora_i18n::tr!("livemesh-tab-setup"))[0];
+    let out = press(&mut frame, &mut live, true, setup_tab);
+    assert_eq!(live.tab, Tab::Setup);
+    assert!(!live.installer_scan, "opening Setup must not run discovery");
+    assert!(
+        positions(&out, aurora_i18n::tr!("blender-live-port")).is_empty(),
+        "Connection is folded"
+    );
     // Remove meshes sits in the folded Connection section
     let connection = positions(&out, aurora_i18n::tr!("blender-live-connection"))[0];
     let out = press(&mut frame, &mut live, true, connection);
@@ -951,40 +993,11 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
     let clear = positions(&out, aurora_i18n::tr!("blender-live-clear"))[0];
     let out = press(&mut frame, &mut live, true, clear);
     assert!(sources.iter().all(|id| live.state(*id) == SourceState::Removed));
-    assert!(positions(&out, "Test garment").is_empty());
     assert!(positions(&out, aurora_i18n::tr!("blender-live-restore")).is_empty());
     for id in &sources {
         live.set_state(*id, SourceState::Visible);
     }
     let out = frame(&mut live, true, vec![]);
-    let other = positions(&out, "Other garment")[0];
-    press(&mut frame, &mut live, true, other);
-    assert_eq!(live.selected, Some(sources[1]));
-    // the Import tab freezes the selected object; a busy importer refuses
-    let out = frame(&mut live, false, vec![]);
-    let import_tab = positions(&out, aurora_i18n::tr!("blender-live-upload"))[0];
-    assert_eq!(
-        positions(&out, aurora_i18n::tr!("blender-live-upload")).len(),
-        1,
-        "Import is a tab, not a card button"
-    );
-    let out = press(&mut frame, &mut live, false, import_tab);
-    assert_eq!(live.tab, Tab::Import);
-    let mut imports = positions(&out, aurora_i18n::tr!("blender-live-upload"));
-    assert_eq!(imports.len(), 2, "the tab and its button");
-    // the button is under the tab strip
-    imports.sort_by(|a, b| a.y.total_cmp(&b.y));
-    press(&mut frame, &mut live, false, imports[1]);
-    assert!(live.upload_requested.is_none(), "busy importer cannot receive another draft");
-    // (egui hits what the previous frame drew: an enabled button first)
-    frame(&mut live, true, vec![]);
-    let out = press(&mut frame, &mut live, true, imports[1]);
-    assert_eq!(live.upload_requested.take(), Some(sources[1]), "Import takes the selected object");
-    let plugins_tab = positions(&out, aurora_i18n::tr!("blender-live-plugins"))[0];
-    let out = press(&mut frame, &mut live, true, plugins_tab);
-    assert_eq!(live.tab, Tab::Plugins);
-    assert!(!live.installer_scan, "opening Plugins must not run discovery");
-    assert!(positions(&out, aurora_i18n::tr!("blender-live-port")).is_empty());
     let manual = positions(&out, aurora_i18n::tr!("blender-live-manual-install"))[0];
     let out = press(&mut frame, &mut live, true, manual);
     assert!(!positions(&out, aurora_i18n::tr!("blender-live-package-extension")).is_empty());
@@ -999,9 +1012,9 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
     live.open = true;
     frame(&mut live, true, vec![]);
     assert!(!live.installer_scan, "reopening LiveMesh must not repeat discovery");
-    assert_eq!(live.tab, Tab::Plugins, "reopening retains the active tab");
+    assert_eq!(live.tab, Tab::Setup, "reopening retains the active tab");
     let out = frame(&mut live, true, vec![]);
-    let choose = positions(&out, aurora_i18n::tr!("blender-live-choose-blender"))[0];
+    let choose = positions(&out, aurora_i18n::tr!("livemesh-install-in-blender"))[0];
     press(&mut frame, &mut live, true, choose);
     assert!(live.installer_choose, "the picker requests installation in the selected Blender");
     assert!(!live.installer_scan, "choosing one Blender must not request global discovery");
@@ -1022,6 +1035,8 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
     let objects_tab = positions(&out, aurora_i18n::tr!("blender-live-objects"))[0];
     press(&mut frame, &mut live, true, objects_tab);
     assert_eq!(live.tab, Tab::Objects);
+    // (Remove meshes cleared the selection) hiding another object keeps it
+    live.selected = Some(sources[1]);
     live.set_state(sources[0], SourceState::Hidden);
     assert_eq!(live.selected, Some(sources[1]));
     assert_eq!(live.state(sources[1]), SourceState::Visible);
@@ -1060,7 +1075,8 @@ fn blender_live_static_controls_request_derez_rez_and_hud_attachment_for_the_sel
     );
     live.instances.insert((source, 0), Uuid::new_v4());
     live.attach_choices = vec![(6, false, "Right hand".into()), (31, true, "HUD center".into())];
-    live.tab = Tab::Place;
+    // the row opened in place holds where it is
+    live.open_quick_look(source);
     let mut time = 0.0;
     let mut frame = |live: &mut Live, events| {
         time += 1.0 / 60.0;
@@ -1141,6 +1157,17 @@ fn blender_live_cards_show_blenders_warnings_and_list_what_it_could_not_send() {
         ..Default::default()
     };
     live.receive(super::demo::warnings_fixture(&lib.rig).expect("fixture"));
+    // the warned object's row, opened, says why
+    let warned = live
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.warnings.iter().find(|w| w.kind == protocol::WarningKind::Textures))
+        .and_then(|w| w.source)
+        .expect("a textures warning");
+    live.open_quick_look(warned);
+    // tall enough for the opened row and the cards under it: egui paints
+    // only what the list shows
+    crate::ui::widgets::size_floater(&ctx, "blender_live", egui::vec2(420.0, 1150.0));
     let texts = |live: &mut Live| -> Vec<String> {
         let mut out = ctx.run_ui(
             egui::RawInput {
@@ -1170,7 +1197,7 @@ fn blender_live_cards_show_blenders_warnings_and_list_what_it_could_not_send() {
         shown
             .iter()
             .any(|t| t.starts_with(textures) && t.ends_with("Bake procedural shaders to UV image textures for live materials")),
-        "the textured object's card says why: {shown:?}"
+        "the textured object's opened row says why: {shown:?}"
     );
     for name in ["Sculpted rock", "Hair cards"] {
         assert!(shown.iter().any(|t| t == name), "{name} has its own card");

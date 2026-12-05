@@ -240,6 +240,12 @@ pub fn tile_on<R>(
 }
 
 pub fn surface(ui: &egui::Ui, p: &Palette, rect: Rect, form: Form) {
+    ui.painter().add(surface_shape(ui, p, rect, form));
+}
+
+/// The shape `surface` paints, for a card that lays its face under what it
+/// holds once it knows its size.
+pub fn surface_shape(ui: &egui::Ui, p: &Palette, rect: Rect, form: Form) -> egui::Shape {
     let radius = ui.visuals().window_corner_radius;
     let fill = if form == Form::Grown {
         p.bar
@@ -252,7 +258,7 @@ pub fn surface(ui: &egui::Ui, p: &Palette, rect: Rect, form: Form) {
         Stroke::NONE
     };
     let stroke = widgets::border_stroke(p, usual);
-    ui.painter().rect(rect, radius, fill, stroke, egui::StrokeKind::Inside);
+    egui::Shape::Rect(egui::epaint::RectShape::new(rect, radius, fill, stroke, egui::StrokeKind::Inside))
 }
 
 /// The title line; true when its button was pressed.

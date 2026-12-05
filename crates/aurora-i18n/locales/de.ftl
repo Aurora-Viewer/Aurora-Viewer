@@ -14185,7 +14185,6 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Ungültige oder doppelte Live-Objekt-ID.
 blender-live-connection = Verbindung
 blender-live-objects = Objekte
-blender-live-plugins = Plugins
 blender-shape-send = Ein Skelett mit meiner Form hinzufügen
 import-preview-bend = Prüfbiegung (°)
 blender-shape-apply = Meine Form auf das ausgewählte Skelett anwenden
@@ -14196,9 +14195,7 @@ blender-shape-changed = Die getragene Form oder ihre Bearbeitungsrechte haben si
 blender-shape-failed = Formübertragung fehlgeschlagen: { $error }
 blender-shape-invalid = Diese Form enthält keine gültige, verwendbare Avatar-Definition.
 blender-shape-too-large = Diese Form überschreitet das Übertragungslimit von 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Nach Blender suchen
-blender-live-choose-blender = In Blender installieren…
 blender-live-choose-executable = Wählen Sie die ausführbare Blender-Datei aus, um das Plug-in zu installieren
 blender-live-choosing = Wählen Sie die ausführbare Blender-Datei aus ...
 blender-live-checking = Das ausgewählte Blender wird überprüft…
@@ -14223,7 +14220,6 @@ blender-live-invalid-executable = Wählen Sie die ausführbare Blender-Datei (bl
 blender-live-installer-timeout = Blender ist nicht rechtzeitig fertig geworden. Wiederholen Sie den Vorgang. Vorherige Dateien werden während der Installation gesichert.
 blender-live-installer-no-report = Blender konnte diesen Vorgang nicht abschließen. Überprüfen Sie, ob diese ausführbare Datei normal startet, und versuchen Sie es dann erneut.
 blender-live-empty = Keine Objekte in dieser Vorschau.
-blender-live-visible = Dieses Objekt auf meinem Avatar anzeigen
 blender-live-upload = Importieren
 blender-live-restore = Entfernte Objekte wiederherstellen
 blender-live-upload-frozen = LiveMesh-Schnappschuss. Weitere Live-Änderungen ändern diesen Entwurf nicht. Verwenden Sie „Importieren“ erneut, um einen neuen Schnappschuss zu erstellen.
@@ -14250,7 +14246,6 @@ blender-live-invalid-color = Leere Oberfläche oder ungültige Materialfarbe.
 blender-live-invalid-weights = Ungewichteter Vertex, ungültige Normale oder ungültiger Gelenkindex.
 blender-live-invalid-revision = Revisionen müssen innerhalb einer Verbindung zunehmen.
 blender-live-port = Port
-blender-live-addon-outdated = Das Blender-Add-on ist veraltet und kann keine Verbindung herstellen. Aktualisieren Sie es auf der Registerkarte „Plug-ins“ und starten Sie Blender neu.
 blender-live-stopped = Vorschau deaktiviert
 blender-live-start = Vorschau aktivieren
 blender-live-stop = Anhalten und entfernen
@@ -14263,7 +14258,6 @@ blender-live-counts =
         [one] { $triangles } Dreieck
        *[other] { $triangles } Dreiecke
     }
-blender-live-revision = Revision { $revision }
 blender-live-error = Vorschau: { $error }
 blender-live-no-avatar = Ihr Avatar ist noch nicht verfügbar. Nach dem Erscheinen erneut senden.
 blender-live-instructions = Installieren Sie in Blender Aurora LiveMesh, wählen Sie Ihre Meshes aus und öffnen Sie dann die Seitenleiste › Aurora › Mit Aurora verbinden.
@@ -14327,17 +14321,6 @@ blender-live-invalid-link = Ungültiges Parenting des Live-Objekts.
 blender-object-root = { $name } (Wurzel)
 blender-object-child = { $name } – verknüpft mit { $root }
 blender-object-child-frame = Position und Drehung relativ zur Wurzel: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } Objekt
-       *[other] { $objects } Objekte
-    } · { $prims ->
-        [one] { $prims } Prim
-       *[other] { $prims } Prims
-    } · { $triangles ->
-        [one] { $triangles } Dreieck
-       *[other] { $triangles } Dreiecke
-    }
 blender-object-linkset = { $name } – Wurzel #1 · { $prims } Prims
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Massenberechtigungen

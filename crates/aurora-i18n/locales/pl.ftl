@@ -14367,7 +14367,6 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Nieprawidłowy lub zduplikowany identyfikator obiektu na żywo.
 blender-live-connection = Połączenie
 blender-live-objects = Obiekty
-blender-live-plugins = Wtyczki
 blender-shape-send = Dodaj szkielet z moim kształtem
 import-preview-bend = Testowe zgięcie (°)
 blender-shape-apply = Zastosuj mój kształt do wybranego szkieletu
@@ -14378,9 +14377,7 @@ blender-shape-changed = Założony kształt lub jego prawo modyfikacji się zmie
 blender-shape-failed = Przeniesienie kształtu nie powiodło się: { $error }
 blender-shape-invalid = Ten kształt nie zawiera prawidłowej, użytecznej definicji awatara.
 blender-shape-too-large = Ten kształt przekracza limit przenoszenia 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Szukaj Blendera
-blender-live-choose-blender = Zainstaluj w Blenderze…
 blender-live-choose-executable = Wybierz plik wykonywalny Blendera, aby zainstalować wtyczkę
 blender-live-choosing = Wybierz plik wykonywalny Blendera…
 blender-live-checking = Sprawdzanie wybranego Blendera…
@@ -14405,7 +14402,6 @@ blender-live-invalid-executable = Wybierz plik wykonywalny Blendera (blender.exe
 blender-live-installer-timeout = Blender nie zakończył pracy na czas. Ponów operację. Podczas instalacji poprzednie pliki są zachowywane w kopii zapasowej.
 blender-live-installer-no-report = Blender nie mógł zakończyć tej operacji. Sprawdź, czy ten plik wykonywalny uruchamia się normalnie, a następnie spróbuj ponownie.
 blender-live-empty = Brak obiektów w tym podglądzie.
-blender-live-visible = Pokazuj ten obiekt na moim awatarze
 blender-live-upload = Importuj
 blender-live-restore = Przywróć usunięte obiekty
 blender-live-upload-frozen = Zrzut LiveMesh. Dalsze edycje na żywo nie zmieniają tej wersji roboczej. Aby uzyskać nowy zrzut, użyj ponownie Importuj.
@@ -14432,7 +14428,6 @@ blender-live-invalid-color = Pusta powierzchnia lub nieprawidłowy kolor materia
 blender-live-invalid-weights = Wierzchołek bez wag, nieprawidłowa normalna lub nieprawidłowy indeks stawu.
 blender-live-invalid-revision = Numery rewizji muszą rosnąć w ramach połączenia.
 blender-live-port = Port
-blender-live-addon-outdated = Wtyczka Blendera jest nieaktualna i nie może się połączyć. Zaktualizuj ją w karcie Wtyczki, a następnie uruchom ponownie Blendera.
 blender-live-stopped = Podgląd wyłączony
 blender-live-start = Włącz podgląd
 blender-live-stop = Zatrzymaj i usuń
@@ -14449,7 +14444,6 @@ blender-live-counts =
         [many] { $triangles } trójkątów
        *[other] { $triangles } trójkąta
     }
-blender-live-revision = Rewizja { $revision }
 blender-live-error = Podgląd: { $error }
 blender-live-no-avatar = Awatar nie jest jeszcze dostępny. Wyślij ponownie, gdy się pojawi.
 blender-live-instructions = W Blenderze zainstaluj Aurora LiveMesh, zaznacz mesze, a następnie otwórz Sidebar › Aurora › Connect to Aurora.
@@ -14513,23 +14507,6 @@ blender-live-invalid-link = Nieprawidłowe powiązanie rodzic-dziecko obiektu na
 blender-object-root = { $name } (główny)
 blender-object-child = { $name } — scalony z { $root }
 blender-object-child-frame = Pozycja i obrót względem primu głównego: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } obiekt
-        [few] { $objects } obiekty
-        [many] { $objects } obiektów
-       *[other] { $objects } obiektu
-    } · { $prims ->
-        [one] { $prims } prim
-        [few] { $prims } primy
-        [many] { $prims } primów
-       *[other] { $prims } primu
-    } · { $triangles ->
-        [one] { $triangles } trójkąt
-        [few] { $triangles } trójkąty
-        [many] { $triangles } trójkątów
-       *[other] { $triangles } trójkąta
-    }
 blender-object-linkset = { $name } — główny #1 · primy: { $prims }
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Zbiorcze uprawnienia
