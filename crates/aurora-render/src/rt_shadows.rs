@@ -2472,7 +2472,7 @@ struct GiU {
     prev_clip_from_world: [[f32; 4]; 4],
     camera: [f32; 4],
     prev_camera: [f32; 4],
-    lit: [[f32; 4]; 5],
+    lit: crate::rt_hit_light::HitLightU,
     screen: [f32; 4],
     half: [f32; 4],
     mode: [f32; 4],
@@ -2628,6 +2628,16 @@ fn gi_diag_turn(elapsed: std::time::Duration, turn: std::time::Duration) -> u32 
     ((elapsed.as_secs_f64() / turn.as_secs_f64()) as u64 % GI_DIAG_NAMES.len() as u64) as u32
 }
 
+/// `AURORA_RT_REFLECT_OWN=1`: the reflections shade every hit themselves,
+/// as they do one the view does not show, and take nothing from the scene
+/// copy (rt_reflect.wgsl `seen`). Diagnosis: against the usual image, the
+/// same reflection shows how far the two shadings are apart, which is what
+/// a reflection changes by when what it shows leaves the screen.
+fn reflect_own() -> bool {
+    static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OWN.get_or_init(|| std::env::var("AURORA_RT_REFLECT_OWN").is_ok_and(|v| v.trim() == "1"))
+}
+
 const REFLECT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const REFLECT_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The share of a glossy pixel's rays that met something.
@@ -2647,7 +2657,7 @@ struct ReflectU {
     clip_from_world: [[f32; 4]; 4],
     world_from_clip: [[f32; 4]; 4],
     camera: [f32; 4],
-    lit: [[f32; 4]; 5],
+    lit: crate::rt_hit_light::HitLightU,
     screen: [f32; 4],
     mode: [f32; 4],
     prev_clip_from_world: [[f32; 4]; 4],
@@ -2656,6 +2666,7 @@ struct ReflectU {
     gloss: [f32; 4],
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
+    indirect: [f32; 4],
 }
 
 /// The frame's view and light, as the reflections and the GI shade what
@@ -2675,12 +2686,21 @@ pub(crate) struct TraceLight {
     /// Whether a PBR face's occlusion counts this frame (the frame
     /// uniform's `sky_ll.z`, AURORA_PBR_OCCLUSION).
     pub pbr_occlusion: bool,
+    /// The sky's lighting model, a classic sky's own light and the haze
+    /// (rt_hit_light.rs `sky_rows`).
+    pub sky_rows: crate::rt_hit_light::SkyRows,
+    /// The indirect light's strength (Indirect light intensity): the
+    /// view's pixels take the traced indirect light times it, so a
+    /// reflected face the view does not show takes the volume's light
+    /// times it too.
+    pub indirect_strength: f32,
 }
 
 impl TraceLight {
     /// rt_light.wgsl's `HitLight`.
-    fn lit(&self) -> [[f32; 4]; 5] {
-        [
+    fn lit(&self) -> crate::rt_hit_light::HitLightU {
+        let mut lit = [[0.0; 4]; crate::rt_hit_light::ROWS];
+        lit[..5].copy_from_slice(&[
             self.sun_dir
                 .normalize_or(glam::Vec3::Z)
                 .extend(if self.sun_up { 1.0 } else { 0.0 })
@@ -2689,7 +2709,9 @@ impl TraceLight {
             self.sky_zenith,
             self.sky_horizon,
             self.ground_color,
-        ]
+        ]);
+        lit[5..].copy_from_slice(&self.sky_rows);
+        lit
     }
 
     fn sky(&self) -> crate::rt_light_changes::SkyLight {
@@ -6342,8 +6364,8 @@ impl RtShadows {
         let (Some(r), Some(tlas), Some(rt)) = (self.reflect.as_mut(), self.tlas.as_ref(), t.reflect.as_ref()) else {
             return;
         };
-        // the probes' sight of the sky at the hits (rt_reflect.wgsl
-        // `hit_ambient`)
+        // the probes' sight of the sky and their light at the hits
+        // (rt_reflect.wgsl `hit_color`)
         let gi_group = match self.gi.as_ref() {
             Some(g) => &g.probes.volume.sample_group,
             None => &r.empty_gi,
@@ -6394,7 +6416,7 @@ impl RtShadows {
                 if lamps_shadowed { 1.0 } else { 0.0 },
             ],
             prev_clip_from_world: r.prev_clip_from_world.to_cols_array_2d(),
-            prev_camera: r.prev_camera.extend(1.0).to_array(),
+            prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
                 rt.half.0 as f32,
                 rt.half.1 as f32,
@@ -6411,6 +6433,7 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
+            indirect: [light.indirect_strength, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {

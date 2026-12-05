@@ -286,24 +286,12 @@ fn gi_read(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiRead {
     return GiRead(light / covered, covered, open / covered);
 }
 
-// The volume's irradiance (over pi) at a ray's hit `pos`: rgb, and in a
-// how much of it the volume covers, for the caller to mix with its own
-// ambient. `eye` from the hit back to the ray's origin.
-fn gi_irradiance(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec4<f32> {
-    let r = gi_read(pos, n, eye, 0.0);
-    return vec4<f32>(r.light.rgb, r.weight);
-}
-
 // The share of the sky's ambient that reaches `pos` with normal `n`: what
 // the probes see of the sky, the whole sky where the volume does not cover
 // the point (the ambient as without the probes). At a ray's hit; the
 // screen's points take `gi_sky_view`.
 fn gi_sky_share(r: GiRead) -> f32 {
     return clamp(mix(1.0, r.light.a, r.weight), 0.0, 1.0);
-}
-
-fn gi_sky(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> f32 {
-    return gi_sky_share(gi_read(pos, n, eye, 0.0));
 }
 
 // How open the place around `pos` is, a point with no face of its own (a
@@ -327,7 +315,7 @@ fn gi_open_at(pos: vec3<f32>) -> f32 {
     return clamp(mix(1.0, open / weight, weight / 6.0), 0.0, 1.0);
 }
 
-// At a point the camera sees, `eye` from it to the camera: `gi_sky` in x,
+// At a point the camera sees, `eye` from it to the camera: `gi_sky_share` in x,
 // and in y how open the place is (`GiRead::open`), 1 where the volume does
 // not cover the point.
 fn gi_sky_view(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
