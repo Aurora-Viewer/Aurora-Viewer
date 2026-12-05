@@ -5909,7 +5909,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
 | `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
-| `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
+| `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>[,glow]]]` | A hall hung with `n` lace curtains (or glowing see-through sheets), some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
@@ -6086,7 +6086,7 @@ both open states and the selection count. Capture at frame 620.
     (`AURORA_BLEND_EARLY_DISCARD`): it only pays off where empty
     areas are in one piece on screen. `32,24,90,256` (large empty
     stretches) shows it, `32,24,60,16` (fine strands) gains nothing.
-- **`AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]`**: `n` lace curtains
+- **`AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>[,glow]]]`**: `n` lace curtains
   (40 when `n` is not a number, 400 at most) 14 m wide and 8 m tall, one
   every `gap` centimeters (100 when left out) from 2.5 m ahead of the start
   view, in four tints: clear holes, a net 38 % opaque, opaque threads.
@@ -6099,7 +6099,11 @@ both open states and the selection count. Capture at frame 620.
   its tint from one side of a crossing to the other and the nearer of two
   is over the other on both sides; with the sorted one
   (`AURORA_BLEND_ORDER=0`) one side of each crossing is wrong. The strings behind several curtains glow less than
-  those in front. `AURORA_DEMO_POS="x,y"` moves the hall.
+  those in front. `AURORA_DEMO_POS="x,y"` moves the hall. With `glow`
+  last (`40,0,25,glow`), the curtains are glowing sheets instead, 12 %
+  opaque all over with no hole: every layer shows through the others, as
+  the large glowing sculpts of the place of #5563, so that the exact order
+  lights and files them all and no cut hides any (its cost per layer).
 - **`AURORA_DEMO_SHEER=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears two rigged shells around the torso, 1.5 cm apart: a
   white dress whose alpha wavers between 0.25 and 0.75 from one 4-texel

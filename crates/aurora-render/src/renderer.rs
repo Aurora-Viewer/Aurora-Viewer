@@ -1541,6 +1541,18 @@ struct GpuTimer {
     /// its marks are written every frame (empty spans when it did not run),
     /// so their timestamps alone cannot tell.
     slot_st: [std::cell::Cell<bool>; 3],
+    /// The exact blend order's pass times (setup, the four runs, the three
+    /// cuts, the pool's count, the sort over the screen) summed over `ex_n`
+    /// frames that drew it, logged every 120 (with `AURORA_PROFILE=1`).
+    ex_sum: [f32; 10],
+    ex_n: u32,
+    /// Whether each readback slot's frame drew the exact order.
+    slot_ex: [std::cell::Cell<bool>; 3],
+    /// `AURORA_BLEND_DIAG`: the mode of each readback slot's frame, and the
+    /// sums kept for each mode.
+    slot_ex_diag: [std::cell::Cell<u32>; 3],
+    ex_diag_sum: [[f32; 10]; 32],
+    ex_diag_n: [u32; 32],
     compare: PrepassCompare,
     /// DLSS frame generation's GPU work, after the frame's last timestamp
     /// (its copies, the generation, the interface mix and the copies for
@@ -1613,7 +1625,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 43;
+const GPU_MARKS: u32 = 55;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1721,6 +1733,23 @@ const MARK_AURORA_END: u32 = 43;
 /// the range up to `MARK_CONTACT_END`, which the crash report and `perf
 /// summary` gave to the contact shadows alone.
 const MARK_TRACE_BEGIN: u32 = 44;
+/// The exact blend order's passes (blend_exact.rs), written every frame
+/// (in a row where the order is off, and the runs a frame does not have
+/// right after its last): before the heads are emptied, before the pass of
+/// the blended faces, after each run of faces and each cut between them
+/// (inside that pass), after the pool's count, and around the draw that
+/// sorts the fronts and lays them over (inside the next pass). Logged with
+/// `AURORA_PROFILE=1` (#5563: which part of the order a busy stack of layers
+/// costs).
+const MARK_EX_BEGIN: u32 = 45;
+const MARK_EX_SETUP_END: u32 = 46;
+/// After run `k` (`MARK_EX_RUNS[k]`) and after the cut before run `k`
+/// (`MARK_EX_CUTS[k - 1]`).
+const MARK_EX_RUNS: [u32; 4] = [47, 49, 51, 53];
+const MARK_EX_CUTS: [u32; 3] = [48, 50, 52];
+const MARK_EX_FILE_END: u32 = 54;
+const MARK_EX_OVER_BEGIN: u32 = 55;
+const MARK_EX_OVER_END: u32 = 56;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1861,6 +1890,12 @@ impl GpuTimer {
             st_n: 0,
             last_st: None,
             slot_st: Default::default(),
+            ex_sum: [0.0; 10],
+            ex_n: 0,
+            slot_ex: Default::default(),
+            slot_ex_diag: Default::default(),
+            ex_diag_sum: [[0.0; 10]; 32],
+            ex_diag_n: [0; 32],
             last_effects: None,
             last_weather: None,
             slot_prepass: Default::default(),
@@ -1936,6 +1971,68 @@ impl GpuTimer {
                                     );
                                     self.st_sum = [0.0; 4];
                                     self.st_n = 0;
+                                }
+                            }
+                            if self.slot_ex[slot].get() {
+                                let r = MARK_EX_RUNS;
+                                let c = MARK_EX_CUTS;
+                                let parts = [
+                                    ms(MARK_EX_BEGIN, MARK_EX_SETUP_END),
+                                    ms(MARK_EX_SETUP_END, r[0]),
+                                    ms(c[0], r[1]),
+                                    ms(c[1], r[2]),
+                                    ms(c[2], r[3]),
+                                    ms(r[0], c[0]),
+                                    ms(r[1], c[1]),
+                                    ms(r[2], c[2]),
+                                    ms(r[3], MARK_EX_FILE_END),
+                                    ms(MARK_EX_OVER_BEGIN, MARK_EX_OVER_END),
+                                ];
+                                for (sum, p) in self.ex_sum.iter_mut().zip(parts) {
+                                    *sum += p;
+                                }
+                                self.ex_n += 1;
+                                {
+                                    let d = self.slot_ex_diag[slot].get().min(31) as usize;
+                                    for (sum, p) in self.ex_diag_sum[d].iter_mut().zip(parts) {
+                                        *sum += p;
+                                    }
+                                    self.ex_diag_n[d] += 1;
+                                    if self.ex_diag_n[d] >= 120 {
+                                        let n = self.ex_diag_n[d] as f32;
+                                        let p = self.ex_diag_sum[d].map(|v| v / n);
+                                        log::info!(
+                                            "blend exact {} diag {}: runs={:.3} cuts={:.3} over={:.3} total={:.3}",
+                                            if d >= 16 { "folded" } else { "generic" },
+                                            blend_diag_name((d % 16) as u32),
+                                            p[1] + p[2] + p[3] + p[4],
+                                            p[5] + p[6] + p[7],
+                                            p[9],
+                                            p.iter().sum::<f32>()
+                                        );
+                                        self.ex_diag_sum[d] = [0.0; 10];
+                                        self.ex_diag_n[d] = 0;
+                                    }
+                                }
+                                if self.ex_n >= 120 {
+                                    let n = self.ex_n as f32;
+                                    let p = self.ex_sum.map(|v| v / n);
+                                    log::info!(
+                                        "blend exact gpu ms: setup={:.3} runs={:.3},{:.3},{:.3},{:.3} cuts={:.3},{:.3},{:.3} count={:.3} over={:.3} total={:.3}",
+                                        p[0],
+                                        p[1],
+                                        p[2],
+                                        p[3],
+                                        p[4],
+                                        p[5],
+                                        p[6],
+                                        p[7],
+                                        p[8],
+                                        p[9],
+                                        p.iter().sum::<f32>()
+                                    );
+                                    self.ex_sum = [0.0; 10];
+                                    self.ex_n = 0;
                                 }
                             }
                             self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
@@ -4942,6 +5039,68 @@ fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
         1 => true,
         2 => (now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 5).is_multiple_of(2),
         _ => false,
+    }
+}
+
+/// `AURORA_BLEND_DIAG` (#5563, a measure of the exact blend order's pass
+/// of the blended faces; the picture changes): `noshade` the fragments
+/// unlit, `nostore` none filed in the fronts, `noboth` both, `nopages` none
+/// filed in pages (those past a pixel's own slots go to the haze),
+/// `nowait` a page opened at once by whoever wants it (pages are lost:
+/// the picture changes), `cycle` the normal pass and the first three in
+/// turn, `pagecycle` normal, `nopages`, `nowait` and `nostore` in turn,
+/// 10 s each (`blend exact diag` lines for each with `AURORA_PROFILE=1`).
+/// 0 when unset: the normal pass. The bits: 1 unlit, 2 unfiled, 4 no
+/// pages, 8 no waits.
+fn blend_diag_mode() -> u32 {
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = blend_diag_parse(std::env::var("AURORA_BLEND_DIAG").ok().as_deref());
+        if mode != 0 {
+            log::info!("blend order: diagnostic {mode} (AURORA_BLEND_DIAG)");
+        }
+        mode
+    })
+}
+
+fn blend_diag_parse(v: Option<&str>) -> u32 {
+    match v.map(str::trim) {
+        Some("noshade") => 1,
+        Some("nostore") => 2,
+        Some("noboth") => 3,
+        Some("nopages") => 4,
+        Some("nowait") => 8,
+        Some("cycle") => 16,
+        Some("pagecycle") => 17,
+        _ => 0,
+    }
+}
+
+fn blend_diag_name(diag: u32) -> &'static str {
+    match diag {
+        0 => "normal",
+        1 => "noshade",
+        2 => "nostore",
+        3 => "noboth",
+        4 => "nopages",
+        8 => "nowait",
+        _ => "other",
+    }
+}
+
+/// The diagnostic of this frame's pass: bit 0 unlit, bit 1 unfiled.
+fn blend_diag_now(now: std::time::SystemTime) -> u32 {
+    blend_diag_at(
+        blend_diag_mode(),
+        now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+    )
+}
+
+fn blend_diag_at(mode: u32, secs: u64) -> u32 {
+    match mode {
+        16 => ((secs / 10) % 4) as u32,
+        17 => [0, 4, 8, 2][((secs / 10) % 4) as usize],
+        m => m.min(15),
     }
 }
 
@@ -16591,15 +16750,35 @@ impl Backend {
         // `Exact`: every blended face once, lit and filed pixel by pixel,
         // into the targets of the haze, against the depth of the opaque
         // scene
+        if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_ex[slot].set(exact.is_some());
+        }
+        if exact.is_none() {
+            for m in [MARK_EX_BEGIN, MARK_EX_SETUP_END].into_iter().chain(
+                MARK_EX_RUNS
+                    .into_iter()
+                    .zip(MARK_EX_CUTS.into_iter().chain([MARK_EX_FILE_END]))
+                    .flat_map(|(r, c)| [r, c]),
+            ) {
+                mark(&mut encoder, m);
+            }
+        }
         if let Some(order) = exact {
             let t = &self.targets;
+            mark(&mut encoder, MARK_EX_BEGIN);
             order.set_faint(&self.queue, lists.blend_precision.faint());
+            let diag = blend_diag_now(std::time::SystemTime::now());
+            order.set_diag(&self.queue, diag);
+            if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+                t.slot_ex_diag[slot].set(diag);
+            }
             order.clear(&mut encoder);
             encoder.copy_texture_to_texture(
                 t.depth_ss_tex.as_image_copy(),
                 order.depth_tex.as_image_copy(),
                 t.depth_ss_tex.size(),
             );
+            mark(&mut encoder, MARK_EX_SETUP_END);
             {
                 let haze = |view| {
                     Some(wgpu::RenderPassColorAttachment {
@@ -16634,11 +16813,15 @@ impl Backend {
                 // in the next runs is left out before its shader
                 let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
                 let mut from = 0u32;
+                let mut k = 0usize;
                 for to in crate::blend_exact::runs(bn) {
                     if from > 0 {
                         pass.set_pipeline(&self.pipelines.blend_cut);
                         pass.draw(0..3, 0..1);
                         calls.set(calls.get() + 1);
+                        if let Some(&m) = MARK_EX_CUTS.get(k.wrapping_sub(1)) {
+                            pass_mark(&mut pass, m);
+                        }
                     }
                     draw_sided(
                         &mut pass,
@@ -16646,10 +16829,22 @@ impl Backend {
                         (b0 + u64::from(from) * stride, to - from),
                         from,
                     );
+                    if let Some(&m) = MARK_EX_RUNS.get(k) {
+                        pass_mark(&mut pass, m);
+                    }
                     from = to;
+                    k += 1;
+                }
+                // the runs this frame does not have: empty spans
+                for j in k..MARK_EX_RUNS.len() {
+                    if j > 0 {
+                        pass_mark(&mut pass, MARK_EX_CUTS[j - 1]);
+                    }
+                    pass_mark(&mut pass, MARK_EX_RUNS[j]);
                 }
             }
             order.count_pool(&mut encoder);
+            mark(&mut encoder, MARK_EX_FILE_END);
             // the rigged faces in the scene depth where at least half
             // covered, for the particles drawn after them (#556)
             if n_depth > 0 {
@@ -16778,11 +16973,17 @@ impl Backend {
                 }
             }
         }
+        // (the order off: its sort's marks as empty spans)
+        if exact.is_none() || !split {
+            mark(&mut encoder, MARK_EX_OVER_BEGIN);
+            mark(&mut encoder, MARK_EX_OVER_END);
+        }
         if split {
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
             bind_mesh(&mut pass, &self.groups.b);
             if let Some(order) = exact {
                 // the fronts sorted and laid over what is drawn
+                pass_mark(&mut pass, MARK_EX_OVER_BEGIN);
                 pass.set_bind_group(3, &order.read, &[]);
                 if let Some(both) = self.pipelines.blend_both.as_ref().filter(|_| exact_glow) {
                     pass.set_pipeline(both);
@@ -16798,6 +16999,7 @@ impl Backend {
                         calls.set(calls.get() + 1);
                     }
                 }
+                pass_mark(&mut pass, MARK_EX_OVER_END);
             }
             rest(&mut pass);
         }
@@ -19138,7 +19340,8 @@ mod tests {
     /// The frame's timestamps in the order the GPU writes them (every mark
     /// is written each frame, empty spans included), with the stochastic
     /// transparency off; on, its marks come between `MARK_GLOW_END` and
-    /// `MARK_BLEND_END`, inside the same element.
+    /// `MARK_BLEND_END`, inside the same element (before the exact blend
+    /// order's).
     const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
         0,
         MARK_SHADOW_BEGIN,
@@ -19173,6 +19376,18 @@ mod tests {
         MARK_SSR_END,
         MARK_WATER_END,
         MARK_GLOW_END,
+        MARK_EX_BEGIN,
+        MARK_EX_SETUP_END,
+        MARK_EX_RUNS[0],
+        MARK_EX_CUTS[0],
+        MARK_EX_RUNS[1],
+        MARK_EX_CUTS[1],
+        MARK_EX_RUNS[2],
+        MARK_EX_CUTS[2],
+        MARK_EX_RUNS[3],
+        MARK_EX_FILE_END,
+        MARK_EX_OVER_BEGIN,
+        MARK_EX_OVER_END,
         MARK_BLEND_END,
         MARK_RAIN_BEGIN,
         MARK_RAIN_END,
@@ -19193,6 +19408,18 @@ mod tests {
         let (a, b) = (at(range.0), at(range.1));
         assert!(a < b, "range {range:?} runs backwards");
         a..b
+    }
+
+    #[test]
+    fn the_blend_diagnostic_reads_its_modes_and_cycles_by_ten_seconds() {
+        assert_eq!(
+            [None, Some("noshade"), Some(" nostore "), Some("noboth"), Some("nopages"), Some("nowait"), Some("cycle"), Some("pagecycle"), Some("x")]
+                .map(blend_diag_parse),
+            [0, 1, 2, 3, 4, 8, 16, 17, 0]
+        );
+        assert_eq!([0, 9, 10, 25, 39, 40].map(|s| blend_diag_at(16, s)), [0, 0, 1, 2, 3, 0]);
+        assert_eq!([0, 10, 20, 30, 40].map(|s| blend_diag_at(17, s)), [0, 4, 8, 2, 0]);
+        assert_eq!([0, 35].map(|s| blend_diag_at(2, s)), [2, 2]);
     }
 
     #[test]

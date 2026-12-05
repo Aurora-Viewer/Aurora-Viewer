@@ -2573,6 +2573,12 @@ struct BlendOrderInfo {
     // an alpha of this many 255ths or less takes no slot (`BLEND_FAINT` or
     // more: `blend_exact::Precision`)
     faint: u32,
+    // AURORA_BLEND_DIAG (#5563, a measure only, the picture changes): bit 0
+    // the fragments unlit (their colour by their alpha), bit 1 none filed
+    // in the fronts (all of the haze), bit 2 none in pages (past the own
+    // slots, of the haze), bit 3 a page opened at once (no waits), bit 4
+    // one count of the pool for all its pages (`blend_stripes`)
+    diag: u32,
 };
 
 @group(3) @binding(8) var<uniform> blend_order: BlendOrderInfo;
@@ -2615,6 +2621,17 @@ const BLEND_CHAIN: u32 = 127u;
 // (`blend_page`), and the turns it looks for its page in all.
 const BLEND_PAGE_WAITS: u32 = 8u;
 const BLEND_PAGE_STEPS: u32 = 32u;
+// The counts of the pages given out: `BLEND_STRIPES` of them, each on a
+// cache line of its own (`BLEND_STRIPE_WORDS` apart) in the head of the
+// pool, which takes the room of `BLEND_POOL_HEAD` pages
+// (`blend_exact::POOL_HEAD`). A pixel takes its pages from one of them,
+// and stripe `s` gives out the pages `BLEND_POOL_HEAD + s`, then each
+// `BLEND_STRIPES` after it. (One count for all was one atomic on the same
+// word for every page of the view: some 5 million a frame among the
+// glowing sculpts of #5563, which the device does one after the other.)
+const BLEND_STRIPES: u32 = 16u;
+const BLEND_STRIPE_WORDS: u32 = 32u;
+const BLEND_POOL_HEAD: u32 = 32u;
 // Under this share of light a fragment is left out: 1/512, half a step of
 // an 8-bit colour for a surface as bright as white.
 const BLEND_CULL: f32 = 0.002;
@@ -2653,9 +2670,38 @@ fn blend_slot_light(s: u32) -> u32 {
 }
 
 // The first word of the page that `link` names: its rank in the pool plus
-// one (the words of the pool itself take the room of a page before them).
+// one (the counts of the pool take the room of the pages before the first
+// one given out).
 fn blend_page_at(link: u32) -> u32 {
     return blend_order.pool + link * BLEND_PAGE_WORDS;
+}
+
+// The stripes of the pool in use: one alone with AURORA_BLEND_DIAG's bit 4
+// (one count for all, as before: a measure).
+fn blend_stripes() -> u32 {
+    return select(BLEND_STRIPES, 1u, (blend_order.diag & 16u) != 0u);
+}
+
+// The stripe of the pool that gives `pixel` its pages: spread by a hash
+// of the pixel, so that the pixels a device lights together, and the views'
+// busy areas, take from all of them.
+fn blend_stripe(pixel: u32) -> u32 {
+    return ((pixel * 0x9e3779b1u) >> 28u) % blend_stripes();
+}
+
+// The word of the count of stripe `s`.
+fn blend_stripe_count(s: u32) -> u32 {
+    return blend_order.pool + s * BLEND_STRIPE_WORDS;
+}
+
+// The page given out `taken`-th (from 0) by stripe `s`, as a link; past the
+// pool when it is beyond `blend_order.pages` pages.
+fn blend_stripe_link(s: u32, taken: u32) -> u32 {
+    return BLEND_POOL_HEAD + s + taken * blend_stripes();
+}
+
+fn blend_pool_has(link: u32) -> bool {
+    return link < BLEND_POOL_HEAD + blend_order.pages;
 }
 
 // The page of rank `want` of a pixel (0: its first), taken from the pool
@@ -2676,6 +2722,8 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
     if (want >= BLEND_CHAIN) {
         return 0u;
     }
+    let stripe = blend_stripe(head / 4u);
+    let count = blend_stripe_count(stripe);
     var spare = 0u;
     var waits = 0u;
     for (var step = 0u; step < BLEND_PAGE_STEPS; step++) {
@@ -2689,16 +2737,16 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
             }
             return page;
         }
-        if (spare == 0u && atomicLoad(&blend_front[blend_order.pool]) >= blend_order.pages) {
+        if (spare == 0u && !blend_pool_has(blend_stripe_link(stripe, atomicLoad(&blend_front[count])))) {
             return 0u;
         }
-        if ((have < want || !opens) && waits < BLEND_PAGE_WAITS) {
+        if ((have < want || !opens) && waits < BLEND_PAGE_WAITS && (blend_order.diag & 8u) == 0u) {
             waits++;
             continue;
         }
         if (spare == 0u) {
-            let got = atomicAdd(&blend_front[blend_order.pool], 1u) + 1u;
-            if (got > blend_order.pages) {
+            let got = blend_stripe_link(stripe, atomicAdd(&blend_front[count], 1u));
+            if (!blend_pool_has(got)) {
                 return 0u;
             }
             // emptied before the pixel has it: it holds what another view
@@ -2913,6 +2961,10 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
             light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
+        } else if ((blend_order.diag & 1u) != 0u) {
+            let lit = clamp(m.color.a * rez, 0.0, 1.0);
+            light = m.color.rgb * lit;
+            a8 = u32(lit * 255.0 + 0.5);
         } else {
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
@@ -2929,7 +2981,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     // of the front: one that shows enough or glows (a halo is a glow with
     // next to no alpha). Its slot is that of its rank of arrival: one of
     // the pixel's own, then of its pages.
-    if ((shows && a8 > max(blend_order.faint, BLEND_FAINT)) || glow8 > BLEND_FAINT_GLOW) {
+    if ((blend_order.diag & 2u) == 0u && ((shows && a8 > max(blend_order.faint, BLEND_FAINT)) || glow8 > BLEND_FAINT_GLOW)) {
         let rank = atomicAdd(&blend_front[head + BLEND_HEAD_COUNT], 1u) & BLEND_COUNT_MASK;
         // (a place of 0 is a slot of a page that no fragment took)
         let filed = max(key | a8, 1u);
@@ -2947,7 +2999,10 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             discard;
             return out;
         }
-        let page = blend_page(head, rank / BLEND_SLOTS - 1u, rank % BLEND_SLOTS == 0u);
+        var page = 0u;
+        if ((blend_order.diag & 4u) == 0u) {
+            page = blend_page(head, rank / BLEND_SLOTS - 1u, rank % BLEND_SLOTS == 0u);
+        }
         if (page != 0u) {
             let slot = rank % BLEND_SLOTS;
             if (glow8 != 0u) {
