@@ -1082,8 +1082,8 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
 // value): the encoded normal itself lies within 0 and 1.
 const NORMAL_RR_FACE: f32 = 2.0;
 
-// fs_depth_contact_normal with the normal marked (renderer.rs `RrInputs`,
-// `rr_blend`): the guides take this face's normal there, and its base colour.
+// What fs_depth_rr_face writes (renderer.rs `RrInputs`, `rr_blend`): the
+// guides take this face's normal there, and its base colour.
 struct RrFaceOut {
     @location(0) motion: vec4<f32>,
     // the face's base colour, Ray Reconstruction's albedo there (GOut.albedo)
@@ -1093,7 +1093,8 @@ struct RrFaceOut {
 // The base colour eval_material_base takes from the diffuse texture and the
 // face's colour: no light in it. Its lit colour in its place carried the
 // traced indirect light's noise into the guide (#5822). fs_depth_rr_face
-// adds what the scene pass adds to it (g_albedo): the snow, Studio's white.
+// adds what the scene pass adds to it (g_albedo): the snow, Studio's white;
+// a portal takes its own colour instead.
 fn face_base_color(rec: DrawRecord, uv: vec2<f32>) -> vec3<f32> {
     let s = sample_tex(rec.tex.x, uv).rgb;
     if ((rec.flags.x & FLAG_PBR) != 0u) {
@@ -1103,18 +1104,22 @@ fn face_base_color(rec: DrawRecord, uv: vec2<f32>) -> vec3<f32> {
     return srgb_to_linear(s * rec.base_color.rgb);
 }
 
+// fs_depth_contact_normal with the normal marked, and the face's base colour.
 @fragment
 fn fs_depth_rr_face(in: RrFaceVsOut, @builtin(front_facing) front: bool) -> RrFaceOut {
-    // (before any discard, as fs_blend)
+    // (the derivatives first: before any discard or branch)
     let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
     let rec = records[in.record];
-    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
-    _ = depth_contact(in.record, in.uv, in.world_pos);
-    let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
-    // (sampled outside the branches below: the sample takes derivatives)
     var albedo = face_base_color(rec, in.uv);
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    let alpha = depth_contact(in.record, in.uv, in.world_pos);
+    // a face derezzing fades out (rez_alpha, fs_blend): what has faded below
+    // this pass's alpha leaves the guides the surface behind it
+    if (alpha * rez_alpha_at(rec, in.world_pos) < DEPTH_CONTACT_ALPHA) { discard; }
+    let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
     if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
-        // the colour fs_blend draws it with: its own light, no texture
+        // the colour fs_blend draws it with (its own light, no texture),
+        // without its fog and coverage, as every albedo
         albedo = min(portal_surface(rec, in.uv, portal_aa).color * frame.sky_cloud_pd2.w, vec3<f32>(1.0));
     } else {
         // the snow as avatar_snow_on lays it, on the mesh normal: a normal
@@ -1273,7 +1278,7 @@ fn avatar_rest_up(rec: DrawRecord, in: VsIn, world_n: vec3<f32>) -> f32 {
 // How much snow covers a point of an avatar (0..1): on what faces up, in
 // patches that follow the face's texture (not the world: they stay put as
 // it walks), the more of it the more snow. `snow` and `snow_up` are
-// VsOut's, `n_z` the facing's height in the world.
+// VsOut's (or RrFaceVsOut's), `n_z` the facing's height in the world.
 fn avatar_snow_cover(snow: f32, snow_up: f32, n_z: f32, uv: vec2<f32>) -> f32 {
     // on what faces up on the avatar standing; sliding off what now
     // faces the ground (the avatar upside down)
@@ -1783,13 +1788,17 @@ fn rez_fade_front(rec: DrawRecord, elapsed: f32) -> f32 {
 // Opacity of a derezzing face (drawn blended while it lasts: rez.rs): the
 // grid goes from the top down. 1 for every other face.
 fn rez_alpha(rec: DrawRecord, in: VsOut) -> f32 {
+    return rez_alpha_at(rec, in.world_pos);
+}
+
+fn rez_alpha_at(rec: DrawRecord, world_pos: vec3<f32>) -> f32 {
     if ((rec.rez.y & 0xffu) != REZ_DEREZ) {
         return 1.0;
     }
     let elapsed = f32(bitcast<i32>(frame.anim_clock.x - rec.rez.x)) * 0.001;
     let bottom = bitcast<f32>(rec.rez.z);
     let height = max(bitcast<f32>(rec.rez.w), 0.05);
-    let h = (in.world_pos.z - bottom) / height;
+    let h = (world_pos.z - bottom) / height;
     let front = rez_fade_front(rec, elapsed);
     return 1.0 - smoothstep(front - 0.08, front, h);
 }

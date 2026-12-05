@@ -70,8 +70,9 @@ pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
-    /// the scene pass's G-buffer and base colour, for Ray Reconstruction's
-    /// guides (`RenderSettings::rr_guides`); None without them
+    /// the scene pass's G-buffer and base colour (the blended faces opaque
+    /// to the eye drawn into it too: renderer.rs `rr_blend`), for Ray
+    /// Reconstruction's guides (`RenderSettings::rr_guides`); None without them
     pub gbuf: Option<&'a wgpu::TextureView>,
     pub albedo: Option<&'a wgpu::TextureView>,
 }
