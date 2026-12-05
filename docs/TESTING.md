@@ -1123,6 +1123,8 @@ In `camera`, `classic` and `free`, open the Lens menu. Select Wide angle
 (24 mm), then Portrait (85 mm): the view narrows around the same target
 without moving the camera or changing the distance slider. Reset viewing
 angle restores the default lens. The menu also offers 35, 50 and 135 mm.
+In `classic-compact`, check that the small Classic window keeps its 165 by
+77 layout and the keyboard zoom shortcuts still change the field of view.
 Compare Ctrl+0 / Ctrl+8 / Ctrl+9 with the Lens menu (Command also works on
 macOS). With RLVa enabled, `@setcam_fov:0.5=force` must update the displayed
 focal length; a lens choice or shortcut replaces that one-shot value, even
