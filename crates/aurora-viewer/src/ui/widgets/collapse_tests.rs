@@ -244,6 +244,34 @@ fn toggling_a_minimized_floater_expands_it_and_a_shown_one_closes() {
     assert!(!f.open, "a window shown closes");
 }
 
+/// The button that sends a window outside the viewer is rare and easy to hit
+/// by mistake next to minimize: a gap separates them, and a minimized window
+/// does not offer it (it opens at full size anyway).
+#[test]
+fn the_outside_button_has_a_gap_from_minimize_and_is_hidden_when_minimized() {
+    let mut f = Fixture::new(false);
+    let rect = |f: &Fixture, name: &str| {
+        f.ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique((name, "collapse_fixture"))))
+    };
+    let (minimize, outside) = (
+        rect(&f, "floater_minimize").expect("minimize button"),
+        rect(&f, "floater_outside").expect("outside button"),
+    );
+    assert!(
+        minimize.left() - outside.right() >= OUTSIDE_GAP,
+        "a gap between minimize and outside"
+    );
+    f.double_click(f.title());
+    assert!(floater_minimized(&f.ctx, "collapse_fixture"));
+    f.ctx
+        .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique(("floater_outside", "collapse_fixture"))));
+    for _ in 0..4 {
+        f.show(vec![]);
+    }
+    assert!(rect(&f, "floater_outside").is_none(), "no outside button on a minimized window");
+}
+
 /// The toolbar button of a window the app opens itself (issue #2143):
 /// closed, it asks the app to open it; minimized, it expands; shown, it
 /// closes through the window's own close, as its cross would.
