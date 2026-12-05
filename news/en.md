@@ -320,7 +320,7 @@ Body physics, facial expressions, hand poses and breathing from animations, and 
 GTAO ambient occlusion, sun contact shadows and specular anti-aliasing arrive, with graphics levels that match them to your machine. Region owners get the complete Region / Estate window, in the Aurora layout or the classic eight tabs.
 
 ## 2026-10-08 — Welcome to Aurora Viewer
-A modern Second Life client written in Rust on Vulkan: PBR rendering, shadows, water and reflections, and a fully customizable Aurora interface.
+A modern viewer for the Second Life® world, written in Rust on Vulkan: PBR rendering, shadows, water and reflections, and a fully customizable Aurora interface.
 
 ## 2026-10-08 — WebRTC voice and audio
 Region voice chat, push-to-talk, animated voice dot in name tags, parcel music and fine-grained volume controls.
