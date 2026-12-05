@@ -10312,12 +10312,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `the render thread has held a frame for …, … of it in a demo setup
   (AURORA_DEMO_GPU_SETUP): frames wait`; the image stays as it was, the
   window keeps answering, and **no** "the graphics card is not responding"
-  box shows, nor any `notice shown` line. Closing meanwhile is still a
-  stall for the records, as a setup may hang: the crash session holds
-  `gpu-stall.txt`, its second line `In setup: <s> s of it, a demo setup
-  (AURORA_DEMO_GPU_SETUP) still running`, and the next start offers the
-  safe graphics. When the frame ends, `the graphics card finished its
-  frame again: drawing resumes`. Setup past 60 s counts as a stall again
+  box shows, nor any `notice shown` line. It is still a stall for the
+  records, as a setup may hang: after 6 s (`…: recorded, no notice in
+  setup`) the crash session holds `gpu-stall.txt`, its second line `In
+  setup: <s> s of it, a demo setup (AURORA_DEMO_GPU_SETUP) still running`,
+  so a viewer closed or ended from outside (`kill -9`) meanwhile offers the
+  safe graphics at the next start. When the frame ends, `the graphics card
+  finished its frame again: drawing resumes`, and the file goes. Setup past 60 s counts as a stall again
   (`SETUP_CAP`): with `AURORA_DEMO_GPU_SETUP=300:70` the box shows about
   66 s in. Compare `AURORA_DEMO_GPU_STALL=300:15`, which shows the box at
   6 s. The real setups counted (`dlss.rs`) are DLSS's start and its

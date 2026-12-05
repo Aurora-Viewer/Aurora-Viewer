@@ -22,8 +22,9 @@
 //! (`Renderer::stalled_outside_setup`): NVIDIA's DLSS start after a driver
 //! update rebuilds its cache for seconds in one frame, on a card that
 //! answers, and showed this notice on a tester's PC. The records count the
-//! whole hold, naming the setup in it ([`setup_note`]): a viewer closed
-//! during a setup that hangs offers the safe graphics at the next start.
+//! whole hold, naming the setup in it ([`setup_note`]), from 6 s of it: a
+//! viewer closed or ended from outside during a setup that hangs offers the
+//! safe graphics at the next start.
 //! The Legacy Viewer has no such notice: its LLWatchdog
 //! (indra/llcommon/llwatchdog.cpp) ends a viewer whose main loop stops,
 //! which only happens here if the main thread itself is stuck.
@@ -64,6 +65,8 @@ struct Notice {
 pub(super) struct GpuStall {
     /// The stall has been noted (log, crash session).
     noted: bool,
+    /// The notice of this stall has been due (log, crash session again).
+    notice_noted: bool,
     notice: Option<Notice>,
     /// When the user last chose to keep waiting.
     waited_at: Option<Instant>,
@@ -79,6 +82,13 @@ pub(super) struct GpuStall {
 /// Whether to show the notice now.
 fn notice_due(stalled: Duration, shown: bool, waited_at: Option<Instant>, now: Instant) -> bool {
     !shown && stalled >= NOTICE_AFTER && waited_at.is_none_or(|at| now.duration_since(at) >= NOTICE_AGAIN)
+}
+
+/// Whether to record the stall (after [`NOTICE_AFTER`] of the whole hold
+/// `held`) and whether its notice is due (after as long `stalled` outside
+/// setup), each once per stall.
+fn marks_due(held: Duration, stalled: Duration, recorded: bool, notice_noted: bool) -> (bool, bool) {
+    (!recorded && held >= NOTICE_AFTER, !notice_noted && stalled >= NOTICE_AFTER)
 }
 
 impl App {
@@ -130,17 +140,27 @@ impl App {
             }
             return;
         }
-        match renderer.stalled_outside_setup() {
-            Some(stalled) => {
-                // the whole hold, setup included, is how long the window
-                // has gone without a frame
-                let held = renderer.stalled_for().unwrap_or(stalled);
-                if !stall.noted && stalled >= NOTICE_AFTER {
+        // the whole hold, setup included, is how long the window has gone
+        // without a frame
+        match renderer.stalled_for() {
+            Some(held) => {
+                // what the notice counts: the hold outside setup, none
+                // before 2 s of it
+                let stalled = renderer.stalled_outside_setup().unwrap_or(Duration::ZERO);
+                // recorded after 6 s of the whole hold, setup included: a
+                // viewer ended from outside during a setup that hangs (the
+                // task manager, a power cut) still offers the safe graphics
+                // at the next start; recorded again when the notice is
+                // due, with the setup the hold has by then
+                let (record, notice) = marks_due(held, stalled, stall.noted, stall.notice_noted);
+                if record || notice {
                     stall.noted = true;
+                    stall.notice_noted |= notice;
                     log::warn!(
-                        "the graphics card has not finished a frame for {} s ({} s outside setup): notice shown",
+                        "the graphics card has not finished a frame for {} s ({} s outside setup): {}",
                         held.as_secs(),
-                        stalled.as_secs()
+                        stalled.as_secs(),
+                        if notice { "notice shown" } else { "recorded, no notice in setup" }
                     );
                     crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref());
                 }
@@ -150,6 +170,7 @@ impl App {
                 }
             }
             None => {
+                stall.notice_noted = false;
                 if std::mem::take(&mut stall.noted) {
                     log::warn!("the graphics card answered again");
                     crate::crash::gpu_answered();
@@ -490,6 +511,20 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hold_in_setup_is_recorded_at_6_s_and_its_notice_waits_for_6_s_outside() {
+        let s = Duration::from_secs;
+        // a stall with no setup: both at 6 s, as before
+        assert_eq!(marks_due(s(5), s(5), false, false), (false, false));
+        assert_eq!(marks_due(s(6), s(6), false, false), (true, true));
+        // 7 s held, 6 of them in setup: recorded, no notice
+        assert_eq!(marks_due(s(7), s(1), false, false), (true, false));
+        assert_eq!(marks_due(s(20), s(5), true, false), (false, false));
+        // 6 s outside setup: the notice, once
+        assert_eq!(marks_due(s(66), s(6), true, false), (false, true));
+        assert_eq!(marks_due(s(70), s(10), true, true), (false, false));
+    }
 
     #[test]
     fn the_notice_waits_for_a_real_stall_and_for_the_user_s_patience() {

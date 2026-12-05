@@ -6105,10 +6105,14 @@ mod imp {
             #[cfg(windows)]
             let setup = (self.evaluated != Some(self.viewport)).then(|| crate::setup_work::begin("DLSS's first frame"));
             let commands = self.evaluate(encoder, f);
+            // (a failed evaluate, which may have stopped before Streamline's,
+            // leaves the next guarded)
             #[cfg(windows)]
             {
                 drop(setup);
-                self.evaluated = Some(self.viewport);
+                if commands.is_ok() {
+                    self.evaluated = Some(self.viewport);
+                }
             }
             match commands {
                 Ok((commands, token, constants)) => {
@@ -6939,8 +6943,10 @@ mod imp {
             if !self.on() || self.lost.get() {
                 return Err(String::from("DLSS is off"));
             }
-            let _setup = (self.fg_made.replace(self.viewport) != Some(self.viewport))
-                .then(|| crate::setup_work::begin("DLSS frame generation's first frame"));
+            // the first frame is the one the library generated: one that
+            // stopped before it (a texture, the start) leaves the next to be
+            let first = self.fg_made != Some(self.viewport);
+            let _setup = first.then(|| crate::setup_work::begin("DLSS frame generation's first frame"));
             let lost = "a texture is not Vulkan's";
             let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
             let mut out_r = resource(out, &self.adapter, true).ok_or(lost)?;
@@ -7011,6 +7017,9 @@ mod imp {
             .flatten()
             .ok_or("DLSS is no longer started for this feature")?;
             r?;
+            if first {
+                self.fg_made = Some(self.viewport);
+            }
             Ok((own.finish(), !reset))
         }
 
