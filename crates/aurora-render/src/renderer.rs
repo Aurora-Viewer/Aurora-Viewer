@@ -1312,6 +1312,10 @@ struct Pipelines {
     /// `Exact`: every blended face once, lit and filed in the front of its
     /// pixels (`fs_blend_once`), into the targets of the haze.
     blend_once: SidedPipelines,
+    /// The main view's `sky`, `terrain`, `terrain_pbr`, `opaque`,
+    /// `opaque_2s`, `mask`, `mask_2s` and `blend_once` compiled again for the
+    /// frame's switches (pipeline_fold.rs).
+    fold: pipeline_fold::Folder,
     /// `Exact`, between runs of blended faces: the cut of each pixel into
     /// the depth of the pass (`fs_blend_cut`).
     blend_cut: wgpu::RenderPipeline,
@@ -3224,6 +3228,9 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
 
+#[path = "pipeline_fold.rs"]
+mod pipeline_fold;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObjectHighlight {
     Wire,
@@ -3594,7 +3601,8 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
         src.push_str(BARYCENTRIC_WIRE_SHADER);
     }
-    src
+    // (the frame's switches as pipeline constants: pipeline_fold.rs)
+    pipeline_fold::overridable(&src)
 }
 
 /// Rain prototype: the wetness memory's bookkeeping. The memory covers
@@ -4098,6 +4106,20 @@ fn rain_constants() -> &'static [(&'static str, f64)] {
 }
 
 fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, d: PipeDesc) -> wgpu::RenderPipeline {
+    make_pipeline_folded(device, module, layout, d, &[])
+}
+
+/// [`make_pipeline`], with `fold` added to the constants of the fragment
+/// stage alone (pipeline_fold.rs): the vertex stage is compiled as the
+/// generic pipeline's, so that the positions and the depths of the two are
+/// the same.
+fn make_pipeline_folded(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    d: PipeDesc,
+    fold: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
     let mesh_bufs = [Some(vertex_layout()), Some(skin_layout())];
     let part_bufs = [Some(particle_layout())];
     let sprite_bufs = [Some(sprite_layout())];
@@ -4135,13 +4157,18 @@ fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wg
         constants: d.constants,
         ..Default::default()
     };
+    let fragment_constants: Vec<(&str, f64)> = d.constants.iter().chain(fold).copied().collect();
+    let fragment_options = wgpu::PipelineCompilationOptions {
+        constants: &fragment_constants,
+        ..Default::default()
+    };
     device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
         label: Some(d.label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
             entry_point: Some(d.vs),
-            compilation_options: options.clone(),
+            compilation_options: options,
             buffers: match d.vb {
                 Vb::None => &[],
                 Vb::Mesh => &mesh_bufs,
@@ -4178,7 +4205,7 @@ fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wg
         fragment: d.fs.map(|fs| wgpu::FragmentState {
             module,
             entry_point: Some(fs),
-            compilation_options: options,
+            compilation_options: fragment_options,
             targets: &targets,
         }),
         multiview_mask: None,
@@ -4540,6 +4567,14 @@ struct PipelineBuild {
     albedo: bool,
     /// Compiled with these optional paths ([`ShaderPaths`]).
     paths: ShaderPaths,
+    /// The set's name in the pipeline cache, and whether the cache held it
+    /// when the worker started (`pipeline_cache::set_known`).
+    set: u64,
+    cached: bool,
+    /// Asked by a change of the settings, which the interface says
+    /// (`RenderStats::shader_work`): not the start's own set, made behind
+    /// the loading screen when the settings are applied for the first time.
+    noticed: bool,
     started: std::time::Instant,
     done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
 }
@@ -4583,6 +4618,10 @@ enum RtMade {
 /// thread when Preferences turned ray tracing on, they held the picture.
 /// The frames keep the shadow maps and the screen-space effects meanwhile.
 struct RtBuild {
+    /// As [`PipelineBuild`]'s.
+    set: u64,
+    cached: bool,
+    noticed: bool,
     started: std::time::Instant,
     done: std::sync::mpsc::Receiver<RtMade>,
 }
@@ -6634,6 +6673,13 @@ impl Backend {
         // compiled together once every one is described (pipeline_batch.rs)
         let batch = pipeline_batch::Batch::default();
         let pipe = |d: PipeDesc| batch.add(&module, &scene_layout, d);
+        // the main view's heaviest pipelines, described once more for the
+        // sets compiled for the frame's switches (pipeline_fold.rs)
+        let fold = pipeline_fold::Recorder::default();
+        let fold_pipe = |slot, d: PipeDesc| {
+            fold.note(slot, &module, &scene_layout, d);
+            pipe(d)
+        };
         let hud_constants = [("HUD_SRGB_TARGET", if surface_format.is_srgb() { 1.0 } else { 0.0 })];
         let hud_desc = |label, blend, depth_write| PipeDesc {
             format: Some(surface_format),
@@ -6665,15 +6711,18 @@ impl Backend {
             "HUD transparency blue",
             &[("debug_r", 0.0), ("debug_g", 0.2), ("debug_b", 1.0), ("debug_a", 0.35)],
         );
-        let sky = pipe(PipeDesc {
-            vb: Vb::None,
-            cull: None,
-            depth_write: false,
-            depth_compare: wgpu::CompareFunction::Always,
-            gbuf,
-            albedo,
-            ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
-        });
+        let sky = fold_pipe(
+            pipeline_fold::Slot::Sky,
+            PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                gbuf,
+                albedo,
+                ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
+            },
+        );
         let clouds_weather = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -6685,31 +6734,43 @@ impl Backend {
             write_mask: wgpu::ColorWrites::ALL,
             ..base("cloud weather", "vs_sky", "fs_cloud_weather")
         });
-        let terrain = pipe(PipeDesc {
-            gbuf,
-            albedo,
-            ..base("terrain", "vs_terrain", g("fs_terrain", "fs_terrain_g"))
-        });
-        let terrain_pbr = pipe(PipeDesc {
-            gbuf,
-            albedo,
-            ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
-        });
-        let opaque = pipe(PipeDesc {
-            gbuf,
-            albedo,
-            ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
-        });
+        let terrain = fold_pipe(
+            pipeline_fold::Slot::Terrain,
+            PipeDesc {
+                gbuf,
+                albedo,
+                ..base("terrain", "vs_terrain", g("fs_terrain", "fs_terrain_g"))
+            },
+        );
+        let terrain_pbr = fold_pipe(
+            pipeline_fold::Slot::TerrainPbr,
+            PipeDesc {
+                gbuf,
+                albedo,
+                ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
+            },
+        );
+        let opaque = fold_pipe(
+            pipeline_fold::Slot::Opaque,
+            PipeDesc {
+                gbuf,
+                albedo,
+                ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
+            },
+        );
         let creation_preview = pipe(PipeDesc {
             depth_write: false,
             ..base("creation hologram", "vs_main", "fs_opaque")
         });
-        let opaque_2s = pipe(PipeDesc {
-            cull: None,
-            gbuf,
-            albedo,
-            ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
-        });
+        let opaque_2s = fold_pipe(
+            pipeline_fold::Slot::Opaque2s,
+            PipeDesc {
+                cull: None,
+                gbuf,
+                albedo,
+                ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
+            },
+        );
         // Without MSAA, scene pass A starts from the single-sample prepass,
         // which already holds the masked faces' depth (fs_depth_mask, the
         // same alpha test, the same vs_main): only the surface it kept
@@ -6724,25 +6785,31 @@ impl Backend {
         // depth (alpha to coverage) and write it as before.
         // AURORA_MASK_DEPTH=write|test restores the old states for A/B.
         let (mask_depth_write, mask_depth_compare) = mask_depth().state(samples);
-        let mask = pipe(PipeDesc {
-            a2c: samples > 1,
-            depth_write: mask_depth_write,
-            depth_compare: mask_depth_compare,
-            gbuf,
-            albedo,
-            constants: &a2c,
-            ..base("mask", "vs_main", g("fs_mask", "fs_mask_g"))
-        });
-        let mask_2s = pipe(PipeDesc {
-            a2c: samples > 1,
-            depth_write: mask_depth_write,
-            depth_compare: mask_depth_compare,
-            cull: None,
-            gbuf,
-            albedo,
-            constants: &a2c,
-            ..base("mask 2s", "vs_main", g("fs_mask", "fs_mask_g"))
-        });
+        let mask = fold_pipe(
+            pipeline_fold::Slot::Mask,
+            PipeDesc {
+                a2c: samples > 1,
+                depth_write: mask_depth_write,
+                depth_compare: mask_depth_compare,
+                gbuf,
+                albedo,
+                constants: &a2c,
+                ..base("mask", "vs_main", g("fs_mask", "fs_mask_g"))
+            },
+        );
+        let mask_2s = fold_pipe(
+            pipeline_fold::Slot::Mask2s,
+            PipeDesc {
+                a2c: samples > 1,
+                depth_write: mask_depth_write,
+                depth_compare: mask_depth_compare,
+                cull: None,
+                gbuf,
+                albedo,
+                constants: &a2c,
+                ..base("mask 2s", "vs_main", g("fs_mask", "fs_mask_g"))
+            },
+        );
         // pass B
         let hardware_water_depth = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
         log::info!(
@@ -6932,7 +6999,7 @@ impl Backend {
             operation: wgpu::BlendOperation::Add,
         };
         let haze_blend = crate::blend_exact::once_blend();
-        let blend_once = order_sided(PipeDesc {
+        let once = PipeDesc {
             blend: Some(haze_blend),
             write_mask: wgpu::ColorWrites::ALL,
             format: Some(crate::blend_exact::HAZE_FORMAT),
@@ -6942,7 +7009,18 @@ impl Backend {
             depth_compare: static_compare,
             constants: &[("WATER_CLIP", 1.0)],
             ..base("blend once", "vs_main", "fs_blend_once")
-        });
+        };
+        let blend_once = order_sided(once);
+        for (side, slot) in [pipeline_fold::Slot::BlendOnce, pipeline_fold::Slot::BlendOnce2s]
+            .into_iter()
+            .enumerate()
+        {
+            let sided = PipeDesc {
+                cull: blend_cull(side != 0),
+                ..once
+            };
+            fold.note(slot, &module, &vis_layout, sided);
+        }
         let blend_cut = batch.add(
             &module,
             &vis_layout,
@@ -7890,6 +7968,7 @@ impl Backend {
         );
         let mut done = batch.run(device);
         Pipelines {
+            fold: fold.finish(pipeline_fold::foldable(&src)),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
             physics_wire: physics_wire.resolve(&mut done),
@@ -9531,9 +9610,11 @@ impl Backend {
         match done {
             Ok((scene, impostors)) => {
                 log::info!(
-                    "pipelines for {samples} sample(s) ready in {} ms",
-                    build.started.elapsed().as_millis()
+                    "pipelines for {samples} sample(s) ready in {} ms{}",
+                    build.started.elapsed().as_millis(),
+                    if build.cached { ", from the pipeline cache" } else { "" }
                 );
+                crate::pipeline_cache::set_made(build.set);
                 self.pipeline_build = None;
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
@@ -9656,11 +9737,15 @@ impl Backend {
                 log::error!("cannot start the pipeline worker: {e}");
             })
             .ok();
+        let set = crate::pipeline_cache::set_key(&format!("scene|{samples}|{gbuf:?}|{albedo}|{paths:?}|{format:?}"));
         let build = PipelineBuild {
             samples,
             gbuf,
             albedo,
             paths,
+            set,
+            cached: crate::pipeline_cache::set_known(set),
+            noticed: self.settings_applied,
             started: std::time::Instant::now(),
             done,
         };
@@ -10073,6 +10158,7 @@ impl Backend {
             match build.done.try_recv() {
                 Ok(made) => {
                     let spent = build.started.elapsed().as_millis();
+                    crate::pipeline_cache::set_made(build.set);
                     self.rt_build = None;
                     self.take_ray_tracing(made, spent);
                 }
@@ -10115,7 +10201,18 @@ impl Backend {
             Ok(worker) => {
                 self.pipeline_workers.retain(|w| !w.is_finished());
                 self.pipeline_workers.push(worker);
-                self.rt_build = Some(RtBuild { started, done });
+                // (what is made depends on the options alone: a tracer made
+                // for some, then its parts for others, leaves the cache what a
+                // tracer made for the others at once needs)
+                let set = crate::pipeline_cache::set_key(&format!("ray tracer|{options:?}"));
+                let cached = crate::pipeline_cache::set_known(set);
+                self.rt_build = Some(RtBuild {
+                    set,
+                    cached,
+                    noticed: self.settings_applied,
+                    started,
+                    done,
+                });
             }
             Err(e) => {
                 log::error!("cannot start the ray tracer's worker: {e}");
@@ -12262,6 +12359,12 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         stats.settings = self.pipeline_build.is_none().then_some(self.settings);
+        // (a development build's shader reload compiles what was just edited)
+        stats.shader_work = ShaderWork::of(
+            (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
+                .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
+                .chain(self.reload_build.as_ref().map(|_| false)),
+        );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
@@ -13413,6 +13516,28 @@ impl Backend {
             main.features[3] = 1;
         }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
+        // the pipelines compiled for these switches, once they are made:
+        // scene pass A and the exact blend order draw with them, and they
+        // read this buffer alone (pipeline_fold.rs)
+        // (the probes' set, which they read too, is written further down:
+        // the set is chosen after it)
+        let mut fold_words = pipeline_fold::Words {
+            light_mode_w: main.light_sets.mode[3],
+            sky_ll: main.sky_ll,
+            contact: main.contact,
+            misc: main.misc,
+            soft: main.soft,
+            photo: main.photo,
+            water_air: main.water_air,
+            light_mode: [main.light_sets.mode[1], main.light_sets.mode[2]],
+            params_z: main.params[2],
+            features: [main.features[0], main.features[1]],
+            fog_mode: main.fog_look[2][3],
+            sky_obj_light_w: main.sky_obj_light[3],
+            tex_lod_x: main.tex_lod[0],
+            mirror_normal: [main.mirror_plane[0], main.mirror_plane[1], main.mirror_plane[2]],
+            probes_enabled: 0,
+        };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
@@ -13542,6 +13667,13 @@ impl Backend {
         }
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
+        fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
+        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none();
+        let folded = self
+            .pipelines
+            .fold
+            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+        let folded = folded.as_deref();
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
@@ -15860,7 +15992,7 @@ impl Backend {
             });
             bind_mesh(&mut pass, &self.groups.a);
             if !f.cutout && !f.hide_sky {
-                pass.set_pipeline(&self.pipelines.sky);
+                pass.set_pipeline(folded.map_or(&self.pipelines.sky, |s| &s.sky));
                 pass.draw(0..3, 0..1);
                 // the clouds over the sky: dst * T + L
                 if self.clouds_now
@@ -15879,15 +16011,21 @@ impl Backend {
                 }
             }
             pass_mark(&mut pass, MARK_SKY_END);
-            draw(&mut pass, &self.pipelines.terrain, rg.terrain);
-            draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
-            draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
+            // (compiled for the frame's switches where that set is made)
+            let p = &self.pipelines;
+            let [terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s] = match folded {
+                Some(s) => [&s.terrain, &s.terrain_pbr, &s.opaque, &s.opaque_2s, &s.mask, &s.mask_2s],
+                None => [&p.terrain, &p.terrain_pbr, &p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s],
+            };
+            draw(&mut pass, terrain, rg.terrain);
+            draw(&mut pass, terrain_pbr, rg.terrain_pbr);
+            draw(&mut pass, terrain_pbr, rg.terrain_mask);
             pass_mark(&mut pass, MARK_TERRAIN_END);
             let scene_pipes = [
-                (&self.pipelines.opaque, rg.opaque),
-                (&self.pipelines.opaque_2s, rg.opaque_2s),
-                (&self.pipelines.mask, rg.mask),
-                (&self.pipelines.mask_2s, rg.mask_2s),
+                (opaque, rg.opaque),
+                (opaque_2s, rg.opaque_2s),
+                (mask, rg.mask),
+                (mask_2s, rg.mask_2s),
             ];
             for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
                 draw(&mut pass, pipe, r);
@@ -16642,7 +16780,7 @@ impl Backend {
                     }
                     draw_sided(
                         &mut pass,
-                        &self.pipelines.blend_once,
+                        folded.map_or(&self.pipelines.blend_once, |s| &s.blend_once),
                         (b0 + u64::from(from) * stride, to - from),
                         from,
                     );
@@ -18721,7 +18859,9 @@ mod tests {
     /// The traced bits of the frame are read through the switch only: a
     /// test of `light_mode.w`'s traced bits or of LOCAL_TRACED left outside
     /// `traced_mode`, `local_traced` or a `TRACE_PATH &&` would keep the ray
-    /// tracer's path in the shaders compiled without it.
+    /// tracer's path in the shaders compiled without it. (`local_traced`
+    /// keeps its own in the folded `blend once` when that group is asked
+    /// for, on purpose: common.wgsl `MORE_LOCAL_KEPT`.)
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [

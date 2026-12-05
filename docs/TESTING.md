@@ -7348,6 +7348,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics profile dialog/list |
+| `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else in the ring under the top bars |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
 | `AURORA_DEMO_OUTSIDE=still\|busy[,sync][,click]\|conversations\|build` | A test window of the interface outside the viewer's window (its cost, its pointer and its keyboard), or the Conversations or the Build window sent outside |
@@ -9349,6 +9350,17 @@ failure. Grid validation and any paid upload are performed by the human.
   open over the login screen, as its top right cogwheel does: every page
   works before login, and Chat › History says that the folder
   belongs to an account.
+- **`AURORA_DEMO_SHADER_NOTICE=compiling`** or **`loading`**: the notice of
+  `ui/shader_notice.rs`, which a change of the graphics settings shows while
+  the renderer's workers compile its pipelines ("Compiling shader") or load
+  them from the pipeline cache ("Loading shader"), stays up for the whole
+  demo. With `AURORA_DEMO_OPTIONS=graphics` it is beside the page's title,
+  " - Compiling shader" and a spinner; without it, a ring with the two-line
+  text, on a round glass disc, is centred under the top bars. Without the variable, change the
+  anti-aliasing between MSAA levels in Preferences › Graphics: the first time
+  says "Compiling shader", going back to a level already made says "Loading
+  shader" for a little under a second (the log's `pipelines for … ready in …
+  ms, from the pipeline cache`).
 - **`AURORA_DEMO_COLORBLIND=protan|deutan|tritan|mono[:strength]`**: the
   interface adapted to a colour vision deficiency for this run, as
   Preferences › Accessibility › Color blindness does, without touching the
@@ -14433,6 +14445,8 @@ What the inventory must show with these scenarios:
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt`, `alt:` and a mask, or `alt:<mask>:<base>` | Which groups of the frame's other switches the folded pipelines take as constants too (all that fold by default, `7f`), or five seconds in ten: same image, to compare each group with the first folding alone, or with the groups of `<base>` |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -15695,6 +15709,62 @@ What the inventory must show with these scenarios:
   five seconds each, `off` while the seconds of the clock, divided by
   five, are even: nothing may change on screen. Main view only: the
   reflections and the probes' captures always take the shortcuts.
+- **`AURORA_PIPELINE_FOLD=off|alt`**: what a frame turns on or off (the
+  ambient occlusion in use, the contact and soft shadows, the probes'
+  walk, the traced passes, the water's reflection...) reaches the scene's
+  shaders as uniforms, tested at every fragment. By default the main
+  view's heaviest pipelines (scene pass A's sky, terrain, opaque and
+  masked faces, and the exact blend order's `blend once`) are compiled
+  again, on worker threads, with those switches as constants of their
+  fragment stage, and drawn in the place of the generic ones while the
+  frame's switches are the ones they were made for (`pipeline_fold.rs`;
+  #5563: NVIDIA's driver does the same by itself, for a while, which gave
+  the same frame two speeds). A set is compiled once its switches have
+  held 15 frames (the log says `pipeline fold: a set made for the frame's
+  switches`, after pipeline_batch's line with the time it took); until
+  then, and in every other view, the generic pipelines draw. The image is
+  the same. `off`: the generic pipelines only, as before. `alt`: five
+  seconds each, generic while the seconds of the clock, divided by five,
+  are even: nothing may change on screen, and with `AURORA_PROFILE=1` the
+  `g_objects`, `g_terrain_sky` and `g_transparent` of the `perf summary`
+  lines go up and down with them (the lines whose second lies whole in
+  one state give both figures from one session, one place). Measure with
+  a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
+  comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>|alt:<mask>:<base>`**: the folded
+  pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
+  switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
+  `MORE_*`); the mask, in hexadecimal, is the sum of the groups folded:
+  `1` the other mode words (`light_mode.y` and `.z`: the light list's
+  check, the debug view, the shadow filter, the tangents, the blended
+  faces' screen terms, the traced lights...), `2` the sun's shadows on or
+  off (`params.z`), `4` the emissive buffer and the rain shelter map
+  (`features.x`, `.y`), `8` the weather fog's mode (`fog_look[2].w`),
+  `10` the coloured sky ambient and the mip bias (`sky_obj_light.w`,
+  `tex_lod.x`), `20` a mirror in the frame or none, `40` the probes on or
+  off (`probe_set.enabled`). One group folds nothing: `80` keeps, in the
+  folded `blend once` alone, the local lights' traced test and the code
+  it guards (`local_traced`) while ray tracing is off and the scene's
+  shaders are compiled without its path; without that code the pass is
+  12 % slower in the demo on an RTX 3090 and the same in a busy place of
+  the grid, and nothing differs with ray tracing on.
+  Default: every group that folds, without `80` (`7f`); `ff` adds it. `off`: none,
+  the first folding alone. `alt`: none while the seconds of the clock,
+  divided by five, are even (the seconds `AURORA_PIPELINE_FOLD=alt` draws
+  generic), the groups asked for otherwise; `alt:41` alternates the
+  groups `1` and `40` only, and `alt:ff:7f` alternates all the groups
+  with all but `80`: the figure to send from an integrated GPU or a Mac,
+  ray tracing off, a scene with blended faces in the exact blend order
+  (`g_transparent` of the `perf summary` lines, `AURORA_PROFILE=1`). Two sets are then compiled and kept, and the
+  `perf summary` lines whose second lies whole in one state give both
+  figures from one session, as for `AURORA_PIPELINE_FOLD=alt`. Nothing
+  may change on screen. A group whose value cannot be folded that frame
+  (a number that is not one, a mirror's normal that is neither zero nor
+  of length one) is read from the uniforms, as without it. Three switches
+  are never folded, each measured to slow the exact blend order's `blend
+  once` down when it is (common.wgsl, above `MORE_MODES`): the light
+  list's narrowing (`light_mode.x`), `local_traced`'s test of the traced
+  lights, and the water effects in use (`water_fx.counts.z`).
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With
