@@ -207,7 +207,20 @@ pub(super) fn cards(
                     ui.multiply_opacity(card_alpha * crate::ui::colors::beyond_range_alpha(group[0]));
                     if small {
                         compact_card(
-                            ui, p, emoji, world, pics, want_names, wanted_pics, &group, seconds, now, card_alpha, times, &mut links, &mut names,
+                            ui,
+                            p,
+                            emoji,
+                            world,
+                            pics,
+                            want_names,
+                            wanted_pics,
+                            &group,
+                            seconds,
+                            now,
+                            card_alpha,
+                            times,
+                            &mut links,
+                            &mut names,
                         );
                         return;
                     }
