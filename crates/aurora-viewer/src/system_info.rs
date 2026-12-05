@@ -3,6 +3,9 @@
 //   newview/llfloaterabout.cpp, newview/llfloaterabout.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -74,9 +77,11 @@ fn brand(system: &sysinfo::System) -> Option<&str> {
     system.cpus().first().map(|c| c.brand().trim()).filter(|b| !b.is_empty())
 }
 
-/// The processor for the crash report's CPU row, read at the start: only
-/// the list of processors, not their load (on Windows the load counters
-/// are the slow part of sysinfo).
+/// The processor for the crash report's CPU row, read at the start, as
+/// Firestorm's crash reports carry it (LLAppViewer::writeSystemInfo's
+/// CPUInfo/CPUString, indra/newview/llappviewer.cpp, originally LGPL 2.1).
+/// Only the list of processors, not their load: on Windows the load
+/// counters are the slow part of sysinfo.
 pub fn cpu_now() -> String {
     use sysinfo::{CpuRefreshKind, RefreshKind, System};
     let system = System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
