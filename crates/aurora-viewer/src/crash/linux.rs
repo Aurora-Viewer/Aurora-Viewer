@@ -702,7 +702,7 @@ fn build_id(mut notes: &[u8]) -> Option<&[u8]> {
 /// (a driver's call that does not return) does not run the handler: no
 /// stack then. The Legacy Viewer has no equivalent: its watchdog ends a
 /// frozen viewer with a crash dump of the main thread (LLWatchdogTimeout,
-/// indra/newview/llwatchdog.cpp).
+/// indra/llcommon/llwatchdog.cpp).
 mod snapshot {
     use super::{FRAMES, capture};
     use std::ffi::{c_int, c_void};

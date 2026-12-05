@@ -223,7 +223,7 @@ pub(crate) fn bounds(parts: &[Part]) -> (Vec3, f32) {
 
 fn classic_morphs(vertices: &mut [Vertex], part: &str, hand: u32, emote: &str) {
     // Port of LLHandMotion (indra/llcharacter/llhandmotion.cpp) and
-    // LLPolyMorphTarget (indra/newview/llpolymorph.cpp), originally LGPL 2.1.
+    // LLPolyMorphTarget (indra/llappearance/llpolymorph.cpp), originally LGPL 2.1.
     // Deltas are static between edits; apply them once on the worker.
     const HANDS: [&str; 14] = [
         "",
