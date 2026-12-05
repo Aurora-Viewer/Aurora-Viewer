@@ -657,8 +657,9 @@ pub struct Controller {
     /// Dynamic ground sit's experimental fits: hands, a raised knee, a
     /// lying back.
     pub(super) sit_experimental: bool,
-    /// Our ground sit's support frame when Aurora feet are off (`ground` is
-    /// then None), for the automatic ground hover alone.
+    /// A ground sit's support frame when Aurora feet are off (`ground` is
+    /// then None): for our automatic ground hover, and for Dynamic ground
+    /// sit, which does not need foot placement.
     pub(super) sit_frame: Option<grounding::Frame>,
     sit: ground_sit::SitHeight,
     legacy_rot: Vec<Quat>,
@@ -2005,7 +2006,7 @@ impl Controller {
         };
         // A ground sit, not the stand drawn over an owned anchor sit.
         let ground_sit = self.ground.or(self.sit_frame).zip(self.sit_height).filter(|(frame, _)| {
-            (self.aurora_feet || self.sit_server)
+            (self.aurora_feet || self.sit_server || self.sit_limbs)
                 && !frame.standing_anchor
                 && self
                     .motions
@@ -2045,9 +2046,9 @@ impl Controller {
                     settled,
                     feet_available: self.aurora_feet && allowed.iter().all(|allowed| *allowed),
                     legs_available: allowed,
-                    limbs: self.aurora_feet && self.sit_limbs,
+                    limbs: self.sit_limbs,
                     server: self.sit_server,
-                    experimental: self.aurora_feet && self.sit_limbs && self.sit_experimental,
+                    experimental: self.sit_limbs && self.sit_experimental,
                     reference_offset: self.pelvis_offset.map_or(Vec3::ZERO, |_| -pelvis_rest),
                     max_height,
                 }

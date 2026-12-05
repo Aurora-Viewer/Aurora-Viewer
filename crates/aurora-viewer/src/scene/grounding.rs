@@ -21,7 +21,9 @@ impl Scene {
     }
 
     pub fn update_foot_scope(&mut self, world: &World, view: CullView, now: Instant) {
-        if !self.ground_avatar_feet || crate::settings::foot_height_limit(self.ground_feet_max_height) == 0.0 {
+        // (the budget serves Dynamic ground sit too, foot placement off)
+        let feet = self.ground_avatar_feet && crate::settings::foot_height_limit(self.ground_feet_max_height) != 0.0;
+        if !feet && !self.ground_sit_height {
             self.foot_scope.clear_selection();
             return;
         }
@@ -89,18 +91,20 @@ impl Scene {
         self.support_frame(world, idx, now, standing_anchor)
     }
 
-    /// Our own ground sit's support frame, for the automatic ground hover
-    /// when Aurora foot placement (and so `grounding_frame`) is off.
+    /// A ground sit's support frame when Aurora foot placement (and so
+    /// `grounding_frame`) is off: ours for the automatic ground hover or
+    /// Dynamic ground sit, another avatar's for Dynamic ground sit within
+    /// the other-avatar budget (its Controller checks the sit motion).
     pub(super) fn ground_sit_frame(&self, world: &World, idx: usize, now: Instant) -> Option<Frame> {
         let object = world.objects.get(idx)?;
-        if object.full_id != world.agent_id
-            || !object.is_avatar()
-            || object.parent_id != 0
-            || !world.agent.ground_sit
-            || world.agent.seated
-            || world.agent.flying
-            || world.animation_preview_clock.is_some()
-        {
+        if !object.is_avatar() || object.parent_id != 0 {
+            return None;
+        }
+        let own = object.full_id == world.agent_id;
+        if own && (!world.agent.ground_sit || world.agent.seated || world.agent.flying || world.animation_preview_clock.is_some()) {
+            return None;
+        }
+        if !own && (!self.ground_sit_height || !self.foot_scope.allows(object.full_id)) {
             return None;
         }
         self.support_frame(world, idx, now, false)
@@ -450,6 +454,42 @@ mod tests {
         scene.pick.set(floor, hover::PickEntry::of(&scene.gpu[floor]));
         let hit = scene.ground_surface(&world, frame, root, now).expect("the floor under the sit");
         assert!((hit.position.z - (root.z - 0.5)).abs() < 0.01, "{:?}", hit.position);
+    }
+
+    #[test]
+    fn grounding_dynamic_ground_sit_works_without_foot_placement() {
+        // Its own group now: with Aurora foot placement off, our ground sit
+        // and the other avatars of the budget still get a ground frame.
+        let (mut world, mut scene, _, _) = super::super::picking::tests::scene_with_two_objects();
+        scene.foot_scope = super::super::foot_scope::Scope::from_mode("all");
+        let now = Instant::now();
+        world.agent.flying = false;
+        world.agent.seated = false;
+        scene.ground_avatar_feet = false;
+        scene.ground_sit_height = true;
+        let own = world.objects.index_of_uuid(&world.agent_id).expect("own avatar");
+        let remote = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.is_avatar() && o.full_id != world.agent_id)
+            .map(|(i, _)| i)
+            .expect("other avatar");
+        assert!(scene.grounding_frame(&world, remote, now).is_none(), "no foot placement frame");
+        assert!(
+            scene.ground_sit_frame(&world, remote, now).is_some(),
+            "the other avatar's sit frame"
+        );
+        assert!(scene.ground_sit_frame(&world, own, now).is_none(), "standing: none for us");
+        world.agent.ground_sit = true;
+        assert!(scene.ground_sit_frame(&world, own, now).is_some(), "our ground sit");
+        scene.foot_scope = super::super::foot_scope::Scope::default();
+        scene.set_foot_scope_limit(0);
+        assert!(scene.ground_sit_frame(&world, remote, now).is_none(), "outside the budget");
+        scene.ground_sit_height = false;
+        assert!(
+            scene.ground_sit_frame(&world, own, now).is_some(),
+            "the automatic hover still needs ours"
+        );
     }
 
     #[test]

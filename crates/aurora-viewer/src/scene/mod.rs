@@ -6497,15 +6497,16 @@ impl Scene {
             } else {
                 anim::PreviewBend::default()
             };
-            // Dynamic ground sit (Aurora feet) shapes everyone's ground sits;
-            // our automatic ground hover sends our own sit's height.
-            let dynamic = self.ground_avatar_feet && self.ground_sit_height;
+            // Dynamic ground sit shapes everyone's ground sits (with or
+            // without Aurora feet); our automatic ground hover sends our own
+            // sit's height.
+            let dynamic = self.ground_sit_height;
             let server = owner == world.agent_id && world.hover_height_available() && world.hover_height.ground_automatic();
             motions.sit_height = (dynamic || server).then(|| crate::settings::ground_sit_limit(self.ground_sit_max_height));
             motions.sit_limbs = dynamic;
             motions.sit_server = server;
             motions.sit_experimental = dynamic && self.ground_sit_experimental_limbs;
-            motions.sit_frame = if server && motions.ground.is_none() {
+            motions.sit_frame = if (server || dynamic) && motions.ground.is_none() {
                 self.ground_sit_frame(world, idx, now)
             } else {
                 None

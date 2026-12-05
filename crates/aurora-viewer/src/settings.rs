@@ -1712,9 +1712,11 @@ pub struct Settings {
     pub ground_feet_while_moving: bool,
     /// Maximum vertical terrain correction in metres, relative to animation.
     pub ground_feet_max_height: f32,
-    /// Aurora only: put a ground sit's lowest body contact on the ground
-    /// (custom sits bake one pelvis height for every shape). Under Aurora
-    /// foot placement, off by default.
+    /// Aurora only, "Dynamic ground sit": rest ground sits on the ground,
+    /// ours and other avatars' (custom sits bake one pelvis height for every
+    /// shape), and fit the legs to a slope. Its own group (Preferences ›
+    /// Avatars › Ground sit), with or without Aurora foot placement; off by
+    /// default.
     pub ground_sit_height: bool,
     /// Maximum ground-sit correction in metres, up or down.
     pub ground_sit_max_height: f32,
