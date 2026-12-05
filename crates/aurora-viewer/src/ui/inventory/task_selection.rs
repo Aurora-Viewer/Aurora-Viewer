@@ -9,7 +9,7 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Shared object-inventory selection (LLFolderView, indra/newview/llfolderview.cpp,
+//! Shared object-inventory selection (LLFolderView, indra/llui/llfolderview.cpp,
 //! originally LGPL 2.1): Ctrl toggles, Shift ranges, right click keeps the batch.
 use egui::Id;
 use std::collections::HashSet;
