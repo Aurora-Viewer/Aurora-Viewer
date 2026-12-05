@@ -96,6 +96,10 @@ jobs:
       - name: Runner job hook rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-runner-job-hook.ps1
+      # which pull requests build-release.ps1 -Pr builds on a maintainer's PC
+      - name: Release build of a PR rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-build-release.ps1
       - name: Formatting
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo fmt --all -- --check
