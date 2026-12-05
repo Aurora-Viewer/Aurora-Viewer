@@ -1176,7 +1176,13 @@ fn segmented_blocked<T: PartialEq + Copy>(
 ) -> bool {
     let options: Vec<(&str, bool)> = choices.iter().map(|(_, l, accent, _)| (*l, *accent)).collect();
     let disabled: Vec<Option<&str>> = choices.iter().map(|(_, _, _, why)| *why).collect();
-    let mut i = choices.iter().position(|(v, _, _, _)| *v == shown).unwrap_or(usize::MAX);
+    // the lit choice, else the first one that can be made: a `shown` outside
+    // the choices lights nothing (and would leave the row without a choice)
+    let mut i = choices
+        .iter()
+        .position(|(v, _, _, _)| *v == shown)
+        .or_else(|| choices.iter().position(|(_, _, _, why)| why.is_none()))
+        .unwrap_or(0);
     let changed = super::widgets::segmented_with_disabled(ui, p, &mut i, &options, &disabled);
     if changed && let Some((v, _, _, _)) = choices.get(i) {
         *value = *v;
