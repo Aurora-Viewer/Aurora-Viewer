@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
-//   newview/llmediactrl.h, llui/llview.cpp, llui/llview.h,
+//   newview/llmediactrl.h, newview/llurldispatcher.cpp,
+//   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
 //   newview/llviewermedia.cpp, newview/llviewermedia.h,
 //   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
@@ -183,6 +184,9 @@ pub struct WebView {
     accepts_join: bool,
     /// The sign-up commands the page sent, for its window to take.
     pub join_requests: Vec<JoinRequest>,
+    /// A browser of the login screen (`before_login`): its new-window links
+    /// stay where they are.
+    before_login: bool,
 }
 
 /// A sign-up command (`secondlife:///app/floaterjoin/…`) a page sent: the
@@ -233,6 +237,13 @@ impl WebView {
     /// those that were not clicked).
     pub fn accept_join_commands(&mut self) {
         self.accepts_join = true;
+    }
+
+    /// A browser shown before login (the sign-up window's): the link warning
+    /// and the built-in browser a new-window link would open (`href_link_action`)
+    /// are only drawn in the world, so such a link is left unopened.
+    pub fn before_login(&mut self) {
+        self.before_login = true;
     }
 
     pub fn navigate(&mut self, url: &str) {
@@ -450,6 +461,12 @@ impl WebView {
             }
             if let Some(url) = ev.clicked_url() {
                 super::context::request(ui.ctx(), clicked_link_action(url));
+                continue;
+            }
+            if !self.before_login
+                && let Some(action) = href_link_action(&ev)
+            {
+                super::context::request(ui.ctx(), action);
                 continue;
             }
             match ev {
@@ -864,9 +881,79 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     }
 }
 
+/// LLMediaCtrl::handleMediaEvent, MEDIA_EVENT_CLICK_LINK_HREF: a link the
+/// page opens in another window (`target="_blank"`, `window.open`), like the
+/// Marketplace's "See in Second Life". A SLURL first (LLURLDispatcher::
+/// dispatch), else LLWeb::loadURL with the target: "_external" in the system
+/// browser, any other in the browser of the user's choice, after the usual
+/// link checks.
+///
+/// Stricter than Firestorm, which dispatches it as "clicked": the plugin
+/// drops CEF's user gesture of a new window, so a page's script can open one
+/// without a click. A teleport link therefore only shows the place (its
+/// window teleports), and an app link (`secondlife:///app/…`: chat, profiles…)
+/// is not run, as a link of the page that was not clicked
+/// (`MediaEvent::clicked_url`). Firestorm's "_internal" (its built-in
+/// browser whatever the choice) follows the browser choice here.
+fn href_link_action(event: &MediaEvent) -> Option<super::context::CtxAction> {
+    use super::context::CtxAction;
+    let MediaEvent::ClickLinkHref { url, target } = event else {
+        return None;
+    };
+    if url.is_empty() {
+        return None;
+    }
+    match clicked_link_action(url) {
+        CtxAction::TeleportToPlace(region, pos) => Some(CtxAction::ShowPlaceInfo(region, pos)),
+        CtxAction::AppLink(_) => {
+            log::info!("web view: an app link opened as a new window is not run");
+            None
+        }
+        CtxAction::OpenUrl(url) if target == "_external" => Some(CtxAction::OpenUrlExternal(url)),
+        action => Some(action),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
+        href_link_action(&MediaEvent::ClickLinkHref {
+            url: url.into(),
+            target: target.into(),
+        })
+    }
+
+    #[test]
+    fn new_window_links_follow_the_clicked_link_rules() {
+        use super::super::context::CtxAction;
+        // the Marketplace's "See in Second Life": a map SLURL in a new window
+        let place = href("https://maps.secondlife.com/secondlife/Aurora%20Plaza/12/34/56", "_blank");
+        assert!(matches!(place, Some(CtxAction::ShowPlaceInfo(region, pos))
+            if region == "Aurora Plaza" && pos == glam::Vec3::new(12.0, 34.0, 56.0)));
+        // a SLURL is dispatched before the target is looked at; with no
+        // proof of a click, a teleport only shows the place
+        let teleport = href("secondlife:///app/teleport/Aurora%20Plaza/12/34/56", "_external");
+        assert!(matches!(teleport, Some(CtxAction::ShowPlaceInfo(region, pos))
+            if region == "Aurora Plaza" && pos == glam::Vec3::new(12.0, 34.0, 56.0)));
+        // and an app command is not run
+        assert!(href("secondlife:///app/chat/42/hello", "_blank").is_none());
+        assert!(href("secondlife:///app/agent/00000000-0000-0000-0000-000000000001/about", "_blank").is_none());
+        // a web page: the browser of the user's choice, or the system one
+        assert!(matches!(href("https://example.org/", "_blank"), Some(CtxAction::OpenUrl(url)) if url == "https://example.org/"));
+        assert!(matches!(href("https://example.org/", ""), Some(CtxAction::OpenUrl(_))));
+        assert!(
+            matches!(href("https://example.org/", "_external"), Some(CtxAction::OpenUrlExternal(url)) if url == "https://example.org/")
+        );
+        // nothing to open
+        assert!(href("", "_blank").is_none());
+        let other = MediaEvent::ClickLinkNoFollow {
+            url: "https://example.org/".into(),
+            nav_type: "clicked".into(),
+        };
+        assert!(href_link_action(&other).is_none());
+    }
 
     #[test]
     fn custom_scheme_links_require_a_click_gesture() {
