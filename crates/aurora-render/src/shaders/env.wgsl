@@ -5227,6 +5227,11 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     for (var k = 0u; k < 3u; k++) {
         under = under && b[k].w < 0.5 && b[k].z > 0.0 && b[k].y > -1e8 && b[k].x - b[k].y > SNOW_FILL_STEP;
     }
+    // (all on one ground: under a tree's leaves the lower surface is another
+    // leaf here, the ground there, and its snow hung from them in streaks)
+    for (var k = 1u; k < 3u; k++) {
+        under = under && abs(b[k].y - b[0].y) < apart;
+    }
     if (!edge && layer == 1u && !under) { return out; }
     if (lone && layer == 0u && range <= apart && bent < 0.06 + 0.2 * range) { return out; }
     let high = edge && layer == 1u;
