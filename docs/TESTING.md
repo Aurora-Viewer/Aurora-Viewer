@@ -14190,7 +14190,8 @@ What the inventory must show with these scenarios:
   click; the box stays muffled from every side, a little less from where
   the sound can go around it. An object smaller than the zone the sound
   goes through (a post, a chair) muffles little: the rays spread over a
-  ring around the middle of the way, wider the farther the sound. Preferences › Sound, "Muffle
+  ring around the middle of the way, wider the farther the sound. A
+  source in sight is muffled at most 0.2, whatever stands beside the way. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
   sound's amount when it changes (`sound occlusion: voice <n> <amount>
   (<layers> layers, straight <amount>) from <object>`; 0 clear, 0.5 one

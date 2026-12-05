@@ -9,14 +9,17 @@
 //! camera, as for the panning) to the source: the straight one, and six
 //! that bend on a ring around its middle, as wide as the first Fresnel zone
 //! of a middle frequency ([`WAVELENGTH`]: the region the sound that reaches
-//! the ear goes through). What a ray crosses is counted in layers: an
-//! object it crosses once or twice (a wall, the box the source sits in) is
-//! one layer, three or four times two, and so on; the terrain (a hill) is
-//! one more. A ray's occlusion is its layers over two, at most 1; the
+//! the ear goes through). What a ray crosses is counted in layers: the
+//! crossings of an object within [`LAYER_GAP`] of one another are one
+//! layer (a wall, the box the source sits in, a car and its seats), those
+//! farther apart another (two walls of one building); the terrain (a hill)
+//! is one more. A ray's occlusion is its layers over two, at most 1; the
 //! sound's is the mean of its rays: 0.5 behind one wall, 1 behind two, in
 //! between past an edge. An object smaller than the zone (a post, a chair,
 //! a sign, someone's table) stands in the way of only some of the rays,
-//! and the sound bends around it: muffled a little, or not at all.
+//! and the sound bends around it: muffled a little, or not at all. While
+//! the straight ray is clear (the source in sight), the sound is muffled at
+//! most [`IN_SIGHT_MAX`]: what stands beside the way only shades it.
 //!
 //! Sound also goes around through openings: for a muffled sound within
 //! [`DETOUR_RANGE`], rays near the horizon leave the listener and the
@@ -70,6 +73,10 @@ const END_GAP: f32 = 0.15;
 const SAME_PLACE: f32 = 0.002;
 /// Layers at which a ray is fully occluded.
 const FULL_LAYERS: u32 = 2;
+/// Crossings of one object closer than this along a ray (m) are one layer.
+const LAYER_GAP: f32 = 2.5;
+/// The most a sound in sight is muffled (about 6 dB at a grazing edge).
+const IN_SIGHT_MAX: f32 = 0.2;
 /// Spacing and margin of the terrain samples under a ray (m), and the most
 /// samples taken.
 const TERRAIN_STEP: f32 = 2.0;
@@ -680,14 +687,13 @@ fn measure(request: &Request) -> Measured {
         .enumerate()
         .map(|(k, s)| {
             let bit = 1u64 << k;
-            let layers: u32 = s
-                .bends
-                .iter()
-                .enumerate()
-                .map(|(i, bend)| ray_layers(&request.blockers, bit, s.from, (i > 0).then_some(*bend), s.to, s.terrain))
-                .sum();
-            let layers = layers as f32 / RAYS as f32;
-            let direct = (layers / FULL_LAYERS as f32).min(1.0);
+            let rays: [u32; RAYS] =
+                std::array::from_fn(|i| ray_layers(&request.blockers, bit, s.from, (i > 0).then_some(s.bends[i]), s.to, s.terrain));
+            let layers = rays.iter().sum::<u32>() as f32 / RAYS as f32;
+            let mut direct = (layers / FULL_LAYERS as f32).min(1.0);
+            if rays[0] == 0 {
+                direct = direct.min(IN_SIGHT_MAX);
+            }
             let mut amount = direct;
             let mut theirs_found = Vec::new();
             if let Some(remembered) = &s.detour
@@ -722,12 +728,16 @@ fn ray_layers(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to
         if layers >= FULL_LAYERS {
             break;
         }
-        let n = match bend {
-            None => crossings(&b.surface, from, to, (END_GAP, END_GAP)),
-            // (a surface right at the bend counts on the first leg)
-            Some(m) => crossings(&b.surface, from, m, (END_GAP, -SAME_PLACE)) + crossings(&b.surface, m, to, (0.0, END_GAP)),
-        };
-        layers += n.div_ceil(2);
+        let mut hits = Vec::new();
+        match bend {
+            None => crossing_points(&b.surface, from, to, (END_GAP, END_GAP), 0.0, &mut hits),
+            Some(m) => {
+                // (a surface right at the bend counts on the first leg)
+                crossing_points(&b.surface, from, m, (END_GAP, -SAME_PLACE), 0.0, &mut hits);
+                crossing_points(&b.surface, m, to, (0.0, END_GAP), from.distance(m), &mut hits);
+            }
+        }
+        layers += distinct(&mut hits, LAYER_GAP);
     }
     layers.min(FULL_LAYERS)
 }
@@ -839,10 +849,18 @@ fn detour(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, ours: &[Vec3], t
 /// at its ends left out (m; below 0, a little past the end). Hits at the
 /// same place count once: a ray through the edge two triangles share, or
 /// through a corner, meets both.
-fn crossings(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32)) -> u32 {
+fn crossings(b: &Surface, from: Vec3, to: Vec3, gaps: (f32, f32)) -> u32 {
+    let mut hits = Vec::new();
+    crossing_points(b, from, to, gaps, 0.0, &mut hits);
+    distinct(&mut hits, SAME_PLACE)
+}
+
+/// Where the segment crosses drawn surfaces of `b`: the distances from
+/// `from` (m), plus `offset`, pushed onto `out`.
+fn crossing_points(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32), offset: f32, out: &mut Vec<f32>) {
     let len = from.distance(to);
     if len <= gap_from.max(0.0) + gap_to.max(0.0) || len <= 1e-6 {
-        return 0;
+        return;
     }
     let range = (gap_from / len, 1.0 - gap_to / len);
     // (the segment's parameter is the same in both spaces: the direction
@@ -850,9 +868,9 @@ fn crossings(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32)) 
     let o = b.inv.transform_point3(from);
     let d = b.inv.transform_vector3(to - from);
     if !ray_box(o, d, b.geom.min, b.geom.max).is_some_and(|near| near < range.1) {
-        return 0;
+        return;
     }
-    let mut hits = Vec::new();
+    let start = out.len();
     for (face, f) in b.geom.pick_faces.iter().enumerate() {
         let Some(f) = f.as_ref().filter(|_| face < 64 && b.faces & (1 << face) != 0) else {
             continue;
@@ -860,7 +878,7 @@ fn crossings(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32)) 
         if b.hierarchy && f.indices.len() >= MIN_TRIANGLES * 3 {
             f.accel
                 .get_or_build(&f.positions, &f.indices)
-                .crossings(&f.positions, &f.indices, o, d, range, &mut hits);
+                .crossings(&f.positions, &f.indices, o, d, range, out);
             continue;
         }
         for tri in f.indices.as_chunks::<3>().0 {
@@ -872,11 +890,13 @@ fn crossings(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32)) 
                 && h.t > range.0
                 && h.t < range.1
             {
-                hits.push(h.t);
+                out.push(h.t);
             }
         }
     }
-    distinct(&mut hits, SAME_PLACE / len)
+    for t in &mut out[start..] {
+        *t = offset + *t * len;
+    }
 }
 
 /// Where the segment `from`..`from + span` first meets a drawn surface of
@@ -1108,9 +1128,14 @@ mod tests {
     /// A solid box (faces outwards) `size` across, centred on `center`,
     /// blocking every sound.
     fn slab(center: Vec3, size: Vec3) -> Blocker {
+        slab_of(box_geom(), center, size)
+    }
+
+    /// A unit box, its faces outwards.
+    fn box_geom() -> GpuGeom {
         let quad = |c: [[f32; 3]; 4]| Some(PickFace::new(c.to_vec(), vec![[0.0, 0.0]; 4], vec![0, 2, 1, 0, 3, 2]));
         let (l, h) = (-0.5, 0.5);
-        let geom = GpuGeom {
+        GpuGeom {
             faces: Vec::new(),
             min: Vec3::splat(l),
             max: Vec3::splat(h),
@@ -1123,12 +1148,17 @@ mod tests {
                 quad([[l, l, l], [h, l, l], [h, h, l], [l, h, l]]),
                 quad([[l, l, h], [l, h, h], [h, h, h], [h, l, h]]),
             ],
-        };
+        }
+    }
+
+    /// `geom` scaled to `size` at `center`, blocking every sound.
+    fn slab_of(geom: GpuGeom, center: Vec3, size: Vec3) -> Blocker {
+        let faces = (1u64 << geom.pick_faces.len()) - 1;
         Blocker {
             surface: Surface {
                 geom: Arc::new(geom),
                 inv: (Mat4::from_translation(center) * Mat4::from_scale(size)).inverse(),
-                faces: 0b11_1111,
+                faces,
                 hierarchy: false,
             },
             center,
@@ -1136,6 +1166,55 @@ mod tests {
             sounds: u64::MAX,
             own: 0,
         }
+    }
+
+    /// A car: a closed shell `size` across at `center`, with seats and a
+    /// dashboard inside (more surfaces across it), all one object.
+    fn car(center: Vec3, size: Vec3) -> Blocker {
+        let mut geom = box_geom();
+        for x in [-0.25f32, 0.0, 0.25] {
+            geom.pick_faces.push(Some(PickFace::new(
+                vec![[x, -0.45, -0.45], [x, 0.45, -0.45], [x, 0.45, 0.45], [x, -0.45, 0.45]],
+                vec![[0.0, 0.0]; 4],
+                vec![0, 1, 2, 0, 2, 3],
+            )));
+        }
+        slab_of(geom, center, size)
+    }
+
+    /// The amount of a sound at `at` heard from the origin among `blockers`.
+    fn heard(blockers: Vec<Blocker>, at: Vec3) -> f32 {
+        let request = Request {
+            sounds: vec![SoundRays {
+                voice: 1,
+                emitter: Uuid::nil(),
+                from: Vec3::ZERO,
+                to: at,
+                bends: bends(Vec3::ZERO, at),
+                terrain: false,
+                detour: None,
+            }],
+            blockers,
+            openings: Vec::new(),
+            probes: Vec::new(),
+        };
+        measure(&request).answers[0].amount
+    }
+
+    #[test]
+    fn a_car_is_one_layer_and_one_beside_the_way_only_shades_it() {
+        let size = Vec3::new(4.5, 1.8, 1.4);
+        // right across the way: its shell, seats and dashboard are one layer
+        assert_eq!(heard(vec![car(Vec3::new(4.0, 0.0, 0.0), size)], Vec3::new(10.0, 0.0, 0.0)), 0.5);
+        // the camera against its side, the source in sight past it: the
+        // rays on that side go through it, the sound is only shaded
+        let beside = car(Vec3::new(4.0, -1.2, -0.3), size);
+        let shaded = heard(vec![beside], Vec3::new(10.0, 0.0, 0.0));
+        assert!(shaded > 0.0 && shaded <= IN_SIGHT_MAX, "{shaded}");
+        // two walls of one building, 5 m apart, are two layers
+        let mut house = slab(Vec3::new(5.0, 0.0, 0.0), Vec3::new(5.2, 20.0, 20.0));
+        house.radius = 15.0;
+        assert_eq!(heard(vec![house], Vec3::new(10.0, 0.0, 0.0)), 1.0);
     }
 
     /// A room 6 x 6 x 3.4 m round the listener at the origin (its floor
