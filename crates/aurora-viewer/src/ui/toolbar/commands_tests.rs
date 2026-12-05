@@ -3985,6 +3985,18 @@ fn a_hidden_balance_is_shown_again_from_the_status_block() {
         for _ in 0..3 {
             bench.frame(Vec::new());
         }
+        // the right click lists the four availability rows like the left click
+        for key in [
+            aurora_i18n::tr!("ui-bars-available"),
+            aurora_i18n::tr!("common-away"),
+            aurora_i18n::tr!("common-do-not-disturb"),
+            aurora_i18n::tr!("ui-bars-invisible"),
+        ] {
+            assert!(
+                bench.text.iter().any(|(text, _)| text == key),
+                "the status block's right click lists {key}, classic={classic}"
+            );
+        }
         let switch = bench
             .text
             .iter()
