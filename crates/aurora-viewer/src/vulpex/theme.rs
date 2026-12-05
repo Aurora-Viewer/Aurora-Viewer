@@ -13,8 +13,10 @@
 //! - Graphite text on a filled Copper face: Chalk or white on Copper reads
 //!   about 2.5:1, Graphite about 7:1 (WCAG AA asks 4.5:1).
 //!
-//! The status colours (danger, success, warn, amber, rose) keep their
-//! meaning and Aurora's values.
+//! Danger (Quit, Delete, errors) stays a red, so it still reads as a
+//! warning beside the Copper accent, but an ember red of the Copper family
+//! instead of Aurora's pink salmon, with Graphite text on its buttons. The
+//! other status colours (success, warn, amber, rose) keep Aurora's values.
 //!
 //! A `theme.json` of a skin still overrides any of these, and the
 //! high-contrast and colour-blind palettes are applied on top as before.
@@ -43,6 +45,9 @@ pub(crate) fn brand(aurora: Theme) -> Theme {
         // Chalk dimmed, for the secondary text (Aurora: #9AA6C6, #6F7BA0)
         muted: "#A8A39C".into(),
         muted_dim: "#7E7973".into(),
+        // ember red (Aurora: #F87171, #A85252)
+        danger: "#EF5B45".into(),
+        danger_dim: "#A8473A".into(),
         ..aurora
     }
 }
@@ -84,5 +89,8 @@ mod tests {
         assert!(contrast(p.muted, p.panel) >= 4.5, "secondary text on a panel");
         assert!(contrast(p.ink, p.raised) >= 4.5, "text on a button");
         assert!(contrast(p.ink, p.field) >= 4.5, "text in a field");
+        // a danger button (Quit) writes `navy` on `danger`
+        assert!(contrast(p.navy, p.danger) >= 4.5, "text on a danger button");
+        assert!(contrast(p.danger, p.panel) >= 4.5, "an error on a panel");
     }
 }
