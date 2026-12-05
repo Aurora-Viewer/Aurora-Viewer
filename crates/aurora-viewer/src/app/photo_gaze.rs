@@ -110,6 +110,9 @@ impl App {
         let photo = &mut self.world.look_at.photo;
         photo.others.clear();
         photo.others.extend(allowed);
+        // (the Shape Studio leaves our eyes to the head: aimed at the lens,
+        // a Bento head's lids, which only its own animations move, made it
+        // look half asleep; our look-at stays ahead while it is open)
         photo.own = wanted;
         photo.glance = glance(self.settings.snapshot.look_intensity);
         photo.camera = camera.filter(|_| photo.own || !photo.others.is_empty());

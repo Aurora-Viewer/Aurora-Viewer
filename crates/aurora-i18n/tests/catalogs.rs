@@ -563,6 +563,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("colour", "color"),
     ("coloured", "colored"),
     ("colours", "colors"),
+    ("customisation", "customization"),
     ("customise", "customize"),
     ("enrolment", "enrollment"),
     ("favourite", "favorite"),
