@@ -1173,6 +1173,23 @@ pub fn parse_channel(text: &str) -> (i32, String) {
     (0, text.to_owned())
 }
 
+/// The channel and message of a conversation line that opens with a channel
+/// ("/1 hello", "/-5 ping"): FSFloaterIM::sendMsgFromInputEditor
+/// (fsfloaterim.cpp, FIRE-24133) says such a line in nearby chat on that
+/// channel, through FSNearbyChat::sendChatFromViewer, instead of sending it
+/// to the conversation, in a 1:1 conversation as in a group. It is checked
+/// before the OOC close and the MU* pose, which the line does not take, and
+/// after the Alt+Enter OOC wrap, which hides the channel. A number too long
+/// for a channel is not redirected and stays in the conversation, where
+/// Firestorm would say it on channel 0 in public: Aurora's own, safer rule.
+/// The line is trimmed first, as sendMsgFromInputEditor trims it.
+pub fn im_channel_redirect(text: &str) -> Option<(i32, String)> {
+    let text = text.trim();
+    let (channel, message) = parse_channel(text);
+    // parse_channel gives the text back unchanged when it has no `/n`
+    (message != text).then_some((channel, message))
+}
+
 /// A MU* pose as an emote, when ":" stands for "/me" (AllowMUpose):
 /// ":waves" becomes "/me waves" and ":'s here" "/me's here". A line of three
 /// bytes or less, or a colon followed by a digit, a punctuation mark or a
@@ -7688,6 +7705,31 @@ mod tests {
         assert_eq!(parse_channel("/5-3"), (5, "-3".into()), "the sign only before the digits");
         assert_eq!(parse_channel("/-"), (0, "/-".into()));
         assert_eq!(parse_channel("/--5 x"), (0, "/--5 x".into()));
+    }
+
+    /// FIRE-24133: a conversation line opening with `/n` is said on channel
+    /// n in nearby chat; any other line stays in the conversation.
+    #[test]
+    fn a_conversation_line_with_a_channel_goes_to_that_channel() {
+        assert_eq!(im_channel_redirect("/1 example"), Some((1, "example".into())));
+        assert_eq!(im_channel_redirect("/-42 ping"), Some((-42, "ping".into())));
+        assert_eq!(im_channel_redirect("/7cmd"), Some((7, "cmd".into())));
+        assert_eq!(im_channel_redirect("/0 hello"), Some((0, "hello".into())));
+        // a bare channel says an empty line on it, as in nearby chat
+        assert_eq!(im_channel_redirect("/5"), Some((5, String::new())));
+        // trimmed first, as sendMsgFromInputEditor does
+        assert_eq!(im_channel_redirect(" /5 hi \n"), Some((5, "hi".into())));
+        for stays in [
+            "hello",
+            "/me waves",
+            "/sysinfo",
+            "/-",
+            "//5 again",
+            "(( /5 hi ))",
+            "/99999999999 too long",
+        ] {
+            assert_eq!(im_channel_redirect(stays), None, "{stays}");
+        }
     }
 
     /// A line that is only a channel says an empty line on it, as the Legacy
