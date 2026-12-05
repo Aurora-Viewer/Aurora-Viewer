@@ -14364,6 +14364,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
+| `AURORA_BLEND_DIAG=<mode>` | Measures the parts of the exact order's pass of the blended faces (lighting, filing, pages, counts of the pool); the picture changes in most modes |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
 | `AURORA_BLEND_FACE_RANK=0` | Blended faces of one object lying on one another without their face order in the exact and stochastic orders, as before |
 | `AURORA_LEGACY_NAN=off` or `check` | Legacy highlights unguarded against a NaN as in 0.9.8, or magenta where the guard caught one |
@@ -15324,6 +15325,29 @@ What the inventory must show with these scenarios:
   in the line), like `AURORA_LIGHT_TILES=alt` — alternate only one of the
   two variables at a time, they change at the same seconds. The gain
   depends on the content: see `AURORA_DEMO_HAIR`.
+- **`AURORA_BLEND_DIAG=<mode>`** (#5563): with `AURORA_PROFILE=1` and the
+  exact order, the log times each part of the pass of the blended faces
+  every 120 frames: `blend exact gpu ms:` (setup, each run of
+  `fs_blend_once`, each cut, the count of the pool, the sort and compose
+  over the screen) and `blend exact diag <mode>:` (the runs, the cuts, the
+  compose and the total, for the frames of each mode). The modes are a
+  measure only, and all but `onecount` change the picture:
+  - `noshade`: the fragments unlit (their colour times their alpha), what
+    the lighting of each layer costs;
+  - `nostore`: no fragment filed in the fronts, all of the haze, what
+    filing costs; `noboth`: both;
+  - `nopages`: none filed in pages, those past a pixel's own six slots of
+    the haze; `nowait`: a page opened at once by whoever wants it,
+    without waiting for the fragment of its first slot (pages are lost);
+  - `onecount`: one count for all the pages of the pool, as before its
+    stripes: the same picture, the cost of that one atomic;
+  - `cycle`: normal, `noshade`, `nostore` and `noboth` in turn, 10 s each;
+    `pagecycle`: normal, `nopages`, `nowait` and `nostore`, 10 s each;
+    `countcycle`: normal and `onecount`, 5 s each.
+
+  Stand still: each line is the mean of its mode's frames.
+  `AURORA_DEMO_VEILS=40,0,25,glow` is a stand-in for the glowing sculpts
+  of #5563 offline.
 - **`AURORA_LEGACY_GLARE=0`**: a transparent face with a legacy
   material takes the alpha max(texture alpha, glare), as the Legacy
   Viewer's `materialF.glsl`: its reflections show on its empty texels (the
