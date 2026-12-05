@@ -116,6 +116,7 @@ impl Imports {
         if self.busy() || self.confirm {
             return;
         }
+        self.prune_pins(world);
         let enabled = !prefs.use_default_folders;
         let layout = prefs.folder_layout.unwrap_or(if enabled { Layout::Flat } else { Layout::Mirror });
         let destination = Self::batch_folder(world, prefs.batch_folder);
@@ -129,7 +130,11 @@ impl Imports {
         self.update_source_roots(roots);
         if layout_changed {
             self.folders.collapsed.clear();
-            for entry in self.entries.iter_mut().filter(|entry| !entry.local) {
+            for entry in self
+                .entries
+                .iter_mut()
+                .filter(|entry| !entry.local && !self.pinned.contains_key(&entry.id))
+            {
                 entry.upload_path = Some(self.folders.roots.layout_path(entry, layout));
             }
         }
@@ -138,7 +143,10 @@ impl Imports {
                 draft.invalidate_quote();
                 entry.preview_generation += 1;
             }
-            if !enabled && let Some(source) = &entry.source {
+            if !enabled
+                && !self.pinned.contains_key(&entry.id)
+                && let Some(source) = &entry.source
+            {
                 let folder = Self::default_folder(world, inventory, source.kind());
                 if entry.folder != folder {
                     entry.folder = folder;
@@ -162,7 +170,12 @@ impl Imports {
                 .entries
                 .iter()
                 .filter(|entry| self.choice.accepts(entry) && entry.selected && matches!(entry.status, Status::Ready))
-                .all(|entry| entry.upload_path.as_ref().is_some_and(|path| valid_path(path)))
+                .all(|entry| {
+                    if self.is_pinned(entry) {
+                        return rules::destination(&world.inventory, entry.folder);
+                    }
+                    entry.upload_path.as_ref().is_some_and(|path| valid_path(path))
+                })
     }
 
     pub fn sync_folder_plan(&mut self, world: &crate::world::World) {
@@ -170,7 +183,7 @@ impl Imports {
             self.folders.destination = world.inventory.root;
         }
         let mut mode_changed = false;
-        for entry in self.entries.iter_mut().filter(|e| !e.local) {
+        for entry in self.entries.iter_mut().filter(|e| !e.local && !self.pinned.contains_key(&e.id)) {
             let previous_folder = entry.folder;
             let was_managed = entry.upload_path.is_some();
             if self.folders.active() && entry.upload_path.is_none() {
@@ -214,6 +227,9 @@ impl Imports {
                     .iter()
                     .filter(|e| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready))
                     .all(|e| {
+                        if self.is_pinned(e) {
+                            return rules::destination(&world.inventory, e.folder);
+                        }
                         e.upload_path.as_ref().is_some_and(|path| {
                             valid_path(path)
                                 && self.folders.resolved(path, &world.inventory) == Some(e.folder)
@@ -235,7 +251,7 @@ impl Imports {
         for entry in self
             .entries
             .iter()
-            .filter(|e| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready))
+            .filter(|e| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready) && !self.is_pinned(e))
         {
             let Some(path) = &entry.upload_path else { return };
             if !valid_path(path) {
