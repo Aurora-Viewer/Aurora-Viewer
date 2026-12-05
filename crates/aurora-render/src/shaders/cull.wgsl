@@ -154,7 +154,8 @@ struct CullObject {
     boxes: u32,
     box_count: u32,
     binds: u32,
-    _p: u32,
+    // just arrived: how much of it is still to come (EDGE_GONE: none shown)
+    arrive: u32,
 }
 
 // bind-space box of the vertices a mesh joint influences
@@ -438,7 +439,10 @@ fn face_mask(i: u32) -> u32 {
     let world = (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) == 0u && o.avatar >= n;
     let fp = f.bits & PASS_BITS;
     if (frame.edge.x > 0.0 && world) {
-        face_edge = edge_fade(masks[i].y, d - r) | select(0u, EDGE_BLEND, fp == PASS_BLEND);
+        let edge = edge_fade(masks[i].y, d - r);
+        // (one just arrived comes in as one at the edge does)
+        let arriving = max(edge & EDGE_GONE, min(o.arrive, EDGE_GONE));
+        face_edge = arriving | (edge & EDGE_IN) | select(0u, EDGE_BLEND, fp == PASS_BLEND);
     }
     let gone = face_edge & EDGE_GONE;
     // past the draw distance only what has not faded out yet, and only in

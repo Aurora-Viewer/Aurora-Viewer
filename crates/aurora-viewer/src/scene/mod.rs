@@ -568,6 +568,8 @@ pub struct ObjGpu {
     pub posed_sphere: Option<(Vec3, f32)>,
     /// Avatars: `gpu_cull::avatar_state` of the last lists.
     pub cull_state: u32,
+    /// Fading in after its arrival (`CullObject::arrive`).
+    pub arrive: u32,
     /// Placed by the GPU (anchors.rs): the records are placed from this
     /// anchor (a worn object's attachment point, a rigged mesh's skeleton),
     /// and the sync no longer visits the object while only its wearer moves.
@@ -705,7 +707,7 @@ impl ObjGpu {
             boxes: posed.map_or(0, |p| p.boxes),
             box_count: posed.map_or(0, |p| p.count),
             binds: posed.map_or(0, |p| p.binds),
-            _pad: 0,
+            arrive: self.arrive,
         }
     }
 }
@@ -1361,6 +1363,8 @@ pub struct Scene {
     pub draw_distance: f32,
     /// Objects fade there (edge_fade.rs).
     pub edge_fade: edge_fade::EdgeFade,
+    /// And fade in when they arrive.
+    arrivals: edge_fade::Arrivals,
     last_origin: Option<(u32, u32)>,
     blend_tmp: Vec<blend_order::BlendEntry>,
     pub anims: anim::AnimStreamer,
@@ -2177,6 +2181,7 @@ impl Scene {
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
             edge_fade: Default::default(),
+            arrivals: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
             sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
@@ -2713,6 +2718,7 @@ impl Scene {
         if let Some(fade) = self.lod_fade.take(idx) {
             self.end_lod_fade(renderer, idx, fade, false);
         }
+        self.arrivals.forget(idx);
         self.drop_faces(renderer, idx, g);
         for t in g.tex_ids.drain(..) {
             self.textures.release(&t);
@@ -3893,6 +3899,15 @@ impl Scene {
                 self.list_index.set(idx, g);
             }
         }
+        // the objects fading in after their arrival
+        let on = self.edge_fade.on;
+        let gpu = &self.gpu;
+        for (idx, arrive) in self.arrivals.step(on, now, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty())) {
+            if let Some(g) = self.gpu.get_mut(idx) {
+                g.arrive = arrive;
+                renderer.cull.objects.set(idx, g.cull_object(idx));
+            }
+        }
         for idx in crate::world::object_motion_trace::slots() {
             let Some(o) = world.objects.get(idx) else { continue };
             let Some(gpu) = self.gpu.get(idx) else { continue };
@@ -4358,6 +4373,9 @@ impl Scene {
         // objects listed, the backlog)
         if world.objects.is_arrival(idx) {
             self.rez.arrived(idx);
+            if self.edge_fade.on {
+                self.arrivals.arrived(idx, Instant::now());
+            }
         }
         world.objects.settle(idx);
         let Some(g) = self.gpu.get(idx) else {

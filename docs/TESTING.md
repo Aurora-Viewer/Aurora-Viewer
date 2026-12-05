@@ -14869,7 +14869,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
-| `AURORA_OBJECT_FADE=1` or `0` | Objects fade at the draw distance, or do not, over Preferences' switch |
+| `AURORA_OBJECT_FADE=1` or `0` | Objects fade at the draw distance and when they arrive, or do not, over Preferences' switch |
 | `AURORA_LIST_INDEX=0` or `check` | Draw lists that walk all the objects as before, or check of their index |
 | `AURORA_TEXTURE_TODO=0` or `check` | Texture streaming that walks every texture as before, or check of its to-do list |
 | `AURORA_CPU_ATTACH=1` | Worn objects and rigged meshes placed by the sync, without the GPU anchors |
@@ -16962,7 +16962,10 @@ What the inventory must show with these scenarios:
   `perf summary` line.
 - **`AURORA_OBJECT_FADE=1`** or **`=0`**: objects that come within the draw
   distance or go past it fade over 0.4 s, or do not, whatever Preferences ›
-  Graphics "Fade objects at the draw distance" says (off by default). The GPU
+  Graphics "Fade objects in and out" says (off by default). An object that
+  arrives (streaming in while exploring, rezzed) fades in over 0.4 s from the
+  frame its first faces are there; one whose shape takes more than 30 s
+  appears at once. The GPU
   culling keeps how much of each face is gone (gpu_cull.rs `edge_fade`): solid
   faces are dithered with the masked ones, blended faces thin out. Avatars,
   what they wear, rigged meshes and HUDs are left whole, and so is everything

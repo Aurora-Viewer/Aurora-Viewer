@@ -283,7 +283,9 @@ pub struct CullObject {
     pub boxes: u32,
     pub box_count: u32,
     pub binds: u32,
-    pub _pad: u32,
+    /// Just arrived and fading in (scene/edge_fade.rs `Arrivals`): how much
+    /// of it is still to come, as `EDGE_GONE` counts it; 0: all of it there.
+    pub arrive: u32,
 }
 
 /// Bind-space box of the vertices one mesh joint influences (must match
@@ -317,7 +319,7 @@ impl CullObject {
         boxes: 0,
         box_count: 0,
         binds: 0,
-        _pad: 0,
+        arrive: 0,
     };
 
     /// World bounding sphere (reference of `cs_spheres` in cull.wgsl). An
@@ -540,7 +542,14 @@ pub const EDGE_BLEND: u32 = 0x1_0000;
 pub const EDGE_IN: u32 = 0x2_0000;
 
 /// How long an object takes to come or go (s).
-const EDGE_SECONDS: f32 = 0.4;
+pub const EDGE_SECONDS: f32 = 0.4;
+
+/// How much of an object that arrived `age` seconds ago is still to come
+/// (`CullObject::arrive`): all of it at first, none after `EDGE_SECONDS`.
+pub fn arrival(age: f32) -> u32 {
+    let left = 1.0 - (age / EDGE_SECONDS).clamp(0.0, 1.0);
+    (left * EDGE_GONE as f32).round() as u32
+}
 
 /// The fade of a frame of `dt` seconds at `draw_distance`
 /// (`GpuCullView::edge`).
@@ -579,7 +588,10 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     }
     let (c, r) = spheres[f.object as usize];
     let d = (c - Vec3::new(frame.eye[0], frame.eye[1], frame.eye[2])).length();
-    edge_fade(frame, was, d - r) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 }
+    let edge = edge_fade(frame, was, d - r);
+    // (one just arrived comes in as one at the edge does)
+    let gone = (edge & EDGE_GONE).max(o.arrive.min(EDGE_GONE));
+    gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 }
 }
 
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
@@ -1719,7 +1731,17 @@ mod tests {
         assert_eq!(std::mem::size_of::<CullObject>(), 48);
         assert_eq!(
             wgsl_fields(src, "CullObject"),
-            ["sphere", "flags", "avatar", "state", "anchor", "boxes", "box_count", "binds", "_p"]
+            [
+                "sphere",
+                "flags",
+                "avatar",
+                "state",
+                "anchor",
+                "boxes",
+                "box_count",
+                "binds",
+                "arrive"
+            ]
         );
         assert_eq!(std::mem::size_of::<JointBox>(), 32);
         assert_eq!(wgsl_fields(src, "JointBox"), ["min", "joint", "max", "_p"]);
@@ -2245,6 +2267,42 @@ mod tests {
     }
 
     /// The shader's copies of what this file and it share.
+    #[test]
+    fn an_object_just_arrived_comes_in_as_one_at_the_edge() {
+        let mut frame = frame_for_tests();
+        frame.eye = [0.0, 0.0, 0.0, 100.0];
+        frame.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        frame.dist[2] = 10_000.0;
+        let look = |frame: &CullFrame, arrive: u32, was: u32| {
+            let objects = [CullObject {
+                sphere: [52.0, 0.0, 0.0, 2.0],
+                flags: object_flags::ACTIVE,
+                arrive,
+                ..CullObject::NONE
+            }];
+            let faces = [CullFace {
+                index_count: 30,
+                object: 0,
+                bits: pass::OPAQUE | FACE_FIRST,
+                ..CullFace::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            let main = face_bins_from(frame, &faces, &objects, &spheres, 0, was).0 & 0xf;
+            (main, face_edge(frame, &faces, &objects, &spheres, 0, was))
+        };
+        // off: whole at once
+        assert_eq!(look(&frame, EDGE_GONE, 0), (1, 0));
+        let [margin, step] = edge(100.0, 0.1);
+        frame.edge = [margin, step, 0.0, 0.0];
+        assert_eq!(look(&frame, EDGE_GONE, EDGE_IN), (0, EDGE_GONE | EDGE_IN), "nothing of it yet");
+        let half = look(&frame, EDGE_GONE / 2, EDGE_IN);
+        assert_eq!(half, (1 << 2, (EDGE_GONE / 2) | EDGE_IN), "half of it, with the masked ones");
+        assert_eq!(look(&frame, 0, EDGE_IN), (1, EDGE_IN), "all there");
+        assert_eq!(arrival(0.0), EDGE_GONE);
+        assert_eq!(arrival(EDGE_SECONDS), 0);
+        assert!(arrival(EDGE_SECONDS / 2.0).abs_diff(EDGE_GONE / 2) <= 1);
+    }
+
     #[test]
     fn the_edge_s_mark_is_the_shaders() {
         for shader in [include_str!("shaders/cull.wgsl"), include_str!("shaders/object.wgsl")] {
