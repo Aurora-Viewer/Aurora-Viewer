@@ -5046,8 +5046,9 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             above += select(0.0, 1.0, z > lim);
         }
     }
-    if (!pair && below + above < 0.5) { return vec4<f32>(a, -1e9, SNOW_BASE_NEAR, 1.0); }
-    if (!pair && above > below) { return vec4<f32>(-1e9, a, -SNOW_BASE_NEAR, 1.0); }
+    let on_self = select(0.5, 1.0, best < 0.6 * t);
+    if (!pair && below + above < 0.5) { return vec4<f32>(a, -1e9, SNOW_BASE_NEAR, on_self); }
+    if (!pair && above > below) { return vec4<f32>(-1e9, a, -SNOW_BASE_NEAR, on_self); }
     let b = snow_fit_height_at(theirs, select(other_at, vec2<f32>(0.0), other_best < 0.6 * t));
     // a straight edge at any angle: 1/d^2 = 1/dx^2 + 1/dy^2 (inside, from the
     // distances along each axis; past it, the nearer)
@@ -5058,8 +5059,8 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
         let inv = max(vec2<f32>(1.0) / max(dxy, vec2<f32>(0.004)) - vec2<f32>(1.0) / full, vec2<f32>(0.0));
         g = 1.0 / (length(inv) + 1.0 / full.x);
     }
-    if (!pair) { return vec4<f32>(a, -1e9, min(g, SNOW_BASE_NEAR * 0.98), 1.0); }
-    return vec4<f32>(select(b, a, seed_high), select(a, b, seed_high), min(g, SNOW_BASE_NEAR * 0.98), 1.0);
+    if (!pair) { return vec4<f32>(a, -1e9, min(g, SNOW_BASE_NEAR * 0.98), on_self); }
+    return vec4<f32>(select(b, a, seed_high), select(a, b, seed_high), min(g, SNOW_BASE_NEAR * 0.98), on_self);
 }
 
 // The base map at `xy`: x the upper surface, y the lower one (-1e9: none), z
@@ -5081,22 +5082,22 @@ fn snow_base_at(xy: vec2<f32>) -> vec4<f32> {
     // of others (the next stair's edge) counts by the surface it stands on
     var near = -1;
     for (var k = 0; k < 4; k++) {
-        if (v[k].w > 0.5 && (near < 0 || w[k] > w[near])) { near = k; }
+        if (v[k].w > 0.25 && (near < 0 || w[k] > w[near])) { near = k; }
     }
     if (near < 0) { return vec4<f32>(-1e9, -1e9, 0.0, -1.0); }
     var ref_v = v[near];
     var edges = 0.0;
     for (var k = 0; k < 4; k++) {
-        let opened = v[k].w > 0.5 && snow_base_open(v[k]);
-        if (v[k].w > 0.5 && !opened) { edges += 1.0; }
+        let opened = v[k].w > 0.25 && snow_base_open(v[k]);
+        if (v[k].w > 0.25 && !opened) { edges += 1.0; }
         // (an open texel nearest, an edge's beside: that one's surfaces)
-        if (snow_base_open(ref_v) && v[k].w > 0.5 && !opened && abs(snow_base_own(v[k]) - snow_base_own(v[near])) < 0.15) { ref_v = v[k]; }
+        if (snow_base_open(ref_v) && v[k].w > 0.25 && !opened && abs(snow_base_own(v[k]) - snow_base_own(v[near])) < 0.15) { ref_v = v[k]; }
     }
     var hi = vec2<f32>(0.0);
     var lo = vec2<f32>(0.0);
     var g = vec2<f32>(0.0);
     for (var k = 0; k < 4; k++) {
-        if (v[k].w < 0.5) { continue; }
+        if (v[k].w < 0.25) { continue; }
         let wk = w[k] + 1e-4;
         let own = snow_base_own(v[k]);
         let same_hi = v[k].x < -1e8 || ref_v.x < -1e8 || abs(v[k].x - ref_v.x) < 0.1;
@@ -5128,6 +5129,23 @@ fn snow_base_open(v: vec4<f32>) -> bool {
 
 fn snow_base_own(v: vec4<f32>) -> f32 {
     return select(v.y, v.x, v.z > 0.0);
+}
+
+// How much of the base map's texels round `xy` lie on a level surface
+// themselves (0..1): a steep face's beside one carry its height on, but
+// snow lies on none of it.
+fn snow_base_on(xy: vec2<f32>) -> f32 {
+    let q = (xy - frame.snow_far.zw) / SNOW_BASE_TEXEL - vec2<f32>(0.5);
+    let size = f32(textureDimensions(snow_base).x);
+    if (any(q < vec2<f32>(1.0)) || any(q > vec2<f32>(size - 3.0))) { return 0.0; }
+    let i = vec2<i32>(floor(q));
+    let f = fract(q);
+    let on = vec4<f32>(
+        select(0.0, 1.0, textureLoad(snow_base, i, 0).w > 0.75),
+        select(0.0, 1.0, textureLoad(snow_base, i + vec2<i32>(1, 0), 0).w > 0.75),
+        select(0.0, 1.0, textureLoad(snow_base, i + vec2<i32>(0, 1), 0).w > 0.75),
+        select(0.0, 1.0, textureLoad(snow_base, i + vec2<i32>(1, 1), 0).w > 0.75));
+    return mix(mix(on.x, on.y, f.x), mix(on.z, on.w, f.x), f.y);
 }
 
 // The terrain's own height where a surface is it (smooth, at any cell).
@@ -5212,7 +5230,14 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
         at[k] = snow_mesh_morph(origin + vec2<f32>(cell_ij + corners[first + k]), s, half, me, last);
         b[k] = snow_base_at(at[k]);
         if (b[k].w < -0.5) { return out; }
-        let own = snow_base_own(b[k]);
+        // (a corner on a steep face stands on none: a statue's head was wrapped
+        // in the snow of its top carried down its sides, a white hood)
+        var own = snow_base_own(b[k]);
+        // (only where the surface it takes from beside it stands over the face:
+        // a top's carried down it. A wall's foot takes the ground's, under
+        // the face, and the snow goes on into it, hidden)
+        let face_z = rain_surface_height(at[k], frame.camera_pos.z);
+        if (face_z > -1e8 && own > face_z + 0.05 && snow_base_on(at[k]) < 0.5) { own = -1e9; b[k].x = select(b[k].x, -1e9, b[k].z > 0.0); b[k].y = select(b[k].y, -1e9, b[k].z <= 0.0); }
         if (own > -1e8) {
             hi_ref = max(hi_ref, own);
             lo_ref = min(lo_ref, own);
