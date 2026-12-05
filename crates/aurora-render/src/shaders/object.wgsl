@@ -1139,6 +1139,17 @@ struct Material {
     own_roughness: f32,
 };
 
+// The roughness a material's reflection of its surroundings is shaded with:
+// the one the lights' highlights take, widened by the specular
+// anti-aliasing, or the material's own where the traced reflections take
+// that reflection's place. They work it out again from the G-buffer, which
+// holds the material's own (`shade_material`), to take it out of the lit
+// colour: shaded with another roughness, part of the probes' reflection
+// stayed under the traced one, or more than it left with it.
+fn env_roughness(m: Material) -> f32 {
+    return select(m.roughness, m.own_roughness, (frame.light_mode.w & TRACED_REFLECTIONS) != 0u);
+}
+
 // The normal that moves a fragment's shadow lookup off its surface. The
 // Legacy Viewer moves it towards the light (sampleDirectionalShadow,
 // deferred/shadowUtil.glsl), which leaves the place read in the map
@@ -1943,7 +1954,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
+            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
@@ -1973,7 +1984,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = (rec.flags.x & FLAG_PBR) == 0u;
-        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
+        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the

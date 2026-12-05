@@ -72,6 +72,14 @@ const SAMPLE_FALLOFF: f32 = 2.29;
 // light changed still drops its history at once, and it is none where the
 // pixel moved by half a pixel or more: what moves leaves no trail.
 const STILL_SIGMA: f32 = 3.0;
+// The share of a still pixel's own change since the history that each of
+// the four pixels beside it must show too for the change to be the
+// image's: a texture's next frame, a screen's, a light switched on. From
+// the first the reach narrows and at the second it is none, so the new
+// image is not held back by the old one (the cells of a flipbook kept the
+// last one's shading along their borders for two frames). A line thinner
+// than a pixel, as an edge, leaves at least one of the four as it was.
+const AREA_CHANGE: vec2<f32> = vec2<f32>(0.25, 0.75);
 
 fn itm(c: vec3<f32>) -> vec3<f32> {
     return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
@@ -91,6 +99,10 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
     var squares = vec3<f32>(0.0);
     var near = vec3<f32>(0.0);
     var weight = 0.0;
+    // the four pixels beside this one, for `AREA_CHANGE`
+    var beside: array<vec3<f32>, 4>;
+    var beside_at: array<vec2<f32>, 4>;
+    var besides = 0;
     // where the jitter put each pixel's sample, in pixels from its centre
     // (`taa.motion.yz` is where it moved the image, in uv)
     let jitter = taa.motion.yz * taa.params.zw;
@@ -106,11 +118,18 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
             let w = exp(-SAMPLE_FALLOFF * dot(d, d));
             near += s * w;
             weight += w;
+            if (abs(dx) + abs(dy) == 1) {
+                beside[besides] = s;
+                beside_at[besides] = vec2<f32>(f32(dx), f32(dy));
+                besides++;
+            }
         }
     }
+    // (what a pixel without a history shows too, so that it has the grain
+    // of those around it and of the frames that follow)
     let now = near / weight;
     if (taa.params.x > 0.5) {
-        return vec4<f32>(itm(c), glow);
+        return vec4<f32>(itm(now), glow);
     }
     // reverse-Z: 0 is infinitely far
     let depth = textureLoad(depth_tex, px, 0);
@@ -130,19 +149,30 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
         let ndc = vec2<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0);
         let pp = taa.reproj * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
         if (pp.w <= 0.0) {
-            return vec4<f32>(itm(c), glow);
+            return vec4<f32>(itm(now), glow);
         }
         let pn = pp.xy / pp.w;
         puv = in.uv + vec2<f32>(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5) - cur_uv;
     }
     if (puv.x < 0.0 || puv.y < 0.0 || puv.x > 1.0 || puv.y > 1.0) {
-        return vec4<f32>(itm(c), glow);
+        return vec4<f32>(itm(now), glow);
     }
     var h = tm(textureSampleLevel(hist_tex, lin, puv, 0.0).rgb);
     let mean = sum / 9.0;
     let spread = sqrt(max(squares / 9.0 - mean * mean, vec3<f32>(0.0)));
     let moved = length((puv - in.uv) * taa.params.zw);
-    let reach = spread * (STILL_SIGMA * (1.0 - clamp(moved * 2.0, 0.0, 1.0)));
+    var reach = spread * (STILL_SIGMA * (1.0 - clamp(moved * 2.0, 0.0, 1.0)));
+    if (any(reach > vec3<f32>(0.0)) && (any(h < mn) || any(h > mx))) {
+        var around = 1e9;
+        for (var i = 0; i < 4; i++) {
+            let was = tm(textureSampleLevel(hist_tex, lin, puv + beside_at[i] / taa.params.zw, 0.0).rgb);
+            let change = abs(was - beside[i]);
+            around = min(around, max(change.r, max(change.g, change.b)));
+        }
+        let change = abs(h - c);
+        let own = max(change.r, max(change.g, change.b));
+        reach *= 1.0 - smoothstep(AREA_CHANGE.x, AREA_CHANGE.y, around / max(own, 1e-4));
+    }
     h = clamp(h, min(mn, mean - reach), max(mx, mean + reach));
     let blended = mix(h, now, taa.params.y);
     return vec4<f32>(itm(blended), glow);

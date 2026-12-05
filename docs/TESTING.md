@@ -5429,7 +5429,12 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_RT_REFLECTIONS=1` and without (screen-space reflections). Before
   the fix a line of sky a pixel high came and went along them (taa.wgsl
   `STILL_SIGMA`, rt_reflect.wgsl `FACING_MIN`, object.wgsl
-  `own_roughness`).
+  `own_roughness`). Two neighbours to check with it:
+  `AURORA_DEMO_GLOSSY_BUMPS=1` with `AURORA_RT_REFLECTIONS=1`, where the
+  mirror images in the bumps are whole, not cut up by blotches (object.wgsl
+  `env_roughness`), and `AURORA_DEMO_TEXANIM=1` over consecutive frames,
+  where a cell of the flipbook is whole from the frame it changes
+  (taa.wgsl `AREA_CHANGE`).
 - **`AURORA_DEMO_SATIN=1`**: ahead of the start position, five strips of
   white PBR metal on the ground, from a roughness of 0.15 (the nearest) to
   0.55, the left half of each with the bump normal map, and to the right a

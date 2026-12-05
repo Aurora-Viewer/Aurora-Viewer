@@ -5995,7 +5995,7 @@ pub fn events() -> Vec<NetEvent> {
             f.color = [0.03, 0.03, 0.035, 1.0];
         }
         add(prim(
-            99760,
+            99770,
             at,
             yaw,
             Vec3::new(0.2, 3.6, 2.2),
@@ -6010,7 +6010,7 @@ pub fn events() -> Vec<NetEvent> {
             f.color = [1.0, 1.0, 1.0, 1.0];
         }
         add(prim(
-            99761,
+            99771,
             at - look * 0.1,
             yaw * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + 1f32.to_radians()),
             Vec3::new(0.15, 0.15, 3.2),
