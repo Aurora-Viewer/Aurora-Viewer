@@ -1582,13 +1582,17 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
   those of `alt` frame for frame; `close`: Alt+click at (x, y) at frame 600, zoom for
   n frames (60 by default), then the camera no longer moves (close-up with a
-  fixed camera, to compare consecutive screenshots); `drift`: the same
+  fixed camera, to compare consecutive screenshots); `swing`: the same
+  close-up, held until frame 3000 for the light to settle, then an orbit of
+  40 frames (frames 3001 to 3040, `dx,dy` mouse pixels a frame, 3 to the
+  left by default): a frame taken during it (3020) is the view in motion,
+  beside the still one before it (2990); `drift`: the same
   close-up, then a very slow orbit (one fiftieth of a mouse pixel per frame)
   until frame 1200; press on our own name plate then drag (steering);
   entering / leaving mouselook (frame 650 shows "Press Esc to return to
@@ -5923,6 +5927,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -14421,6 +14426,7 @@ What the inventory must show with these scenarios:
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
+| `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
@@ -15159,7 +15165,33 @@ What the inventory must show with these scenarios:
   (1.5 m apart) anywhere, so that the coarser ones, whose visibility rays
   are long, light everything: a stress test of those rays (compare its
   `rt gi:` lines with the viewer's); the image is softer
-  than the viewer's. **`AURORA_RT_GI_VIS`** (a diagnosis
+  than the viewer's. The other values show or compare one part, at the
+  viewer's cost or more. `shares`, `sky` and `light` are views in the
+  indirect light's place: where each pixel's read of the probes took its
+  answer (black the first cascade, green a coarser one, blue shut away by
+  hidden probes, red nothing, the open sky's ambient), the sky's share
+  alone, and the traced light alone; `views` takes the three in turn, 6 s
+  each. `skyframes` is a view of the frames each pixel's share of the sky
+  averages: green with its whole history, red with none, blue over a
+  surface taken for one that moved on its own (a floor that turns red or
+  blue while the camera moves has lost its history, and shows grain).
+  `skyprobes` gives the sky's share as the probes alone give it, with no
+  ray of the pixel's own, and `openprobes` does the same for what a
+  pixel's reflection sees of the place (the share of the default
+  reflection probe a shiny face keeps): the images before the pixels' own
+  rays, pale patches the size of a probe's cell under a parked vehicle and
+  the open sky reflected in the floor under it (`AURORA_DEMO_PARKED`).
+  `skyalone` leaves both shares as each pixel's own rays give them, a ray
+  a frame, with none pooled from the pixels of its surface around: bright
+  dots in the deep shadows, where one ray in a hundred sees the sky, and
+  most on a floor the view just uncovered; the viewer's image has none
+  (compare both under `sky`, and their `rt gi:` lines, whose `shares` is
+  the pooling's time). `skyreference` sums 2048 rays of each traced
+  pixel's own for both shares, with none of its neighbours': what the
+  viewer's image comes to with the view still. `skysplit` shows the
+  viewer's on the left half of the screen and that reference on the right:
+  where they differ, the middle of the screen shows a line.
+  **`AURORA_RT_GI_VIS`** (a diagnosis
   too) chooses which probe reads trace their visibility ray: `all`, every
   one; `p1`, those whose depth texel may be wrong (gi_sample.wgsl
   `gi_depth_sure`: a texel of one surface, not nearer than the point,
@@ -15200,6 +15232,61 @@ What the inventory must show with these scenarios:
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
   around the room.
+- **`AURORA_DEMO_PARKED=1`** (or `shell`): 7 m along the start view (use
+  `AURORA_DEMO_POS="80,100"`, open land), a 9 × 12 m slab on the ground
+  and, 0.3 m over it on four wheels, a body 2 m wide, 5 m long and 1.8 m
+  high, seen from its side: a hollow body of thin panels, the sun coming
+  in through its open windows. `solid`: one closed box; `open`: that box
+  without its underside. `,polished` after one of them (`solid,polished`)
+  gives the slab a PBR material of roughness 0.3, or of the one given
+  (`solid,polished=0.45`). `,clearance=<m>` sets the body's height over
+  the slab (0.05 to 1 m, 0.3 by default): at `solid,clearance=0.15` about
+  one ray in a hundred from the floor under its middle sees the sky, the
+  hardest case for the sky's share. `,frame` hangs a chassis under the
+  body (two rails, three cross-members and two axles), for a view from
+  under it whose bars uncover the floor as it moves
+  (`solid,frame,clearance=0.7`, with `AURORA_DEMO_CAMERA=swing`). `,round`
+  makes the wheels cylinders, resting on the slab along a line as a tyre
+  does. With
+  `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`,
+  `AURORA_DEMO_SUN=207,25` and `AURORA_DEMO_CAMERA=close,800,425,50` (the
+  camera low, looking under the body), capture at frame 4000: the slab
+  under the body is evenly dark, with none of the pale patches
+  `AURORA_RT_GI_DIAG=skyprobes` shows there, and stays so while the camera
+  turns (`AURORA_DEMO_TURN`). With `AURORA_RT_GI_DIAG=sky` and the low
+  body, the shadow under it shows no dot and no patch, still or in the
+  frames of a `swing` (compare `skyalone`, which shows them, and
+  `skyreference`, the image to match). The pooling has a test that runs
+  its passes on a GPU:
+  `cargo test --workspace the_shares_pooling -- --ignored`; on Linux,
+  Mesa's software driver runs it with no graphics card and no window
+  (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` before the
+  command). On the polished slab with
+  `AURORA_SSR=0`,
+  the floor under the body reflects what stands over it and the strip of
+  sky seen under its far side, as `AURORA_RT_REFLECTIONS=1` draws it
+  (leave `AURORA_SSR` unset for that one: the traced reflections take the
+  screen-space ones' place), and not the open sky
+  `AURORA_RT_GI_DIAG=openprobes` shows there.
+  `balls` sets no body: three spheres (1.2, 0.8 and 0.5 m across, the
+  first a polished metal, the last a satin one) and a 0.8 m box in a row,
+  each the clearance over the slab. With `balls,polished=0.45,clearance=0.15`,
+  `AURORA_DEMO_SUN=40,70` and `AURORA_DEMO_CAMERA=close,1090,462,44` (the
+  view along the floor), the shade under each is even, with no pale
+  ragged patch in its middle: the floor's reflection of the sky is hidden
+  there as around it (common.wgsl `cone_specular_occlusion`, whose test
+  is `specular_occlusion_does_not_jump_behind_the_bent_normal`; the
+  demo's sky is dim, the patch faint: a bright sky over a dark floor
+  shows it).
+  `slit` sets two thin sheets side by side, the clearance over the slab,
+  with a gap of 4 mm between them across the view (`,gap=<mm>`, 0.5 to
+  100), turned 8 degrees so that the gap's line crosses the screen's rows.
+  With `slit,clearance=1`, `AURORA_DEMO_SUN=40,60`,
+  `AURORA_GRAPHICS_PRESET=deluxe`, `AURORA_SHADOW_SOFTNESS=0.2` and
+  `AURORA_DEMO_CAMERA=close,800,460,30`, the sun draws through the gap a
+  line thinner than a pixel across the sheets' shade: a test scene for
+  such a line, which the traced shadows draw in dashes today (lit where it
+  passes a pixel's centre, from which each pixel's sun ray starts).
 - **`AURORA_SOFT_SHADOWS=0|1|alt`**: the soft sun shadows (Preferences ›
   Graphics › Soft shadows, experimental; `soft_shadows.rs`) for this
   launch, without changing the saved setting: `0` off, `1` on, `alt` off and
@@ -15771,6 +15858,10 @@ What the inventory must show with these scenarios:
   as shapes with hard edges all over it (faint under the demo's default
   sky, a classic one), and with `AURORA_DEMO_DEBUG=ao` as a chequer of
   two greys with a dark line between them.
+  With the ray-traced indirect light (`AURORA_RT_SHADOWS=1`,
+  `AURORA_RT_GI=1`) the layered sphere takes the sky's share of the skin
+  under it, each pixel's own rays' (rt_gi.wgsl `gi_sky_pixel`): the
+  patches must not show there either.
 - **`AURORA_DEMO_SOFT_BLEND=1`**: a set against a wall 2 m along the start
   view and 3 m to its left (`AURORA_DEMO_POS`): a glass desk top (face
   alpha 0.72, a texture whose alpha wanders around 0.7 with the grain of a
