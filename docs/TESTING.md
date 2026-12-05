@@ -18370,9 +18370,11 @@ What the inventory must show with these scenarios:
   ratio and added to the scene's glow (check with
   `AURORA_DEMO_GLOW_LAYERS=1` or `shell`, `AURORA_DEBUG_GLOW=1`: the same
   glow as `AURORA_OIT=0`). The method is made the first frame it is on and
-  not before (the log's `oit stochastic: made` and `pipelines for <n>
-  sample(s) made in <ms>` lines: the first frame with it on pays them once);
-  off, nothing of it exists and the scene module does not hold its shaders.
+  not before (the log's `oit stochastic: made` line), its pipelines on a
+  worker thread (`making the pipelines for <n> sample(s) on a worker`, then
+  `pipelines for <n> sample(s) made in <ms> on a worker`): until then the
+  frames draw the blended faces in the sorted order and keep coming (no
+  `has not finished a frame` line, no stall notice); off, nothing of it exists and the scene module does not hold its shaders.
   A face that gives a value that is not a finite number (a NaN alpha, an
   infinite light) costs its own pixel at most: the resolve counts such a
   sample for nothing (an infinite one for the most the target holds), and
