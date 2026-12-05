@@ -803,6 +803,11 @@ pub struct World {
     omnifilter_urls: Vec<String>,
     pub anti_spam: anti_spam::Registry,
     pub teleporting: bool,
+    /// Teleports ended by their arrival (LLViewerParcelMgr's teleport
+    /// finished callback), counted for what follows them: the world map
+    /// centres on the agent (LLFloaterWorldMap::onTeleportFinished). A
+    /// teleport begun and ended in the same frame still counts.
+    pub teleports_finished: u64,
     /// A teleport began or moved on since the app last asked
     /// (`teleport_moved`, `take_teleport_began`).
     teleport_began: bool,
@@ -1348,6 +1353,7 @@ impl World {
             demo_outfit_region: false,
             avatar_lib,
             teleporting: false,
+            teleports_finished: 0,
             teleport_began: false,
             tp_show_progress: false,
             tp_progress: 0.0,
@@ -3915,6 +3921,7 @@ impl World {
                 // (LLViewerParcelMgr's teleport finished callback)
                 if self.teleporting {
                     self.teleport_access_ended(true);
+                    self.teleports_finished += 1;
                 }
                 if self.teleporting || !self.arrived_once {
                     let at = std::time::SystemTime::now()
@@ -8184,6 +8191,7 @@ mod motion_tests {
         }
         // a local teleport and its arrival handled before the next frame
         world.teleporting = false;
+        let finished = world.teleports_finished;
         world.apply(NetEvent::TeleportLocal { flying: false });
         world.apply(NetEvent::AgentMovementComplete {
             handle,
@@ -8192,6 +8200,14 @@ mod motion_tests {
         });
         assert!(!world.teleporting, "arrived");
         assert!(world.take_teleport_began(), "start and arrival in one frame");
+        assert_eq!(world.teleports_finished, finished + 1, "the arrival ends one teleport");
+        // an arrival with no teleport (a border crossing) ends none
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: me.position + Vec3::new(12.0, 6.0, 0.0),
+            look_at: Vec3::X,
+        });
+        assert_eq!(world.teleports_finished, finished + 1, "no teleport, nothing finished");
     }
 
     /// Frozen through a teleport, the new region's report of our avatar

@@ -25110,6 +25110,13 @@ impl ApplicationHandler for App {
                         self.world.map.track_avatar(crate::demo::DEMO_FRIEND, "Nova ♪");
                     } else if word == "legacy" {
                         self.worldmap_ui.demo_style = Some(crate::settings::WorldMapStyle::Legacy);
+                    } else if let Some(scale) = word.strip_prefix("scale:").and_then(|s| s.parse::<f32>().ok()) {
+                        // the map's zoom for this launch, the setting untouched
+                        self.worldmap_ui.demo_scale = Some(scale);
+                    } else if word == "keep-place" {
+                        // the map keeps its place after a teleport
+                        // (with AURORA_DEMO_TP), the setting untouched
+                        self.worldmap_ui.demo_keep_place = true;
                     } else if word == "show-on-map" {
                         self.world.map.show_location(256000.0 + 128.0, 256256.0 + 128.0, 25.0);
                     } else if word == "minimized" {
