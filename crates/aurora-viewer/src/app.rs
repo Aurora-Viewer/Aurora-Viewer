@@ -8057,7 +8057,13 @@ impl App {
             // motion starts from)
             self.receive_event(ev, self.director_render_stamp(sent));
             if folder_reply {
-                self.acknowledge_inventory_snapshots();
+                let items = self.world.inventory.take_accepted_snapshot_items();
+                if !items.is_empty() {
+                    self.net.send(NetCommand::InventoryItemsKnown {
+                        items,
+                        owner: self.world.agent_id,
+                    });
+                }
             }
             let now = Instant::now();
             self.net_profile.event_applied(sent, now);
@@ -8068,19 +8074,6 @@ impl App {
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
                 break;
             }
-        }
-        if self.world.apply_inventory_reply_slice() {
-            self.acknowledge_inventory_snapshots();
-        }
-    }
-
-    fn acknowledge_inventory_snapshots(&mut self) {
-        let items = self.world.inventory.take_accepted_snapshot_items();
-        if !items.is_empty() {
-            self.net.send(NetCommand::InventoryItemsKnown {
-                items,
-                owner: self.world.agent_id,
-            });
         }
     }
 
