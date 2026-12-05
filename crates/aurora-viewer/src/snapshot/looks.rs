@@ -490,6 +490,26 @@ pub fn resolve_stack(stack: &[Layer], settings: &Settings, luts: &mut LutLibrary
         .collect()
 }
 
+/// The photo mode's filters shortcut, on each layer's own switch: every
+/// layer off, `kept` remembering which were drawn; pressed again with all
+/// off, those back (every layer when nothing was kept or the stack changed).
+///
+///   [on, off, on] → [off, off, off] → [on, off, on]
+pub fn toggle_all(stack: &mut [Layer], kept: &mut Option<Vec<bool>>) {
+    if stack.iter().any(|l| l.on) {
+        *kept = Some(stack.iter().map(|l| l.on).collect());
+        for layer in stack.iter_mut() {
+            layer.on = false;
+        }
+        return;
+    }
+
+    let restored = kept.take().filter(|k| k.len() == stack.len());
+    for (i, layer) in stack.iter_mut().enumerate() {
+        layer.on = restored.as_ref().is_none_or(|k| k[i]);
+    }
+}
+
 /// The looks of a frame; `focus`: the focus distance of the depth
 /// operations (the photo's depth of field), None for the scene at the
 /// middle of the photo. None without a layer.
@@ -547,6 +567,43 @@ pub fn world_stack(look: &WorldLook, pointed: Option<Option<&str>>, replace: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stack(on: &[bool]) -> Vec<Layer> {
+        on.iter().map(|&on| Layer { on, ..Layer::new("warm") }).collect()
+    }
+
+    fn drawn(stack: &[Layer]) -> Vec<bool> {
+        stack.iter().map(|l| l.on).collect()
+    }
+
+    #[test]
+    fn the_filters_shortcut_turns_every_layer_off_then_the_same_ones_back() {
+        let mut layers = stack(&[true, false, true]);
+        let mut kept = None;
+
+        toggle_all(&mut layers, &mut kept);
+        assert_eq!(drawn(&layers), [false, false, false]);
+
+        toggle_all(&mut layers, &mut kept);
+        assert_eq!(drawn(&layers), [true, false, true]);
+        assert!(kept.is_none());
+    }
+
+    #[test]
+    fn the_filters_shortcut_turns_all_on_when_nothing_matches_what_it_kept() {
+        let mut kept = None;
+        let mut layers = stack(&[false, false]);
+        toggle_all(&mut layers, &mut kept);
+        assert_eq!(drawn(&layers), [true, true], "all off by hand: all back");
+
+        toggle_all(&mut layers, &mut kept);
+        layers.push(Layer {
+            on: false,
+            ..Layer::new("cool")
+        });
+        toggle_all(&mut layers, &mut kept);
+        assert_eq!(drawn(&layers), [true, true, true], "a layer added meanwhile");
+    }
 
     /// The photo window's 360° format keeps the colour looks and greys the
     /// others (the classification itself is tested for every look in
