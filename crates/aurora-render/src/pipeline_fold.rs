@@ -35,7 +35,8 @@
 //! none, the probes. `AURORA_PIPELINE_FOLD_MORE` chooses the groups, or
 //! alternates them with the first folding alone ([`More`]). Three switches
 //! stay uniforms: folded, each was measured to slow `blend once` down
-//! (common.wgsl, above `MORE_MODES`).
+//! (common.wgsl, above `MORE_MODES`). One group folds nothing and keeps
+//! code instead ([`more::LOCAL_KEPT`]), in `blend once` alone.
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
@@ -127,31 +128,54 @@ pub(super) mod more {
     pub const MIRROR: u32 = 32;
     /// The probes' set: `probe_set.enabled`.
     pub const PROBES: u32 = 64;
-    pub const ALL: u32 = 127;
+    /// No switch: where the scene's shaders are compiled without the ray
+    /// tracer's path (common.wgsl `TRACE_PATH` false), the folded `blend
+    /// once` keeps `local_traced`'s test of its uniform, never set then, and
+    /// the code it guards. Without them the pass is slower (common.wgsl
+    /// `MORE_LOCAL_KEPT`); the set's other pipelines, slower with them,
+    /// never take it ([`super::Switches::elsewhere`]).
+    pub const LOCAL_KEPT: u32 = 128;
+    pub const ALL: u32 = 255;
 }
 
 /// `AURORA_PIPELINE_FOLD_MORE`: the groups of [`more`] that are folded.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct More {
     groups: u32,
-    /// `alt`: none of them on the seconds [`Mode::Alternate`] draws generic,
-    /// to measure them against the first folding in one session.
+    /// `alt`: [`Self::base`] alone on the seconds [`Mode::Alternate`] draws
+    /// generic, to measure the groups against it in one session.
     alternate: bool,
+    /// The groups of the other half of an alternation: none, the first
+    /// folding alone, unless `alt:<mask>:<base>` names some.
+    base: u32,
 }
 
 impl More {
-    /// `off`, a mask of groups in hexadecimal, `alt`, or `alt:` and a mask.
+    /// `off`, a mask of groups in hexadecimal, `alt`, `alt:` and a mask, or
+    /// `alt:`, a mask, `:` and the mask of the other half.
     fn parse(value: Option<&str>) -> Self {
         let value = value.map_or("", str::trim);
-        let (alternate, mask) = match value.strip_prefix("alt") {
+        let (alternate, masks) = match value.strip_prefix("alt") {
             Some(rest) => (true, rest.strip_prefix(':').unwrap_or(rest)),
             None => (false, value),
         };
-        let groups = match mask {
-            "off" => 0,
-            mask => u32::from_str_radix(mask.trim_start_matches("0x"), 16).map_or(more::ALL, |m| m & more::ALL),
+        let (mask, base) = match masks.split_once(':') {
+            Some((mask, base)) if alternate => (mask, Self::mask(base, 0)),
+            _ => (masks, 0),
         };
-        Self { groups, alternate }
+        Self {
+            groups: Self::mask(mask, more::ALL),
+            alternate,
+            base,
+        }
+    }
+
+    /// The groups `text` names, `unread` for one that is not a mask.
+    fn mask(text: &str, unread: u32) -> u32 {
+        match text {
+            "off" => 0,
+            text => u32::from_str_radix(text.trim_start_matches("0x"), 16).map_or(unread, |m| m & more::ALL),
+        }
     }
 
     fn from_env() -> Self {
@@ -161,7 +185,7 @@ impl More {
 
     /// The groups a frame drawn at `now` folds.
     fn groups(self, now: SystemTime) -> u32 {
-        if self.alternate && even_five(now) { 0 } else { self.groups }
+        if self.alternate && even_five(now) { self.base } else { self.groups }
     }
 }
 
@@ -329,6 +353,15 @@ impl Switches {
         );
         constants
     }
+
+    /// These switches for the set's pipelines that are not a `blend once`:
+    /// without [`more::LOCAL_KEPT`], which they are slower with.
+    fn elsewhere(self) -> Self {
+        Self {
+            more: self.more & !more::LOCAL_KEPT,
+            ..self
+        }
+    }
 }
 
 /// The pipelines that are folded, in the order of a [`Set`]'s making.
@@ -346,6 +379,13 @@ pub(super) enum Slot {
 }
 
 const SLOTS: usize = 9;
+
+impl Slot {
+    /// Whether the pipeline at place `n` of a set is a `blend once`.
+    fn blends(n: usize) -> bool {
+        n >= Self::BlendOnce as usize
+    }
+}
 
 /// How a generic pipeline was described, to make it again folded.
 struct Source {
@@ -403,12 +443,15 @@ pub(super) struct Set {
 /// On a worker: the set of `switches`, or none when the device refused one
 /// of its pipelines.
 fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], switches: Switches) -> Option<Set> {
-    let constants = switches.constants();
+    let blend = switches.constants();
+    let elsewhere = switches.elsewhere().constants();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
         let batch = pipeline_batch::Batch::default();
-        let slots = sources
-            .each_ref()
-            .map(|s| batch.add_folded(&s.module, &s.layout, &s.desc, &constants));
+        let slots = std::array::from_fn::<_, SLOTS, _>(|n| {
+            let s = &sources[n];
+            let constants = if Slot::blends(n) { &blend } else { &elsewhere };
+            batch.add_folded(&s.module, &s.layout, &s.desc, constants)
+        });
         let mut done = batch.run(device);
         slots.resolve(&mut done)
     });
@@ -771,15 +814,75 @@ mod tests {
         assert!(!More::parse(Some("3")).alternate && More::parse(Some("3")).groups(at(10)) == 3);
         // the alternation: the first folding alone on the seconds
         // `AURORA_PIPELINE_FOLD=alt` draws generic
-        for (text, groups) in [("alt", more::ALL), ("alt:22", 0x22), ("alt:off", 0)] {
+        for (text, groups, base) in [
+            ("alt", more::ALL, 0),
+            ("alt:22", 0x22, 0),
+            ("alt:off", 0, 0),
+            // against other groups than none: the code kept, all else folded
+            ("alt:ff:7f", more::ALL, more::ALL & !more::LOCAL_KEPT),
+            ("alt:c0:0x40", more::LOCAL_KEPT | more::PROBES, more::PROBES),
+            ("alt:3:what", 3, 0),
+        ] {
             let asked = More::parse(Some(text));
             assert!(asked.alternate, "{text}");
-            assert!((10..15).all(|s| asked.groups(at(s)) == 0), "{text}");
+            assert!((10..15).all(|s| asked.groups(at(s)) == base), "{text}");
             assert!((15..20).all(|s| asked.groups(at(s)) == groups), "{text}");
         }
-        // every group has constants, and no constant is of a group unknown
+        // (a second mask is of an alternation only)
+        assert_eq!(More::parse(Some("3:1")), More::parse(Some("what")));
+        // every group but the one that folds nothing has constants, and no
+        // constant is of a group unknown
         let named = EXTRA.iter().fold(0, |all, (_, group, _)| all | group);
-        assert_eq!(named, more::ALL);
+        assert_eq!(named, more::ALL & !more::LOCAL_KEPT);
+    }
+
+    #[test]
+    fn the_local_traced_test_is_kept_in_blend_once_alone() {
+        let all = Switches::of(&words(), more::ALL).expect("folds");
+        assert_eq!(all.more, more::ALL);
+        let more_of = |s: Switches| s.constants().iter().find(|(name, _)| *name == "FOLD_MORE").map(|(_, v)| *v);
+        assert_eq!(more_of(all), Some(f64::from(more::ALL)));
+        // the other pipelines of the set: every folded value, without it
+        let elsewhere = all.elsewhere();
+        assert_eq!(more_of(elsewhere), Some(f64::from(more::ALL & !more::LOCAL_KEPT)));
+        assert_eq!(elsewhere, Switches::of(&words(), more::ALL & !more::LOCAL_KEPT).expect("folds"));
+        let rest = |s: Switches| {
+            s.constants()
+                .into_iter()
+                .filter(|(name, _)| *name != "FOLD_MORE")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rest(elsewhere), rest(all));
+        // a set asked without it is one set for all its pipelines
+        let without = Switches::of(&words(), more::ALL & !more::LOCAL_KEPT).expect("folds");
+        assert_eq!(without.elsewhere(), without);
+        // and it is another set than with it
+        assert_ne!(without, all);
+        let places = [
+            (Slot::Sky, false),
+            (Slot::Terrain, false),
+            (Slot::TerrainPbr, false),
+            (Slot::Opaque, false),
+            (Slot::Opaque2s, false),
+            (Slot::Mask, false),
+            (Slot::Mask2s, false),
+            (Slot::BlendOnce, true),
+            (Slot::BlendOnce2s, true),
+        ];
+        assert_eq!(places.len(), SLOTS);
+        for (slot, blends) in places {
+            assert_eq!(Slot::blends(slot as usize), blends, "{slot:?}");
+        }
+        // the shader's side: the test reads its uniform with the path
+        // compiled out only where the group is given
+        let common = include_str!("shaders/common.wgsl");
+        assert!(common.contains("const MORE_LOCAL_KEPT: u32 = 128u;"));
+        assert!(
+            common.contains(
+                "return (TRACE_PATH || (FOLD_MORE & MORE_LOCAL_KEPT) != 0u) && (frame_light_mode_z_uniform() & LOCAL_TRACED) != 0u"
+            )
+        );
+        assert_eq!(common.matches("MORE_LOCAL_KEPT) != 0u").count(), 1);
     }
 
     #[test]
