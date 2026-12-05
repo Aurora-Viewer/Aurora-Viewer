@@ -251,6 +251,9 @@ pub struct View {
     /// A live line of ours was appended since the last sync. The end is
     /// followed on the next real frame, once no menu holds the view (#5590).
     own_send: bool,
+    /// The top visible row and its offset from the viewport before jumping to latest.
+    reading_position: Option<(u64, f32)>,
+    return_to_reading: bool,
     /// Visible row positions relative to the viewport's top, for holding
     /// the selected message when an older New marker moves away.
     positions: Vec<(u64, f32)>,
@@ -509,11 +512,35 @@ impl View {
         }
         if self.own_send {
             self.own_send = false;
+            self.remember_reading_position();
             self.resume_following = true;
             true
         } else {
             false
         }
+    }
+
+    pub(super) fn remember_reading_position(&mut self) {
+        if self.below > 1.0 {
+            self.reading_position = self.positions.first().copied();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn visible_positions(&self) -> &[(u64, f32)] {
+        &self.positions
+    }
+
+    pub(super) fn can_return_to_reading(&self) -> bool {
+        self.below <= 1.0 && self.reading_position.is_some()
+    }
+
+    pub(super) fn return_to_reading(&mut self) {
+        self.return_to_reading = true;
+    }
+
+    fn row_for_seq(&self, first: u64, seq: u64) -> Option<usize> {
+        self.rows.binary_search_by_key(&seq, |r| first + r.line as u64).ok()
     }
 
     fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
@@ -577,6 +604,10 @@ impl View {
         }
         if layout_changed {
             let same_lines = self.token == s.clock.token;
+            if !same_lines {
+                self.reading_position = None;
+                self.return_to_reading = false;
+            }
             let old = std::mem::take(&mut self.heights);
             self.estimates = if same_lines {
                 old.into_iter().map(|(k, (h, _))| (k, h)).collect()
@@ -659,6 +690,9 @@ impl View {
             y += h;
         }
         self.total = y;
+        if self.reading_position.is_some_and(|(seq, _)| self.row_for_seq(first, seq).is_none()) {
+            self.reading_position = None;
+        }
         // forget the lines the bound dropped
         if self.heights.len() > self.rows.len() * 2 + 64 {
             self.heights.retain(|&seq, _| seq >= first);
@@ -744,7 +778,14 @@ impl View {
             || (self.paused.is_none()
                 && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| (viewport.top() - t).abs() < 0.5)));
         let target = self.scroll_to.take().filter(|&t| t < self.rows.len());
-        let anchored = at_end && target.is_none();
+        let restored = if !ui.is_sizing_pass() && self.paused.is_none() && std::mem::take(&mut self.return_to_reading) {
+            self.reading_position
+                .take()
+                .and_then(|(seq, offset)| self.row_for_seq(first, seq).map(|row| (row, offset)))
+        } else {
+            None
+        };
+        let anchored = at_end && target.is_none() && restored.is_none();
 
         // ---- heights that must be exact before anything is placed: the
         // rows in sight (laid out this frame anyway) and, around a row to
@@ -779,7 +820,7 @@ impl View {
                     }
                 }
             };
-            let around = match target {
+            let around = match target.or(restored.map(|(row, _)| row)) {
                 Some(t) => {
                     let y = self.rows[t].y;
                     let reach = viewport.height();
@@ -851,7 +892,7 @@ impl View {
         // Moving the New marker or measuring an earlier row must not move
         // the menu's target. Keep a surviving visible row at its old screen
         // position; never retain the transcript itself after eviction.
-        let correction = self
+        let pause_correction = self
             .paused
             .as_ref()
             .and_then(|p| p.anchor)
@@ -862,6 +903,9 @@ impl View {
                     .map(|r| r.y + lift - y - viewport.top())
             })
             .unwrap_or(shift_above);
+        let correction = restored.map_or(pause_correction, |(row, offset)| {
+            (self.rows[row].y + lift - offset).clamp(0.0, height - viewport.height()) - viewport.top()
+        });
         // (not a window's sizing pass: it scrolls an area of its own, at its
         // top)
         if !ui.is_sizing_pass() {
