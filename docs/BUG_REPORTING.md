@@ -60,7 +60,7 @@ default, to its own server; here a report is a public issue in the
 tester's name, hence Ask.
 
 Each crash session folder also holds `public-report.md`: what an automatic
-crash report would publish (version, commit, crash kind, system, GPU, the
+crash report would publish (version, commit, crash kind, system, CPU, GPU, the
 stack as `module+0xoffset` with the modules' PDB identities, the panic
 location inside the sources, recognised warning categories). It never
 contains raw addresses, panic messages, paths or log lines; the

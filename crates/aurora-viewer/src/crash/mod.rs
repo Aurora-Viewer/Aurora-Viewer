@@ -68,6 +68,10 @@ pub struct Record {
     pub demo: bool,
     #[serde(default)]
     pub os: String,
+    /// The processor and its logical processors (`system_info::cpu_text`),
+    /// empty in a record from before it was kept.
+    #[serde(default)]
+    pub cpu: String,
     /// The Preferences choice of the session that crashed.
     #[serde(default)]
     pub crash_reports: crate::settings::CrashReports,
@@ -243,6 +247,7 @@ fn start_inner() -> anyhow::Result<()> {
             sysinfo::System::kernel_version().unwrap_or_default(),
             std::env::consts::ARCH
         ),
+        cpu: crate::system_info::cpu_now(),
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
@@ -987,6 +992,7 @@ mod tests {
             log_path: dir.join("viewer.log"),
             demo: true,
             os: String::new(),
+            cpu: String::new(),
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();
@@ -1129,6 +1135,7 @@ mod tests {
             log_path: dir.join("viewer.log"),
             demo: true,
             os: String::new(),
+            cpu: String::new(),
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();

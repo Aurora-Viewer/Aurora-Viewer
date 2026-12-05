@@ -50,7 +50,7 @@ impl Machine {
                 System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into()),
                 std::env::consts::ARCH
             ),
-            cpu: system.cpus().first().map_or("unknown", |c| c.brand().trim()).to_owned(),
+            cpu: brand(&system).unwrap_or("unknown").to_owned(),
             threads: system.cpus().len(),
             memory_mb: system.total_memory() / MIB,
             viewer_mb,
@@ -68,6 +68,31 @@ impl Machine {
 }
 
 const MIB: u64 = 1024 * 1024;
+
+/// The CPU's brand as the system names it, if it does.
+fn brand(system: &sysinfo::System) -> Option<&str> {
+    system.cpus().first().map(|c| c.brand().trim()).filter(|b| !b.is_empty())
+}
+
+/// The processor for the crash report's CPU row, read at the start: only
+/// the list of processors, not their load (on Windows the load counters
+/// are the slow part of sysinfo).
+pub fn cpu_now() -> String {
+    use sysinfo::{CpuRefreshKind, RefreshKind, System};
+    let system = System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
+    cpu_text(brand(&system), system.cpus().len())
+}
+
+/// "Intel(R) Core(TM) i9-14900KF (32 threads)"; empty when the system
+/// names no processor.
+fn cpu_text(brand: Option<&str>, threads: usize) -> String {
+    match (brand, threads) {
+        (Some(brand), 0) => brand.to_owned(),
+        (Some(brand), threads) => format!("{brand} ({threads} threads)"),
+        (None, 0) => String::new(),
+        (None, threads) => format!("unknown ({threads} threads)"),
+    }
+}
 
 /// The system as the login names it (`aurora_net::login::Platform`): the
 /// Windows build, the macOS product version or the Linux kernel release.
@@ -136,6 +161,17 @@ mod tests {
         assert_eq!(m.memory_text(), "32768 MB (viewer: 1204 MB)");
         m.viewer_mb = None;
         assert_eq!(m.memory_text(), "32768 MB");
+    }
+
+    #[test]
+    fn the_cpu_text_names_the_brand_and_its_threads() {
+        assert_eq!(
+            cpu_text(Some("AMD Ryzen 9 7950X3D 16-Core Processor"), 32),
+            "AMD Ryzen 9 7950X3D 16-Core Processor (32 threads)"
+        );
+        assert_eq!(cpu_text(Some("Apple M3 Pro"), 0), "Apple M3 Pro");
+        assert_eq!(cpu_text(None, 8), "unknown (8 threads)");
+        assert_eq!(cpu_text(None, 0), "");
     }
 
     #[test]
