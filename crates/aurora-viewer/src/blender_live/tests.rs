@@ -951,6 +951,21 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
     assert!(positions(&out, "Test garment").is_empty());
     assert_eq!(positions(&out, "Other garment").len(), 1);
     live.view.query.clear();
+    // sorted by name, whatever order the plug-in sent them in
+    let out = frame(&mut live, true, vec![]);
+    assert!(
+        positions(&out, "Other garment")[0].y < positions(&out, "Test garment")[0].y,
+        "the list is sorted by name"
+    );
+    // both are rigged: Static shows none, and says so; Rigged shows both
+    live.view.show = super::ui::Show::Static;
+    let out = frame(&mut live, true, vec![]);
+    assert!(positions(&out, "Test garment").is_empty() && positions(&out, "Other garment").is_empty());
+    assert_eq!(positions(&out, aurora_i18n::tr!("livemesh-no-match")).len(), 1);
+    live.view.show = super::ui::Show::Rigged;
+    let out = frame(&mut live, true, vec![]);
+    assert_eq!(positions(&out, "Test garment").len(), 1);
+    live.view.show = super::ui::Show::All;
     live.view.sheet = false;
     let out = frame(&mut live, true, vec![]);
     assert!(
@@ -1032,7 +1047,11 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
         success.y < first_installation.y,
         "completion must stay above a long installation list"
     );
-    let objects_tab = positions(&out, aurora_i18n::tr!("blender-live-objects"))[0];
+    // (the summary's count of objects says "Objects" too, above the tab)
+    let objects_tab = *positions(&out, aurora_i18n::tr!("blender-live-objects"))
+        .iter()
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the Objects tab");
     press(&mut frame, &mut live, true, objects_tab);
     assert_eq!(live.tab, Tab::Objects);
     // (Remove meshes cleared the selection) hiding another object keeps it
@@ -1776,8 +1795,10 @@ fn blender_live_change_times_follow_each_source() {
     assert_eq!(live.changed[&ids[0]], first[0], "the untouched object keeps its time");
     assert_ne!(live.changed[&ids[1]].0, first[1].0, "the edited object has a new digest");
     assert!(live.changed[&ids[1]].1 > first[1].1, "and a new time");
+    live.view.query = "garment".into();
     live.stop();
     assert!(live.changed.is_empty() && live.received_at.is_none(), "Stop forgets the times");
+    assert!(live.view.query.is_empty(), "and the search, which named this preview's objects");
 }
 
 /// A texture repaint or a material change refreshes the card (its thumbnail

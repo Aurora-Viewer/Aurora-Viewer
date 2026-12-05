@@ -540,6 +540,8 @@ impl Live {
         self.changed.clear();
         self.thumbnails.clear();
         self.quick_look = None;
+        // a search names objects of this preview: the next one starts clear
+        self.view.query.clear();
         self.undo = None;
         self.undo_requested = false;
         self.start_requested = false;

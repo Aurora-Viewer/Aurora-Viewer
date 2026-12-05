@@ -706,7 +706,11 @@ fn quick_look(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol
     let Some(model) = live.thumbnails.get(source.id) else {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
-        sweep(ui, p, rect, live.still);
+        // the light only while its picture is on its way: an object with
+        // none to come keeps an empty view, without repainting
+        if live.thumbnails.updating(source.id) {
+            sweep(ui, p, rect, live.still);
+        }
         return;
     };
     // the colours follow the theme; the camera is the user's

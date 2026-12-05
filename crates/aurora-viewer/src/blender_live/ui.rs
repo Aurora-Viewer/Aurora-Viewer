@@ -25,9 +25,13 @@ use aurora_i18n::UiUpper;
 use egui::{RichText, Sense, Stroke, Vec2};
 
 pub(super) use objects::ListView;
+#[cfg(test)]
+pub(super) use objects::Show;
 
 const SIZE: Vec2 = Vec2::new(420.0, 760.0);
 const MIN_SIZE: Vec2 = Vec2::new(360.0, 380.0);
+/// The body's height from which the summary card shows its counts.
+const ROOMY: f32 = 520.0;
 
 impl Tab {
     pub(super) const ALL: [Tab; 3] = [Tab::Objects, Tab::Avatar, Tab::Setup];
@@ -73,7 +77,9 @@ pub(super) fn show(live: &mut Live, ctx: &egui::Context, p: &Palette, can_upload
         let (mut body, footer) = widgets::above_footer(ui);
         {
             let ui = &mut body;
-            start = summary(live, ui, p);
+            // a short window keeps its room for the list: the counts go
+            let roomy = ui.available_height() >= ROOMY;
+            start = summary(live, ui, p, roomy);
             undo_toast(live, ui, p);
             tabs(live, ui, p);
             if live.tab == Tab::Objects {
@@ -130,10 +136,10 @@ fn shown_counts(live: &Live) -> (usize, usize) {
     (objects, prims)
 }
 
-/// The summary card: the link, what it shows, and the one button that stops
-/// or starts the preview; then the errors. True when Enable preview was
-/// clicked.
-fn summary(live: &mut Live, ui: &mut egui::Ui, p: &Palette) -> bool {
+/// The summary card: the link, what it shows (in a `roomy` window), and the
+/// one button that stops or starts the preview; then the errors. True when
+/// Enable preview was clicked.
+fn summary(live: &mut Live, ui: &mut egui::Ui, p: &Palette, roomy: bool) -> bool {
     let mut start = false;
     let connected = connected(live);
     let program = program(live);
@@ -219,7 +225,9 @@ fn summary(live: &mut Live, ui: &mut egui::Ui, p: &Palette) -> bool {
                 });
             });
         });
-        if connected && live.snapshot.is_some() {
+        // the counts of what the preview shows, kept after a disconnection
+        // as the preview is
+        if roomy && live.snapshot.is_some() {
             let (objects, prims) = shown_counts(live);
             figures(
                 ui,
