@@ -345,7 +345,7 @@ async fn post_appearance_request(http: &reqwest::Client, request: appearance_que
             .send()
             .await?;
         let status = resp.status();
-        let bytes = resp.bytes().await.ok();
+        let bytes = crate::http_body::read(resp, crate::http_body::SMALL_REPLY).await.ok();
         Ok::<_, reqwest::Error>((status, bytes.and_then(|b| aurora_llsd::from_xml(&b).ok())))
     };
     match tokio::time::timeout(APPEARANCE_REQUEST_TIMEOUT, exchange).await {
@@ -1320,7 +1320,7 @@ impl Session<'_> {
         tokio::spawn(async move {
             match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = resp.bytes().await
+                    if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
                         && let Ok(v) = aurora_llsd::from_xml(&bytes)
                     {
                         // coroRequestEnvironment: an answer without "environment" is ignored
@@ -2353,8 +2353,7 @@ impl Session<'_> {
                             let url = format!("{}/{id}", url.trim_end_matches('/'));
                             match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                                 Ok(resp) if resp.status().is_success() => {
-                                    if let Ok(v) = resp
-                                        .bytes()
+                                    if let Ok(v) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
                                         .await
                                         .map_err(|_| ())
                                         .and_then(|b| aurora_llsd::from_xml(&b).map_err(|_| ()))
@@ -3507,7 +3506,11 @@ impl Session<'_> {
                                 .filter_map(|p| p.trim().strip_prefix("max-age="))
                                 .find_map(|v| v.trim().parse::<u64>().ok())
                         });
-                        match resp.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                        match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                        {
                             Some(v) if v.is_map() => {
                                 let names = v["agents"]
                                     .as_array()
@@ -4349,7 +4352,10 @@ impl Session<'_> {
                 let result = http.get(&url).header("Accept", "application/llsd+xml").send().await;
                 let reply = match result {
                     Ok(resp) if resp.status().is_success() => {
-                        let doc = resp.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok());
+                        let doc = crate::http_body::read(resp, crate::http_body::SMALL_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok());
                         match doc {
                             Some(d) if d.has("version") => Ok(d["version"].as_i32()),
                             _ => Err("malformed response".to_string()),

@@ -325,22 +325,21 @@ impl BuildTool {
                 .is_some_and(|root| root.update_flags & crate::ui::context::flags::OBJECT_MODIFY != 0)
     }
 
-    /// LLPanelVolume::getState (indra/newview/llpanelvolume.cpp): "Animated
-    /// Mesh" needs one selected linkset (getRootObjectCount, however many prims
-    /// it has), its root as the primary object, a mesh, and modify rights
-    /// that are not pathfinding-enforced. The other Features need one prim.
+    /// LLPanelVolume::getState (indra/newview/llpanelvolume.cpp): the
+    /// Animated Mesh flag lives on the root volume of one selected linkset.
+    /// A plain prim can be that root. Other Features operate on the selected prim.
     /// ⬜ Not yet: the Legacy Viewer's triangle limit (canBeAnimatedObject) and
     /// worn animesh count (canAttachMoreAnimatedObjects).
-    pub fn animated_mesh_editable(&self, world: &World) -> bool {
-        let Some(idx) = self.selection.first().and_then(|key| world.objects.index_of(key)) else {
-            return false;
-        };
-        let Some(o) = world.objects.get(idx) else { return false };
-        o.parent_id == 0
-            && o.volume.is_mesh()
-            && self.roots(world).len() == 1
-            && self.can_modify(world, idx)
-            && !super::linking::permanent(world, idx)
+    pub fn animated_mesh_root(&self, world: &World) -> Option<(usize, u32, bool)> {
+        let roots = self.roots(world);
+        let &[root] = roots.as_slice() else { return None };
+        let object = world.objects.get(root)?;
+        if object.pcode != aurora_prim::params::LL_PCODE_VOLUME {
+            return None;
+        }
+        // Keep the existing restriction on worn roots until their count is checked.
+        let editable = object.parent_id == 0 && self.can_modify(world, root) && !super::linking::permanent(world, root);
+        Some((root, object.extra.extended_mesh_flags.unwrap_or_default(), editable))
     }
 
     fn by_region(world: &World, idxs: &[usize]) -> HashMap<RegionHandle, Vec<u32>> {
@@ -697,11 +696,17 @@ impl BuildTool {
         }
     }
 
-    /// Name / description of the property targets (ObjectName / ObjectDescription).
+    /// Name / description (ObjectName / ObjectDescription).
     /// Port of `LLSelectMgr::selectionSetObjectName` and `selectionSetObjectDescription`
-    /// (`indra/newview/llselectmgr.cpp`, originally LGPL 2.1): send selected roots per region.
+    /// (`indra/newview/llselectmgr.cpp`, originally LGPL 2.1). With Edit Linked
+    /// Parts, every selected prim is renamed. Otherwise the property targets,
+    /// the roots, are sent per region. Permissions stay on `prop_targets`.
     pub fn set_name(&mut self, world: &World, name: &str, description: bool) {
-        let targets = self.prop_targets(world);
+        let targets = if self.selection_linked {
+            self.sel_prims(world)
+        } else {
+            self.prop_targets(world)
+        };
         let mut name_targets = Vec::new();
         let mut description_targets = Vec::new();
         for idx in targets {

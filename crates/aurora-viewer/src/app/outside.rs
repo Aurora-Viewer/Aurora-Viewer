@@ -19,6 +19,14 @@ pub(super) enum Went {
 }
 
 impl App {
+    pub(super) fn apply_window_modifiers(&mut self, modifiers: winit::keyboard::ModifiersState) {
+        self.super_held = modifiers.super_key();
+        self.shift = modifiers.shift_key();
+        self.ctrl = modifiers.control_key();
+        self.alt = modifiers.alt_key();
+        self.command = cfg!(target_os = "macos") && self.super_held;
+    }
+
     /// The viewer is in front: one of its windows has the focus, its own
     /// or one outside (`outside::in_front`).
     pub(super) fn in_front(&self) -> bool {
@@ -476,7 +484,7 @@ fn opens_at(
 /// own does, unless the viewer's own window has the focus already: what
 /// is held there is its own.
 fn went_on(event: &WindowEvent, own_focused: bool) -> Went {
-    if matches!(event, WindowEvent::Focused(false)) && own_focused {
+    if own_focused && matches!(event, WindowEvent::Focused(false) | WindowEvent::ModifiersChanged(_)) {
         Went::Outside
     } else {
         Went::On
@@ -537,9 +545,9 @@ mod tests {
         assert_eq!(went_on(&lost, false), Went::On);
         // to the viewer's own window, which has it already
         assert_eq!(went_on(&lost, true), Went::Outside);
-        // the modifiers are the viewer's whichever window has the focus
+        // A detached window cannot clear the main window's active modifiers.
         let modifiers = WindowEvent::ModifiersChanged(winit::event::Modifiers::default());
-        assert_eq!(went_on(&modifiers, true), Went::On);
+        assert_eq!(went_on(&modifiers, true), Went::Outside);
         assert_eq!(went_on(&modifiers, false), Went::On);
     }
 }

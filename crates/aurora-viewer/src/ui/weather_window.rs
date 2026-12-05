@@ -356,7 +356,7 @@ fn chips(ui: &mut egui::Ui, p: &Palette, w: &WeatherSettings) {
                 ui,
                 p,
                 "sparkles-filled",
-                aurora_top(w.aurora_colours),
+                aurora_top(p, w.aurora_colours),
                 aurora_i18n::tr!("ui-weather-northern-lights"),
             );
         }
@@ -1088,17 +1088,21 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     });
 }
 
-/// The aurora's colour at its foot (green in all three).
-fn aurora_foot() -> egui::Color32 {
-    egui::Color32::from_rgb(0x34, 0xD3, 0x7A) // theme-guard: content — the aurora's own green
+/// The aurora's colour at its foot: green, teal in the brand's colours.
+fn aurora_foot(p: &Palette, colours: AuroraColours) -> egui::Color32 {
+    match colours {
+        AuroraColours::Aurora => p.teal,
+        _ => egui::Color32::from_rgb(0x34, 0xD3, 0x7A), // theme-guard: content — the aurora's own green
+    }
 }
 
 /// The aurora's colour toward its top.
-fn aurora_top(colours: AuroraColours) -> egui::Color32 {
+fn aurora_top(p: &Palette, colours: AuroraColours) -> egui::Color32 {
     match colours {
         AuroraColours::Green => egui::Color32::from_rgb(0x9C, 0xF5, 0xC2), // theme-guard: content — the aurora's pale green top
         AuroraColours::Violet => egui::Color32::from_rgb(0xA7, 0x8B, 0xFA), // theme-guard: content — the aurora's violet top
         AuroraColours::Red => egui::Color32::from_rgb(0xF8, 0x71, 0x71),   // theme-guard: content — the aurora's red top
+        AuroraColours::Aurora => p.violet,
     }
 }
 
@@ -1165,18 +1169,18 @@ fn northern_lights_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings)
                 ui.horizontal(|ui| {
                     let gap = ui.spacing().item_spacing.x;
                     let names = colour_names();
-                    let options = [(names[0], true), (names[1], true), (names[2], true)];
+                    let options = names.map(|n| (n, true));
                     let width = ui.available_width() - widgets::segmented_size(ui, &options).x - gap;
                     label(
                         ui,
                         p,
                         aurora_i18n::tr!("ui-weather-northern-lights-colours"),
-                        aurora_i18n::tr!("ui-weather-northern-lights-colours-tip"),
+                        aurora_i18n::tr!("ui-weather-northern-lights-colours-choice-tip"),
                         width,
                     );
                     let mut i = usize::from(w.aurora_colours.index());
                     if widgets::segmented(ui, p, &mut i, &options) {
-                        w.aurora_colours = AuroraColours::ALL[i.min(2)];
+                        w.aurora_colours = AuroraColours::ALL.get(i).copied().unwrap_or_default();
                     }
                 });
                 ui.horizontal(|ui| {
@@ -1223,7 +1227,7 @@ fn aurora_preview(ui: &mut egui::Ui, p: &Palette, w: &WeatherSettings) {
     let band_h = 34.0;
     let foot = ground - 4.0 - w.aurora_height * (rect.height() - band_h - 22.0);
     let strength = 0.25 + 0.75 * w.aurora_intensity;
-    let (low, high) = (aurora_foot(), aurora_top(w.aurora_colours));
+    let (low, high) = (aurora_foot(p, w.aurora_colours), aurora_top(p, w.aurora_colours));
     // drawn again one width aside, so that it wraps round the edges
     for shift in [-rect.width(), 0.0, rect.width()] {
         let cx = center_x + shift;

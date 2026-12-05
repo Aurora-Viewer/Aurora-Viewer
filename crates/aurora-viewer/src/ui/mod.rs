@@ -34,6 +34,7 @@ pub mod avatar_render_settings;
 pub mod avatar_welcome;
 pub mod backdrop;
 pub mod balance_gains;
+pub mod bar_scale;
 pub mod bars;
 pub mod bidi;
 pub mod blacklist;

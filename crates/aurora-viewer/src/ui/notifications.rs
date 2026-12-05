@@ -1182,7 +1182,11 @@ pub fn show(
         let clicked_out = ctx.input(|i| i.pointer.any_pressed())
             && ctx.pointer_interact_pos().is_some_and(|pos| {
                 !area.response.rect.contains(pos)
-                    && !egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)).contains(pos)
+                    // the bell where it is drawn (on the screen, at the bars' scale)
+                    && !nui
+                        .bell
+                        .unwrap_or_else(|| egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)))
+                        .contains(pos)
             });
         if clicked_out {
             nui.open = false;

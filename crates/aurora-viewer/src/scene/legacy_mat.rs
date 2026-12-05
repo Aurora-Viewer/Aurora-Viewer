@@ -540,7 +540,9 @@ async fn fetch(http: &reqwest::Client, req: &Request) -> Result<Vec<(Uuid, Legac
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| e.without_url().to_string())?;
+    let bytes = aurora_net::http_body::read(resp, aurora_net::http_body::CAPABILITY_REPLY)
+        .await
+        .map_err(|e| e.to_string())?;
     let llsd = aurora_llsd::from_xml(&bytes).map_err(|e| e.to_string())?;
     Ok(parse_response(&llsd))
 }
