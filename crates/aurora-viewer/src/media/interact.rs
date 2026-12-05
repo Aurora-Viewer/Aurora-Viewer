@@ -173,16 +173,29 @@ impl MediaManager {
             let Some(faces) = self.cpu_faces(world, scene, idx) else {
                 continue;
             };
-            // A face at alpha 0 is not a media hit. LLVOVolume::
-            // lineSegmentIntersect still picks one when the prim shows the
-            // special cursor (specialHoverCursor: physics, a touch script,
-            // a click action), and LLToolPie::handleMediaClick then uses
-            // only that picked face. This walk tests every media face
-            // itself, so treating the special cursor as "shown" lets a
-            // hidden media face in front of a touchable screen take the
-            // left click (#5483). The click falls through to the object's
-            // Touch. Build mode still reaches the hidden face.
-            let shown = |fi: usize| self.build_mode || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0);
+            // A face at alpha 0 is not a media hit, except on a HUD click.
+            // On a left press Firestorm picks alpha-0 faces through the
+            // transparent pick (LLToolPie::handleMouseDown, lltoolpie.cpp:125),
+            // with or without the special cursor, and
+            // LLToolPie::handleMediaClick gives the click to the hidden
+            // face's page whenever that pick finds the face. A HUD click keeps
+            // that: `picked` is the object the pick found, and its hidden face
+            // still counts on a prim with the special cursor
+            // (specialHoverCursor: physics, a touch script, a click action;
+            // #2967).
+            // The world search is different. It tests every media face along
+            // the ray, with a 0.15 m depth allowance below, where Firestorm
+            // looks only at the one face its pick found. So a hidden media
+            // face just behind the screen, or in front of it where the pick
+            // priority would skip it, took the click (#5483). Skipping a
+            // hidden face in the world, even when the pick finds it, is a
+            // deliberate difference: an invisible page cannot be used. The
+            // depth allowance is why the search needs the rule. Build mode
+            // still reaches the hidden face.
+            let special_cursor = crate::interaction::special_hover_cursor(o);
+            let shown = |fi: usize| {
+                self.build_mode || (picked.is_some() && special_cursor) || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0)
+            };
             let tris = faces.iter().enumerate().filter_map(|(fi, f)| {
                 let f = f.as_ref()?;
                 (with_media.get(fi).copied().unwrap_or(false) && shown(fi)).then_some(FaceTris {
@@ -604,26 +617,9 @@ mod tests {
             })
         );
 
-        // A touch script keeps the hidden face as the object under the
-        // cursor, and it used to make that face a media click too. It does
-        // not (#5483): the hidden page lets the left click through, so the
-        // object's own Touch handles it.
+        // A touch script makes the transparent front face a deliberate clicker.
         world.objects.get_mut(front).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
-        let (idx, point, ray) = scene.hud_click_pick(&world, cursor).unwrap();
-        assert_eq!(idx, front, "the touch script keeps the hidden face pickable");
-        let distance = (point - ray.0).dot(ray.1);
-        assert!(!media.on_click(
-            &world,
-            &scene,
-            ray,
-            Some(distance),
-            &MediaSettings::default(),
-            Modifiers::default(),
-            true,
-            Some(idx),
-            &HashMap::new(),
-        ));
-        assert!(media.focus.is_none(), "a miss leaves the page");
+        assert_eq!(press(&mut media, &world, &scene), front);
     }
 
     /// A HUD resized on this screen only (the HUD key + wheel): a click on
@@ -705,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_media_face_at_alpha_zero_lets_the_click_through_even_when_its_prim_is_touchable() {
+    fn a_media_face_at_alpha_zero_lets_the_world_click_through_even_when_its_prim_is_touchable() {
         let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
         let mut world = World::new(library.clone());
         for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
@@ -773,9 +769,17 @@ mod tests {
         // a web HUD's collapsed panel: hidden in front of its root button
         set_alpha(&mut world, 0.0);
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
-        // a touch script does not make the hidden face a media hit (#5483)
+        // a touch script does not make the hidden face a media hit in the
+        // world search (#5483)...
         world.objects.get_mut(idx).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
+        // ...but a click whose own pick found the object (a HUD's) still gives
+        // it the page, as before (#2967)
+        assert!(
+            media
+                .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, Some(idx))
+                .is_some()
+        );
         // build mode still selects it, and a visible face still does
         media.build_mode = true;
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_some());
