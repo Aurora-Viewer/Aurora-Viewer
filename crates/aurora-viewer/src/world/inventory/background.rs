@@ -32,7 +32,7 @@ use super::{FetchState, Inventory};
 use aurora_net::inventory::ais::{FetchError, FetchFailure, MAX_FOLDER_DEPTH};
 use aurora_net::{NetCommand, inventory::FolderContents};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use uuid::Uuid;
 
 /// PoolSizeAIS (20) less the request it keeps for the user's own actions.
