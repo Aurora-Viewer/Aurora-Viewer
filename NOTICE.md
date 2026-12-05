@@ -39,6 +39,12 @@ contributors translated it from C++ to Rust and changed it, from October 2026
 on. The date and the author of every change to a file are in the project's
 Git history (<https://github.com/Aurora-Viewer/Aurora-Viewer>).
 
+The interface texts of `crates/aurora-i18n/locales/` that follow those viewers
+take their wording, in English and in its translations, from the same
+sources' `skins/default/xui/` files (Copyright © Linden Research, Inc. and The
+Phoenix Firestorm Project, Inc.; those files carry no notice of their own and
+fall under the sources' LICENSE, LGPL 2.1). Each catalogue says so at its top.
+
 As permitted by section 3 of the LGPL 2.1, the copy of that code included in
 this program is distributed under the GNU General Public License, version 3 or
 any later version. The original code remains available under the LGPL 2.1 from
