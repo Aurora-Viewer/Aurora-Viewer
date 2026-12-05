@@ -5037,6 +5037,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SATIN=1\|room` | Satin PBR metal from a roughness of 0.15 to 0.55 and a frame of thin dark bars (blurred ray-traced reflections); `room`: inside the closed room of `AURORA_DEMO_PROBE_ROOM` |
 | `AURORA_DEMO_PBR_EMISSIVE=1\|sided` | Emissive PBR spheres or transparent single-/double-sided faces |
 | `AURORA_DEMO_RT_WALK=1` | Our avatar, heavy and in a hat, walks: its ray-traced shadow follows it |
+| `AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]` | Our avatar puts on dense rigged pieces one after the other, as a heavy avatar loads: the ray tracer's levels made anew for it |
 | `AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]` | Ray tracing turned on at these frames, as Preferences would: no long frame |
 | `AURORA_DEMO_PBR_MIXED=1` | One cube with white PBR metal on every face but 4, which keeps a red legacy texture (#4467) |
 | `AURORA_DEMO_BOUNCE=1` | A white floor and box between a red and a green wall (GTAO's indirect light) |
@@ -5448,6 +5449,35 @@ both open states and the selection count. Capture at frame 620.
   hat took the frame's budget and the same run said 239 of them, 5.33 m.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
   skeleton (`… left waiting at most, … m behind at most`).
+- **`AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]`**: with
+  `AURORA_DEMO_ANIMESH=1`, `AURORA_DEMO_ANIMESH_TRIS=315000` and the ray
+  tracing on (`AURORA_GRAPHICS_PRESET=deluxe`, `AURORA_RT_SHADOWS=1`,
+  `AURORA_RT_LIGHTS=1`, `AURORA_RT_GI=1`), from frame 700 our avatar, the
+  nearest skeleton to the camera, puts on `pieces` copies of the rigged
+  demo mesh (12 by default, about 315,000 triangles each), one every
+  `frames` frames (8 by default), as a heavy avatar's pieces arrive one
+  after the other on the grid (a dense fur bodysuit, then its tail…).
+  240 frames after the last one the log says `demo rt dress: 12 pieces put
+  on, one every 8 frames; the ray tracer made 1 avatar levels anew from
+  the first one on, 3.79 million triangles built from scratch`: each level
+  made anew is an allocation and a build from scratch on the render
+  thread. With `AURORA_RT_SETTLE=0` (each new face set has its level at
+  once, as before) the same run made 12 levels, 24.68 million triangles.
+  Before the avatar's replaced levels were held for a few frames
+  (rt_shadows.rs `Poser::retired`), that run lost the GPU device at its
+  second piece, three runs in three (`GPU device lost … a fault in the work
+  of that frame`): watch for that line. With `AURORA_PROFILE=1`, the
+  `rt shadows: a slow build` lines give each slow frame's levels, and the
+  `rt shadows memory` lines what the skeletons' levels asked of video
+  memory (sizes from the driver): 14 levels and 1,278 MB made with
+  `AURORA_RT_SETTLE=0`, 3 and 196 MB without, and up to 160 MB of build
+  scratch a frame either way (wgpu allocates it at each build). The log
+  line `demo rt dress: the first piece is put on` marks the start.
+  - Near the memory budget (`AURORA_VRAM_FILL_MB=8000` on a 16 GB card,
+    below), `AURORA_RT_SETTLE=0` stalled like the grid in one run of five
+    (2 to 5 frames a second for about 8 s, builds of 200 to 560 ms on the
+    GPU, submits of up to 371 ms), this branch in none of seven; whether a
+    run stalls depends on what the other programs on the card hold.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -14351,6 +14381,7 @@ What the inventory must show with these scenarios:
 | `AURORA_CHAT_TEXT_SIZE=<size>` | Chat text size for this launch, without changing the Preferences |
 | `AURORA_TEXTURE_BUDGET_MB=<n>` | Forces the texture memory budget |
 | `AURORA_VRAM_BUDGET_MB=<n>` | The driver's video memory budget taken as n MB, a smaller card on a large one |
+| `AURORA_VRAM_FILL_MB=<n>` | n MB of video memory taken for real and kept resident, a large card near its budget |
 | `AURORA_MAPPABLE_MB=<n>` | The video memory the CPU can map taken as n MB, a card with no Resizable BAR on one that has it |
 | `AURORA_TEXTURE_SIZING=screen` | Textures sized by their object's diameter on screen times the repeats, as before the Legacy Viewer's sizing |
 | `AURORA_TEXTURE_SLOTS=<n>` | Size of the texture table, to test a full one |
@@ -14404,6 +14435,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
+| `AURORA_RT_SETTLE=0` | An avatar's new faces have their traced level at once instead of once they settle, as before, to measure the difference; the picture once settled is the same |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
@@ -14706,6 +14738,24 @@ What the inventory must show with these scenarios:
     (`AURORA_DEMO_PERF=monitor-memory`) shows the budget in the warning
     colour and the overview the warning "Video memory over the driver's
     budget".
+- **`AURORA_VRAM_FILL_MB=<n>`**: the renderer takes n MB of video memory
+  in buffers of 256 MB (`aurora-render/src/vram_fill.rs`) and uses each of
+  them every frame, so that the driver must keep them resident: a large
+  card plays one near its budget, which `AURORA_VRAM_BUDGET_MB` does not
+  (the driver still has room there). The log says `vram fill: … MB of video
+  memory taken`; a buffer the memory refuses ends the fill. Some stalls
+  only happen there: Windows then moves memory in and out at each large
+  allocation, and a submit waits for it (`off_cpu: r_submit` of the
+  `AURORA_PROFILE=1` summary).
+  - Choose n so that the `GPU memory budget` lines stay under the budget
+    (`… MB used` below `… MB given out`): over it, everything slows down,
+    whatever the scene. On a 16 GB card with the dress demo below, 8000 is
+    near the budget; 10000 and more go over. Other programs on the card
+    (another viewer, a browser) count too.
+  - With `AURORA_DEMO_RT_DRESS` and `AURORA_RT_SETTLE=0`, 8000 on a 16 GB
+    card reproduces the ray tracer's stall of the grid (a few seconds at 2
+    to 10 frames a second, submits of hundreds of milliseconds); see that
+    variable.
 - **`AURORA_TEXTURE_SLOTS=<n>`**: the texture table holds n textures
   instead of 262,144 (`aurora-render/src/textures.rs`; the `renderer ready:`
   line of the log gives its size). Each texture known to the streamer holds
@@ -15151,7 +15201,12 @@ What the inventory must show with these scenarios:
   (the faces posed, the levels built and the trace on the GPU, the faces
   placed, and the render thread's time), `rt lights:`, `rt gi:`,
   `gi probes:` (the probes' rays and their update) and `rt reflections:`
-  (each pass's GPU time).
+  (each pass's GPU time), and `rt shadows: a slow build, … ms` for a
+  frame whose levels took the GPU more than 8 ms to build (four a second
+  at most), with what that frame built: the placed faces' new levels and
+  their triangles, the merged cells, whether the scene's top level was
+  built, the skeletons' levels built and how many of them were made anew,
+  and whether the arena had just grown.
 - **`AURORA_DEMO_NEON_ROOM=1`**: a closed room on the open patch at
   (100, 100), 9 × 7 × 3.4 m, its floor a metre over the ground on a
   foundation: a 3 m doorway in its south wall lets the sky in (the demo is
