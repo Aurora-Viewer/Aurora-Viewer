@@ -16477,7 +16477,7 @@ parts, against the scene without weather. `--scenes` picks some,
   stays tiny.
 - `off_cpu:`: on the same principle, the steps of both threads that spent
   at least 1 ms **off the processor** in a frame (elapsed time minus the
-  thread's CPU time, Windows and Linux), the longest first. A slow step
+  thread's CPU time, Windows, Linux and macOS), the longest first. A slow step
   listed there waited instead of working: a lock (the heap while the
   background tasks allocate, for example), or a core taken by another
   thread when the machine is loaded. The steps that hand work to the pool
@@ -16800,8 +16800,11 @@ tens of thousands of objects), the threads listed by a thread of their own.
   the geometry arena and `geometry_used_mb` what is used of it. On Linux
   `working_set` is the resident memory (`VmRSS`), `peak` its high-water
   mark (`VmHWM`) and `private` the anonymous memory, resident or swapped
-  out (`RssAnon` + `VmSwap`).
-- `cpu summary` (Windows and Linux), written by the `aurora-probe` thread:
+  out (`RssAnon` + `VmSwap`). On macOS `working_set` is the resident
+  memory, `peak` its high-water mark and `private` the physical footprint
+  (`phys_footprint`, Activity Monitor's Memory column: resident or
+  compressed).
+- `cpu summary` (Windows, Linux and macOS), written by the `aurora-probe` thread:
   the process's CPU time as a share of one core and of all the cores,
   `machine=` how busy all the cores were (every process: another program
   loading the PC shows there), then each group of threads as a share of
