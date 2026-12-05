@@ -14444,6 +14444,7 @@ What the inventory must show with these scenarios:
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
@@ -15686,6 +15687,23 @@ What the inventory must show with these scenarios:
   `off` while the seconds of the clock, divided by five, are even: nothing
   may change on screen, and with `AURORA_PROFILE=1` the `g_ssao` of the
   `perf summary` lines goes up and down with them. Main view only.
+- **`AURORA_READ_SKIP=off|alt`**: by default a face leaves out two kinds
+  of reads whose result it does not use (`read_skip` in `common.wgsl`).
+  The maps it does not have: a face without a normal, a specular (or
+  metallic-roughness) or an emissive map holds the reserved slot of that
+  map, a texture of one texel, white or the flat normal; its fragments
+  take that texel without reading it, and the normal is not turned by a
+  flat map (`eval_material_base` in `object.wgsl`). The reflection it does
+  not show (`shade_pbr`, the lighting under a sky with a probe ambiance):
+  a legacy face has none, so the sky along the reflected ray and that
+  ray's occlusion are not looked up for it; a PBR face under a reflection
+  probe takes the probe's, and the sky along the ray is worked out only
+  where no reflection probe reaches. The image is the same; the time shows
+  in every pass that shades faces, most where blended faces are stacked
+  (`g_transparent`, #5563). `off`: everything is read, as before. `alt`:
+  five seconds each, `off` while the seconds of the clock, divided by
+  five, are even: nothing may change on screen. Main view only: the
+  reflections and the probes' captures always take the shortcuts.
 - **`AURORA_PIPELINE_FOLD=off|alt`**: what a frame turns on or off (the
   ambient occlusion in use, the contact and soft shadows, the probes'
   walk, the traced passes, the water's reflection...) reaches the scene's

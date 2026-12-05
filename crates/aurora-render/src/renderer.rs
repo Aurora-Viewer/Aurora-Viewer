@@ -13278,6 +13278,20 @@ impl Backend {
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x1000;
         }
+        // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
+        // specular and emissive maps they do not have, and work out the
+        // sky's reflection they do not show (#5563), as before, or five
+        // seconds in ten: the image must not change, only its cost
+        // (common.wgsl READ_SKIP_OFF, read_skip)
+        static READ_SKIP: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let read_skip = *READ_SKIP.get_or_init(|| match std::env::var("AURORA_READ_SKIP").as_deref().map(str::trim) {
+            Ok("off") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        if light_skip_off_now(read_skip, std::time::SystemTime::now()) {
+            main.light_sets.mode[3] |= 0x2000;
+        }
         // AURORA_PROBE_FACE=exact|alt: the main view's surfaces find their
         // probes from their own position, as before (the grain of a wall on
         // the face of a box probe), or one second in two (common.wgsl

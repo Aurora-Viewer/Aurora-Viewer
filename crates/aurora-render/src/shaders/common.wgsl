@@ -1914,6 +1914,10 @@ const LIGHT_SKIP_OFF: u32 = 0x800u;
 // blended face, as before (AURORA_DEPTH_FACE_CULL=off, to compare;
 // object.wgsl `depth_contact_none`)
 const DEPTH_FACE_CULL_OFF: u32 = 0x1000u;
+// frame.light_mode.w, main view only: a face reads the maps it does not
+// have and works out the sky's reflection it does not show, as before
+// (AURORA_READ_SKIP=off, to compare; `read_skip`)
+const READ_SKIP_OFF: u32 = 0x2000u;
 // frame.light_mode.z: normal maps on a unit, orthogonal tangent frame as the
 // Legacy Viewer's per-vertex tangents (AURORA_TANGENTS, perturb_normal)
 const TANGENT_UNIT: u32 = 0x800u;
@@ -2811,6 +2815,16 @@ fn light_skip() -> bool {
     return (frame_light_mode_w() & LIGHT_SKIP_OFF) == 0u;
 }
 
+// Whether a face leaves out the reads whose result it does not use: the
+// normal, specular and emissive maps it does not have, which are the one
+// texel of their reserved texture (object.wgsl `eval_material_base`), and
+// the sky's reflection where a legacy face has none or a reflection probe
+// gives the place's (`shade_pbr`). The image is the same either way; like
+// `light_skip`, the time shows where blended faces are stacked (#5563).
+fn read_skip() -> bool {
+    return (frame_light_mode_w() & READ_SKIP_OFF) == 0u;
+}
+
 fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: vec3<f32>, v: vec3<f32>,
              world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, legacy: bool) -> vec3<f32> {
     let roughness = clamp(roughness_in, 0.04, 1.0);
@@ -2879,10 +2893,23 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: 
                    frame.sky_zenith.rgb, clamp(up * 2.0 - 1.0, 0.0, 1.0));
     var amb = hemi;
     let r = reflect(-v, n);
-    var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness);
-    // with GTAO, the occlusion of the reflected ray instead of the ambient one
-    let spec_ao = specular_occlusion(frag, r, roughness, ao);
-    var occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * roughness) * spec_ao;
+    // The reflection is worked out where it shows (`read_skip`): a legacy
+    // face returns before its own, so neither the sky along `r` nor the
+    // reflected ray's occlusion is looked up for it; and the sky along `r`
+    // waits for the probes, which give the place's reflection instead
+    // wherever a reflection probe reaches.
+    let lazy = read_skip();
+    var env = hemi;
+    var spec_ao = ao;
+    var occl = 0.0;
+    if (!(lazy && legacy)) {
+        // with GTAO, the occlusion of the reflected ray instead of the ambient one
+        spec_ao = specular_occlusion(frag, r, roughness, ao);
+    }
+    if (!lazy) {
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness);
+        occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * roughness) * spec_ao;
+    }
     // the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky as the ambient does
     var env_of_sky = true;
@@ -2900,6 +2927,10 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: 
             occl = spec_ao;
             env_of_sky = false;
         }
+    }
+    if (lazy && !legacy && env_of_sky) {
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness);
+        occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * roughness) * spec_ao;
     }
     let sky = screen_sky(frag);
     if (env_of_sky) {
