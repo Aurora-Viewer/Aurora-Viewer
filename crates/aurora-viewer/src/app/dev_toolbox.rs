@@ -52,7 +52,13 @@ pub(super) struct Toolbox {
     /// Bumped with every result, so the preview is composed again only when
     /// something it shows changed.
     generation: u64,
-    preview_key: Option<(&'static str, u64, bool, bool, bool)>,
+    preview_key: Option<(&'static str, u64, bool, bool, bool, u64)>,
+    /// Every resident a copy may name, with the live values, so that the
+    /// target line and the preview share one list; `residents_revision`
+    /// changes when it does, and the preview is composed again then (a
+    /// name the cache learns after a result was built).
+    residents: Vec<Resident>,
+    residents_revision: u64,
     /// AURORA_DEMO_TOOLBOX="target:tool": the tool pressed once the world shows.
     pub(super) demo_press: Option<&'static str>,
 }
@@ -130,6 +136,11 @@ impl App {
             && self.frame_count >= 600
             && let Some(id) = self.toolbox.demo_press.take()
         {
+            // AURORA_DEMO_TOOLBOX=<target>:J3: a warning names a friend who
+            // is not in the scene, for the copy to hide
+            if id == "J3" {
+                self.demo_toolbox_warning();
+            }
             self.press_tool(id, renderer);
             // AURORA_DEMO_TOOLBOX=0:J9: its text in the log, for the demo check
             if id == "J9"
@@ -167,6 +178,26 @@ impl App {
         for action in actions {
             self.toolbox_action(action, renderer);
         }
+    }
+
+    /// AURORA_DEMO_TOOLBOX=<target>:J3: one warning names a friend who is
+    /// not in the scene, so that the capture shows the anonymiser hiding a
+    /// resident only the session's stores know.
+    fn demo_toolbox_warning(&self) {
+        let Some(friend) = self
+            .world
+            .social
+            .friends
+            .iter()
+            .find(|f| self.world.objects.index_of_uuid(&f.id).is_none())
+        else {
+            return;
+        };
+        log::warn!(
+            "demo: friend {} ({}) is not in this region",
+            self.world.social.name_of(&friend.id),
+            friend.id
+        );
     }
 
     fn toolbox_action(&mut self, action: Action, renderer: &Renderer) {
@@ -495,6 +526,7 @@ impl App {
             self.dev_toolbox.hide_names,
             self.dev_toolbox.with_system,
             self.toolbox.waiting == Some(id),
+            self.toolbox.residents_revision,
         );
         if self.toolbox.preview_key == Some(key) {
             return;
@@ -537,35 +569,28 @@ impl App {
         }
         // the header names the build: only what follows is anonymised
         if self.dev_toolbox.hide_names {
-            rest = anonymize::anonymize(&rest, &self.residents(), Some(self.world.agent_id));
+            rest = anonymize::anonymize(&rest, &self.toolbox.residents, Some(self.world.agent_id));
         }
         text.push_str(&rest);
         self.toolbox.view.preview = Some(text);
     }
 
-    /// The residents a copy may name: the avatars in the scene and us.
+    /// The residents a copy may name: every one the session knows, from
+    /// `anonymize::known_residents`.
     pub(super) fn residents(&self) -> Vec<Resident> {
-        let mut out = Vec::new();
-        for (_, o) in self.world.objects.avatars() {
-            let mut names = Vec::new();
-            if let Some(n) = self.world.social.avatar_names.get(&o.full_id) {
-                names.push(format!("{} ({})", n.display_name, n.username));
-                names.push(n.display_name.clone());
-                names.push(n.username.clone());
-                names.push(format!("{} {}", n.legacy_first, n.legacy_last));
-            }
-            names.push(self.world.social.name_of(&o.full_id));
-            if let Some(legacy) = o.display_name() {
-                names.push(legacy);
-            }
-            names.retain(|n| n.trim().chars().count() >= 3 && n != "…");
-            out.push(Resident { id: o.full_id, names });
-        }
-        out
+        anonymize::known_residents(&self.world)
     }
 
     /// The window's live values, the target line and the last warnings.
     fn refresh_toolbox_view(&mut self, renderer: &Renderer) {
+        // The residents a copy may name, built with the live values: the
+        // target line and the preview share this list, and a name learned
+        // later composes the preview again.
+        let residents = anonymize::known_residents(&self.world);
+        if residents != self.toolbox.residents {
+            self.toolbox.residents = residents;
+            self.toolbox.residents_revision = self.toolbox.residents_revision.wrapping_add(1);
+        }
         let ids: Vec<&'static str> = tools::all().filter(|t| t.kind == Kind::Toggle).map(|t| t.id).collect();
         let on = ids.into_iter().filter(|id| self.toggle_on(id)).collect();
         let mut live: HashMap<&'static str, String> = HashMap::new();
@@ -634,7 +659,7 @@ impl App {
             .collect();
         let target = self.target_text();
         self.toolbox.view.target_text = if self.dev_toolbox.hide_names {
-            anonymize::anonymize(&target, &self.residents(), Some(self.world.agent_id))
+            anonymize::anonymize(&target, &self.toolbox.residents, Some(self.world.agent_id))
         } else {
             target
         };
