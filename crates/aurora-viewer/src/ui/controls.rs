@@ -253,7 +253,8 @@ pub enum ControlAction {
     Preset(CameraPreset),
     /// The orbit joystick's centre (LLJoystickCameraRotate::resetJoystickCamera).
     ResetOrbit,
-    /// Every camera setting back, like Preferences › Camera.
+    /// The view back (LLFloaterCamera's "reset_view"): the camera behind
+    /// the avatar in the Rear view, its other settings kept.
     ResetCamera,
     Zoom(f32),
     RollBy(f32),
@@ -626,7 +627,7 @@ impl ControlsUi {
             if mouselook.clicked() {
                 out.actions.push(ControlAction::Mouselook);
             }
-            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera")) {
+            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera-view")) {
                 out.actions.push(ControlAction::ResetCamera);
             }
         });
@@ -1435,8 +1436,9 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         if widgets::icon_toggle(ui, p, "eye-filled", aurora_i18n::tr!("common-mouselook"), view.mouselook) {
             out.actions.push(ControlAction::Mouselook);
         }
-        if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-view"), true) {
-            out.actions.push(ControlAction::ResetOrbit);
+        // reset_view of floater_camera.xml (LLFloaterCamera::onClickCameraItem)
+        if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-camera-view"), true) {
+            out.actions.push(ControlAction::ResetCamera);
         }
     });
     sticks(ui, p, view, out, ui.available_width());
@@ -1469,7 +1471,7 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         if widgets::icon_button(ui, p, "device-floppy-filled", aurora_i18n::tr!("controls-shot-save-tip"), true) {
             naming.start();
         }
-        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera"), true) {
+        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera-view"), true) {
             out.actions.push(ControlAction::ResetCamera);
         }
     });
@@ -1508,8 +1510,9 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     if small_button(ui, p, mouselook, "eye-filled", &look, view.mouselook).clicked() {
         out.actions.push(ControlAction::Mouselook);
     }
-    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-view"), false).clicked() {
-        out.actions.push(ControlAction::ResetOrbit);
+    // reset_view of floater_fs_camera_small.xml
+    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-camera-view"), false).clicked() {
+        out.actions.push(ControlAction::ResetCamera);
     }
     let orbit = joystick(ui, p, at.sticks.orbit, "rotate-360", aurora_i18n::tr!("controls-orbit-tip"));
     if orbit.center {
@@ -3282,7 +3285,7 @@ mod tests {
         assert_eq!(click(&mut time, at.views[3]), vec![ControlAction::Preset(CameraPreset::Shoulder)]);
         assert_eq!(click(&mut time, at.tools[0]), vec![ControlAction::ObjectView]);
         assert_eq!(click(&mut time, at.tools[1]), vec![ControlAction::Mouselook]);
-        assert_eq!(click(&mut time, at.tools[2]), vec![ControlAction::ResetOrbit]);
+        assert_eq!(click(&mut time, at.tools[2]), vec![ControlAction::ResetCamera]);
     }
 
     #[test]

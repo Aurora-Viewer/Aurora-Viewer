@@ -1345,6 +1345,29 @@ impl Camera {
         self.set_camera_pos_and_focus(center + dir * distance.max(0.1), center, object, s);
     }
 
+    /// The gamepad's reset view for the views the camera resets alone
+    /// (`App::reset_gamepad_view`, also the Controls window's reset view in
+    /// the headset, #4725): the headset's avatar view brings its pan back on
+    /// the avatar, which would otherwise keep the view displaced
+    /// (`update_vr`); a flycam, the headset's or the joystick's
+    /// (`joystick_flycam`), levels its orientation and keeps flying. False
+    /// for the other views, which the app resets itself.
+    pub fn reset_gamepad_camera_view(&mut self, agent: &mut AgentState, s: &CameraSettings, joystick_flycam: bool) -> bool {
+        match self.vr_mode {
+            Some(VrView::Avatar) => {
+                self.vr_reset_avatar_view(agent, s);
+                true
+            }
+            _ if self.vr_mode == Some(VrView::Flycam) || joystick_flycam => {
+                if let Some(cam) = self.flycam.as_mut() {
+                    cam.reset_orientation();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// "Reset the camera" of the preferences: the view goes back with the
     /// settings. What a shortcut left on the follow camera (orbit, pitch,
     /// zoom, field-of-view zoom) is dropped without turning the avatar, then
@@ -7588,6 +7611,63 @@ mod tests {
                 previous = Some(position);
             }
         }
+    }
+
+    /// #4725 review: the gamepad's reset view, which the Controls window's
+    /// reset view runs in the headset, clears a pan of the headset's avatar
+    /// view, as its old orbit reset did.
+    #[test]
+    fn the_gamepad_reset_view_clears_the_headset_avatar_pan() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Avatar, &mut world.agent, &settings, 0.0);
+        camera.gamepad_pan(glam::Vec2::new(0.6, 0.4), &mut world.agent, &settings);
+        assert!(camera.avatar_pan_offset.length() > 0.5);
+        assert!(camera.gamepad_pan_active);
+        assert!(camera.reset_gamepad_camera_view(&mut world.agent, &settings, false));
+        assert_eq!(camera.avatar_pan_offset, Vec3::ZERO);
+        assert!(!camera.gamepad_pan_active);
+        assert!(camera.third_person(), "the headset keeps its avatar view");
+        assert_eq!(camera.vr_mode, Some(VrView::Avatar));
+    }
+
+    /// #4725 review: a flycam, the headset's or the joystick's, is levelled
+    /// by the reset view and keeps flying (the gamepad still moves it).
+    #[test]
+    fn the_gamepad_reset_view_levels_a_flycam_and_keeps_it() {
+        let settings = CameraSettings::default();
+        let level = |camera: &Camera| {
+            let cam = camera.flycam.expect("still flying");
+            assert!(cam.forward().z.abs() < 1e-4, "levelled: {:?}", cam.forward());
+        };
+        // the headset's flycam
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Flycam, &mut world.agent, &settings, 0.0);
+        let cam = camera.flycam.as_mut().expect("VR flycam");
+        cam.rotation = Quat::from_rotation_y(-0.5) * cam.rotation;
+        let position = cam.position;
+        assert!(camera.reset_gamepad_camera_view(&mut world.agent, &settings, false));
+        level(&camera);
+        assert_eq!(camera.flycam.map(|cam| cam.position), Some(position));
+        assert_eq!(camera.vr_mode, Some(VrView::Flycam));
+        // the joystick's flycam on the desktop
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.start_flycam(&settings, false);
+        let cam = camera.flycam.as_mut().expect("joystick flycam");
+        cam.rotation = Quat::from_rotation_y(0.4) * cam.rotation;
+        assert!(camera.reset_gamepad_camera_view(&mut world.agent, &settings, true));
+        level(&camera);
+        // the desktop follow camera is the app's to reset
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        assert!(!camera.reset_gamepad_camera_view(&mut world.agent, &settings, false));
     }
 
     #[test]
