@@ -15202,11 +15202,13 @@ What the inventory must show with these scenarios:
   in the shade under a wide object, a sky at dusk), at the display's own
   size and unscaled, with and without. Without, the gradient is a few flat
   bands whose edges crawl when the light under them wavers; with, an even
-  grain one step deep, the same at each frame. Measured on the demo's
-  ground (`AURORA_AA=5`, frame 900, a dark patch of 200 x 200 pixels that
-  spans 6 levels): the image blurred over 6 pixels sat flat on one level
-  over 46 % of the patch without and 11 % with; no two neighbors differ by
-  more than one level either way. Black and white stay exact, and a float
+  grain one step deep, the same at each frame and at every level. Measured
+  on the demo's ground (`AURORA_AA=5`, frame 900, a dark patch of 200 x 200
+  pixels at 400,660 of a 1600 x 1000 window): the image averaged over
+  6 x 6 pixels sat within 0.08 of a whole level over 80 to 84 % of the
+  patch without and 14 % with. With `AURORA_RENDER_SCALE=50` the noise is
+  added at the world's size and upscaled with it: 14 to 18 %, no band
+  back, a grain two pixels wide. Black and white stay exact, and a float
   target is left as it is.
 - **`AURORA_BLOOM=0|1|alt`**: Aurora's bloom (Preferences › Graphics ›
   Bloom, off by default) for this launch, without changing the saved
