@@ -946,6 +946,8 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
         ],
     ) + &shader_function(&common, "fiber_guide_coverage", &[])
         + &shader_function(&common, "traced_fade_coverage", &[])
+        // (the traced bits are read through the ray tracer's path)
+        + &shader_function(&common, "traced_mode", &["TRACE_PATH"])
         + &shader_function(&object, "receiver_coverage", &[])
         + &shader_function(&object, "depth_contact_none", &[]);
     for limit in [
