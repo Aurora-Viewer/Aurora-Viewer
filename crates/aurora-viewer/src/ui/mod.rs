@@ -165,6 +165,7 @@ pub mod script_queue;
 pub mod scripts;
 pub mod search;
 pub mod second_camera;
+pub mod shader_notice;
 pub mod shape;
 pub mod sheet;
 pub mod signup;
