@@ -166,8 +166,8 @@ pub(super) fn show_with(
                         Some(emoji) => emoji.text_field(ui, text, |edit| editor(build(edit), field, width, minimum)),
                         None => editor(build(TextEdit::multiline(text)), field, width, minimum).show(ui),
                     };
-                    // a long draft scrolls under a held selection, as the
-                    // Legacy Viewer's chat editors (LLTextEditor)
+                    // a long draft scrolls under a held selection, as
+                    // Firestorm's chat editors (LLTextEditor)
                     crate::ui::widgets::text_drag_autoscroll(ui, &output.response);
                     output
                 })
