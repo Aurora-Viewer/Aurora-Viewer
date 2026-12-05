@@ -523,7 +523,7 @@ impl ListingsUi {
         let count = listings.len();
         // the drop strip takes its height from the list, like the tab
         // container's reshape when marketplace_drop_zone shows
-        let strip = root_drop.then(|| drop_strip_text(ui, p));
+        let strip = root_drop.then(|| drop_strip_text(ui));
         let strip_h = strip
             .as_ref()
             .map_or(0.0, |text| drop_strip_height(text) + ui.spacing().item_spacing.y);
@@ -1161,12 +1161,14 @@ fn matches(inv: &Inventory, id: Uuid, filter: &str, guard: usize) -> bool {
             || f.children.iter().any(|c| matches(inv, *c, filter, guard + 1)))
 }
 
-/// The text of the drop strip, wrapped to the window's width.
-fn drop_strip_text(ui: &egui::Ui, p: &Palette) -> std::sync::Arc<egui::Galley> {
+/// The text of the drop strip, wrapped to the window's width. Laid out in
+/// PLACEHOLDER so that `drop_strip` gives it its colour (muted at rest, ink
+/// while inventory is carried): `Painter::galley` only colours that part.
+fn drop_strip_text(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
     ui.painter().layout(
         aurora_i18n::tr!("marketplace-listings-drop").to_owned(),
         egui::FontId::proportional(11.5),
-        p.muted,
+        egui::Color32::PLACEHOLDER,
         (ui.available_width() - 24.0).max(10.0),
     )
 }
