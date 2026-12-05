@@ -558,7 +558,7 @@ fn next_light(walk: ptr<function, LightWalk>) -> i32 {
 // list reaches the fragment without being in its set. That never happens:
 // the image is the one the whole list gives.
 fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
-    if (frame.light_mode.y == 0u) {
+    if (!DEBUG_PATH || frame.light_mode.y == 0u) {
         return col;
     }
     let held = light_set(world_pos, frag);
@@ -624,7 +624,7 @@ const PROBE_CAPTURE_DOME: u32 = 0x80000u;
 // Probes are sampled in the main view and in the captures of the probes
 // themselves (planar reflections and the sky-only default probe see the sky).
 fn probes_on() -> bool {
-    return probe_set.enabled != 0u && (!in_reflection_pass() || (frame.light_mode.z & PROBE_CAPTURE_LIT) != 0u);
+    return PROBE_PATH && probe_set.enabled != 0u && (!in_reflection_pass() || (frame.light_mode.z & PROBE_CAPTURE_LIT) != 0u);
 }
 
 // What the pass multiplies the probes' irradiance by (refParams.x).
@@ -1528,6 +1528,7 @@ const FOG_SHELTERED_DENSITY: f32 = 0.0;
 const FOG_SHELTERED_SKY: f32 = 0.25;
 
 fn fog_mode() -> u32 {
+    if (!WEATHER_PATH) { return FOG_MODE_OFF; }
     return u32(frame.fog_look[2].w) & 3u;
 }
 
@@ -2029,7 +2030,7 @@ fn screen_motion(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
 // of the sky; cubed, the occlusion being too faint to read as it is.
 fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> vec3<f32> {
     let view = frame.light_mode.z & 0xffu;
-    if (view == 0u) {
+    if (!DEBUG_PATH || view == 0u) {
         return col;
     }
     if (view == 2u) {
@@ -2187,7 +2188,7 @@ fn traced_fade_coverage(alpha: f32, mean: f32, variation: f32) -> f32 {
 // what the shadow map is too coarse to show, taken as the darker of the
 // two (sun_shadow). 1 elsewhere: other views, blended faces, off.
 fn contact_visibility(frag: vec2<f32>) -> f32 {
-    if (!SHADOW_PATH || frame.contact.x < 0.5 || in_reflection_pass()) {
+    if (!SHADOW_PATH || !SCREEN_PATH || frame.contact.x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
     let p = vec2<i32>(frag);
@@ -2288,6 +2289,25 @@ const SOFT_PATH: bool = true;
 // stands.
 const SHADOW_PATH: bool = true;
 
+// The other optional features' paths, `true` here; the scene's pipelines
+// are compiled with those the frames have not used for a while set to
+// `false` (shader_paths.rs, renderer.rs `common_shader_for`). Each is ANDed
+// into the runtime test of its feature, so a frame with the feature off
+// draws the same with or without it; without it, Apple's compiler no longer
+// sizes the registers of every object shader for code the frame never runs
+// (spills of 1 to 1.5 KB a thread on an M6). The lines are matched as they
+// stand, and so are the tests of every path (`SOFT_PATH`, `TRACE_PATH` and
+// `SHADOW_PATH` too): `!X_PATH || `, `X_PATH && ` and one-line
+// `if (!X_PATH) { … }`. A path that is on leaves its tests out of the
+// source (`ShaderPaths::apply`): naga writes `!true || a` as branches of
+// its own, which Apple's M5 compiler crashed on (fs_reflect, #5549).
+const SCREEN_PATH: bool = true;   // SSAO / GTAO, contact shadows, screen GI
+const PROBE_PATH: bool = true;    // reflection probes
+const MIRROR_PATH: bool = true;   // the planar mirror
+const WATER_FX_PATH: bool = true; // water effects (caustics, the light under it)
+const WEATHER_PATH: bool = true;  // Aurora Weather's fog
+const DEBUG_PATH: bool = true;    // debug views, light tile and NaN checks
+
 // The sun's soft shadow at a pixel of the main view (soft_shadows.wgsl): the
 // light the mask lets through, or -1 where it does not hold for the surface
 // being shaded: it was made for the surface of the depth prepass at that
@@ -2323,10 +2343,8 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
     // (what the path below gives without the shadows: nothing traced, no
     // mask, `shadow_factor` 1)
-    if (!SHADOW_PATH) {
-        return 1.0;
-    }
-    if (fiber_direct) {
+    if (!SHADOW_PATH) { return 1.0; }
+    if (TRACE_PATH && fiber_direct) {
         var visibility = layer_sun.w;
         if (layer_confidence < 1.0) {
             visibility = mix(shadow_factor(world_pos, n, vertex_depth), visibility, layer_confidence);
@@ -2566,7 +2584,7 @@ fn screen_terms() -> f32 {
 
 fn screen_ao(frag: vec2<f32>) -> f32 {
     let share = screen_terms();
-    if (frame.misc.x < 0.5 || in_reflection_pass()) {
+    if (!SCREEN_PATH || frame.misc.x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
     let foreground = select(1.0, max(layer_ao - surface_occlusion, 0.0), has_layer_direct && !fiber_direct && frame.misc.x < 1.5);
@@ -2586,7 +2604,7 @@ fn screen_ao(frag: vec2<f32>) -> f32 {
 // gone.
 fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     let share = screen_terms();
-    if ((frame.light_mode.z & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
+    if (!SCREEN_PATH || (frame.light_mode.z & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
     }
     if (screen_gi_weight <= 0.0) { return vec3<f32>(0.0); }
@@ -2624,7 +2642,7 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if (!traced_mode(TRACED_SKY) || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
+    if (!SCREEN_PATH || !traced_mode(TRACED_SKY) || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
@@ -2639,7 +2657,7 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if (!traced_mode(TRACED_SKY) || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
+    if (!SCREEN_PATH || !traced_mode(TRACED_SKY) || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
@@ -2708,7 +2726,7 @@ fn cone_specular_occlusion(bent: vec3<f32>, visibility: f32, r: vec3<f32>, rough
 // `r` (world) and the perceptual `roughness`, from GTAO's bent normal
 // (frame.sky_ll.w), or `otherwise` (what the reflection took before).
 fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: f32) -> f32 {
-    if (frame.sky_ll.w < 0.5 || frame.misc.x < 1.5 || in_reflection_pass()) {
+    if (!SCREEN_PATH || frame.sky_ll.w < 0.5 || frame.misc.x < 1.5 || in_reflection_pass()) {
         return otherwise;
     }
     // GTAO's result: .g the visibility blurred for this, .ba the bent
@@ -2736,7 +2754,7 @@ fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: 
 /// the mirror pass's camera: exact on the plane, and a tilted or normal
 /// mapped face looks up the same direction the cube map would.
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> {
-    if (dot(frame.mirror_plane.xyz, frame.mirror_plane.xyz) < 0.5 || in_reflection_pass()) {
+    if (!MIRROR_PATH || dot(frame.mirror_plane.xyz, frame.mirror_plane.xyz) < 0.5 || in_reflection_pass()) {
         return vec4<f32>(0.0);
     }
     let lp = (frame.mirror_box * vec4<f32>(world_pos, 1.0)).xyz;
@@ -2983,7 +3001,7 @@ fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, vt: vec3<f32>, vt_s
 // the turn, so the mean stands for both.
 fn normal_map_occlusion(n: vec3<f32>, nm: vec3<f32>, p: vec3<f32>, view_z: f32) -> f32 {
     // (misc.x 2: GTAO, whose occlusion is not that kernel's)
-    if (frame.misc.x < 0.5 || frame.misc.x > 1.5 || in_reflection_pass()) {
+    if (!SCREEN_PATH || frame.misc.x < 0.5 || frame.misc.x > 1.5 || in_reflection_pass()) {
         return 0.0;
     }
     // surface offset of one pixel right and of one pixel down (in the plane
@@ -3778,7 +3796,7 @@ struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> 
 @group(0) @binding(17) var<uniform> water_fx: WaterFxControls;
 @group(0) @binding(18) var water_ground: texture_2d<f32>;
 @group(0) @binding(19) var water_light: texture_2d<f32>;
-fn water_fx_on(bit: u32) -> bool { return (water_fx.counts.z & bit) != 0u; }
+fn water_fx_on(bit: u32) -> bool { return WATER_FX_PATH && (water_fx.counts.z & bit) != 0u; }
 fn water_fx_uv(p: vec2<f32>) -> vec2<f32> { return (p - water_fx.area.xy) / max(water_fx.area.z,1.0); }
 fn water_fx_bed(p: vec2<f32>) -> vec2<f32> {
     let uv = water_fx_uv(p);

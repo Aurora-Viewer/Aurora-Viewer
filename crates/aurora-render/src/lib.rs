@@ -132,6 +132,7 @@ mod rt_light_changes;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
+mod shader_paths;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
@@ -382,8 +383,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
+/// common.wgsl and water_spectrum.wgsl as they are, the tests of the
+/// optional shader paths in (shader_paths.rs): the scene's pipelines take
+/// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
+pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
     water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], COMMON_SHADER)
+}
+
+/// The common shader of the modules that compile every optional path
+/// (fog, the stochastic transparency's): without their tests, as before
+/// the paths (`ShaderPaths::apply`).
+pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
+    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
 }
 
 /// object.wgsl as the device takes it: without the attributes of the early
@@ -1471,33 +1482,23 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
     }
 
-    /// The variants compiled without an optional path (`SOFT_PATH`,
-    /// `TRACE_PATH` or `SHADOW_PATH` false in common.wgsl: the soft shadows,
-    /// the ray tracing or the sun's shadows off) are valid too, each alone
-    /// and all together.
+    /// The variants compiled without an optional path (shader_paths.rs:
+    /// `SOFT_PATH`, `TRACE_PATH`, `SHADOW_PATH`… false in common.wgsl, the
+    /// tests of those that are on taken out) are valid too: with every path,
+    /// without each one alone, and without any, as a frame that uses none of
+    /// them draws.
     #[test]
     fn scene_and_ssr_shaders_without_the_optional_paths_are_valid() {
-        use crate::renderer::ShaderPaths;
-        for paths in [
-            ShaderPaths {
-                soft: false,
-                ..ShaderPaths::ALL
-            },
-            ShaderPaths {
-                traced: false,
-                ..ShaderPaths::ALL
-            },
-            ShaderPaths {
-                shadows: false,
-                ..ShaderPaths::ALL
-            },
-            ShaderPaths::NONE,
-        ] {
+        use crate::shader_paths::ShaderPaths;
+        let sets = [ShaderPaths::ALL, ShaderPaths::NONE]
+            .into_iter()
+            .chain(ShaderPaths::each().map(|path| ShaderPaths::ALL.without(path)));
+        for paths in sets {
             let common = crate::renderer::common_shader_for(paths);
             validate(&format!(
                 "{}\n{}\n{}",
                 common,
-                include_str!("shaders/object.wgsl"),
+                paths.apply(include_str!("shaders/object.wgsl")),
                 include_str!("shaders/env.wgsl")
             ));
             validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
