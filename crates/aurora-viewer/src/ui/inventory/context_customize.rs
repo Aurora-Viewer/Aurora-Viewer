@@ -271,6 +271,22 @@ impl State {
     }
 }
 
+/// egui mis-positions further cascading sub-menus when a horizontal one's body
+/// sits inside a [`ScrollArea`] (Wear › Attach to › body part on scene objects).
+fn skip_submenu_scroll(resolved: &Resolved, child: &str) -> bool {
+    resolved.get(child).is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            matches!(
+                entry.kind,
+                Kind::Group {
+                    direction: Direction::Horizontal,
+                    ..
+                }
+            )
+        })
+    })
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     p: &Palette,
@@ -793,6 +809,7 @@ impl View<'_> {
                     self.query.clear();
                 }
                 let child = children(&entry.id);
+                let scroll_submenu_body = !skip_submenu_scroll(self.resolved, &child);
                 let mut bottom = response.rect.bottom();
                 let inside = !icon
                     && ui
@@ -808,13 +825,19 @@ impl View<'_> {
                             icon,
                             self.scope.starts_with("scene:"),
                             |ui| {
-                                self.state.submenus.push(ui.layer_id());
-                                menu::distinct_surface(ui);
-                                ui.set_min_width(WIDTH);
-                                egui::ScrollArea::vertical()
-                                    .max_height((ui.ctx().content_rect().height() - 40.0).min(550.0))
-                                    .show(ui, |ui| self.zone(ui, &child, depth + 1));
-                                self.state.regions.push(ui.min_rect().expand(4.0));
+                                let max_height = (ui.ctx().content_rect().height() - 40.0).min(550.0);
+                                let mut draw = |ui: &mut Ui| {
+                                    self.state.submenus.push(ui.layer_id());
+                                    menu::distinct_surface(ui);
+                                    ui.set_min_width(WIDTH);
+                                    self.zone(ui, &child, depth + 1);
+                                    self.state.regions.push(ui.min_rect().expand(4.0));
+                                };
+                                if scroll_submenu_body {
+                                    egui::ScrollArea::vertical().max_height(max_height).show(ui, draw);
+                                } else {
+                                    draw(ui);
+                                }
                             },
                         );
                     }
@@ -1326,6 +1349,7 @@ fn keyboard(ui: &Ui, available: &[Entry], profile: &mut Profile, state: &mut Sta
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton};
+    use std::collections::BTreeMap;
 
     #[test]
     fn empty_vertical_horizontal_and_icon_groups_only_appear_while_customizing_and_return_when_populated() {
@@ -1523,6 +1547,7 @@ mod tests {
         /// The menu is drawn in a window outside the viewer's (an egui
         /// viewport of its own, `outside.rs`), which reads the events.
         outside: bool,
+        scope: String,
     }
     impl Harness {
         fn new() -> Self {
@@ -1550,6 +1575,7 @@ mod tests {
             let mut h = Self {
                 ctx,
                 state: State::default(),
+                scope: "shared".into(),
                 profile: Profile {
                     layout: Layout::default(),
                     open: Default::default(),
@@ -1582,7 +1608,8 @@ mod tests {
             events.insert(0, Event::ModifiersChanged(modifiers));
             let p = crate::theme::Theme::default().palette();
             let mut prefs = super::super::menu_layout::Preferences::default();
-            prefs.profiles.insert("shared".into(), std::mem::take(&mut self.profile));
+            let scope = self.scope.clone();
+            prefs.profiles.insert(scope.clone(), std::mem::take(&mut self.profile));
             let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
             let input = egui::RawInput {
                 screen_rect: Some(screen),
@@ -1616,14 +1643,14 @@ mod tests {
                     &mut h.open,
                     p,
                     |ui| {
-                        h.state.prepare(ui.ctx(), Uuid::from_u128(1), ui.layer_id().id, "shared", prefs);
+                        h.state.prepare(ui.ctx(), Uuid::from_u128(1), ui.layer_id().id, &h.scope, prefs);
                         if let Some(choice) = show(
                             ui,
                             p,
                             Uuid::from_u128(1),
-                            "shared",
+                            &h.scope,
                             &h.entries,
-                            prefs.profiles.get_mut("shared").unwrap(),
+                            prefs.profiles.get_mut(&h.scope).unwrap(),
                             &mut h.state,
                         ) {
                             h.commands.push(choice);
@@ -1683,7 +1710,7 @@ mod tests {
                 }))
                 .shapes
             };
-            self.profile = prefs.profiles.remove("shared").unwrap();
+            self.profile = prefs.profiles.remove(&scope).unwrap();
         }
         fn click_at(&mut self, pos: Pos2, button: PointerButton) {
             for pressed in [true, false] {
@@ -2564,6 +2591,41 @@ mod tests {
         h.click("rename");
         assert!(h.commands.is_empty());
         assert!(h.open);
+    }
+
+    #[test]
+    fn skip_submenu_scroll_detects_nested_horizontal_groups() {
+        let nested = BTreeMap::from([(
+            children("wear"),
+            vec![Entry {
+                id: "attach".into(),
+                label: "Attach".into(),
+                icon: "paperclip".into(),
+                enabled: true,
+                checked: None,
+                kind: Kind::Group {
+                    direction: Direction::Horizontal,
+                    open: false,
+                },
+                zone: children("wear"),
+                slot: None,
+            }],
+        )]);
+        assert!(super::skip_submenu_scroll(&nested, &children("wear")));
+        let flat = BTreeMap::from([(
+            children("wear"),
+            vec![Entry {
+                id: "point".into(),
+                label: "Head".into(),
+                icon: "man-filled".into(),
+                enabled: true,
+                checked: None,
+                kind: Kind::Action(0),
+                zone: children("wear"),
+                slot: None,
+            }],
+        )]);
+        assert!(!super::skip_submenu_scroll(&flat, &children("wear")));
     }
 
     #[test]
