@@ -8,9 +8,12 @@
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
+//   newview/llvowlsky.cpp,
 //   newview/app_settings/shaders/class1/deferred/skyV.glsl,
-//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl
-//     Copyright (C) 2005-2022, Linden Research, Inc.
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
+//   newview/app_settings/shaders/class1/environment/srgbF.glsl
+//     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer

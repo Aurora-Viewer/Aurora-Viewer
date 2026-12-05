@@ -4,9 +4,11 @@
 //   llprimitive/lltextureanim.h, newview/llviewertextureanim.cpp,
 //   newview/llviewertextureanim.h, newview/llvovolume.cpp,
 //   newview/llvovolume.h, newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
 //   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
-//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     Copyright (C) 2007-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer

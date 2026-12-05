@@ -1060,7 +1060,7 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // The share of the sky's ambient the traced probes let through at each
-// half resolution pixel (gi_sample.wgsl `gi_sky`; common.wgsl
+// half resolution pixel (gi_sample.wgsl `gi_sky_view`; common.wgsl
 // `screen_sky`), at the place and with the normal its guide holds: the
 // whole sky where it holds no face. At half resolution, as the indirect
 // light: it changes slowly over the screen, and at each full resolution
