@@ -156,6 +156,7 @@ pub const EFFECT_WORDS: &[&str] = &[
     "aa-dlss",
     "aa-dlaa",
     "aa-dlss-rr",
+    "aa-metalfx",
     "dlss-fg",
     "blend-exact",
     "bloom",
@@ -200,6 +201,7 @@ pub const OPTION_WORDS: &[&str] = &[
     // Anti-aliasing, graphics card, frames per second, parcels
     "aa",
     "dlss",
+    "metalfx",
     "overlays",
     "scale-auto",
     "scale",
