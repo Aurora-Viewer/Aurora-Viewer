@@ -14428,7 +14428,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
-| `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before), or drop an unused one after that many seconds instead of 15 |
+| `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
@@ -15202,19 +15202,22 @@ What the inventory must show with these scenarios:
   through every roof, a lit floor the traced indirect light then bounced
   around the room.
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
-  scene's shaders (`shader_paths.rs`; `SHADOW_PATH`, `SCREEN_PATH`,
-  `TRACED_PATH`, `PROBE_PATH`, `MIRROR_PATH`, `WATER_FX_PATH`,
-  `WEATHER_PATH` and `DEBUG_PATH` in `shaders/common.wgsl`). The pipelines
-  are compiled without the paths no frame has used for 15 seconds (sun
-  shadows, the screen-space effects, ray tracing, reflection probes, a
-  mirror, the water effects, Aurora Weather's fog, the debug views); a
-  path needed again, or turned on by a setting, is compiled back at once on
-  the pipeline worker, and its feature shows once it is there (a second or
-  a few). On Apple GPUs the paths a frame never takes still made the
-  compiler spill the registers of every object, terrain and sky fragment:
-  a skybox drew at 85 FPS with them, 300 without. `all` keeps every path,
-  to compare the frame rate and the picture with the same scene (the two
-  must look the same); a number of seconds (1 at least) changes the
+  scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
+  `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
+  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
+  tracer's paths follow the settings; the pipelines are compiled without
+  the others once no frame has used them for 15 seconds (the screen-space
+  effects, reflection probes, a mirror, the water effects, Aurora
+  Weather's fog, the debug views). A path needed again, or turned on by a
+  setting, is compiled back at once on the pipeline worker, and its
+  feature shows once it is there (a second or a few). On Apple GPUs the
+  paths a frame never takes still made the compiler spill the registers
+  of every object, terrain and sky fragment: a skybox drew at 85 FPS with
+  them, 300 without. `all` keeps every path, those the settings turn off
+  too (the shaders from before the paths), to compare the frame rate and
+  the picture with the same scene (the two must look the same); a number
+  of seconds (1 at least) changes the
   hold, for a demo capture that must draw with the lean shaders (the log
   says `compiling the scene's pipelines with the shader paths …` and
   `pipelines … shader paths …, ready in … ms`).
