@@ -7516,7 +7516,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PHYSICS_EDIT=1\|new\|drag` | Physics layer editor: a worn layer, "New physics", sliders moving |
 | `AURORA_DEMO_AVATAR_HEALTH=undeform\|refresh` | Me › Avatar health's Undeform avatar or Refresh attachments at frame 600 |
 | `AURORA_DEMO_RELOAD_AVATAR=other\|self` | "Reload avatar" of the right-click menu, on the other avatar or ours |
-| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width |
+| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width; `auto-image` runs the attachable item's automatic picture offline, `auto-image-wearable` the white-avatar wearable picture |
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
 | `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures and menu access |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens independent type windows |
@@ -13556,6 +13556,9 @@ separate searches enabled and disabled; that preference controls only the text.
   new box appears where the pointer let go (RezObjectFromNotecard, the
   offline simulator rezzes it like any inventory object); the notecard stays
   open and unchanged. Capture after frame 760.
+- `image-object`: the Image editor on the demo object (attachable, so its
+  wand button is enabled and opens the Auto image window). Capture after
+  frame 700.
 - `image-photo-save`: captures then saves a thumbnail at frame 2100
   and closes the snapshot window while keeping the Image editor open.
   Capture at frame 2250 to inspect the saved message in both the editor and
@@ -13566,6 +13569,26 @@ separate searches enabled and disabled; that preference controls only the text.
   until completion and expire the footer after five seconds on success or error.
   On the grid, the human checks that uploading stays on Loading until confirmed,
   then shows Picture saved; an actual failure remains visible in the editor.
+- **`AURORA_DEMO_INVENTORY=auto-image`**: at frame 1500 the Auto image window
+  opens for the demo object, at 1700 it accepts the temporary wear (offline the
+  two-prim backpack stands in for the attachment), at 1900 it takes the square
+  photo and at 2100 it uses it. Capture after frame 2200. The body and all other
+  objects are gone, the chosen attachment alone is in the picture (a linkset's
+  children come with it), and its local down is image-down even though the
+  backpack sits on the tilted Spine point 9. The Rotate and Zoom sliders move
+  the view before the shot; a rigged garment is framed from its posed bounds.
+  The camera, isolation and picture upload are local; on the grid the item is
+  really attached and taken off afterwards unless it was already worn. The
+  command is in the item's Image popup, not the right-click menu, with a wand
+  icon. An item already worn goes straight to the picture: it is never worn
+  again or taken off at the end. A folder's wand button composes its picture
+  from up to four of its children's pictures.
+  `AURORA_DEMO_INVENTORY=auto-image-wearable` photographs a demo system shirt
+  on a white avatar: its wearable text is made locally, its texture layers
+  are baked on a white base and applied to our own avatar for the photo, then
+  removed. Nothing is worn and nothing is sent to the grid. The avatar is held
+  in a local T-pose for the picture (a poser layer on this screen only) unless
+  the user already has a pose.
 - `image-layout` / `image-layout-wide`: open the local-file thumbnail choices
   for an item with a synthetic portrait / landscape image. Add `-folder`
   before `-wide` (`image-layout-folder`, `image-layout-folder-wide`) to target
