@@ -14462,9 +14462,10 @@ What the inventory must show with these scenarios:
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
   the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
   neither; with DLSS Ray Reconstruction drawing, the default keeps every
-  pass's own denoiser, and these force it either way.
+  pass's own à-trous filter and skips its history (Ray Reconstruction
+  keeps its own), and these force it either way.
   `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray
-  Reconstruction without its own à-trous filter too (its history stays;
+  Reconstruction without its own à-trous filter too (the lights and
   the reflections keep theirs unless `AURORA_RT_RAW` says otherwise).
   Look at the speckle and the smear of the traced shadows and the
   indirect light in a dim interior with many lights while the camera

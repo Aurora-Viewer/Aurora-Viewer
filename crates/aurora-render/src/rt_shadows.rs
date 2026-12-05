@@ -4777,12 +4777,18 @@ static KEEP_REFLECTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the traced passes' denoising is skipped: when DLSS Ray
-/// Reconstruction denoises the frame, the à-trous filter;
-/// the temporal history stays, as RR alone left a static of single bright
-/// samples in dim interiors with many lights on the grid, though in
-/// demo it took away the history's blotches. Forced for a comparison by
-/// `AURORA_RT_RAW`: `1` both skipped, `spatial` the à-trous filter only,
-/// `0` neither, even under RR.
+/// Reconstruction denoises the frame, the temporal history, as RR keeps a
+/// history of its own; each pass's à-trous filter stays (below). The two
+/// histories on top of each other lagged a slowly moving body, an
+/// avatar's breathing, and RR held the lag as grain and blotches crawling
+/// over skin; with the passes' history off and their filters kept, skin
+/// and a dim room lit by many lamps were both clean (on the grid,
+/// 2026-12-05, the same build, place and view, switched live). The static
+/// of single bright samples that once kept the history under RR came with
+/// the filters off too: with both off, that room still showed bright
+/// specks fading out. Forced for a comparison by `AURORA_RT_RAW`: `1`
+/// both skipped, `spatial` the à-trous filter only, `0` neither, even
+/// under RR.
 ///
 /// GI's à-trous filter stays under RR unless forced: its half-size rays,
 /// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
@@ -4796,7 +4802,8 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// washed out a blended layer over it, with the point lights off too (on
 /// the grid, 2026-11-25: grainy at RR's default, clean with
 /// `AURORA_RT_RAW=0`, the same build and place). So under RR, unforced,
-/// every traced pass keeps its own denoiser.
+/// every traced pass keeps its own à-trous filter, and RR alone keeps a
+/// history.
 pub(crate) fn set_raw(rr_on: bool) {
     static FORCED: OnceLock<Option<(bool, bool)>> = OnceLock::new();
     let forced = *FORCED.get_or_init(|| match std::env::var("AURORA_RT_RAW").ok()?.trim() {
@@ -4830,7 +4837,7 @@ impl RawChoice {
     /// `forced`: `AURORA_RT_RAW`'s (à-trous, history) skipped, for every
     /// pass; `gi_raw`: `AURORA_RT_GI_RAW=1`.
     fn new(rr_on: bool, forced: Option<(bool, bool)>, gi_raw: bool) -> Self {
-        let (spatial, temporal) = forced.unwrap_or((rr_on, false));
+        let (spatial, temporal) = forced.unwrap_or((rr_on, rr_on));
         let kept = forced.is_none();
         RawChoice {
             spatial,
@@ -6661,15 +6668,16 @@ mod tests {
 
     /// Ray Reconstruction, unforced, takes no traced pass without its own
     /// à-trous filter: the lights' (the sun's soft shadow's) unfiltered
-    /// crawled as grain on shadowed skin (`set_raw`). The variables still
-    /// force it either way.
+    /// crawled as grain on shadowed skin (`set_raw`). It takes them without
+    /// their history, which on top of RR's own lagged a breathing avatar
+    /// into grain. The variables still force it either way.
     #[test]
     fn ray_reconstruction_keeps_every_traced_passs_own_filter() {
         let rr = RawChoice::new(true, None, false);
         for (pass, keep) in [("gi", rr.keep_gi), ("reflections", rr.keep_reflections), ("lights", rr.keep_lights)] {
             assert!(!rr.skips(keep), "{pass} filter skipped under RR");
         }
-        assert!(!rr.temporal);
+        assert!(rr.temporal, "the passes' history kept under RR");
         // AURORA_RT_GI_RAW=1 hands GI alone to RR unfiltered
         let gi_raw = RawChoice::new(true, None, true);
         assert!(gi_raw.skips(gi_raw.keep_gi));
