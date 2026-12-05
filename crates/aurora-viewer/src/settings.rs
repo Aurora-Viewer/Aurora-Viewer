@@ -499,7 +499,9 @@ pub enum DownloadConnections {
 pub enum CrashReports {
     #[default]
     Ask,
-    /// Published as soon as the window opens, once GitHub is authorized.
+    /// The crash window opens straight on the report to publish; it is still
+    /// sent only once the tester has typed a description and clicked to
+    /// publish it (`crash/window.rs`, `opens_on_preview`).
     Always,
     /// No sending from the window; the report stays on the PC.
     Never,
