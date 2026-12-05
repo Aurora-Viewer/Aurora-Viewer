@@ -840,48 +840,27 @@ pub(super) fn tool_button<'a>(p: &Palette, icon: &str, enabled: bool) -> egui::B
 
 /// A toolbar button opening a menu.
 pub(super) fn tool_menu(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, content: impl FnOnce(&mut egui::Ui)) {
-    tool_menu_closing(ui, p, icon, tip, enabled, egui::PopupCloseBehavior::CloseOnClick, content);
-}
-
-/// `tool_menu` with its own close behaviour.
-fn tool_menu_closing(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    icon: &str,
-    tip: &str,
-    enabled: bool,
-    close: egui::PopupCloseBehavior,
-    content: impl FnOnce(&mut egui::Ui),
-) {
     if !enabled {
         ui.add_enabled(false, tool_button(p, icon, false)).on_disabled_hover_text(tip);
         return;
     }
-    let config = egui::containers::menu::MenuConfig::new().close_behavior(close);
-    let (resp, _) = egui::containers::menu::MenuButton::from_button(tool_button(p, icon, true))
-        .config(config)
-        .ui(ui, content);
+    let (resp, _) = egui::containers::menu::MenuButton::from_button(tool_button(p, icon, true)).ui(ui, content);
     resp.on_hover_text(tip);
 }
 
-/// Whether the options menu must ignore a click inside it: the pointer was
-/// on the radius value last frame, or its number is being typed. A menu
-/// closing on any click would close on the click that starts typing the
-/// value, leaving only the drag to change it (#5792).
-pub(super) fn options_close_behavior(ctx: &egui::Context) -> egui::PopupCloseBehavior {
-    if ctx.data(|d| d.get_temp::<bool>(options_keep_open_id())).unwrap_or(false) {
-        egui::PopupCloseBehavior::CloseOnClickOutside
-    } else {
-        egui::PopupCloseBehavior::CloseOnClick
-    }
-}
-
-fn options_keep_open_id() -> egui::Id {
-    egui::Id::unique("radar-options-keep-open")
+/// The options' toolbar button: a `menu::dropdown`, which keeps the menu
+/// open for a click on the radius value (`menu::keep_open_on`).
+fn options_button(ui: &mut egui::Ui, p: &Palette, s: &mut RadarSettings, blocked: &mut bool) {
+    let tip = aurora_i18n::tr!("radar-options");
+    let resp = ui.add(tool_button(p, "adjustments-filled", true));
+    menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        options_menu(ui, p, s, blocked);
+    });
+    resp.on_hover_text(tip);
 }
 
 /// Options of the list (menu_fs_radar_options.xml). `blocked` asks for the
-/// block list. Open it with the close behaviour of `options_close_behavior`.
+/// block list.
 pub(super) fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut RadarSettings, blocked: &mut bool) {
     // the value of the entry above it, under its text
     let value_row = |ui: &mut egui::Ui, enabled: bool, label: &str, value: egui::DragValue| {
@@ -889,9 +868,9 @@ pub(super) fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut RadarSettings
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_space(menu::TEXT_INDENT - 6.0);
             ui.add_enabled(enabled, egui::Label::new(egui::RichText::new(label).size(12.5).color(p.muted)));
+            // the click that starts typing the value leaves the menu open (#5792)
             let r = ui.add_enabled(enabled, value);
-            let keep = r.hovered() || r.has_focus() || r.dragged();
-            ui.ctx().data_mut(|d| d.insert_temp(options_keep_open_id(), keep));
+            menu::keep_open_on(ui, r.rect);
         });
     };
     menu::toggle(
@@ -1031,10 +1010,7 @@ pub fn tab(
                 }
             },
         );
-        let close = options_close_behavior(ui.ctx());
-        tool_menu_closing(ui, p, "adjustments-filled", aurora_i18n::tr!("radar-options"), true, close, |ui| {
-            options_menu(ui, p, data.settings, blocked);
-        });
+        options_button(ui, p, data.settings, blocked);
         // `search_box` keeps the field inside what the buttons leave; raw
         // `search_field` / TextEdit could allocate wider and grow the floater
         // every frame while an edge was held (#3033).
@@ -1147,6 +1123,106 @@ pub fn tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The radius of the options menu can be typed: a click on its value
+    /// leaves the menu open and edits the number, where a click on another
+    /// entry still closes it (#5792).
+    #[test]
+    fn a_click_on_the_radius_types_it_and_keeps_the_menu_open() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut settings = RadarSettings {
+            limit_range: true,
+            ..RadarSettings::default()
+        };
+        let mut blocked = false;
+        let button = std::cell::Cell::new(egui::Rect::NOTHING);
+        let mut run = |frames: &mut Frames, settings: &mut RadarSettings, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                button.set(ui.horizontal(|ui| options_button(ui, &p, settings, &mut blocked)).response.rect);
+            })
+        };
+        let click = |pos: egui::Pos2| {
+            [true, false].map(|pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            })
+        };
+        for _ in 0..3 {
+            run(&mut frames, &mut settings, vec![]);
+        }
+        for events in click(button.get().center()) {
+            run(&mut frames, &mut settings, events);
+        }
+        let value = format!("{}", settings.range as i32);
+        let mut texts = vec![];
+        for _ in 0..3 {
+            texts = run(&mut frames, &mut settings, vec![]);
+        }
+        let at = texts
+            .iter()
+            .find(|t| t.shown == value)
+            .map(|t| t.rect.center())
+            .expect("radius shown");
+        for events in click(at) {
+            run(&mut frames, &mut settings, events);
+        }
+        for _ in 0..2 {
+            texts = run(&mut frames, &mut settings, vec![]);
+        }
+        let radius = aurora_i18n::tr!("radar-opt-range");
+        assert!(texts.iter().any(|t| t.shown == radius), "the menu stays open");
+        run(
+            &mut frames,
+            &mut settings,
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        run(&mut frames, &mut settings, vec![egui::Event::Text("150".into())]);
+        run(
+            &mut frames,
+            &mut settings,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(&mut frames, &mut settings, vec![]);
+        assert_eq!(settings.range, 150.0, "the typed radius is kept");
+        // another entry still closes the menu
+        texts = run(&mut frames, &mut settings, vec![]);
+        let minimap = aurora_i18n::tr!("radar-opt-minimap");
+        let at = texts
+            .iter()
+            .find(|t| t.shown == minimap)
+            .map(|t| t.rect.center())
+            .expect("menu open");
+        for events in click(at) {
+            run(&mut frames, &mut settings, events);
+        }
+        for _ in 0..2 {
+            texts = run(&mut frames, &mut settings, vec![]);
+        }
+        assert!(!texts.iter().any(|t| t.shown == radius), "an entry closes the menu");
+    }
 
     #[test]
     fn a_double_click_reaches_an_avatar_not_drawn_yet_within_the_draw_distance() {
