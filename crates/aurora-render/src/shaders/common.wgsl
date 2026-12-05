@@ -2357,7 +2357,7 @@ fn traced_fade_coverage(alpha: f32, mean: f32, variation: f32) -> f32 {
 // what the shadow map is too coarse to show, taken as the darker of the
 // two (sun_shadow). 1 elsewhere: other views, blended faces, off.
 fn contact_visibility(frag: vec2<f32>) -> f32 {
-    if (frame_contact().x < 0.5 || in_reflection_pass()) {
+    if (!SHADOW_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
     let p = vec2<i32>(frag);
@@ -2399,7 +2399,25 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
 // no point light, on any face.
 fn local_traced(frag: vec2<f32>) -> bool {
     // (the uniform in a folded pipeline too: folded, `blend once` is slower)
-    return (frame_light_mode_z_uniform() & LOCAL_TRACED) != 0u && !in_reflection_pass();
+    return TRACE_PATH && (frame_light_mode_z_uniform() & LOCAL_TRACED) != 0u && !in_reflection_pass();
+}
+
+// Whether the shader reads what the ray tracer made: the traced sun's mask
+// and glass, the lamps' share, the traced indirect light and sky, the
+// blended layers' direct light. `true` here; while the settings trace
+// nothing (rt_shadows.rs `traced`) the scene's pipelines are compiled from
+// this source with the line below set to `false` (renderer.rs
+// `common_shader_for`), as `SOFT_PATH` is. Those reads and the registers
+// they hold then leave the shaders: on an integrated GPU the object
+// shaders spill fewer registers with ray tracing off. The line is matched
+// as it stands.
+const TRACE_PATH: bool = true;
+
+// Whether the frame's `light_mode.w` holds one of the traced bits (TRACED_SKY,
+// TRACED_INDIRECT, TRACED_BLEND_DEPTH): never in a shader without the traced
+// path.
+fn traced_mode(bits: u32) -> bool {
+    return TRACE_PATH && (frame_light_mode_w() & bits) != 0u;
 }
 
 // Whether light `i` of the frame is one the traced share is of.
@@ -2430,6 +2448,16 @@ var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 // registers are not in the shaders of a frame that never takes them. The
 // line is matched as it stands.
 const SOFT_PATH: bool = true;
+
+// Whether the shader reads the sun's shadow maps (and, through them, the
+// contact shadows and the projectors' shadows, drawn only with them). `true`
+// here; while the settings draw no sun shadows (`shadow_resolution` 0: the
+// Medium, Low and Potato levels, the level of an integrated GPU) the scene's
+// pipelines are compiled with the line below set to `false` (renderer.rs
+// `common_shader_for`), as `SOFT_PATH` is: the cascades' filters leave the
+// object shaders, and their registers with them. The line is matched as it
+// stands.
+const SHADOW_PATH: bool = true;
 
 // The sun's soft shadow at a pixel of the main view (soft_shadows.wgsl): the
 // light the mask lets through, or -1 where it does not hold for the surface
@@ -2464,6 +2492,11 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
 // contact shadows where they are on; then the shadow intensity
 // (Preferences, or the photo's).
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
+    // (what the path below gives without the shadows: nothing traced, no
+    // mask, `shadow_factor` 1)
+    if (!SHADOW_PATH) {
+        return 1.0;
+    }
     if (fiber_direct) {
         var visibility = layer_sun.w;
         if (layer_confidence < 1.0) {
@@ -2473,7 +2506,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
         return select(visibility, shadow_lift(visibility), frame_sky_ll().x < 0.5);
     }
     // the traced mask holds where the surface is the prepass's
-    if (frame_contact().z > 0.5 && frame_params_z() > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
+    if (TRACE_PATH && frame_contact().z > 0.5 && frame_params_z() > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
         let p = vec2<i32>(frag);
         let size = vec2<i32>(textureDimensions(sun_glass_tex));
         if (has_layer_direct) { sun_glass = layer_sun.rgb; }
@@ -2523,7 +2556,7 @@ fn classic_shadowed(nl: f32, shadow: f32) -> f32 {
 }
 
 fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
-    if (frame_params_z() < 0.5) {
+    if (!SHADOW_PATH || frame_params_z() < 0.5) {
         return 1.0;
     }
     let splits = frame.cascade_splits;
@@ -2740,7 +2773,7 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 // mirror). 1 in the passes that do not set TRACED_SKY (the water's
 // reflection, the impostors, the HUD) and without the traced probes.
 fn reflection_open() -> f32 {
-    if ((frame_light_mode_w() & TRACED_SKY) == 0u) {
+    if (!traced_mode(TRACED_SKY)) {
         return 1.0;
     }
     let last = i32(textureDimensions(gi_open_tex).x) - 1;
@@ -2762,7 +2795,7 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if ((frame_light_mode_w() & TRACED_SKY) == 0u || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
+    if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
@@ -2777,7 +2810,7 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if ((frame_light_mode_w() & TRACED_SKY) == 0u || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
+    if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
@@ -3417,7 +3450,7 @@ fn projector_soft(k: u32, q: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, receiver: f
 // with the sun's (the last tenth of its shadow distance).
 fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let slot = frame.projectors[i].tex.y;
-    if (frame_params_z() < 0.5 || slot == 0u) {
+    if (!SHADOW_PATH || frame_params_z() < 0.5 || slot == 0u) {
         return 1.0;
     }
     let k = slot - 1u;

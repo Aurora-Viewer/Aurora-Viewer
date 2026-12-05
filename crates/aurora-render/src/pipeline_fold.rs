@@ -1106,9 +1106,10 @@ mod tests {
         assert_eq!(common.matches("\nconst FOLD_").count(), constants.len());
         // every other module keeps them off
         assert!(!foldable(common) && common.contains("\nconst FOLD_FRAME: bool = false;"));
-        for soft in [false, true] {
-            let src = super::super::scene_shader_source(wgpu::Features::empty(), soft);
-            assert!(foldable(&src), "soft {soft}");
+        // with every optional path compiled in, and with none (`ShaderPaths`)
+        for paths in [super::super::ShaderPaths::NONE, super::super::ShaderPaths::ALL] {
+            let src = super::super::scene_shader_source(wgpu::Features::empty(), paths);
+            assert!(foldable(&src), "{paths:?}");
             assert!(!src.contains("\nconst FOLD_"));
             let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             let info = Validator::new(ValidationFlags::all(), Capabilities::all())
@@ -1119,7 +1120,7 @@ mod tests {
             for entry in ["fs_sky", "fs_terrain", "fs_terrain_pbr", "fs_opaque", "fs_mask", "fs_blend_once"] {
                 let stage = Some((naga::ShaderStage::Fragment, entry));
                 if let Err(e) = naga::back::pipeline_constants::process_overrides(&module, &info, stage, &given) {
-                    panic!("{entry}, soft {soft}: {e}");
+                    panic!("{entry}, {paths:?}: {e}");
                 }
             }
         }

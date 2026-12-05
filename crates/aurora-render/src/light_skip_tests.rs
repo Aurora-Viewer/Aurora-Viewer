@@ -493,7 +493,7 @@ fn rule(v: vec4<f32>) -> f32 {
     let Some(results) = evaluate(&source, &cases) else {
         return;
     };
-    let mut finite = 0;
+    let mut compared = 0;
     for (case, result) in cases.iter().zip(&results) {
         let result = *result as u32;
         let which = case[2] as u32;
@@ -510,13 +510,23 @@ fn rule(v: vec4<f32>) -> f32 {
             pbr,
             "the ray's occlusion, for a face that reflects alone: {case:?}"
         );
-        if result & 16 == 0 {
-            finite += 1;
+        // Only a light made from finite inputs is compared: WGSL lets the
+        // driver assume a shader meets no NaN or infinity, so what one gives
+        // at run time is indeterminate, and NVIDIA's Linux driver (620.85)
+        // turns them into finite values that differ between the two calls
+        // of `shade_pbr`, with and without the shortcut (#5793)
+        if case[0].is_finite() && case[1].is_finite() && case[3].is_finite() {
+            compared += 1;
+            assert_eq!(result & 48, 0, "a light made from finite inputs is finite, both ways: {case:?}");
+            assert_ne!(result & 1, 0, "and the shortcut does not change it: {case:?}");
+        } else if result & 16 == 0 {
             assert_eq!(result & 32, 0, "the shortcut makes no value that is not finite: {case:?}");
-            assert_ne!(result & 1, 0, "nor changes a finite one: {case:?}");
         }
     }
-    assert!(finite >= cases.len() / 8, "finite lights are among the cases: {finite}");
+    assert!(
+        compared >= cases.len() / 8,
+        "lights made from finite inputs are among the cases: {compared}"
+    );
 }
 
 /// A face without a normal, a specular or an emissive map holds the reserved
