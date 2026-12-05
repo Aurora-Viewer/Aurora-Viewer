@@ -1849,6 +1849,8 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     contact_glass = 1.0;
     traced_room_share = 1.0;
     screen_gi_weight = 1.0;
+    fiber_sky = vec2<f32>(1.0);
+    fiber_bounce = vec3<f32>(0.0);
     layer_sky = vec2<f32>(1.0);
     layer_bounce = vec3<f32>(0.0);
     has_layer_direct = false;
@@ -1874,7 +1876,24 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         contact_glass = select(0.0, share, in_depth);
         if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && (frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u) {
             let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-            if ((frame.light_mode.w & TRACED_INDIRECT) != 0u) { screen_gi_weight = blend_screen_share(mean); }
+            if ((frame.light_mode.w & TRACED_INDIRECT) != 0u) {
+                screen_gi_weight = blend_screen_share(mean);
+                if (screen_gi_weight < 1.0) {
+                    read_fiber_place(rec.flags.y, m.n);
+                    // One that lies on the solid surface of its pixel (a
+                    // gloss on the lips, a liner on an eyelid, a strand
+                    // against the scalp) sees what that surface sees, as
+                    // its own rays say, and no patch shows on the skin: as
+                    // the layers below.
+                    if (in_depth) {
+                        let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
+                        if (lies > 0.0) {
+                            fiber_sky = mix(fiber_sky, solid_sky(in.clip.xy), lies);
+                            fiber_bounce = mix(fiber_bounce, textureSampleLevel(il_tex, lin_clamp, screen_uv(in.clip.xy), 0.0).rgb, lies);
+                        }
+                    }
+                }
+            }
             fiber_direct = mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
             if (fiber_direct) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
