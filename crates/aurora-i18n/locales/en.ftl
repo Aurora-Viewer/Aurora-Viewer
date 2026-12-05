@@ -6478,6 +6478,7 @@ ui-chat-today-at = today at { $time }
 ui-chat-yesterday-at = yesterday at { $time }
 ui-chat-date-at = { $date } at { $time }
 ui-chat-new-messages = New
+ui-chat-back-to-reading-position = Back to where you were
 ui-chat-latest-new = { $count ->
     [one] { $count } new message
    *[other] { $count } new messages

@@ -3844,7 +3844,17 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         })
     });
     let latest_id = ui.scope_id().with(("latest", st.selected));
-    if resume || follow_own || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
+    let back = lines.is_some() && view.can_return_to_reading();
+    let arrived = if st.hide_latest { 0 } else { arrived };
+    let clicked =
+        !resume && !follow_own && !paused && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived, back);
+    if clicked && back {
+        view.return_to_reading();
+        ui.ctx().request_repaint();
+    } else if resume || follow_own || clicked {
+        if clicked {
+            view.remember_reading_position();
+        }
         // past the end: the scroll area stops there and sticks to it again
         offset.y = out.content_size.y;
         store = true;

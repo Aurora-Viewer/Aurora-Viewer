@@ -3145,7 +3145,7 @@ fn the_latest_button_brings_the_end_back() {
             }
             h.settle();
             assert_no_latest_button(&mut h);
-            h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
+            h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(20);
             assert_no_latest_button(&mut h);
             assert!(
                 h.st.views[&Some(JANE)].below() > 300.0,
@@ -3171,14 +3171,20 @@ fn the_latest_button_brings_the_end_back() {
                 "{style:?}, detached={detached}: someone else's lines stay up"
             );
             let away = count(&texts, "new 2");
+            let old_row = painted(&texts, "old 20").rect.top();
             h.click(painted(&texts, &two).rect.center());
             let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
             assert_eq!(count(&texts, "new 2"), away + 1, "{style:?}, detached={detached}: the end in sight");
             assert_no_latest_button(&mut h);
             h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "after"));
             assert_eq!(count(&h.settle(), "after"), away + 1, "{style:?}, detached={detached}");
+            // The saved position survives new lines arriving at the end.
+            let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
+            let texts = h.settle();
+            h.click(painted(&texts, &back).rect.center());
+            let texts = h.settle();
+            assert!((painted(&texts, "old 20").rect.top() - old_row).abs() <= 1.0);
             // Returning to old messages must not resurrect the cleared count.
-            h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
             assert_no_latest_button(&mut h);
         }
     }
@@ -3201,7 +3207,7 @@ fn sending_our_own_line_returns_to_the_end() {
         }
         h.st.selected = Some(JANE);
         h.settle();
-        h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
+        h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(23);
         h.settle();
         assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: scrolled up");
 
@@ -3213,7 +3219,8 @@ fn sending_our_own_line_returns_to_the_end() {
         let mut logged = line("You", h.world.agent_id, ChatKind::OWN, "from the log");
         logged.origin = Origin::Log;
         h.world.conversation_line(JANE, logged);
-        h.settle();
+        let texts = h.settle();
+        let old_row = painted(&texts, "old 23").rect.top();
         assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: a logged line stays up");
 
         h.world
@@ -3225,8 +3232,20 @@ fn sending_our_own_line_returns_to_the_end() {
             h.st.views[&Some(JANE)].below()
         );
         assert!(has(&texts, "our line"), "{style:?}: our line is in sight");
-        // The count fades out. Once it is gone, nothing of the button remains.
+        let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
+        h.click(painted(&texts, &back).rect.center());
+        let texts = h.settle();
+        assert!((painted(&texts, "old 23").rect.top() - old_row).abs() <= 1.0);
+        assert!(h.st.views[&Some(JANE)].below() > 300.0);
         assert_no_latest_button(&mut h);
+
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "another send"));
+        h.settle();
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "sent at the end"));
+        let texts = h.settle();
+        assert!(has(&texts, &back), "{style:?}: sending again at the end keeps the return button");
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
 }

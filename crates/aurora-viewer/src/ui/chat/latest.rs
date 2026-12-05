@@ -31,9 +31,9 @@ const MARGIN: f32 = 10.0;
 const RISE: f32 = 6.0;
 
 /// The button over the bottom of `area`, the lines in sight, when `arrived`
-/// messages from others came in since the reader left the end. True when it
-/// was clicked.
-pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: egui::Id, area: egui::Rect, arrived: usize) -> bool {
+/// messages from others came in since the reader left the end, or when the
+/// reader can return to a saved reading position. True when it was clicked.
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: egui::Id, area: egui::Rect, arrived: usize, back: bool) -> bool {
     // for two frames running: a conversation just shown stands off its end
     // for one frame, until the scroll area sticks to it
     let away = arrived > 0;
@@ -44,21 +44,26 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: egui::Id, area: egui::Rec
         0
     };
     ui.data_mut(|d| d.insert_temp(away_id, frames));
-    let wanted = frames >= 2;
+    let wanted = back || frames >= 2;
     let t = ui.ctx().animate_bool_with_time(id, wanted, 0.15);
     // while it fades out, the words it had (the count is gone at once)
     let label_id = id.with("label");
-    let label = if wanted {
-        let label = aurora_i18n::tr!("ui-chat-latest-new", count = arrived);
-        ui.data_mut(|d| d.insert_temp(label_id, label.clone()));
-        label
+    let (label, up) = if wanted {
+        let label = if back {
+            aurora_i18n::tr!("ui-chat-back-to-reading-position")
+        } else {
+            aurora_i18n::tr!("ui-chat-latest-new", count = arrived)
+        };
+        ui.data_mut(|d| d.insert_temp(label_id, (label.clone(), back)));
+        (label, back)
     } else {
-        ui.data(|d| d.get_temp::<String>(label_id)).unwrap_or_default()
+        ui.data(|d| d.get_temp::<(String, bool)>(label_id)).unwrap_or_default()
     };
     if t == 0.0 {
         return false;
     }
-    let width = widgets::action_button_fit(ui, "arrow-down", &label).min(area.width() - 2.0 * MARGIN);
+    let icon = if up { "arrow-up" } else { "arrow-down" };
+    let width = widgets::action_button_fit(ui, icon, &label).min(area.width() - 2.0 * MARGIN);
     let bottom = area.bottom() - MARGIN + (1.0 - t) * RISE;
     let rect = egui::Rect::from_min_size(
         egui::pos2(area.center().x - width / 2.0, bottom - HEIGHT),
@@ -66,6 +71,6 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: egui::Id, area: egui::Rec
     );
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
     child.multiply_opacity(t);
-    let resp = widgets::action_button(&mut child, p, "arrow-down", &label, widgets::ActionKind::Flat, rect.size());
+    let resp = widgets::action_button(&mut child, p, icon, &label, widgets::ActionKind::Flat, rect.size());
     wanted && resp.clicked()
 }
