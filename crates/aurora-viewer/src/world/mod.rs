@@ -654,6 +654,10 @@ pub struct SkyBodies {
     pub moon_brightness: f32,
 }
 
+/// How far from its owner's avatar a line said by an object we cannot see
+/// may come from and still count as worn (`World::worn_by_owner`).
+const WORN_SPEAKER_REACH: f32 = 2.0;
+
 pub struct World {
     /// mScreen's Y scale (LLVOAvatarSelf::updateCharacter).
     pub hud_aspect: f32,
@@ -5763,6 +5767,7 @@ impl World {
 
     /// An object's or a resident's chat line, past the RLVa commands.
     fn on_chat_line(&mut self, c: ChatMessage) {
+        let worn = (c.source_type == ChatSourceType::Object).then(|| self.worn_by_owner(&c));
         let mut c = c;
         // `@shownames` and `@showloc` rewrite what an object or the system
         // says, never what a resident typed ("avatar => filter only their
@@ -5960,8 +5965,14 @@ impl World {
             && c.region
                 .and_then(|h| self.region_offset(h))
                 .is_some_and(|offset| radar::beyond_say_range(c.position, offset, self.agent.position, radar::chat_ranges().say));
-        if c.source_type == ChatSourceType::Object && self.attachment_wearer(c.source_id).is_some_and(|(wearer, _)| wearer == c.owner_id) {
-            self.worn_speakers.insert(c.source_id, c.owner_id);
+        if let Some(worn) = worn {
+            if worn {
+                self.worn_speakers.insert(c.source_id, c.owner_id);
+            } else {
+                // a guess the object proved wrong (it loaded rezzed), or
+                // taken off since: the cube again
+                self.worn_speakers.remove(&c.source_id);
+            }
         }
         self.push_chat(ChatLine {
             time,
@@ -5975,6 +5986,26 @@ impl World {
             speaker,
             private_history: false,
         });
+    }
+
+    /// Whether the object saying `c` is worn by its owner. From the object
+    /// tree when it is there; otherwise, since the simulator never sends
+    /// another avatar's HUDs, a line said within `WORN_SPEAKER_REACH` of the
+    /// owner's loaded avatar counts as worn (a HUD or an attachment not
+    /// loaded yet speaks from its wearer's position).
+    fn worn_by_owner(&self, c: &ChatMessage) -> bool {
+        if self.objects.index_of_uuid(&c.source_id).is_some() {
+            return self.attachment_wearer(c.source_id).is_some_and(|(wearer, _)| wearer == c.owner_id);
+        }
+        let said = c.region.and_then(|h| self.region_offset(h)).map(|offset| offset + c.position);
+        let owner = self
+            .objects
+            .index_of_uuid(&c.owner_id)
+            .and_then(|i| self.objects.get(i))
+            .filter(|o| o.is_avatar())
+            .and_then(|o| radar::native_position(self, o));
+        said.zip(owner)
+            .is_some_and(|(said, owner)| said.distance(owner) <= WORN_SPEAKER_REACH)
     }
 
     /// The avatar wearing `source` and the prim of `source`'s link set on the
@@ -10382,6 +10413,7 @@ mod motion_tests {
                 owner_id: owner,
                 source_type: ChatSourceType::Object,
                 chat_type: ChatType::Normal,
+                region: Some(here),
                 position: Vec3::new(10.0, 10.0, 20.0),
                 message: "hello".into(),
             })
@@ -10392,6 +10424,90 @@ mod motion_tests {
         world.apply(said(worn.full_id, me));
         assert_eq!(world.worn_speakers.get(&worn.full_id), Some(&me));
         assert_eq!(world.chat.len(), 3, "every line still shown");
+    }
+
+    /// A HUD is worn too (points 31 to 38): its root and the prims linked
+    /// under it speak with our picture, by llSay as by llOwnerSay.
+    #[test]
+    fn a_hud_speaks_with_its_wearers_picture() {
+        let (mut world, avatar, mut hud, here, _) = worn_fixture();
+        let me = world.agent_id;
+        hud.state = 0xF1; // attachment point 31 (HUD center 2), nibbles swapped
+        let mut button = hud.clone();
+        button.local_id = hud.local_id + 1;
+        button.full_id = Uuid::from_u128(0xB077);
+        button.parent_id = hud.local_id;
+        button.state = 0;
+        world.apply(NetEvent::ObjectUpdates {
+            handle: here,
+            objects: vec![avatar, hud.clone(), button.clone()],
+        });
+        let hud_index = world.objects.index_of_uuid(&hud.full_id).expect("hud");
+        assert!(world.objects.worn_on_hud(hud_index), "the fixture is a HUD");
+        let said = |source, chat_type| {
+            NetEvent::Chat(ChatMessage {
+                from_name: "My HUD".into(),
+                source_id: source,
+                owner_id: me,
+                source_type: ChatSourceType::Object,
+                chat_type,
+                region: Some(here),
+                position: Vec3::new(10.0, 10.0, 20.0),
+                message: "ready".into(),
+            })
+        };
+        world.apply(said(hud.full_id, ChatType::OwnerSay));
+        world.apply(said(button.full_id, ChatType::Normal));
+        assert_eq!(world.worn_speakers.get(&hud.full_id), Some(&me));
+        assert_eq!(world.worn_speakers.get(&button.full_id), Some(&me));
+    }
+
+    /// Another avatar's HUD is never sent to us, so its owner's picture is a
+    /// guess: a line said within 2 m of the owner's loaded avatar by an
+    /// object we cannot see counts as worn. Farther away it stays a cube, and
+    /// once the object loads rezzed in world its next line drops the guess.
+    #[test]
+    fn an_unseen_object_by_its_owner_speaks_with_the_owners_picture() {
+        let (mut world, avatar, _, here, _) = worn_fixture();
+        let mut other = avatar.clone();
+        other.local_id = avatar.local_id + 100;
+        other.full_id = Uuid::from_u128(0x0743);
+        world.apply(NetEvent::ObjectUpdates {
+            handle: here,
+            objects: vec![other.clone()],
+        });
+        let hud = Uuid::from_u128(0x40D);
+        let far = Uuid::from_u128(0xFA2);
+        let said = |source, offset: Vec3| {
+            NetEvent::Chat(ChatMessage {
+                from_name: "Their HUD".into(),
+                source_id: source,
+                owner_id: other.full_id,
+                source_type: ChatSourceType::Object,
+                chat_type: ChatType::Normal,
+                region: Some(here),
+                position: other.position + offset,
+                message: "hi".into(),
+            })
+        };
+        world.apply(said(hud, Vec3::new(0.0, 0.0, 1.5)));
+        world.apply(said(far, Vec3::new(3.0, 0.0, 0.0)));
+        assert_eq!(world.worn_speakers.get(&hud), Some(&other.full_id), "said at its owner");
+        assert_eq!(world.worn_speakers.get(&far), None, "said 3 m away");
+
+        // the guess was wrong: it loads as an object rezzed in world
+        let mut rezzed = avatar.clone();
+        rezzed.local_id = avatar.local_id + 101;
+        rezzed.full_id = hud;
+        rezzed.parent_id = 0;
+        rezzed.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        rezzed.state = 0;
+        world.apply(NetEvent::ObjectUpdates {
+            handle: here,
+            objects: vec![rezzed],
+        });
+        world.apply(said(hud, Vec3::new(0.0, 0.0, 1.5)));
+        assert_eq!(world.worn_speakers.get(&hud), None, "rezzed, not worn");
     }
 
     #[test]
