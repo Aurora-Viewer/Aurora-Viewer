@@ -2,8 +2,9 @@
 //! and Dolphin: a drag that starts in the list's empty space draws a band,
 //! and every row or tile it touches is selected; Ctrl or Shift adds to the
 //! selection already there; near the list's top or bottom edge the list
-//! scrolls (the drag's own edge scrolling, `drag_navigation::scroll`).
-//! Aurora difference: the Legacy Viewer's list has no marquee.
+//! scrolls (the drag's own edge scrolling, `drag_navigation::scroll`). A
+//! band only selects: nothing is picked up while it is out
+//! (`drag::source`). Aurora's own: Firestorm's folder view has no band.
 //!
 //! The rows are virtualised (only those in sight are drawn), so each row
 //! drawn while the band is out is remembered where it sits in the list's
@@ -55,6 +56,20 @@ impl Marquee {
     fn content(&self, pos: Pos2) -> Pos2 {
         Pos2::new(pos.x, pos.y - self.top + self.offset)
     }
+
+    /// A band is out: nothing is picked up while it is (`drag::source`).
+    pub(crate) fn drawing(&self) -> bool {
+        self.start.is_some()
+    }
+
+    /// A band already out, for the tests of what it holds back.
+    #[cfg(test)]
+    pub(crate) fn banding_for_test() -> Self {
+        Self {
+            start: Some(Pos2::ZERO),
+            ..Default::default()
+        }
+    }
 }
 
 /// Before the list draws: the empty space under its rows takes a drag. The
@@ -68,8 +83,10 @@ pub(crate) fn begin(ui: &mut egui::Ui, st: &mut InventoryUi, list: Rect) {
     // click as well as drag: a drag-only widget's drag would start at the
     // press and take the click from the row above it (egui)
     let r = ui.interact(list, ui.scope_id().with("inventory_marquee"), Sense::click_and_drag());
+    // from where the button went down, not where egui decided it was a
+    // drag (its click distance away): the row it began on is in the band
     if r.drag_started()
-        && let Some(pos) = r.interact_pointer_pos()
+        && let Some(pos) = ui.input(|i| i.pointer.press_origin()).or_else(|| r.interact_pointer_pos())
     {
         let adding = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
         let m = &mut st.marquee;
@@ -149,7 +166,12 @@ fn demo_mode() -> Option<&'static str> {
         (std::env::var("AURORA_DEMO").as_deref() == Ok("1"))
             .then(|| std::env::var("AURORA_DEMO_INVENTORY").ok())
             .flatten()
-            .filter(|mode| matches!(mode.as_str(), "aurora-explorer-band" | "aurora-explorer-band-right" | "aurora-explorer-band-empty"))
+            .filter(|mode| {
+                matches!(
+                    mode.as_str(),
+                    "aurora-explorer-band" | "aurora-explorer-band-right" | "aurora-explorer-band-empty"
+                )
+            })
     })
     .as_deref()
 }
