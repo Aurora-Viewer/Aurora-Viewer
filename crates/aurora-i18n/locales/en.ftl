@@ -6791,6 +6791,7 @@ ui-options-gifs-rating-hint = How strict GIPHY and KLIPY are with the GIFs they 
 ui-options-gifs-rating-strict = Strict
 ui-options-gifs-rating-moderate = Moderate
 ui-options-gifs-rating-relaxed = Relaxed
+ui-options-gifs-rating-capped = Your account's content rating keeps the GIF filter at { $cap }.
 ui-options-gifs-key = { $service } key
 ui-options-gifs-key-placeholder = API key
 build-ui-floaters-preview = Preview

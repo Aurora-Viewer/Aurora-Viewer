@@ -871,16 +871,33 @@ fn gifs(cx: &mut Cx) {
             },
         );
         cx.track(&field!(gifs.hidden_by_user));
-        cx.choice(
+        // The account's content access caps the filter (issue #5835): a
+        // General account stays on Strict, a Moderate one has no Relaxed.
+        // The choice kept is left as it is (it comes back if the account
+        // widens); the one shown, and what a request asks for
+        // (`Rating::for_access` in the picker), stay at or below the cap.
+        let cap = cx.st.maturity.map(Rating::for_access);
+        let why = cap
+            .filter(|cap| *cap < Rating::Relaxed)
+            .map(|cap| tr!("ui-options-gifs-rating-capped", cap = gif_rating_label(cap)));
+        let choices: Vec<(Rating, &str, bool, Option<&str>)> = Rating::ALL
+            .into_iter()
+            .map(|rating| {
+                let blocked = cap.filter(|cap| rating > *cap).and(why.as_deref());
+                (rating, gif_rating_label(rating), true, blocked)
+            })
+            .collect();
+        let shown = cap.map_or(cx.s.gifs.rating, |cap| cx.s.gifs.rating.at_most(cap));
+        cx.choice_blocked(
             tr!("ui-options-gifs-rating"),
             tr!("ui-options-gifs-rating-hint"),
             &field!(gifs.rating),
-            &[
-                (Rating::Strict, tr!("ui-options-gifs-rating-strict"), true),
-                (Rating::Moderate, tr!("ui-options-gifs-rating-moderate"), true),
-                (Rating::Relaxed, tr!("ui-options-gifs-rating-relaxed"), true),
-            ],
+            shown,
+            &choices,
         );
+        if let Some(why) = &why {
+            cx.note(why);
+        }
         for provider in Provider::ALL {
             let (steps, site) = match provider {
                 Provider::Giphy => (tr!("ui-options-gifs-steps-giphy"), GIPHY_KEYS),
@@ -927,6 +944,17 @@ fn gifs(cx: &mut Cx) {
         }
         cx.note(tr!("ui-options-gifs-storage"));
     });
+}
+
+/// A GIF content filter's name, as the Preferences show it.
+fn gif_rating_label(rating: crate::gif_search::Rating) -> &'static str {
+    use crate::gif_search::Rating;
+    use aurora_i18n::tr;
+    match rating {
+        Rating::Strict => tr!("ui-options-gifs-rating-strict"),
+        Rating::Moderate => tr!("ui-options-gifs-rating-moderate"),
+        Rating::Relaxed => tr!("ui-options-gifs-rating-relaxed"),
+    }
 }
 
 /// The amount of a payment toast's limit, like the question's in

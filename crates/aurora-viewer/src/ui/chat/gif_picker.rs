@@ -132,6 +132,10 @@ pub(super) struct Out {
 pub struct GifPicker {
     /// Preferences › Chat, given every frame by the app.
     pub settings: gs::Settings,
+    /// What the account may see (the login's ceiling and its maturity
+    /// preference), given every frame by the app: no request asks for a
+    /// filter above it (issue #5835).
+    pub access: aurora_net::search::AgentAccess,
     /// The favourites or the random id changed: the app saves them.
     pub changed: bool,
     /// "Preferences" was clicked (no key): the app opens the GIF settings.
@@ -182,6 +186,8 @@ impl Default for GifPicker {
         let (tx, rx) = mpsc::channel();
         GifPicker {
             settings: gs::Settings::default(),
+            // no login yet: General content, the strictest filter
+            access: aurora_net::search::AgentAccess::default(),
             changed: false,
             open_settings: false,
             demo: false,
@@ -286,7 +292,9 @@ impl GifPicker {
         let request = Request {
             provider,
             query,
-            rating: self.settings.rating,
+            // never above the account's content access (#5835); a change of
+            // it makes another request
+            rating: self.settings.rating.at_most(Rating::for_access(self.access)),
             key,
         };
         (self.asked.as_ref() != Some(&request)).then_some(request)
