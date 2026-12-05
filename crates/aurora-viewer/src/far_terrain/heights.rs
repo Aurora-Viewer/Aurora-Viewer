@@ -285,10 +285,10 @@ impl<T: Kept> Store<T> {
         if let Some(dir) = &self.dir {
             let file = path(dir, &self.grid, cell, T::EXTENSION);
             let (key, kept) = (hash(self.grid.as_bytes(), 0), kept.clone());
-            rayon::spawn(move || {
-                if let Err(e) = crate::cache::write(&file, &kept.encode(key, handle(cell))) {
-                    log::debug!("far terrain: {} not kept: {e}", T::EXTENSION);
-                }
+            let (grid, dir) = (self.grid.clone(), dir.clone());
+            rayon::spawn(move || match crate::cache::write(&file, &kept.encode(key, handle(cell))) {
+                Ok(()) => super::coverage::wrote(&grid, &dir, cell, T::EXTENSION),
+                Err(e) => log::debug!("far terrain: {} not kept: {e}", T::EXTENSION),
             });
         }
         let same = matches!(self.cells.get(&cell), Some(Entry::Loaded(Some(old))) if old.same(&kept));

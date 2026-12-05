@@ -63,6 +63,29 @@ pub fn of(cell: Cell, now: Instant) -> Option<u8> {
     known.map(|(bits, _)| bits)
 }
 
+/// A region's file was just written (heights.rs `Store::put`): the map
+/// shows it at once rather than at the next look.
+pub fn wrote(grid: &str, dir: &std::path::Path, cell: Cell, extension: &str) {
+    if on() {
+        note(grid, dir, cell, extension);
+    }
+}
+
+fn note(grid: &str, dir: &std::path::Path, cell: Cell, extension: &str) {
+    let bit = match extension {
+        "far" => HEIGHTS,
+        "obj" => OBJECTS,
+        _ => return,
+    };
+    let mut s = state().lock();
+    if !s.place.as_ref().is_some_and(|(g, d)| g == grid && d == dir) {
+        return;
+    }
+    let now = Instant::now();
+    let known = s.known.entry(cell).or_insert((0, now));
+    *known = (known.0 | bit, now);
+}
+
 /// Looks for the regions asked, a batch at a time. Once a frame.
 pub fn update() {
     let mut s = state().lock();
@@ -113,6 +136,14 @@ mod tests {
         }
         assert_eq!(of((7, 9), Instant::now()), Some(0), "nothing kept");
         assert!(state().lock().asked.is_empty() || state().lock().looking);
+        // (a region written shows at once)
+        set_place("test-grid", dir.clone());
+        note("test-grid", &dir, (7, 10), "far");
+        assert_eq!(of((7, 10), Instant::now()), Some(HEIGHTS));
+        note("test-grid", &dir, (7, 10), "obj");
+        assert_eq!(of((7, 10), Instant::now()), Some(HEIGHTS | OBJECTS));
+        note("other-grid", &dir, (7, 11), "far");
+        assert_eq!(of((7, 11), Instant::now()), None, "another grid's");
         // (another grid starts over)
         set_place("other-grid", dir);
         assert_eq!(of((7, 9), Instant::now()), None);
