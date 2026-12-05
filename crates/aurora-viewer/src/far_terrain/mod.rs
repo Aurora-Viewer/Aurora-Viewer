@@ -11,6 +11,7 @@
 //! region alive and takes no part in the picking.
 
 mod build;
+pub mod coverage;
 mod heights;
 pub mod objects;
 pub mod survey;

@@ -123,6 +123,12 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     open(d, plain_files_read())
 }
 
+/// Whether a cache file is there, without reading it.
+pub fn exists(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    path.exists() || (RENAMES.now(path) && path.exists())
+}
+
 /// Read a cache file and mark it as used.
 pub fn read_touch(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     let d = read(path.as_ref())?;

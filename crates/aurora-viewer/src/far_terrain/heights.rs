@@ -168,7 +168,7 @@ fn hash(data: &[u8], seed: u64) -> u64 {
 
 /// The cache file of a region: the store's names come from ids, so grid and
 /// region make one.
-fn path(dir: &Path, grid: &str, cell: Cell, extension: &str) -> PathBuf {
+pub(super) fn path(dir: &Path, grid: &str, cell: Cell, extension: &str) -> PathBuf {
     let mut name = grid.as_bytes().to_vec();
     name.extend_from_slice(&handle(cell).to_le_bytes());
     let id = u128::from(hash(&name, 0)) << 64 | u128::from(hash(&name, 0x5eed));

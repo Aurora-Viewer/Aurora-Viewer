@@ -49,6 +49,11 @@ use uuid::Uuid;
 /// Ocean under the tiles (#1D475F).
 const OCEAN: Color32 = Color32::from_rgb(0x1D, 0x47, 0x5F);
 const DOWN_FILL: Color32 = Color32::from_rgba_premultiplied(20, 0, 0, 102);
+/// `AURORA_MAP_COVERAGE`: nothing kept of a region, its land's heights,
+/// its light objects too (far_terrain/coverage.rs).
+const KEPT_NONE: Color32 = Color32::from_rgba_premultiplied(90, 10, 10, 90);
+const KEPT_HEIGHTS: Color32 = Color32::from_rgba_premultiplied(10, 80, 20, 90);
+const KEPT_OBJECTS: Color32 = Color32::from_rgba_premultiplied(10, 70, 80, 90);
 /// Labels from this zoom (DRAW_TEXT_THRESHOLD, px per region).
 const DRAW_TEXT_THRESHOLD: f32 = 96.0;
 /// Region info, people and items up to this mip level (DRAW_SIMINFO_THRESHOLD).
@@ -730,6 +735,7 @@ impl WorldMapUi {
             world.map.sim_at_global(g.0, g.1).map(|(k, _)| k)
         };
         let mut visible = Vec::new();
+        let coverage = crate::far_terrain::coverage::on().then(std::time::Instant::now);
         for (key, s) in &world.map.sims {
             let x0 = key.0 as f64 * 256.0;
             let y0 = key.1 as f64 * 256.0;
@@ -742,6 +748,24 @@ impl WorldMapUi {
             visible.push(*key);
             if s.is_down() {
                 painter.rect_filled(r, 0.0, DOWN_FILL);
+            }
+            if let Some(now) = coverage {
+                let across = |side: u32| (side / 256).clamp(1, 16);
+                for dy in 0..across(s.size_y) {
+                    for dx in 0..across(s.size_x) {
+                        let Some(kept) = crate::far_terrain::coverage::of((key.0 + dx, key.1 + dy), now) else {
+                            continue;
+                        };
+                        let (x, y) = ((key.0 + dx) as f64 * 256.0, (key.1 + dy) as f64 * 256.0);
+                        let cell = Rect::from_two_pos(view.to_screen(x, y), view.to_screen(x + 256.0, y + 256.0));
+                        let fill = match kept {
+                            0 => KEPT_NONE,
+                            k if k & crate::far_terrain::coverage::OBJECTS != 0 => KEPT_OBJECTS,
+                            _ => KEPT_HEIGHTS,
+                        };
+                        painter.rect_filled(cell.intersect(rect), 0.0, fill);
+                    }
+                }
             }
             if scale >= DRAW_TEXT_THRESHOLD && aurora && !world.rlva.has("showloc") {
                 let n: i32 = world.map.agents.get(key).map(|v| v.iter().map(|a| a.2).sum()).unwrap_or(0) + i32::from(my_sim == Some(*key));

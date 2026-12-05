@@ -6,9 +6,25 @@ use crate::far_terrain::objects::{Limits, Step};
 use crate::far_terrain::{self, Input};
 
 impl App {
+    /// The grid's name for what is kept of its regions, None in the demo.
+    fn far_grid(&self) -> Option<String> {
+        match self.settings.grid {
+            _ if self.demo => None,
+            crate::settings::GridChoice::SecondLife => Some("agni".to_owned()),
+            crate::settings::GridChoice::SecondLifeBeta => Some("aditi".to_owned()),
+            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras()),
+        }
+    }
+
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
     pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
+        if far_terrain::coverage::on() && !self.demo {
+            if let Some(grid) = self.far_grid() {
+                far_terrain::coverage::set_place(&grid, crate::settings::asset_cache_dir());
+            }
+            far_terrain::coverage::update();
+        }
         let distance = far_terrain::wanted(&self.settings).filter(|_| self.in_world());
         let Some(distance) = distance else {
             if self.far_terrain.take().is_some() {
@@ -23,6 +39,8 @@ impl App {
         if hidden {
             return None;
         }
+        // (as the map's own tiles: `map_tiles.configure`)
+        let grid = self.far_grid();
         let far = self.far_terrain.get_or_insert_with(|| {
             log::info!("far terrain on: {distance:.0} m");
             let mut far = far_terrain::FarTerrain::new((!self.demo).then(crate::settings::asset_cache_dir));
@@ -44,13 +62,6 @@ impl App {
             }
             Box::new(far)
         });
-        // (as the map's own tiles: `map_tiles.configure`)
-        let grid = match self.settings.grid {
-            _ if self.demo => None,
-            crate::settings::GridChoice::SecondLife => Some("agni".to_owned()),
-            crate::settings::GridChoice::SecondLifeBeta => Some("aditi".to_owned()),
-            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras()),
-        };
         if !self.demo
             && let Some(login) = &self.world.login
         {
