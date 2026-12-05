@@ -18,6 +18,55 @@ const TITLE_HEIGHT: i64 = 40;
 const REACHABLE_WIDTH: i64 = 40;
 const REACHABLE_HEIGHT: i64 = 10;
 
+/// The monitor's name, or `None` when the system has none.
+///
+/// On Windows this is `GetMonitorInfoW` on the handle. winit 0.30.13's
+/// `MonitorHandle::name` unwraps that call
+/// (`platform_impl/windows/monitor.rs:155`) and panics when the handle is
+/// stale: the monitor slept, was unplugged, or the mode changed (a display
+/// change, a remote session, an HDR toggle). The method's contract is
+/// `None` then (#5507). `hmonitor` only returns the handle.
+/// Linux and macOS call winit's `name`. That path does not unwrap
+/// `GetMonitorInfoW`; only the Windows implementation does.
+pub(crate) fn monitor_name(monitor: &MonitorHandle) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::MonitorHandleExtWindows;
+        name_from_hmonitor(monitor.hmonitor())
+    }
+    #[cfg(not(windows))]
+    {
+        monitor.name()
+    }
+}
+
+/// Device name from a `GetMonitorInfoW` result. `None` is a failed call
+/// (a null or stale `HMONITOR`): winit unwraps that and panics.
+#[cfg(any(windows, test))]
+pub(crate) fn name_from_monitor_info(info: Option<&[u16]>) -> Option<String> {
+    let chars = info?;
+    let end = chars.iter().position(|&unit| unit == 0).unwrap_or(chars.len());
+    Some(String::from_utf16_lossy(&chars[..end]))
+}
+
+/// `GetMonitorInfoW` without unwrapping a stale handle.
+#[cfg(windows)]
+fn name_from_hmonitor(handle: isize) -> Option<String> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a zeroed `MONITORINFOEXW` and `cbSize` is its full
+    // size, which is what `GetMonitorInfoW` requires. `handle` is an
+    // `HMONITOR` from winit, stored as `isize`. A null or stale handle makes
+    // the call return 0; the device name is then left unread.
+    let status = unsafe { GetMonitorInfoW(handle as HMONITOR, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) };
+    if status == 0 {
+        name_from_monitor_info(None)
+    } else {
+        name_from_monitor_info(Some(&info.szDevice))
+    }
+}
+
 /// The display identity and geometry at the time window placement was saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,8 +98,7 @@ impl SavedDisplay {
         let position = monitor.position();
         let size = monitor.size();
         Self {
-            name: monitor
-                .name()
+            name: monitor_name(monitor)
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| name.chars().take(256).collect()),
             x: position.x,
@@ -482,5 +530,26 @@ mod tests {
         let written = serde_json::to_string(&settings).unwrap();
         let reread: crate::settings::Settings = serde_json::from_str(&written).unwrap();
         assert_eq!(reread.outside_window_placements, settings.outside_window_placements);
+    }
+
+    #[test]
+    fn a_failed_monitor_query_has_no_name() {
+        assert_eq!(name_from_monitor_info(None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_null_hmonitor_has_no_name() {
+        assert_eq!(name_from_hmonitor(0), None);
+    }
+
+    #[test]
+    fn a_device_name_stops_at_the_nul() {
+        let mut chars = [0u16; 32];
+        for (i, unit) in r"\\.\DISPLAY1".encode_utf16().enumerate() {
+            chars[i] = unit;
+        }
+        assert_eq!(name_from_monitor_info(Some(&chars)).as_deref(), Some(r"\\.\DISPLAY1"));
+        assert_eq!(name_from_monitor_info(Some(&[0u16; 4])).as_deref(), Some(""));
     }
 }
