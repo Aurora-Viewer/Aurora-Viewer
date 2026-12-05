@@ -96,6 +96,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             plain_history: false,
                             compact_automated: renderer == 4,
                             compact_notices: false,
+                            usernames: true,
                             menu: None,
                             bubbles: (renderer == 2).then_some(true),
                             previews: None,

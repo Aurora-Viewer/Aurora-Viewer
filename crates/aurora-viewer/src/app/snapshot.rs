@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llagent.cpp, newview/llagentui.cpp, newview/llagentui.h,
 //   llcharacter/llanimationstates.cpp, llcharacter/llcharacter.cpp,
 //   llcharacter/llcharacter.h, newview/llfloater360capture.cpp,
 //   newview/llfloater360capture.h, newview/llfloaterperms.cpp,
@@ -304,8 +304,6 @@ pub(super) struct Snapshots {
     pub(super) click: Option<aurora_audio::SoundClip>,
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
-    /// The camera pad rises or lowers the free camera (−1 to 1).
-    pub(super) vf_free_up: f32,
     /// The field of view before the viewfinder opened: its focal length
     /// is the photo's, the view gets this back when it closes.
     pub(super) fov_before: Option<f32>,
@@ -530,7 +528,6 @@ impl Default for Snapshots {
             tick: None,
             click: None,
             vf_tick_slot: None,
-            vf_free_up: 0.0,
             fov_before: None,
             quality_drawn: None,
             roll_kept: 0.0,
@@ -576,8 +573,13 @@ impl App {
     /// every character, sets FreezeTime and stops the particles and the
     /// clouds the same way.
     fn photo_freeze_world(&mut self, now: Instant, clock: f32) -> Option<snapshot::Hold> {
+        // (a start and its arrival handled in one frame still count)
+        let teleport = self.world.take_teleport_began() || self.world.teleporting;
         // (the Director's window has the switch too)
-        if !(self.panels.snapshot || self.panels.director) || !self.in_world() {
+        if !freeze_world_kept(self.panels.snapshot || self.panels.director, self.in_world(), teleport) {
+            if self.snapshots.ui.freeze_world && teleport {
+                log::info!("world freeze ended by a teleport");
+            }
             self.snapshots.ui.freeze_world = false;
         }
         // (a 360° snapshot holds the world still while its faces are drawn)
@@ -1833,9 +1835,9 @@ impl App {
             let pending = self.scene.textures.pending_in_view();
             let off = self.settings.photo_held.is_none();
             // (no time limit for the pipelines: without them the photo
-            // would not have the quality's MSAA)
+            // would not have the quality's MSAA, nor the shadows it asks)
             let settled = pending == 0 && !self.photo_quality_climbing();
-            if off || ((settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied()) {
+            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied() {
                 log::info!(
                     "photo quality: details loaded in {} ms ({pending} textures left)",
                     t.elapsed().as_millis()
@@ -2020,12 +2022,14 @@ impl App {
                 self.snapshots.quiet = false;
                 // the photo quality waits for the textures in view to load
                 // at full resolution (photo_update takes it then, or after
-                // quality::DETAIL_WAIT), and for its MSAA, whose pipelines
-                // compile on a worker (#1746)
-                if self.settings.photo_held.is_some()
-                    && !self.snapshots.ui.pano
-                    && !std::mem::take(&mut self.snapshots.detail_ready)
-                    && (self.scene.textures.pending_in_view() > 0 || !renderer.settings_applied() || self.photo_quality_climbing())
+                // quality::DETAIL_WAIT); every photo waits for the pipelines
+                // its settings compile on a worker: the quality's MSAA
+                // (#1746), and the sun shadows or the traced light the
+                // window's shadow quality turns on (the scene shaders leave
+                // them out while they are off, `ShaderPaths`)
+                let quality =
+                    self.settings.photo_held.is_some() && (self.scene.textures.pending_in_view() > 0 || self.photo_quality_climbing());
+                if !self.snapshots.ui.pano && (quality || !renderer.settings_applied()) && !std::mem::take(&mut self.snapshots.detail_ready)
                 {
                     if self.snapshots.detail_wait.is_none() && !self.photo_busy() {
                         log::info!(
@@ -2874,21 +2878,31 @@ LUT_3D_SIZE {n}
     }
 
     /// The free camera this frame: the movement keys, the Controls window's
-    /// buttons (`i`, held like the keys) and its joysticks move it, Shift
-    /// faster, Ctrl slower; with collisions it stops short of the objects
-    /// and the ground and slides along them.
+    /// buttons (`i`, held like the keys) and its joysticks move it, and the
+    /// photo viewfinder's pad with them; Shift faster, Ctrl slower; with
+    /// collisions it stops short of the objects and the ground and slides
+    /// along them.
     pub(super) fn photo_free_move(&mut self, i: &crate::agent::MoveInput, dt: f32) {
         use crate::camera::free::{self, FreeMove};
         let Some(mut cam) = self.camera.free().copied() else {
             return;
         };
-        let (stick, look) = self.controls_free;
+        // the pad adds to the joysticks: either one alone, or both pushed
+        // the same way, goes at the full rate
+        let pad = if self.viewfinder_on() {
+            super::viewfinder::free_pad(self.snapshots.vf.pad)
+        } else {
+            Default::default()
+        };
+        let full = egui::Vec2::splat(1.0);
+        let stick = (self.controls_free.0 + pad.fly).clamp(-full, full);
+        let look = (self.controls_free.1 + pad.look).clamp(-full, full);
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         let m = FreeMove {
             forward: axis(i.forward, i.back) + stick.y,
             // the turn keys slide: the free camera turns with the mouse
             left: axis(i.turn_left || i.strafe_left, i.turn_right || i.strafe_right) - stick.x,
-            up: axis(i.up, i.down) + self.snapshots.vf_free_up,
+            up: axis(i.up, i.down) + pad.rise,
             fast: self.shift,
             slow: self.ctrl,
         };
@@ -3622,6 +3636,19 @@ fn photo_shortcut(open: bool, style: crate::settings::PhotoWindowStyle) -> Photo
     }
 }
 
+/// Whether "Freeze the world" stays on this frame: only while the Photo or
+/// Director window is open in-world, and never through a teleport.
+/// LLAgent::setTeleportState (indra/newview/llagent.cpp, originally LGPL
+/// 2.1) hides the snapshot floater when a teleport starts or moves on while
+/// FreezeTime is on, and hiding it sets FreezeTime off
+/// (LLFloaterSnapshotBase::onClose, indra/newview/llfloatersnapshot.cpp,
+/// originally LGPL 2.1): Firestorm never arrives frozen. Here the switch
+/// alone goes off and the windows stay open; our frozen avatar would
+/// otherwise stay held where it left.
+fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool {
+    window_open && in_world && !teleport
+}
+
 /// `open` rose since the last frame; `was` follows it.
 fn just_opened(was: &mut bool, open: bool) -> bool {
     let opened = open && !*was;
@@ -3663,6 +3690,17 @@ mod tests {
         assert_eq!(photo_shortcut(true, PhotoWindowStyle::Legacy), PhotoShortcut::Show);
         assert_eq!(photo_shortcut(true, PhotoWindowStyle::Panel), PhotoShortcut::Show);
         assert_eq!(photo_shortcut(true, PhotoWindowStyle::Aurora), PhotoShortcut::Leave);
+    }
+
+    /// "Freeze the world" holds only while the Photo or Director window is
+    /// open in-world, and a teleport switches it off (LLAgent::
+    /// setTeleportState hides the snapshot floater while FreezeTime is on).
+    #[test]
+    fn a_teleport_switches_the_frozen_world_off() {
+        assert!(freeze_world_kept(true, true, false));
+        assert!(!freeze_world_kept(true, true, true), "teleport");
+        assert!(!freeze_world_kept(false, true, false), "windows closed");
+        assert!(!freeze_world_kept(true, false, false), "not in-world");
     }
 
     /// Only the frame the window opens asks a preview (#4625: the toolbar's

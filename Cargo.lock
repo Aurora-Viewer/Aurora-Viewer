@@ -614,6 +614,7 @@ version = "0.1.0"
 dependencies = [
  "aurora-llsd",
  "env_logger",
+ "getrandom 0.3.4",
  "image",
  "libc",
  "log",

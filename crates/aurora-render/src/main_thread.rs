@@ -655,6 +655,9 @@ impl Renderer {
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                crate::gpu_alloc::note_full();
+            }
             let line = throttle
                 .lock()
                 .ok()
@@ -1244,6 +1247,13 @@ impl Renderer {
         self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len())
     }
 
+    /// Whether build selection can draw the edges of the actual mesh triangles.
+    pub fn supports_selection_wireframe(&self) -> bool {
+        self.device
+            .features()
+            .intersects(wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS)
+    }
+
     /// Supported MSAA sample counts (besides 1).
     pub fn msaa_supported(&self) -> &[u32] {
         &self.msaa_supported
@@ -1381,9 +1391,10 @@ impl Renderer {
     }
 
     /// The last frame the backend finished was drawn with the settings last
-    /// applied: false while the pipelines for new MSAA samples, SSR or
-    /// another G-buffer format compile on their worker (#1746), and until
-    /// the backend has seen them.
+    /// applied: false while the pipelines for new MSAA samples, SSR,
+    /// another G-buffer format or a shader path turned on (the soft or sun
+    /// shadows, the traced light: `ShaderPaths`) compile on their worker
+    /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
     }
@@ -1991,6 +2002,7 @@ impl Renderer {
                 gpu_depth: self.last_stats.gpu_depth,
                 gpu_ssao: self.last_stats.gpu_ssao,
                 gpu_contact: self.last_stats.gpu_contact,
+                gpu_traced: self.last_stats.gpu_traced,
                 gpu_clouds: self.last_stats.gpu_clouds,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
@@ -2416,10 +2428,8 @@ fn open_device(
         "G-buffer at High precision: {}",
         if gbuf_wide { "16 normalized bits" } else { "16-bit floats" }
     );
-    // debug wireframe
-    if afeat.contains(wgpu::Features::POLYGON_MODE_LINE) {
-        features |= wgpu::Features::POLYGON_MODE_LINE;
-    }
+    // Debug wireframe and depth-tested edges of selected triangles.
+    features |= afeat & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS);
     // Keep the actual water triangles across the near plane. The portable
     // shader path restores their real depth when hardware clamp is absent.
     let portable_water =
@@ -2492,13 +2502,25 @@ fn open_device(
     // A driver that lists ray queries and does not open with them keeps its
     // card: the device is opened without, and ray tracing is not offered.
     let asked = features;
-    let mut request = || match pollster::block_on(adapter.request_device(&descriptor(features))) {
+    // (frame generation opens Vulkan with a second queue for its presents,
+    // frame_gen_present.rs; a driver that refuses it opens as usual, and
+    // frame generation then presents on wgpu's queue)
+    crate::frame_gen_present::device_opening();
+    let open = |features: wgpu::Features| {
+        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+            Some(Ok(opened)) => return Ok(opened),
+            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            None => {}
+        }
+        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+    };
+    let mut request = || match open(features) {
         Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
             log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
             features.remove(crate::rt_shadows::FEATURES);
-            pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| RenderError::Device(e.to_string()))
+            open(features).map_err(RenderError::Device)
         }
-        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
+        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {

@@ -34,9 +34,9 @@
 //! listed) under the real avatar, without the AttachItemID name-value, so
 //! that the outfit restore, RLVa and the attachment counts never take it
 //! for a worn object. It goes when the region's object is drawn (5 s at
-//! most after it came), when the avatar no longer wears it, when the
-//! avatar leaves or changes region, or when the time it was waited for is
-//! over. Nothing about a copy is sent to the region.
+//! most after it came), when the avatar no longer wears it or when the
+//! avatar leaves or changes region; ours, also when the time it was waited
+//! for is over. Nothing about a copy is sent to the region.
 //!
 //! The file also keeps the avatar's last appearance (its shape, bakes and
 //! hover height). Until the region's AvatarAppearance comes for an avatar,
@@ -74,7 +74,10 @@ const FIRST_LOCAL: u32 = 0xFFE0_0000;
 const LAST_LOCAL: u32 = 0xFFEF_FFFF;
 /// How long after an avatar is first seen copies of what it wears may
 /// still be drawn: ours waits for the outfit restore (74 s on a busy
-/// region), another's objects come in seconds.
+/// region). Ours go then; those of another stay as long as the region lists
+/// their object: it may come minutes later or never, and the avatar was left
+/// undressed (318 of 626 copies gone with nothing in their place on a busy
+/// region, 2026-12-01).
 const WINDOW_OWN: Duration = Duration::from_secs(120);
 const WINDOW: Duration = Duration::from_secs(60);
 /// A copy whose object came stays until that object is drawn, at most this.
@@ -501,8 +504,10 @@ impl World {
                 .map(|v| v.iter().map(|c| c.root_id).collect())
                 .unwrap_or_default();
             let objects = &self.objects;
+            let derender = &self.derender;
             let todo: Vec<WornObject> = wanted(&set, own, &outfit, &listed, |o| {
                 shown.contains(&o.root_id)
+                    || derender.contains(&o.root_id)
                     || if own {
                         worn_items.contains(&o.item_id)
                     } else {
@@ -641,12 +646,12 @@ impl World {
         for (avatar, list) in &mut copies {
             let own = *avatar == self.agent_id;
             let current = self.objects.index_of_uuid(avatar).and_then(|i| self.objects.get(i)).map(|o| o.key);
-            let window = if own { WINDOW_OWN } else { WINDOW };
-            let late = self
-                .avatar_cache
-                .first_seen
-                .get(avatar)
-                .is_none_or(|t| now.saturating_duration_since(*t) > window);
+            let late = own
+                && self
+                    .avatar_cache
+                    .first_seen
+                    .get(avatar)
+                    .is_none_or(|t| now.saturating_duration_since(*t) > WINDOW_OWN);
             let listed: Option<HashSet<Uuid>> = (!own).then(|| self.listed_attachments(avatar).iter().map(|(o, _)| *o).collect());
             list.retain_mut(|c| {
                 let real = if own {
@@ -668,7 +673,9 @@ impl World {
                 } else {
                     listed.as_ref().is_some_and(|l| l.contains(&c.root_id))
                 };
-                let keep = current == Some(c.avatar) && self.objects.index_of(&c.root).is_some() && still_worn && !late;
+                // (a derendered object never comes)
+                let hidden = self.derender.contains(&c.root_id);
+                let keep = current == Some(c.avatar) && self.objects.index_of(&c.root).is_some() && still_worn && !late && !hidden;
                 if !keep {
                     gone.push(c.root);
                 }

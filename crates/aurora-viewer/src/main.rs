@@ -199,6 +199,9 @@ fn main() -> anyhow::Result<()> {
     // the stochastic transparency's measurement switches that weaken it
     // (AURORA_ST_GUARDS) are read by development builds alone
     aurora_render::oit_stochastic::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
+    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
+    // source checkout: development builds alone
+    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // without a window: before the crash watcher, the logs and the link
     // hand-off
     if cli::get().uninstall {
@@ -290,7 +293,9 @@ fn main() -> anyhow::Result<()> {
     // the log writer thread ends with the process: its queue first
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
-    result
+    // on Linux, ended here without the libraries' exit handlers, where the
+    // NVIDIA driver crashed after the session was marked closed
+    crash::end_process(result)
 }
 
 #[cfg(windows)]

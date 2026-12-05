@@ -35,6 +35,7 @@ pub mod god;
 pub mod group_money;
 pub mod groups;
 pub mod home;
+pub mod http_body;
 mod im_reply;
 pub mod inventory;
 pub mod land;
@@ -81,6 +82,7 @@ pub mod url_floater;
 pub mod user_info;
 pub mod viewer_stats;
 pub mod voice_moderation;
+pub mod worn_trace;
 pub mod xmlrpc;
 
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};

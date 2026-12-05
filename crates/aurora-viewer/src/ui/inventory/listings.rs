@@ -80,15 +80,40 @@ pub(super) fn restrict(c: &mut context_catalog::Catalog, inv: &Inventory, id: Uu
 }
 
 impl InventoryUi {
-    pub(crate) fn select_created_listing(&mut self, inv: &Inventory, id: Uuid) -> bool {
+    /// A folder just created under the Marketplace listings (`id`, the
+    /// server's) is selected in the listings window, its parents opened so
+    /// that it shows; its name opens for editing when the change was a New
+    /// Folder or Create folder from selection (`rename`), never for a paste
+    /// or a drop.
+    pub(crate) fn select_created_listing(&mut self, inv: &Inventory, id: Uuid, rename: bool) -> bool {
         if !crate::world::marketplace::root(inv).is_some_and(|root| rules::under(inv, id, root)) {
             return false;
         }
         let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) else {
             return false;
         };
-        window.state.begin_rename(inv, id);
+        window.state.show_created(inv, id);
+        if rename {
+            window.state.begin_rename(inv, id);
+        }
         true
+    }
+
+    /// The listings window is closed: a listing revealed meanwhile (pasted
+    /// from the main inventory) is not scrolled to, nor its folders opened,
+    /// when the user next opens the window. Its selection stays. A New
+    /// Folder's reveal is kept: its name is still open for editing when the
+    /// window opens again (no frame of the closed window ends the rename),
+    /// and its row is opened and scrolled to (`rename_row`).
+    pub(crate) fn forget_listings_reveal(&mut self) {
+        if let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) {
+            let state = &mut window.state;
+            if state.rename.as_ref().is_some_and(|edit| state.reveal == Some(edit.id)) {
+                return;
+            }
+            state.reveal = None;
+            state.reveal_path.clear();
+        }
     }
 
     pub(crate) fn take_listings_panel(&mut self) -> InventoryWindow {
@@ -118,6 +143,10 @@ impl InventoryUi {
         self.clipboard.clone_from(&window.state.clipboard);
         self.cut = window.state.cut;
         self.consume_clipboard |= std::mem::take(&mut window.state.consume_clipboard);
+        // the window's changes are sent from the main inventory's pane: a New
+        // Folder's mark (its "+", its menu, Ctrl+Shift+N) goes there, to be
+        // taken with the change it belongs to (`submit_inventory_edit`)
+        self.new_folders.extend(window.state.new_folders.drain());
         self.windows.push(window);
     }
 }
@@ -128,8 +157,20 @@ impl Panel<'_> {
         self.state.visible.clear();
     }
 
-    pub fn reveal(&self) -> impl Iterator<Item = Uuid> + '_ {
-        self.state.reveal_path.iter().copied()
+    /// The ancestors of a row just revealed (`show_created`), to open once:
+    /// taken, so that the user can close them again.
+    pub fn take_reveal(&mut self) -> HashSet<Uuid> {
+        std::mem::take(&mut self.state.reveal_path)
+    }
+
+    /// The row of `id` drawn: scrolled to the middle of the list once when
+    /// it is the one just revealed (`show_created`), as the rename row does
+    /// for a New Folder (`rename_row`).
+    pub fn scroll_revealed(&mut self, ui: &egui::Ui, id: Uuid, row: &egui::Response) {
+        if self.state.reveal == Some(id) {
+            super::scroll_to_row(ui, row, egui::Align::Center);
+            self.state.reveal = None;
+        }
     }
 
     pub fn rename(&mut self, ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid) -> bool {
@@ -155,6 +196,28 @@ impl Panel<'_> {
 
     pub fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid) {
         context::show(ui, p, inv, id, self.state, self.prefs, self.facts, &mut self.actions);
+    }
+
+    /// The row to scroll to when it is next drawn (`scroll_revealed`).
+    #[cfg(test)]
+    pub fn revealed(&self) -> Option<Uuid> {
+        self.state.reveal
+    }
+
+    /// Whether the row of `id` was drawn this frame (`Panel::rename`).
+    #[cfg(test)]
+    pub fn drew(&self, id: Uuid) -> bool {
+        self.state.visible.contains(&id)
+    }
+
+    /// The tree of rows was drawn this frame: a row revealed but not drawn
+    /// (another tab, a filter it does not match) is not scrolled to later,
+    /// when the user next shows it. Not called on a frame without the tree
+    /// (the interface hidden, the listings loading), which keeps the reveal.
+    pub fn drop_hidden_reveal(&mut self) {
+        if self.state.reveal.is_some_and(|id| !self.state.visible.contains(&id)) {
+            self.state.reveal = None;
+        }
     }
 
     pub fn finish(&mut self, ctx: &egui::Context, inv: &Inventory) {
