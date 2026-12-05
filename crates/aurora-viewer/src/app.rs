@@ -26020,7 +26020,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-enter"
                         | "aurora-explorer-enter-ctrl-a"
                         | "aurora-explorer-band"
-                        | "aurora-explorer-band-right"
+                        | "aurora-explorer-band-selected"
                         | "aurora-explorer-band-empty"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"

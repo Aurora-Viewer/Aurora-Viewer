@@ -8520,8 +8520,9 @@ failure. Grid validation and any paid upload are performed by the human.
   `Cl`, Tab, Enter, then `~/` alone (the top); a path whose last name is that of
   several folders side by side (make a second `Subfolder` in the right-click
   tests) shows their parent with the folder filter holding the name; a drag
-  from the empty space or a row's Type / Rights / Date columns (the band, Ctrl
-  adds, near the bottom it scrolls; from a name the item is dragged);
+  from the empty space or an unselected row's Type / Rights / Date columns
+  (the band, Ctrl adds, near the bottom it scrolls; from a name the item is
+  dragged, from anywhere on a selected row the selection);
   Home / End / Page keys, Ctrl+A, Ctrl+Shift+A, Esc, letters typed; Ctrl+↑ /
   ↓ then Ctrl+Space; F2 then Tab; Ctrl+Shift+N; Alt+Enter; Shift+F10; a
   drag with Ctrl (Copy badge), with Alt (Link badge), with the right button
@@ -8532,6 +8533,18 @@ failure. Grid validation and any paid upload are performed by the human.
   tooltip names F6; a key the list keeps (Enter, an arrow) is refused with a
   notice; Ctrl+Shift+A still opens People when the list does not have the
   keyboard, and unbinding Invert selection gives the chord back to People.
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-band|aurora-explorer-band-selected|aurora-explorer-band-empty`**:
+  the wide explorer in the right-click tests folder; at frame 650 the
+  pointer presses beside the Instructions notecard's name, moves 4 then 5
+  points (as a hand starts) and goes up to the Subfolder's row, let go at
+  frame 672. `-band`: a band selects the rows from Subfolder to the
+  notecard and nothing moves (before the fix the notecard went into
+  Subfolder). `-selected` first clicks there (frame 560) and Ctrl-clicks
+  beside the Demo object's name (frame 600): the drag carries both into
+  Subfolder, no band. `-empty` presses under the last row and bands up to
+  the notecard. The log's `demo inventory band` lines (frames 660 and 690)
+  give the notecard's and the object's folders, the selection, whether a
+  band is out and whether a menu is open.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-enter`**: the medium explorer in
   the right-click tests folder; at frame 640 its `Subfolder` is selected with
   the list holding the keyboard, at frame 680 Enter is pressed and the

@@ -155,11 +155,13 @@ pub(crate) fn end(ui: &egui::Ui, p: &Palette, st: &mut InventoryUi, list: Rect, 
     ctx.request_repaint();
 }
 
-/// `AURORA_DEMO_INVENTORY=aurora-explorer-band|-right|-empty`: a band drawn
-/// by the pointer in the wide explorer's right-click tests folder. The
-/// first two press beside the Instructions notecard's name, with the left or
-/// the right button, and let go over the Subfolder's row; `-empty` presses
-/// with the left button under the last row and lets go over the notecard.
+/// `AURORA_DEMO_INVENTORY=aurora-explorer-band|-selected|-empty`: a drag by
+/// the pointer in the wide explorer's right-click tests folder. `-band`
+/// presses beside the Instructions notecard's name and lets go over the
+/// Subfolder's row: a band. `-selected` first clicks there and Ctrl-clicks
+/// beside the Demo object's name, then drags the same way: the selection is
+/// carried into Subfolder. `-empty` presses under the last row and lets go
+/// over the notecard: a band.
 fn demo_mode() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     MODE.get_or_init(|| {
@@ -169,7 +171,7 @@ fn demo_mode() -> Option<&'static str> {
             .filter(|mode| {
                 matches!(
                     mode.as_str(),
-                    "aurora-explorer-band" | "aurora-explorer-band-right" | "aurora-explorer-band-empty"
+                    "aurora-explorer-band" | "aurora-explorer-band-selected" | "aurora-explorer-band-empty"
                 )
             })
     })
@@ -194,11 +196,30 @@ pub fn demo_input(ctx: &egui::Context, frame: u64, inv: &Inventory, st: &Invento
         let x = note_row.left() + 160.0;
         (Pos2::new(x, note_row.center().y), Pos2::new(x + 60.0, folder_row.center().y))
     };
-    let button = if mode.ends_with("-right") {
-        egui::PointerButton::Secondary
-    } else {
-        egui::PointerButton::Primary
-    };
+    let button = egui::PointerButton::Primary;
+    let object = Uuid::from_u128(8100);
+    // the clicks of `-selected`, far enough apart to be no double-click
+    if mode.ends_with("-selected")
+        && let Some(object_row) = rect(object)
+        && matches!(frame, 560 | 561 | 600 | 601 | 602)
+    {
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        let (at, modifiers) = match frame {
+            600 | 601 => (Pos2::new(from.x, object_row.center().y), ctrl),
+            _ => (from, egui::Modifiers::NONE),
+        };
+        raw.events.push(egui::Event::ModifiersChanged(modifiers));
+        if frame != 602 {
+            raw.events.push(egui::Event::PointerMoved(at));
+            raw.events.push(egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed: frame.is_multiple_of(2),
+                modifiers,
+            });
+        }
+        return;
+    }
     const PRESS: u64 = 650;
     const RELEASE: u64 = 672;
     let at = |t: f32| from + (to - from) * t.clamp(0.0, 1.0);
@@ -227,8 +248,9 @@ pub fn demo_input(ctx: &egui::Context, frame: u64, inv: &Inventory, st: &Invento
             let mut selection: Vec<_> = st.selection.iter().map(|id| id.as_u128()).collect();
             selection.sort_unstable();
             log::info!(
-                "demo inventory band: mode={mode}, frame={frame}, notecard_parent={}, selection={selection:?}, band={}, menu_open={}",
+                "demo inventory band: mode={mode}, frame={frame}, notecard_parent={}, object_parent={}, selection={selection:?}, band={}, menu_open={}",
                 inv.items.get(&note).map_or(0, |it| it.parent.as_u128()),
+                inv.items.get(&object).map_or(0, |it| it.parent.as_u128()),
                 st.marquee.start.is_some(),
                 egui::Popup::is_any_open(ctx) || st.row_menu.is_some(),
             );

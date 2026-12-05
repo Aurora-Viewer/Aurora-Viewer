@@ -161,7 +161,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-explorer-menu"
             | "aurora-explorer-undo"
             | "aurora-explorer-band"
-            | "aurora-explorer-band-right"
+            | "aurora-explorer-band-selected"
             | "aurora-explorer-band-empty"
             | "aurora-explorer-tabs"
             | "aurora-explorer-split"
@@ -1630,6 +1630,11 @@ mod tests {
         let mut h = Harness::new(WIDE_SIZE);
         h.st.show_original(&h.inv, Uuid::from_u128(8100));
         h.frames(4);
+        // unselected (Show original selects it): a selected row drags from
+        // anywhere on it
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
         let row = h.row(8100);
         // from the date column, down over the next rows: a band, no cargo
         let from = egui::pos2(row.right() - 12.0, row.center().y);
@@ -1667,6 +1672,31 @@ mod tests {
             "the band selects the rows it crossed: {:?}",
             h.st.selection
         );
+    }
+
+    /// Dolphin's Details view: a drag from the blank part of a selected row
+    /// carries the selection, never a band; several rows selected, all of
+    /// them.
+    #[test]
+    fn a_drag_from_the_blank_part_of_a_selected_row_moves_the_selection() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let mut h = explorer();
+        let from = blank(h.row(8103));
+        h.click(from, Default::default());
+        assert_eq!(h.st.selection, HashSet::from([note]));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, from, to), "the selected row is carried");
+        assert!(!h.st.marquee.drawing());
+        assert_eq!(moved(&h), vec![(note, subfolder)]);
+
+        let mut h = explorer();
+        h.click(blank(h.row(8103)), Default::default());
+        let other = blank(h.row(8100));
+        h.click(other, egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        assert_eq!(h.st.selection, HashSet::from([object, note]));
+        let from = blank(h.row(8103));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, subfolder), (note, subfolder)]);
     }
 
     /// A band from the list's empty space, let go over a folder, moves
