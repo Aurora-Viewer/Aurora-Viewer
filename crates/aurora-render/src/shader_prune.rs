@@ -726,6 +726,13 @@ pub(crate) enum Mode {
     /// `alt`: the folded sets with their own fragment module and with the
     /// generic one, five seconds each, to measure both in one session.
     Alternate,
+    /// `alt:all`: everything and nothing, a stretch each. The scene's
+    /// modules go to the driver as naga reads them and the generic
+    /// pipelines made from them draw one stretch, as before this pass and
+    /// pipeline_fold.rs; the folded sets draw the other, their fragment
+    /// stages from their own module (their vertex stages are the generic
+    /// pipelines', as ever: same positions, same depths).
+    AlternateAll,
 }
 
 impl Mode {
@@ -734,6 +741,7 @@ impl Mode {
             Some("off") => Self::Off,
             Some("paths") => Self::Paths,
             Some("alt") => Self::Alternate,
+            Some("alt:all") => Self::AlternateAll,
             _ => Self::On,
         }
     }
@@ -747,10 +755,17 @@ impl Mode {
     /// half of an alternation `even` says.
     pub(crate) fn sets(self, even: bool) -> bool {
         match self {
-            Self::On => true,
+            Self::On | Self::AlternateAll => true,
             Self::Off | Self::Paths => false,
             Self::Alternate => !even,
         }
+    }
+
+    /// Whether the folded sets may draw at all, on the half of an
+    /// alternation `even` says: `alt:all` keeps one half for the generic
+    /// pipelines.
+    pub(crate) fn folds(self, even: bool) -> bool {
+        self != Self::AlternateAll || !even
     }
 }
 
@@ -802,7 +817,8 @@ pub fn create_shader_module_read(
 ) -> (wgpu::ShaderModule, Option<std::sync::Arc<naga::Module>>) {
     let read = read(label, wgsl);
     let source = match &read {
-        Some((module, true)) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module.clone())),
+        // (`alt:all`: the generic pipelines as before this pass)
+        Some((module, true)) if Mode::from_env() != Mode::AlternateAll => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module.clone())),
         _ => wgpu::ShaderSource::Wgsl(wgsl.into()),
     };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -814,6 +830,13 @@ pub fn create_shader_module_read(
 
 /// [`create_shader_module_read`], for a module that has no folded sets.
 pub fn create_shader_module(device: &wgpu::Device, label: &str, wgsl: &str) -> wgpu::ShaderModule {
+    // (`alt:all`: as before this pass, in both halves)
+    if Mode::from_env() == Mode::AlternateAll {
+        return device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        });
+    }
     create_shader_module_read(device, label, wgsl).0
 }
 
@@ -1278,6 +1301,15 @@ mod tests {
         assert_eq!(Mode::parse(Some(" off ")), Mode::Off);
         assert_eq!(Mode::parse(Some("paths")), Mode::Paths);
         assert_eq!(Mode::parse(Some("alt")), Mode::Alternate);
+        assert_eq!(Mode::parse(Some("alt:all")), Mode::AlternateAll);
+        // everything and nothing: the sets draw one half, with their module
+        assert!(Mode::AlternateAll.sets(true) && Mode::AlternateAll.sets(false));
+        assert!(!Mode::AlternateAll.folds(true) && Mode::AlternateAll.folds(false));
+        assert!(
+            [Mode::On, Mode::Off, Mode::Paths, Mode::Alternate]
+                .iter()
+                .all(|m| m.folds(true) && m.folds(false))
+        );
         // a folded set has its own fragment module...
         assert!(Mode::On.sets(true) && Mode::On.sets(false));
         assert!(!Mode::Off.sets(true) && !Mode::Off.sets(false));

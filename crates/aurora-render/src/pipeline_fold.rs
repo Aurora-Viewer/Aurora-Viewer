@@ -77,9 +77,10 @@ pub(crate) enum Mode {
     On,
     /// `off`: the generic pipelines, as before.
     Off,
-    /// `alt`: five seconds each, generic while the seconds of the clock,
-    /// divided by five, are even, as `AURORA_LIGHT_SKIP=alt`: long enough
-    /// for whole `perf summary` lines, one a second, to fall in each.
+    /// `alt`: five seconds each (`AURORA_ALT_SECONDS`), generic while the
+    /// seconds of the clock, divided by five, are even, as
+    /// `AURORA_LIGHT_SKIP=alt`: long enough for whole `perf summary` lines,
+    /// one a second, to fall in each.
     Alternate,
 }
 
@@ -107,10 +108,29 @@ impl Mode {
     }
 }
 
-/// Whether the seconds of the clock, divided by five, are even: the half of
-/// an alternation that draws as before.
+/// `AURORA_ALT_SECONDS`: how long each half of an alternation of this
+/// module lasts, five seconds unless a whole number from 1 to 3600 is given
+/// (a long one leaves out of a measure the seconds that follow a change).
+fn stretch(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|seconds| (1..=3600).contains(seconds))
+        .unwrap_or(5)
+}
+
+/// Whether the seconds of the clock, divided by a half's length, are even:
+/// the half of an alternation that draws as before.
+fn even_stretch(now: SystemTime, seconds: u64) -> bool {
+    (now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / seconds).is_multiple_of(2)
+}
+
+/// [`even_stretch`], for the length asked (five seconds by default).
 fn even_five(now: SystemTime) -> bool {
-    (now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 5).is_multiple_of(2)
+    static SECONDS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    even_stretch(
+        now,
+        *SECONDS.get_or_init(|| stretch(std::env::var("AURORA_ALT_SECONDS").ok().as_deref())),
+    )
 }
 
 /// The groups of the frame's other switches (common.wgsl `MORE_*`).
@@ -637,8 +657,9 @@ impl Folder {
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
         let clock = SystemTime::now();
-        let folds = self.mode.folds(clock);
-        let pruned = self.read.is_some() && self.prune.sets(even_five(clock));
+        let even = even_five(clock);
+        let folds = self.mode.folds(clock) && self.prune.folds(even);
+        let pruned = self.read.is_some() && self.prune.sets(even);
         let now = Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)
             .map(|s| s.pruned(pruned));
@@ -732,6 +753,21 @@ mod tests {
         assert!((10..15).all(|s| !Mode::Alternate.folds(at(s))));
         assert!((15..20).all(|s| Mode::Alternate.folds(at(s))));
         assert!(!Mode::Alternate.folds(at(20)));
+        // a longer half, asked for: the same halves, wider
+        assert_eq!(stretch(None), 5);
+        assert_eq!(stretch(Some(" 30 ")), 30);
+        assert_eq!(
+            (
+                stretch(Some("0")),
+                stretch(Some("3601")),
+                stretch(Some("2.5")),
+                stretch(Some("alt"))
+            ),
+            (5, 5, 5, 5)
+        );
+        assert!((0..30).all(|s| even_stretch(at(600 + s), 30)));
+        assert!((30..60).all(|s| !even_stretch(at(600 + s), 30)));
+        assert!(even_stretch(at(660), 30));
     }
 
     #[test]

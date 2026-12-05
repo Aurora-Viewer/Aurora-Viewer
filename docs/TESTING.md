@@ -14437,7 +14437,8 @@ What the inventory must show with these scenarios:
 | `AURORA_OIT=0`, `1` or `alt` | The stochastic transparency off or on for this launch, whatever the setting "Order of transparent surfaces" says (`stochastic` is the same as `1`); `alt`: on two seconds in three, the setting's order the third |
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
-| `AURORA_SHADER_PRUNE=off`, `paths` or `alt` | The scene's shader modules given to the drivers with the code that cannot run, as before `shader_prune.rs`; or without the code of the compiled-out paths only, the folded sets of `AURORA_PIPELINE_FOLD` made from the generic module; or those sets with and without a fragment module of their own, five seconds each: same image, to measure what the removal gives |
+| `AURORA_SHADER_PRUNE=off`, `paths`, `alt` or `alt:all` | The scene's shader modules given to the drivers with the code that cannot run, as before `shader_prune.rs`; or without the code of the compiled-out paths only, the folded sets of `AURORA_PIPELINE_FOLD` made from the generic module; or those sets with and without a fragment module of their own, five seconds each; or everything against nothing, the folded sets with their own module against the generic pipelines of the plain shaders: same image, to measure what the removal gives |
+| `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE` and `AURORA_SHADER_PRUNE` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
@@ -15786,9 +15787,25 @@ What the inventory must show with these scenarios:
   summary` lines whose second lies whole in one state give both figures
   from one session (`g_transparent`, `g_objects`), as for
   `AURORA_PIPELINE_FOLD=alt`; leave that one unset, the two alternate on
-  the same seconds. The start's compile is compared between two launches
-  (`off` against the default), Aurora's pipeline cache and the driver's
-  emptied before each.
+  the same seconds. `alt:all`: everything against nothing in one session.
+  The scene's modules go to the device as the plain shaders, and on the
+  even stretches the generic pipelines made from them draw, as before
+  `shader_prune.rs` and `pipeline_fold.rs`; on the others the main view's
+  folded sets draw, their fragment stages from their own module (both
+  kinds of code gone). Only those sets' pipelines differ between the two
+  halves: the pipelines that are not folded (the depth prepass, the
+  shadows, the effects, the other views) are the plain shaders' in both.
+  The start's compile is compared between two launches (`off` against the
+  default), Aurora's pipeline cache and the driver's emptied before each.
+- **`AURORA_ALT_SECONDS=<n>`**: the length, in seconds, of each half of
+  the alternations of `AURORA_PIPELINE_FOLD=alt`,
+  `AURORA_PIPELINE_FOLD_MORE=alt` and `AURORA_SHADER_PRUNE=alt` or
+  `alt:all` (a whole number from 1 to 3600; five without it): a half is
+  the seconds of the clock, divided by that length, being even or odd.
+  With `30`, a measure can leave out the ten seconds that follow each
+  change and keep the twenty before the next, so that the change itself
+  (a set swapped in, the driver's own variants coming and going) is not
+  in the figures.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With
