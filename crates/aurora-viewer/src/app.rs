@@ -19934,6 +19934,8 @@ impl App {
                 &ctx,
                 &p,
                 &self.skin.icons,
+                self.logo.as_ref(),
+                &self.login_info.news,
                 &mut self.updater,
                 &mut self.settings,
                 self.net.runtime(),

@@ -104,22 +104,24 @@ fn place_line(ui: &mut egui::Ui, p: &Palette, icons: &Icons, account: &Account, 
 
 /// The card's grid and start menus; `slurl` is the login screen's start
 /// SLURL, shown by every card's start menu, `favorites` the account's own
-/// favourite landmarks and the one chosen.
+/// favourite landmarks and the one chosen. Each menu shows its icon instead
+/// of a label beside it (the human's choice, 2026-12-06): the grid manager's
+/// globe, and the teleport mark for where the login takes you.
 pub(super) fn controls(
     ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
     account: &mut Account,
     slurl: &mut Option<crate::slurl::Location>,
     favorites: &mut super::StartFavorites,
     grids: &[crate::grids::Grid],
 ) -> bool {
     let previous = (account.uri.clone(), account.start_location.clone(), account.start_region.clone());
-    let label_size = Vec2::new(
-        (ui.text_style_height(&egui::TextStyle::Body) * 3.2).max(44.0),
-        ui.spacing().interact_size.y.max(24.0),
-    );
+    let grid_lead = super::MenuLead::new(ui, p, icons, "world-filled", aurora_i18n::tr!("ui-login-grid"));
+    // each menu in a row of its own, as when a label stood beside it: the
+    // menus keep their ids
     ui.horizontal(|ui| {
-        ui.add_sized(label_size, egui::Label::new(aurora_i18n::tr!("ui-login-grid")));
-        crate::ui::grids::selector(ui, grids, &mut account.uri);
+        crate::ui::grids::selector(ui, grids, &mut account.uri, Some(&grid_lead));
     });
     match crate::login_accounts::grid(&account.uri) {
         GridChoice::SecondLife => account.uri = aurora_net::login::SL_MAIN_GRID.into(),
@@ -135,13 +137,13 @@ pub(super) fn controls(
             );
         }
     }
+    let start_lead = super::MenuLead::new(ui, p, icons, "location-filled", aurora_i18n::tr!("ui-login-start"));
     ui.horizontal(|ui| {
-        ui.add_sized(label_size, egui::Label::new(aurora_i18n::tr!("ui-login-start")));
         super::demo_open_start_menu(ui, "accounts_start", favorites);
         let combo = egui::ComboBox::from_id_salt("accounts_start")
             .width(ui.available_width())
             .truncate();
-        super::start_menu(ui, combo, &mut account.start_location, slurl, favorites);
+        super::start_menu(ui, combo, &mut account.start_location, slurl, favorites, Some(&start_lead));
     });
     if account.start_location == "region" && slurl.is_none() && favorites.chosen().is_none() {
         ui.add(
@@ -537,7 +539,15 @@ pub fn show(
                                                     ui.add_space((air - spacing).max(0.0));
                                                     let mut favorites =
                                                         super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
-                                                    if controls(ui, &mut account, &mut form.start_slurl, &mut favorites, &settings.grids) {
+                                                    if controls(
+                                                        ui,
+                                                        p,
+                                                        icons,
+                                                        &mut account,
+                                                        &mut form.start_slurl,
+                                                        &mut favorites,
+                                                        &settings.grids,
+                                                    ) {
                                                         edited = Some((index, previous.clone(), account.clone()));
                                                     }
                                                     favorites.keep(&mut form.start_favorite, previous.clone());
@@ -1032,6 +1042,8 @@ mod tests {
         let ctx = Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
+        // the real icons: each menu's icon takes room from its text too
+        let icons = Icons::load(&ctx, None);
         let mut account = Account::from_settings(&Settings::default(), false, None);
         for frame in 0..4 {
             let mut width = 0.0;
@@ -1046,12 +1058,80 @@ mod tests {
                         // Larger text exercises the same overflow as a longer
                         // translation, without changing the process-wide locale.
                         ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button).unwrap().size = 24.0;
-                        controls(ui, &mut account, &mut None, &mut super::super::StartFavorites::none(), &[]);
+                        controls(
+                            ui,
+                            &theme.palette(),
+                            &icons,
+                            &mut account,
+                            &mut None,
+                            &mut super::super::StartFavorites::none(),
+                            &[],
+                        );
                         width = ui.min_rect().width();
                     });
                 },
             ));
             assert!(width <= 185.1, "selector widened the card to {width}");
+        }
+    }
+
+    /// The card's menus show the grid's globe and the start's teleport mark
+    /// before their entries, and no label beside them.
+    #[test]
+    fn the_card_menus_show_their_icons_instead_of_labels() {
+        let ctx = Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let icons = Icons::load(&ctx, None);
+        let mut account = Account::from_settings(&Settings::default(), false, None);
+        let mut output = None;
+        for frame in 0..3 {
+            output = Some(super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64 / 30.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(260.0);
+                    controls(
+                        ui,
+                        &theme.palette(),
+                        &icons,
+                        &mut account,
+                        &mut None,
+                        &mut super::super::StartFavorites::none(),
+                        &[],
+                    );
+                },
+            )));
+        }
+        let output = output.expect("three frames");
+        let text = |wanted: &str| {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => Some(Rect::from_min_size(text.pos, text.galley.size())),
+                _ => None,
+            })
+        };
+        let icon = |name: &str| {
+            let id = icons.get(name).expect("a built-in icon").id();
+            // an image is painted as a rectangle filled with its texture
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill_texture_id() == id => Some(rect.rect),
+                egui::Shape::Mesh(mesh) if mesh.texture_id == id => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+        };
+        for label in [aurora_i18n::tr!("ui-login-grid"), aurora_i18n::tr!("ui-login-start")] {
+            assert!(text(label).is_none(), "the label {label} is gone");
+        }
+        for (name, entry) in [
+            ("world-filled", "Second Life"),
+            ("location-filled", aurora_i18n::tr!("ui-login-last-location")),
+        ] {
+            let icon = icon(name).unwrap_or_else(|| panic!("the {name} icon"));
+            let entry = text(entry).unwrap_or_else(|| panic!("the entry {entry}"));
+            assert!(icon.right() <= entry.left(), "{name} before its entry");
+            assert!((icon.center().y - entry.center().y).abs() < 2.0, "{name} on the entry's line");
         }
     }
 
@@ -1082,7 +1162,15 @@ mod tests {
                 |ui| {
                     ui.scope(|ui| {
                         ui.set_width(185.0);
-                        controls(ui, &mut account, &mut None, &mut favorites, &[]);
+                        controls(
+                            ui,
+                            &crate::theme::Theme::default().palette(),
+                            &Icons::default(),
+                            &mut account,
+                            &mut None,
+                            &mut favorites,
+                            &[],
+                        );
                         width = ui.min_rect().width();
                     });
                 },
@@ -2008,8 +2096,8 @@ mod tests {
         }
         let output = last.expect("synthetic frame");
         for label in [
-            aurora_i18n::tr!("ui-login-grid"),
-            aurora_i18n::tr!("ui-login-start"),
+            "Second Life",
+            aurora_i18n::tr!("ui-login-last-location"),
             aurora_i18n::tr!("ui-login-log-in"),
             aurora_i18n::tr!("login-accounts-add"),
         ] {

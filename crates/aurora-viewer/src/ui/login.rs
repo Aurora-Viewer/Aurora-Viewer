@@ -453,17 +453,58 @@ pub(super) fn demo_open_start_menu(ui: &egui::Ui, salt: &str, favorites: &StartF
     }
 }
 
+/// An icon in place of a menu's label, on the account cards (the human's
+/// choice, 2026-12-06): drawn before the chosen entry, the label itself told
+/// on hover and to screen readers.
+pub(crate) struct MenuLead {
+    icon: Option<egui::Image<'static>>,
+    name: &'static str,
+}
+
+impl MenuLead {
+    /// The `icon` of `icons` at the height of the menu's text, muted like the
+    /// card's other marks, for the menu called `name`.
+    pub(crate) fn new(ui: &egui::Ui, p: &Palette, icons: &Icons, icon: &str, name: &'static str) -> Self {
+        let side = ui.text_style_height(&egui::TextStyle::Button);
+        let icon = icons
+            .get(icon)
+            .map(|texture| egui::Image::new((texture.id(), Vec2::splat(side))).tint(p.muted));
+        Self { icon, name }
+    }
+
+    /// `combo` showing `selected` after the icon.
+    pub(crate) fn selected_text<'a>(lead: Option<&Self>, combo: egui::ComboBox<'a>, selected: String) -> egui::ComboBox<'a> {
+        match lead.and_then(|lead| lead.icon.clone()) {
+            Some(icon) => combo.selected_text((icon, selected)),
+            None => combo.selected_text(selected),
+        }
+    }
+
+    /// Names the menu of `response` on hover, with `detail` (the entry its
+    /// narrow button cuts short) under it, and for screen readers.
+    pub(crate) fn name(&self, ui: &egui::Ui, response: egui::Response, detail: Option<String>) -> egui::Response {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(self.name));
+        let hint = match detail {
+            Some(detail) => format!("{}\n{detail}", self.name),
+            None => self.name.to_owned(),
+        };
+        response.on_hover_text(hint)
+    }
+}
+
 /// The start location menu: last location, home or a region, then the
 /// account's favourite landmarks; a place given from outside (`slurl`)
 /// comes first and stays chosen until another entry is, as the Legacy
 /// Viewer's location combo shows the start SLURL
-/// (FSPanelLogin::onUpdateStartSLURL).
+/// (FSPanelLogin::onUpdateStartSLURL). The account cards name it with an
+/// icon (`lead`) instead of a label beside it.
 pub(super) fn start_menu(
     ui: &mut egui::Ui,
     combo: egui::ComboBox,
     start: &mut String,
     slurl: &mut Option<crate::slurl::Location>,
     favorites: &mut StartFavorites,
+    lead: Option<&MenuLead>,
 ) {
     let place = slurl.as_ref().map(crate::external_url::place_label);
     let chosen = favorites.chosen().cloned();
@@ -480,7 +521,7 @@ pub(super) fn start_menu(
     } else {
         combo.height(ui.spacing().combo_height.max(ui.ctx().content_rect().height() * 0.5))
     };
-    let shown = combo.selected_text(selected).show_ui(ui, |ui| {
+    let shown = MenuLead::selected_text(lead, combo, selected).show_ui(ui, |ui| {
         if let Some(place) = &place {
             let _ = ui.selectable_label(true, place);
         }
@@ -513,12 +554,19 @@ pub(super) fn start_menu(
         }
     });
     // a card's narrow menu cuts the place short
-    if let Some(place) = place {
-        shown.response.on_hover_text(place);
-    } else if let Some(favorite) = &chosen {
-        shown
-            .response
-            .on_hover_text(format!("{}\n{}", favorite.name, favorite_place(favorite)));
+    let detail = place.or_else(|| {
+        chosen
+            .as_ref()
+            .map(|favorite| format!("{}\n{}", favorite.name, favorite_place(favorite)))
+    });
+    match (lead, detail) {
+        (Some(lead), detail) => {
+            lead.name(ui, shown.response, detail);
+        }
+        (None, Some(detail)) => {
+            shown.response.on_hover_text(detail);
+        }
+        (None, None) => {}
     }
 }
 
@@ -962,7 +1010,7 @@ pub fn show(
                     ui.columns(2, |cols| {
                         caption(&mut cols[0], p, aurora_i18n::tr!("ui-login-grid"));
                         let mut uri = settings.login_uri();
-                        super::grids::selector(&mut cols[0], &settings.grids, &mut uri);
+                        super::grids::selector(&mut cols[0], &settings.grids, &mut uri, None);
                         settings.grid = crate::login_accounts::grid(&uri);
                         if settings.grid == GridChoice::Custom && !uri.is_empty() {
                             settings.custom_login_uri = uri;
@@ -978,6 +1026,7 @@ pub fn show(
                             &mut settings.start_location,
                             &mut form.start_slurl,
                             &mut favorites,
+                            None,
                         );
                         favorites.keep(&mut form.start_favorite, key);
                     });

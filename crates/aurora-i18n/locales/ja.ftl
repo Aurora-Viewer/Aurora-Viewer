@@ -10537,8 +10537,8 @@ update-title = アップデートがあります
 update-downloading-title = アップデートをダウンロードしています
 update-ready-title = アップデートの準備ができました
 update-intro = Auroraの新しいバージョンがあります。
-update-current = 現在のバージョン
-update-new = 新しいバージョン
+update-installed-version = 現在のバージョン：{ $version }
+update-released-installed = { $date }公開・現在のバージョン：{ $version }
 update-release-notes = 新機能
 update-demo-notes =
     • 英語とフランス語に対応した、より親しみやすいインターフェース。

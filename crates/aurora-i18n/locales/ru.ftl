@@ -10152,8 +10152,6 @@ update-title = Доступно обновление
 update-downloading-title = Загрузка обновления
 update-ready-title = Обновление готово к установке
 update-intro = Доступна новая версия Aurora.
-update-current = ТЕКУЩАЯ ВЕРСИЯ
-update-new = НОВАЯ ВЕРСИЯ
 update-release-notes = Что нового
 update-demo-notes =
     • Более удобный интерфейс на английском и французском.

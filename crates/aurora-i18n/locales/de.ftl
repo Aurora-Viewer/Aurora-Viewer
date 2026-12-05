@@ -9981,8 +9981,6 @@ update-title = Ein Update ist verfügbar
 update-downloading-title = Update wird heruntergeladen
 update-ready-title = Bereit zum Aktualisieren
 update-intro = Eine neue Version von Aurora wartet auf Sie.
-update-current = AKTUELLE VERSION
-update-new = NEUE VERSION
 update-release-notes = Was ist neu?
 update-demo-notes =
     • Eine einladendere Benutzeroberfläche in Englisch und Französisch.

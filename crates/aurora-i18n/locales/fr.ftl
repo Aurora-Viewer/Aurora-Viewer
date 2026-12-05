@@ -10653,8 +10653,8 @@ update-title = Une mise à jour est disponible
 update-downloading-title = Téléchargement de la mise à jour
 update-ready-title = Tout est prêt pour la mise à jour
 update-intro = Une nouvelle version d’Aurora vous attend.
-update-current = VERSION ACTUELLE
-update-new = NOUVELLE VERSION
+update-installed-version = Vous avez la { $version }
+update-released-installed = Publiée le { $date } · vous avez la { $version }
 update-release-notes = Nouveautés
 update-demo-notes =
     • Une interface plus agréable, en français et en anglais.

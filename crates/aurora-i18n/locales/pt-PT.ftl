@@ -9943,8 +9943,6 @@ update-title = Está disponível uma atualização
 update-downloading-title = A transferir a atualização
 update-ready-title = Pronto para atualizar
 update-intro = Uma nova versão do Aurora está à sua espera.
-update-current = VERSÃO ATUAL
-update-new = NOVA VERSÃO
 update-release-notes = Novidades
 update-demo-notes =
     • Uma interface mais acolhedora, em inglês e francês.

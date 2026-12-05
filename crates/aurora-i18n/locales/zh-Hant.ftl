@@ -9886,8 +9886,6 @@ update-title = 有可用更新
 update-downloading-title = 正在下載更新
 update-ready-title = 可以更新
 update-intro = Aurora 新版本已就緒。
-update-current = 目前版本
-update-new = 新版本
 update-release-notes = 新功能
 update-demo-notes =
     • 更友好的介面，支援英文與法文。

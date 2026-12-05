@@ -10308,7 +10308,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **`AURORA_DEMO_UPDATE=1|progress|ready|ignored|beta|grace|protected|packaged`**, with `AURORA_DEMO=1`: offer
   of a synthetic version, download at 42% or download finished; `beta`
   offers a nightly beta (`0.7.7-beta.20261025.1`), as a viewer on the Beta
-  channel sees it; `grace` is the offer below a new minimum version during
+  channel sees it, with its notes since a nightly has no news (the other
+  modes take the newest built-in news as the release's own: its summary
+  and date); `grace` is the offer below a new minimum version during
   its grace period (12 h left): "Sign in anyway" and "Update", no "Skip".
   `protected` is the offer on an installation that cannot replace itself
   (a folder this account cannot write, a sandbox): the reason in red and

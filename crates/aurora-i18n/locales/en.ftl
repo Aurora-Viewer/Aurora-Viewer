@@ -10654,8 +10654,8 @@ update-title = An update is available
 update-downloading-title = Downloading the update
 update-ready-title = Ready to update
 update-intro = A new version of Aurora is waiting for you.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+update-installed-version = You have { $version }
+update-released-installed = Released { $date } · you have { $version }
 update-release-notes = What’s new
 update-demo-notes =
     • A more welcoming interface, in English and French.

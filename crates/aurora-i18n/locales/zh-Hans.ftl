@@ -9870,8 +9870,6 @@ update-title = 有可用更新
 update-downloading-title = 正在下载更新
 update-ready-title = 可以更新
 update-intro = Aurora 新版本已就绪。
-update-current = 当前版本
-update-new = 新版本
 update-release-notes = 新功能
 update-demo-notes =
     • 更友好的界面，支持英文与法文。

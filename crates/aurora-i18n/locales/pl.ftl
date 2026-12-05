@@ -10071,8 +10071,6 @@ update-title = Aktualizacja jest dostępna
 update-downloading-title = Pobieranie aktualizacji
 update-ready-title = Gotowe do aktualizacji
 update-intro = Czeka nowa wersja przeglądarki Aurora.
-update-current = BIEŻĄCA WERSJA
-update-new = NOWA WERSJA
 update-release-notes = Co nowego
 update-demo-notes =
     • Bardziej przyjazny interfejs, po angielsku i po francusku.

@@ -9911,8 +9911,6 @@ update-title = Güncelleme var
 update-downloading-title = Güncelleme indiriliyor
 update-ready-title = Güncelleme hazır
 update-intro = Aurora’nın yeni sürümü hazır.
-update-current = GEÇERLİ SÜRÜM
-update-new = YENİ SÜRÜM
 update-release-notes = Yenilikler
 update-demo-notes =
     • Daha kullanışlı İngilizce ve Fransızca arayüz.
