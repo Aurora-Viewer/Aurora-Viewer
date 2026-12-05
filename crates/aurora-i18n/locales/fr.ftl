@@ -10849,6 +10849,8 @@ script-preferences-include-path = Dossier des inclusions
 script-preferences-choose-directory = Choisir le dossier…
 script-preferences-owner-say = Diriger llOwnerSay vers le débogage des scripts
 script-preferences-recompile = Autoriser la recompilation sans modifier la source
+script-recompile = Recompiler
+script-recompile-hint = Compiler à nouveau le script, même sans modification
 script-preferences-external = Commande de l’éditeur externe
 script-preferences-external-hint = Utilisez %s pour le fichier ; les chemins avec des espaces doivent être entre guillemets.
 script-preferences-websocket = Activer la synchronisation WebSocket
@@ -10884,6 +10886,7 @@ script-color-preprocessor = Préprocesseur
 script-color-variable = Variables
 
 script-preproc-processing = Prétraitement du script…
+script-error-in-include = (dans { $file }, ligne { $line })
 script-preproc-failed = Le prétraitement a échoué. La source est conservée.
 script-preproc-expression = Expression entière invalide dans une condition du préprocesseur.
 script-preproc-macro = Définition ou arguments de macro invalides.
