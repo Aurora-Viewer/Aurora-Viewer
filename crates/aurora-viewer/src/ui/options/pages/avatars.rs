@@ -334,6 +334,26 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         0.0..=crate::settings::MAX_GROUND_FEET_HEIGHT,
                         " m",
                     );
+                    cx.toggle(
+                        tr!("ui-options-aurora-ground-sit"),
+                        tr!("ui-options-aurora-ground-sit-help"),
+                        &field!(ground_sit_height),
+                    );
+                    let sit_off = !cx.s.ground_sit_height;
+                    cx.subs(sit_off, |cx| {
+                        cx.toggle(
+                            tr!("ui-options-aurora-ground-sit-experimental"),
+                            tr!("ui-options-aurora-ground-sit-experimental-help"),
+                            &field!(ground_sit_experimental_limbs),
+                        );
+                    });
+                    cx.slider(
+                        tr!("ui-options-aurora-ground-sit-height"),
+                        tr!("ui-options-aurora-ground-sit-height-help"),
+                        &field!(ground_sit_max_height),
+                        0.0..=crate::settings::MAX_GROUND_SIT_HEIGHT,
+                        " m",
+                    );
                     cx.slider(
                         tr!("ui-options-aurora-ground-feet-avatars"),
                         tr!("ui-options-aurora-ground-feet-avatars-help"),

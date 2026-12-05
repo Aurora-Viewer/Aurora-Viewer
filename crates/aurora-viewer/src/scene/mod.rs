@@ -1018,6 +1018,11 @@ pub struct Scene {
     pub ground_avatar_feet: bool,
     pub ground_feet_while_moving: bool,
     pub ground_feet_max_height: f32,
+    /// Ground-sit height correction (anim/ground_sit.rs), under Aurora feet.
+    pub ground_sit_height: bool,
+    pub ground_sit_max_height: f32,
+    /// Dynamic ground sit's experimental hand, knee and back fits.
+    pub ground_sit_experimental_limbs: bool,
     /// Verified native Movelock standing pose, not a manually requested seat.
     pub(crate) ground_feet_native_stand: bool,
     /// Current movement input/AO semantics, before simulator velocity arrives.
@@ -1953,6 +1958,9 @@ impl Scene {
             ground_avatar_feet: false,
             ground_feet_while_moving: false,
             ground_feet_max_height: crate::settings::DEFAULT_GROUND_FEET_HEIGHT,
+            ground_sit_height: false,
+            ground_sit_max_height: crate::settings::DEFAULT_GROUND_SIT_HEIGHT,
+            ground_sit_experimental_limbs: false,
             ground_feet_native_stand: false,
             ground_feet_own_moving: false,
             avatar_complexity: HashMap::new(),
@@ -6489,6 +6497,19 @@ impl Scene {
             } else {
                 anim::PreviewBend::default()
             };
+            // Dynamic ground sit (Aurora feet) shapes everyone's ground sits;
+            // our automatic ground hover sends our own sit's height.
+            let dynamic = self.ground_avatar_feet && self.ground_sit_height;
+            let server = owner == world.agent_id && world.hover_height_available() && world.hover_height.ground_automatic();
+            motions.sit_height = (dynamic || server).then(|| crate::settings::ground_sit_limit(self.ground_sit_max_height));
+            motions.sit_limbs = dynamic;
+            motions.sit_server = server;
+            motions.sit_experimental = dynamic && self.ground_sit_experimental_limbs;
+            motions.sit_frame = if server && motions.ground.is_none() {
+                self.ground_sit_frame(world, idx, now)
+            } else {
+                None
+            };
             match look {
                 Some((true, _)) => motions.look_cleared = true,
                 Some((false, None)) => {
@@ -6571,7 +6592,8 @@ impl Scene {
         self.stats.posed = work.len();
         let grounded: Vec<usize> = work
             .iter()
-            .filter(|w| w.1.ground.is_some())
+            // our automatic ground hover casts from its own sit frame
+            .filter(|w| w.1.support_frame().is_some())
             .filter_map(|w| world.objects.index_of_uuid(&w.3))
             .collect();
         self.update_foot_support(world, &grounded, now);
@@ -6606,7 +6628,9 @@ impl Scene {
             for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
                 *m = Mat4::IDENTITY.to_cols_array_2d();
             }
-            let frame = motions.ground;
+            // (the ground-sit frame serves the automatic ground hover when
+            // foot placement has none; foot placement still needs `ground`)
+            let frame = motions.support_frame();
             let native_frame = motions.legacy_ground;
             motions.evaluate_with_support(
                 &rig,
