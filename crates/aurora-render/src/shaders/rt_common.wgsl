@@ -4,9 +4,11 @@
 //   llprimitive/lltextureanim.h, newview/llviewertextureanim.cpp,
 //   newview/llviewertextureanim.h, newview/llvovolume.cpp,
 //   newview/llvovolume.h, newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
 //   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
-//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     Copyright (C) 2007-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -17,8 +19,8 @@
 // What the ray-traced passes share (rt_shadows.rs): the scene's tables as
 // a ray's hit reads them, the placement of a vertex as the vertex shaders
 // place it (object.wgsl `placed_model`: palette times inverse bind, blended
-// over four joints; a worn prim placed by its anchor; without the live
-// morphs), and the surface under a hit (its record, normal, texture
+// over four joints; a worn prim placed by its anchor; `live_delta` its
+// live morphs), and the surface under a hit (its record, normal, texture
 // coordinates and base colour). Prepended to each ray-traced shader.
 //
 // Group 1 is the scene, group 2 the renderer's bindless textures.
@@ -35,10 +37,18 @@ const FLAG_ALPHA_BLEND: u32 = 4u;
 const FLAG_PBR: u32 = 8u;
 const FLAG_PLANAR: u32 = 32u;
 const FLAG_TERRAIN: u32 = 64u;
+const FLAG_LEGACY_MAT: u32 = 256u;
 const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
+const FLAG_LIP_SYNC: u32 = 8192u;
+const FLAG_DOUBLE_SIDED: u32 = 2048u;
+// (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
+const PASS_BITS: u32 = 7u;
+const PASS_OPAQUE_2S: u32 = 2u;
+const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
+const LIVE_MORPH_WEIGHTS: u32 = 256u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 19u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -47,6 +57,10 @@ const RECORD_UV_ST: u32 = 6u;
 const RECORD_PARAMS: u32 = 7u;
 const RECORD_TEX: u32 = 8u;
 const RECORD_FLAGS: u32 = 9u;
+// (`spec_uv`, `legacy` and `spec_color`)
+const RECORD_SPEC_UV: u32 = 11u;
+const RECORD_LEGACY: u32 = 12u;
+const RECORD_SPEC_COLOR: u32 = 13u;
 const RECORD_ANIM: u32 = 14u;
 const RECORD_ANIM_XF: u32 = 15u;
 // u32 words of an arena vertex and of a skin vertex (types.rs)
@@ -192,6 +206,46 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
     return record_model(record);
 }
 
+// How far its live morphs move vertex `v` of `record` before it is placed
+// (object.wgsl `lip_delta`'s position: the system avatar's lip sync, body
+// physics, facial expressions and hand poses, from the sparse bank of the
+// palette buffer and the skeleton's weights). A part at rest costs one read.
+fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }
+
+fn live_weight(flags: vec4<u32>, k: u32) -> f32 {
+    return palettes[flags.y + LIVE_MORPH_WEIGHTS + (k >> 4u)][(k >> 2u) & 3u][k & 3u];
+}
+
+fn live_delta(record: u32, v: u32) -> vec3<f32> {
+    let flags = record_vec(record, RECORD_FLAGS);
+    var delta = vec3<f32>(0.0);
+    if ((flags.x & FLAG_LIP_SYNC) == 0u) {
+        return delta;
+    }
+    let anim = record_vec(record, RECORD_ANIM);
+    if (v >= anim.x && v - anim.x < anim.z && live_weight(flags, anim.w) != 0.0) {
+        let head = palette_vector(anim.y + v - anim.x);
+        let first = u32(head.x);
+        // (a bound on the bank's own data: no part has more live morphs)
+        let count = min(u32(head.y), 64u);
+        for (var i = 0u; i < count; i++) {
+            let entry = palette_vector(first + 2u * i);
+            let w = live_weight(flags, u32(entry.w));
+            if (w != 0.0) {
+                delta += entry.xyz * w;
+            }
+        }
+    }
+    return delta;
+}
+
+// Whether the view draws a face of `record` from both sides: its pass, or
+// its glTF material (rt_shadows.rs `sides_of`).
+fn two_sided(record: u32) -> bool {
+    let drawn = cull_face(record).bits & PASS_BITS;
+    return drawn == PASS_OPAQUE_2S || drawn == PASS_MASK_2S || (record_vec(record, RECORD_FLAGS).x & FLAG_DOUBLE_SIDED) != 0u;
+}
+
 // The surface under a hit.
 struct Surface {
     record: u32,
@@ -251,6 +305,35 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
     return uv_of(record, base + index_at(first), base + index_at(first + 1u), base + index_at(first + 2u), w);
 }
 
+// The words before the records of each instance of the posed top level
+// (rt_shadows.rs `MOTION_WORDS`): three rows that give, from a point of it
+// now (x, y, z, 1), how far that point came since last frame as its level
+// was placed (m), then how far its pose moves its points a frame, lately
+// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`).
+const MOTION_WORDS: u32 = 13u;
+
+// How far the point `at` of the posed top level's instance `custom` moved
+// since last frame (m): 0 for one that stands (a pose that holds, a face
+// that waits among the moving ones for the next still set). What its
+// shadow does on a surface that stands still: a traced pass keeps the
+// history of such a shadow for as long as it takes to cross its own
+// softness (rt_sun_ray.wgsl `shadow_haste`).
+fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
+    let base = custom - MOTION_WORDS;
+    let p = vec4<f32>(at, 1.0);
+    let came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
+    return length(came) + bitcast<f32>(posed_records[base + 12u]);
+}
+
+fn motion_row(w: u32) -> vec4<f32> {
+    return vec4<f32>(
+        bitcast<f32>(posed_records[w]),
+        bitcast<f32>(posed_records[w + 1u]),
+        bitcast<f32>(posed_records[w + 2u]),
+        bitcast<f32>(posed_records[w + 3u]),
+    );
+}
+
 // The face of a hit, and the hit's triangle in that face.
 struct Hit {
     record: u32,
@@ -259,7 +342,8 @@ struct Hit {
 
 // The face of triangle `primitive` of an instance's geometry `geometry`. A
 // placed face's instance carries its record. A posed skeleton's carries
-// where its faces' records start, its geometries being its faces in order.
+// where its faces' records start (after its motion, `MOTION_WORDS`), its
+// geometries being its faces in order.
 // A merged cell's carries where its table starts in `merged_records`: the
 // number of its opaque faces and of its alpha-masked ones, then for each
 // face, in that order, its first triangle in its geometry and its record
@@ -316,6 +400,45 @@ fn pbr_uv(uv: vec2<f32>, so: vec4<f32>, rot: f32) -> vec2<f32> {
     let sn = sin(rot);
     let v = vec2<f32>(uv.x, 1.0 - uv.y) * so.xy;
     return vec2<f32>(c * v.x + sn * v.y, -sn * v.x + c * v.y) + so.zw;
+}
+
+// A PBR face's packed map at `uv`, as object.wgsl `eval_material_base`
+// reads it: x its red (the occlusion), y and z its green and blue times the
+// material's factors (the roughness and the metal). A material that keeps
+// its roughness and its metal in the map has factors of 1: by them alone it
+// is a rough metal whatever the map says. A face without the map reads the
+// white texture. The terrain's record keeps its layers where a face keeps
+// its maps: its factors alone.
+fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
+    let factors = record_vecf(record, RECORD_PARAMS);
+    var map = vec3<f32>(1.0);
+    if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) == 0u) {
+        let at = pbr_uv(uv, record_vecf(record, RECORD_SPEC_UV), record_vecf(record, RECORD_LEGACY).y);
+        map = sample_tex_level(record_vec(record, RECORD_TEX).z, at, lod).rgb;
+    }
+    return vec3<f32>(map.r, clamp(factors.z * map.g, 0.03, 1.0), clamp(factors.y * map.b, 0.0, 1.0));
+}
+
+// What a legacy material mirrors, by its factors without its maps
+// (object.wgsl `legacy_light`'s glossy environment and its environment,
+// applyGlossEnv and applyLegacyEnv): xyz the share of what it mirrors that
+// it sends back, w what its environment leaves of its own lit colour `lit`,
+// which it dims as it covers it. `grazing`: 1 less the cosine between its
+// normal and where it is seen from. A face with neither mirrors nothing, as
+// it is drawn.
+fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> {
+    let legacy = record_vecf(record, RECORD_LEGACY);
+    let env = clamp(legacy.w, 0.0, 1.0);
+    var mirror = vec3<f32>(0.0);
+    if (legacy.z > 0.0) {
+        let f = clamp(grazing, 0.3, 1.0);
+        mirror = record_vecf(record, RECORD_SPEC_COLOR).rgb * (0.25 * f * f * legacy.z) * (vec3<f32>(1.0) - lit);
+    }
+    if (env > 0.0) {
+        let f = min(grazing * grazing + env, 1.0);
+        mirror = mirror * (1.0 - env) + vec3<f32>(env * env * f * 0.5);
+    }
+    return vec4<f32>(mirror, 1.0 - env);
 }
 
 // The diffuse map's coordinates (object.wgsl `diffuse_uv`: the texture
