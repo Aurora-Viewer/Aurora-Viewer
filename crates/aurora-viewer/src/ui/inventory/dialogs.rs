@@ -2141,6 +2141,90 @@ mod tests {
         }
     }
 
+    /// #4913: a selection dragged below a long notecard scrolls it, in the
+    /// editable note and in its read-only Markdown view, like LLTextEditor.
+    #[test]
+    fn a_selection_held_below_a_long_notecard_scrolls_it() {
+        use super::super::markdown::View;
+        let body: String = (0..300).map(|i| format!("Line {i} of a long notecard\n")).collect();
+        for view in [View::Classic, View::Markdown] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let (inv, mut st) = note_fixture();
+            st.load_document(7, true, &Ok(body.clone().into_bytes()));
+            st.notecard_view = Some(view);
+            let editor = egui::Id::unique(("inventory_document_text", st.ui_id, st.preview.expect("item")));
+            let pane = if view == View::Markdown { editor.with("markdown") } else { editor };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+                // the Markdown view shows once its background parse is done
+                if ctx
+                    .data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                    .is_some_and(|(view, content)| content.y > view.height() * 2.0)
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{view:?}: the note was not drawn: {:?}",
+                    ctx.data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let (view_rect, content) = ctx
+                .data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                .expect("scroll area");
+            assert!(content.y > view_rect.height() * 2.0, "{view:?}: the note is longer than its view");
+            let start = view_rect.left_top() + egui::vec2(40.0, 8.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            document_frame(&ctx, &inv, &mut st, vec![egui::Event::PointerMoved(start)]);
+            document_frame(&ctx, &inv, &mut st, vec![button(true)]);
+            let selection = |ctx: &egui::Context| {
+                egui::TextEdit::load_state(ctx, pane)
+                    .and_then(|state| state.cursor.char_range())
+                    .expect("a selection")
+            };
+            let anchor = selection(&ctx).secondary.index;
+            // Held below the view: the note scrolls and the selection follows.
+            let below = egui::pos2(start.x, view_rect.bottom() + 30.0);
+            document_frame(&ctx, &inv, &mut st, vec![egui::Event::PointerMoved(below)]);
+            let at_edge = selection(&ctx).primary.index;
+            for _ in 0..60 {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+            }
+            let held = selection(&ctx);
+            assert!(
+                held.primary.index.0 > at_edge.0 + 20,
+                "{view:?}: the selection grew past the first view ({at_edge:?} → {:?})",
+                held.primary.index
+            );
+            assert_eq!(held.secondary.index, anchor, "{view:?}: the selection keeps its start");
+            // Released, nothing scrolls any more.
+            document_frame(
+                &ctx,
+                &inv,
+                &mut st,
+                vec![egui::Event::PointerButton {
+                    pos: below,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let released = selection(&ctx).primary.index;
+            for _ in 0..10 {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+            }
+            assert_eq!(selection(&ctx).primary.index, released, "{view:?}");
+        }
+    }
+
     #[test]
     fn notecard_split_edit_geometry_stays_stable() {
         for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {

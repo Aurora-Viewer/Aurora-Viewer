@@ -238,6 +238,9 @@ pub(super) fn editor(
     if editable && matches!(appearance, Appearance::Classic | Appearance::Source) {
         super::super::spelling::field(ui, p, &mut output, text, true);
     }
+    // A selection held past the view scrolls the note, read-only views too
+    // (LLViewerTextEditor is an LLTextEditor).
+    crate::ui::widgets::text_drag_autoscroll(ui, &output.response);
     ui.ctx()
         .data_mut(|data| data.insert_temp(id.with("demo_rect"), output.response.rect));
     if let (Some(rendered), Some(slot)) = (markdown, code_background) {
