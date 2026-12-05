@@ -5462,9 +5462,14 @@ impl Backend {
             tex_entry(36, wgpu::TextureSampleType::Uint),
             // GTAO's screen-space indirect light (gtao.rs)
             float_tex(14),
-            // how open each place is, from the traced probes (rt_gi.wgsl
-            // `cs_gi_sky`, common.wgsl `screen_open`)
+            // what the shading reads of the translucent layer before each
+            // traced pixel (rt_gi.wgsl `sky_layer_store`, common.wgsl
+            // `sky_at_layer`); in the reflection passes, how open the place
+            // they are drawn from is (`gi_points`)
             float_tex(32),
+            // what each pixel's reflection sees of the place (rt_gi.wgsl
+            // `cs_gi_filter`, common.wgsl `screen_open`)
+            float_tex(38),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -8384,6 +8389,13 @@ impl Backend {
                         binding: 36,
                         resource: wgpu::BindingResource::TextureView(t.rt.as_ref().map_or(milky_way, |r| &r.layer.direct)),
                     },
+                    // what each pixel's reflection sees of the place (rt_gi.wgsl
+                    // `cs_gi_filter`, common.wgsl `screen_open`; main view
+                    // only: any texture elsewhere, never read)
+                    wgpu::BindGroupEntry {
+                        binding: 38,
+                        resource: wgpu::BindingResource::TextureView(t.rt.as_ref().and_then(|r| r.gi.as_ref()).map_or(open, |g| &g.open)),
+                    },
                     // the fog volume (main view only: the others take the
                     // height fog, `fog_look[2].w`)
                     wgpu::BindGroupEntry {
@@ -8561,7 +8573,8 @@ impl Backend {
                 .map(|g| &g.result)
                 .or(t.gtao.as_ref().and_then(|g| g.indirect.as_ref()).map(|i| &i.result))
                 .unwrap_or(&dummies.black);
-        // how open each place is (rt_gi.wgsl `cs_gi_sky`; white: open)
+        // what the shading reads of the translucent layer before each traced
+        // pixel (rt_gi.wgsl `sky_layer_store`; white: no layer)
         let open =
             t.rt.as_ref()
                 .and_then(|r| r.gi.as_ref())
@@ -12896,6 +12909,8 @@ impl Backend {
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
         let mut depth_jitter = glam::Vec2::ZERO;
+        // what the jitter moves the clip positions by
+        let mut clip_jitter = glam::Vec2::ZERO;
         let fu: &FrameParams = if let Some(taa) = &self.taa {
             // FSR's own number of phases (ffxFsr3UpscalerGetJitterOffset)
             let period = match &taa.fsr {
@@ -12913,6 +12928,7 @@ impl Backend {
                 halton(i, 2) * self.config.width as f32 / world_size.0 as f32,
                 -halton(i, 3) * self.config.height as f32 / world_size.1 as f32,
             );
+            clip_jitter = glam::Vec2::new(jx, jy);
             let mut j = f.clone();
             j.proj = Mat4::from_translation(Vec3::new(jx, jy, 0.0)) * f.proj;
             jittered = j;
@@ -15113,6 +15129,7 @@ impl Backend {
                 light_sets: traced_light_sets,
                 clip_from_world: rt_clip_from_world,
                 camera: fu_camera,
+                jitter: clip_jitter,
                 sun_dir: f.sun_dir,
                 sun_up: traced_light_up(f.sun_dir),
                 sun_color: fu_sun_color,
@@ -16163,6 +16180,7 @@ impl Backend {
                         light_sets: traced_light_sets,
                         clip_from_world: rt_clip_from_world,
                         camera: fu_camera,
+                        jitter: clip_jitter,
                         sun_dir: f.sun_dir,
                         sun_up: traced_light_up(f.sun_dir),
                         sun_color: fu_sun_color,
