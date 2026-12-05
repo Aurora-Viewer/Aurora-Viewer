@@ -14,7 +14,7 @@ fn row(inspector: &Inspector, item: Item, panel: Panel) -> egui::Rect {
         .targets
         .iter()
         .find(|(key, location, _)| *key == item && *location == panel)
-        .unwrap()
+        .unwrap_or_else(|| panic!("{item:?} is not visible in {panel:?}"))
         .2
 }
 fn button(inspector: &mut Inspector, point: egui::Pos2, pressed: bool) {
@@ -558,7 +558,8 @@ fn footer_column_drop_packs_an_empty_left_column_without_moving_the_right() {
     }
     i.settings.layout.place_in_footer(Item::Highlight, FooterColumn::Right, None, false);
     i.settings.layout.place_in_footer(Item::RootAxis, FooterColumn::Right, None, false);
-    i.settings.layout.place(Item::Probes, Panel::Settings, None, false);
+    // Keep the drag source visible below the long list of hidden footer items.
+    i.settings.layout.place(Item::Probes, Panel::Settings, Some(Item::OwnedOnly), false);
     i.tool.ui.layout.open = true;
     i.tool.ui.layout.organizing = true;
     settle(&mut i);
@@ -810,6 +811,41 @@ fn snap_checkbox_and_inline_choices_fit_one_column_without_changing_row_height()
     assert_eq!(i.settings.snap_mode(), SnapMode::Off, "Organization must not enable Snap");
 }
 
+/// Outside the viewer's window nothing is beside the build window: the
+/// settings take the room its own window keeps at its right, and draw
+/// nothing until the system has made that room.
+#[test]
+fn settings_take_the_room_of_the_window_outside() {
+    use super::super::super::layout::{Beside, settings};
+    let mut i = Inspector::new();
+    i.tool.ui.layout.open = true;
+    let p = crate::theme::Theme::default().palette();
+    let id = egui::Id::unique("construction-settings");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, i.screen);
+    let draw = |i: &mut Inspector, beside: Beside| {
+        let ctx = i.ctx.clone();
+        crate::ui::login::test_output(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| settings(ui.ctx(), &p, &mut i.tool, &mut i.world, &mut i.settings, i.mods, beside),
+        ));
+    };
+    draw(&mut i, Beside::Outside(None));
+    assert!(i.ctx.memory(|m| m.area_rect(id)).is_none(), "no room yet: nothing is drawn");
+    // the room of a window 702 by 700 whose own width is 344
+    let room = egui::Rect::from_min_max(egui::pos2(352.0, 8.0), egui::pos2(694.0, 692.0));
+    for _ in 0..3 {
+        draw(&mut i, Beside::Outside(Some(room)));
+    }
+    let panel = i.ctx.memory(|m| m.area_rect(id)).unwrap();
+    assert!(room.expand(0.5).contains_rect(panel), "{room:?} {panel:?}");
+    assert_eq!(panel.left(), room.left());
+    assert!((panel.bottom() - room.bottom()).abs() < 0.5, "{panel:?}");
+    assert!((panel.width() - room.width()).abs() < 0.5, "{panel:?}");
+}
+
 #[test]
 fn settings_follow_the_free_side_and_bottom_of_the_inspector() {
     let mut i = Inspector::new();
@@ -853,6 +889,8 @@ fn profile_roundtrip_restores_settings_without_changing_object_transforms() {
         .place_in_footer(Item::RootAxis, FooterColumn::Left, Some(Item::RootAxis), false);
     settings.grid_resolution = 1.25;
     settings.scale_uniform = true;
+    settings.show_detailed_selection = false;
+    settings.occlude_selection = true;
     settings.set_snap_mode(crate::build::SnapMode::Objects);
     settings.set_snap_enabled(false);
     let text = serde_json::to_string(&Profile::capture(&tool, &settings)).unwrap();
@@ -863,6 +901,8 @@ fn profile_roundtrip_restores_settings_without_changing_object_transforms() {
     settings.layout = Default::default();
     settings.grid_resolution = 0.5;
     settings.scale_uniform = false;
+    settings.show_detailed_selection = true;
+    settings.occlude_selection = false;
     Profile::read(&text).unwrap().apply(&mut tool, &mut world, &mut settings);
     assert_eq!(settings, expected);
     let object = world.objects.get(idx).unwrap();
@@ -871,8 +911,13 @@ fn profile_roundtrip_restores_settings_without_changing_object_transforms() {
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let mut old = value.clone();
     old["layout"].as_object_mut().unwrap().remove("footerColumns");
+    let options = old["options"].as_object_mut().unwrap();
+    options.remove("showDetailedSelection");
+    options.remove("occludeSelection");
     let migrated = Profile::read(&old.to_string()).unwrap();
     assert!(migrated.layout.footer_columns.contains_key(&Item::RootAxis));
+    migrated.apply(&mut tool, &mut world, &mut settings);
+    assert!(!settings.show_detailed_selection && settings.occlude_selection);
     let mut changed = value.clone();
     changed["layout"]["footerColumns"]["face"] = serde_json::json!("right");
     assert_eq!(

@@ -1,7 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h,
+//   newview/fsfloaterassetblacklist.cpp, newview/fsfloaterassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Asset blacklist": the derendered objects and residents, temporary and
 //! permanent, and the way back for them. Port of FSFloaterAssetBlacklist
 //! (indra/newview/fsfloaterassetblacklist.cpp, floater_fs_asset_blacklist.xml,
-//! menu_fs_asset_blacklist.xml) for the entries Aurora acts on: a filter,
+//! menu_fs_asset_blacklist.xml, originally LGPL 2.1) for the entries Aurora
+//! acts on: a filter,
 //! the list with its name, region, type, date and permanent columns,
 //! sortable, several rows selected with Ctrl / Shift, "Remove selected"
 //! (also in the rows' right-click menu) and "Clear temporary". Sound Explorer

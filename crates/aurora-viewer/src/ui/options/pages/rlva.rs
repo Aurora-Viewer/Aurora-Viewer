@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › RLVa: the scripted restrictions (RestrainedLove API), their
 //! global switch, their options and the restrictions active in the session.
 //! The page opens on a notice: RLVa is still very experimental.
@@ -11,7 +22,13 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("rlva-title"), |cx| {
         cx.keywords("RLVa RLV RestrainedLove")
             .toggle(tr!("rlva-enable"), tr!("rlva-enable-hint"), &field!(rlva_enabled));
-        cx.note(tr!("rlva-session-hint"));
+        // once RLVa runs, a change waits for the next start (the Legacy
+        // Viewer's "(requires restart)" beside its checkbox)
+        cx.note(match (cx.st.rlva_waits, cx.s.rlva_enabled) {
+            (true, true) => tr!("rlva-toggle-enabled-restart"),
+            (true, false) => tr!("rlva-toggle-disabled-restart"),
+            (false, _) => tr!("rlva-restart-hint"),
+        });
         cx.keywords("RLVa RLV console locks exceptions modifiers").row_with(
             tr!("rlva-tools-title"),
             tr!("rlva-tools-hint"),

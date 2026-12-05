@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llagentcamera.cpp, newview/llagentcamera.h, llui/llbutton.cpp,
+//   llui/llbutton.h, newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   llui/lllineeditor.cpp, llui/lllineeditor.h, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h, newview/llpanelvolume.cpp,
+//   newview/llpanelvolume.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llsidepaneltaskinfo.cpp, newview/llsidepaneltaskinfo.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/lltoolmgr.cpp, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_tools.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml,
+//   newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The build floater (LLFloaterTools, floater_tools.xml, Firestorm) in the
 //! Aurora skin: five editing sections and five tools in one navigation
 //! rail. General holds object information and ownership permissions.
@@ -26,6 +56,7 @@ mod legacy;
 mod notecards;
 pub use notecards::{loaded as layout_notecard_loaded, saved as layout_notecard_saved};
 mod mesh;
+mod name_focus;
 mod object;
 pub(crate) mod particles;
 mod replace;
@@ -33,6 +64,8 @@ mod second_tab;
 mod shape_preview;
 pub(in crate::build) mod texture;
 mod texture_preview;
+mod tool_floaters;
+pub(crate) use tool_floaters::TOOL_WINDOWS;
 mod tools;
 mod workspace;
 
@@ -213,6 +246,18 @@ pub struct MaterialSaveDraft {
     pub rights: crate::build::texture_copy::MaterialSave,
 }
 
+impl FloaterState {
+    /// The Legacy window style is in use (one window for every tool).
+    pub(crate) fn legacy(&self) -> bool {
+        self.legacy_window
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_legacy(&mut self, on: bool) {
+        self.legacy_window = on;
+    }
+}
+
 /// State of the floater kept between frames.
 #[derive(Default)]
 pub struct FloaterState {
@@ -316,6 +361,40 @@ pub struct FloaterState {
     pub requests: Vec<Request>,
     /// The selection seen last frame (drafts are dropped when it changes).
     last_selection: Vec<ObjKey>,
+    /// That selection is one object (one root, or one prim): its contents
+    /// are kept listed whatever the tab (`prefetch_contents`).
+    single_object: bool,
+}
+
+/// LLFloaterTools::refresh → LLPanelObjectInventory::refresh: with one
+/// object selected (one root, or one prim), the build window lists its
+/// contents whatever the tab, and asks again when its inventory serial
+/// changes. A no-copy or no-transfer texture or material chosen in a picker
+/// or dropped on a swatch can then go into them at the first try:
+/// LLToolDragAndDrop::handleDropMaterialProtections, like `admit_item`,
+/// waits ("try again") only while they are still loading.
+fn prefetch_contents(tool: &mut BuildTool, world: &World) {
+    if tool.ui.single_object
+        && let Some(idx) = tool.contents_target(world)
+    {
+        tool.request_contents(world, idx, false);
+    }
+}
+
+impl FloaterState {
+    /// The selections the floater compares with follow objects that changed
+    /// key (`BuildTool::follow_rekeyed`): a border crossing keeps the drafts,
+    /// the colour being picked and the texture being previewed.
+    pub(super) fn follow_rekeyed(&mut self, pairs: &[(ObjKey, ObjKey)]) {
+        crate::build::rekey_all(&mut self.last_selection, pairs);
+        self.mesh_inspection.follow_rekeyed(pairs);
+        if let Some(session) = &mut self.color_edit {
+            session.follow_rekeyed(pairs);
+        }
+        if let Some(session) = &mut self.texture_edit {
+            session.follow_rekeyed(pairs);
+        }
+    }
 }
 
 /// Width of the label column of the tabs.
@@ -373,7 +452,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     // Only the pass just before counts: this runs only while no web page or
     // media face has the keyboard, and an older mark would take an Escape.
     let typing_id = egui::Id::unique("build_shortcuts_typing");
-    let pass = ctx.cumulative_pass_nr();
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let typing_before = ctx.data(|d| d.get_temp::<u64>(typing_id)).is_some_and(|typed| typed + 1 == pass);
     // Only a text entry: a focused button or list row leaves Escape to the
     // shortcuts, so Organize mode still closes on the first press.
@@ -414,6 +493,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     for ev in pressed {
         let egui::Event::Key {
             key,
+            physical_key,
             pressed: true,
             repeat,
             modifiers: m,
@@ -427,7 +507,9 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             shift: m.shift,
             alt: m.alt,
         };
-        if let Some(command) = Shortcut::from_key(key, mods, tool.open) {
+        // Position for 1–5; consume the logical key so AZERTY's `'` is taken.
+        let shortcut_key = keyboard::position_key(key, physical_key);
+        if let Some(command) = Shortcut::from_key(shortcut_key, mods, tool.open) {
             // The picker owns Escape in stages (pipette, then dialog).
             // Leave its event intact instead of consuming a no-op Close.
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {
@@ -456,6 +538,7 @@ pub fn show(
 ) -> bool {
     floaters::link_error(ctx, p, tool);
     contents_selection::finish_if_hidden_or_blurred(ctx, tool, world);
+    tool.ui.legacy_window = s.legacy_window;
     if !tool.open {
         tool.ui.status_notice = None;
         tool.status.clear();
@@ -469,6 +552,12 @@ pub fn show(
         detach::park(ctx, s);
         return false;
     }
+    // Sampled before a press can surrender the field: an empty click while
+    // the window already holds the keyboard commits that field, and does
+    // not select it again.
+    name_focus::note(ctx);
+    name_focus::keep_through_release(ctx);
+    let restore_text = name_focus::pending(ctx);
     press_takes_build_field_focus(ctx);
     let before = s.clone();
     let property_lines_before = *env.property_lines;
@@ -477,11 +566,13 @@ pub fn show(
         tool.cancel_color_picker(world);
         tool.commit_color_edit();
         tool.ui.last_selection = tool.selection.clone();
+        tool.ui.single_object = tool.selection.len() == 1 || tool.roots(world).len() == 1;
         tool.ui.edits.clear();
         tool.ui.sale_draft = None;
         contents_selection::finish_rename(tool, world);
         tool.ui.contents_selection = Default::default();
     }
+    prefetch_contents(tool, world);
     let screen = ctx.content_rect();
     let demo_picker = egui::Id::unique("demo_color_picker_opened");
     let picker_mode = crate::ui::color_picker::demo::mode();
@@ -520,11 +611,14 @@ pub fn show(
     {
         tool.ui.layout.open = true;
         tool.ui.layout.organizing = true;
-        if ctx.cumulative_frame_nr() >= 700 {
+        if ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 700 {
             tool.ui.layout.drag = Some(item);
         }
     }
-    if env.demo && ctx.cumulative_frame_nr() >= 700 && ctx.data(|data| data.get_temp::<bool>(demo_notice)) == Some(false) {
+    if env.demo
+        && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 700
+        && ctx.data(|data| data.get_temp::<bool>(demo_notice)) == Some(false)
+    {
         ctx.data_mut(|data| data.insert_temp(demo_notice, true));
         tool.status = aurora_i18n::tr!("build-link-pending").into();
     }
@@ -544,7 +638,6 @@ pub fn show(
         tool.tab = 6;
     }
     if !s.legacy_window
-        && tool.tool == Tool::Edit
         && (detach::tab_detached(s, tool.tab) || !s.layout.in_bars().iter().any(|item| layout::section(*item) == Some(tool.tab)))
     {
         // A section in a window of its own leaves the build window to the
@@ -577,7 +670,7 @@ pub fn show(
     let (title_icon, title) = if s.legacy_window {
         ("tools", aurora_i18n::tr!("build-compact-title"))
     } else {
-        compact::window_heading(tool)
+        compact::window_heading(Tool::Edit)
     };
     let default_size = if s.legacy_window {
         legacy::DEFAULT_SIZE
@@ -599,14 +692,10 @@ pub fn show(
         ));
         // the build settings, under UUID (the human's request, 2026-11-22)
         floater.header_summary_icon = Some(("settings-filled", aurora_i18n::tr!("build-layout-settings"), &mut settings_clicked));
-        if tool.tool == Tool::Edit {
-            floater.header_summary = Some(compact::selection_summary(p, tool, world).into());
-            if !tool.selection.is_empty() {
-                floater.header_summary_action = Some(&mut summary_clicked);
-            }
-        } else {
-            // the selection line's room, so the bars do not move between tools
-            floater.header_summary = Some(egui::RichText::new(" ").size(common::BODY).into());
+        // the main window is the Edit tool's (the others have their own)
+        floater.header_summary = Some(compact::selection_summary(p, tool, world).into());
+        if !tool.selection.is_empty() {
+            floater.header_summary_action = Some(&mut summary_clicked);
         }
     }
     // Keep the user's Build size. Large Appearance › Text size reflows inside
@@ -627,16 +716,49 @@ pub fn show(
             .map_or(width, |size| size.x);
         floater = floater.auto_height();
     }
-    floater.show(ctx, p, &mut open, |ui| {
-        common::typography(ui);
-        if s.legacy_window {
-            legacy_toggle_sections = legacy::body(ui, p, tool, world, s, mods, env);
-        } else {
-            compact::body(ui, p, tool, world, s, mods, env);
-        }
-    });
-    if !s.legacy_window {
+    let uuid_feedback = egui::Id::unique(INSPECTOR_ID).with("copy_uuid");
+    // Outside the viewer's window, the settings panel has no place beside
+    // the build window: its window there keeps the room for it, and the
+    // panel is drawn in the window's own pass, with the control an
+    // organization carries, which follows that window's pointer.
+    let outside = widgets::floater_outside(ctx, egui::Id::unique(INSPECTOR_ID));
+    if layout::settings_shown(ctx, tool) {
+        floater.side_outside = layout::SETTINGS_ROOM;
+    }
+    // The Aurora main window may be closed while tool windows stay open
+    // (tool_floaters.rs): its sections, their detached windows and the
+    // settings panel beside it go with it.
+    let main_shown = s.legacy_window || tool.main_open;
+    if !main_shown {
+        tool.ui.layout.open = false;
+        detach::hide(tool);
+    }
+    if main_shown {
+        floater.show(ctx, p, &mut open, |ui| {
+            common::typography(ui);
+            // (in the window's own pass: outside the viewer's, it is another window)
+            widgets::copied_feedback(ui.ctx(), p, uuid_feedback, window_rect(ui.ctx()));
+            if s.legacy_window {
+                legacy_toggle_sections = legacy::body(ui, p, tool, world, s, mods, env);
+            } else {
+                compact::body(ui, p, tool, world, s, mods, env);
+            }
+            if outside {
+                let room = widgets::side_room_outside(ui.ctx(), INSPECTOR_ID);
+                layout::settings(ui.ctx(), p, tool, world, s, mods, layout::Beside::Outside(room));
+                layout::finish(ui.ctx(), p, tool, s);
+            }
+        });
+    }
+    if restore_text {
+        name_focus::apply(ctx);
+    }
+    if !s.legacy_window && main_shown {
         detach::fit_window(ctx, tool, s);
+        // the main window pressed: its tool, Edit, is the one in use
+        if tool_floaters::pressed_in(ctx, INSPECTOR_ID) {
+            tool.activate(Tool::Edit);
+        }
     }
     if let Some(size) = widgets::take_floater_resize(ctx, INSPECTOR_ID) {
         second_tab::resized(tool, size.x);
@@ -661,7 +783,6 @@ pub fn show(
             Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
         }
     }
-    let uuid_feedback = egui::Id::unique(INSPECTOR_ID).with("copy_uuid");
     if let Some(anchor) = copy_uuid
         && !tool.selection.is_empty()
     {
@@ -671,7 +792,6 @@ pub fn show(
             widgets::show_copied(ctx, uuid_feedback, anchor, copied_keys_label(count));
         }
     }
-    widgets::copied_feedback(ctx, p, uuid_feedback, window_rect(ctx));
     if !tool.ui.layout.open {
         tool.ui.layout.organizing = false;
         tool.ui.layout.drag = None;
@@ -680,10 +800,17 @@ pub fn show(
         tool.ui.layout.open = true;
         tool.ui.grid_options_open = false;
     }
-    detach::finish(ctx, p, tool, s);
-    detach::windows(ctx, p, tool, world, s, mods, env);
-    layout::settings(ctx, p, tool, world, s, mods);
-    layout::finish(ctx, p, tool, s);
+    if main_shown {
+        detach::finish(ctx, p, tool, s);
+        detach::windows(ctx, p, tool, world, s, mods, env);
+    }
+    if !s.legacy_window {
+        tool_floaters::show(ctx, p, tool, world, s, mods, env);
+    }
+    if !outside && main_shown {
+        layout::settings(ctx, p, tool, world, s, mods, layout::Beside::Window);
+        layout::finish(ctx, p, tool, s);
+    }
     notecards::show(ctx, p, tool, world, s);
     contents_selection::finish_if_hidden_or_blurred(ctx, tool, world);
     if legacy_toggle_sections {
@@ -716,7 +843,7 @@ pub fn show(
     if !open {
         contents_selection::finish_rename(tool, world);
         tool.dismiss_texture_picker();
-        tool.close(world, s);
+        tool.close_main(world, s);
     }
     status_notice(ctx, p, tool);
     *s != before || *env.property_lines != property_lines_before
@@ -731,7 +858,13 @@ fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) {
         tool.ui.status_notice = None;
     }
     let Some((text, until)) = &tool.ui.status_notice else { return };
-    let Some(anchor) = ctx.memory(|memory| memory.area_rect(egui::Id::unique(INSPECTOR_ID))) else {
+    // under the main window, or with it closed under the tool's window
+    let window = if tool.main_open {
+        INSPECTOR_ID
+    } else {
+        tool_floaters::floater_id(tool.tool_windows().last().copied().unwrap_or(Tool::Edit))
+    };
+    let Some(anchor) = ctx.memory(|memory| memory.area_rect(egui::Id::unique(window))) else {
         return;
     };
     // An opaque themed surface keeps text legible over emissive objects and

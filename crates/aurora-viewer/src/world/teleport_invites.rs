@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llnotificationhandlerutil.cpp,
+//   newview/llnotificationofferhandler.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Teleports from other residents: offers (IM_LURE_USER), requests
 //! (IM_TELEPORT_REQUEST), gods' lures and the answers to our own offers, as
 //! process_improved_im handles them (indra/newview/llimprocessing.cpp,
@@ -294,6 +308,11 @@ impl World {
             None => message.clone(),
         };
         self.add_card(im, ChatKind::Invite(invite), format!("{title}\n{body}"));
+        if !godlike {
+            // the service keeps the offer (a god's lure, dialog 25, it does
+            // not): its copy pairs with the card (#4891)
+            self.direct_offer_received(im, ChatKind::Invite(invite));
+        }
         let data = match rating {
             // TeleportOffered_MaturityBlocked: a notice, nothing to answer
             Rating::Blocked(_) => Data::None,
@@ -373,6 +392,8 @@ impl World {
         };
         let title = aurora_i18n::tr!("world-teleport-invites-requests-a-teleport", from = from.to_string());
         self.add_card(im, ChatKind::Invite(invite), format!("{title}\n{message}"));
+        // the service keeps the request: its copy pairs with the card (#4891)
+        self.direct_offer_received(im, ChatKind::Invite(invite));
         let id = self.notifications.push(
             Kind::Teleport,
             title,
@@ -576,6 +597,7 @@ impl World {
             blocked: false,
             beyond_range: false,
             speaker: Default::default(),
+            private_history: false,
         };
         self.conversation_card(from, line);
     }
@@ -597,6 +619,7 @@ impl World {
             blocked: false,
             beyond_range: false,
             speaker: Default::default(),
+            private_history: false,
         }
     }
 

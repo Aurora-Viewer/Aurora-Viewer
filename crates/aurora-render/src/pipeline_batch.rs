@@ -106,14 +106,18 @@ impl<'a> Batch<'a> {
             .min(MAX_WORKERS)
             .min(jobs.len());
         let parent = crate::gpu_alloc::enclosing();
+        // the workers take this thread's cache, its scope's on a renderer's
+        // pipeline worker (pipeline_cache::enter)
+        let cache = crate::pipeline_cache::capture(device);
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
             for n in 0..workers {
-                let (jobs, made, next, parent) = (&jobs, &made, &next, parent.as_deref());
+                let (jobs, made, next, parent, cache) = (&jobs, &made, &next, parent.as_deref(), &cache);
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
+                        let _cache = crate::pipeline_cache::enter(cache);
                         crate::gpu_alloc::on_worker(device, parent, || {
                             loop {
                                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -210,7 +214,8 @@ mod tests {
                 a2c: false,
                 samples: 4,
                 format: Some(wgpu::TextureFormat::Rgba16Float),
-                gbuf: true,
+                gbuf: Some(wgpu::TextureFormat::Rgba16Unorm),
+                albedo: false,
                 range: None,
                 depth_format: Some(wgpu::TextureFormat::Depth32Float),
                 depth_bias: Default::default(),
@@ -228,7 +233,8 @@ mod tests {
         );
         // the rest as written
         assert_eq!(owned.rest.samples, 4);
-        assert!(owned.rest.gbuf && owned.rest.unclipped_depth && !owned.rest.depth_write);
+        assert_eq!(owned.rest.gbuf, Some(wgpu::TextureFormat::Rgba16Unorm));
+        assert!(owned.rest.unclipped_depth && !owned.rest.depth_write);
         assert_eq!(owned.rest.cull, Some(wgpu::Face::Back));
         assert_eq!(owned.rest.format, Some(wgpu::TextureFormat::Rgba16Float));
     }

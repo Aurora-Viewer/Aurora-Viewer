@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llui.cpp, llui/llui.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/qtoolalign.cpp
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Align": align or pack the selected linksets against a side of
 //! their common bounding box.
 //!
@@ -140,14 +155,15 @@ fn linkset_box(world: &World, root: usize, now: Instant) -> Option<Aabb> {
 impl BuildTool {
     /// QToolAlign::canAffectSelection: every object movable (and modifiable
     /// with "Linked edit").
-    fn align_allowed(&self, world: &World) -> bool {
+    pub(super) fn align_allowed(&self, world: &World) -> bool {
         let prims = self.sel_prims(world);
         !prims.is_empty()
             && prims.iter().all(|&i| {
-                world
-                    .objects
-                    .get(i)
-                    .is_some_and(|o| o.update_flags & FLAGS_OBJECT_MOVE != 0 && (!self.selection_linked || self.can_modify(world, i)))
+                world.objects.get(i).is_some_and(|o| {
+                    !super::worn_by_other(world, i)
+                        && o.update_flags & FLAGS_OBJECT_MOVE != 0
+                        && (!self.selection_linked || self.can_modify(world, i))
+                })
             })
     }
 

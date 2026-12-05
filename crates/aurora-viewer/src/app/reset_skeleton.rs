@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llcharacter/llanimationstates.cpp,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Reset skeleton", "Reset skeleton and animations" and "Stop animations"
 //! (LLAvatarResetSkeleton, LLAvatarResetSkeletonAndAnimations,
 //! LLToolsStopAllAnimations in indra/newview/llviewermenu.cpp,
@@ -65,6 +78,7 @@ impl App {
     /// Tools.StopAllAnimations "stop"), the scripts keep their animation
     /// permissions and a seated avatar stays seated.
     pub(super) fn stop_animations(&mut self, revoke: bool) {
+        self.stop_preview_animations();
         let me = self.world.agent_id;
         let playing: Vec<Uuid> = self
             .world

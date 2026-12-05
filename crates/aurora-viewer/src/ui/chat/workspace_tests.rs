@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's workspace through real egui frames: the column, the menu of
 //! a line, the members' panel, the rail and the window that stays in place.
 
@@ -23,6 +41,7 @@ fn line(from: &str, source: Uuid, kind: ChatKind, text: &str) -> ChatLine {
         blocked: false,
         beyond_range: false,
         speaker: Default::default(),
+        private_history: false,
     }
 }
 
@@ -52,6 +71,7 @@ struct Harness {
     open: bool,
     /// `Settings::chat_column_collapsed`, given every frame as the app does.
     column_setting: bool,
+    confirm_close_all_ims: bool,
     /// The viewer runs in demo mode (the button never writes the settings).
     demo: bool,
 }
@@ -82,11 +102,26 @@ impl Harness {
             friends: Default::default(),
             open: true,
             column_setting: false,
+            confirm_close_all_ims: true,
             demo: false,
         }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<crate::ui::widgets::elide_tests::Text> {
+        self.frame_with(events, |frames, events, body| frames.run(events, body))
+    }
+
+    /// One frame's shapes, for what is painted besides texts.
+    fn shapes(&mut self) -> Vec<egui::Shape> {
+        self.frame_with(Vec::new(), |frames, events, body| frames.shapes(events, body))
+    }
+
+    /// One frame of the window, run by `run` (its texts, or its shapes).
+    fn frame_with<R>(
+        &mut self,
+        events: Vec<egui::Event>,
+        run: impl FnOnce(&mut Frames, Vec<egui::Event>, &mut dyn FnMut(&mut egui::Ui)) -> R,
+    ) -> R {
         let p = crate::theme::Theme::default().palette();
         let pics = HashMap::new();
         let Harness {
@@ -105,6 +140,7 @@ impl Harness {
             friends,
             open,
             column_setting,
+            confirm_close_all_ims,
             demo,
         } = self;
         // as the app does every frame, and with what the button asked
@@ -122,7 +158,7 @@ impl Harness {
             now: 0.0,
             pics: &pics,
         };
-        let texts = frames.run(events, |ui| {
+        let out = run(frames, events, &mut |ui| {
             // as the app does before any window
             crate::ui::close_key::begin(ui.ctx());
             actions.extend(show(
@@ -146,13 +182,16 @@ impl Harness {
                 }),
                 open,
             ));
+            if st.close_all_dialog(ui.ctx(), &p, world) {
+                *confirm_close_all_ims = false;
+            }
         });
         for action in &actions[asked..] {
             if let ConvAction::ColumnCollapsed(collapsed) = action {
                 st.column_collapsed_by_button(column_setting, *collapsed, *demo);
             }
         }
-        texts
+        out
     }
 
     fn settle(&mut self) -> Vec<crate::ui::widgets::elide_tests::Text> {
@@ -238,6 +277,33 @@ fn the_column_shows_and_closes_conversations() {
         "the × closes the conversation"
     );
     assert_eq!(h.st.selected, None, "without showing it");
+}
+
+/// The conversation shown closed from its × in the column: the one below
+/// it shows next, the one above at the end of the list, as with Ctrl+W
+/// (LLTabContainer::removeTabPanel), not the nearby chat at the top (#4373).
+#[test]
+fn closing_the_conversation_shown_shows_its_neighbour() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.settle();
+    let order = super::super::sidebar::tab_order(&h.world, &h.st);
+    assert_eq!(order.len(), 3, "the nearby chat, then two conversations");
+    let (first, last) = (order[1].expect("a conversation"), order[2].expect("a conversation"));
+    let close_shown = |h: &mut Harness, id: Uuid| {
+        h.st.selected = Some(id);
+        h.settle();
+        h.actions.clear();
+        let entry = h.rect(entry_id(Pinned::Conversation(id)));
+        h.frame(vec![egui::Event::PointerMoved(entry.center())]);
+        h.frame(Vec::new());
+        let close = h.rect(entry_id(Pinned::Conversation(id)).with("close"));
+        h.click(close.center());
+        assert!(h.actions.iter().any(|a| matches!(a, ConvAction::Close(c) if *c == id)));
+    };
+    close_shown(&mut h, first);
+    assert_eq!(h.st.selected, Some(last), "the one below");
+    close_shown(&mut h, last);
+    assert_eq!(h.st.selected, Some(first), "the last one: the one above");
 }
 
 /// The right-click menu of a message: Quote puts "> text" in the field,
@@ -438,6 +504,47 @@ fn a_narrow_window_has_a_rail() {
     assert!(texts.iter().all(|t| t.source != "hello from Bob"), "no sub-line in the rail");
 }
 
+/// How the column marks an unread conversation (Preferences › Chat ›
+/// Unread conversations in the list): a tick against its left edge, a
+/// grey pulse behind the entry with no edge, or a grey glow round
+/// its picture, only the one chosen, wide and in the rail.
+#[test]
+fn an_unread_conversation_wears_the_chosen_mark() {
+    use crate::settings::UnreadMark;
+    let p = crate::theme::Theme::default().palette();
+    for rail in [false, true] {
+        for mark in [UnreadMark::Tick, UnreadMark::Pulse, UnreadMark::Glow] {
+            let mut h = Harness::new(ChatStyle::Aurora);
+            h.st.unread_mark = mark;
+            // Bob's messages unread, the nearby chat shown
+            h.world.social.session_mut(BOB).unread = 2;
+            if rail {
+                crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(460.0, 420.0));
+            }
+            h.settle();
+            assert_eq!(shows_rail(&h), rail);
+            let shapes = h.shapes();
+            let bob = h.rect(entry_id(Pinned::Conversation(BOB)));
+            let rects = || {
+                shapes.iter().filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+            };
+            let tick = rects().any(|r| r.fill == p.ink && r.rect.right() < bob.left() && (r.rect.center().y - bob.center().y).abs() < 1.0);
+            // the flash off (the harness's default): the rest, still
+            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE_REST));
+            let edge = rects().any(|r| r.rect == bob && r.stroke.width > 0.0);
+            let glow = rects().any(|r| r.blur_width > 0.0 && bob.contains(r.rect.center()) && r.rect.width() < bob.height() * 2.0);
+            let case = format!("rail={rail} {mark:?}");
+            assert_eq!(tick, mark == UnreadMark::Tick, "{case}: the tick");
+            assert_eq!(pulse, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert!(!edge, "{case}: no box round the entry");
+            assert_eq!(glow, mark == UnreadMark::Glow, "{case}: the glow");
+        }
+    }
+}
+
 /// A key pressed and released (a key egui still holds down comes back as
 /// a repeat).
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
@@ -509,6 +616,42 @@ fn the_keyboard_goes_round_the_conversations_and_closes_them() {
         h.frame(key(egui::Key::W, egui::Modifiers::COMMAND));
         assert!(!h.open, "{style:?}");
         assert!(!h.actions.iter().any(|a| matches!(a, ConvAction::Close(_))), "{style:?}");
+    }
+}
+
+/// Ctrl+W with the emoji or GIF picker open: the next conversation shows
+/// with the pickers closed from the pass of the key on, not one pass with
+/// the other conversation's picker (#4867), in both styles of the list.
+#[test]
+fn closing_a_conversation_with_ctrl_w_closes_its_picker() {
+    for style in [ChatStyle::Legacy, ChatStyle::Aurora] {
+        for gif in [false, true] {
+            let mut h = Harness::new(style);
+            h.st.gifs.demo = true;
+            h.settle();
+            let order = if style.workspace() {
+                super::super::sidebar::tab_order(&h.world, &h.st)
+            } else {
+                super::super::keys::legacy_order(&h.world, &h.st)
+            };
+            let last = order[2];
+            h.st.select_tab(last);
+            h.st.conv_focus_request = true;
+            h.settle();
+            if gif {
+                h.st.gif_open = true;
+            } else {
+                h.st.emoji_open = true;
+            }
+            h.settle();
+            assert!(h.st.emoji_open || h.st.gif_open, "{style:?} gif {gif}: open");
+            h.frame(key(egui::Key::W, egui::Modifiers::COMMAND));
+            assert_ne!(h.st.selected, last, "{style:?} gif {gif}: the next one shown");
+            assert!(
+                !h.st.emoji_open && !h.st.gif_open,
+                "{style:?} gif {gif}: closed on the pass of the key"
+            );
+        }
     }
 }
 
@@ -2838,7 +2981,80 @@ fn a_group_conversation_opens_the_group_actions() {
     assert!(h.actions.iter().any(|a| matches!(a, ConvAction::Call(id) if *id == GROUP)));
 }
 
-/// The nearby chat's menu holds its transcript only: it cannot be closed.
+/// The same Close All command is available from nearby chat, but never closes it.
+#[test]
+fn close_all_ims_leaves_sessions_and_preserves_detached_nearby() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    let group = Uuid::from_u128(0x1234);
+    h.world.groups.sessions.entry(group).or_default().group = true;
+    h.world.conversation_line(group, line("Jane", JANE, ChatKind::Im, "group"));
+    h.settle();
+    let local = h.rect(entry_id(Pinned::Local));
+    let label = aurora_i18n::tr!("ui-chat-close-all-ims");
+    let texts = h.right_click(local.center());
+    h.click(last(&texts, label).center());
+    assert!(h.actions.iter().any(|a| matches!(a, ConvAction::CloseAll)));
+    h.st.selected = Some(JANE);
+    h.st.popped.pop_out(Some(BOB), false, false, false);
+    h.st.popped.pop_out(None, false, false, false);
+
+    h.st.request_close_all(&mut h.world, true);
+    assert!(h.world.social.ims.is_empty());
+    assert!(h.st.selected.is_none());
+    assert!(h.world.groups.sessions.is_empty());
+    assert!(!h.st.popped.contains(Some(BOB)));
+    assert!(h.st.popped.contains(None));
+    assert!(h.open);
+    assert!(
+        h.world
+            .groups
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, aurora_net::NetCommand::SendImDialog { id, dialog, .. }
+        if *id == group && *dialog == crate::world::groups::dialog::SESSION_LEAVE))
+    );
+
+    h.st.popped.remove(None);
+    h.actions.clear();
+    h.settle();
+    let local = h.rect(entry_id(Pinned::Local));
+    let texts = h.right_click(local.center());
+    h.click(last(&texts, label).center());
+    assert!(!h.actions.iter().any(|a| matches!(a, ConvAction::CloseAll)));
+}
+
+#[test]
+fn close_all_ims_prompts_for_voice_and_cancel_keeps_every_session() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.world.start_call(JANE);
+    h.world.calls.active.as_mut().unwrap().state = crate::world::calls::CallState::Connected;
+    h.st.request_close_all(&mut h.world, true);
+    let texts = h.settle();
+    assert!(shown(&texts, aurora_i18n::tr!("ui-chat-close-all-ims-question")));
+    h.click(last(&texts, aurora_i18n::tr!("ui-context-do-not-show-again")).center());
+    h.click(last(&texts, aurora_i18n::tr!("common-cancel")).center());
+    assert!(h.st.close_all_prompt.is_none());
+    assert!(h.confirm_close_all_ims);
+    assert!(h.world.call_of(&JANE).is_some());
+    assert_eq!(h.world.social.ims.len(), 2);
+
+    h.st.request_close_all(&mut h.world, true);
+    let texts = h.settle();
+    h.click(last(&texts, aurora_i18n::tr!("ui-context-do-not-show-again")).center());
+    h.click(last(&texts, aurora_i18n::tr!("common-ok")).center());
+    assert!(!h.confirm_close_all_ims);
+    assert!(h.world.calls.active.is_none());
+    assert!(h.world.social.ims.is_empty());
+
+    h.world.start_call(BOB);
+    h.world.calls.active.as_mut().unwrap().state = crate::world::calls::CallState::Connected;
+    h.st.request_close_all(&mut h.world, h.confirm_close_all_ims);
+    assert!(h.st.close_all_prompt.is_none());
+    assert!(h.world.calls.active.is_none());
+    assert!(h.world.social.ims.is_empty());
+}
+
+/// Nearby chat offers its transcript and has no individual Close action.
 #[test]
 fn the_nearby_chat_menu_holds_its_transcript() {
     let mut h = Harness::new(ChatStyle::Aurora);
@@ -2867,6 +3083,7 @@ fn the_tabs_of_the_other_styles_open_the_menu() {
         let texts = h.right_click(tab.center());
         let close = aurora_i18n::tr!("ui-chat-close-conversation");
         assert!(shown(&texts, close), "{style:?}");
+        assert!(shown(&texts, aurora_i18n::tr!("ui-chat-close-all-ims")), "{style:?}");
         assert!(shown(&texts, aurora_i18n::tr!("common-view-profile")), "{style:?}");
         h.click(last(&texts, close).center());
         assert!(
@@ -3306,6 +3523,51 @@ fn an_outgoing_call_does_not_take_the_keyboard_when_it_opens_the_window() {
         assert!(
             h.frames.ctx.memory(|m| m.has_focus(egui::Id::unique(("conv_input", Some(BOB))))),
             "{style:?}: a user request takes the keyboard"
+        );
+    }
+}
+
+/// An emoji chosen in the picker takes the caret after it: what is typed
+/// next follows the emoji, in Aurora's box as in the Legacy style's field.
+/// It went to the end of the draft with the caret left where it was, so the
+/// next characters came before it.
+#[test]
+fn an_emoji_of_the_picker_takes_the_caret_after_it() {
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        h.st.selected = Some(JANE);
+        h.st.conv_focus_request = true;
+        h.settle();
+        h.frame(vec![egui::Event::Text("hello".into())]);
+        h.settle();
+        assert_eq!(h.st.draft_mut(Some(JANE)).as_str(), "hello", "{style:?}: typed in the field");
+        h.st.emoji_open = true;
+        h.settle();
+        let picker = h
+            .frames
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(("emoji_picker", Some(JANE)))))
+            .unwrap_or_else(|| panic!("{style:?}: the picker is shown"));
+        // down the picker's first column, to the first emoji met (the
+        // search and the categories write nothing)
+        let mut y = picker.top() + 10.0;
+        while h.st.draft_mut(Some(JANE)).as_str() == "hello" && y < picker.bottom() {
+            h.click(egui::pos2(picker.left() + 21.0, y));
+            y += 12.0;
+        }
+        let picked = h.st.draft_mut(Some(JANE)).clone();
+        assert!(
+            picked.starts_with("hello") && picked.len() > "hello".len(),
+            "{style:?}: an emoji of the picker is written: {picked:?} in {picker:?}"
+        );
+        assert!(!h.st.emoji_open, "{style:?}: the pick closes the picker");
+        h.settle();
+        h.frame(vec![egui::Event::Text("!".into())]);
+        h.settle();
+        assert_eq!(
+            h.st.draft_mut(Some(JANE)).as_str(),
+            format!("{picked}!"),
+            "{style:?}: what is typed next follows the emoji"
         );
     }
 }

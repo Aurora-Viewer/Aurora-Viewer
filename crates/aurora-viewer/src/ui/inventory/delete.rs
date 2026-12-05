@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.h, llui/llfolderview.cpp, llui/llfolderview.h,
+//   newview/llinventoryfunctions.cpp, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/.../notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLInventoryPanel::handleKeyHere and LLPanelMainInventory::onTrashButtonClick
 //! (Firestorm indra/newview, originally LGPL 2.1): delete uses the same selected
 //! inventory action as the context menu, with no keyboard modifiers.
@@ -1504,6 +1521,27 @@ mod selection_tests {
         assert_eq!(st.anchor, Some(id(20)));
         assert_eq!(st.selected, Some(id(20)));
         assert!(st.keyboard_selection);
+    }
+
+    /// #4748 review: in the Legacy-style single folder window ("Open in a
+    /// new window"), a delete selects the next row, as in every other list.
+    #[test]
+    fn a_delete_in_the_legacy_single_folder_window_selects_the_next_row() {
+        let (inv, mut st, _) = fixture();
+        st.single_folder = Some(super::super::single_folder::Nav::at(id(1)));
+        st.browse = id(1);
+        assert!(st.lists_flat(), "the window lists its folder flat");
+        st.plain.order = vec![id(10), id(20), id(30)];
+        st.shown_order = keyboard::order_kind(&st, false);
+        assert_eq!(st.shown_order, keyboard::ShownOrder::Plain);
+        assert_eq!(keyboard::shown_order(&st), [id(10), id(20), id(30)]);
+        let deletion = DeleteRequest::new(&inv, &st, &[id(10)], trash_move(&[id(10)]));
+        st.begin_delete(id(90), deletion.selection);
+        st.finish_delete(id(90), true, false);
+        st.plain.order = vec![id(20), id(30)];
+        assert!(reconcile_selection(&inv, &mut st));
+        assert_eq!(st.selected, Some(id(20)));
+        assert_eq!(st.selection, HashSet::from([id(20)]));
     }
 
     #[test]

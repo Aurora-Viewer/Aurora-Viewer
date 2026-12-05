@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolface.cpp, newview/lltoolface.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h, newview/llviewermenu.cpp, llmath/llvolume.cpp,
+//   llmath/llvolume.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The face buttons 0 to 8 of the build window (the human's request,
 //! 2026-11-21): one button per face number, for every selected prim at once.
 //! An Aurora control: the Legacy Viewer picks faces in the world
@@ -82,19 +95,33 @@ impl BuildTool {
     /// there when at least one of them has it (a mesh of 3 materials with
     /// one of 4: faces 0 to 3).
     pub fn face_buttons(&self, world: &World) -> [FaceButton; FACE_BUTTONS] {
-        let prims: Vec<(usize, Vec<u8>)> = self
-            .sel_prims(world)
-            .into_iter()
-            .map(|idx| (self.num_faces(world, idx), self.sel_faces(world, idx)))
-            .collect();
+        let mut picked = 0u16;
+        let mut unpicked = 0u16;
+        for idx in self.sel_prims(world) {
+            let Some(object) = world.objects.get(idx) else { continue };
+            let count = self.num_faces(world, idx).min(FACE_BUTTONS);
+            let available = (1u16 << count) - 1;
+            if let Some(faces) = self.faces.get(&object.key) {
+                let mut selected = 0u16;
+                for &face in faces {
+                    if usize::from(face) < count {
+                        selected |= 1 << face;
+                    }
+                }
+                picked |= selected;
+                unpicked |= available & !selected;
+            } else {
+                // A whole prim selects every face it has.
+                picked |= available;
+            }
+        }
         std::array::from_fn(|face| {
-            let having: Vec<_> = prims.iter().filter(|(n, _)| face < *n).collect();
-            let picked = having.iter().filter(|(_, faces)| faces.contains(&(face as u8))).count();
-            match (having.len(), picked) {
-                (0, _) => FaceButton::Absent,
-                (_, 0) => FaceButton::Off,
-                (n, picked) if picked == n => FaceButton::On,
-                _ => FaceButton::Mixed,
+            let bit = 1 << face;
+            match (picked & bit != 0, unpicked & bit != 0) {
+                (false, false) => FaceButton::Absent,
+                (false, true) => FaceButton::Off,
+                (true, false) => FaceButton::On,
+                (true, true) => FaceButton::Mixed,
             }
         })
     }
@@ -505,7 +532,7 @@ mod tests {
             ..Default::default()
         };
         tool.mouse_down(world, s, None, Some(idx), Some(surface), (0.0, 0.0), mods);
-        tool.mouse_up(world, s, None);
+        tool.mouse_up(world, s, None, (0.0, 0.0), Mods::default());
     }
 
     const SHIFT: Mods = Mods {

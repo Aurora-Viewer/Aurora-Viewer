@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatersearchreplace.cpp, newview/llfloatersearchreplace.h
+//     Copyright (c) 2010-2013, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   llui/lltexteditor.cpp, llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Find and replace in the text of a notecard: the Legacy Viewer's
 //! LLFloaterSearchReplace (indra/newview/llfloatersearchreplace.cpp,
 //! Copyright (c) 2010-2013 Kitty Barnett, originally LGPL 2.1), opened by
@@ -82,7 +97,7 @@ fn scroll_id(editor: Id) -> Id {
 
 /// The open bar's matches in the editor `editor`, if any.
 pub(super) fn highlights(ctx: &egui::Context, editor: Id) -> Option<Highlights> {
-    let now = ctx.cumulative_frame_nr();
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data(|d| d.get_temp::<Highlights>(highlights_id(editor)))
         .filter(|h| h.frame + 1 >= now)
 }
@@ -268,7 +283,7 @@ impl Find {
         let highlights = Highlights {
             current: self.current(ctx, editor, &ranges),
             ranges,
-            frame: ctx.cumulative_frame_nr(),
+            frame: ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
         };
         ctx.data_mut(|d| d.insert_temp(highlights_id(editor), highlights));
     }

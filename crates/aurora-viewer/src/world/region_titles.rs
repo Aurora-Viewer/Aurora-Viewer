@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatergrouptitles.cpp, newview/fsfloatergrouptitles.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsgrouptitleregionmgr.cpp, newview/fsgrouptitleregionmgr.h
+//     Copyright (C) 2026, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The group title worn by region: a region given a group and a title once,
 //! and the viewer wears them on every arrival there (teleport, crossing,
 //! login). Port of FSGroupTitleRegionMgr (indra/newview/

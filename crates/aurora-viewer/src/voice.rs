@@ -1,12 +1,36 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/llcoordframe.cpp, llmath/llcoordframe.h,
+//   newview/llviewermessage.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llvoiceclient.cpp,
+//   newview/llvoiceclient.h, newview/llvoicewebrtc.cpp,
+//   newview/llvoicewebrtc.h, llwebrtc/llwebrtc.cpp, newview/llworld.cpp,
+//   newview/llworld.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Voice chat glue: one WebRTC session for the agent's region / parcel
 //! channel (LLVoiceWebRTC spatial channel) or, during a call, for the call's
 //! "multiagent" channel (startAdHocSession); the microphone capture and
 //! push-to-talk. Vivox regions are not supported (proprietary daemon).
+//!
+//! On the region-wide channel, the neighbouring regions within 100 m are
+//! joined too, listen-only, so that nearby voice carries across a region
+//! border (LLWebRTCVoiceClient::updateNeighboringRegions and
+//! estateSessionState::processConnectionStates, indra/newview/llvoicewebrtc.cpp,
+//! originally LGPL 2.1). Our voice goes to our own region's server alone; a
+//! crossing turns the neighbour's connection into the primary one, without
+//! connecting again.
 
 use crate::world::calls::{CallChannel, CallMember, ChannelStatus};
 use aurora_audio::{AudioEngine, MicCapture, OVERDRIVEN_POWER_LEVEL};
 use aurora_net::parcel_flags;
-use aurora_voice::{ChannelKind, VoiceConnectParams, VoiceSession, VoiceStatus};
+use aurora_voice::{ChannelKind, VoiceConnectParams, VoiceHttp, VoiceSession, VoiceStatus};
 use glam::{DVec3, Quat};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -34,7 +58,7 @@ pub struct VoiceInputs<'a> {
     /// Preferences open on "Sound and voice": keep the microphone open for the meter.
     pub tuning: bool,
     pub engine: Option<&'a AudioEngine>,
-    pub http: &'a reqwest::Client,
+    pub http: &'a VoiceHttp,
     pub agent_id: Uuid,
     /// Grid id for the STUN servers ("agni" / "aditi").
     pub grid: &'a str,
@@ -55,8 +79,64 @@ pub struct VoiceInputs<'a> {
     /// Global positions (metres) and rotations of the avatar and the camera.
     pub avatar: (DVec3, Quat),
     pub listener: (DVec3, Quat),
+    /// Whether these two positions are places in the agent's region
+    /// (`World::agent_placed`): false between a teleport's change of region
+    /// and its arrival, while they are still those of the region left
+    /// ([`held_place`]).
+    pub placed: bool,
     /// The channel of the call in progress, joined instead of the spatial one.
     pub call: Option<&'a CallChannel>,
+    /// The regions the viewer is connected to, the agent's included: the
+    /// neighbours whose voice is heard across a border.
+    pub regions: &'a [VoiceRegion<'a>],
+    /// Preferences › Network and cache › "Only the region I am in" (the
+    /// Legacy Viewer's FSDisableNeighbourRegionConnections): no neighbour's
+    /// voice either.
+    pub no_neighbour_regions: bool,
+    /// The agent's position belongs to its main region: false from a
+    /// crossing's or a teleport's region change until AgentMovementComplete,
+    /// while the position is still the one in the region left
+    /// (`World::movement_complete`).
+    pub arrived: bool,
+}
+
+/// A region the viewer is connected to, for its voice channel.
+#[derive(Debug, Clone, Copy)]
+pub struct VoiceRegion<'a> {
+    pub handle: u64,
+    /// Width and depth, metres.
+    pub size: (u32, u32),
+    pub caps: &'a HashMap<String, String>,
+    /// SimulatorFeatures VoiceServerType ("" until known).
+    pub voice_server: &'a str,
+}
+
+/// The channel to be on ([`Voice::wanted`]): its key, its kind and the
+/// region's provisioning and signalling capabilities; None to keep the
+/// current call; or why there is none.
+type Wanted = Result<Option<(ChannelKey, ChannelKind, String, Option<String>)>, String>;
+
+/// One connection to a voice channel, with the mutes and volumes sent to it.
+struct Link {
+    session: VoiceSession,
+    /// Participants muted for us on this connection (block list).
+    muted: HashSet<Uuid>,
+    /// Volumes sent to this connection, per resident.
+    volumes: HashMap<Uuid, f32>,
+}
+
+impl Link {
+    fn new(session: VoiceSession) -> Self {
+        Self {
+            session,
+            muted: HashSet::new(),
+            volumes: HashMap::new(),
+        }
+    }
+
+    fn connected(&self) -> bool {
+        matches!(self.session.status(), VoiceStatus::Connected)
+    }
 }
 
 /// Connection light shown in the top bar.
@@ -74,7 +154,11 @@ pub enum VoiceLight {
 #[derive(Default)]
 pub struct Voice {
     pub light: VoiceLight,
-    session: Option<(ChannelKey, VoiceSession)>,
+    /// The primary connection: the one our voice goes to.
+    session: Option<(ChannelKey, Link)>,
+    /// The neighbouring regions' region-wide channels, listen-only, by
+    /// region handle; only while `session` is on a region-wide channel.
+    neighbours: HashMap<u64, Link>,
     /// The sessions left that are still logging out: a quit waits for them
     /// too (`close_for_exit`).
     closing: Vec<aurora_voice::Closing>,
@@ -90,13 +174,12 @@ pub struct Voice {
     pub mic_meter: f32,
     /// Raw microphone level (Firestorm scale, 0..1) while it is open.
     pub mic_level: f32,
-    /// Participants muted for us in the current session (block list).
-    muted: HashSet<Uuid>,
-    /// Volumes sent to the current session, per resident.
-    volumes: HashMap<Uuid, f32>,
     /// The viewer's own volume on the received voice given to the current
     /// session; `None` = never set (0.5, heard as sent).
     receive_volume: Option<f32>,
+    /// The avatar's and the camera's last global positions that were places
+    /// in the agent's region ([`held_place`]).
+    last_place: Option<(DVec3, DVec3)>,
 }
 
 impl Voice {
@@ -104,8 +187,6 @@ impl Voice {
     pub fn restart(&mut self) {
         self.leave();
         self.mic = None;
-        self.muted.clear();
-        self.volumes.clear();
         self.receive_volume = None;
         self.connected = false;
         self.own_level = 0.0;
@@ -116,10 +197,97 @@ impl Voice {
     /// while it does, for a quit in the meantime.
     fn leave(&mut self) -> bool {
         self.closing.retain(|session| !session.is_finished());
-        let Some((_, session)) = self.session.take() else { return false };
-        self.closing.push(session.disconnect());
+        self.leave_neighbours();
+        let Some((_, link)) = self.session.take() else { return false };
+        self.closing.push(link.session.disconnect());
         true
     }
+
+    /// Leaves every neighbouring region's channel.
+    fn leave_neighbours(&mut self) {
+        for (handle, link) in self.neighbours.drain() {
+            log::info!("voice: leaving neighbour region {handle:x}");
+            self.closing.push(link.session.disconnect());
+        }
+    }
+
+    /// A crossing onto a neighbour whose channel is already joined: that
+    /// connection becomes the primary one and takes the microphone, the old
+    /// region's becomes a neighbour's, listen-only; nothing reconnects
+    /// (LLVoiceWebRTCConnection::connectionStateMachine, VOICE_STATE_SESSION_UP,
+    /// and LLVoiceWebRTCSpatialConnection::setMuteMic). False when `key` is
+    /// not such a crossing.
+    fn promote(&mut self, key: &ChannelKey) -> bool {
+        let Some((old_region, region)) = crossing(self.session.as_ref().map(|(k, _)| k), key) else {
+            return false;
+        };
+        let Some(new) = self.neighbours.remove(&region) else { return false };
+        if let Some((_, old)) = self.session.take() {
+            old.session.set_transmit(false);
+            old.session.set_mic(None);
+            old.session.set_primary(false);
+            self.neighbours.insert(old_region, old);
+        }
+        new.session.set_primary(true);
+        new.session.set_mic(self.mic.clone());
+        log::info!("voice: region {region:x} is now the primary voice region (joined as a neighbour)");
+        self.session = Some((key.clone(), new));
+        self.receive_volume = None;
+        true
+    }
+
+    /// Joins the neighbouring regions' channels within 100 m and leaves the
+    /// others; none off the region-wide channel
+    /// (estateSessionState::processConnectionStates).
+    fn update_neighbours(&mut self, v: &VoiceInputs, engine: &AudioEngine) {
+        let Some(wanted) = wanted_neighbours(self.session.as_ref().map(|(k, _)| k), v) else {
+            return;
+        };
+        let gone: Vec<u64> = self.neighbours.keys().filter(|h| !wanted.contains(h)).copied().collect();
+        if !gone.is_empty() {
+            // a promoted crossing never goes through `leave`
+            self.closing.retain(|session| !session.is_finished());
+        }
+        for handle in gone {
+            if let Some(link) = self.neighbours.remove(&handle) {
+                log::info!("voice: leaving neighbour region {handle:x}");
+                self.closing.push(link.session.disconnect());
+            }
+        }
+        for r in v.regions {
+            if !wanted.contains(&r.handle) || self.neighbours.contains_key(&r.handle) {
+                continue;
+            }
+            let Some(provision) = r.caps.get("ProvisionVoiceAccountRequest") else {
+                continue;
+            };
+            log::info!("voice: joining neighbour region {:x} (listen-only)", r.handle);
+            let params = VoiceConnectParams {
+                provision_cap_url: provision.clone(),
+                signaling_cap_url: r.caps.get("VoiceSignalingRequest").cloned(),
+                agent_id: v.agent_id,
+                voice_server_type: r.voice_server.to_owned(),
+                // the neighbour's region-wide channel: no parcel id
+                channel: ChannelKind::Local { parcel_local_id: None },
+                grid: v.grid.to_owned(),
+                stun_servers: None,
+            };
+            let session = VoiceSession::connect(v.http.clone(), params, engine.voice_sink());
+            session.set_primary(false);
+            self.neighbours.insert(r.handle, Link::new(session));
+        }
+    }
+
+    /// The primary connection, then the neighbours'.
+    fn links(&self) -> impl Iterator<Item = &Link> {
+        self.session.iter().map(|(_, link)| link).chain(self.neighbours.values())
+    }
+
+    /// The participants of every connection, each listed once.
+    fn participants(&self) -> Vec<aurora_voice::Participant> {
+        merge_participants(self.links().map(|link| link.session.participants()))
+    }
+
     /// The viewer quits: the session closes without its logout, the ones
     /// left moments ago give theirs up, and the microphone stops; the app
     /// waits on the returned handle before the process exits
@@ -127,11 +295,16 @@ impl Voice {
     pub fn close_for_exit(&mut self) -> aurora_voice::ExitWait {
         self.mic = None;
         self.connected = false;
-        let current = self.session.take().map(|(_, session)| session.close_for_exit());
+        // the neighbours' channels give up their logout too (ExitWait::with)
+        for (_, link) in self.neighbours.drain() {
+            self.closing.push(link.session.disconnect());
+        }
+        let current = self.session.take().map(|(_, link)| link.session.close_for_exit());
         current.unwrap_or_default().with(self.closing.drain(..))
     }
-    /// A channel to join, None to keep the current call, or why to leave.
-    fn wanted(v: &VoiceInputs, current: Option<&ChannelKey>) -> Result<Option<(ChannelKey, ChannelKind, String, Option<String>)>, String> {
+    /// A channel to join, None to keep the current one as it is (a call, or
+    /// any channel until a teleport's arrival), or why to leave.
+    fn wanted(v: &VoiceInputs, current: Option<&ChannelKey>) -> Wanted {
         if !v.enabled {
             return Err(aurora_i18n::tr!("common-voice-disabled").into());
         }
@@ -157,10 +330,7 @@ impl Voice {
     }
 
     /// Region data is needed to join, not to maintain a non-spatial call.
-    fn connection(
-        v: &VoiceInputs,
-        current: Option<&ChannelKey>,
-    ) -> Result<Option<(ChannelKey, ChannelKind, String, Option<String>)>, String> {
+    fn connection(v: &VoiceInputs, current: Option<&ChannelKey>) -> Wanted {
         // LLWebRTCVoiceClient::voiceConnectionCoro (indra/newview/llvoicewebrtc.cpp)
         // changes regional channels only in spatial voice. During a teleport,
         // region/caps/backend can disappear before the destination is ready;
@@ -168,6 +338,16 @@ impl Voice {
         if let Some(ChannelKey::Call(id)) = current
             && v.call.is_some_and(|call| call.id == *id)
         {
+            return Ok(None);
+        }
+        // Until a teleport's arrival the agent is still in the region left
+        // ([`held_place`]): its channel and its neighbours' stay as they
+        // are. LLVoiceWebRTCConnection::connectionStateMachine
+        // (VOICE_STATE_SESSION_UP) compares each connection's region with
+        // the agent's, which process_agent_movement_complete alone changes
+        // at a teleport: sendJoin, primary or not, leaves in the same pass
+        // of voiceConnectionCoro as the place arrived at, never before it.
+        if !v.placed && current.is_some() {
             return Ok(None);
         }
         let region = v.region.ok_or_else(String::new)?;
@@ -183,8 +363,30 @@ impl Voice {
             return Err(aurora_i18n::tr!("voice-vivox-region-voice-is-not-supported").into());
         }
         let signaling = caps.get("VoiceSignalingRequest").cloned();
-        let (key, channel) = Self::channel(region, v.region_flags, v.parcel, v.call)?;
+        let (key, channel) = match Self::channel(region, v.region_flags, v.parcel, v.call) {
+            Ok(found) => found,
+            Err(why) => region_wide_until_parcel(current, region, v).ok_or(why)?,
+        };
         Ok(Some((key, channel, provision, signaling)))
+    }
+
+    /// A region entered before its parcel is known
+    /// ([`region_wide_until_parcel`]): its region-wide channel goes on only
+    /// when it is already joined, as the neighbour's connection that the
+    /// crossing promotes. A region whose channel would have to be joined
+    /// afresh (a teleport, "Only the region I am in") waits for its parcel
+    /// first, as a first join does.
+    fn through_crossing(&mut self, wanted: Wanted, current: Option<&ChannelKey>, parcel_known: bool) -> Wanted {
+        let wait = matches!(
+            &wanted,
+            Ok(Some((key @ ChannelKey::Local { .. }, ..)))
+                if !parcel_known && current != Some(key) && !self.promote(key)
+        );
+        if wait {
+            Err(aurora_i18n::tr!("voice-waiting-for-parcel").into())
+        } else {
+            wanted
+        }
     }
 
     /// LLWebRTCVoiceClient::voiceConnectionCoro (indra/newview/llvoicewebrtc.cpp):
@@ -218,8 +420,8 @@ impl Voice {
 
     /// Apply a native-window microphone override without waiting for a frame.
     pub fn set_transmit(&self, transmit: bool) {
-        if let Some((_, session)) = &self.session {
-            session.set_transmit(transmit && self.mic.is_some());
+        if let Some((_, link)) = &self.session {
+            link.session.set_transmit(transmit && self.mic.is_some());
         }
         // a paused microphone reopens now, not at the next frame ([`MicGate`])
         if transmit
@@ -230,7 +432,10 @@ impl Voice {
         }
     }
 
-    pub fn update(&mut self, v: VoiceInputs) {
+    pub fn update(&mut self, mut v: VoiceInputs) {
+        // until a teleport's arrival, voice stays where the agent was: for
+        // the neighbours joined as for the positions sent
+        (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
         // microphone: open while voice is on in world, or for the settings meter
         let want_mic = v.enabled && (v.in_world || v.tuning);
         // with "Better in-world audio", the device itself is closed while
@@ -257,8 +462,8 @@ impl Voice {
             // closing it removes Windows' "microphone in use" indicator
             self.mic = None;
             self.mic_gate = MicGate::default();
-            if let Some((_, s)) = &self.session {
-                s.set_mic(None);
+            if let Some((_, link)) = &self.session {
+                link.session.set_mic(None);
             }
         }
         if let Some(m) = &self.mic {
@@ -278,9 +483,11 @@ impl Voice {
         }
 
         // session for the current channel
-        match Self::wanted(&v, self.session.as_ref().map(|(key, _)| key)) {
+        let current = self.session.as_ref().map(|(key, _)| key.clone());
+        let wanted = Self::wanted(&v, current.as_ref());
+        match self.through_crossing(wanted, current.as_ref(), v.parcel.is_some()) {
             Ok(Some((key, channel, provision, signaling))) => {
-                if self.session.as_ref().map(|(k, _)| k) != Some(&key) {
+                if self.session.as_ref().map(|(k, _)| k) != Some(&key) && !self.promote(&key) {
                     // changing channel: leave the old one first (the drop
                     // detaches the microphone at once, then logs out)
                     self.leave();
@@ -300,11 +507,12 @@ impl Voice {
                         };
                         let s = VoiceSession::connect(v.http.clone(), params, engine.voice_sink());
                         s.set_mic(self.mic.clone());
-                        self.session = Some((key, s));
-                        self.muted.clear();
-                        self.volumes.clear();
+                        self.session = Some((key, Link::new(s)));
                         self.receive_volume = None;
                     }
+                }
+                if let Some(engine) = v.engine {
+                    self.update_neighbours(&v, engine);
                 }
             }
             Ok(None) => {}
@@ -323,12 +531,16 @@ impl Voice {
                 return;
             }
         }
-        let Some((_, s)) = &self.session else {
+        let Some((_, link)) = &self.session else {
             return;
         };
+        let s = &link.session;
         s.set_transmit(v.transmit && self.mic.is_some());
         let (avatar, listener) = listening_positions(v.avatar, v.listener, v.ear);
-        s.set_position(avatar.0, avatar.1, listener.0, listener.1);
+        // every connection hears from where we stand (sessionState::sendData)
+        for link in self.links() {
+            link.session.set_position(avatar.0, avatar.1, listener.0, listener.1);
+        }
         let status = s.status();
         self.connected = matches!(status, VoiceStatus::Connected);
         self.light = match status {
@@ -352,30 +564,32 @@ impl Voice {
     /// (LLWebRTCVoiceClient::getIsModeratorMuted), us included; None off
     /// the nearby channel or before it connects.
     pub fn nearby_moderation(&self) -> Option<HashMap<Uuid, bool>> {
-        let (ChannelKey::Local { .. }, s) = self.session.as_ref()? else {
+        let (ChannelKey::Local { .. }, _) = self.session.as_ref()? else {
             return None;
         };
         self.connected
-            .then(|| s.participants().into_iter().map(|p| (p.agent_id, p.moderator_muted)).collect())
+            .then(|| self.participants().into_iter().map(|p| (p.agent_id, p.moderator_muted)).collect())
     }
 
     /// Mute the participants we blocked (voice), unmute the others
-    /// (LLVoiceClient::muteListChanged); only changes are sent.
+    /// (LLVoiceClient::muteListChanged); only changes are sent. Every
+    /// connection is told, a neighbour's included (sessionState::setUserMute).
     pub fn apply_blocks(&mut self, blocked: impl Fn(&Uuid) -> bool) {
-        let Some((_, s)) = &self.session else {
-            return;
-        };
         if !self.connected {
             return;
         }
-        for p in s.participants() {
-            let want = blocked(&p.agent_id);
-            if want != self.muted.contains(&p.agent_id) {
-                s.set_user_mute(p.agent_id, want);
-                if want {
-                    self.muted.insert(p.agent_id);
-                } else {
-                    self.muted.remove(&p.agent_id);
+        let participants = self.participants();
+        let links = self.session.iter_mut().map(|(_, link)| link).chain(self.neighbours.values_mut());
+        for link in links.filter(|link| link.connected()) {
+            for p in &participants {
+                let want = blocked(&p.agent_id);
+                if want != link.muted.contains(&p.agent_id) {
+                    link.session.set_user_mute(p.agent_id, want);
+                    if want {
+                        link.muted.insert(p.agent_id);
+                    } else {
+                        link.muted.remove(&p.agent_id);
+                    }
                 }
             }
         }
@@ -392,23 +606,28 @@ impl Voice {
     /// Legacy Viewer, where the slider does nothing. The request is still
     /// sent as the Legacy Viewer sends it.
     pub fn apply_volumes(&mut self, saved: &std::collections::BTreeMap<Uuid, f32>, p2p_peer: Option<Uuid>) {
-        let Some((key, s)) = &self.session else {
+        let Some((key, link)) = &self.session else {
             return;
         };
         let receive = receive_volume(key, p2p_peer, saved);
         if (receive - self.receive_volume.unwrap_or(0.5)).abs() > f32::EPSILON {
-            s.set_receive_volume(receive);
+            link.session.set_receive_volume(receive);
             self.receive_volume = Some(receive);
         }
         if !self.connected {
             return;
         }
-        for p in s.participants() {
-            let want = saved.get(&p.agent_id).copied().unwrap_or(0.5);
-            let sent = self.volumes.get(&p.agent_id).copied().unwrap_or(0.5);
-            if (want - sent).abs() > f32::EPSILON {
-                s.set_user_volume(p.agent_id, want);
-                self.volumes.insert(p.agent_id, want);
+        // every connection, a neighbour's included (sessionState::setUserVolume)
+        let participants = self.participants();
+        let links = self.session.iter_mut().map(|(_, link)| link).chain(self.neighbours.values_mut());
+        for link in links.filter(|link| link.connected()) {
+            for p in &participants {
+                let want = saved.get(&p.agent_id).copied().unwrap_or(0.5);
+                let sent = link.volumes.get(&p.agent_id).copied().unwrap_or(0.5);
+                if (want - sent).abs() > f32::EPSILON {
+                    link.session.set_user_volume(p.agent_id, want);
+                    link.volumes.insert(p.agent_id, want);
+                }
             }
         }
     }
@@ -416,9 +635,10 @@ impl Voice {
     /// The call's channel this frame: its state and participants (us
     /// included), `None` while the session is not on a call's channel.
     pub fn call_report(&self) -> Option<(ChannelStatus, Vec<CallMember>)> {
-        let (ChannelKey::Call(_), s) = self.session.as_ref()? else {
+        let (ChannelKey::Call(_), link) = self.session.as_ref()? else {
             return None;
         };
+        let s = &link.session;
         let status = match s.status() {
             VoiceStatus::Connecting | VoiceStatus::Error(_) | VoiceStatus::Disconnected => ChannelStatus::Connecting,
             VoiceStatus::Connected => ChannelStatus::Connected,
@@ -438,13 +658,159 @@ impl Voice {
         Some((status, members))
     }
 
-    /// Voice participants: level (0..1) and speaking, including our local mic.
+    /// Voice participants: level (0..1) and speaking, including our local
+    /// mic; the neighbouring regions' speakers too.
     pub fn levels(&self, agent_id: Uuid) -> HashMap<Uuid, (f32, bool)> {
         match &self.session {
-            Some((_, s)) if self.connected => tag_levels(s.participants(), agent_id, s.own_level()),
+            Some((_, link)) if self.connected => tag_levels(self.participants(), agent_id, link.session.own_level()),
             _ => HashMap::new(),
         }
     }
+}
+
+/// `MAX_AUDIO_DIST` (indra/newview/llvoicewebrtc.cpp): how far voice is heard.
+const MAX_AUDIO_DIST: f64 = 50.0;
+
+/// The eight directions LLWebRTCVoiceClient::updateNeighboringRegions looks
+/// in for a neighbour, with its own rounding of the diagonals.
+const NEIGHBOUR_DIRECTIONS: [(f64, f64); 8] = [
+    (0.0, 1.0),
+    (0.707, 0.707),
+    (1.0, 0.0),
+    (0.707, -0.707),
+    (0.0, -1.0),
+    (-0.707, -0.707),
+    (-1.0, 0.0),
+    (-0.707, 0.707),
+];
+
+/// The neighbouring regions whose voice channel is joined, `current`
+/// excluded, sorted: the regions found 100 m (twice `MAX_AUDIO_DIST`, as the
+/// camera can stray 50 m from the avatar) from the avatar in each of the
+/// eight directions, from the avatar's position rather than the camera's,
+/// as it moves more slowly. There is no hysteresis, as in the Legacy Viewer
+/// (its TODO). None with `no_neighbour_regions`: the Legacy Viewer's
+/// FSDisableNeighbourRegionConnections keeps the current region alone.
+/// Port of LLWebRTCVoiceClient::updateNeighboringRegions
+/// (indra/newview/llvoicewebrtc.cpp, originally LGPL 2.1), with
+/// LLWorld::getRegionFromPosGlobal for the lookup.
+fn neighbour_regions(avatar: DVec3, current: u64, regions: &[VoiceRegion], no_neighbour_regions: bool) -> Vec<u64> {
+    if no_neighbour_regions || !avatar.is_finite() {
+        return Vec::new();
+    }
+    let mut found: Vec<u64> = NEIGHBOUR_DIRECTIONS
+        .iter()
+        .filter_map(|&(dx, dy)| {
+            let (x, y) = (avatar.x + 2.0 * MAX_AUDIO_DIST * dx, avatar.y + 2.0 * MAX_AUDIO_DIST * dy);
+            regions.iter().find_map(|r| {
+                let (x0, y0) = ((r.handle >> 32) as f64, (r.handle & 0xffff_ffff) as f64);
+                let (w, d) = (f64::from(r.size.0), f64::from(r.size.1));
+                (x >= x0 && x < x0 + w && y >= y0 && y < y0 + d).then_some(r.handle)
+            })
+        })
+        .filter(|&handle| handle != current)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The neighbouring regions whose channel is wanted for the primary channel
+/// `current`: none off the region-wide channel; `None` to keep the ones
+/// joined, between a region change and the arrival (#5273). Then the main
+/// region is already the new one but the agent's position is still the one
+/// in the region left, and together they would name the wrong neighbours
+/// (seen after a teleport next to a border: the real neighbour left and a
+/// region two away joined, then the reverse at the arrival). The Legacy
+/// Viewer has no such window: it changes the agent's region and the
+/// avatar's position together, in process_agent_movement_complete
+/// (indra/newview/llviewermessage.cpp; the region change in
+/// process_teleport_finish is commented out), so its neighbours stay those
+/// of the old position until then.
+fn wanted_neighbours(current: Option<&ChannelKey>, v: &VoiceInputs) -> Option<HashSet<u64>> {
+    match current {
+        Some(ChannelKey::Local { parcel: None, .. }) if !v.arrived => None,
+        Some(ChannelKey::Local { region, parcel: None }) => Some(
+            neighbour_regions(v.avatar.0, *region, v.regions, v.no_neighbour_regions)
+                .into_iter()
+                .filter(|h| v.regions.iter().any(|r| r.handle == *h && joinable(r)))
+                .collect(),
+        ),
+        _ => Some(HashSet::new()),
+    }
+}
+
+/// A neighbour whose channel can be joined: a WebRTC voice region
+/// (LLWebRTCVoiceClient::isRegionWebRTCEnabled) with its provisioning
+/// capability. One whose SimulatorFeatures or capabilities are not there yet
+/// is joined once they are, as the Legacy Viewer looks again at each update.
+fn joinable(region: &VoiceRegion) -> bool {
+    aurora_voice::is_webrtc_voice_server(region.voice_server) && region.caps.contains_key("ProvisionVoiceAccountRequest")
+}
+
+/// The regions of a crossing from one region-wide channel to another's,
+/// `(from, to)`: the channel of `to` may already be joined as a neighbour's.
+/// None for anything else (a parcel's channel, a call, a first join).
+fn crossing(current: Option<&ChannelKey>, wanted: &ChannelKey) -> Option<(u64, u64)> {
+    match (current?, wanted) {
+        (
+            ChannelKey::Local {
+                region: from,
+                parcel: None,
+            },
+            ChannelKey::Local { region: to, parcel: None },
+        ) if from != to => Some((*from, *to)),
+        _ => None,
+    }
+}
+
+/// The region-wide channel of `region` while the agent's parcel there is not
+/// known yet, for an agent already on a region-wide channel: this region's
+/// own, or the one of the region it just left. `MainRegionChanged` forgets
+/// the parcel left, and the new one comes a moment after the arrival, or
+/// much later when its message is lost: nearby voice must not stop
+/// meanwhile. LLWebRTCVoiceClient::voiceConnectionCoro
+/// (indra/newview/llvoicewebrtc.cpp, originally LGPL 2.1) keeps the estate
+/// session through a crossing and takes the region-wide channel while the
+/// agent has no parcel. Once the parcel comes, it decides as usual. None
+/// when the region does not allow voice or is not known yet, on a call,
+/// and off a region-wide channel; `Voice::through_crossing` then lets only
+/// a channel already joined go on.
+fn region_wide_until_parcel(current: Option<&ChannelKey>, region: u64, v: &VoiceInputs) -> Option<(ChannelKey, ChannelKind)> {
+    let on_region_wide = matches!(current, Some(ChannelKey::Local { parcel: None, .. }));
+    let allowed = v
+        .region_flags
+        .is_some_and(|flags| flags & aurora_net::region_flags::ALLOW_VOICE != 0);
+    (on_region_wide && allowed && v.parcel.is_none() && v.call.is_none()).then_some((
+        ChannelKey::Local { region, parcel: None },
+        ChannelKind::Local { parcel_local_id: None },
+    ))
+}
+
+/// The participants of several connections, each resident once. A
+/// neighbour's server lists only the residents whose primary region it is
+/// (`OnDataReceivedImpl` ignores the other joins), so a resident is
+/// normally on one connection; one seen on two while crossing is merged:
+/// the loudest level, speaking on either, the moderator mute of the first
+/// connection (the primary one comes first). The Legacy Viewer keeps one
+/// list for the channel (sessionState::addParticipant), the same result.
+fn merge_participants(lists: impl Iterator<Item = Vec<aurora_voice::Participant>>) -> Vec<aurora_voice::Participant> {
+    let mut merged: HashMap<Uuid, aurora_voice::Participant> = HashMap::new();
+    for p in lists.flatten() {
+        match merged.entry(p.agent_id) {
+            std::collections::hash_map::Entry::Occupied(mut seen) => {
+                let seen = seen.get_mut();
+                seen.level = seen.level.max(p.level);
+                seen.speaking |= p.speaking;
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(p);
+            }
+        }
+    }
+    let mut list: Vec<_> = merged.into_values().collect();
+    list.sort_by_key(|p| p.agent_id);
+    list
 }
 
 /// The viewer's own volume on what `key`'s channel sends: the private
@@ -473,6 +839,36 @@ fn tag_levels(participants: Vec<aurora_voice::Participant>, agent_id: Uuid, own_
     // as in LLWebRTCVoiceClient::predUpdateOwnVolume (originally LGPL 2.1).
     levels.insert(agent_id, (own_level, own_level > aurora_voice::SPEAKING_AUDIO_LEVEL));
     levels
+}
+
+/// The avatar's and the camera's global positions voice works from: the ones
+/// given or, while they are not `placed`, the last ones that were.
+///
+/// Between a teleport's TeleportFinish and its AgentMovementComplete the
+/// agent's region is already the new one, while both positions are still
+/// local to the region left: on the new region's origin they name a place a
+/// region or more away from the agent. Every voice connection is told the
+/// position within 100 ms of a change (`VoiceSession::set_position`), so
+/// the servers placed the listener there until the arrival. A walked
+/// crossing has no such window: the positions move with the region
+/// (`World::set_main_region`).
+///
+/// The Legacy Viewer has none either: process_teleport_finish leaves the
+/// agent's region as it is (that block is commented out), and
+/// process_agent_movement_complete (indra/newview/llviewermessage.cpp)
+/// changes the region and the avatar's position together, so
+/// LLWebRTCVoiceClient::updatePosition (indra/newview/llvoicewebrtc.cpp,
+/// originally LGPL 2.1) goes on sending the place left until the arrival.
+///
+/// Only finite positions are kept; with none kept yet, the given ones pass.
+fn held_place(last: &mut Option<(DVec3, DVec3)>, placed: bool, avatar: DVec3, camera: DVec3) -> (DVec3, DVec3) {
+    if !placed {
+        return last.unwrap_or((avatar, camera));
+    }
+    if avatar.is_finite() && camera.is_finite() {
+        *last = Some((avatar, camera));
+    }
+    (avatar, camera)
 }
 
 /// LLVoiceWebRTC spatial ears: avatar head offset and a 50 m camera tether.
@@ -605,7 +1001,7 @@ mod tests {
         assert!(!gate.update(ms(1000), false));
     }
 
-    fn inputs(http: &reqwest::Client) -> VoiceInputs<'_> {
+    fn inputs(http: &VoiceHttp) -> VoiceInputs<'_> {
         VoiceInputs {
             enabled: true,
             in_world: true,
@@ -628,13 +1024,378 @@ mod tests {
             stop_mic_when_muted: true,
             avatar: (DVec3::ZERO, Quat::IDENTITY),
             listener: (DVec3::ZERO, Quat::IDENTITY),
+            placed: true,
             call: None,
+            regions: &[],
+            no_neighbour_regions: false,
+            arrived: true,
         }
+    }
+
+    /// A teleport next to a border, as in the grid log: standing at x 5 in
+    /// the middle region, the west region joined as a neighbour, then
+    /// teleported to (247, 128) in the west one. Between TeleportFinish and
+    /// the arrival, the main region is the west one but the position is
+    /// still the old local one, which on the west region's origin lies by
+    /// its own west edge: the neighbours are kept as they are. Once arrived,
+    /// they are those of the real position.
+    #[test]
+    fn the_neighbours_wait_for_the_arrival_after_a_region_change() {
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let regions = grid_regions(&caps);
+        let (west, middle) = (grid_handle(0, 1), grid_handle(1, 1));
+        let origin = |h: u64| DVec3::new((h >> 32) as f64, (h & 0xffff_ffff) as f64, 0.0);
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let mut v = inputs(&http);
+        v.regions = &regions;
+
+        // in the middle region by its west edge: the west region joined
+        v.avatar = (origin(middle) + DVec3::new(5.0, 128.0, 25.0), Quat::IDENTITY);
+        assert_eq!(wanted_neighbours(Some(&estate(middle)), &v), Some(HashSet::from([west])));
+
+        // TeleportFinish: the west region is the main one, the position
+        // still (5, 128) local, so by the west region's own west edge
+        v.arrived = false;
+        v.avatar = (origin(west) + DVec3::new(5.0, 128.0, 25.0), Quat::IDENTITY);
+        assert_eq!(
+            wanted_neighbours(Some(&estate(west)), &v),
+            None,
+            "the neighbours are kept until the arrival, not those of the old position on the new region"
+        );
+
+        // AgentMovementComplete: the real position, by the west region's east edge
+        v.arrived = true;
+        v.avatar = (origin(west) + DVec3::new(247.0, 128.0, 25.0), Quat::IDENTITY);
+        assert_eq!(wanted_neighbours(Some(&estate(west)), &v), Some(HashSet::from([middle])));
+
+        // off the region-wide channel there are never neighbours, arrived or not
+        v.arrived = false;
+        let parcel = ChannelKey::Local {
+            region: west,
+            parcel: Some(3),
+        };
+        assert_eq!(wanted_neighbours(Some(&parcel), &v), Some(HashSet::new()));
+        assert_eq!(wanted_neighbours(Some(&ChannelKey::Call("c".into())), &v), Some(HashSet::new()));
+        assert_eq!(wanted_neighbours(None, &v), Some(HashSet::new()));
+    }
+
+    /// A handle of the 3 × 3 regions around (1000, 1000) on the grid map.
+    fn grid_handle(dx: u64, dy: u64) -> u64 {
+        (((1000 + dx) * 256) << 32) | ((1000 + dy) * 256)
+    }
+
+    fn grid_regions(caps: &HashMap<String, String>) -> Vec<VoiceRegion<'_>> {
+        (0..3)
+            .flat_map(|dx| (0..3).map(move |dy| (dx, dy)))
+            .map(|(dx, dy)| VoiceRegion {
+                handle: grid_handle(dx, dy),
+                size: (256, 256),
+                caps,
+                voice_server: "webrtc",
+            })
+            .collect()
+    }
+
+    /// A global position in the middle region, (x, y) metres from its corner.
+    fn in_middle(x: f64, y: f64) -> DVec3 {
+        DVec3::new(1001.0 * 256.0 + x, 1001.0 * 256.0 + y, 25.0)
+    }
+
+    /// LLWebRTCVoiceClient::updateNeighboringRegions: the regions 100 m away
+    /// in eight directions, the current one aside.
+    #[test]
+    fn the_neighbours_within_100_m_are_joined() {
+        let caps = HashMap::new();
+        let regions = grid_regions(&caps);
+        let middle = grid_handle(1, 1);
+        // in the middle of the region: nothing within 100 m
+        assert!(neighbour_regions(in_middle(128.0, 128.0), middle, &regions, false).is_empty());
+        // 30 m from the east border: the east region alone
+        assert_eq!(
+            neighbour_regions(in_middle(226.0, 128.0), middle, &regions, false),
+            vec![grid_handle(2, 1)]
+        );
+        // 99 m from it, still; 101 m, no longer (no hysteresis)
+        assert_eq!(
+            neighbour_regions(in_middle(157.0, 128.0), middle, &regions, false),
+            vec![grid_handle(2, 1)]
+        );
+        assert!(neighbour_regions(in_middle(155.0, 128.0), middle, &regions, false).is_empty());
+        // 30 m from the north-east corner: north, east and the corner's
+        let mut corner = vec![grid_handle(1, 2), grid_handle(2, 1), grid_handle(2, 2)];
+        corner.sort_unstable();
+        assert_eq!(neighbour_regions(in_middle(226.0, 226.0), middle, &regions, false), corner);
+        // a neighbour the viewer is not connected to is not joined
+        let without_east: Vec<_> = regions.iter().copied().filter(|r| r.handle != grid_handle(2, 1)).collect();
+        assert!(neighbour_regions(in_middle(226.0, 128.0), middle, &without_east, false).is_empty());
+        // "Only the region I am in": none
+        assert!(neighbour_regions(in_middle(226.0, 226.0), middle, &regions, true).is_empty());
+        assert!(neighbour_regions(DVec3::NAN, middle, &regions, false).is_empty());
+    }
+
+    #[test]
+    fn only_webrtc_neighbours_with_their_provisioning_are_joinable() {
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let none = HashMap::new();
+        let region = |caps, voice_server| VoiceRegion {
+            handle: 1,
+            size: (256, 256),
+            caps,
+            voice_server,
+        };
+        assert!(joinable(&region(&caps, "webrtc")));
+        assert!(!joinable(&region(&caps, "vivox")));
+        assert!(!joinable(&region(&caps, "")), "features not there yet");
+        assert!(!joinable(&region(&none, "webrtc")), "capabilities not there yet");
+    }
+
+    #[test]
+    fn only_a_crossing_between_region_wide_channels_reuses_a_neighbour() {
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let parcel = |region| ChannelKey::Local { region, parcel: Some(3) };
+        assert_eq!(crossing(Some(&estate(1)), &estate(2)), Some((1, 2)));
+        assert_eq!(crossing(Some(&estate(1)), &estate(1)), None);
+        assert_eq!(crossing(None, &estate(2)), None);
+        // a parcel's own channel never crosses a border
+        assert_eq!(crossing(Some(&parcel(1)), &estate(2)), None);
+        assert_eq!(crossing(Some(&estate(1)), &parcel(2)), None);
+        assert_eq!(crossing(Some(&ChannelKey::Call("c".into())), &estate(2)), None);
+    }
+
+    #[test]
+    fn each_resident_is_listed_once_across_connections() {
+        let p = |id, level, speaking, moderator_muted| aurora_voice::Participant {
+            agent_id: Uuid::from_u128(id),
+            level,
+            speaking,
+            moderator_muted,
+        };
+        let primary = vec![p(2, 0.1, false, true), p(3, 0.0, false, false)];
+        let neighbour = vec![p(2, 0.6, true, false), p(4, 0.3, true, false)];
+        let merged = merge_participants([primary, neighbour].into_iter());
+        assert_eq!(merged, vec![p(2, 0.6, true, true), p(3, 0.0, false, false), p(4, 0.3, true, false)]);
+    }
+
+    fn vivox_session() -> VoiceSession {
+        // never contacted: a Vivox region stops before any request
+        let params = VoiceConnectParams {
+            provision_cap_url: "http://127.0.0.1:9/cap/provision".into(),
+            signaling_cap_url: None,
+            agent_id: Uuid::from_u128(1),
+            voice_server_type: "vivox".into(),
+            channel: ChannelKind::Local { parcel_local_id: None },
+            grid: "agni".into(),
+            stun_servers: None,
+        };
+        VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params,
+            aurora_audio::VoiceSink::null(),
+        )
+    }
+
+    /// A crossing onto a joined neighbour: its connection becomes the
+    /// primary one with the microphone, the old region's a listen-only
+    /// neighbour; the microphone is never on two connections.
+    #[test]
+    fn a_crossing_promotes_the_neighbour_and_moves_the_microphone() {
+        let (_feed, mic) = aurora_audio::MicCapture::virtual_input();
+        let mut voice = Voice {
+            mic: Some(mic.clone()),
+            ..Default::default()
+        };
+        let old = vivox_session();
+        old.set_mic(Some(mic));
+        voice.session = Some((ChannelKey::Local { region: 1, parcel: None }, Link::new(old)));
+        let neighbour = vivox_session();
+        neighbour.set_primary(false);
+        voice.neighbours.insert(2, Link::new(neighbour));
+
+        // a parcel's own channel next door is joined afresh
+        assert!(!voice.promote(&ChannelKey::Local {
+            region: 2,
+            parcel: Some(5)
+        }));
+        assert!(voice.promote(&ChannelKey::Local { region: 2, parcel: None }));
+        let (key, primary) = voice.session.as_ref().expect("primary");
+        assert_eq!(key, &ChannelKey::Local { region: 2, parcel: None });
+        assert!(primary.session.is_primary() && primary.session.has_mic());
+        let former = &voice.neighbours[&1];
+        assert!(!former.session.is_primary() && !former.session.has_mic() && !former.session.is_transmitting());
+        assert_eq!(voice.neighbours.len(), 1);
+        // a region not joined as a neighbour is not promoted
+        assert!(!voice.promote(&ChannelKey::Local { region: 9, parcel: None }));
+        // leaving drops the neighbours too
+        assert!(voice.leave());
+        assert!(voice.neighbours.is_empty());
+        let _ = voice.close_for_exit().wait(Duration::from_secs(5));
+    }
+
+    /// LLWebRTCVoiceClient::voiceConnectionCoro: on a region-wide channel,
+    /// a region entered keeps region-wide voice while its parcel is awaited.
+    #[test]
+    fn the_region_wide_channel_goes_on_while_the_parcel_is_awaited() {
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let waiting = Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned());
+        let mut v = inputs(&http);
+        v.caps = Some(&caps);
+        v.region = Some(8);
+        // right after a crossing from region 7, and while staying in region 8
+        for current in [estate(7), estate(8)] {
+            let (key, kind, _, _) = Voice::connection(&v, Some(&current))
+                .expect("region-wide voice goes on")
+                .expect("a channel");
+            assert_eq!(key, estate(8));
+            assert_eq!(kind, ChannelKind::Local { parcel_local_id: None });
+        }
+        // a first join, a parcel's own channel and a call just left wait
+        let own = ChannelKey::Local {
+            region: 7,
+            parcel: Some(3),
+        };
+        let call = ChannelKey::Call("c".into());
+        for current in [None, Some(&own), Some(&call)] {
+            assert_eq!(Voice::connection(&v, current).err(), waiting);
+        }
+        // the region entered must be known, and allow voice
+        v.region_flags = None;
+        assert_eq!(
+            Voice::connection(&v, Some(&estate(7))).err(),
+            Some(aurora_i18n::tr!("voice-waiting-for-region").to_owned())
+        );
+        v.region_flags = Some(0);
+        assert_eq!(
+            Voice::connection(&v, Some(&estate(7))).err(),
+            Some(aurora_i18n::tr!("voice-voice-disabled-in-this-region").to_owned())
+        );
+        // the parcel, once it comes, decides as usual
+        v.region_flags = Some(aurora_net::region_flags::ALLOW_VOICE);
+        let own_channel = aurora_net::ParcelInfo {
+            local_id: 42,
+            flags: parcel_flags::ALLOW_VOICE_CHAT,
+            ..Default::default()
+        };
+        v.parcel = Some(&own_channel);
+        let (key, _, _, _) = Voice::connection(&v, Some(&estate(8))).expect("allowed").expect("a channel");
+        assert_eq!(
+            key,
+            ChannelKey::Local {
+                region: 8,
+                parcel: Some(42)
+            }
+        );
+        let silent = aurora_net::ParcelInfo::default();
+        v.parcel = Some(&silent);
+        assert_eq!(
+            Voice::connection(&v, Some(&estate(8))).err(),
+            Some(aurora_i18n::tr!("voice-voice-disabled-on-this-parcel").to_owned())
+        );
+    }
+
+    /// A teleport onto a neighbour, or far away: from TeleportFinish to the
+    /// arrival the region given is the new one, and the channels stay the
+    /// ones of the region left. The arrival then decides, as before.
+    #[test]
+    fn the_channels_stay_as_they_are_until_the_arrival_of_a_teleport() {
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let own = ChannelKey::Local {
+            region: 7,
+            parcel: Some(3),
+        };
+        let mut v = inputs(&http);
+        v.caps = Some(&caps);
+        v.region = Some(8);
+        v.placed = false;
+        for current in [estate(7), own] {
+            assert!(
+                matches!(Voice::connection(&v, Some(&current)), Ok(None)),
+                "no channel is changed before the arrival"
+            );
+        }
+        // even when nothing of the new region is known yet
+        v.caps = None;
+        v.region_flags = None;
+        assert!(matches!(Voice::connection(&v, Some(&estate(7))), Ok(None)));
+        // voice turned off meanwhile still leaves
+        v.enabled = false;
+        assert!(Voice::wanted(&v, Some(&estate(7))).is_err());
+        v.enabled = true;
+        // with no channel joined there is nothing to keep: the usual wait
+        v.caps = Some(&caps);
+        v.region_flags = Some(aurora_net::region_flags::ALLOW_VOICE);
+        assert_eq!(
+            Voice::connection(&v, None).err(),
+            Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned())
+        );
+        // the arrival: the region entered takes over
+        v.placed = true;
+        let (key, ..) = Voice::connection(&v, Some(&estate(7)))
+            .expect("region-wide voice goes on")
+            .expect("a channel");
+        assert_eq!(key, estate(8));
+    }
+
+    /// Before the parcel of a region entered is known, only a channel
+    /// already joined goes on: the neighbour's, promoted.
+    #[test]
+    fn an_awaited_parcel_keeps_voice_only_on_a_joined_channel() {
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let wanted = |region| -> Wanted {
+            Ok(Some((
+                estate(region),
+                ChannelKind::Local { parcel_local_id: None },
+                String::new(),
+                None,
+            )))
+        };
+        let waiting = Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned());
+        let mut voice = Voice {
+            session: Some((estate(1), Link::new(vivox_session()))),
+            ..Default::default()
+        };
+        let neighbour = vivox_session();
+        neighbour.set_primary(false);
+        voice.neighbours.insert(2, Link::new(neighbour));
+        let key = |voice: &Voice| voice.session.as_ref().map(|(key, _)| key.clone());
+
+        // a region whose channel is not joined (a teleport): the parcel first
+        assert_eq!(voice.through_crossing(wanted(9), Some(&estate(1)), false).err(), waiting);
+        assert_eq!(key(&voice), Some(estate(1)), "left by the caller, not here");
+        // a crossing onto the joined neighbour: promoted at once
+        assert!(voice.through_crossing(wanted(2), Some(&estate(1)), false).is_ok());
+        assert_eq!(key(&voice), Some(estate(2)));
+        assert!(voice.session.as_ref().is_some_and(|(_, link)| link.session.is_primary()));
+        assert!(voice.neighbours.contains_key(&1) && voice.neighbours.len() == 1);
+        // still no parcel a while later: nothing moves
+        assert!(voice.through_crossing(wanted(2), Some(&estate(2)), false).is_ok());
+        assert_eq!(key(&voice), Some(estate(2)));
+        assert_eq!(voice.neighbours.len(), 1);
+        // with the parcel known, the channel change is the caller's
+        assert!(voice.through_crossing(wanted(9), Some(&estate(2)), true).is_ok());
+        assert_eq!(key(&voice), Some(estate(2)));
+        // a call's channel and a refusal pass through
+        let call: Wanted = Ok(Some((
+            ChannelKey::Call("c".into()),
+            ChannelKind::Local { parcel_local_id: None },
+            String::new(),
+            None,
+        )));
+        assert!(voice.through_crossing(call, Some(&estate(2)), false).is_ok());
+        assert_eq!(
+            voice.through_crossing(Err("why".into()), Some(&estate(2)), false).err(),
+            Some("why".to_owned())
+        );
+        let _ = voice.close_for_exit().wait(Duration::from_secs(5));
     }
 
     #[test]
     fn the_current_call_survives_teleport_region_data_gaps() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let call = CallChannel {
             id: "test-call".into(),
             credentials: "test-credentials".into(),
@@ -674,7 +1435,7 @@ mod tests {
 
     #[test]
     fn call_hangup_and_channel_changes_still_require_the_destination() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let call = CallChannel {
             id: "test-call".into(),
             credentials: "test-credentials".into(),
@@ -738,7 +1499,7 @@ mod tests {
 
     #[test]
     fn keeping_a_call_never_bypasses_voice_disabled_logout_or_missing_audio() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let call = CallChannel {
             id: "test-call".into(),
             credentials: String::new(),
@@ -866,6 +1627,58 @@ mod tests {
     #[test]
     fn no_moderation_off_the_nearby_channel() {
         assert_eq!(Voice::default().nearby_moderation(), None);
+    }
+
+    /// A teleport next to a border, as on the grid: standing at (250, 128)
+    /// in the middle region with the east one joined as a neighbour, then
+    /// teleported to (6, 128) in the east one. From TeleportFinish to the
+    /// arrival the positions given are the old local ones on the east
+    /// region's origin, a whole region east of the agent: voice stays at the
+    /// place left, then takes the arrival's.
+    #[test]
+    fn voice_stays_at_the_place_left_until_the_arrival_of_a_teleport() {
+        let (middle, east) = (grid_handle(1, 1), grid_handle(2, 1));
+        let origin = |h: u64| DVec3::new((h >> 32) as f64, (h & 0xffff_ffff) as f64, 0.0);
+        let caps = HashMap::new();
+        let regions = grid_regions(&caps);
+        let mut last = None;
+
+        // nothing kept yet: the given positions pass, placed or not
+        let before = origin(middle) + DVec3::new(250.0, 128.0, 25.0);
+        let camera_before = before + DVec3::new(-3.0, 0.0, 1.5);
+        assert_eq!(held_place(&mut None, false, before, camera_before), (before, camera_before));
+        assert_eq!(held_place(&mut last, true, before, camera_before), (before, camera_before));
+        assert_eq!(neighbour_regions(before, middle, &regions, false), vec![east]);
+
+        // TeleportFinish: the east region is the agent's, the positions still
+        // the old local ones, now on its origin
+        let moved = origin(east) - origin(middle);
+        let (avatar, camera) = held_place(&mut last, false, before + moved, camera_before + moved);
+        assert_eq!(
+            (avatar, camera),
+            (before, camera_before),
+            "the servers are not told a place 256 m from the agent"
+        );
+        // the connections stay the same two: the region left is the neighbour
+        assert_eq!(neighbour_regions(avatar, east, &regions, false), vec![middle]);
+        // every frame of the window, not the first alone
+        assert_eq!(
+            held_place(&mut last, false, before + moved, camera_before + moved),
+            (before, camera_before)
+        );
+
+        // AgentMovementComplete: the real place at once
+        let after = origin(east) + DVec3::new(6.0, 128.0, 25.0);
+        let camera_after = after + DVec3::new(3.0, 0.0, 1.5);
+        assert_eq!(held_place(&mut last, true, after, camera_after), (after, camera_after));
+        assert_eq!(neighbour_regions(after, east, &regions, false), vec![middle]);
+
+        // a position that is not finite is never kept: the next window
+        // still has the last real place
+        let (avatar, _) = held_place(&mut last, true, DVec3::NAN, camera_after);
+        assert!(avatar.is_nan());
+        held_place(&mut last, true, after, DVec3::new(f64::INFINITY, 0.0, 0.0));
+        assert_eq!(held_place(&mut last, false, DVec3::NAN, DVec3::NAN), (after, camera_after));
     }
 
     #[test]

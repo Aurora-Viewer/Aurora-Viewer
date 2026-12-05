@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The interface's images of a whole session: profile pictures, insignias,
 //! thumbnails. Each is an egui texture (and its CPU copy, egui_shadow.rs),
 //! made once from a texture of the streamer and asked for by the windows
@@ -111,12 +122,18 @@ impl UiImageCache {
         if !frame.is_multiple_of(LOOK_EVERY) {
             return false;
         }
+        self.drawn_in(shapes, now);
+        true
+    }
+
+    /// What `shapes` draw is used: those of another pass of the same frame
+    /// (a window outside the viewer's), once `look` said to look.
+    pub fn drawn_in(&mut self, shapes: &[ClippedShape], now: Instant) {
         if !self.held.is_empty() {
             for clipped in shapes {
                 self.drawn(&clipped.shape, now);
             }
         }
-        true
     }
 
     fn drawn(&mut self, shape: &Shape, now: Instant) {
@@ -308,5 +325,12 @@ mod tests {
             assert_eq!(cache.held[&id(k)].used, later, "image {k}");
         }
         assert_eq!(cache.held[&id(4)].used, start, "not drawn");
+        // drawn by another pass of the frame: a window outside the viewer's
+        let mut outside = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.image(egui::load::SizedTexture::new(hidden.id(), [16.0, 16.0]));
+        });
+        outside.textures_delta.clear();
+        cache.drawn_in(&outside.shapes, later);
+        assert_eq!(cache.held[&id(4)].used, later);
     }
 }
