@@ -509,7 +509,7 @@ fn sample_sampler(device: &wgpu::Device) -> wgpu::Sampler {
 /// A group of [`sample_layout`] with no volume behind it, for a pass that
 /// reads the volume when there is none (the traced indirect light off):
 /// its uniforms are zero, so `gi_read` finds nothing (`gi.frame.y` 0) and
-/// `gi_sky` lets the whole sky through.
+/// `gi_sky_share` lets the whole sky through.
 pub fn empty_sample_group(device: &wgpu::Device) -> wgpu::BindGroup {
     let buffer = |label, size: u64, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
