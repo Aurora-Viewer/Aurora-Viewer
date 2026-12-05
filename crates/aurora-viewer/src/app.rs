@@ -23934,6 +23934,11 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            // the group spam filter on for every group this run (`off`: left
+            // off, to compare)
+            if let Ok(mode) = std::env::var("AURORA_DEMO_GROUP_SPAM") {
+                self.settings.group_spam.set_all(mode != "off");
+            }
             // before the login scenarios: with AURORA_DEMO_LOGIN the
             // preferences open over the login screen (its cogwheel)
             if let Ok(mode) = std::env::var("AURORA_DEMO_ANTI_SPAM") {
