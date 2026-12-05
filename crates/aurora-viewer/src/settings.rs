@@ -1482,6 +1482,10 @@ pub struct Settings {
     pub trusted_sites: crate::link_trust::TrustedSites,
     /// FSMuteAllGroups: refuse every group chat.
     pub mute_all_groups: bool,
+    /// Group chat anti-spam (`group_spam`): a message linking to a region
+    /// is hidden and notifies nothing; every group's switch and the ones
+    /// set apart in a group's ⋯ menu (off).
+    pub group_spam: crate::group_spam::SpamFilter,
     /// FSMuteGroupWhenNoticesDisabled: refuse group chat of groups whose
     /// notices are turned off.
     pub mute_groups_without_notices: bool,
@@ -3042,6 +3046,7 @@ impl Default for Settings {
             warn_external_links: true,
             trusted_sites: Default::default(),
             mute_all_groups: false,
+            group_spam: Default::default(),
             mute_groups_without_notices: false,
             group_notices_in_chat: true,
             group_notice_subjects_in_chat: true,

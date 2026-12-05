@@ -11701,6 +11701,12 @@ impl App {
                 self.world.anti_spam.blocks().len()
             );
         }
+        if self.demo
+            && let Some(event) = crate::demo::group_spam::events(self.frame_count, self.world.agent_id)
+            && let Some(event) = self.world.apply(event)
+        {
+            self.on_app_event(event);
+        }
         // AURORA_DEMO_ANTI_SPAM=burst: the resident alone, after the burst
         if self.demo
             && let Some(events) = crate::demo::anti_spam::lone_events()
@@ -12220,6 +12226,7 @@ impl App {
             }
             // block list, groups and group chat sessions
             self.world.groups.mute_all_groups = self.settings.mute_all_groups;
+            self.world.groups.spam.clone_from(&self.settings.group_spam);
             self.world.groups.mute_when_notices_off = self.settings.mute_groups_without_notices;
             self.world.groups.report_blocks = self.settings.report_blocks;
             self.world.groups.show_joined_invitations = self.settings.show_joined_group_invitations;
@@ -21893,6 +21900,10 @@ impl App {
                             self.volumes_save_at = Some(Instant::now() + std::time::Duration::from_millis(500));
                         }
                         ui::chat::ConvAction::Snooze(id) => snoozes.push(id),
+                        ui::chat::ConvAction::ToggleSpamFilter(id) => {
+                            self.settings.group_spam.toggle(id);
+                            self.settings.save();
+                        }
                         ui::chat::ConvAction::BlockGroupChat(id) => {
                             self.world.conversation_closed(&id);
                             self.world.set_group_chat_blocked(id, true);

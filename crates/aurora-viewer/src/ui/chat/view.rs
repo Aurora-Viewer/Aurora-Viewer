@@ -146,6 +146,35 @@ pub struct Source<'a> {
     pub first_unread: Option<u64>,
     /// How a blocked resident's lines show.
     pub blocked: Blocked<'a>,
+    /// Whether a group chat's spam is left out.
+    pub spam: Spam,
+}
+
+/// A group chat's spam (`group_spam`): others' lines linking to a region,
+/// left out while the group's anti-spam is on, back once it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spam {
+    #[default]
+    Shown,
+    /// `own`: our id, whose lines always show.
+    Hidden { own: uuid::Uuid },
+}
+
+impl Spam {
+    /// `session`'s, as the world's switches have it.
+    pub fn of(world: &crate::world::World, session: uuid::Uuid) -> Spam {
+        if !world.hides_spam(session) {
+            return Spam::Shown;
+        }
+        Spam::Hidden { own: world.agent_id }
+    }
+
+    pub fn hides(self, line: &ChatLine) -> bool {
+        match self {
+            Spam::Shown => false,
+            Spam::Hidden { own } => line.source != own && crate::group_spam::has_region_link(&line.text),
+        }
+    }
 }
 
 /// How the nearby chat shows a blocked resident's lines
@@ -216,6 +245,7 @@ pub struct View {
     first_unread: Option<u64>,
     /// The blocked lines' mode and how many folds were opened.
     blocked: (crate::settings::BlockedChat, usize),
+    spam: Spam,
     today: (i64, i64, i64),
     rows: Vec<Row>,
     /// Measured height and look of the lines, by number, for this width
@@ -516,6 +546,7 @@ impl View {
             || self.find != s.find
             || self.layout != s.layout
             || self.blocked != (s.blocked.mode, s.blocked.opened.len())
+            || self.spam != s.spam
             || self.grouped_emotes != self.group_emotes;
         if !layout_changed
             && self.revision == s.clock.revision
@@ -543,6 +574,7 @@ impl View {
         s.find.clone_into(&mut self.find);
         self.layout = s.layout;
         self.blocked = (s.blocked.mode, s.blocked.opened.len());
+        self.spam = s.spam;
         self.grouped_emotes = self.group_emotes;
         self.first_unread = s.first_unread;
         self.today = today_key;
@@ -554,6 +586,7 @@ impl View {
         let mut grouping = Grouping::with(today, s.layout).grouping_emotes(self.group_emotes);
         let (shown, folds): (Vec<usize>, Vec<usize>) = blocked_rows(s.lines, first, s.blocked, !s.filter.is_empty())
             .into_iter()
+            .filter(|&(i, _)| !s.spam.hides(&s.lines[i]))
             .filter(|&(i, _)| s.filter.is_empty() || matches(&s.lines[i], s.filter))
             .unzip();
         let mut looks: Vec<Look> = shown
@@ -1003,6 +1036,7 @@ mod tests {
                     mode: crate::settings::BlockedChat::Collapsed,
                     opened: &none,
                 },
+                spam: Spam::Shown,
             },
             300.0,
         );
@@ -1013,6 +1047,37 @@ mod tests {
         // the find bar's text is in the fold: no hit
         assert!(view.hits.is_empty());
         assert_eq!(view.shown_lines().collect::<Vec<_>>(), [0, 4, 6]);
+    }
+
+    /// A group's spam is left out while its filter is on, our own region
+    /// links stay, and the lines come back once the filter is off.
+    #[test]
+    fn group_spam_rows_come_and_go_with_the_filter() {
+        let mut lines = VecDeque::new();
+        lines.push_back(line("Nova", "hi", 0));
+        lines.push_back(line("Spammer", "Party! secondlife://Club/128/64", 1));
+        lines.push_back(line("Me", "we are at secondlife://Home/1/2/3", 2));
+        let own = lines[2].source;
+        let shown = |view: &mut View, spam| {
+            view.sync(
+                &Source {
+                    lines: &lines,
+                    clock: LineClock::default(),
+                    filter: "",
+                    find: "",
+                    layout: Layout::Aurora,
+                    first_unread: None,
+                    blocked: Blocked::default(),
+                    spam,
+                },
+                300.0,
+            );
+            view.shown_lines().collect::<Vec<_>>()
+        };
+        let mut view = View::default();
+
+        assert_eq!(shown(&mut view, Spam::Hidden { own }), [0, 2]);
+        assert_eq!(shown(&mut view, Spam::Shown), [0, 1, 2]);
     }
 
     #[test]
@@ -1162,6 +1227,7 @@ mod tests {
                     layout: Layout::Aurora,
                     first_unread,
                     blocked: Blocked::default(),
+                    spam: Spam::Shown,
                 },
                 300.0,
             );
@@ -1209,6 +1275,7 @@ mod tests {
                     layout: Layout::Classic,
                     first_unread: None,
                     blocked: Blocked::default(),
+                    spam: Spam::Shown,
                 },
                 300.0,
             )
@@ -1292,6 +1359,7 @@ mod tests {
                             layout: Layout::Aurora,
                             first_unread: None,
                             blocked: Blocked::default(),
+                            spam: Spam::Shown,
                         };
                         view.sync(&source, width);
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
@@ -1349,6 +1417,7 @@ mod tests {
                                 layout: Layout::Classic,
                                 first_unread: None,
                                 blocked: Blocked::default(),
+                                spam: Spam::Shown,
                             };
                             view.sync(&source, 400.0);
                             view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
@@ -1399,6 +1468,7 @@ mod tests {
                             layout: Layout::Aurora,
                             first_unread: None,
                             blocked: Blocked::default(),
+                            spam: Spam::Shown,
                         };
                         view.sync(&source, 400.0);
                         view.show(ui, viewport, clock.first, &mut |ui, _, _| {
