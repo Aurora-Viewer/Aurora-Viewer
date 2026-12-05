@@ -108,6 +108,20 @@ impl Harness {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<crate::ui::widgets::elide_tests::Text> {
+        self.frame_with(events, |frames, events, body| frames.run(events, body))
+    }
+
+    /// One frame's shapes, for what is painted besides texts.
+    fn shapes(&mut self) -> Vec<egui::Shape> {
+        self.frame_with(Vec::new(), |frames, events, body| frames.shapes(events, body))
+    }
+
+    /// One frame of the window, run by `run` (its texts, or its shapes).
+    fn frame_with<R>(
+        &mut self,
+        events: Vec<egui::Event>,
+        run: impl FnOnce(&mut Frames, Vec<egui::Event>, &mut dyn FnMut(&mut egui::Ui)) -> R,
+    ) -> R {
         let p = crate::theme::Theme::default().palette();
         let pics = HashMap::new();
         let Harness {
@@ -144,7 +158,7 @@ impl Harness {
             now: 0.0,
             pics: &pics,
         };
-        let texts = frames.run(events, |ui| {
+        let out = run(frames, events, &mut |ui| {
             // as the app does before any window
             crate::ui::close_key::begin(ui.ctx());
             actions.extend(show(
@@ -177,7 +191,7 @@ impl Harness {
                 st.column_collapsed_by_button(column_setting, *collapsed, *demo);
             }
         }
-        texts
+        out
     }
 
     fn settle(&mut self) -> Vec<crate::ui::widgets::elide_tests::Text> {
@@ -488,6 +502,47 @@ fn a_narrow_window_has_a_rail() {
     let entry = h.rect(entry_id(Pinned::Conversation(BOB)));
     assert!(entry.width() <= super::super::sidebar::RAIL, "{entry:?}");
     assert!(texts.iter().all(|t| t.source != "hello from Bob"), "no sub-line in the rail");
+}
+
+/// How the column marks an unread conversation (Preferences › Chat ›
+/// Unread conversations in the list): a tick against its left edge, a
+/// grey pulse behind the entry with no edge, or a grey glow round
+/// its picture, only the one chosen, wide and in the rail.
+#[test]
+fn an_unread_conversation_wears_the_chosen_mark() {
+    use crate::settings::UnreadMark;
+    let p = crate::theme::Theme::default().palette();
+    for rail in [false, true] {
+        for mark in [UnreadMark::Tick, UnreadMark::Pulse, UnreadMark::Glow] {
+            let mut h = Harness::new(ChatStyle::Aurora);
+            h.st.unread_mark = mark;
+            // Bob's messages unread, the nearby chat shown
+            h.world.social.session_mut(BOB).unread = 2;
+            if rail {
+                crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(460.0, 420.0));
+            }
+            h.settle();
+            assert_eq!(shows_rail(&h), rail);
+            let shapes = h.shapes();
+            let bob = h.rect(entry_id(Pinned::Conversation(BOB)));
+            let rects = || {
+                shapes.iter().filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+            };
+            let tick = rects().any(|r| r.fill == p.ink && r.rect.right() < bob.left() && (r.rect.center().y - bob.center().y).abs() < 1.0);
+            // the flash off (the harness's default): the rest, still
+            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE_REST));
+            let edge = rects().any(|r| r.rect == bob && r.stroke.width > 0.0);
+            let glow = rects().any(|r| r.blur_width > 0.0 && bob.contains(r.rect.center()) && r.rect.width() < bob.height() * 2.0);
+            let case = format!("rail={rail} {mark:?}");
+            assert_eq!(tick, mark == UnreadMark::Tick, "{case}: the tick");
+            assert_eq!(pulse, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert!(!edge, "{case}: no box round the entry");
+            assert_eq!(glow, mark == UnreadMark::Glow, "{case}: the glow");
+        }
+    }
 }
 
 /// A key pressed and released (a key egui still holds down comes back as

@@ -34,7 +34,7 @@ mod window;
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]
-pub(crate) use watchdog::WINDOW_STATES;
+pub(crate) use watchdog::{OPTION_WORDS, WINDOW_STATES};
 pub use watchdog::{State, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
@@ -610,9 +610,29 @@ fn own_record(dir: &Path) -> bool {
 }
 
 /// A viewer stopped by Windows ending the session (shutdown, restart, sign
-/// out) did not crash: nothing to report.
+/// out) did not crash: nothing to report. A session marked `normal` with a
+/// fatal trace crashed after its end was marked, in the exit that follows
+/// (a graphics driver's own exit handlers on Linux): no watcher reads its
+/// exit code there, and the next start would delete it unseen. Linux only:
+/// on Windows the watcher has the exit code, and the stack overflow handler
+/// writes `native.txt` before a native handler may still recover.
 fn should_report(dir: &Path, exit_code: u32) -> bool {
-    !dir.join("system-ending").exists() && (exit_code != 0 || dir.join("failed").exists() || !dir.join("normal").exists())
+    !dir.join("system-ending").exists()
+        && (exit_code != 0
+            || dir.join("failed").exists()
+            || !dir.join("normal").exists()
+            || (cfg!(target_os = "linux") && fatal_trace(dir)))
+}
+
+/// The native crash handler's trace: on Linux a fatal signal writes it (a
+/// fatal out-of-memory abort too, as SIGABRT), and the process ends unless a
+/// handler installed before ours, which it hands the signal on to, recovers
+/// from it. Not `panic.txt`:
+/// a panic the session survives (a background thread's) writes it too; nor
+/// `oom.txt`: an allocation that fails without ending the process
+/// (`try_reserve`) writes it too.
+fn fatal_trace(dir: &Path) -> bool {
+    std::fs::metadata(dir.join("native.txt")).is_ok_and(|m| m.len() > 0)
 }
 
 fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
@@ -649,8 +669,10 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             continue;
         }
         if !should_report(&dir, 0) {
-            // Closed normally, but its watcher could not start and remove
-            // it: nothing to report, and nobody else will ever clean it.
+            // Nothing to report (a normal close with no crash trace after
+            // it, or a system shutdown), and no watcher removed it: none
+            // outlives the viewer on Linux, and on Windows it could not
+            // start. Nobody else will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
@@ -833,9 +855,106 @@ fn demo_end(code: u32) -> ! {
     }
 }
 
+/// The end of `main`, once [`finished`] has marked the session. On Linux
+/// the process ends here, without the exit handlers the libraries
+/// registered: the NVIDIA driver's own (libGLX_nvidia) takes a lock to tear
+/// its state down while its shader compiler's threads may still run, and
+/// one of them crashed there in demo quits (SIGSEGV in libnvidia-gpucomp,
+/// the main thread in that handler), after the session was marked closed.
+/// What `exit` would still do for us is done first: Rust's and C's output
+/// flushed, an error printed as `main` returning it prints it, exit code 1.
+/// Firestorm ends its fast quit the same way (`_exit` in
+/// LLAppViewer::fastQuit). Elsewhere the result goes back to `main`.
+pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let code = match &result {
+            Ok(()) => 0,
+            Err(error) => {
+                // as `main` returning it does: a stderr that cannot be
+                // written (a closed pipe, a full disk) does not stop the exit
+                let _ = writeln!(std::io::stderr(), "Error: {error:?}");
+                1
+            }
+        };
+        let _ = std::io::stdout().flush();
+        // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
+        // the process at once, and nothing of it runs afterwards.
+        unsafe {
+            libc::fflush(std::ptr::null_mut());
+            libc::_exit(code);
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `end_process` runs in a test process of its own, which gets the
+    /// way to end in this variable: `ok`, `error`, `error-full` (an error
+    /// with stderr on a full device), or `exit` (the standard exit, the
+    /// check that the exit handler would have run).
+    #[cfg(target_os = "linux")]
+    const END_ALONE: &str = "AURORA_TEST_END_ALONE";
+
+    /// The end of `main` on Linux: the exit handler registered in the
+    /// process never runs, the output written before it (Rust's, unended
+    /// line included, and C's, held in its buffer by the pipe) is all there,
+    /// and an error ends with `main`'s own line and exit code 1, also when
+    /// that line cannot be written.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_main_skips_the_exit_handlers_and_keeps_the_output() {
+        extern "C" fn handler() {
+            const RAN: &[u8] = b"the exit handler ran\n";
+            // SAFETY: writes the bytes of a static string to stdout.
+            unsafe { libc::write(1, RAN.as_ptr().cast(), RAN.len()) };
+        }
+        if let Ok(mode) = std::env::var(END_ALONE) {
+            // SAFETY: a handler with the ABI atexit expects, for this process.
+            unsafe { libc::atexit(handler) };
+            print!("Rust output, no line end");
+            // SAFETY: a string literal with no conversion in it.
+            unsafe { libc::printf(c"C output\n".as_ptr()) };
+            if mode == "exit" {
+                let _ = std::io::stdout().flush();
+                std::process::exit(3);
+            }
+            if mode == "error-full" {
+                let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+                // SAFETY: points this test process's stderr at /dev/full.
+                unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&full), 2) };
+            }
+            let result = if mode.starts_with("error") {
+                Err(anyhow::anyhow!("the event loop failed"))
+            } else {
+                Ok(())
+            };
+            let _ = end_process(result);
+            unreachable!("end_process returned");
+        }
+        let path = format!("{}::the_end_of_main_skips_the_exit_handlers_and_keeps_the_output", module_path!());
+        let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+        for (mode, code, handler_ran) in [("exit", 3, true), ("ok", 0, false), ("error", 1, false), ("error-full", 1, false)] {
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([test, "--exact", "--test-threads=1", "--nocapture"])
+                .env(END_ALONE, mode)
+                .output()
+                .expect("the test binary starts");
+            let out = String::from_utf8_lossy(&run.stdout);
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(code), "{mode}: {out}\n{err}");
+            assert!(out.contains("Rust output, no line end"), "{mode}: {out}");
+            assert!(out.contains("C output"), "{mode}: {out}");
+            assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
+            assert_eq!(err.contains("Error: the event loop failed"), mode == "error", "{mode}: {err}");
+        }
+    }
 
     #[test]
     fn overlay_hook_loss_snapshot_is_private_to_known_names_and_keeps_the_first_loss() {
@@ -1047,6 +1166,38 @@ mod tests {
         shown.clear();
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert!(shown.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A crash in the exit that follows the `normal` marker (a graphics
+    /// driver's own exit handlers, on Linux): the next launch reports it
+    /// instead of deleting it. The traces every session opens empty, a
+    /// panic the session survived and an allocation failure it handled
+    /// still make a clean close; so does any trace on Windows, whose
+    /// watcher has the exit code.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_after_the_normal_marker_is_reported_by_the_next_launch() {
+        let root = scratch_root();
+        let session = |trace: &str, text: &str| {
+            let dir = test_session(&root, std::process::id(), 1, &["normal"]);
+            for name in ["panic.txt", "native.txt", "oom.txt"] {
+                std::fs::write(dir.join(name), if name == trace { text } else { "" }).unwrap();
+            }
+            dir
+        };
+        let closed = session("", "");
+        let survived = session("panic.txt", "Rust panic: on a background thread\n");
+        let crashed = session("native.txt", "Native signal 11 (SIGSEGV)\n");
+        let handled = session("oom.txt", "Out of memory: 64 bytes\n");
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(shown, if linux { vec![crashed.clone()] } else { Vec::new() });
+        assert!(!closed.exists());
+        assert!(!survived.exists());
+        assert!(!handled.exists());
+        assert_eq!(crashed.exists(), linux);
         std::fs::remove_dir_all(root).unwrap();
     }
 

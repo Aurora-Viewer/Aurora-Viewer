@@ -350,7 +350,13 @@ impl Host {
         let for_thread = slot.clone();
         let leave = Leave::default();
         let for_leave = leave.clone();
+        // the renderer's cache, for every pipeline made on this thread and
+        // the workers it starts: a thread left behind in the driver (`drop`)
+        // that comes back after a recovery never takes the next renderer's
+        // cache, whose device has the same id (#5387)
+        let cache = slot.lock().as_ref().map(|(backend, _)| backend.pipeline_cache());
         let spawned = std::thread::Builder::new().name("aurora-render".into()).spawn(move || {
+            let _cache = cache.as_ref().map(crate::pipeline_cache::enter);
             let (backend, keep) = for_thread.lock().take()?;
             let backend = run(backend, worker);
             if for_leave.thread_returns() {

@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llhudtext.cpp, newview/llhudtext.h
+//   newview/llhudtext.cpp, newview/llhudtext.h, llui/llfloater.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -13,13 +13,26 @@
 //! and Aurora's islands), the hover tips of the world ("Hover Tips":
 //! ShowHoverTips and what it enables) and what opens at startup.
 
-use super::super::cx::{Cx, Nothing, field, fields};
+use super::super::cx::{Custom, Cx, Nothing, field, fields};
+use crate::settings::Settings;
+use crate::ui::widgets::title_buttons::{self as tb, Edit};
 
 pub fn page(cx: &mut Cx, tab: usize) {
     use aurora_i18n::tr;
     match tab {
         0 => {
             cx.group(tr!("ui-options-bars"), |cx| {
+                // the bars' own scale, beside the windows' (the zoom keys
+                // move both); applied each frame like the windows'
+                cx.wide().row_with(
+                    tr!("ui-options-bar-scale"),
+                    tr!("ui-options-bar-scale-help"),
+                    &field!(bar_scale),
+                    |ui, s, st, r| {
+                        r.ui_scale_changed |= st.bar_scale.show_bars(ui, &mut s.bar_scale);
+                        false
+                    },
+                );
                 cx.toggle(tr!("bug-toolbar"), tr!("bug-toolbar-help"), &field!(show_bug_report));
                 // the Legacy Viewer's Stand / Stop flying panel
                 cx.toggle(
@@ -106,8 +119,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("common-windows"), |cx| {
                 // the interface's zoom has its own path, each frame
                 cx.wide().row_with(
-                    tr!("ui-options-interface-scale"),
-                    tr!("ui-options-interface-scale-help"),
+                    tr!("ui-options-window-scale"),
+                    tr!("ui-options-window-scale-help"),
                     &field!(ui_scale),
                     |ui, s, st, r| {
                         r.ui_scale_changed |= st.interface_scale.show(ui, &mut s.ui_scale);
@@ -176,6 +189,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     &field!(standalone_place_details),
                 );
             });
+            title_bars(cx);
         }
         1 => {
             cx.group(tr!("ui-options-hover-tips"), |cx| {
@@ -289,5 +303,175 @@ fn floating_text(cx: &mut Cx) {
                 "",
             );
         });
+    });
+}
+
+/// The buttons of the windows' title bars (`title_buttons`): every
+/// window's, then the kinds of window with a choice of their own, made from
+/// a title bar's right-click menu. Firestorm hides the help button alone,
+/// for every window (FSHideHelpButtons, a debug setting, off; read in
+/// LLFloater::initFloater, llfloater.cpp).
+fn title_bars(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    cx.group(tr!("ui-options-title-bars"), |cx| {
+        let p = cx.p;
+        cx.note(tr!("ui-options-title-bars-note"));
+        cx.row(
+            tr!("ui-options-title-bars-sample"),
+            tr!("ui-options-title-bars-sample-hint"),
+            &Nothing,
+            |ui, s| {
+                crate::ui::widgets::title_bar_sample(ui, &p, &s.title_buttons);
+                false
+            },
+        );
+        // on: every change from a title bar is every window's, the kinds'
+        // own choices below wait
+        let sync = Custom {
+            path: "title_buttons",
+            modified: |s: &Settings, d: &Settings| s.title_buttons.sync != d.title_buttons.sync,
+            reset: |s: &mut Settings, d: &Settings| {
+                s.title_buttons.apply(Edit::Sync {
+                    on: d.title_buttons.sync,
+                    from: None,
+                })
+            },
+        };
+        cx.row(
+            tr!("ui-title-buttons-sync"),
+            tr!("ui-options-title-bars-sync-hint"),
+            &sync,
+            |ui, s| {
+                let mut on = s.title_buttons.sync;
+                let changed = super::super::toggle(ui, &p, &mut on);
+                if changed {
+                    s.title_buttons.apply(Edit::Sync { on, from: None });
+                }
+                changed
+            },
+        );
+        let seen = tb::seen();
+        // every window: the buttons that can be hidden (a window's own
+        // always stay)
+        let buttons: Vec<(String, String)> = tb::KNOWN.iter().map(|k| (k.key.to_owned(), (k.label)().to_owned())).collect();
+        for (key, label) in &buttons {
+            let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
+            let track = Custom {
+                path: "title_buttons",
+                modified: move |s: &Settings, d: &Settings| s.title_buttons.shown_all(&k1) != d.title_buttons.shown_all(&k1),
+                reset: move |s: &mut Settings, _: &Settings| {
+                    s.title_buttons.apply(Edit::All {
+                        key: k2.clone(),
+                        shown: true,
+                    })
+                },
+            };
+            cx.row(label, tr!("ui-options-title-bars-button-hint"), &track, |ui, s| {
+                let mut on = s.title_buttons.shown_all(&k3);
+                let changed = super::super::toggle(ui, &p, &mut on);
+                if changed {
+                    s.title_buttons.apply(Edit::All {
+                        key: k3.clone(),
+                        shown: on,
+                    });
+                }
+                changed
+            });
+        }
+        // the kinds of window with a choice of their own (of a button that
+        // can be hidden: an earlier test build's keys are kept, not listed)
+        let known = |key: &str| tb::KNOWN.iter().any(|k| k.key == key);
+        let kinds: Vec<String> =
+            cx.s.title_buttons
+                .windows
+                .iter()
+                .filter(|(_, w)| w.keys().any(|k| known(k)))
+                .map(|(kind, _)| kind.clone())
+                .collect();
+        let synced = cx.s.title_buttons.sync;
+        if kinds.is_empty() {
+            cx.note(tr!("ui-options-title-bars-none"));
+        } else if synced {
+            cx.note(tr!("ui-options-title-bars-synced"));
+        }
+        let label_of = |key: &str| -> String {
+            buttons
+                .iter()
+                .find(|(k, _)| k == key)
+                .map_or_else(|| key.to_owned(), |(_, l)| l.clone())
+        };
+        // (not drawn yet this run: its name when last seen)
+        let name_of = |kind: &str| match seen.get(kind).or_else(|| cx.s.title_buttons.names.get(kind)) {
+            Some(s) if s.many => tr!("ui-options-title-bars-windows-like", title = s.title.clone()).to_string(),
+            Some(s) => s.title.clone(),
+            None => kind.to_owned(),
+        };
+        let names: Vec<String> = kinds.iter().map(|k| name_of(k)).collect();
+        for (kind, name) in kinds.into_iter().zip(names.iter()) {
+            // two kinds of one title (the poser's full and compact
+            // windows): told apart by their kind, each row its own
+            let name = if names.iter().filter(|n| *n == name).count() > 1 {
+                format!("{name} ({kind})")
+            } else {
+                name.clone()
+            };
+            let choices = cx.s.title_buttons.windows.get(&kind).cloned().unwrap_or_default();
+            let list = |shown: bool| {
+                choices
+                    .iter()
+                    .filter(|(k, v)| **v == shown && known(k))
+                    .map(|(k, _)| label_of(k))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut summary = Vec::new();
+            let hidden = list(false);
+            if !hidden.is_empty() {
+                summary.push(tr!("ui-options-title-bars-hidden", buttons = hidden).to_string());
+            }
+            let shown = list(true);
+            if !shown.is_empty() {
+                summary.push(tr!("ui-options-title-bars-shown", buttons = shown).to_string());
+            }
+            let summary = summary.join(" · ");
+            let (k1, k2) = (kind.clone(), kind.clone());
+            let track = Custom {
+                path: "title_buttons",
+                modified: move |s: &Settings, d: &Settings| s.title_buttons.windows.get(&k1) != d.title_buttons.windows.get(&k1),
+                reset: move |s: &mut Settings, _: &Settings| s.title_buttons.apply(Edit::ForgetWindow { kind: k2.clone() }),
+            };
+            // (its reset forgets them; synced: kept, waiting, dimmed)
+            cx.row(&name, tr!("ui-options-title-bars-window-hint"), &track, |ui, _| {
+                ui.add_enabled_ui(!synced, |ui| {
+                    ui.label(egui::RichText::new(&summary).size(12.0).color(p.muted));
+                });
+                false
+            });
+        }
+        cx.row(
+            tr!("ui-options-title-bars-reset"),
+            tr!("ui-options-title-bars-reset-hint"),
+            // (the rows above count the choices as modified, and reset them)
+            &Nothing,
+            |ui, s| {
+                use crate::ui::widgets::{ActionKind, action_button};
+                let all_shown = s.title_buttons.all_shown();
+                let button = ui.add_enabled_ui(!all_shown, |ui| {
+                    action_button(
+                        ui,
+                        &p,
+                        "eye-filled",
+                        tr!("ui-options-title-bars-reset-button"),
+                        ActionKind::Flat,
+                        egui::Vec2::new(0.0, 26.0),
+                    )
+                });
+                let clicked = button.inner.clicked();
+                if clicked {
+                    s.title_buttons.apply(Edit::ForgetAll);
+                }
+                clicked
+            },
+        );
     });
 }

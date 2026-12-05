@@ -8,7 +8,8 @@
 // trace one pixel of each 3×3 or 4×4, `params.grid`, and every pass below
 // runs at that size; "half resolution" below says the traced pixels): one
 // cosine-weighted ray per pixel and frame
-// from the depth prepass (the first pixel of each 2×2, always: see `cs_gi`),
+// from the receiver depth, including the solid texels of blended faces
+// (the first pixel of each 2×2, always: see `cs_gi`),
 // nearest hit. The light is gathered about the mesh's smooth normal where
 // the prepass drew it (rt_history.wgsl `smooth_normal`), as the shading
 // takes it: about the triangle's, a mesh drawn smooth over few triangles
@@ -86,7 +87,8 @@ struct Params {
     // the history averages at most where it did.
     changes: vec4<f32>,
     // x: the point lights (`lights`), y: 1 when their shadows are traced,
-    // z: 1 when one of them moved since the last frame.
+    // z: 1 when one of them moved since the last frame, w: the view has
+    // a receiver texture for fading materials.
     lamps: vec4<f32>,
     // The view `scene_tex` was drawn with, and xy: its size, z: 1 when
     // there is one, w: 1 when `scene_depth_tex` is its depth. Last frame's
@@ -193,7 +195,7 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // last frame's lit scene (the scene copy, not yet made this frame)
 @group(0) @binding(8) var scene_tex: texture_2d<f32>;
 // the depth `scene_tex` was drawn with, when it is kept beside it
-// (`params.scene.w`); this frame's otherwise, unread
+// (`params.scene.w`); this frame's opaque prepass otherwise
 @group(0) @binding(21) var scene_depth_tex: texture_depth_2d;
 // last frame's picks (`Pick`): xyz the hit, w its rays and normal
 // (`pack_tail`); rgb the hit's light, a the pick's weight
@@ -229,6 +231,8 @@ const WEIGHT_MAX: f32 = 1.0e4;
 @group(0) @binding(22) var sky_tex: texture_2d<f32>;
 // how open the places of `params.points` are, in r (`gi_points`)
 @group(0) @binding(23) var out_points: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(25) var sky_layer: texture_2d<f32>;
+@group(0) @binding(26) var out_shading_sky: texture_storage_2d<rgba16float, write>;
 
 // `c` no brighter than `SAMPLE_MAX`, its colour kept: held channel by
 // channel, a strong coloured light turned towards white.
@@ -366,7 +370,9 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     }
     let px = vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy);
     let d = textureLoad(depth_tex, px, 0);
-    if (d <= 0.0) {
+    // A blended receiver is absent from scene_tex. Its guide must never
+    // turn the colour behind it into a second bounce from its surface.
+    if (d <= 0.0 || d != textureLoad(scene_depth_tex, px, 0)) {
         return out;
     }
     let there = unproject(px, d);
@@ -644,6 +650,51 @@ fn cs_gi(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) gr
     gi_count_flush();
 }
 
+struct GiSurface {
+    world: vec3<f32>,
+    depth: f32,
+    layer: vec3<f32>,
+};
+
+fn layer_offset(hp: vec2<i32>, dist: f32) -> vec3<f32> {
+    let ndc = (vec2<f32>(hp) + 0.5) / params.half.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    return normalize(from_eye_ndc(ndc, 0.5)) * dist;
+}
+
+// Where fur fades in front of another receiver, trace the two surfaces on
+// alternate, fixed grid points. Both keep their own depth-guided lighting.
+fn gi_surface(hp: vec2<i32>) -> GiSurface {
+    let pixel = hp * grid_step();
+    let depth = textureLoad(depth_tex, pixel, 0);
+    var world = params.camera.xyz;
+    if (depth > 0.0) { world = unproject(pixel, depth); }
+    if (params.lamps.w > 0.5 && ((hp.x + hp.y) & 1) == 1) {
+        let layer = textureLoad(sky_layer, hp, 0);
+        if (!direct_only_layer(layer.w) && layer.z > 0.0 && (depth <= 0.0 || layer.z < distance(world, params.camera.xyz))) {
+            return GiSurface(params.camera.xyz + layer_offset(hp, layer.z), depth, layer.xyz);
+        }
+    }
+    return GiSurface(world, depth, vec3<f32>(0.0));
+}
+
+fn gi_flat(s: GiSurface, pixel: vec2<i32>) -> vec3<f32> {
+    if (s.layer.z > 0.0) { return mesh_normal(s.layer.xy); }
+    return normal_at(pixel, s.depth);
+}
+
+fn gi_normal(s: GiSurface, pixel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
+    if (s.layer.z > 0.0) { return flat; }
+    return smooth_normal(pixel, flat);
+}
+
+fn gi_back(s: GiSurface, pixel: vec2<i32>, dist: f32) -> Back {
+    if (s.layer.z > 0.0) {
+        let expected = distance(s.world, params.prev_camera.xyz);
+        return Back(prev_pixel(s.world), expected, 0.02 + 0.03 * expected, false);
+    }
+    return back_of(pixel, s.world, dist);
+}
+
 fn gi_trace_pixel(id: vec3<u32>) {
     let hp = vec2<i32>(id.xy);
     if (any(hp >= vec2<i32>(params.half.xy))) {
@@ -655,16 +706,16 @@ fn gi_trace_pixel(id: vec3<u32>) {
     // `cs_gi_filter` spread from it changed with the frame, and the edges
     // glittered with the view still.
     let pixel = hp * grid_step();
-    let depth = textureLoad(depth_tex, pixel, 0);
+    let surface = gi_surface(hp);
     // reversed depth: 0 is the sky
-    if (depth <= 0.0) {
+    if (surface.depth <= 0.0 && surface.layer.z <= 0.0) {
         textureStore(out_hit, hp, vec4<f32>(0.0));
         textureStore(out_pick, hp, vec4<f32>(0.0));
         return;
     }
-    let world = unproject(pixel, depth);
-    let flat = normal_at(pixel, depth);
-    let n = smooth_normal(pixel, flat);
+    let world = surface.world;
+    let flat = gi_flat(surface, pixel);
+    let n = gi_normal(surface, pixel, flat);
     let dist = distance(world, params.camera.xyz);
     let origin = ray_origin(world, flat, dist);
     let posed = posed_traced();
@@ -762,7 +813,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
 
     // last frame's pick at the same surface, as this pixel receives its hit
     if (params.mode.w > 0.5) {
-        let back = back_of(pixel, world, dist);
+        let back = gi_back(surface, pixel, dist);
         let q = held_at(back, n);
         var was: Pick;
         if (q.x >= 0) {
@@ -836,15 +887,15 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let frame = u32(params.mode.z);
     let pixel = hp * grid_step();
-    let depth = textureLoad(depth_tex, pixel, 0);
-    if (depth <= 0.0) {
+    let surface = gi_surface(hp);
+    if (surface.depth <= 0.0 && surface.layer.z <= 0.0) {
         textureStore(out_color, hp, vec4<f32>(0.0));
         textureStore(out_guide, hp, vec4<f32>(0.0));
         return;
     }
-    let world = unproject(pixel, depth);
-    let flat = normal_at(pixel, depth);
-    let n = smooth_normal(pixel, flat);
+    let world = surface.world;
+    let flat = gi_flat(surface, pixel);
+    let n = gi_normal(surface, pixel, flat);
     let dist = distance(world, params.camera.xyz);
     let origin = ray_origin(world, flat, dist);
 
@@ -874,18 +925,18 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         if (any(q < vec2<i32>(0)) || any(q > last) || all(q == hp)) {
             continue;
         }
-        let depth_q = textureLoad(depth_tex, q * grid_step(), 0);
-        if (depth_q <= 0.0) {
+        let neighbor = gi_surface(q);
+        if (neighbor.depth <= 0.0 && neighbor.layer.z <= 0.0) {
             continue;
         }
         // on this pixel's face: in its plane and facing as it does, where
         // the two receive most of the same light
-        let at_q = unproject(q * grid_step(), depth_q);
+        let at_q = neighbor.world;
         if (abs(dot(flat, at_q - world)) > 0.01 + 0.01 * dist) {
             continue;
         }
-        let flat_q = normal_at(q * grid_step(), depth_q);
-        let n_q = smooth_normal(q * grid_step(), flat_q);
+        let flat_q = gi_flat(neighbor, q * grid_step());
+        let n_q = gi_normal(neighbor, q * grid_step(), flat_q);
         if (dot(n, n_q) < 0.9) {
             continue;
         }
@@ -964,7 +1015,7 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         let weight = min(sum * drawn / (among * p), WEIGHT_MAX);
         sample = capped(pick.light * (facing / PI * weight));
     }
-    let back = back_of(pixel, world, dist);
+    let back = gi_back(surface, pixel, dist);
     let past = kept(back, n);
     // A pixel with little or no history: its few rays, held to the light
     // around it, so that one which met a bright face does not light the
@@ -1046,18 +1097,57 @@ fn gi_sky_pixel(id: vec3<u32>) {
     if (any(hp >= vec2<i32>(params.half.xy))) {
         return;
     }
-    let guide = textureLoad(gi_guide, hp, 0);
-    // (a half resolution pixel is the first of its 2×2)
     let pixel = hp * grid_step();
-    let depth = textureLoad(depth_tex, pixel, 0);
-    // (y: how open the place is, read by the shading straight from this
-    // texture, common.wgsl `screen_open`)
+    let s = gi_surface(hp);
+    let guide = textureLoad(gi_guide, hp, 0);
     var sky = vec2<f32>(1.0);
-    if (guide.z > 0.0 && depth > 0.0) {
-        let pos = unproject(pixel, depth);
-        sky = gi_sky_view(pos, unpack_normal(guide.xy), params.camera.xyz - pos);
+    if (guide.z > 0.0) {
+        sky = gi_sky_view(s.world, unpack_normal(guide.xy), params.camera.xyz - s.world);
     }
     textureStore(out_sky, hp, vec4<f32>(sky, 0.0, 0.0));
+    var primary_open = sky.y;
+    if (s.layer.z > 0.0) {
+        primary_open = 1.0;
+        if (s.depth > 0.0) {
+            let pos = unproject(pixel, s.depth);
+            let n = smooth_normal(pixel, normal_at(pixel, s.depth));
+            primary_open = gi_sky_view(pos, n, params.camera.xyz - pos).y;
+        }
+    }
+    var layer_distance = 0.0;
+    var visibility = vec2<f32>(1.0);
+    if (params.lamps.w > 0.5) {
+        let layer = textureLoad(sky_layer, hp, 0);
+        if (!direct_only_layer(layer.w) && layer.z > 0.0 && (guide.z <= 0.0 || layer.z <= guide.z + max(0.03, 0.01 * layer.z))) {
+            layer_distance = layer.z;
+            let n = mesh_normal(layer.xy);
+            if (abs(guide.z - layer.z) <= max(0.01, 0.002 * layer.z) && dot(n, unpack_normal(guide.xy)) > 0.98) {
+                visibility = sky;
+            } else {
+                let offset = layer_offset(hp, layer.z);
+                visibility = gi_sky_view(params.camera.xyz + offset, n, -offset);
+            }
+        }
+    }
+    textureStore(out_shading_sky, hp, vec4<f32>(layer_distance, primary_open, visibility));
+    if (layer_distance > 0.0) {
+        var bounced = vec3<f32>(0.0);
+        var total = 0.0;
+        let reach = max(0.03, 0.01 * layer_distance);
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let q = clamp(hp + vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(params.half.xy) - 1);
+                let dist = textureLoad(gi_guide, q, 0).z;
+                let w = (1.0 - smoothstep(reach, 2.0 * reach, abs(layer_distance - dist))) / f32(1 + x*x + y*y);
+                if (dist > 0.0 && w > 0.0) {
+                    bounced += textureLoad(gi_color, q, 0).rgb * w;
+                    total += w;
+                }
+            }
+        }
+        textureStore(out_shading_sky, hp + vec2<i32>(0, i32(params.half.y)),
+            vec4<f32>(bounced * (params.half.z / max(total, 1e-5)), 1.0));
+    }
 }
 
 // `cs_gi_filter`'s traced pixels, read once by its workgroup: the 8 x 8

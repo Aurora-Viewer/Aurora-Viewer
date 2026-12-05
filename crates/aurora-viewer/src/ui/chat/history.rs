@@ -604,6 +604,7 @@ impl HistoryUi {
             // the transcripts as they were said
             compact_automated: false,
             compact_notices: false,
+            usernames: true,
             menu: Some(menu),
             bubbles: None,
             previews: None,

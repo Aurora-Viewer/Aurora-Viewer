@@ -371,7 +371,9 @@ pub struct DrawRecord {
     /// x: the face's identity for the order-independent transparency
     /// ([`oit_tie`]: the object's full id and the face's index hashed, the
     /// same on every launch; the stochastic masks are seeded by it and the
-    /// triangle, oit_stochastic.rs). y, z, w: spare.
+    /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
+    /// shared by all its faces in the selection outline (zero is background).
+    /// z, w: spare.
     pub identity: [u32; 4],
 }
 
@@ -524,6 +526,59 @@ impl DrawCmd {
     pub fn with_bounds(mut self, center: Vec3, radius: f32) -> Self {
         self.bounds = center.extend(radius).to_array();
         self
+    }
+}
+
+/// One selected prim whose coverage must survive overlap with other prims.
+#[derive(Debug, Clone)]
+pub struct OutlinePrim {
+    /// Face commands in the enclosing `OutlinePrims::draws`.
+    pub draws: std::ops::Range<usize>,
+    /// Bounding sphere in world or HUD coordinates. A zero radius requires
+    /// the full viewport because the geometry has no reliable static bound.
+    pub bounds: [f32; 4],
+    pub root: bool,
+}
+
+/// Faces are contiguous per prim, with no allocation per selected object.
+#[derive(Debug, Default)]
+pub struct OutlinePrims {
+    pub prims: Vec<OutlinePrim>,
+    pub draws: Vec<DrawCmd>,
+}
+
+impl OutlinePrims {
+    pub fn push(&mut self, root: bool, bounds: [f32; 4], draws: impl IntoIterator<Item = DrawCmd>) {
+        let start = self.draws.len();
+        self.draws.extend(draws);
+        if self.draws.len() > start {
+            self.prims.push(OutlinePrim {
+                draws: start..self.draws.len(),
+                bounds,
+                root,
+            });
+        }
+    }
+
+    /// Join the lists from two independent scene workers.
+    pub fn append(&mut self, other: &mut Self) {
+        let offset = self.draws.len();
+        for prim in &mut other.prims {
+            prim.draws.start += offset;
+            prim.draws.end += offset;
+        }
+        self.draws.append(&mut other.draws);
+        self.prims.append(&mut other.prims);
+    }
+
+    pub fn clear(&mut self) {
+        self.prims.clear();
+        self.draws.clear();
+    }
+
+    fn copy_from(&mut self, src: &Self) {
+        self.prims.clone_from(&src.prims);
+        self.draws.clone_from(&src.draws);
     }
 }
 
@@ -791,11 +846,23 @@ pub struct DrawLists {
     pub debug_yellow: Vec<DrawCmd>,
     /// Parcel ownership and property lines, on existing terrain geometry.
     pub land_overlay: Vec<DrawCmd>,
-    /// Build tools: wireframe of the selected mesh / sculpted objects
-    /// (LLSelectMgr::renderOneSilhouette draws meshes as wireframes), root
-    /// in yellow, other prims of the linkset in blue.
+    /// Hide build highlights behind scene depth. Applies to world and HUD objects.
+    pub selection_occlusion: bool,
+    /// Detailed build selection, root in yellow and linked children in blue.
     pub select_root: Vec<DrawCmd>,
     pub select_child: Vec<DrawCmd>,
+    pub hud_select_root: Vec<DrawCmd>,
+    pub hud_select_child: Vec<DrawCmd>,
+    /// Build selection outlines. All faces of a prim share its record identity
+    /// and use the colour of its root or child role.
+    pub select_outline_root: Vec<DrawCmd>,
+    pub select_outline_child: Vec<DrawCmd>,
+    pub hud_select_outline_root: Vec<DrawCmd>,
+    pub hud_select_outline_child: Vec<DrawCmd>,
+    /// Independently outlined prims: every prim when showing through walls,
+    /// or prims with transparent faces when testing against scene depth.
+    pub select_outline_prims: OutlinePrims,
+    pub hud_select_outline_prims: OutlinePrims,
     /// Selected texture faces (LLPipeline::renderSelectedFaces).
     pub select_faces: Vec<DrawCmd>,
     pub hud_select_faces: Vec<DrawCmd>,
@@ -865,6 +932,22 @@ pub struct ImpostorSprite {
 }
 
 impl DrawLists {
+    /// Remove build object decorations from a photo while retaining HUD
+    /// attachments and the other lists used by photo tools.
+    pub(crate) fn clear_object_highlights(&mut self) {
+        self.selection_occlusion = false;
+        self.select_root.clear();
+        self.select_child.clear();
+        self.hud_select_root.clear();
+        self.hud_select_child.clear();
+        self.select_outline_root.clear();
+        self.select_outline_child.clear();
+        self.hud_select_outline_root.clear();
+        self.hud_select_outline_child.clear();
+        self.select_outline_prims.clear();
+        self.hud_select_outline_prims.clear();
+    }
+
     /// Remove viewer dressing while retaining geometry, particles and required vision restrictions.
     pub(crate) fn strip_viewer_overlays(&mut self) {
         self.hud_view = None;
@@ -879,8 +962,7 @@ impl DrawLists {
         self.debug_green.clear();
         self.debug_yellow.clear();
         self.land_overlay.clear();
-        self.select_root.clear();
-        self.select_child.clear();
+        self.clear_object_highlights();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -941,8 +1023,17 @@ impl DrawLists {
         self.debug_green.clone_from(&src.debug_green);
         self.debug_yellow.clone_from(&src.debug_yellow);
         self.land_overlay.clone_from(&src.land_overlay);
+        self.selection_occlusion = src.selection_occlusion;
         self.select_root.clone_from(&src.select_root);
         self.select_child.clone_from(&src.select_child);
+        self.hud_select_root.clone_from(&src.hud_select_root);
+        self.hud_select_child.clone_from(&src.hud_select_child);
+        self.select_outline_root.clone_from(&src.select_outline_root);
+        self.select_outline_child.clone_from(&src.select_outline_child);
+        self.hud_select_outline_root.clone_from(&src.hud_select_outline_root);
+        self.hud_select_outline_child.clone_from(&src.hud_select_outline_child);
+        self.select_outline_prims.copy_from(&src.select_outline_prims);
+        self.hud_select_outline_prims.copy_from(&src.hud_select_outline_prims);
         self.select_faces.clone_from(&src.select_faces);
         self.hud_select_faces.clone_from(&src.hud_select_faces);
         self.select_pattern.clone_from(&src.select_pattern);
@@ -1005,8 +1096,7 @@ impl DrawLists {
         self.debug_green.clear();
         self.debug_yellow.clear();
         self.land_overlay.clear();
-        self.select_root.clear();
-        self.select_child.clear();
+        self.clear_object_highlights();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -1349,11 +1439,9 @@ pub struct RtTuning {
     pub lamps: u32,
     /// The lamps' cost against their noise, for the ray tracing quality
     /// (rt_shadows.rs `LampQuality`; the defaults are its High, the
-    /// pass as it was before them): the lights a pixel weighs to draw the
-    /// one it traces, when more reach it (rt_lights.wgsl `candidates`, 1 to
-    /// 8), the neighbours whose samples it reuses (`neighbours`, 0 to 4),
-    /// and the denoiser's à-trous passes over their share (1 to 4).
-    pub lamp_candidates: u32,
+    /// pass as it was before them): the neighbours whose samples a pixel
+    /// reuses (rt_lights.wgsl `neighbours`, 0 to 4), and the denoiser's
+    /// à-trous passes over their share (1 to 4).
     pub lamp_reuse: u32,
     pub lamp_denoise: u32,
     /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
@@ -1386,7 +1474,6 @@ impl Default for RtTuning {
             sun_softness: 1.0,
             lamp_softness: 1.0,
             lamps: 64,
-            lamp_candidates: 8,
             lamp_reuse: 4,
             lamp_denoise: 4,
             projectors: true,
@@ -1672,6 +1759,8 @@ pub struct RenderSettings {
     pub dlss_model: DlssModel,
     /// The model Ray Reconstruction draws with, when it draws.
     pub dlss_rr_model: DlssRrModel,
+    /// Frame generation (frame_gen.rs): with TAA or FSR, on Vulkan.
+    pub fsr_fg: bool,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -1788,6 +1877,7 @@ impl Default for RenderSettings {
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
+            fsr_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
@@ -2048,10 +2138,11 @@ pub struct RainLook {
     /// it (unit), z the sine of the glow's height in the sky, w how bright
     /// (0: none).
     pub lightning: [f32; 4],
-    /// The aurora in the night sky (env.wgsl `aurora_sky`): x how bright
-    /// (0: none, 1 a strong display), y the way it stands (rad, clockwise
-    /// from north), z the height of its foot (0 on the horizon, 1 overhead),
-    /// w its colours (0 green, 1 green under violet, 2 green under red).
+    /// The aurora in the night sky (aurora_map.rs, env.wgsl `aurora_sky`): x
+    /// how bright (0: none, 1 a strong display), y the way it stands (rad,
+    /// clockwise from north), z the height of its foot (0 on the horizon, 1
+    /// overhead), w its colours (0 green, 1 green under violet, 2 green under
+    /// red, 3 the brand's teal under violet).
     pub aurora: [f32; 4],
     /// Feet set down this frame: x, y (m), the foot's heading (rad), its half
     /// length (m); the first `snow_stamp_count`.
@@ -2620,6 +2711,12 @@ pub struct RenderStats {
     /// GPU time of the contact shadows alone (ms), part of
     /// [`GpuElement::Effects`].
     pub gpu_contact: Option<f32>,
+    /// GPU time of the ray-traced passes (ms), part of
+    /// [`GpuElement::Effects`]: their depth layer, the levels' builds, the
+    /// traced shadows and lights and the indirect light; None while nothing
+    /// is traced (ray tracing off, or the Shadows switch off). The traced
+    /// reflections are not in it (drawn later, with the scene copy).
+    pub gpu_traced: Option<f32>,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,
@@ -2968,6 +3065,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parallel_outline_lists_rebase_each_prim_onto_its_faces() {
+        let mut left = OutlinePrims::default();
+        let mut right = OutlinePrims::default();
+        left.push(true, [1.0; 4], [cmd(1), cmd(2)]);
+        right.push(false, [0.0; 4], []);
+        right.push(false, [2.0; 4], [cmd(3)]);
+        right.push(true, [3.0; 4], [cmd(4), cmd(5)]);
+        left.append(&mut right);
+        assert!(right.prims.is_empty() && right.draws.is_empty());
+        assert_eq!(left.prims.len(), 3);
+        for (prim, (faces, root, bounds)) in left.prims.iter().zip([
+            (vec![1, 2], true, [1.0; 4]),
+            (vec![3], false, [2.0; 4]),
+            (vec![4, 5], true, [3.0; 4]),
+        ]) {
+            assert_eq!(left.draws[prim.draws.clone()].iter().map(|c| c.record).collect::<Vec<_>>(), faces);
+            assert_eq!((prim.root, prim.bounds), (root, bounds));
+        }
+    }
+
     /// The lists of a frame packet: a full copy of the scene's lists, which
     /// the main thread rebuilds for the next frame while the render thread
     /// still reads the copy.
@@ -2993,7 +3111,16 @@ mod tests {
         scene.blend_double_sided.extend([true, false, true]);
         scene.blend_depth = 1;
         scene.glow.push(cmd(4));
+        scene.selection_occlusion = true;
         scene.select_root.push(cmd(5));
+        scene.hud_select_root.push(cmd(38));
+        scene.hud_select_child.push(cmd(39));
+        scene.select_outline_root.push(cmd(32));
+        scene.select_outline_child.push(cmd(33));
+        scene.hud_select_outline_root.push(cmd(34));
+        scene.hud_select_outline_child.push(cmd(35));
+        scene.select_outline_prims.push(true, [1.0; 4], [cmd(36)]);
+        scene.hud_select_outline_prims.push(false, [2.0; 4], [cmd(37)]);
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -3046,9 +3173,19 @@ mod tests {
         assert_eq!(packet.blend_double_sided, [true, false, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
+        assert!(packet.selection_occlusion);
+        assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
         assert_eq!(packet.select_faces[0].record, 6);
+        assert_eq!(packet.select_outline_root[0].record, 32);
+        assert_eq!(packet.select_outline_child[0].record, 33);
+        assert_eq!(packet.hud_select_outline_root[0].record, 34);
+        assert_eq!(packet.hud_select_outline_child[0].record, 35);
+        assert!(packet.select_outline_prims.prims[0].root);
+        assert_eq!(packet.select_outline_prims.draws[0].record, 36);
+        assert!(!packet.hud_select_outline_prims.prims[0].root);
+        assert_eq!(packet.hud_select_outline_prims.draws[0].record, 37);
         assert_eq!(packet.hud_select_faces[0].record, 22);
         assert_eq!(packet.select_pattern[0].record, 30);
         assert_eq!(packet.hud_select_pattern[0].record, 31);
@@ -3058,6 +3195,11 @@ mod tests {
         // what the earlier frame held is gone, its memory is reused
         assert!(packet.opaque.is_empty());
         assert_eq!((packet.blend.as_ptr(), packet.blend.capacity()), (blend_memory, blend_room));
+        scene.clear_object_highlights();
+        assert!(scene.select_root.is_empty() && scene.hud_select_child.is_empty());
+        assert!(scene.select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.prims.is_empty());
+        assert_eq!(scene.hud_opaque[0].record, 20, "a photo may include HUD attachments");
+        assert_eq!(scene.select_faces[0].record, 6, "other photo tool masks are independent");
         // the scene builds the next frame: the packet does not follow
         scene.clear();
         scene.blend.push(cmd(1));
@@ -3073,6 +3215,11 @@ mod tests {
         assert_eq!(packet.creation_preview[0].record, 25);
         assert!(scene.hud_debug_blue.is_empty());
         assert!(scene.select_faces.is_empty());
+        assert!(!scene.selection_occlusion && scene.hud_select_root.is_empty() && scene.hud_select_child.is_empty());
+        assert!(scene.select_outline_root.is_empty() && scene.select_outline_child.is_empty());
+        assert!(scene.hud_select_outline_root.is_empty() && scene.hud_select_outline_child.is_empty());
+        assert!(scene.select_outline_prims.prims.is_empty() && scene.select_outline_prims.draws.is_empty());
+        assert!(scene.hud_select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.draws.is_empty());
         assert!(scene.hud_select_faces.is_empty());
         assert!(scene.select_pattern.is_empty());
         assert!(scene.hud_select_pattern.is_empty());

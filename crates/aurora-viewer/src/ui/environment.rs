@@ -1109,11 +1109,12 @@ pub(crate) fn compass_point(degrees: f32) -> String {
 }
 
 /// The names of the aurora's colours, in [`crate::weather::AuroraColours::ALL`] order.
-pub(crate) fn colour_names() -> [&'static str; 3] {
+pub(crate) fn colour_names() -> [&'static str; 4] {
     [
         aurora_i18n::tr!("ui-weather-northern-lights-green"),
         aurora_i18n::tr!("ui-weather-northern-lights-violet"),
         aurora_i18n::tr!("ui-weather-northern-lights-red"),
+        aurora_i18n::tr!("ui-weather-northern-lights-aurora"),
     ]
 }
 

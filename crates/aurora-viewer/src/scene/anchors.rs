@@ -351,6 +351,25 @@ pub fn anchored_or_moving(
     matrix_of: impl Fn(&Object, u8) -> Option<u32>,
     mover_of: impl Fn(usize, &Object) -> Option<u32>,
 ) -> Option<(AnchorRef, Vec3, Quat)> {
+    let (owner, slot, pos, rot) = local_to_anchor(world, idx, o)?;
+    let object = if owner == idx { o } else { world.objects.get(owner)? };
+    let matrix = if slot == MOVER {
+        mover_of(owner, object)?
+    } else {
+        matrix_of(object, slot)?
+    };
+    Some((
+        AnchorRef {
+            wearer: owner as u32,
+            slot,
+            matrix,
+        },
+        pos,
+        rot,
+    ))
+}
+
+fn local_to_anchor(world: &World, idx: usize, o: &Object) -> Option<(usize, u8, Vec3, Quat)> {
     if o.is_flexible() {
         return None;
     }
@@ -366,16 +385,7 @@ pub fn anchored_or_moving(
             if !can_move_itself(cur) {
                 return None;
             }
-            let matrix = mover_of(cur_idx, cur)?;
-            return Some((
-                AnchorRef {
-                    wearer: cur_idx as u32,
-                    slot: MOVER,
-                    matrix,
-                },
-                pos,
-                rot,
-            ));
+            return Some((cur_idx, MOVER, pos, rot));
         }
         let pidx = world.objects.parent_of(cur)?;
         let parent = world.objects.get(pidx)?;
@@ -392,25 +402,37 @@ pub fn anchored_or_moving(
                 return None;
             }
             let slot = anchor_slot(&world.avatar_lib, cur.attachment_point())?;
-            let matrix = matrix_of(parent, slot)?;
             if slot == 0 {
                 // the wearer's root, in the skeleton's space
                 pos += world.avatar_lib.pelvis;
             }
-            return Some((
-                AnchorRef {
-                    wearer: pidx as u32,
-                    slot,
-                    matrix,
-                },
-                pos,
-                rot,
-            ));
+            return Some((pidx, slot, pos, rot));
         }
         cur = parent;
         cur_idx = pidx;
     }
     None
+}
+
+/// The placement of a rigid prim for the edit tools. The GPU subtracts the
+/// eye from the anchor before applying the prim's local offset (eye_model).
+/// Keep that offset through projection, even for a millimetre move at 3 km.
+pub(crate) fn edit_transform(world: &World, idx: usize, now: Instant) -> Option<(glam::DVec3, Quat, bool)> {
+    let o = world.objects.get(idx)?;
+    if enabled()
+        && o.volume.sculpt.is_none()
+        && let Some((owner, slot, pos, rot)) = local_to_anchor(world, idx, o)
+        && slot != MOVER
+        && let Some(&point) = slot.checked_sub(1).and_then(|i| world.avatar_lib.anchor_points.get(i as usize))
+    {
+        let parent = world.objects.get(owner)?;
+        let (p, r, _) = Scene::object_transform(world, owner, now, 0)?;
+        let frame = attach_frame(world, parent, point);
+        let anchor = p + r * frame.pos;
+        let basis = r * frame.rot;
+        return Some((anchor.as_dvec3() + (basis * pos).as_dvec3(), basis * rot, false));
+    }
+    Scene::object_transform(world, idx, now, 0).map(|(p, r, hud)| (p.as_dvec3(), r, hud))
 }
 
 /// An object that moves by itself and the matrix it is written into.
@@ -645,6 +667,15 @@ impl Anchors {
     }
 }
 
+/// The slots of movers still to seed once those within `palettes` matrices
+/// were: a slot made in this frame is sized by the next `update_poses`.
+/// Forgotten, it kept what the GPU's buffer held there (after a relog, the
+/// snow of the avatar that had it before). Not a `skeleton`'s: its snow
+/// entry is written when it is sized.
+fn keep_unseeded(fresh: &mut Vec<usize>, palettes: usize, skeleton: impl Fn(usize) -> bool) {
+    fresh.retain(|&slot| (slot + 1) * PALETTE_JOINTS > palettes && !skeleton(slot));
+}
+
 impl Scene {
     /// Anchor matrix index of anchor `slot` of `wearer`, once its palette
     /// exists on the CPU side (a palette allocated in this frame is sized
@@ -672,11 +703,18 @@ impl Scene {
                     continue;
                 };
                 let (count, free, fresh) = (&mut self.palette_count, &mut self.palette_free, &mut self.palette_fresh);
+                let palettes = &mut self.palettes;
                 let matrix = self.anchors.take_mover_matrix(|| {
                     let slot = free.pop().unwrap_or_else(|| {
                         *count += 1;
                         *count - 1
                     });
+                    // (an avatar's before, perhaps: its snow would lie on
+                    // what moves for good, as only the skeletons' entries
+                    // are written each frame)
+                    if let Some(snow) = palettes.get_mut(slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW) {
+                        *snow = [[0.0; 4]; 4];
+                    }
                     fresh.push(slot as usize);
                     slot
                 });
@@ -861,7 +899,10 @@ impl Scene {
         }
         if !self.palette_fresh.is_empty() {
             renderer.seed_palette_slots(&self.palettes, &self.palette_fresh, PALETTE_JOINTS);
-            self.palette_fresh.clear();
+            let slots = &self.palette_slots;
+            keep_unseeded(&mut self.palette_fresh, self.palettes.len(), |slot| {
+                slots.values().any(|s| *s as usize == slot)
+            });
         }
         posed.clear();
         self.posed_slots = posed;
@@ -1410,6 +1451,57 @@ mod tests {
         assert!(!after.contains(&root));
         assert!(children.iter().all(|c| !after.contains(c)));
         assert_eq!(after.len(), before.len() - 1 - children.len());
+    }
+
+    /// A palette slot an avatar left is taken for movers with no snow in
+    /// it: they read the slot's snow entry as what is worn does, and the
+    /// snow of the avatar before stayed on what moves (a boat turned white
+    /// the moment it went physical, the weather off).
+    #[test]
+    fn a_mover_takes_no_snow_from_the_avatar_before_it() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        for ev in crate::demo::events() {
+            world.apply(ev);
+        }
+        let idx = (0..world.objects.slots.len())
+            .find(|&i| {
+                world
+                    .objects
+                    .get(i)
+                    .is_some_and(|o| o.parent_id == 0 && !o.is_avatar() && !o.is_flexible())
+            })
+            .expect("a prim");
+        world.objects.get_mut(idx).expect("prim").velocity = Vec3::X;
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        scene.gpu.resize_with(idx + 1, Default::default);
+        scene.sets.own_moving.insert(idx);
+        // the slot of an avatar snowed on, gone since
+        let entry = super::super::anim::AVATAR_SNOW;
+        scene.palette_count = 1;
+        scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        scene.palettes[entry] = super::super::avatar_snow::palette_entry(1.0);
+        assert_eq!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
+        scene.palette_free.push(0);
+
+        scene.update_movers(&world, Instant::now(), &mut Vec::new());
+        let matrix = scene.anchors.movers.get(&(idx as u32)).expect("a mover").matrix as usize;
+        assert!(matrix < PALETTE_JOINTS, "the mover takes the freed slot");
+        // (uploaded whole this frame, the entry with it)
+        assert_eq!(scene.palette_fresh, [0]);
+        assert_ne!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
+    }
+
+    /// A slot of movers the palettes do not hold yet waits for its seed, and
+    /// goes once they do; a skeleton's does not wait.
+    #[test]
+    fn a_mover_slot_made_this_frame_is_seeded_once_it_is_sized() {
+        let mut fresh = vec![0, 2, 1, 3];
+        let skeleton = |slot| slot == 3;
+        keep_unseeded(&mut fresh, 2 * PALETTE_JOINTS, skeleton);
+        assert_eq!(fresh, [2]);
+        keep_unseeded(&mut fresh, 4 * PALETTE_JOINTS, skeleton);
+        assert!(fresh.is_empty());
     }
 
     /// An object that moves by itself, on the ground or worn, and what is

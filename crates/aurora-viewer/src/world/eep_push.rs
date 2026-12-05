@@ -87,8 +87,10 @@ impl PushLayer {
         out
     }
 
-    /// Experiences that pushed something, or wait for their asset.
-    #[cfg(test)]
+    /// Experiences that pushed something, or wait for their asset: what the
+    /// parcel check asks about (mActiveExperiences). Firestorm leaves out the
+    /// waiting ones, so an environment whose asset arrives after the agent
+    /// left its parcel stays there; here the parcel check drops it.
     pub fn experiences(&self) -> Vec<Uuid> {
         let mut out: Vec<Uuid> = self
             .day
