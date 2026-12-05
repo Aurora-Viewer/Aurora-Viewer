@@ -512,8 +512,9 @@ pub enum Fallback {
     /// An interface of the Interfaces block, by its key
     /// (`drawers::INTERFACE_PREFIX`), applied as its click does.
     Interface(String),
-    /// An inventory item's button (`items`), which does what its click does.
-    Item(super::items::Kind),
+    /// An inventory item's button (`items`), by its command, which does
+    /// what its click does.
+    Item(String),
 }
 
 pub fn fallback(ctx: &egui::Context, settings: &mut ToolbarSettings) -> Fallback {
@@ -564,7 +565,7 @@ fn fallback_one(ctx: &egui::Context, settings: &mut ToolbarSettings, key: String
         return Fallback::Interface(interface.to_owned());
     }
     if super::items::is_item(&key) {
-        return super::items::target(&key).map_or(Fallback::None, Fallback::Item);
+        return Fallback::Item(key);
     }
     super::commands::request(ctx, &key);
     ctx.request_repaint();

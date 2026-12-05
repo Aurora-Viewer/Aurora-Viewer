@@ -974,6 +974,10 @@ pub struct App {
     up_since: Option<Instant>,
     /// Last vertical control flags sent (diagnostic log).
     last_vertical_flags: u32,
+    /// The controls last sent asked to crouch (the down key without
+    /// flying): read and cleared once a frame by `update_hover_height`, so a
+    /// frame that sends no controls is no crouch.
+    crouch_sent: bool,
     last_render: RenderStats,
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
@@ -1927,6 +1931,15 @@ fn wanted_opacity(settings: &Settings) -> ui::surface_opacity::Opacity {
     opacity
 }
 
+/// The title bar buttons the windows draw with: the settings' choices,
+/// under `AURORA_TITLE_BUTTONS` in a demo (never saved).
+fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::TitleButtons {
+    if std::env::var_os("AURORA_DEMO").is_some() {
+        return ui::widgets::title_buttons::demo_override(&settings.title_buttons);
+    }
+    settings.title_buttons.clone()
+}
+
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
@@ -2226,6 +2239,7 @@ impl App {
         crate::disable_glass::set(wanted_disable_glass(&settings));
         crate::interface_colors::set(wanted_interface_colors(&settings));
         ui::surface_opacity::set(wanted_opacity(&settings));
+        ui::widgets::title_buttons::publish(&wanted_title_buttons(&settings));
         let skin = Skin::load(&egui_ctx, "aurora", text_scale(&settings));
         apply_chat_text_scale(&egui_ctx, &settings);
         crate::crash::update(&skin.theme, &settings);
@@ -2479,6 +2493,7 @@ impl App {
             lr_since: None,
             up_since: None,
             last_vertical_flags: 0,
+            crouch_sent: false,
             last_render: RenderStats::default(),
             empty_lists: DrawLists::default(),
             quit_at: None,
@@ -10503,10 +10518,7 @@ impl App {
         let gamepad = self.joystick.motion.gamepad && self.joystick.motion.moving();
         if self.camera.free().is_some() {
             // the photo's free camera takes the movement keys: the avatar
-            // stays where it is (no walk, turn, jump or flight start).
-            // The viewfinder pad must be applied here: this path returns
-            // before `viewfinder_pad`, so Look / Glide / Forward were ignored.
-            self.apply_viewfinder_free_pad();
+            // stays where it is (no walk, turn, jump or flight start)
             self.photo_free_move(&i, dt);
             self.input = MoveInput::default();
             self.fb_since = None;
@@ -12015,6 +12027,26 @@ impl App {
             self.settings.mark_unnamed_objects || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.spoof));
         // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
         self.world.chat_hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
+        // the title bars' right-click menus: their choices of buttons, saved
+        // and drawn from this frame on, and the Preferences section asked
+        let edits = ui::widgets::title_buttons::take_edits();
+        if !edits.is_empty() {
+            // (over a demo's AURORA_TITLE_BUTTONS too, which stays for the
+            // run: the click shows at once)
+            let mut drawn = ui::widgets::title_buttons::current();
+            for edit in edits {
+                self.settings.title_buttons.apply(edit.clone());
+                drawn.apply(edit);
+            }
+            // (the kinds' names, for Preferences after a restart)
+            self.settings.title_buttons.name_kinds(&ui::widgets::title_buttons::seen());
+            self.settings.save();
+            ui::widgets::title_buttons::publish(&drawn);
+        }
+        if ui::widgets::title_buttons::take_preferences_asked() {
+            ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+            self.options_ui.open_title_bars();
+        }
         self.world.inventory_offers.auto_accept = self.settings.auto_accept_inventory;
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
@@ -12694,6 +12726,7 @@ impl App {
             }
             // diagnostic: vertical controls sent to the simulator
             let vertical = c.control_flags & (control::UP_POS | control::UP_NEG | control::FLY);
+            self.crouch_sent = vertical & control::UP_NEG != 0 && vertical & control::FLY == 0;
             if vertical != self.last_vertical_flags {
                 log::info!(
                     "controls: up {} down {} fly {} (z {:.2})",
@@ -12723,6 +12756,7 @@ impl App {
         self.update_radar();
         self.update_bridge();
         self.update_rlva_selftest();
+        self.shader_reload_notice();
         self.update_region_restart();
         if self.demo && self.frame_count == 350 && std::env::var("AURORA_DEMO_IK_EDIT").is_ok_and(|m| !m.starts_with("poser")) {
             {
@@ -15026,6 +15060,7 @@ impl App {
             }
             self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
+            ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
             ui::colors::set(&self.settings.colors);
@@ -17888,10 +17923,6 @@ impl App {
         if self.appearance_ui.json.has_confirmation() {
             ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
         }
-        // an inventory item the bars refuse was let go on them
-        if self.toolbar_ui.take_item_refused() {
-            self.toolbar_item_refused();
-        }
         match a.bar {
             BarAction::ImportStreamList => self.import_stream_list(),
             BarAction::ExportStreamList => self.export_stream_list(),
@@ -18034,7 +18065,7 @@ impl App {
                     false,
                 );
             }
-            BarAction::InventoryItem(item) => self.toolbar_item_clicked(item),
+            BarAction::InventoryItem(command) => self.toolbar_item_clicked(&command),
             BarAction::TeleportPlace { region, handle, position } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),
@@ -22848,6 +22879,7 @@ impl App {
                         camera: &mut self.settings.camera.hover_affects_camera,
                         automatic: &mut self.settings.auto_hover_height,
                         offset: &mut self.settings.auto_hover_offset,
+                        crouch_glide: &mut self.settings.crouch_hover_glide,
                         automatic_base,
                         neutral_pose_test: &mut self.scene.neutral_pose_test,
                     },

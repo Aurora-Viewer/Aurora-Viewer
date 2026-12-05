@@ -567,10 +567,12 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("swapchain_10s", "Swapchain recreations in 10 s (up to a GPU loss)"),
     ("window_state", "Window state"),
     ("effects", "Effects on (graphics switches)"),
+    ("options", "Graphics options (switches on, levels; fractions in hundredths)"),
     ("gpu_ms", "Last GPU frame time (ms)"),
     ("gpu_peak_ms", "Longest GPU frame in 10 s (ms, up to a GPU loss)"),
     ("gpu_peak_pass", "Heaviest pass of that frame"),
     ("gpu_peak_ao_contact", "Ambient occlusion / contact shadows of that frame (ms)"),
+    ("gpu_peak_traced", "Ray-traced passes of that frame, reflections aside (ms)"),
     ("gpu_last_pass", "Heaviest pass of the last frame"),
     ("uploads", "Texture uploads since the previous note (count / MB)"),
     ("upload_peak_mb", "Largest upload of one frame (MB)"),
@@ -722,18 +724,83 @@ fn repeated_count(line: &str) -> Option<(usize, &str)> {
 /// message names one, else the operation that failed, else `other`.
 fn wgpu_error_name(error: &WgpuError<'_>) -> String {
     let out_of_memory = error.lines.first().is_some_and(|line| line.starts_with("Out of Memory"));
-    let operation = error
-        .lines
-        .iter()
-        .skip(1)
-        .find_map(|line| line.trim_start().strip_prefix("In "))
-        .and_then(gpu_operation);
+    let operation = error_operation(&error.lines[1..]);
     match (out_of_memory, operation) {
         (true, Some(operation)) => format!("out-of-memory in {operation}"),
         (true, None) => "out-of-memory".to_owned(),
-        (false, Some(operation)) => operation.to_owned(),
+        (false, Some(operation)) => operation,
         (false, None) => "other".to_owned(),
     }
+}
+
+/// The operation an error's message names, from its first `In …` line.
+/// `CommandEncoder::finish` and `Queue::submit` also name the kind of object
+/// they could not use when the message says so (`Queue::submit: invalid
+/// Texture`): a command buffer that recorded an invalid object is refused at
+/// both (#5550, #5659), and only the object's kind tells which part of the
+/// viewer recorded it. The other operations are refused for the object they
+/// were given, which their name already says. The label stays out, as free
+/// text.
+fn error_operation(lines: &[&str]) -> Option<String> {
+    let operation = lines
+        .iter()
+        .find_map(|line| line.trim_start().strip_prefix("In "))
+        .and_then(gpu_operation)?;
+    let object = ["CommandEncoder::finish", "Queue::submit"]
+        .contains(&operation)
+        .then(|| lines.iter().find_map(|line| unusable_object(line)))
+        .flatten();
+    Some(match object {
+        Some(object) => format!("{operation}: {object}"),
+        None => operation.to_owned(),
+    })
+}
+
+/// `invalid Texture` from wgpu's `Texture with '…' label is invalid`, and
+/// `destroyed Buffer` from `Buffer with '…' label has been destroyed`
+/// (wgpu-core resource.rs, `InvalidResourceError`, `DestroyedResourceError`,
+/// `ResourceErrorIdent`): the kind of object, one of wgpu's own type names,
+/// never its label.
+fn unusable_object(line: &str) -> Option<String> {
+    // wgpu-core's `ResourceType::TYPE` names: those of `impl_resource_type!`,
+    // and `Surface` (instance.rs)
+    const KINDS: [&str; 26] = [
+        "Adapter",
+        "BindGroup",
+        "BindGroupLayout",
+        "Blas",
+        "Buffer",
+        "CommandBuffer",
+        "CommandEncoder",
+        "ComputePass",
+        "ComputePipeline",
+        "Device",
+        "ExternalTexture",
+        "PipelineCache",
+        "PipelineLayout",
+        "QuerySet",
+        "Queue",
+        "RenderBundle",
+        "RenderBundleEncoder",
+        "RenderPass",
+        "RenderPipeline",
+        "Sampler",
+        "ShaderModule",
+        "StagingBuffer",
+        "Surface",
+        "Texture",
+        "TextureView",
+        "Tlas",
+    ];
+    let (kind, rest) = line.trim().split_once(" with '")?;
+    let state = if rest.ends_with("' label is invalid") {
+        "invalid"
+    } else if rest.ends_with("' label has been destroyed") {
+        "destroyed"
+    } else {
+        return None;
+    };
+    KINDS.contains(&kind).then(|| format!("{state} {kind}"))
 }
 
 /// The part of the log's head its tail does not hold too. A log shorter
@@ -783,10 +850,8 @@ fn gpu_error_ring(log: &str, loss_unix: Option<u64>) -> Vec<String> {
                 (Ok(at), Some(end)) => format!("{}s before session end", end.signed_duration_since(at).num_seconds().max(0)),
                 _ => "age unavailable".into(),
             };
-            let operation = body
-                .lines()
-                .find_map(|line| line.trim_start().strip_prefix("In ").and_then(gpu_operation))
-                .unwrap_or("other");
+            let lines: Vec<_> = body.lines().collect();
+            let operation = error_operation(&lines).unwrap_or_else(|| "other".to_owned());
             format!("time={at} operation={operation} count={count} age={age}\n{body}")
         })
         .collect()
@@ -817,7 +882,8 @@ fn log_header(line: &str) -> bool {
 
 /// `Queue::write_buffer` from wgpu's `Queue::write_buffer, label = '…'`
 /// (wgpu-core error.rs, `ContextError`): an object wgpu names and a method's
-/// name, nothing else.
+/// name, nothing else. wgpu calls `CommandEncoder::finish` `a
+/// CommandEncoder` (wgpu backend wgpu_core.rs, `command_encoder_finish`).
 fn gpu_operation(text: &str) -> Option<&str> {
     const OBJECTS: [&str; 13] = [
         "Blas",
@@ -835,6 +901,9 @@ fn gpu_operation(text: &str) -> Option<&str> {
         "Texture",
     ];
     let operation = text.split(',').next()?.trim_end();
+    if operation == "a CommandEncoder" {
+        return Some("CommandEncoder::finish");
+    }
     let (object, method) = operation.split_once("::")?;
     (operation.len() <= 64
         && OBJECTS.contains(&object)
@@ -845,9 +914,10 @@ fn gpu_operation(text: &str) -> Option<&str> {
 
 /// A state value as the watchdog writes it: a number (a `-` before it for
 /// a headroom gone negative), numbers joined by `/` or `x`, a list of the
-/// effect words, or one of the fixed names; anything else is not published.
+/// effect words or of the option words, or one of the fixed names; anything
+/// else is not published.
 pub(crate) fn state_value(value: &str) -> Option<String> {
-    use super::watchdog::{EFFECT_WORDS, WINDOW_STATES};
+    use super::watchdog::{EFFECT_WORDS, OPTION_WORDS, WINDOW_STATES};
     let names = [
         "yes",
         "no",
@@ -882,13 +952,18 @@ pub(crate) fn state_value(value: &str) -> Option<String> {
         let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
         EFFECT_WORDS.contains(&word) && token.len() <= 24
     };
+    let option = |token: &str| {
+        let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
+        OPTION_WORDS.contains(&word) && token.len() <= 32
+    };
     let ok = names.contains(&value)
         || screens.contains(&value)
         || passes.contains(&value)
         || WINDOW_STATES.contains(&value)
         || numeric(value)
         || (value.contains(['/', 'x']) && value.split(['/', 'x']).count() <= 3 && value.split(['/', 'x']).all(numeric))
-        || (value.len() <= 400 && value.split(',').all(effect));
+        || (value.len() <= 400 && value.split(',').all(effect))
+        || (value.len() <= 2000 && value.split(',').all(option));
     ok.then(|| value.to_owned())
 }
 
@@ -2245,6 +2320,35 @@ mod tests {
         // the private file counts the same
         let ring = gpu_error_ring(&log, None);
         assert!(ring.iter().all(|entry| entry.contains(" count=7 ")), "{ring:?}");
+    }
+
+    /// A command buffer that recorded an invalid object, as wgpu 30 reports it
+    /// on a device (an invalid texture copied from, an invalid bind group set
+    /// in a pass, a destroyed buffer copied from): once at the encoder's
+    /// finish, `In a CommandEncoder`, and once at the submit (#5550, #5659).
+    #[test]
+    fn a_refused_command_buffer_names_the_kind_of_object_never_its_label() {
+        let e = WGPU_ERROR;
+        let log = format!(
+            "{e}Validation Error\n\nCaused by:\n  In a CommandEncoder, label = 'Private Place'\n    Texture with 'Private Place' label is invalid\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    Texture with 'Private Place' label is invalid\n (repeated 41 times in the last 10 s)\n\
+             {e}Validation Error\n\nCaused by:\n  In a CommandEncoder\n    In a set_bind_group command\n      BindGroup with 'Private Place' label is invalid\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    In a set_bind_group command\n      BindGroup with 'Private Place' label is invalid\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    Buffer with 'Private Place' label has been destroyed\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    Private with 'Private Place' label is invalid\n\n"
+        );
+        assert_eq!(
+            gpu_errors_in(&log, "").as_deref(),
+            Some(
+                "CommandEncoder::finish: invalid Texture (x1), Queue::submit: invalid Texture (x41), \
+                 CommandEncoder::finish: invalid BindGroup (x1), Queue::submit: invalid BindGroup (x1), \
+                 Queue::submit: destroyed Buffer (x1), Queue::submit (x1)"
+            )
+        );
+        // the private file names them the same, its message keeps the label
+        let ring = gpu_error_ring(&log, None);
+        assert!(ring[0].contains(" operation=CommandEncoder::finish: invalid Texture "), "{ring:?}");
+        assert!(ring[0].contains("'Private Place'"), "{ring:?}");
     }
 
     #[test]
