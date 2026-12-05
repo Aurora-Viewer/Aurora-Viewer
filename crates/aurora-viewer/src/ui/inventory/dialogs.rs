@@ -61,8 +61,8 @@ pub(super) fn show(
     let mut done = false;
     let title = match &dialog {
         EditDialog::Properties(..) => aurora_i18n::tr!("ui-inventory-dialogs-object-properties"),
-        EditDialog::Delete(_, true, _) => aurora_i18n::tr!("ui-inventory-dialogs-purge-selection"),
-        EditDialog::Delete(_, false, _) => aurora_i18n::tr!("ui-inventory-dialogs-delete-selection"),
+        EditDialog::Delete { purge: true, .. } => aurora_i18n::tr!("ui-inventory-dialogs-purge-selection"),
+        EditDialog::Delete { purge: false, .. } => aurora_i18n::tr!("ui-inventory-dialogs-delete-selection"),
         EditDialog::DetachDelete(_) => aurora_i18n::tr!("ui-inventory-dialogs-detach-and-delete"),
         EditDialog::Empty(_) => aurora_i18n::tr!("common-empty-trash"),
         EditDialog::Ungroup(_) => aurora_i18n::tr!("ui-inventory-dialogs-ungroup-folder"),
@@ -76,7 +76,10 @@ pub(super) fn show(
         dialog,
         EditDialog::Discard(_) | EditDialog::CopyEmbedded(..) | EditDialog::SaveEmbedded(_)
     );
-    let confirmation = matches!(dialog, EditDialog::Delete(..) | EditDialog::DetachDelete(_) | EditDialog::Empty(_));
+    let confirmation = matches!(
+        dialog,
+        EditDialog::Delete { .. } | EditDialog::DetachDelete(_) | EditDialog::Empty(_)
+    );
     let window_id = format!(
         "inventory_{}_{}",
         if properties {
@@ -191,7 +194,7 @@ pub(super) fn show(
             }
             // windows of their own (`share`, `replace_links::show`)
             EditDialog::Share(..) | EditDialog::ReplaceLinks(..) => done = true,
-            EditDialog::Delete(ids, purge, from_places) => {
+            EditDialog::Delete { ids, purge, from_places } => {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(if ids.len() == 1 {
@@ -393,7 +396,7 @@ pub(super) fn show(
     }
     if open && !done {
         st.dialog = Some(dialog);
-    } else if matches!(dialog, EditDialog::Delete(..)) {
+    } else if matches!(dialog, EditDialog::Delete { .. }) {
         st.delete_dont_ask = false;
     }
 }
@@ -2358,7 +2361,11 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], false, false)),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100)],
+                purge: false,
+                from_places: false,
+            }),
             delete_dont_ask: true,
             ..Default::default()
         };
@@ -2404,11 +2411,11 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(
-                vec![Uuid::from_u128(8100), Uuid::from_u128(8109), Uuid::from_u128(8110)],
-                false,
-                false,
-            )),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100), Uuid::from_u128(8109), Uuid::from_u128(8110)],
+                purge: false,
+                from_places: false,
+            }),
             ..Default::default()
         };
         let mut output = None;
@@ -2559,7 +2566,11 @@ mod tests {
                 dialog: Some(if empty {
                     EditDialog::Empty(trash)
                 } else {
-                    EditDialog::Delete(vec![Uuid::from_u128(8100)], false, false)
+                    EditDialog::Delete {
+                        ids: vec![Uuid::from_u128(8100)],
+                        purge: false,
+                        from_places: false,
+                    }
                 }),
                 pending: Some(Uuid::from_u128(1)),
                 ..Default::default()
@@ -2617,7 +2628,11 @@ mod tests {
                 if empty {
                     EditDialog::Empty(trash)
                 } else {
-                    EditDialog::Delete(vec![Uuid::from_u128(8100), Uuid::from_u128(8109)], false, false)
+                    EditDialog::Delete {
+                        ids: vec![Uuid::from_u128(8100), Uuid::from_u128(8109)],
+                        purge: false,
+                        from_places: false,
+                    }
                 }
             };
             let name = if empty { "Empty Trash" } else { "Delete" };
@@ -2712,8 +2727,10 @@ mod tests {
 
                 if confirm_delete {
                     assert!(actions.is_empty());
-                    assert!(matches!(&st.dialog, Some(EditDialog::Delete(ids, false, origin))
-                        if ids == &[deleted] && *origin == from_places));
+                    assert!(
+                        matches!(&st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: origin })
+                        if ids == &[deleted] && *origin == from_places)
+                    );
 
                     for _ in 0..3 {
                         assert!(confirmation_pass(&ctx, &inv, &mut st, Vec::new()).is_empty());
@@ -2761,7 +2778,11 @@ mod tests {
             }
             let ctx = egui::Context::default();
             let mut st = InventoryUi {
-                dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], purge, false)),
+                dialog: Some(EditDialog::Delete {
+                    ids: vec![Uuid::from_u128(8100)],
+                    purge,
+                    from_places: false,
+                }),
                 ..Default::default()
             };
             for _ in 0..3 {
@@ -2788,7 +2809,11 @@ mod tests {
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let ctx = egui::Context::default();
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], false, false)),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100)],
+                purge: false,
+                from_places: false,
+            }),
             ..Default::default()
         };
         for _ in 0..3 {

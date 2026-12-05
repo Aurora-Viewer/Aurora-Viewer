@@ -4017,6 +4017,9 @@ paste target is the selected folder or the selected landmark's parent;
 Favorites accepts landmarks, not folders or other assets. Folder editing is
 limited to Landmarks. The focused list keeps its editing keys; a captured rename
 target is checked again on submission. Delete never purges from Places.
+`Facts::permissions_only` builds the common world permission snapshot once per
+frame on demand for the Legacy controls; `Facts::from_world` uses the same
+constructor and adds presentation data for Inventory and fresh execution checks.
 
 ## Life of a frame
 

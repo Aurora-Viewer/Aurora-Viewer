@@ -350,7 +350,7 @@ fn confirm_or_run_with_origin(
     // Permanent deletion is offered only when every selected entry is there.
     let purge = ids.iter().all(|id| rules::in_type(inv, *id, TRASH));
     if purge || prefs.confirm_delete {
-        st.dialog = Some(EditDialog::Delete(ids, purge, from_places));
+        st.dialog = Some(EditDialog::Delete { ids, purge, from_places });
         return;
     }
     match plan(inv, &ids, false, prefs, facts) {
@@ -399,7 +399,11 @@ pub(crate) fn request_from_window(
     }
     // asked for, or nothing could run without it (a protected folder, another
     // change under way): the confirmation, which states the reason
-    st.dialog = Some(EditDialog::Delete(ids, false, false));
+    st.dialog = Some(EditDialog::Delete {
+        ids,
+        purge: false,
+        from_places: false,
+    });
     true
 }
 
@@ -1089,7 +1093,7 @@ mod tests {
         let mut actions = Vec::new();
         request(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(!matches!(st.dialog, Some(EditDialog::DetachDelete(_))));
-        assert!(matches!(st.dialog, Some(EditDialog::Delete(..))) || !actions.is_empty());
+        assert!(matches!(st.dialog, Some(EditDialog::Delete { .. })) || !actions.is_empty());
     }
 
     /// An outfit change under way: nothing is offered, and the worn
@@ -1253,7 +1257,14 @@ mod tests {
         let mut actions = Vec::new();
         request(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(
-            matches!(st.dialog, Some(EditDialog::Delete(_, true, false))),
+            matches!(
+                st.dialog,
+                Some(EditDialog::Delete {
+                    purge: true,
+                    from_places: false,
+                    ..
+                })
+            ),
             "Purge, not Detach and Delete"
         );
     }

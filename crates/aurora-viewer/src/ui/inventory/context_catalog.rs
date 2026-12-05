@@ -1363,7 +1363,11 @@ pub(super) fn execute(
         Command::Delete(ids, purge) => {
             if purge {
                 // Permanent delete always asks (PurgeSelectedItems has no ignore).
-                st.dialog = Some(EditDialog::Delete(ids, true, false));
+                st.dialog = Some(EditDialog::Delete {
+                    ids,
+                    purge: true,
+                    from_places: false,
+                });
             } else {
                 super::delete::confirm_or_run(inv, st, prefs, facts, actions, ids);
             }

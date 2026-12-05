@@ -2170,6 +2170,8 @@ mod tests {
         assert!(!enabled(&inv, &state, folder, InventoryCommand::Delete));
         assert!(enabled(&inv, &state, folder, InventoryCommand::Rename));
         assert!(enabled(&inv, &state, favorite, InventoryCommand::Delete));
+        state.clipboard = vec![id(500), id(501)];
+        assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
         state.clipboard = vec![id(501)];
         assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
         state.clipboard = vec![id(21)];
@@ -2180,6 +2182,201 @@ mod tests {
         assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
         state.pending = Some(id(999));
         assert!(!enabled(&inv, &state, favorite, InventoryCommand::Delete));
+    }
+
+    fn legacy_inventory_world() -> World {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.inventory = legacy_inventory_fixture();
+        world.inventory.owner = world.agent_id;
+        world.active_gestures.clear();
+        world
+    }
+
+    // Check the menu and the actual command, including commands like Cut
+    // that change the clipboard rather than returning an inventory action.
+    fn assert_legacy_inventory_permission(world: &World, sel: Sel, command: InventoryCommand, clipboard: Option<Uuid>, allowed: bool) {
+        use crate::ui::inventory::{Facts, InvAction, InventoryPreferences, InventoryUi};
+        let inv = &world.inventory;
+        let target = InventoryTarget::new(TAB_LANDMARKS, Some(sel)).unwrap();
+        let prefs = InventoryPreferences {
+            confirm_delete: false,
+            ..Default::default()
+        };
+        let mut state = InventoryUi::default();
+        if let Some(id) = clipboard {
+            state.clipboard = vec![id];
+            state.cut = true;
+        }
+        let light = Facts::permissions_only(world, false);
+        let full = Facts::from_world(world, false);
+        for facts in [&light, &full] {
+            let env = InventoryEnv {
+                state: &state,
+                prefs: &prefs,
+                facts: &|| facts,
+            };
+            assert_eq!(env.enabled(inv, target, command), allowed, "{sel:?} {command:?}");
+        }
+        let ctx = egui::Context::default();
+        let mut action = Some(match command {
+            InventoryCommand::Cut => InventoryAction::Cut,
+            InventoryCommand::Paste => InventoryAction::Paste(None),
+            InventoryCommand::Delete => InventoryAction::Delete,
+            _ => unreachable!("only Cut, Paste and Delete are checked here"),
+        });
+        let mut actions = Vec::new();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {
+            if let Some(action) = action.take() {
+                actions = legacy_inventory::execute(&ctx, inv, &mut state, &prefs, &full, InventoryRequest { target, action });
+            }
+        }));
+        assert!(state.dialog.is_none());
+        if !allowed {
+            assert!(actions.is_empty(), "a disabled command must not mutate inventory");
+            assert_eq!(state.clipboard, clipboard.into_iter().collect::<Vec<_>>());
+            assert_eq!(state.cut, clipboard.is_some());
+            assert!(!state.consume_clipboard);
+        } else {
+            match command {
+                InventoryCommand::Cut => {
+                    assert!(actions.is_empty());
+                    assert_eq!(state.clipboard, [target.id(inv).unwrap()]);
+                    assert!(state.cut);
+                }
+                InventoryCommand::Paste => {
+                    assert!(matches!(actions.as_slice(), [InvAction::Edit(change)] if change.move_only()));
+                    assert!(state.consume_clipboard);
+                }
+                InventoryCommand::Delete => {
+                    assert!(matches!(actions.as_slice(), [InvAction::Delete(request)] if request.change.move_only()));
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_inventory_world_permissions_keep_worn_objects_and_active_gestures() {
+        use crate::ui::inventory::Facts;
+        let mut world = legacy_inventory_world();
+        let id = Uuid::from_u128;
+        // Separate folders isolate the two reasons Delete must be disabled.
+        let mut object = landmark(502, 20, "Worn object", 0);
+        object.asset_type = 6;
+        object.inv_type = 6;
+        let mut gesture = landmark(503, 21, "Active gesture", 0);
+        gesture.asset_type = 21;
+        gesture.inv_type = 20;
+        for item in [object, gesture] {
+            let parent = item.parent;
+            let item_id = item.id;
+            world.inventory.items.insert(item_id, item);
+            world.inventory.folders.get_mut(&parent).unwrap().items.push(item_id);
+        }
+        world.inventory.generation += 1;
+        let worn_folder = Sel::Folder(id(20));
+        let gesture_folder = Sel::Folder(id(21));
+        assert_legacy_inventory_permission(&world, worn_folder, InventoryCommand::Delete, None, true);
+        assert_legacy_inventory_permission(&world, gesture_folder, InventoryCommand::Delete, None, true);
+
+        let attachment = crate::demo::outfit_attachment(&aurora_net::AttachRequest {
+            item_id: id(502),
+            owner_id: world.agent_id,
+            point: 5,
+            add: true,
+            flags: 5,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0,
+            name: "Worn object".into(),
+            desc: String::new(),
+        });
+        world.objects.upsert(world.main_region.unwrap(), attachment);
+        world.active_gestures.insert(id(503));
+        world.god_level = 200;
+        let light = Facts::permissions_only(&world, true);
+        let full = Facts::from_world(&world, true);
+        assert_eq!(light.agent, world.agent_id);
+        assert!(!light.agent.is_nil());
+        assert!(light.god && full.god && light.appearance_busy && full.appearance_busy);
+        assert_eq!(light.god_level, 200);
+        assert_eq!(light.god_level, full.god_level);
+        assert_eq!(light.agent, full.agent);
+        assert!(light.worn.contains(&id(502)));
+        assert!(light.active_gestures.contains(&id(503)));
+        assert_eq!(light.worn, full.worn);
+        assert_eq!(light.active_gestures, full.active_gestures);
+        assert_eq!(full.worn, full.worn_labels.keys().copied().collect::<HashSet<_>>());
+        assert!(light.worn_labels.is_empty() && light.worn_at.is_empty() && light.points.is_empty());
+        assert_legacy_inventory_permission(&world, worn_folder, InventoryCommand::Delete, None, false);
+        assert_legacy_inventory_permission(&world, gesture_folder, InventoryCommand::Delete, None, false);
+        assert_legacy_inventory_permission(&world, Sel::Item(id(100)), InventoryCommand::Delete, None, true);
+        world.active_gestures.remove(&id(503));
+        assert_legacy_inventory_permission(&world, gesture_folder, InventoryCommand::Delete, None, true);
+    }
+
+    #[test]
+    fn legacy_inventory_world_permissions_recheck_rlva_locked_cut_and_paste() {
+        use crate::ui::inventory::Facts;
+        let mut world = legacy_inventory_world();
+        let id = Uuid::from_u128;
+        // A real #RLV folder lock on a landmark supplied by Inventory.
+        // The ordinary Landmarks tree is outside #RLV.
+        world.inventory.folders.insert(
+            id(60),
+            crate::world::inventory::Folder {
+                info: folder(60, 1, "#RLV", -1),
+                children: vec![id(50)],
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let root = world.inventory.folders.get_mut(&id(1)).unwrap();
+        root.children.retain(|child| *child != id(50));
+        root.children.push(id(60));
+        world.inventory.folders.get_mut(&id(50)).unwrap().info.parent = id(60);
+        world.inventory.generation += 1;
+        let destination = Sel::Folder(id(21));
+        let locked = id(500);
+        assert_legacy_inventory_permission(&world, destination, InventoryCommand::Paste, Some(locked), true);
+        world.rlva.configure(true);
+        let restriction = |world: &mut World, message: &str| {
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "RLVa fixture".into(),
+                source_id: id(900),
+                owner_id: world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: message.into(),
+            }));
+        };
+        restriction(&mut world, "@detachthis:Other=n");
+        let light = Facts::permissions_only(&world, false);
+        let full = Facts::from_world(&world, false);
+        assert!(!light.rlva.removable(&world.inventory, locked));
+        assert!(!full.rlva.removable(&world.inventory, locked));
+        assert_legacy_inventory_permission(&world, destination, InventoryCommand::Paste, Some(locked), false);
+        assert_legacy_inventory_permission(&world, Sel::Item(id(100)), InventoryCommand::Cut, None, true);
+        assert_legacy_inventory_permission(&world, destination, InventoryCommand::Paste, Some(id(100)), true);
+
+        // Exercise Cut's locked-target branch with a synthetic inventory
+        // in which the shared root is also the typed Landmarks folder.
+        // A normal grid's separate Landmarks root cannot be under #RLV.
+        world.inventory.folders.get_mut(&id(10)).unwrap().info.type_default = -1;
+        world.inventory.folders.get_mut(&id(60)).unwrap().info.type_default = FOLDER_LANDMARKS;
+        world.inventory.generation += 1;
+        let selected = Sel::Item(locked);
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Cut, None, false);
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Delete, None, false);
+        restriction(&mut world, "@detachthis:Other=y");
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Cut, None, true);
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Delete, None, true);
     }
 
     #[test]
@@ -2204,7 +2401,7 @@ mod tests {
         assert!(run(&mut state, &prefs, item, InventoryAction::Rename("Plage".into())).is_empty());
         prefs.confirm_delete = true;
         assert!(run(&mut state, &prefs, link, InventoryAction::Delete).is_empty());
-        assert!(matches!(&state.dialog, Some(EditDialog::Delete(ids, false, true)) if ids == &[id(300)]));
+        assert!(matches!(&state.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: true }) if ids == &[id(300)]));
         state.dialog = None;
         prefs.confirm_delete = false;
         let actions = run(&mut state, &prefs, link, InventoryAction::Delete);
