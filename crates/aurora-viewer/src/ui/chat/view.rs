@@ -526,6 +526,11 @@ impl View {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn visible_positions(&self) -> &[(u64, f32)] {
+        &self.positions
+    }
+
     pub(super) fn can_return_to_reading(&self) -> bool {
         self.below <= 1.0 && self.reading_position.is_some()
     }

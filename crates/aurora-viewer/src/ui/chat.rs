@@ -3855,8 +3855,9 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         if clicked {
             view.remember_reading_position();
         }
-        // past the end: the scroll area stops there and sticks to it again
-        offset.y = out.content_size.y;
+        // Land at the end without starting a rubber-band motion. That
+        // motion would shift the viewport if the reader immediately goes back.
+        offset.y = (out.content_size.y - out.inner_rect.height()).max(0.0);
         store = true;
     }
     if store {

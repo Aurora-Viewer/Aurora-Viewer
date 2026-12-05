@@ -3219,8 +3219,12 @@ fn sending_our_own_line_returns_to_the_end() {
         let mut logged = line("You", h.world.agent_id, ChatKind::OWN, "from the log");
         logged.origin = Origin::Log;
         h.world.conversation_line(JANE, logged);
-        let texts = h.settle();
-        let old_row = painted(&texts, "old 23").rect.top();
+        // Use transcript coordinates so window geometry cannot move the
+        // reading position's reference point between the two frames.
+        for _ in 0..12 {
+            h.frame(Vec::new());
+        }
+        let (seq, before) = h.st.views[&Some(JANE)].visible_positions()[0];
         assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: a logged line stays up");
 
         h.world
@@ -3234,8 +3238,14 @@ fn sending_our_own_line_returns_to_the_end() {
         assert!(has(&texts, "our line"), "{style:?}: our line is in sight");
         let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
         h.click(painted(&texts, back).rect.center());
-        let texts = h.settle();
-        assert!((painted(&texts, "old 23").rect.top() - old_row).abs() <= 1.0);
+        let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
+        assert!(has(&texts, "old 23"), "{style:?}: the old messages are in sight again");
+        let positions = h.st.views[&Some(JANE)].visible_positions();
+        let after = positions.iter().find(|(id, _)| *id == seq).map(|(_, y)| *y);
+        assert!(
+            after.is_some_and(|y| (y - before).abs() <= 1.0),
+            "{style:?}: row {seq} was at {before}; after returning: {after:?}; visible: {positions:?}"
+        );
         assert!(h.st.views[&Some(JANE)].below() > 300.0);
         assert_no_latest_button(&mut h);
 
