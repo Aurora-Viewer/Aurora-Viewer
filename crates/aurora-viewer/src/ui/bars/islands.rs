@@ -2268,6 +2268,7 @@ pub(crate) mod tests {
             ray_tracing: Default::default(),
             dlss: Default::default(),
             dlss_folder: None,
+            metalfx: Default::default(),
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),

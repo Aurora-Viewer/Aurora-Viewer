@@ -1991,6 +1991,11 @@ pub struct Settings {
     /// FSR so a build without DLSS reads FSR. A choice of this computer's,
     /// not a graphics preset's.
     pub dlss: bool,
+    /// With FSR, on a Mac: Apple MetalFX's temporal upscaler draws in its
+    /// place (aurora-render metalfx.rs). Preferences shows it as its own
+    /// anti-aliasing choice; the file keeps FSR, as for `dlss`. Like `dlss`,
+    /// this computer's.
+    pub metalfx: bool,
     /// The model DLSS draws with: 0 NVIDIA's choice per mode, 1 K, 2 L,
     /// 3 M (`aurora_render::DlssModel`). Like `dlss`, this computer's.
     pub dlss_model: u8,
@@ -3217,6 +3222,7 @@ impl Default for Settings {
             fsr_quality: 1,
             fsr_sharpness: 80,
             dlss: false,
+            metalfx: false,
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
@@ -4658,6 +4664,7 @@ impl Settings {
             },
             fsr_sharpness: (self.fsr_sharpness > 0).then(|| self.fsr_sharpness.min(100) as f32 / 100.0),
             dlss: self.dlss,
+            metalfx: self.metalfx,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
