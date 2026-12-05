@@ -455,17 +455,47 @@ pub struct CpuSnapshot {
 pub const LIVE_PERIOD: Duration = Duration::from_millis(500);
 
 struct Live {
-    wanted: std::sync::atomic::AtomicBool,
     main: std::sync::atomic::AtomicU32,
     children: parking_lot::Mutex<Vec<u32>>,
-    last: parking_lot::Mutex<Option<CpuSnapshot>>,
+    state: parking_lot::Mutex<LiveState>,
+}
+
+struct LiveState {
+    wanted: bool,
+    epoch: u64,
+    last: Option<CpuSnapshot>,
+}
+
+impl LiveState {
+    fn set_live(&mut self, on: bool) -> bool {
+        if self.wanted == on {
+            return false;
+        }
+        self.wanted = on;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.last = None;
+        true
+    }
+
+    fn active_epoch(&self) -> Option<u64> {
+        self.wanted.then_some(self.epoch)
+    }
+
+    fn publish(&mut self, epoch: u64, snapshot: CpuSnapshot) {
+        if self.active_epoch() == Some(epoch) {
+            self.last = Some(snapshot);
+        }
+    }
 }
 
 static LIVE: Live = Live {
-    wanted: std::sync::atomic::AtomicBool::new(false),
     main: std::sync::atomic::AtomicU32::new(0),
     children: parking_lot::Mutex::new(Vec::new()),
-    last: parking_lot::Mutex::new(None),
+    state: parking_lot::Mutex::new(LiveState {
+        wanted: false,
+        epoch: 0,
+        last: None,
+    }),
 };
 
 /// Samples the system every half second while `on` (the resource monitor
@@ -475,11 +505,7 @@ static LIVE: Live = Live {
 pub fn set_live(on: bool, main: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     LIVE.main.store(main, Relaxed);
-    if LIVE.wanted.swap(on, Relaxed) == on {
-        return;
-    }
-    if !on {
-        *LIVE.last.lock() = None;
+    if !LIVE.state.lock().set_live(on) || !on {
         return;
     }
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -502,21 +528,24 @@ pub fn watch_children(pids: Vec<u32>) {
 
 /// The last snapshot (None before the first one, or while off).
 pub fn live_snapshot() -> Option<CpuSnapshot> {
-    LIVE.last.lock().clone()
+    LIVE.state.lock().last.clone()
 }
 
 fn live_loop() {
     use std::sync::atomic::Ordering::Relaxed;
     let mut sampler = Sampler::default();
+    let mut previous = None;
     loop {
         std::thread::sleep(LIVE_PERIOD);
-        if !LIVE.wanted.load(Relaxed) {
+        let active = LIVE.state.lock().active_epoch();
+        if previous != active {
             sampler = Sampler::default();
-            continue;
+            previous = active;
         }
+        let Some(epoch) = active else { continue };
         let children = LIVE.children.lock().clone();
         if let Some(snapshot) = sampler.sample(LIVE.main.load(Relaxed), &children) {
-            *LIVE.last.lock() = Some(snapshot);
+            LIVE.state.lock().publish(epoch, snapshot);
         }
     }
 }
@@ -1058,6 +1087,31 @@ pub mod proc_text {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_and_reopening_rejects_in_flight_cpu_samples() {
+        let mut state = super::LiveState {
+            wanted: false,
+            epoch: 0,
+            last: None,
+        };
+        assert!(state.set_live(true));
+        let first = state.active_epoch().unwrap();
+        state.publish(first, super::CpuSnapshot::default());
+        assert!(state.last.is_some());
+
+        assert!(state.set_live(false));
+        state.publish(first, super::CpuSnapshot::default());
+        assert!(state.last.is_none());
+
+        assert!(state.set_live(true));
+        let reopened = state.active_epoch().unwrap();
+        assert_ne!(first, reopened);
+        state.publish(first, super::CpuSnapshot::default());
+        assert!(state.last.is_none());
+        state.publish(reopened, super::CpuSnapshot::default());
+        assert!(state.last.is_some());
+    }
+
     use super::*;
 
     #[test]

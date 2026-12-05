@@ -49,13 +49,11 @@ pub(super) struct MonitorFeed {
     disk: Option<(Instant, [(u64, u64); Origin::ALL.len()])>,
     disk_rates: [[f64; 2]; Origin::ALL.len()],
     page_faults: Option<(Instant, u32)>,
-    /// Cache counters when the view opened: texture (found, missed,
-    /// compressed), objects (found, missed); mesh reads counted since.
+    /// Cache counters when the view opened: textures (found, missed,
+    /// compressed), objects and meshes (found, missed).
     texture_cache_base: [u64; 3],
     object_cache_base: (u64, u64),
-    mesh_cache: [u64; 2],
-    /// The probes' second last counted.
-    probe_serial: u64,
+    mesh_cache_base: [u64; 2],
     /// The demo's region statistics were asked.
     region_asked: bool,
     scene_at: Option<Instant>,
@@ -75,7 +73,6 @@ impl App {
         if live != self.monitor_feed.live {
             self.monitor_feed.live = live;
             self.frame_profile.set_live(live);
-            self.deep_profile.set_live(live);
             crate::sys_probe::set_live(live, crate::sys_probe::current_thread_id());
             if live {
                 let counts = self.scene.textures.cache_counts();
@@ -84,11 +81,13 @@ impl App {
                     live: true,
                     texture_cache_base: counts,
                     object_cache_base: (net.object_cache_hits, net.object_cache_misses),
+                    mesh_cache_base: crate::deep_profile::mesh_cache_counts(),
                     ..MonitorFeed::default()
                 };
             } else {
                 self.monitor.history.clear();
             }
+            self.deep_profile.set_live(live);
         }
         if !live {
             return;
@@ -167,10 +166,7 @@ impl App {
         let now = Instant::now();
         let cpu = crate::sys_probe::live_snapshot();
         let frame = self.frame_profile.averages().cloned();
-        let (serial, probes) = self
-            .deep_profile
-            .last_second()
-            .map_or((0, None), |(serial, p)| (serial, Some(p.clone())));
+        let probes = self.deep_profile.last_second().cloned();
         let memory = crate::sys_probe::process_memory();
         let video = renderer.video_memory.read(&renderer.device);
         let r = &self.last_render;
@@ -275,13 +271,7 @@ impl App {
             journal_frame: r.journal_bytes,
         };
 
-        // the cache's hit rates since the view opened (each second of the
-        // probes counted once: a snapshot comes every half second)
-        if let Some(p) = probes.as_ref().filter(|_| serial != self.monitor_feed.probe_serial) {
-            self.monitor_feed.probe_serial = serial;
-            self.monitor_feed.mesh_cache[0] += p.mesh_cache[0];
-            self.monitor_feed.mesh_cache[1] += p.mesh_cache[1];
-        }
+        // Cache hit rates since the view opened, even across a pause.
         let counts = self.scene.textures.cache_counts();
         let base = self.monitor_feed.texture_cache_base;
         let (hits, misses, bc7) = (
@@ -294,7 +284,7 @@ impl App {
             net.object_cache_hits.saturating_sub(self.monitor_feed.object_cache_base.0),
             net.object_cache_misses.saturating_sub(self.monitor_feed.object_cache_base.1),
         );
-        let mc = self.monitor_feed.mesh_cache;
+        let mc = crate::deep_profile::mesh_cache_delta(self.monitor_feed.mesh_cache_base, crate::deep_profile::mesh_cache_counts());
         let dirs = self.disk_cache.usage_by_dir();
         let disk = DiskInfo {
             rates: self.monitor_feed.disk_rates,
