@@ -2270,6 +2270,14 @@ visible surface: the yellow cube stops at the room's inner walls, never at
 its outer box. `on` also chooses Objects for a build script, for example
 `AURORA_DEMO_BUILD=move,object:87701,z,0,40`.
 
+A held handle drag hides the Build window (#5478, `build/ui/held.rs`):
+`AURORA_DEMO_BUILD=move,object:118,x,80,0` (or `rotate,object:118,rz,80,0`,
+`stretch,object:118,c0,80,0`) with `AURORA_DEMO_BUILD_TAB=+create+edit`
+holds the drag at capture frame 700: the Build and Create windows are gone,
+the arrows, the rulers and the other windows stay. Add
+`AURORA_DEMO_BUILD_EDGE=left` and capture at 780: both are back, as they
+were, after the release (base +136), the Position field showing the move.
+
 `AURORA_DEMO_BUILD=place,object:87701,87702` chooses Snap › Objects (the
 button and P go with it) and turns "Place on surface" on with the blue cube
 selected and holds the cursor over the orange cube's top:

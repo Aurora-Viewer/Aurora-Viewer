@@ -2322,6 +2322,11 @@ have a window of their own (`build/ui/tool_floaters.rs`), opened and closed
 from the rail, their toolbar buttons, menu entries and Ctrl+1, 2, 4, 5;
 `build/tool_windows.rs` holds which ones are shown, the tool in use (the
 window last opened or pressed) and the lit buttons, for both styles.
+While a world tool holds the mouse (a handle dragged, a click or a drag
+selection with move, rotate or stretch, Grab, Land, a camera drag), these
+windows step aside for as long as the button is held and come back as they
+were (`build/ui/held.rs`, LLViewerWindow::updateLayout), through
+`widgets::hide_this_frame`.
 `build/face_buttons.rs` holds the face buttons, Invert / All and the face step
 shared by the arrows and the Ctrl+, / Ctrl+. keys. `build/layout.rs` owns the saved
 item order/destinations and the versioned, validated notecard profile, excluding
