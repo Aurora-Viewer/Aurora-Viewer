@@ -14,9 +14,10 @@
 //! llfloaterwebcontent.cpp and skins/default/xui/en/floater_web_content.xml,
 //! originally LGPL 2.1) opened by the toolbar's `webbrowser` command
 //! (commands.xml: ToggleWebBrowser with HOME_PAGE, llviewermenu.cpp
-//! toggleWebBrowser): back, forward, stop, reload, an address field, the
-//! padlock of secure pages, "open in the system browser", and a status line
-//! with the load progress. The button opens the home page (the
+//! toggleWebBrowser): back, forward, stop, reload, an address field with
+//! its list of visited addresses, the padlock of secure pages, "open in the
+//! system browser", and a status line with the load progress (the bar is
+//! `web_toolbar`'s, shared with the Marketplace window). The button opens the home page (the
 //! `FSBrowserHomePage` setting) and closes the window when it is shown.
 //!
 //! Links clicked in a page are those of the shared `WebView`: an http(s)
@@ -31,10 +32,12 @@
 //! ("Open in browser", `external_address`), through the checks of a clicked
 //! link.
 
+use super::url_history::UrlHistory;
+use super::web_toolbar::{AddressBar, status_line};
 use super::web_view::WebView;
-use super::widgets::{self, ActionKind, Floater};
+use super::widgets::{self, Floater};
 use crate::theme::Palette;
-use egui::{Rect, RichText, Vec2};
+use egui::{Rect, Vec2};
 
 pub const WINDOW: &str = "web_browser";
 
@@ -147,11 +150,8 @@ pub struct WebBrowserUi {
     web: WebView,
     /// The home page was sent to the running browser.
     started: bool,
-    /// The address being typed, until Enter or leaving the field.
-    edit: Option<String>,
-    /// Ask the field for the keyboard on the next frame (the Legacy address
-    /// bar has it when the floater opens).
-    raise: bool,
+    /// The navigation bar's address field (`web_toolbar`).
+    bar: AddressBar,
 }
 
 impl WebBrowserUi {
@@ -176,20 +176,21 @@ impl WebBrowserUi {
         self.started = true;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, env: &BrowserWeb) {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, env: &BrowserWeb, history: &mut UrlHistory) {
         if !*open {
             // the browser does not run behind a closed window, and the next
-            // opening starts on the home page again
+            // opening starts on the home page again (the floater is
+            // destroyed on close, its address list with it)
             if self.web.running() || self.started {
                 self.web = WebView::default();
                 self.started = false;
-                self.edit = None;
+                self.bar = AddressBar::default();
             }
             return;
         }
         if !self.started {
             self.started = true;
-            self.raise = true;
+            self.bar.focus = true;
             self.web.navigate_again(&home_page(env.home));
         }
         let work = super::layout::work_area(ctx);
@@ -201,7 +202,7 @@ impl WebBrowserUi {
         };
         let mut floater = Floater::new(WINDOW, title, default.min, default.size());
         floater.min_size = MIN_SIZE;
-        floater.show(ctx, p, open, |ui| self.contents(ui, p, env));
+        floater.show(ctx, p, open, |ui| self.contents(ui, p, env, history));
         if (!*open || widgets::floater_minimized(ctx, WINDOW)) && self.web.focused {
             self.web.focused = false;
             if let Some(plugin) = self.web.plugin_mut() {
@@ -210,96 +211,10 @@ impl WebBrowserUi {
         }
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui, p: &Palette, env: &BrowserWeb) {
+    fn contents(&mut self, ui: &mut egui::Ui, p: &Palette, env: &BrowserWeb, history: &mut UrlHistory) {
         let home = home_page(env.home);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let running = self.web.running();
-            if widgets::icon_button(ui, p, "arrow-left", aurora_i18n::tr!("search-web-back"), running) {
-                self.web.back();
-            }
-            if widgets::icon_button(ui, p, "arrow-right", aurora_i18n::tr!("search-web-forward"), running) {
-                self.web.forward();
-            }
-            if widgets::icon_button(
-                ui,
-                p,
-                "player-stop-filled",
-                aurora_i18n::tr!("web-browser-stop"),
-                running && self.web.loading,
-            ) {
-                self.web.stop();
-                self.web.loading = false;
-            }
-            if widgets::icon_button(ui, p, "reload", aurora_i18n::tr!("search-web-reload"), running) {
-                self.web.reload();
-            }
-            if widgets::icon_button(ui, p, "home-filled", aurora_i18n::tr!("web-browser-home"), true) {
-                self.edit = None;
-                self.web.navigate_again(&home);
-            }
-            let external = Vec2::new(0.0, 22.0);
-            let label = aurora_i18n::tr!("search-web-open-external");
-            let reserve = ui
-                .painter()
-                .layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.5), p.ink)
-                .size()
-                .x
-                + 62.0;
-            let shown = if self.web.location.is_empty() {
-                home.clone()
-            } else {
-                self.web.location.clone()
-            };
-            // the lock of an https page (media_secure_lock_flag)
-            let secure = is_secure(&shown);
-            let (lock, lock_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-            let icon = if secure { "lock-filled" } else { "lock-open" };
-            let tip = if secure {
-                aurora_i18n::tr!("web-browser-secure")
-            } else {
-                aurora_i18n::tr!("web-browser-not-secure")
-            };
-            if let Some(t) = super::icons::global(icon) {
-                ui.painter().image(
-                    t.id(),
-                    lock,
-                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    if secure { p.success } else { p.muted },
-                );
-            }
-            lock_resp.on_hover_text(tip);
-            // the address follows the page until it is edited
-            let mut address = self.edit.clone().unwrap_or_else(|| shown.clone());
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut address)
-                    .desired_width((ui.available_width() - reserve).max(120.0))
-                    .font(egui::FontId::proportional(12.0)),
-            );
-            if std::mem::take(&mut self.raise) {
-                field.request_focus();
-            }
-            if field.changed() {
-                self.edit = Some(address.clone());
-            }
-            if field.lost_focus() {
-                if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && let Some(url) = normalize_address(&address)
-                {
-                    self.web.navigate_again(&url);
-                }
-                self.edit = None;
-            }
-            // the page itself, in the system browser (loadURLExternal): a web
-            // page only, then the checks of a clicked link (a dangerous or
-            // unknown site asks first, as in Search's web tab)
-            let outside = external_address(&shown);
-            if widgets::action_button_if(ui, p, "external-link-filled", label, ActionKind::Flat, external, outside.is_some()).clicked()
-                && let Some(url) = outside
-            {
-                super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(url));
-            }
-        });
+        self.bar
+            .toolbar(ui, p, &mut self.web, &home, aurora_i18n::tr!("web-browser-home"), history);
         ui.add_space(4.0);
         // the status line under the page, measured: the page takes the room
         // it leaves (a guessed strip made the window grow once the line
@@ -308,26 +223,8 @@ impl WebBrowserUi {
         let size = Vec2::new(page.available_width(), page.available_height().max(60.0));
         self.web.show(&mut page, p, env.paths, env.browser, None, size);
         foot.show(ui, |ui| {
-            ui.horizontal(|ui| self.status_line(ui, p));
+            ui.horizontal(|ui| status_line(ui, p, &self.web, "web_browser_load"));
         });
-    }
-
-    /// The load bar and the status text (the link under the pointer).
-    fn status_line(&self, ui: &mut egui::Ui, p: &Palette) {
-        let loading = self.web.loading;
-        let text = if self.web.status.is_empty() {
-            if loading {
-                aurora_i18n::tr!("web-browser-loading").to_string()
-            } else {
-                String::new()
-            }
-        } else {
-            self.web.status.clone()
-        };
-        if loading {
-            widgets::progress(ui, p, "web_browser_load", self.web.progress as f32 / 100.0, 120.0, "", None);
-        }
-        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).truncate());
     }
 }
 
@@ -454,7 +351,7 @@ mod tests {
                     browser: &browser,
                     home: DEFAULT_HOME,
                 };
-                ui.show(ctx, p, &mut true, &env);
+                ui.show(ctx, p, &mut true, &env, &mut UrlHistory::default());
             },
         );
     }
@@ -479,7 +376,7 @@ mod tests {
                     browser: &browser,
                     home: &env_home,
                 };
-                ui_state.show(ui.ctx(), &p, &mut open, &env);
+                ui_state.show(ui.ctx(), &p, &mut open, &env, &mut UrlHistory::default());
             });
             if let Some(rect) = egui::AreaState::load(&ctx, egui::Id::unique(WINDOW)).map(|a| a.rect()) {
                 heights.push(rect);

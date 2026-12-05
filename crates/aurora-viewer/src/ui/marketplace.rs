@@ -5,6 +5,9 @@
 //   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_marketplace.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -15,12 +18,19 @@
 //! llfloatermarketplace.cpp, originally LGPL 2.1) opened by Firestorm's
 //! World › SL Marketplace (FSLoadSLMarketplace in llviewermenu.cpp): the
 //! grid's Marketplace web site in a browser of its own, signed in with the
-//! session's OpenID cookie, with back, forward, reload, home and "open in
-//! browser". Marketplace links clicked anywhere open here too
-//! (LLWeb::loadURLInternal / isMarketplaceURL).
+//! session's OpenID cookie, under the navigation bar of floater_marketplace.xml
+//! (`web_toolbar`, shared with the web browser): back, forward, stop,
+//! reload, home, the padlock, an address field the user can edit with its
+//! list of visited addresses, and "open in browser", with the status line
+//! under the page. Marketplace links clicked anywhere open here too
+//! (LLWeb::loadURLInternal / isMarketplaceURL). Aurora's own: the home
+//! button (the Marketplace's first page), which floater_marketplace.xml
+//! does not have.
 
+use super::url_history::UrlHistory;
+use super::web_toolbar::{AddressBar, status_line};
 use super::web_view::WebView;
-use super::widgets::{self, ActionKind, Floater};
+use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use egui::{Rect, RichText, Vec2};
 
@@ -75,6 +85,10 @@ pub struct MarketplaceUi {
     wanted: Option<String>,
     /// The home page the browser was last sent to.
     home_loaded: String,
+    /// The navigation bar's address field (`web_toolbar`). Kept when the
+    /// window closes: LLFloaterMarketplace::onClose keeps the floater, and
+    /// its address list, where the web browser's is destroyed.
+    bar: AddressBar,
 }
 
 impl MarketplaceUi {
@@ -106,7 +120,7 @@ impl MarketplaceUi {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, env: &MarketWeb) {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, env: &MarketWeb, history: &mut UrlHistory) {
         if !self.open {
             // the browser does not run behind a closed window
             if self.web.running() {
@@ -124,7 +138,7 @@ impl MarketplaceUi {
         let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("marketplace-title"), default.min, default.size());
         floater.min_size = MIN_SIZE;
         let mut open = self.open;
-        floater.show(ctx, p, &mut open, |ui| self.contents(ui, p, env));
+        floater.show(ctx, p, &mut open, |ui| self.contents(ui, p, env, history));
         self.open = open;
         if (!open || widgets::floater_minimized(ctx, WINDOW)) && self.web.focused {
             self.web.focused = false;
@@ -134,7 +148,7 @@ impl MarketplaceUi {
         }
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui, p: &Palette, env: &MarketWeb) {
+    fn contents(&mut self, ui: &mut egui::Ui, p: &Palette, env: &MarketWeb, history: &mut UrlHistory) {
         let Some(home) = env.home else {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
@@ -149,39 +163,17 @@ impl MarketplaceUi {
             self.home_loaded = home.to_owned();
             self.web.navigate_again(home);
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let running = self.web.running();
-            if widgets::icon_button(ui, p, "arrow-left", aurora_i18n::tr!("search-web-back"), running) {
-                self.web.back();
-            }
-            if widgets::icon_button(ui, p, "arrow-right", aurora_i18n::tr!("search-web-forward"), running) {
-                self.web.forward();
-            }
-            if widgets::icon_button(ui, p, "reload", aurora_i18n::tr!("search-web-reload"), running) {
-                self.web.reload();
-            }
-            if widgets::icon_button(ui, p, "home-filled", aurora_i18n::tr!("marketplace-home"), true) {
-                self.web.navigate_again(home);
-            }
-            ui.add_space(6.0);
-            let location = if self.web.location.is_empty() {
-                home
-            } else {
-                self.web.location.as_str()
-            };
-            let shown = location.to_owned();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = aurora_i18n::tr!("search-web-open-external");
-                if widgets::action_button(ui, p, "external-link-filled", label, ActionKind::Flat, Vec2::new(0.0, 22.0)).clicked() {
-                    super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(shown.clone()));
-                }
-                ui.add(egui::Label::new(RichText::new(shown).size(12.0).color(p.muted)).truncate());
-            });
-        });
+        self.bar
+            .toolbar(ui, p, &mut self.web, home, aurora_i18n::tr!("marketplace-home"), history);
         ui.add_space(4.0);
-        let size = Vec2::new(ui.available_width(), (ui.available_height() - 2.0).max(120.0));
-        self.web.show(ui, p, env.paths, env.browser, env.cookie, size);
+        // the status line under the page (the `status_bar` panel of
+        // floater_marketplace.xml), measured like the web browser's
+        let (mut page, foot) = widgets::above_footer(ui);
+        let size = Vec2::new(page.available_width(), page.available_height().max(60.0));
+        self.web.show(&mut page, p, env.paths, env.browser, env.cookie, size);
+        foot.show(ui, |ui| {
+            ui.horizontal(|ui| status_line(ui, p, &self.web, "marketplace_load"));
+        });
     }
 }
 

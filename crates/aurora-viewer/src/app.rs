@@ -1240,6 +1240,10 @@ pub struct App {
     /// World › SL Marketplace (LLFloaterMarketplace).
     marketplace_ui: ui::marketplace::MarketplaceUi,
     web_browser_ui: ui::web_browser::WebBrowserUi,
+    /// The addresses visited in the web browser and the Marketplace, for
+    /// their address list (LLURLHistory's "browser" collection), the
+    /// account's.
+    url_history: ui::url_history::UrlHistory,
     /// "Create an account" of the login screen (LLFloaterJoin), and
     /// whether `AURORA_DEMO_SIGNUP` opened it yet.
     signup_ui: ui::signup::SignupUi,
@@ -2650,6 +2654,7 @@ impl App {
             buy_land_source: Default::default(),
             marketplace_ui: Default::default(),
             web_browser_ui: Default::default(),
+            url_history: Default::default(),
             signup_ui: Default::default(),
             signup_demo_opened: false,
             avatar_welcome_ui: Default::default(),
@@ -4228,6 +4233,8 @@ impl App {
         // the next session signs in with its own cookie (the browser stops)
         self.marketplace_ui = Default::default();
         self.web_browser_ui = Default::default();
+        // the visited addresses are the account's
+        self.url_history = Default::default();
         // closed, or the next session would open the home page by itself
         self.panels.web_browser = false;
         // the page belongs to the grid, its browser and wears to the session
@@ -5100,6 +5107,13 @@ impl App {
                 // the bars drawn before this frame's copy of the choice
                 // find it already (no arrow flashing in or out at login)
                 self.chat_ui.recent_emojis.control = self.recent_emojis_control();
+                // the web windows' visited addresses (LLURLHistory::loadFile
+                // at login); AURORA_DEMO_URL_HISTORY lists some in demo
+                self.url_history = if self.demo {
+                    ui::url_history::UrlHistory::demo(&std::env::var("AURORA_DEMO_URL_HISTORY").unwrap_or_default())
+                } else {
+                    ui::url_history::UrlHistory::load(crate::settings::account_dir(&l.agent_id).join(ui::url_history::FILE))
+                };
                 self.world.favorites = if self.demo {
                     Default::default()
                 } else {
@@ -22972,6 +22986,7 @@ impl App {
                         cookie: cookie.as_ref(),
                         home: marketplace_home.as_deref(),
                     },
+                    &mut self.url_history,
                 );
                 // the toolbar's web browser: the same plugins and browser
                 // settings, the shared profile, no OpenID cookie
@@ -22984,6 +22999,7 @@ impl App {
                         browser: &browser,
                         home: &self.settings.browser_home_page,
                     },
+                    &mut self.url_history,
                 );
                 // the Avatar Welcome Pack: the same plugins and browser
                 // settings, and the OpenID cookie on Second Life only

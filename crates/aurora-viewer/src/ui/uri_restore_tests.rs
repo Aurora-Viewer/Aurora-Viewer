@@ -178,6 +178,7 @@ fn uri_destinations_restore_on_explicit_open_and_stay_minimized_otherwise() {
                                         cookie: None,
                                         home: None,
                                     },
+                                    &mut crate::ui::url_history::UrlHistory::default(),
                                 ),
                             }
                         },
