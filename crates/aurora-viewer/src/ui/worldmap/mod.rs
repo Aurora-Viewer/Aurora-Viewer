@@ -110,6 +110,10 @@ pub struct WorldMapUi {
     /// The teleport history's days in the drawer: the zone of Places
     /// (`tp_history_zone`), set by the app before each frame.
     pub history_zone: crate::settings::HistoryZone,
+    /// The session's grid is Second Life's, set by the app before each
+    /// frame: the globe seen whole is then around the mainland, on another
+    /// grid around the place the map shows (`globe::middle_for`).
+    pub second_life: bool,
     /// The globe, shown in place of the flat map once zoomed out past its
     /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
     globe: Option<globe::Globe>,
@@ -151,6 +155,7 @@ impl Default for WorldMapUi {
             want_folders: HashSet::new(),
             demo_style: None,
             history_zone: crate::settings::HistoryZone::default(),
+            second_life: true,
             globe: None,
             globe_pending: false,
             globe_min: ZOOM_MIN,
@@ -285,6 +290,12 @@ impl WorldMapUi {
         let (cx, cy) = to_global(world, cam.pos);
         let ppm = self.zoom.exp2() as f64;
         (cx - self.pan.x as f64 / ppm, cy + self.pan.y as f64 / ppm)
+    }
+
+    /// A globe on the place the map shows, around the grid's land.
+    fn new_globe(&self, world: &World, cam: &MapCamera, pinned: bool) -> globe::Globe {
+        let focus = self.view_center_grid(world, cam);
+        globe::Globe::new(focus, globe::middle_for(self.second_life, focus), pinned)
     }
 
     /// Where a globe that takes over starts (regions): the flat map's
@@ -489,7 +500,7 @@ impl WorldMapUi {
         // the map's Globe switch: on, the globe at every zoom; off, the flat
         // map, whose widest view goes on to an unpinned globe
         if let Some(z) = self.demo_pin.take() {
-            self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), true));
+            self.globe = Some(self.new_globe(world, cam, true));
             self.zoom = z.clamp(globe_min, ZOOM_MAX);
             self.target_zoom = self.zoom;
             self.demo_pinned = true;
@@ -497,13 +508,13 @@ impl WorldMapUi {
         if opts.world_globe || self.demo_pinned {
             match &mut self.globe {
                 Some(g) => g.pinned = true,
-                None => self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), true)),
+                None => self.globe = Some(self.new_globe(world, cam, true)),
             }
         } else if let Some(g) = &mut self.globe {
             g.pinned = false;
         }
         if std::mem::take(&mut self.globe_pending) && self.globe.is_none() {
-            self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), opts.world_globe));
+            self.globe = Some(self.new_globe(world, cam, opts.world_globe));
             if self.zoom > zoom_min + 0.01 {
                 // opened on the globe (the demo): seen whole
                 self.zoom = globe_min + 0.6;
@@ -520,7 +531,7 @@ impl WorldMapUi {
                 }
                 if scroll < 0.0 && self.globe.is_none() && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
                     // zooming out past the widest flat view: the globe
-                    self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), false));
+                    self.globe = Some(self.new_globe(world, cam, false));
                 }
                 let lo = if self.globe.is_some() { globe_min } else { zoom_min };
                 self.target_zoom = (self.target_zoom + scroll / 50.0 / 3.0).clamp(lo, ZOOM_MAX);
