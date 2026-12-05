@@ -4786,9 +4786,12 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// 2026-12-05, the same build, place and view, switched live). The static
 /// of single bright samples that once kept the history under RR came with
 /// the filters off too: with both off, that room still showed bright
-/// specks fading out. Forced for a comparison by `AURORA_RT_RAW`: `1`
-/// both skipped, `spatial` the à-trous filter only, `0` neither, even
-/// under RR.
+/// specks fading out. A photo's rounds keep averaging each other
+/// ([`cap_for`]). The history skipped is the lamps' share, GI's colour and
+/// the reflections' average; the sun's soft shadow, its glass tint and
+/// GI's reservoirs keep theirs, as in that test. Forced for a comparison
+/// by `AURORA_RT_RAW`: `1` both skipped, `spatial` the à-trous filter
+/// only, `0` neither, even under RR.
 ///
 /// GI's à-trous filter stays under RR unless forced: its half-size rays,
 /// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
@@ -4863,12 +4866,16 @@ fn filter_skipped(spatial: bool, kept: bool) -> bool {
 
 /// The most frames a traced pass's history averages this frame, 0 for its
 /// shader's own (`set_raw`): 1 keeps each frame's samples alone.
-fn history_cap() -> f32 {
-    if RAW_TEMPORAL.load(std::sync::atomic::Ordering::Relaxed) {
-        1.0
-    } else {
-        0.0
-    }
+fn history_cap(round: Round) -> f32 {
+    cap_for(RAW_TEMPORAL.load(std::sync::atomic::Ordering::Relaxed), round)
+}
+
+/// [`history_cap`]: the view's frames alone go without the history. A
+/// photo is drawn once, its rounds ([`STILL_ROUNDS`]) in place of the
+/// view's frames, so they keep averaging each other, as without Ray
+/// Reconstruction.
+fn cap_for(skipped: bool, round: Round) -> f32 {
+    if skipped && !round.still() { 1.0 } else { 0.0 }
 }
 
 impl Denoise {
@@ -5718,7 +5725,12 @@ impl RtShadows {
                 [tuning.lamp_softness.max(0.0), 0.0, LampQuality::of(tuning).reuse as f32, 0.0]
             },
             sun: self.sun.light,
-            history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
+            history: [
+                history_cap(round),
+                self.sun.soft[0],
+                self.sun.mode[2],
+                f32::from(legacy_ao.min(2)) * 8.0,
+            ],
         };
         put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
         let timer = l.timer.as_ref().filter(|_| round.first());
@@ -6066,8 +6078,8 @@ impl RtShadows {
                 gt.half.0 as f32,
                 gt.half.1 as f32,
                 intensity,
-                if history_cap() > 0.0 {
-                    history_frames.min(history_cap())
+                if history_cap(round) > 0.0 {
+                    history_frames.min(history_cap(round))
                 } else {
                     history_frames
                 },
@@ -6413,8 +6425,9 @@ impl RtShadows {
                 rays as f32,
                 if light.pbr_occlusion { 1.0 } else { 0.0 },
                 // (applied after the shader's own floor: `half.w` alone
-                // would not hold it, rt_reflect.wgsl)
-                history_cap(),
+                // would not hold it, rt_reflect.wgsl; a photo's reads no
+                // history)
+                history_cap(if still { Round::Still(0) } else { Round::Live }),
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
@@ -6696,6 +6709,18 @@ mod tests {
         // without RR nothing is skipped
         let off = RawChoice::new(false, None, true);
         assert!(!off.skips(off.keep_gi) && !off.skips(off.keep_lights) && !off.temporal);
+    }
+
+    /// A photo's rounds keep averaging each other with the history skipped:
+    /// they stand in for the view's frames.
+    #[test]
+    fn a_photos_rounds_keep_their_history_when_the_views_is_skipped() {
+        assert_eq!(cap_for(true, Round::Live), 1.0);
+        for n in [0, 1, STILL_ROUNDS - 1] {
+            assert_eq!(cap_for(true, Round::Still(n)), 0.0);
+        }
+        assert_eq!(cap_for(false, Round::Live), 0.0);
+        assert_eq!(cap_for(false, Round::Still(1)), 0.0);
     }
 
     /// A photo's first round reads no history, whatever the passes kept,
