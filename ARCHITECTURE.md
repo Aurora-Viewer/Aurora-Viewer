@@ -1505,6 +1505,12 @@ the portals, clearance guards and the posed body cut; choosing subjects or
 leaving photo mode restores live surfaces.
 `app/portals.rs::Journey` carries a single, expiring return intent across the ordinary teleport boundary. Only AgentMovementComplete opens the return; failure, logout, expiry and a different arrival region discard it. Portals request arrival facing away from the return aperture four metres behind the avatar, so held forward movement cannot bounce the traveler back. The return derives a paired UUID from the source (reversing twice restores it) and keeps its expiry; within one region, the portal crossed is itself the way back.
 
+`ui/places.rs` routes Legacy Landmarks folder creation from the toolbar to the
+Landmarks root and from the gear or context menu to the selected folder or
+landmark's parent (the link's own parent for linked landmarks). It reuses
+`places/aurora.rs`'s name dialog and `world/inventory/actions.rs::create_folder`;
+the captured parent is checked again before the ordinary inventory mutation.
+
 `ui/places/drag.rs` shares landmark/history cargo and a floating icon/thumbnail preview
 between all Favorites access modes and both Places layouts. Favorite reordering
 consumes only releases inside its visible list; scene releases reuse the inventory
