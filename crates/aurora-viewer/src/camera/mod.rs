@@ -2916,7 +2916,15 @@ impl Camera {
                 self.focus_target + self.focus_offset + self.third_person_joint_delta(s, f.follow_joint_offset)
             }
         };
-        if !s.disable_constraints {
+        // The sphere around the avatar keeps a following camera (and
+        // mouselook) inside the draw distance, as
+        // LLAgentCamera::calcCameraPositionTargetGlobal does when camera
+        // constraints are on. A camera aimed at its own focus (People >
+        // Zoom, alt-cam) is not pulled back onto that sphere: from a sky
+        // platform the pull stops short of someone on the ground (#5412).
+        // Orbiting that focus is still limited by max_zoom_distance.
+        let tied_to_avatar = self.focus_on_avatar || self.mode == CameraMode::Mouselook;
+        if !s.disable_constraints && tied_to_avatar {
             let offset = camera - self.avatar.position;
             let distance = offset.length();
             if distance > f.draw_distance {
@@ -4688,6 +4696,54 @@ mod tests {
         for _ in 0..300 {
             cam.update(w, s, &frame(1.0 / 60.0));
         }
+    }
+
+    /// People > Zoom on someone the draw distance does not reach (#5412).
+    /// From a sky platform the camera used to move toward their XY and stop
+    /// on the sphere around the avatar, still high in the air. It should
+    /// finish about 3 m from the ground point. A camera that is still
+    /// following the avatar stays inside the draw distance.
+    #[test]
+    fn zoom_to_reaches_a_point_beyond_the_draw_distance() {
+        let s = CameraSettings {
+            disable_constraints: false,
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let avatar = Vec3::new(128.0, 128.0, 1187.5);
+        let ground = Vec3::new(130.0, 130.0, 24.0);
+        let mut w = world_at(avatar);
+        let mut cam = Camera::default();
+        let mut input = frame(1.0 / 60.0);
+        input.draw_distance = 1024.0;
+        for _ in 0..120 {
+            cam.update(&mut w, &s, &input);
+        }
+        assert!(cam.focus_on_avatar);
+        cam.zoom_fraction = 500.0;
+        for _ in 0..120 {
+            cam.update(&mut w, &s, &input);
+        }
+        let followed = cam.position.distance(avatar);
+        assert!(
+            followed <= 1024.0 + 1.0,
+            "a following camera stays inside the draw distance, was {followed}"
+        );
+        assert!(followed > 900.0, "the draw distance clamp did not engage, was {followed}");
+
+        cam.zoom_to(ground, None, &mut w.agent, &s);
+        assert!(!cam.focus_on_avatar);
+        for _ in 0..180 {
+            cam.update(&mut w, &s, &input);
+        }
+        let away = cam.position.distance(ground);
+        assert!(away < 8.0, "camera is {away:.1} m from the ground target, at {:?}", cam.position);
+        assert!(cam.position.z < 80.0, "still above the target at {:?}", cam.position);
+        assert!(
+            cam.position.distance(avatar) > 1100.0,
+            "pulled back toward the avatar at {:?}",
+            cam.position
+        );
     }
 
     #[test]
