@@ -16194,6 +16194,7 @@ import-local-stage-upload-help = Keep the local previews and prepare uploads of 
 
 vr-view = VR view
 vr-unavailable = VR is unavailable. Check that an OpenXR runtime and headset are connected.
+vr-next-start = VR is off for the rest of this session: your VR software closed, or the graphics card it used was lost. VR comes back at the next start of Aurora.
 vr-restart-title = Headset connected
 vr-restart-body = Your headset was connected after Aurora started. Aurora sets up VR when it starts: restart it to use VR. It will enter VR on its own once you are back in the world.
 vr-restart-body-set-up = Aurora sets up VR when it starts, and only once you have used VR: restart it to use VR. It will enter VR on its own once you are back in the world. From now on, Aurora will also load your VR software (SteamVR, for example) at every start: Preferences › Camera › VR › Set up VR at startup turns this off.
