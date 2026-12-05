@@ -89,12 +89,12 @@ fn wanted() -> bool {
 /// after the start's pipelines or after ray tracing is turned on; never
 /// with `AURORA_PIPELINE_CACHE=0`), so it gets no cache of ours: its own
 /// cache still serves the next start. An Intel driver with no name is taken
-/// for that one: a driver without `VK_KHR_driver_properties` gives wgpu
-/// none, and Intel's Mesa driver (Linux), which keeps the cache, has named
-/// itself since 2018.
+/// for that one: wgpu names a driver without `VK_KHR_driver_properties`
+/// "?" (`wgpu-hal` `vulkan/adapter.rs`, `expose_adapter`), and Intel's Mesa
+/// driver (Linux), which keeps the cache, has named itself since 2018.
 pub(crate) fn driver_saves(vendor: u32, driver: &str) -> bool {
     const INTEL: u32 = 0x8086;
-    !(vendor == INTEL && matches!(driver.trim(), "Intel Corporation" | ""))
+    !(vendor == INTEL && matches!(driver.trim(), "Intel Corporation" | "?" | ""))
 }
 
 /// The device feature to ask for, when the adapter has it.
@@ -562,7 +562,9 @@ mod tests {
         // the driver names Vulkan reports (VkPhysicalDeviceDriverProperties),
         // Intel's Windows one as in the crash reports of #4502
         assert!(!driver_saves(0x8086, "Intel Corporation"));
-        // an Intel driver that gives no name (no VK_KHR_driver_properties)
+        // an Intel driver that gives no name (no VK_KHR_driver_properties):
+        // wgpu's "?", or an empty name
+        assert!(!driver_saves(0x8086, "?"));
         assert!(!driver_saves(0x8086, ""));
         assert!(driver_saves(0x8086, "Intel open-source Mesa driver"));
         assert!(driver_saves(0x10de, "NVIDIA"));
