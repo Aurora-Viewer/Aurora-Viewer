@@ -708,6 +708,82 @@ fn worn_ancestors_hold_the_worn_item_and_every_folder_above_it() {
 }
 
 #[test]
+fn create_folder_from_selection_moves_a_worn_item_and_keeps_protected_folders() {
+    use aurora_net::inventory::operations::Operation;
+    let mut inv = fixture();
+    let none = HashSet::new();
+    let worn = HashSet::from([id(8100)]);
+    let parent = id(8000);
+    let refused = aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-or-worn-item").to_string();
+
+    // Firestorm move_items_to_new_subfolder moves a worn item into the new
+    // folder. The Trash is the move that still refuses it.
+    let change = group(&inv, &[id(8100), id(8103)], &none, &worn).expect("worn item");
+    let Operation::Folder {
+        id: new,
+        parent: folder_parent,
+        type_default,
+        ..
+    } = &change.operations[0]
+    else {
+        panic!("the new folder is the first operation");
+    };
+    assert_eq!(*folder_parent, parent);
+    assert_eq!(*type_default, -1);
+    for item in [id(8100), id(8103)] {
+        assert!(
+            change.operations.iter().any(|op| {
+                matches!(op, Operation::Patch { id, folder: false, body } if *id == item && body["parent_id"].as_uuid() == *new)
+            }),
+            "{item}"
+        );
+    }
+    let trash = system(&inv, 14).expect("trash");
+    assert!(move_selection(&inv, &[id(8100)], trash, &none, &worn).is_err());
+
+    // A folder that holds a worn item is not itself worn: it moves too.
+    let held = group(&inv, &[parent], &none, &worn).expect("folder holding a worn item");
+    assert!(
+        held.operations
+            .iter()
+            .any(|op| matches!(op, Operation::Patch { id, folder: true, .. } if *id == parent))
+    );
+
+    // A locked folder in the same selection still refuses the whole group.
+    assert_eq!(
+        group(&inv, &[id(8100), id(8001)], &HashSet::from([id(8001)]), &worn).unwrap_err(),
+        refused
+    );
+    // The lock holds the folder, not the worn item inside it.
+    assert!(group(&inv, &[id(8100)], &HashSet::from([parent]), &worn).is_ok());
+
+    let cof = system(&inv, 46).expect("current outfit");
+    assert_eq!(group(&inv, &[cof], &none, &worn).unwrap_err(), refused);
+    assert_eq!(group(&inv, &[trash], &none, &none).unwrap_err(), refused);
+    let link = inv
+        .items
+        .values()
+        .find(|it| it.parent == cof)
+        .map(|it| it.id)
+        .expect("current outfit link");
+    // Current Outfit is not a destination, so the link is refused before the
+    // protected-item text. It cannot be relocated either.
+    assert!(group(&inv, &[link], &none, &worn).is_err());
+    assert!(!relocatable(&inv, link, &none));
+
+    let pinned_id = id(9100);
+    inv.created_folders(vec![InvFolder {
+        id: pinned_id,
+        parent: inv.root,
+        name: "#RLV".into(),
+        type_default: -1,
+        ..Default::default()
+    }]);
+    assert!(pinned(&inv, pinned_id));
+    assert_eq!(group(&inv, &[pinned_id], &none, &none).unwrap_err(), refused);
+}
+
+#[test]
 fn a_system_folder_is_the_roots_child_with_the_smallest_id() {
     let mut inv = fixture();
     let trash = system(&inv, 14).expect("trash");
