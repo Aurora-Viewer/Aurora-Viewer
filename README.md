@@ -932,6 +932,13 @@ orbit, free or first person). **L** or the AE-L button holds the automatic
 exposure, and the quick menu has a 2 s or 10 s self-timer. The photo panel anchored on the right and the
 Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 
+While the photo mode is open, in every photo window style:
+**Alt+Shift+L** switches Look at camera, **Alt+Shift+P** opens or closes
+the Poser, **Alt+Shift+K** switches Freeze frame, and **Alt+Shift+C**
+switches every filter off and back on as they were (each filter's own
+switch, as its eye in the looks editor). Change them in Preferences ›
+Shortcuts › Photo.
+
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
 resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default).

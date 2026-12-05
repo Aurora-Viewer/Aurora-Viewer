@@ -579,6 +579,15 @@ pub enum Action {
     /// The Phototools window (menu_viewer.xml `phototools_item_call`,
     /// shortcut="alt|P").
     Phototools,
+    /// Photo mode only (Aurora's): "Look at camera" on or off.
+    PhotoLookAtCamera,
+    /// Photo mode only (Aurora's): the Poser open or closed.
+    PhotoPoser,
+    /// Photo mode only (Aurora's): "Freeze frame" on or off.
+    PhotoFreeze,
+    /// Photo mode only (Aurora's): every filter of the look stack off for
+    /// a moment, or back as it was (`SnapshotUi::looks_off`).
+    PhotoFilters,
     /// World › Environment's fixed times of day and Use Shared Environment
     /// (menu_viewer.xml: `World.EnvSettings` sunrise / noon / sunset /
     /// midnight / region, Ctrl+Shift+U / Y / N / X / J).
@@ -1013,6 +1022,10 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::PhotoWindow, aurora_i18n::tr!("keybinds-photo-window")),
                     (Action::PhotoToDisk, aurora_i18n::tr!("keybinds-photo-to-disk")),
                     (Action::Phototools, aurora_i18n::tr!("toolbar-command-phototools")),
+                    (Action::PhotoLookAtCamera, aurora_i18n::tr!("keybinds-photo-look-at-camera")),
+                    (Action::PhotoPoser, aurora_i18n::tr!("keybinds-photo-poser")),
+                    (Action::PhotoFreeze, aurora_i18n::tr!("keybinds-photo-freeze")),
+                    (Action::PhotoFilters, aurora_i18n::tr!("keybinds-photo-filters")),
                 ],
             ),
             (
@@ -1587,6 +1600,11 @@ impl KeyBindings {
             (Action::PhotoWindow, [kmod(K::KeyS, true, true), None]),
             (Action::PhotoToDisk, [kmod(K::Backquote, true, false), None]),
             (Action::Phototools, [kalt(K::KeyP, false, false), None]),
+            // Aurora's photo mode toggles: Alt+Shift chords nothing else uses
+            (Action::PhotoLookAtCamera, [kalt(K::KeyL, false, true), None]),
+            (Action::PhotoPoser, [kalt(K::KeyP, false, true), None]),
+            (Action::PhotoFreeze, [kalt(K::KeyK, false, true), None]),
+            (Action::PhotoFilters, [kalt(K::KeyC, false, true), None]),
             // menu_viewer.xml: World › Environment
             (Action::EnvSunrise, [kmod(K::KeyU, true, true), None]),
             (Action::EnvMidday, [kmod(K::KeyY, true, true), None]),
@@ -3362,6 +3380,10 @@ mod tests {
             (Action::RefreshAttachments, (false, true, true), [K::KeyR; 4]),
             (Action::PhotoWindow, (true, true, false), [K::KeyS; 4]),
             (Action::Phototools, (false, false, true), [K::KeyP; 4]),
+            (Action::PhotoLookAtCamera, (false, true, true), [K::KeyL; 4]),
+            (Action::PhotoPoser, (false, true, true), [K::KeyP; 4]),
+            (Action::PhotoFreeze, (false, true, true), [K::KeyK; 4]),
+            (Action::PhotoFilters, (false, true, true), [K::KeyC; 4]),
             (Action::SitGround, (false, true, true), [K::KeyS; 4]),
             (Action::EnvSunrise, (true, true, false), [K::KeyU; 4]),
             (Action::EnvMidday, (true, true, false), [K::KeyY, K::KeyY, K::KeyY, K::KeyZ]),
