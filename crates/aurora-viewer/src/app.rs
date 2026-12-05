@@ -13212,7 +13212,8 @@ impl App {
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // another avatar's attachment the open menu is about, outlined
-                // like a child prim of a selection (it cannot be selected)
+                // like a child prim of a selection, when the menu could not
+                // select it
                 let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
                 for (idx, current) in menu.chain(self.inspect_outline()) {
                     if !highlights.contours.contains_key(&idx) {
