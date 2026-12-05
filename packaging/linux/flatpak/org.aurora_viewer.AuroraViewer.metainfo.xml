@@ -21,6 +21,20 @@
     <id>org.aurora_viewer.AuroraViewer.desktop</id>
   </provides>
   <releases>
+    <release version="0.9.15-beta.20261205.1" date="2026-12-05" type="development"/>
+    <release version="0.9.15-beta.20261204.1" date="2026-12-04" type="development"/>
+    <release version="0.9.15-beta.20261203.1" date="2026-12-03" type="development"/>
+    <release version="0.9.15-beta.20261202.1" date="2026-12-02" type="development"/>
+    <release version="0.9.15-beta.20261130.2" date="2026-11-30" type="development"/>
+    <release version="0.9.15-beta.20261130.1" date="2026-11-30" type="development"/>
+    <release version="0.9.14" date="2026-11-29"/>
+    <release version="0.9.14-beta.20261129.2" date="2026-11-29" type="development"/>
+    <release version="0.9.14-beta.20261129.1" date="2026-11-29" type="development"/>
+    <release version="0.9.14-beta.20261128.2" date="2026-11-28" type="development"/>
+    <release version="0.9.14-beta.20261128.1" date="2026-11-28" type="development"/>
+    <release version="0.9.13" date="2026-11-23"/>
+    <release version="0.9.13-beta.20261123.1" date="2026-11-23" type="development"/>
+    <release version="0.9.12" date="2026-11-21"/>
     <release version="0.9.12-beta.20261119.1" date="2026-11-19" type="development"/>
     <release version="0.9.12-beta.20261118.2" date="2026-11-18" type="development"/>
     <release version="0.9.12-beta.20261118.1" date="2026-11-18" type="development"/>

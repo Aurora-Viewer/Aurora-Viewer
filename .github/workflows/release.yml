@@ -543,6 +543,22 @@ jobs:
           bundle="Aurora-Viewer-$TAG-linux-x64.flatpak"
           sha256sum "$bundle" > "$bundle.sha256"
           echo "BUNDLE=$bundle" >> "$GITHUB_ENV"
+      # the publish job signs with the release key, which a pull request
+      # cannot read: its dry run signs with a key of its own, and a key the
+      # viewer does not trust must stop the script
+      - name: Dry-run signature
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'dry-run-key.pem'
+          $der = Join-Path $env:RUNNER_TEMP 'dry-run-key.der'
+          openssl genpkey -algorithm ed25519 -out $key
+          openssl pkey -in $key -pubout -outform DER -out $der
+          $public = -join ([IO.File]::ReadAllBytes($der)[12..43] | ForEach-Object { $_.ToString('x2') })
+          ./scripts/sign-release.ps1 -Files "$env:BUNDLE.sha256" -KeyFile $key -PublicKey $public
+          $refused = $false
+          try { ./scripts/sign-release.ps1 -Files "$env:BUNDLE.sha256" -KeyFile $key -PublicKey ('00' * 32) } catch { $refused = $true }
+          if (-not $refused) { throw 'A key the viewer does not trust was accepted.' }
       - name: Release files
         if: env.TAG != 'dry-run'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

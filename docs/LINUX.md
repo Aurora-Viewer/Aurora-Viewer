@@ -198,9 +198,11 @@ your desktop (GNOME, KDE and other GLib desktops read such paths).
 
 Each release also has `Aurora-Viewer-vX.Y.Z-linux-x64.flatpak`: the same
 viewer, in a sandbox, built with the libraries of the Freedesktop runtime.
-Nothing else needs installing (GStreamer, the browser's libraries and the
-Vulkan loader come with the runtime; the graphics driver comes from the
-system, as for any Flatpak). Download it and its `.sha256` file, then:
+Nothing else needs installing: GStreamer, the Vulkan loader and the window
+system's libraries come with the runtime, and the graphics driver comes from
+the system, as for any Flatpak. The media plugins of web pages and video are
+downloaded on first use, as in the archive. Download the bundle and its
+`.sha256` file, then:
 
 ```bash
 sha256sum -c Aurora-Viewer-vX.Y.Z-linux-x64.flatpak.sha256
