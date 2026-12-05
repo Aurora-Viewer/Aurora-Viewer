@@ -615,6 +615,27 @@ impl PillFace<'_> {
     }
 }
 
+/// The drawer's height between `top` and `bottom` (the place card's top):
+/// all of that room, and never less than its tabs. It used to keep 140 px
+/// at least and covered the card's top in a small map or with a large font.
+fn drawer_height(top: f32, bottom: f32) -> f32 {
+    let tabs = PILL_H + 6.0 + 2.0 * f32::from(PAD) + 2.0;
+    (bottom - top).max(tabs)
+}
+
+#[cfg(test)]
+#[test]
+fn the_drawer_stops_above_the_place_card() {
+    let tabs = PILL_H + 6.0 + 2.0 * f32::from(PAD) + 2.0;
+    // room enough: all of it
+    assert_eq!(drawer_height(100.0, 400.0), 300.0);
+    // a small map: down to the card, even under the old 140 px
+    assert_eq!(drawer_height(178.0, 250.0), 72.0);
+    assert!(drawer_height(178.0, 250.0) < 140.0);
+    // never less than the tabs
+    assert_eq!(drawer_height(178.0, 180.0), tabs);
+}
+
 /// Which drawer tabs keep their full label in `room`: the others show their
 /// icon and count. The tabs that are not open give theirs up first, from the
 /// last; the open one last of all (#5825: a wide font pushed Friends past the
@@ -1082,7 +1103,7 @@ impl WorldMapUi {
         fade: f32,
         actions: &mut Vec<WorldMapAction>,
     ) {
-        let height = (bottom - top).max(140.0);
+        let height = drawer_height(top, bottom);
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1160,6 +1181,9 @@ impl WorldMapUi {
             .id_salt(("worldmap-drawer", tab as u8))
             .auto_shrink([false, false])
             .max_height(avail)
+            // egui keeps 64 px by default, which pushed a short drawer over
+            // the place card
+            .min_scrolled_height(avail.max(0.0))
             .show_viewport(ui, |ui, viewport| {
                 ui.set_height(total);
                 let width = ui.available_width();
