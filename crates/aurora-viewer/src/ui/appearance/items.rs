@@ -72,11 +72,17 @@ pub(crate) fn worn_items(world: &World) -> HashSet<Uuid> {
 /// LLObjectBridge::getLabelSuffix (llinventorybridge.cpp, LGPL 2.1): use
 /// the simulator's current attachment point, never the item's saved flags.
 pub(crate) fn worn_labels(world: &World) -> HashMap<Uuid, String> {
-    let mut labels: HashMap<_, _> = worn_items(world)
-        .into_iter()
+    worn_labels_for(world, &worn_items(world))
+}
+
+pub(crate) fn worn_labels_for(world: &World, worn: &HashSet<Uuid>) -> HashMap<Uuid, String> {
+    let mut labels: HashMap<_, _> = worn
+        .iter()
+        .copied()
         .map(|id| (id, aurora_i18n::tr!("common-worn").into()))
         .collect();
     for (id, point) in world.worn_attachment_points() {
+        let Some(label) = labels.get_mut(&id) else { continue };
         let name = world
             .avatar_lib
             .attach_names
@@ -84,13 +90,10 @@ pub(crate) fn worn_labels(world: &World) -> HashMap<Uuid, String> {
             .map(|name| point_name(name).to_owned())
             .unwrap_or_else(|| aurora_i18n::tr!("attachment-point", point = point));
         let hud = world.avatar_lib.attach_points.get(&point).is_some_and(|ap| ap.hud);
-        labels.insert(
-            id,
-            aurora_i18n::tr!(
-                "ui-appearance-items-worn-on",
-                value0 = (if hud { "HUD : " } else { "" }).to_string(),
-                name = name.to_string()
-            ),
+        *label = aurora_i18n::tr!(
+            "ui-appearance-items-worn-on",
+            value0 = (if hud { "HUD : " } else { "" }).to_string(),
+            name = name.to_string()
         );
     }
     labels

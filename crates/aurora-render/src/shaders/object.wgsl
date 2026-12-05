@@ -625,6 +625,12 @@ fn vs_land_overlay(in: VsIn) -> VsOut {
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     let rec = records[in.instance];
+    if (depth_contact_none(rec)) {
+        // (no texel of it is written: one point outside the view)
+        var none: VsOut;
+        none.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+        return none;
+    }
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     // (lighting, shadows and fog keep region coordinates)
@@ -829,6 +835,12 @@ struct DepthMaskOut {
 @vertex
 fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     let rec = records[in.instance];
+    if (depth_contact_none(rec)) {
+        // (as vs_main)
+        var none: DepthMaskOut;
+        none.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+        return none;
+    }
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: DepthMaskOut;
@@ -884,6 +896,26 @@ fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) ->
 override DEPTH_CONTACT_ALPHA: f32 = 0.5;
 override TRACE_RECEIVER_PASS: bool = false;
 
+// Set by the pipelines of the occlusion's depth, which draw every blended
+// face of the view up to three times for the few texels `depth_contact`
+// keeps: the faces of which it keeps none are left out before they are
+// rasterized (`depth_contact_none`).
+override DEPTH_FACE_CULL: bool = false;
+
+// Whether `depth_contact` keeps no texel of the face of `rec`, whatever its
+// texture: its alpha is the texel's, 1 at most, times the face's own
+// opacity, and what `receiver_coverage` makes of it is never more
+// (`fiber_guide_coverage` scales it by a share, `traced_fade_coverage`
+// takes the lesser of it and a limit). A face whose own opacity is under
+// DEPTH_CONTACT_ALPHA thus has every texel discarded: a veil, a pane of
+// tinted glass, the layers of a stack. Not the portal effect, which
+// `depth_contact` writes without reading its alpha.
+// AURORA_DEPTH_FACE_CULL=off draws them all, as before: the same depth.
+fn depth_contact_none(rec: DrawRecord) -> bool {
+    return DEPTH_FACE_CULL && (frame.light_mode.w & DEPTH_FACE_CULL_OFF) == 0u
+        && (rec.flags.x & FLAG_PORTAL_EFFECT) == 0u && rec.base_color.a < DEPTH_CONTACT_ALPHA;
+}
+
 // Tinted glass and uniformly translucent textures keep their usual
 // receiver. At a texel close to the mean, another part of the image can
 // distinguish a real alpha gradient from a constant texture.
@@ -892,8 +924,8 @@ fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
     // used for AO and direct shadows. Colour blending still uses the original
     // texel alpha. A decal on skin can still receive the skin's AO via its depth.
     let fiber_guide = (rec.flags.x & FLAG_SKINNED) != 0u &&
-        (frame.misc.x > 0.5 || (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u);
-    let traced_fade = (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u &&
+        (frame.misc.x > 0.5 || traced_mode(TRACED_BLEND_DEPTH));
+    let traced_fade = traced_mode(TRACED_BLEND_DEPTH) &&
         alpha >= SCREEN_BLEND_ALPHA - 0.01 && alpha < 1.0 && rec.base_color.a >= 254.5 / 255.0;
     if (alpha < 0.5 || (!fiber_guide && !traced_fade)) { return alpha; }
     let texture_mean = sample_tex_level(rec.tex.x, uv, 32.0).a;
@@ -986,7 +1018,7 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
     if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
     if (!fiber) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
@@ -1197,10 +1229,25 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     let rec = records[in.record];
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
-    // each map with its own transform (legacy and PBR materials)
-    let nrm_s = sample_tex(rec.tex.y, in.uv_n);
-    let mr_s = sample_tex(rec.tex.z, in.uv_s);
-    let em_s = sample_tex(rec.tex.w, in.uv_e);
+    // each map with its own transform (legacy and PBR materials). A map the
+    // face does not have is the one texel of its reserved texture
+    // (textures.rs: WHITE 0, and FLAT_NORMAL 1, which nothing below uses
+    // then), known without reading it (`read_skip`). The slots are the
+    // draw's: the four fragments that share their derivatives take the same
+    // branches, here and around `perturb_normal`.
+    let lean = read_skip();
+    var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
+    var mr_s = vec4<f32>(1.0);
+    var em_s = vec4<f32>(1.0);
+    if (!lean || rec.tex.y != 1u) {
+        nrm_s = sample_tex(rec.tex.y, in.uv_n);
+    }
+    if (!lean || rec.tex.z != 0u) {
+        mr_s = sample_tex(rec.tex.z, in.uv_s);
+    }
+    if (!lean || rec.tex.w != 0u) {
+        em_s = sample_tex(rec.tex.w, in.uv_e);
+    }
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
@@ -1212,9 +1259,12 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         m.color = vec4<f32>(srgb_to_linear(base_s.rgb * rec.base_color.rgb), base_s.a * rec.base_color.a);
     }
     m.geo_n = n;
-    m.n = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
-    if (rec.tex.y == 1u) {
-        m.n = n;
+    m.n = n;
+    if (!lean || rec.tex.y != 1u) {
+        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
+        if (rec.tex.y != 1u) {
+            m.n = mapped;
+        }
     }
     m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
     // glTF: G = roughness, B = metallic
@@ -1830,7 +1880,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);
         let screen = frame.misc.x > 0.5;
-        let contact = frame.contact.x > 0.5 && frame.contact.y > 0.5;
+        let contact = SHADOW_PATH && frame.contact.x > 0.5 && frame.contact.y > 0.5;
         var on = 0.0;
         if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
@@ -1840,25 +1890,25 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // the depth holds the texel from SCREEN_BLEND_ALPHA: under it, the
         // traced surface is what the layer lies on
         contact_glass = select(0.0, share, in_depth);
-        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && (frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u) {
+        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH)) {
             let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-            if ((frame.light_mode.w & TRACED_INDIRECT) != 0u) { screen_gi_weight = blend_screen_share(mean); }
-            fiber_direct = mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+            if (traced_mode(TRACED_INDIRECT)) { screen_gi_weight = blend_screen_share(mean); }
+            fiber_direct = mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
             if (fiber_direct) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
         if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
-                ((frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame.light_mode.z & LOCAL_TRACED) != 0u)) {
+                (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame.light_mode.z & LOCAL_TRACED) != 0u))) {
             // The last mip gives the face's typical coverage, independent
             // of zoom. A tinted or uniformly translucent pane keeps the
             // room's light. A fading texel of solid fur gets its own light.
             let mean_alpha = sample_tex_level(rec.tex.x, in.uv, 32.0).a * rec.base_color.a;
             traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
-            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u) {
+            if (traced_room_share < 1.0 && traced_mode(TRACED_BLEND_DEPTH)) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
-            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_INDIRECT) != 0u) {
+            if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
                 layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
@@ -4233,7 +4283,7 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
-// The card's depth alone (contact shadows): where its picture is covered.
+// The card's depth alone (contact shadows, TAA): where its picture is covered.
 @fragment
 fn fs_impostor_depth(in: SpriteOut) {
     if (impostor_sample(in).a < 0.5) {
