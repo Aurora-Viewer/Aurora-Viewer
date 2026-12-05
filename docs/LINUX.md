@@ -198,8 +198,11 @@ Wayland does not report to a window; the viewer counts its window as not
 shown when the compositor stops drawing it while the viewer does not have
 the focus (neither its main window nor one of its windows outside has it):
 minimised, or on another workspace. Whether a window that
-another one covers entirely counts depends on the compositor: KWin keeps
-drawing it, GNOME (Mutter) and sway stop. The sound stops once no frame of
+another one covers entirely counts depends on the compositor: GNOME
+(Mutter) and sway stop drawing it, so it counts; KWin keeps drawing it,
+so the sound stays (seen under another program's maximised window in a
+Plasma 6.8.3 session in a virtual machine with software graphics, and
+with KWin 6.7.5 run nested). The sound stops once no frame of
 the window has been drawn for about a second; where the compositor also
 reports what it does with each picture (presentation feedback), three
 pictures in a row that it discards stop it sooner, within a fraction of a
