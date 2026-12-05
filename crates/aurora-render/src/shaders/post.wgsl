@@ -326,24 +326,35 @@ fn post_noise(at: vec2<f32>) -> f32 {
 // a parked vehicle, a sky at dusk), then shows as an even grain one step
 // deep in place of bands, whose edges crawled as the indirect light under
 // them wavered by a fraction of a step (2026-12-03, grid report: "noise"
-// in the shade that grew as the camera moved). The noise is the sum of two
-// (a triangular spread, Lottes 2016 "Fix your banding"), so the rounding's
-// error neither shifts the mean nor changes with the level; each channel
-// has its own, and it is still, so a still image stays still. It fades
-// within a step of black and of white, which stay exact. The Legacy
+// in the shade that grew as the camera moved). The noise's spread is a
+// triangle (`triangular`; Lottes 2016 "Fix your banding"), so the
+// rounding's error neither shifts the mean nor changes with the level: half
+// a step at every level, where an even spread leaves none on a level the
+// target holds and half a step between two, bands of grain along a
+// gradient. Each channel reads the pattern in a frame of its own (`at`, its
+// axes swapped, its diagonals), three patterns that owe each other nothing:
+// one moved over itself is the same noise with a constant added, which two
+// channels would then share. It is still, so a still image stays still. It
+// fades within a step of black and of white, which stay exact. The Legacy
 // Viewer writes its 8 bits without it and shows the bands.
 fn dithered(c: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
     if (post.dither <= 0.0) {
         return c;
     }
-    let a = vec3<f32>(post_noise(at), post_noise(at + vec2<f32>(47.0, 17.0)), post_noise(at + vec2<f32>(91.0, 63.0)));
-    let b = vec3<f32>(
-        post_noise(at + vec2<f32>(13.0, 101.0)),
-        post_noise(at + vec2<f32>(149.0, 29.0)),
-        post_noise(at + vec2<f32>(5.0, 211.0)),
+    let noise = vec3<f32>(
+        triangular(post_noise(at)),
+        triangular(post_noise(at.yx)),
+        triangular(post_noise(vec2<f32>(at.x + at.y, at.x - at.y))),
     );
     let room = clamp(min(c, vec3<f32>(1.0) - c) / post.dither, vec3<f32>(0.0), vec3<f32>(1.0));
-    return clamp(c + (a + b - vec3<f32>(1.0)) * post.dither * room, vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp(c + noise * post.dither * room, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// An even noise `u` (0 to 1) as one from -1 to 1 whose spread is a
+// triangle, the sum of two independent even noises' without a second one.
+fn triangular(u: f32) -> f32 {
+    let r = 2.0 * u - 1.0;
+    return sign(r) * (1.0 - sqrt(max(1.0 - abs(r), 0.0)));
 }
 
 // glowExtractF.glsl (RenderGlowMinLuminance 9999: only the glow amount
