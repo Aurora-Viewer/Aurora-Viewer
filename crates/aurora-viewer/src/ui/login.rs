@@ -27,6 +27,7 @@ use egui::{Color32, Frame, Margin, RichText, Sense, Stroke, TextEdit, Vec2};
 mod camera_limits_notice;
 mod carousel;
 mod chrome;
+mod cover;
 mod credentials_form;
 mod derez;
 mod driver_notice;

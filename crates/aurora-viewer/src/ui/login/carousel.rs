@@ -12,7 +12,7 @@
 
 //! Account cards and separate Add button: user-selected Aurora design.
 //! Account selection follows LLPanelLogin::onUserListCommit (Firestorm).
-use super::{LoginAction, LoginForm, derez, img};
+use super::{LoginAction, LoginForm, cover, derez, img};
 use crate::login_accounts::Account;
 use crate::settings::{GridChoice, Settings};
 use crate::theme::Palette;
@@ -21,7 +21,8 @@ use crate::ui::{
     news::LoginInfo,
     widgets::{self, ActionKind},
 };
-use egui::{Context, Id, LayerId, Rect, RichText, Sense, Vec2};
+use egui::epaint::RectShape;
+use egui::{Context, Id, LayerId, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 pub(super) fn select(settings: &mut Settings, form: &mut LoginForm, index: usize) {
     let Some(account) = form.accounts.get(index) else {
@@ -58,6 +59,41 @@ fn snapshot(ctx: &Context, layer: LayerId, rect: Rect, action: Rect) -> derez::S
             .unwrap_or_default()
     });
     derez::Snapshot { rect, action, shapes }
+}
+
+/// The line under the account's name: a pin and the region of the last
+/// visit, whose picture is the card's cover; before a first visit, the
+/// "last visited place" caption, which says what will show there.
+fn place_line(ui: &mut egui::Ui, p: &Palette, icons: &Icons, account: &Account, width: f32, text_scale: f32) -> egui::Response {
+    let (text, hint) = match &account.last_place {
+        Some(place) => (place.region.as_str(), aurora_i18n::tr!("login-accounts-last-place")),
+        None => (
+            aurora_i18n::tr!("login-accounts-last-place"),
+            aurora_i18n::tr!("login-accounts-place-after-visit"),
+        ),
+    };
+    let icon = 13.0 * text_scale;
+    let gap = 4.0;
+    let galley = widgets::elided_galley(
+        ui,
+        RichText::new(text).size(11.5 * text_scale).color(p.muted),
+        (width - icon - gap).max(0.0),
+    );
+    let (row, response) = ui.allocate_exact_size(Vec2::new(width, galley.size().y.max(icon)), Sense::click());
+    let left = row.center().x - (icon + gap + galley.size().x) / 2.0;
+    img(
+        ui,
+        icons,
+        "map-pin-filled",
+        Rect::from_min_size(egui::pos2(left, row.center().y - icon / 2.0), Vec2::splat(icon)),
+        p.muted,
+    );
+    ui.painter().galley(
+        egui::pos2(left + icon + gap, row.center().y - galley.size().y / 2.0),
+        galley,
+        p.muted,
+    );
+    response.on_hover_text(hint)
 }
 
 /// The card's grid and start menus; `slurl` is the login screen's start
@@ -196,10 +232,18 @@ pub fn show(
     let available_height = (screen.height() - if first_account { 84.0 } else { 148.0 }).max(100.0);
     let content_height = if form.content_height > 0.0 { form.content_height } else { 650.0 };
     let top = ((screen.height() - 112.0 - content_height.min(available_height)) / 2.0).max(12.0);
-    let portrait_height =
+    // The cover: the last place's picture across the whole card at its own
+    // 16:9, lower on a short window; the profile picture sits across its
+    // lower edge, `avatar_below` of it under the cover.
+    let picture_room =
         ((screen.height() - 560.0) * 0.15 + 88.0).clamp(88.0, if screen.height() < 800.0 { 100.0 } else { 160.0 }) * layout.scale;
-    let place_height = (if screen.height() < 800.0 { 84.0 } else { 112.0 }) * layout.scale;
-    let arrow_top = (portrait_height + place_height + 190.0 * layout.text_scale) / 2.0 - 19.0;
+    let cover_height = (layout.card_width * 9.0 / 16.0).min(picture_room + 24.0 * layout.scale).round();
+    let avatar_side = (cover_height * 0.5).round();
+    let avatar_below = (avatar_side * 0.4).round();
+    let arrow_top = (cover_height + avatar_below + 170.0 * layout.text_scale) / 2.0 - 19.0;
+    // the part of the cover inside the card's margin and border
+    let border = widgets::overlay_frame(&ctx, p).stroke.width;
+    let cover_space = (cover_height - f32::from(layout.margin) - border).max(1.0);
     wheel(&ctx, settings, form, &layout);
     current_key = (settings.login_uri(), settings.username.trim().to_lowercase());
     egui::Area::new(Id::unique("accounts_content"))
@@ -268,7 +312,7 @@ pub fn show(
                         let height = if form.motion.height > 0.0 {
                             form.motion.height
                         } else {
-                            portrait_height + place_height + 220.0 * layout.text_scale
+                            cover_height + avatar_below + 200.0 * layout.text_scale
                         };
                         let viewport = Rect::from_min_size(
                             egui::pos2(screen.center().x - width / 2.0, ui.next_widget_position().y),
@@ -426,105 +470,67 @@ pub fn show(
                                                         }
                                                     }
                                                     ui.spacing_mut().interact_size.y *= layout.text_scale;
-                                                    let (portrait_rect, portrait_response) =
-                                                        ui.allocate_exact_size(Vec2::new(inner_width, portrait_height), Sense::click());
-                                                    let accent = if index.is_multiple_of(2) { p.violet } else { p.teal };
-                                                    let mut mesh = egui::Mesh::default();
-                                                    for (at, color) in [
-                                                        (portrait_rect.left_top(), accent.gamma_multiply(0.40 + hover * 0.14)),
-                                                        (portrait_rect.right_top(), p.indigo.gamma_multiply(0.50)),
-                                                        (portrait_rect.right_bottom(), p.panel),
-                                                        (portrait_rect.left_bottom(), p.panel),
-                                                    ] {
-                                                        mesh.colored_vertex(at, color);
-                                                    }
-                                                    mesh.add_triangle(0, 1, 2);
-                                                    mesh.add_triangle(0, 2, 3);
-                                                    ui.painter().add(egui::Shape::mesh(mesh));
+                                                    // The cover goes under everything the card draws, and runs
+                                                    // to the card's edges: its shape is set once the frame is
+                                                    // known, below.
+                                                    let painter = ui.painter().clone();
+                                                    let cover_slot = painter.add(egui::Shape::Noop);
+                                                    let (cover_rect, cover_response) =
+                                                        ui.allocate_exact_size(Vec2::new(inner_width, cover_space), Sense::click());
+                                                    let (below_rect, avatar_response) =
+                                                        ui.allocate_exact_size(Vec2::new(inner_width, avatar_below), Sense::click());
+                                                    let avatar = Rect::from_min_size(
+                                                        egui::pos2(
+                                                            below_rect.center().x - avatar_side / 2.0,
+                                                            below_rect.bottom() - avatar_side,
+                                                        ),
+                                                        Vec2::splat(avatar_side),
+                                                    );
+                                                    let radius = ui.visuals().window_corner_radius;
+                                                    ui.painter().rect_filled(avatar, radius, p.field);
                                                     if let Some(texture) = account.agent.and_then(|agent| form.portraits.get(&agent)) {
-                                                        let size = texture.size_vec2();
-                                                        let fitted =
-                                                            size * (portrait_rect.width() / size.x).min(portrait_rect.height() / size.y);
-                                                        ui.painter().image(
-                                                            texture.id(),
-                                                            Rect::from_center_size(portrait_rect.center(), fitted),
-                                                            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                                            widgets::PICTURE_TINT,
+                                                        ui.painter().add(
+                                                            RectShape::filled(avatar, radius, widgets::PICTURE_TINT)
+                                                                .with_texture(texture.id(), cover::crop(texture.size_vec2(), 1.0, 0.25)),
                                                         );
                                                     } else {
                                                         img(
                                                             ui,
                                                             icons,
                                                             "user-filled",
-                                                            Rect::from_center_size(
-                                                                portrait_rect.center(),
-                                                                Vec2::splat(portrait_height * 0.8),
-                                                            ),
+                                                            Rect::from_center_size(avatar.center(), Vec2::splat(avatar_side * 0.72)),
                                                             p.violet_pale.gamma_multiply(0.75),
                                                         );
                                                     }
-                                                    ui.add_space(8.0);
-                                                    ui.add(widgets::elided_label(
-                                                        ui,
-                                                        RichText::new(&account.username)
-                                                            .size(16.0 * layout.text_scale)
-                                                            .strong()
-                                                            .color(p.ink),
-                                                        inner_width,
-                                                    ));
-                                                    ui.add_space(6.0);
+                                                    // the selected card's brand colour, else a ring of the
+                                                    // card's own colour that parts the picture from the cover
+                                                    let ring = if selected {
+                                                        p.violet
+                                                    } else {
+                                                        p.panel.lerp_to_gamma(p.violet_pale, hover * 0.7)
+                                                    };
+                                                    ui.painter()
+                                                        .rect_stroke(avatar, radius, Stroke::new(2.0, ring), StrokeKind::Outside);
+                                                    ui.add_space(4.0);
+                                                    ui.vertical_centered(|ui| {
+                                                        ui.add(widgets::elided_label(
+                                                            ui,
+                                                            RichText::new(&account.username)
+                                                                .size(16.0 * layout.text_scale)
+                                                                .strong()
+                                                                .color(p.ink),
+                                                            inner_width,
+                                                        ));
+                                                    });
+                                                    let place_response = place_line(ui, p, icons, &account, inner_width, layout.text_scale);
+                                                    ui.add_space(10.0);
                                                     let mut favorites =
                                                         super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
                                                     if controls(ui, &mut account, &mut form.start_slurl, &mut favorites, &settings.grids) {
                                                         edited = Some((index, previous.clone(), account.clone()));
                                                     }
                                                     favorites.keep(&mut form.start_favorite, previous.clone());
-                                                    ui.add_space(8.0);
-                                                    ui.label(
-                                                        RichText::new(aurora_i18n::tr!("login-accounts-last-place"))
-                                                            .size(11.5 * layout.text_scale)
-                                                            .color(p.muted),
-                                                    );
-                                                    let (place_rect, place_response) =
-                                                        ui.allocate_exact_size(Vec2::new(inner_width, place_height), Sense::click());
-                                                    if let Some(texture) =
-                                                        account.last_place.as_ref().and_then(|place| form.places.get(place))
-                                                    {
-                                                        let size = texture.size_vec2();
-                                                        let ratio = place_rect.width() / place_rect.height();
-                                                        let source = size.x / size.y;
-                                                        let uv_size = if source > ratio {
-                                                            Vec2::new(ratio / source, 1.0)
-                                                        } else {
-                                                            Vec2::new(1.0, source / ratio)
-                                                        };
-                                                        ui.painter().image(
-                                                            texture.id(),
-                                                            place_rect,
-                                                            Rect::from_center_size(egui::pos2(0.5, 0.5), uv_size),
-                                                            widgets::PICTURE_TINT,
-                                                        );
-                                                    } else {
-                                                        ui.painter().rect_filled(place_rect, ui.visuals().window_corner_radius, p.field);
-                                                        img(
-                                                            ui,
-                                                            icons,
-                                                            "map-pin-filled",
-                                                            Rect::from_center_size(place_rect.center(), Vec2::splat(24.0)),
-                                                            p.muted,
-                                                        );
-                                                    }
-                                                    ui.add(widgets::elided_label(
-                                                        ui,
-                                                        RichText::new(account.last_place.as_ref().map_or_else(
-                                                            || aurora_i18n::tr!("login-accounts-place-after-visit"),
-                                                            |place| place.region.as_str(),
-                                                        ))
-                                                        .size(11.0 * layout.text_scale)
-                                                        .color(p.muted),
-                                                        inner_width,
-                                                    ));
-                                                    ui.add_space(14.0);
+                                                    ui.add_space(12.0);
                                                     let response = widgets::action_button_if(
                                                         ui,
                                                         p,
@@ -535,15 +541,45 @@ pub fn show(
                                                         form.block_reason.is_none(),
                                                     );
                                                     action_rect = response.rect;
-                                                    if (portrait_response.clicked() || place_response.clicked() || response.clicked())
+                                                    if (cover_response.clicked()
+                                                        || avatar_response.clicked()
+                                                        || place_response.clicked()
+                                                        || response.clicked())
                                                         && form.block_reason.is_none()
                                                         && !form.busy
                                                         && !form.motion.suppress_click
                                                     {
                                                         clicked = Some(index);
                                                     }
+                                                    (painter, cover_slot, cover_rect.bottom())
                                                 });
                                                 let rect = shown_card.response.rect;
+                                                let (painter, cover_slot, cover_bottom) = shown_card.inner;
+                                                // inside the border, under the glass card's top line
+                                                // (the brand line of the selected card) when it has one
+                                                let line = match (p.panel_alpha < 255, selected) {
+                                                    (false, _) => 0.0,
+                                                    (true, true) => 2.0,
+                                                    (true, false) => 1.0,
+                                                };
+                                                let area = Rect::from_min_max(
+                                                    egui::pos2(rect.left() + border, rect.top() + border + line),
+                                                    egui::pos2(rect.right() - border, cover_bottom),
+                                                );
+                                                let corner = (f32::from(ui.visuals().window_corner_radius.nw) - border - line).max(0.0);
+                                                let shape = match account.last_place.as_ref().and_then(|place| form.places.get(place)) {
+                                                    Some(texture) => cover::picture(area, corner, texture),
+                                                    None => {
+                                                        let accent = if index.is_multiple_of(2) { p.violet } else { p.teal };
+                                                        cover::gradient(
+                                                            area,
+                                                            corner,
+                                                            accent.gamma_multiply(0.40 + hover * 0.14),
+                                                            p.indigo.gamma_multiply(0.50),
+                                                        )
+                                                    }
+                                                };
+                                                painter.set(cover_slot, shape);
                                                 if ui.response().clicked()
                                                     && !egui::Popup::is_any_open(ui.ctx())
                                                     && !ui.ctx().egui_wants_keyboard_input()
@@ -1069,11 +1105,14 @@ mod tests {
     }
 
     fn assert_centred(output: &egui::FullOutput, form: &LoginForm, index: usize) {
+        // the name is centred under the profile picture, in the card's middle
         let name = text_rect(output, &format!("synthetic-{index}")).expect("central account name");
-        let layout =
-            super::super::layout::Layout::new(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 720.0)), form.accounts.len());
-        let centre = name.left() - f32::from(layout.margin) - 1.0 + layout.card_width / 2.0;
-        assert!((centre - 640.0).abs() < 1.0, "selected card must be centred: {centre}");
+        let centre = name.center().x;
+        assert!(
+            (centre - 640.0).abs() < 1.0,
+            "selected card of {} must be centred: {centre}",
+            form.accounts.len()
+        );
     }
 
     #[test]
@@ -1465,10 +1504,9 @@ mod tests {
                 let start = match area {
                     "portrait" => form.motion.viewport.left_top() + Vec2::new(120.0, 45.0),
                     "name" => name.center(),
-                    "place" => {
-                        let label = text_rect(&output, aurora_i18n::tr!("login-accounts-last-place")).expect("place caption");
-                        egui::pos2(name.left() + 100.0, label.bottom() + 25.0)
-                    }
+                    "place" => text_rect(&output, aurora_i18n::tr!("login-accounts-last-place"))
+                        .expect("place line")
+                        .center(),
                     "button" => text_rect(&output, aurora_i18n::tr!("ui-login-log-in"))
                         .expect("connect button")
                         .center(),
@@ -1636,8 +1674,9 @@ mod tests {
             strips(&source.shape, &mut accent);
         }
         assert_eq!(accent.len(), 1, "one selected-card accent");
+        // the name is centred in the card, the accent runs across its top
         assert!(
-            (accent[0].left() - (alpha.left() - 12.0)).abs() < 1.0,
+            (accent[0].center().x - alpha.center().x).abs() < 1.0,
             "accent must follow the selected card: {accent:?}, {alpha:?}"
         );
         assert!(
