@@ -62,12 +62,17 @@ pub struct WearCopyGroup {
     pub failed: bool,
 }
 mod aurora;
+pub use aurora::marquee::demo_input as marquee_demo_input;
 mod bulk_permissions;
 pub(crate) mod category;
 pub use bulk_permissions::demo_menu as bulk_permissions_demo;
 mod clipboard;
 pub use clipboard::demo_events as clipboard_demo_events;
 pub(crate) use clipboard::return_focus_to;
+pub(crate) use clipboard::{
+    copy_allowed as clipboard_copy_allowed, holds_marker as clipboard_holds_marker, offer as clipboard_offer, paste as clipboard_paste,
+    paste_allowed as clipboard_paste_allowed,
+};
 mod context;
 mod context_catalog;
 pub(crate) mod context_customize;
@@ -79,6 +84,7 @@ mod delete;
 pub use delete::DeleteRequest;
 pub(crate) use delete::DeleteSelection;
 pub(crate) use delete::request_from_window as delete_from_window;
+pub(crate) use delete::{allowed as delete_allowed, confirm_or_run_from_places as delete_confirm_or_run_from_places};
 pub(crate) mod menu_layout;
 pub use delete::demo_events as delete_demo_events;
 mod dialogs;
@@ -401,41 +407,18 @@ pub struct Facts {
 }
 
 impl Facts {
-    pub fn from_world(world: &World, appearance_busy: bool) -> Self {
-        let worn_labels = super::appearance::items::worn_labels(world);
-        let worn = worn_labels.keys().copied().collect();
-        let mut points: Vec<_> = world
-            .avatar_lib
-            .attach_points
-            .iter()
-            .map(|(id, ap)| {
-                let name = world
-                    .avatar_lib
-                    .attach_names
-                    .get(id)
-                    .map(String::as_str)
-                    .unwrap_or(aurora_i18n::tr!("ui-inventory-attachment"));
-                (*id, ap.hud, super::appearance::items::point_name(name).to_owned())
-            })
-            .collect();
-        points.sort_by_cached_key(|(_, _, name)| crate::natural_order::key(name));
-        let worn_at = world
-            .worn_attachment_points()
-            .into_iter()
-            .filter_map(|(id, point)| {
-                let name = world.avatar_lib.attach_names.get(&point)?;
-                Some((id, super::appearance::items::point_name(name).to_owned()))
-            })
-            .collect();
+    /// The shared permission snapshot for menus and execution. Presentation
+    /// data is filled only by `from_world`; new permission fields belong here.
+    pub(crate) fn permissions_only(world: &World, appearance_busy: bool) -> Self {
         Self {
             agent: world.agent_id,
             god: world.god_level > 0,
             god_level: world.god_level,
-            worn,
+            worn: super::appearance::items::worn_items(world),
             active_gestures: world.active_gestures.clone(),
-            worn_labels,
-            worn_at,
-            points,
+            worn_labels: Default::default(),
+            worn_at: Default::default(),
+            points: Default::default(),
             appearance_busy,
             touchable: world.touchable_attachment_items(),
             names: Default::default(),
@@ -471,6 +454,40 @@ impl Facts {
             // (LLLandmarksPanel::isActionEnabled: @tplm only)
             landmark_blocked: !world.rlva_landmark_button_enabled(),
             opensim: world.home_grid.is_some(),
+        }
+    }
+
+    pub fn from_world(world: &World, appearance_busy: bool) -> Self {
+        let base = Self::permissions_only(world, appearance_busy);
+        let worn_labels = super::appearance::items::worn_labels_for(world, &base.worn);
+        let mut points: Vec<_> = world
+            .avatar_lib
+            .attach_points
+            .iter()
+            .map(|(id, ap)| {
+                let name = world
+                    .avatar_lib
+                    .attach_names
+                    .get(id)
+                    .map(String::as_str)
+                    .unwrap_or(aurora_i18n::tr!("ui-inventory-attachment"));
+                (*id, ap.hud, super::appearance::items::point_name(name).to_owned())
+            })
+            .collect();
+        points.sort_by_cached_key(|(_, _, name)| crate::natural_order::key(name));
+        let worn_at = world
+            .worn_attachment_points()
+            .into_iter()
+            .filter_map(|(id, point)| {
+                let name = world.avatar_lib.attach_names.get(&point)?;
+                Some((id, super::appearance::items::point_name(name).to_owned()))
+            })
+            .collect();
+        Self {
+            worn_labels,
+            worn_at,
+            points,
+            ..base
         }
     }
 
@@ -512,7 +529,11 @@ pub enum EditDialog {
     Discard(Uuid),
     /// Items to give, then one or more residents (LLAvatarActions::shareWithAvatars).
     Share(Vec<Uuid>, Vec<Uuid>),
-    Delete(Vec<Uuid>, bool),
+    Delete {
+        ids: Vec<Uuid>,
+        purge: bool,
+        from_places: bool,
+    },
     /// Delete of a selection holding worn clothing or attachments: take them
     /// off first, then move the selection to the Trash.
     DetachDelete(Vec<Uuid>),
@@ -1183,6 +1204,12 @@ impl InventoryUi {
             ui_id: DUAL_PANE,
             ..Self::default()
         }
+    }
+
+    /// A request from another window must not replace an inventory confirmation
+    /// or race an inventory mutation already in flight.
+    pub(crate) fn external_edit_ready(&self) -> bool {
+        self.pending.is_none() && self.pending_delete.is_none() && self.detach_delete.is_none() && self.dialog.is_none()
     }
 
     /// A dialog of this pane that stays on screen with the window closed.
@@ -2155,13 +2182,20 @@ fn item_response(
     drag::source(ui, &r, it.id, false, st);
     clipboard::demo_row(&r, st, it.id);
     task_drop::target(ui, p, &r, inv, it.parent, actions);
+    // An item's row takes a drop for the folder holding it, as Firestorm's
+    // LLFolderViewItem::handleDragAndDrop hands it to mParentFolder
+    // (indra/llui/llfolderviewitem.cpp): the folder the row is listed in,
+    // or the one above it in a tree. A drop from that same folder moves
+    // nothing and is refused (`drag::changes`).
     drag::target(ui, p, &r, inv, it.parent, st, prefs, facts, actions);
     super::widgets::demo::rez_row(&r, it.id);
     super::widgets::demo::worn_row(&r, it.id);
     st.hover.record(&r, id, permissions);
     // A drop that stayed within egui's click distance is no click: the
     // dragged selection stays selected.
-    if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
+    let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
+    row_click_sound(&r, click, st.selection.contains(&id));
+    if click {
         st.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, st, id);
     }
@@ -2289,7 +2323,9 @@ fn folder_response(
     drag::target(ui, p, &destination, inv, id, state, prefs, facts, actions);
     drag::navigation::folder(ui, &destination, state.ui_id, id, open);
     state.hover.record(&r, id, None);
-    if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
+    let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
+    row_click_sound(&r, click, state.selection.contains(&id));
+    if click {
         state.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, state, id);
     }
@@ -2418,6 +2454,15 @@ fn scroll_to_row(ui: &egui::Ui, row: &egui::Response, align: egui::Align) {
     // view. Aligning a whole, potentially very wide label would also pan right.
     let rect = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), row.rect.y_range());
     ui.scroll_to_rect(rect, Some(align));
+}
+
+/// The click sound of a row, before `click` selects it: UISndClick for a
+/// right click, or a left one on a row not `selected` yet, like
+/// LLFolderViewItem::handleRightMouseDown / handleMouseDown (so a
+/// double-click sounds once); nothing for a drop within the click distance.
+fn row_click_sound(r: &egui::Response, click: bool, selected: bool) {
+    let sound = click && (r.secondary_clicked() || !selected);
+    super::sound_cues::click_sound(r, sound.then_some(crate::ui_sound::UiSound::Click));
 }
 
 /// LLFolderViewItem::handleMouseUp selects on release; like
@@ -6115,6 +6160,11 @@ mod tests {
         world.objects.upsert(1, attach(8110, 32));
         world.objects.upsert(1, attach(8109, 250));
         let facts = Facts::from_world(&world, false);
+        let light = Facts::permissions_only(&world, false);
+        assert_eq!(light.worn, facts.worn);
+        assert_eq!(light.worn, facts.worn_labels.keys().copied().collect::<HashSet<_>>());
+        assert!(light.worn.contains(&Uuid::from_u128(714)), "COF clothing remains worn");
+        assert!(!light.worn.contains(&Uuid::from_u128(717)), "COF alone does not attach an object");
         assert_eq!(
             facts.worn_label(&world.inventory, object),
             Some(

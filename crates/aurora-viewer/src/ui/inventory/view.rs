@@ -1932,6 +1932,7 @@ mod tests {
             name: name.into(),
             created_at: date,
             creator: id(99),
+            owner: id(99),
             asset_type: 6,
             inv_type: 6,
             owner_mask: rules::COPY | rules::MODIFY | rules::TRANSFER,
@@ -2146,6 +2147,7 @@ mod tests {
         let mut inv = Inventory {
             root: id(1),
             lib_root: id(3),
+            owner: id(99),
             ..Default::default()
         };
         for (n, kind, name) in [

@@ -589,11 +589,11 @@ impl super::Scene {
             }
         }
         if demo.soft_mask {
-            // pelvis shell: a Mask-classified soft fringe that must Blend when
-            // rigged (LLFace::canRenderAsMask never auto-masks skinned faces)
+            // a flat shell around the hips, its texture on the strip whose
+            // alpha fades (`crate::demo::TEX_SOFT_MASK`)
             meshes.push((
                 crate::demo::SOFT_MASK_MESH,
-                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, -0.02), Vec3::new(0.12, 0.1, 0.14))],
+                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.17, 0.2, 0.1))],
             ));
         }
         for (id, faces) in meshes {
