@@ -1451,21 +1451,23 @@ fn joint_drift(built: &[[[f32; 4]; 4]], now: &[[[f32; 4]; 4]], allowed: f32) -> 
 /// shows of a face seen from 20 cm.
 const DRIFT_LEAST: f32 = 0.0002;
 /// The drift a skeleton may have besides, by metre from the eye: a pixel
-/// of a view 1,000 high, and half of what a ray's start is lifted by
-/// there (rt_view.wgsl `ray_origin`).
+/// of a view 1,000 high, and under what a ray's start is lifted by there
+/// along its surface's normal (rt_view.wgsl `LIFT_FAR`).
 const DRIFT_FAR: f32 = 0.001;
 
 /// The drift a skeleton whose anchor is `distance` from the eye may have
 /// before its shadow shows it: about a pixel where it is nearest the eye,
 /// its vertices taken within [`JOINT_REACH`] of its anchor. It was the
-/// whole lift of a ray's start, a centimetre and more: a level kept its
-/// pose until a vertex had gone that far, then jumped to the new one.
+/// whole lift of a ray's start, then a centimetre and more: a level kept
+/// its pose until a vertex had gone that far, then jumped to the new one.
 /// Seen close, the old pose stood through the drawn skin in places and
 /// shadowed it: pale patches under the eyes and over the lip of a mesh
 /// head, in the sun and under the lamps, which grew and jumped while the
 /// avatar's idle animation went on (2026-12-04, grid report: "the shadow
 /// does not follow the animation"). A level so stays under the part of a
-/// ray's lift that is along the surface's normal, at any distance.
+/// ray's lift that is along the surface's normal, at any distance: the
+/// lift is the least that keeps it so (rt_view.wgsl `LIFT_LEAST`,
+/// `LIFT_FAR`), which a test holds.
 fn drift_allowed(distance: f32) -> f32 {
     DRIFT_LEAST + DRIFT_FAR * (distance - JOINT_REACH).max(0.0)
 }
@@ -7486,6 +7488,32 @@ mod tests {
         assert_eq!(block(RT_PROBES, from, to), block(include_str!("shaders/common.wgsl"), from, to));
     }
 
+    /// The traced copy of a face with live morphs (the system avatar's lip
+    /// sync, expressions, hand poses and body physics) is posed as the
+    /// vertex shaders pose it: rt_common.wgsl `live_delta` reads the bank
+    /// and the weights as object.wgsl `lip_delta` does, and the pose pass
+    /// moves each vertex by it before placing it. Left at rest, such a face
+    /// stood through the drawn one where it moves, by more than a ray
+    /// starts off its surface.
+    #[test]
+    fn rt_shadows_the_posed_faces_take_their_live_morphs() {
+        let rt = include_str!("shaders/rt_common.wgsl");
+        let object = include_str!("shaders/object.wgsl");
+        let line = "fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }";
+        assert!(rt.contains(line) && object.contains(line));
+        assert!(rt.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
+        assert!(rt.contains(&format!("const LIVE_MORPH_WEIGHTS: u32 = {}u;", crate::types::LIVE_MORPH_WEIGHTS)));
+        // the same entries, weighed the same
+        for read in [
+            "palette_vector(first + 2u * i)",
+            "min(u32(head.y), 64u)",
+            "[(k >> 2u) & 3u][k & 3u]",
+        ] {
+            assert!(rt.contains(read) && object.contains(read), "{read}");
+        }
+        assert!(include_str!("shaders/rt_pose.wgsl").contains("vertex_pos(v) + live_delta(face.record, v)"));
+    }
+
     /// The rays read a face's texture where the shading draws it:
     /// rt_common.wgsl holds object.wgsl's planar mapping and texture
     /// animation as they are, and reads the draw record's parts they take
@@ -8221,7 +8249,16 @@ mod tests {
         assert_eq!(drift_allowed(JOINT_REACH), DRIFT_LEAST);
         // the lift of a ray's start, whose part along the normal is at
         // least cos 45° of it (the start leans to the eye by half)
-        assert!(include_str!("shaders/rt_view.wgsl").contains("0.01 + 0.002 * dist"));
+        let lift = |name: &str| -> f32 {
+            let line = format!("const {name}: f32 = ");
+            let from = RT_VIEW.find(&line).expect("the lift's constant") + line.len();
+            RT_VIEW[from..].split(';').next().and_then(|n| n.parse().ok()).expect("a number")
+        };
+        let (lift_least, lift_far) = (lift("LIFT_LEAST"), lift("LIFT_FAR"));
+        assert!(RT_VIEW.contains("world + off * (LIFT_LEAST + LIFT_FAR * dist)"));
+        // and no more than it takes: a shadow begins that far from what
+        // casts it
+        assert!(lift_least < 2.0 * DRIFT_LEAST && lift_far < 2.0 * DRIFT_FAR);
         for distance in [0.0f32, 1.0, 2.0, 5.0, 20.0, 100.0, 400.0] {
             let near = (distance - JOINT_REACH).max(0.0);
             let allowed = drift_allowed(distance);
@@ -8230,7 +8267,10 @@ mod tests {
                 allowed <= DRIFT_LEAST + near * 2.0 * 30f32.to_radians().tan() / 1000.0,
                 "{distance}"
             );
-            assert!(allowed < std::f32::consts::FRAC_1_SQRT_2 * (0.01 + 0.002 * near), "{distance}");
+            assert!(
+                allowed < std::f32::consts::FRAC_1_SQRT_2 * (lift_least + lift_far * near),
+                "{distance}"
+            );
         }
         let stride = crate::types::PALETTE_STRIDE as usize;
         let mut palettes = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); 2 * stride];
