@@ -997,8 +997,8 @@ fn motion_view<'a>(
         .or(blur)
 }
 
-/// The coverage from which a blended face gives FSR its own depth and
-/// motion (`fsr_blend_normal`): the glass faint enough to show what lies
+/// The coverage from which a blended face gives FSR and TAA its own depth
+/// and motion (`fsr_blend_normal`): the glass faint enough to show what lies
 /// behind keeps its edges anti-aliased, the softest fringes (smoke, hair
 /// tips) leave the motion to what is behind them.
 const FSR_BLEND_ALPHA: f64 = 0.1;
@@ -1031,6 +1031,13 @@ fn fsr_ratio(aa: AntiAliasing) -> Option<f32> {
 fn fsr_blend_motion() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
+}
+
+/// `AURORA_TAA_BLEND_MOTION=0`: the blended faces give TAA no depth and no
+/// motion of their own, as before (read once).
+fn taa_blend_motion() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_TAA_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
 }
 
 /// The replay of a frame's write journal is logged over this (ms).
@@ -1201,9 +1208,16 @@ struct Targets {
     gtao: Option<crate::gtao::Targets>,
     /// The frame groups bind GTAO's occlusion rather than the Legacy one.
     gtao_shown: bool,
-    /// The depth for occlusion, FSR and traced lighting: the prepass with the
-    /// blended faces opaque to the eye drawn over it (`SCREEN_BLEND_ALPHA`).
+    /// The depth for occlusion, FSR, TAA and traced lighting: the prepass
+    /// with the blended faces opaque to the eye drawn over it
+    /// (`SCREEN_BLEND_ALPHA`).
     ao_depth: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// That depth takes the blended faces opaque to the eye
+    /// (`blend_in_ao_depth`). Not when TAA alone asked for it: it then holds
+    /// the prepass until the impostor cards' depth, then the blended faces'
+    /// motion (`fsr_blend_normal`), are drawn; TAA reads it then, and FSR's
+    /// frame generation beside that motion.
+    ao_depth_blend: bool,
     /// The prepass with the blended faces solid to the eye drawn over it
     /// (`SCREEN_SOLID_ALPHA`): the occlusion's depth before the texels
     /// between `SCREEN_BLEND_ALPHA` and that enter it. A blended fragment
@@ -1401,9 +1415,9 @@ struct Pipelines {
     /// reads it.
     pre_solid: SidedPipelines,
     pre_solid_normal: SidedPipelines,
-    /// FSR only (`AURORA_FSR=1`): the blended faces covered from
-    /// `FSR_BLEND_ALPHA`, with their motion, into the occlusion's depth
-    /// once the occlusion and the contact shadows have read it.
+    /// FSR and TAA: the blended faces covered from `FSR_BLEND_ALPHA`, with
+    /// their motion, into the occlusion's depth once the occlusion and the
+    /// contact shadows have read it.
     fsr_blend_normal: SidedPipelines,
     /// Ray Reconstruction only (made with its guides' pipelines): the
     /// blended faces opaque to the eye (`SCREEN_BLEND_ALPHA`), with their
@@ -1480,6 +1494,10 @@ struct GpuTimer {
     /// Those rounds, for each readback slot's frame (0: a frame that
     /// traces nothing over frames, or a photo's own).
     slot_rounds: [std::cell::Cell<u32>; 3],
+    /// Whether each readback slot's frame traced (`rt_now`): its readback
+    /// comes back frames later, after ray tracing may have been turned on
+    /// or off.
+    slot_traced: [std::cell::Cell<bool>; 3],
     /// Marks between and inside passes are written
     /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
     marks: bool,
@@ -1494,6 +1512,11 @@ struct GpuTimer {
     last_ssao: Option<f32>,
     /// Last time of the contact shadows (ms).
     last_contact: Option<f32>,
+    /// Last time of the ray-traced passes (ms): their depth layer, the
+    /// levels' builds, the traced shadows and lights and the indirect light;
+    /// None for a frame that traced nothing. The traced reflections come
+    /// later, in `MARK_COPY_END`'s range.
+    last_traced: Option<f32>,
     /// Last time of the volumetric clouds' compute (ms).
     last_clouds: Option<f32>,
     /// Last time of the soft sun shadows (ms).
@@ -1590,7 +1613,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 41;
+const GPU_MARKS: u32 = 43;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1647,9 +1670,10 @@ const MARK_BLOOM_END: u32 = 22;
 /// The depth prepasses on their own, both counted in the first element:
 /// single-sample prepass with the occlusion culling, multisampled prepass.
 const GPU_DEPTH: [(u32, u32); 2] = [(MARK_SHADOWS_END, MARK_DEPTH_END), (MARK_WATER_INTERFACE_END, MARK_DEPTH_MSAA_END)];
-/// After the contact shadows, which follow the occlusion (written there
-/// when they are off): inside the effects' range from `MARK_SSAO_END` to
-/// `MARK_REFL_END`.
+/// After the contact shadows and the ray-traced passes, which follow the
+/// occlusion in that order (`MARK_TRACE_BEGIN` between the two; written
+/// there when they are off): inside the effects' range from
+/// `MARK_SSAO_END` to `MARK_REFL_END`.
 const MARK_CONTACT_END: u32 = 23;
 const MARK_WATER_INTERFACE_END: u32 = 24;
 const MARK_WATER_AIR_BEGIN: u32 = 25;
@@ -1677,7 +1701,7 @@ const MARK_ST_DEPTH_END: u32 = 36;
 const MARK_ST_ACCUM_END: u32 = 37;
 const MARK_ST_COMPOSITE_END: u32 = 38;
 /// After the volumetric clouds' compute (clouds.rs), which follow
-/// `MARK_DEPTH_MSAA_END`; inside the terrain and sky element's range.
+/// `MARK_AURORA_END`; inside the terrain and sky element's range.
 const MARK_CLOUDS_END: u32 = 39;
 /// After the soft sun shadows, which follow the contact shadows (written
 /// there when they are off); in the effects' range from `MARK_SSAO_END` to
@@ -1688,6 +1712,15 @@ const MARK_SOFT_END: u32 = 40;
 /// drawn).
 const MARK_FOG_BEGIN: u32 = 41;
 const MARK_FOG_END: u32 = 42;
+/// After the northern lights' sky map (aurora_map.rs), between
+/// `MARK_DEPTH_MSAA_END` and the clouds; inside the terrain and sky
+/// element's range (written right after the first when it is not drawn).
+const MARK_AURORA_END: u32 = 43;
+/// After the contact shadows, before the ray-traced passes (written
+/// right after `MARK_SSAO_END` when the contact shadows are off): splits
+/// the range up to `MARK_CONTACT_END`, which the crash report and `perf
+/// summary` gave to the contact shadows alone.
+const MARK_TRACE_BEGIN: u32 = 44;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1811,6 +1844,7 @@ impl GpuTimer {
             slot_pixels: Default::default(),
             last_photo_ms: None,
             slot_rounds: Default::default(),
+            slot_traced: Default::default(),
             marks: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
@@ -1819,6 +1853,7 @@ impl GpuTimer {
             last_depth: None,
             last_ssao: None,
             last_contact: None,
+            last_traced: None,
             last_clouds: None,
             last_soft: None,
             last_bloom: None,
@@ -1870,8 +1905,9 @@ impl GpuTimer {
                             let d = GPU_DEPTH.map(|(a, b)| ms(a, b));
                             self.last_depth = Some(d);
                             self.last_ssao = Some(ms(MARK_DEPTH_END, MARK_SSAO_END));
-                            self.last_contact = Some(ms(MARK_SSAO_END, MARK_CONTACT_END));
-                            self.last_clouds = Some(ms(MARK_DEPTH_MSAA_END, MARK_CLOUDS_END));
+                            self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
+                            self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
+                            self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
                             self.last_st = None;
@@ -2443,6 +2479,14 @@ pub(crate) struct Backend {
     stars: wgpu::Buffer,
     /// The Milky Way map (stars.rs milky_way_texels), made once.
     milky_way: wgpu::TextureView,
+    /// The northern lights' sky map, drawn each frame they show; made the
+    /// first time they do (about 25 MB), the frame groups reading black
+    /// until then.
+    aurora_map: Option<crate::aurora_map::AuroraMap>,
+    /// Its pipelines, while a thread of their own makes them.
+    aurora_making: Option<std::sync::mpsc::Receiver<Option<crate::aurora_map::Pipelines>>>,
+    /// The frames since the lights last showed, while the map is kept.
+    aurora_idle: u32,
     contact: crate::contact_shadows::ContactShadows,
     /// The volumetric clouds (clouds.rs), made while the setting is on.
     clouds: Option<crate::clouds::Clouds>,
@@ -2620,9 +2664,10 @@ pub(crate) struct Backend {
     /// Two threads that finish command encoders beside this one.
     finishers: Helpers<wgpu::CommandEncoder, wgpu::CommandBuffer>,
     msaa_samples: u32,
-    /// The scene's pipelines were compiled with the soft shadows' path
-    /// (`soft_path`): the mask is drawn and read only while they were.
-    soft_pipelines: bool,
+    /// The optional paths the scene's pipelines were compiled with
+    /// ([`ShaderPaths`]): the soft shadows' mask is drawn and read only while
+    /// they carry its path.
+    shader_paths: ShaderPaths,
     /// The G-buffer the scene's pipelines were compiled for: its format,
     /// none without it (`gbuf_wanted`; with Ray Reconstruction alone asking
     /// for one, they draw its own, `gbuf_drawn`). The targets are made of
@@ -3450,31 +3495,98 @@ fn soft_wanted(s: &RenderSettings) -> bool {
     soft_path(s) && s.shadow_resolution > 0
 }
 
-const SOFT_PATH_ON: &str = "const SOFT_PATH: bool = true;";
+/// The optional paths of common.wgsl the scene's pipelines are compiled
+/// with ([`common_shader_for`]). A path a frame never takes still costs the
+/// object shaders registers when it is compiled in: on an integrated GPU,
+/// where they already spill, folding the ray tracer's and the sun shadows'
+/// paths at Medium took the frame from 28.9 to 34.8 fps (Intel Arrow Lake,
+/// 2026-12-03, TASKS.md "Integrated GPUs"). A change of any path builds the
+/// pipelines again on their worker, as a change of MSAA samples does: the
+/// frames keep the set of before until the new one is ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShaderPaths {
+    /// The soft shadows' mask and the projectors' filter (`SOFT_PATH`,
+    /// [`soft_path`]).
+    pub soft: bool,
+    /// What the ray tracer made (`TRACE_PATH`, [`traced_path`]).
+    pub traced: bool,
+    /// The sun's shadow maps, with the contact and projector shadows drawn
+    /// only with them (`SHADOW_PATH`): the settings draw sun shadows
+    /// (`shadow_resolution` above 0). The frame's own flag
+    /// (`FrameParams::shadows`) comes from the same shadow quality.
+    pub shadows: bool,
+}
 
-/// The common shader with the soft shadows' path (`SOFT_PATH`, common.wgsl)
-/// when `soft`, else without: the branches are folded away at compile time.
-pub(crate) fn common_shader_for(soft: bool) -> std::borrow::Cow<'static, str> {
-    let common = crate::common_shader_source();
-    if soft {
-        return common;
+impl ShaderPaths {
+    /// Every path compiled in: the source as it stands.
+    #[cfg(test)]
+    pub(crate) const ALL: ShaderPaths = ShaderPaths {
+        soft: true,
+        traced: true,
+        shadows: true,
+    };
+    /// None of them.
+    #[cfg(test)]
+    pub(crate) const NONE: ShaderPaths = ShaderPaths {
+        soft: false,
+        traced: false,
+        shadows: false,
+    };
+
+    /// The paths the frames of settings `s` take on this device.
+    fn wanted(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
+        ShaderPaths {
+            soft: soft_path(s),
+            traced: traced_path(device, external, s),
+            shadows: s.shadow_resolution > 0,
+        }
     }
-    if !common.contains(SOFT_PATH_ON) {
-        // (the tests fail on it; at run time the soft variant is kept)
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| log::warn!("common.wgsl has no `{SOFT_PATH_ON}` line: the soft shadows' path stays compiled in"));
-        return common;
+}
+
+/// Whether the scene's pipelines carry the ray tracer's path for `s`: the
+/// sun's shadows traced, on which every traced effect rides
+/// (`follow_ray_tracing` makes the ray tracer only with them), and shadows
+/// drawn (`rt_now` traces only then). Off, the shaders are compiled without
+/// it: the traced bits of the frame (common.wgsl `traced_mode`,
+/// `local_traced`, the sun's traced mask in `sun_shadow`) are never set then.
+fn traced_path(device: &wgpu::Device, external: bool, s: &RenderSettings) -> bool {
+    crate::rt_shadows::traced(device, external, s.ray_tracing).shadows && s.shadow_resolution > 0
+}
+
+const SOFT_PATH_ON: &str = "const SOFT_PATH: bool = true;";
+const TRACE_PATH_ON: &str = "const TRACE_PATH: bool = true;";
+const SHADOW_PATH_ON: &str = "const SHADOW_PATH: bool = true;";
+
+/// The common shader with the optional `paths` compiled in, the others'
+/// `const …_PATH` line set to `false`: their branches are folded away at
+/// compile time.
+pub(crate) fn common_shader_for(paths: ShaderPaths) -> std::borrow::Cow<'static, str> {
+    let mut common = crate::common_shader_source();
+    for (on, line, name) in [
+        (paths.soft, SOFT_PATH_ON, "soft shadows'"),
+        (paths.traced, TRACE_PATH_ON, "ray tracer's"),
+        (paths.shadows, SHADOW_PATH_ON, "sun shadows'"),
+    ] {
+        if on {
+            continue;
+        }
+        if !common.contains(line) {
+            // (the tests fail on it; at run time the path is kept)
+            log::warn!("common.wgsl has no `{line}` line: the {name} path stays compiled in");
+            continue;
+        }
+        common = common.replace(line, &line.replace("true", "false")).into();
     }
-    common.replace(SOFT_PATH_ON, "const SOFT_PATH: bool = false;").into()
+    common
 }
 
 /// The scene's module (`Backend::make_pipelines`): common, object and env
 /// without the stochastic transparency's passes, and the selection's wires
 /// where the device has the barycentrics.
-pub(crate) fn scene_shader_source(features: wgpu::Features, soft: bool) -> String {
+pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) -> String {
     let src = format!(
         "{}\n{}\n{}",
-        common_shader_for(soft),
+        common_shader_for(paths),
         crate::oit_stochastic::without_st(&crate::object_shader_source(features)),
         crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
     );
@@ -3879,6 +3991,64 @@ impl Backend {
         self.fog_shelter = true;
         // (made this frame: the frame groups take its ground)
         if changed || made {
+            self.remake_frame_groups();
+        }
+    }
+
+    /// The northern lights' sky map (aurora_map.rs): made while they show,
+    /// gone a while after them (the frame groups read black without it); refused by
+    /// the memory, the sky goes without.
+    fn prepare_aurora(&mut self, f: &FrameParams) {
+        if !crate::aurora_map::wanted(f.rain_look.aurora, f.sky.sun_dir) {
+            self.aurora_idle = self.aurora_idle.saturating_add(1);
+            if self.aurora_idle > crate::aurora_map::KEPT_FRAMES && self.aurora_map.take().is_some() {
+                self.remake_frame_groups();
+            }
+            return;
+        }
+        self.aurora_idle = 0;
+        let quality = f.rain_look.quality.min(2);
+        if self.aurora_map.as_ref().is_some_and(|m| m.ready(quality)) {
+            return;
+        }
+        let old = self.aurora_map.take();
+        let had = old.is_some();
+        // the pipelines first, made by a thread: no lights until they are
+        // there (again after a refusal, once the memory allows)
+        let mut pipelines = None;
+        if !had && self.oom.extras_ready(Instant::now()) {
+            use std::sync::mpsc::TryRecvError;
+            let making = self
+                .aurora_making
+                .get_or_insert_with(|| crate::aurora_map::Pipelines::start(&self.device));
+            match making.try_recv() {
+                Ok(made) => {
+                    self.aurora_making = None;
+                    if made.is_none() && !self.lost.get() {
+                        first_use(&mut self.oom, "northern lights", false, true);
+                    }
+                    pipelines = made;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.aurora_making = None;
+                    first_use(&mut self.oom, "northern lights", false, true);
+                }
+            }
+        }
+        if had || pipelines.is_some() {
+            self.aurora_map = extra(&mut self.oom, &self.device, self.lost.get(), "northern lights", |d| {
+                let mut map = match (old, pipelines) {
+                    (Some(map), _) => map,
+                    (None, Some(p)) => crate::aurora_map::AuroraMap::new(d, p),
+                    (None, None) => return None,
+                };
+                map.ensure(d, quality);
+                Some(map)
+            })
+            .flatten();
+        }
+        if had || self.aurora_map.is_some() {
             self.remake_frame_groups();
         }
     }
@@ -4339,7 +4509,7 @@ struct Impostors {
     capture_opaque: wgpu::RenderPipeline,
     capture_blend: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
-    /// The cards' depth alone, single sample (contact shadows).
+    /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
     /// No motion where the cards are drawn, into Ray Reconstruction's copy
     /// of the motion (`RrInputs`); made with its guides' pipelines.
@@ -4368,8 +4538,8 @@ struct PipelineBuild {
     gbuf: Option<wgpu::TextureFormat>,
     /// With Ray Reconstruction's base colour target.
     albedo: bool,
-    /// Compiled with the soft shadows' path (`soft_path`).
-    soft: bool,
+    /// Compiled with these optional paths ([`ShaderPaths`]).
+    paths: ShaderPaths,
     started: std::time::Instant,
     done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
 }
@@ -4379,11 +4549,11 @@ struct PipelineBuild {
 struct ReloadBuild {
     generation: u64,
     samples: u32,
-    /// The G-buffer's format, Ray Reconstruction's base colour and the soft
-    /// shadows' path, as in [`PipelineBuild`].
+    /// The G-buffer's format, Ray Reconstruction's base colour and the
+    /// optional shader paths, as in [`PipelineBuild`].
     gbuf: Option<wgpu::TextureFormat>,
     albedo: bool,
-    soft: bool,
+    paths: ShaderPaths,
     /// The water textures its water shaders bind.
     water: crate::water_effects::WaterBindings,
     started: std::time::Instant,
@@ -4426,7 +4596,7 @@ impl Impostors {
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
-        soft: bool,
+        paths: ShaderPaths,
     ) -> Impostors {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("impostor atlas"),
@@ -4494,7 +4664,7 @@ impl Impostors {
             samples,
             gbuf,
             albedo,
-            soft,
+            paths,
         );
         Impostors {
             layout,
@@ -4605,11 +4775,11 @@ impl Impostors {
     }
 
     /// The pictures are drawn with the scene's own shaders.
-    /// `soft`: with the soft shadows' path (`common_shader_for`).
-    fn shader_source(features: wgpu::Features, soft: bool) -> String {
+    /// `paths`: the optional paths compiled in (`common_shader_for`).
+    fn shader_source(features: wgpu::Features, paths: ShaderPaths) -> String {
         format!(
             "{}\n{}\n{}",
-            common_shader_for(soft),
+            common_shader_for(paths),
             crate::object_shader_source(features),
             crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
         )
@@ -4624,11 +4794,11 @@ impl Impostors {
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
-        soft: bool,
+        paths: ShaderPaths,
     ) -> ImpostorPipelines {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("impostors"),
-            source: wgpu::ShaderSource::Wgsl(Self::shader_source(device.features(), soft).into()),
+            source: wgpu::ShaderSource::Wgsl(Self::shader_source(device.features(), paths).into()),
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("impostors"),
@@ -4694,7 +4864,8 @@ impl Impostors {
                 )
             },
         );
-        // their depth alone for the contact shadows (single sample, no color)
+        // their depth alone for the contact shadows and TAA (single sample,
+        // no color)
         let sprite_depth = make_pipeline(
             device,
             &module,
@@ -5316,6 +5487,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // the northern lights' sky map (aurora_map.rs)
+            wgpu::BindGroupLayoutEntry {
+                binding: 37,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // the soft shadows' mask (soft_shadows.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 30,
@@ -5643,6 +5825,7 @@ impl Backend {
             .collect();
         let msaa_samples = if msaa_supported.contains(&4) { 4 } else { 1 };
         let settings = RenderSettings::default();
+        let shader_paths = ShaderPaths::wanted(&device, external, &settings);
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
@@ -5688,7 +5871,7 @@ impl Backend {
             format,
             gbuf_drawn(gbuf_pipelines, rr),
             rr,
-            soft_path(&settings),
+            shader_paths,
         );
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
@@ -5795,6 +5978,7 @@ impl Backend {
             &milky_way,
             None,
             None,
+            None,
         );
         let indirect = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("indirect"),
@@ -5822,7 +6006,7 @@ impl Backend {
             msaa_samples,
             gbuf_drawn(gbuf_pipelines, rr),
             rr,
-            soft_path(&settings),
+            shader_paths,
         );
         let particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles"),
@@ -5907,6 +6091,9 @@ impl Backend {
             water_effects,
             stars,
             milky_way,
+            aurora_map: None,
+            aurora_making: None,
+            aurora_idle: 0,
             contact,
             clouds: None,
             clouds_now: false,
@@ -6006,7 +6193,7 @@ impl Backend {
             capturing: false,
             rr_latched: false,
             settings_applied: false,
-            soft_pipelines: soft_path(&settings),
+            shader_paths,
             gbuf_pipelines,
             gbuf_wide,
             rr_compiled: rr,
@@ -6396,12 +6583,12 @@ impl Backend {
         surface_format: wgpu::TextureFormat,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
-        soft: bool,
+        paths: ShaderPaths,
     ) -> Pipelines {
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
-        let src = scene_shader_source(device.features(), soft);
+        let src = scene_shader_source(device.features(), paths);
         let barycentric_wire = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
@@ -7250,7 +7437,7 @@ impl Backend {
             ..base("fit lab body coverage", "vs_part_mask", "fs_fit_body")
         });
         let ssr_pipes = ssr.then(|| {
-            let src = format!("{}\n{}", common_shader_for(soft), include_str!("shaders/ssr.wgsl"));
+            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
             let m = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("ssr"),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -8013,7 +8200,10 @@ impl Backend {
         // AO and contact shadows off (#5004). FSR reads its depth and motion too
         // (`fsr_blend_normal`), to keep their own history.
         let ao_or_fsr_depth = (s.ssao > 0 && (legacy_ao || gtao_ao)) || matches!(s.aa, AntiAliasing::Fsr(_));
-        let ao_depth = (ao_or_fsr_depth || rt.is_some()).then(|| {
+        let ao_depth_blend = ao_or_fsr_depth || rt.is_some();
+        // TAA reads the blended faces' depth beside their motion (#5681):
+        // with none of the above, a copy of the prepass they are drawn over
+        let ao_depth = (ao_depth_blend || (s.aa == AntiAliasing::Taa && taa_blend_motion())).then(|| {
             // copied in turn for the contact shadows
             let copies = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
             make_view(device, "occlusion depth", w, h, DEPTH_FORMAT, 1, sampled | copies)
@@ -8115,6 +8305,7 @@ impl Backend {
             gtao,
             gtao_shown,
             ao_depth,
+            ao_depth_blend,
             solid_depth,
             contact,
             rt,
@@ -8146,6 +8337,7 @@ impl Backend {
         milky_way: &wgpu::TextureView,
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
+        aurora_map: Option<&wgpu::TextureView>,
     ) -> FrameGroups {
         let mk = |label: &str,
                   buffer: &wgpu::Buffer,
@@ -8177,6 +8369,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 25,
                         resource: wgpu::BindingResource::TextureView(milky_way),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 37,
+                        resource: wgpu::BindingResource::TextureView(aurora_map.unwrap_or(&dummies.black)),
                     },
                     // the soft shadows' mask (main view only; any texture of
                     // the format elsewhere, never read: `Frame.soft.x` is 0)
@@ -8628,7 +8824,7 @@ impl Backend {
         let secs = START.get_or_init(Instant::now).elapsed().as_secs();
         shadows
             && softness > 0.0
-            && self.soft_pipelines
+            && self.shader_paths.soft
             && self.soft.is_some()
             && self.targets.soft.is_some()
             && self.shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0
@@ -8669,6 +8865,7 @@ impl Backend {
             &self.milky_way,
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
+            self.aurora_map.as_ref().map(|m| &m.view),
         );
     }
 
@@ -8869,7 +9066,7 @@ impl Backend {
     /// frame.
     fn snapshot_without_rr(&mut self) {
         self.snapshot_rr_off = Some(None);
-        let (samples, gbuf, soft) = (self.msaa_samples, self.gbuf_pipelines, self.soft_pipelines);
+        let (samples, gbuf, paths) = (self.msaa_samples, self.gbuf_pipelines, self.shader_paths);
         log::warn!("snapshot: Ray Reconstruction refused for the captures: compiling super resolution's pipelines for them");
         self.pipeline_build = None;
         let scene = Self::make_pipelines(
@@ -8884,7 +9081,7 @@ impl Backend {
             self.config.format,
             gbuf,
             false,
-            soft,
+            paths,
         );
         let impostors = Impostors::make_pipelines(
             &self.device,
@@ -8895,7 +9092,7 @@ impl Backend {
             samples,
             gbuf,
             false,
-            soft,
+            paths,
         );
         self.rr_compiled = false;
         // (makes the targets again, `rebuild_targets`)
@@ -9282,10 +9479,10 @@ impl Backend {
             AntiAliasing::Msaa(n) => self.msaa_supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
             _ => 1,
         };
-        let soft = soft_path(&s);
+        let paths = ShaderPaths::wanted(&self.device, self.external, &s);
         let albedo = self.rr_here(&s);
         let gbuf = gbuf_wanted(&self.device, self.external, &self.gbuf_wide, &s, samples);
-        if (samples, gbuf, albedo, soft) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.soft_pipelines) {
+        if (samples, gbuf, albedo, paths) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths) {
             // (a set still compiling for other samples is no longer wanted)
             self.pipeline_build = None;
             self.apply_settings_with(s, None);
@@ -9294,14 +9491,16 @@ impl Backend {
         if self
             .pipeline_build
             .as_ref()
-            .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.soft) != (samples, gbuf, albedo, soft))
+            .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.paths) != (samples, gbuf, albedo, paths))
         {
             log::info!(
-                "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}",
+                "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}, traced {}, sun shadows {}",
                 if s.ssr { "on" } else { "off" },
                 gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
                 if albedo { "on" } else { "off" },
-                if soft { "on" } else { "off" }
+                if paths.soft { "on" } else { "off" },
+                if paths.traced { "on" } else { "off" },
+                if paths.shadows { "on" } else { "off" }
             );
             if gbuf.is_some() && self.gbuf_pipelines.is_some() && gbuf != self.gbuf_pipelines {
                 // (what `gbuf_wanted` read, when the precision changes
@@ -9314,7 +9513,7 @@ impl Backend {
                     crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
                 );
             }
-            let (build, worker) = self.start_pipeline_build(samples, gbuf, albedo, soft);
+            let (build, worker) = self.start_pipeline_build(samples, gbuf, albedo, paths);
             self.pipeline_workers.retain(|w| !w.is_finished());
             self.pipeline_workers.extend(worker);
             self.pipeline_build = Some(build);
@@ -9341,7 +9540,9 @@ impl Backend {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 // the other settings now, the samples, SSR, soft shadows and
-                // Ray Reconstruction with their pipelines (the soft shadows'
+                // Ray Reconstruction with their pipelines (the sun shadows
+                // and the traced light wait for theirs in the frame,
+                // `shader_paths`; the soft shadows'
                 // mask is made once the pipelines that read it are there; the
                 // G-buffer keeps the format of the pipelines in use,
                 // `gbuf_pipelines`)
@@ -9373,7 +9574,7 @@ impl Backend {
                     self.config.format,
                     gbuf_drawn(gbuf, albedo),
                     albedo,
-                    soft,
+                    paths,
                 );
                 let impostors = Impostors::make_pipelines(
                     &self.device,
@@ -9384,7 +9585,7 @@ impl Backend {
                     samples,
                     gbuf_drawn(gbuf, albedo),
                     albedo,
-                    soft,
+                    paths,
                 );
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
@@ -9394,13 +9595,13 @@ impl Backend {
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
     /// settings', `gbuf_wanted`), Ray Reconstruction's base colour `albedo`
-    /// and the soft shadows' path `soft` on a worker thread.
+    /// and the optional shader `paths` on a worker thread.
     fn start_pipeline_build(
         &self,
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
-        soft: bool,
+        paths: ShaderPaths,
     ) -> (PipelineBuild, Option<std::thread::JoinHandle<()>>) {
         let (tx, done) = std::sync::mpsc::sync_channel(1);
         let device = self.device.clone();
@@ -9433,7 +9634,7 @@ impl Backend {
                 format,
                 gbuf_drawn(gbuf, albedo),
                 albedo,
-                soft,
+                paths,
             );
             let impostors = Impostors::make_pipelines(
                 &device,
@@ -9444,7 +9645,7 @@ impl Backend {
                 samples,
                 gbuf_drawn(gbuf, albedo),
                 albedo,
-                soft,
+                paths,
             );
             // (refused when other settings came meanwhile: the set is dropped)
             let _ = tx.send((scene, impostors));
@@ -9459,7 +9660,7 @@ impl Backend {
             samples,
             gbuf,
             albedo,
-            soft,
+            paths,
             started: std::time::Instant::now(),
             done,
         };
@@ -9516,8 +9717,8 @@ impl Backend {
             }
         };
         let ms = build.started.elapsed().as_millis() as u64;
-        let current = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.soft_pipelines);
-        let scene = (build.samples, build.gbuf, build.albedo, build.soft) == current && self.pipeline_build.is_none();
+        let current = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
+        let scene = (build.samples, build.gbuf, build.albedo, build.paths) == current && self.pipeline_build.is_none();
         if scene {
             self.pipelines = made.scene;
             self.impostors.set_pipelines(made.impostors);
@@ -9547,7 +9748,7 @@ impl Backend {
             },
             build.samples,
             build.gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
-            if build.soft { "on" } else { "off" },
+            if build.paths.soft { "on" } else { "off" },
             if made.changed.is_empty() {
                 "nothing".to_string()
             } else {
@@ -9581,7 +9782,7 @@ impl Backend {
             self.impostors.layout.clone(),
         ];
         let format = self.config.format;
-        let (samples, gbuf, albedo, soft) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.soft_pipelines);
+        let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
         // (this renderer's own, `start_pipeline_build`)
         let cache = crate::pipeline_cache::capture(&device);
         let water = self.water_effects.bindings();
@@ -9600,15 +9801,15 @@ impl Backend {
                 let made = crate::shader_reload::with_candidate(&candidate, || {
                     let features = device.features();
                     let mut modules: Vec<(&str, String)> = vec![
-                        ("scene", scene_shader_source(features, soft)),
-                        ("impostors", Impostors::shader_source(features, soft)),
+                        ("scene", scene_shader_source(features, paths)),
+                        ("impostors", Impostors::shader_source(features, paths)),
                         ("water simulation", crate::water_effects::sim_source().into_owned()),
                         ("water caustics", crate::water_effects::caustics_source().into_owned()),
                         ("water wake", crate::water_wake::source().into_owned()),
                     ];
                     // (also those made later from the same files: SSR, the
                     // fog or the stochastic transparency turned on after)
-                    modules.push(("SSR", format!("{}\n{}", common_shader_for(soft), include_str!("shaders/ssr.wgsl"))));
+                    modules.push(("SSR", format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"))));
                     modules.push(("fog", crate::fog::shader_source()));
                     modules.push(("stochastic transparency", crate::oit_stochastic::st_scene_source(&device)));
                     for (label, source) in &modules {
@@ -9633,9 +9834,9 @@ impl Backend {
                             format,
                             drawn,
                             albedo,
-                            soft,
+                            paths,
                         ),
-                        impostors: Impostors::make_pipelines(&device, impostor, frame, records, tex, samples, drawn, albedo, soft),
+                        impostors: Impostors::make_pipelines(&device, impostor, frame, records, tex, samples, drawn, albedo, paths),
                         water: worker_water.shaders(&device),
                         stochastic: stochastic
                             .as_ref()
@@ -9665,7 +9866,7 @@ impl Backend {
             samples,
             gbuf,
             albedo,
-            soft,
+            paths,
             water,
             started: std::time::Instant::now(),
             done,
@@ -9730,6 +9931,8 @@ impl Backend {
             || fsr_ratio(s.aa) != fsr_ratio(self.settings.aa)
             || s.dlss != self.settings.dlss
             || (s.aa == AntiAliasing::Smaa) != (self.settings.aa == AntiAliasing::Smaa)
+            // (TAA's copy of the depth for the blended faces' motion, #5681)
+            || (taa_blend_motion() && (s.aa == AntiAliasing::Taa) != (self.settings.aa == AntiAliasing::Taa))
             || s.ssao.min(1) != self.settings.ssao.min(1)
             || s.ao_method != self.settings.ao_method
             || s.screen_indirect != self.settings.screen_indirect
@@ -9746,7 +9949,7 @@ impl Backend {
         if let Some((samples, gbuf, scene, impostors)) = rebuilt {
             self.msaa_samples = samples;
             self.gbuf_pipelines = gbuf;
-            self.soft_pipelines = soft_path(&s);
+            self.shader_paths = ShaderPaths::wanted(&self.device, self.external, &s);
             self.pipelines = scene;
             self.impostors.set_pipelines(impostors);
         }
@@ -10079,6 +10282,13 @@ impl Backend {
                 .1,
             ),
         };
+        // the prepass and the blended faces whose motion was drawn beside
+        // their depth (`fsr_blend_normal`), as FSR's below: one surface for
+        // the depth and the motion of a pixel
+        let taa_depth = match &self.targets.ao_depth {
+            Some((_, view)) if taa_blend_motion() => view,
+            _ => &self.targets.depth_ss,
+        };
         let bg = |read: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("taa"),
@@ -10090,7 +10300,7 @@ impl Backend {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.targets.depth_ss),
+                        resource: wgpu::BindingResource::TextureView(taa_depth),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -11929,13 +12139,14 @@ impl Backend {
         if self.remake && self.oom.targets_due(Instant::now()) {
             self.remake_refused(&packet.scene, packet.settings);
         }
+        self.prepare_aurora(&packet.params);
         let FramePacket {
             output,
             index,
             mut writes,
             uploads: mut frame_uploads,
             scene,
-            params,
+            mut params,
             lists: mut draw_lists,
             ui: mut egui_frame,
             // (taken by `render` before the frame)
@@ -12452,6 +12663,11 @@ impl Backend {
             stats.ui_vertices = ui.vertices as u32;
         }
         prof.mark("tessellate");
+        // the sun shadows wait for the pipelines that read them: while the
+        // set with `SHADOW_PATH` compiles, the frames stay as before (no
+        // cascades, contact or projector maps drawn for shaders that ignore
+        // them), `ShaderPaths`
+        params.shadows &= self.shader_paths.shadows;
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -12737,7 +12953,10 @@ impl Backend {
 
         self.show_ao_method();
         self.contact_now = self.contact_on(f.shadows);
-        self.rt_now = f.shadows && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        // (and the traced light for the pipelines that read it: while the
+        // set with `TRACE_PATH` compiles, the soft shadows and the
+        // projectors' maps stay, `ShaderPaths`)
+        self.rt_now = f.shadows && self.shader_paths.traced && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -13054,6 +13273,20 @@ impl Backend {
         });
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x1000;
+        }
+        // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
+        // specular and emissive maps they do not have, and work out the
+        // sky's reflection they do not show (#5563), as before, or five
+        // seconds in ten: the image must not change, only its cost
+        // (common.wgsl READ_SKIP_OFF, read_skip)
+        static READ_SKIP: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let read_skip = *READ_SKIP.get_or_init(|| match std::env::var("AURORA_READ_SKIP").as_deref().map(str::trim) {
+            Ok("off") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        if light_skip_off_now(read_skip, std::time::SystemTime::now()) {
+            main.light_sets.mode[3] |= 0x2000;
         }
         // AURORA_PROBE_FACE=exact|alt: the main view's surfaces find their
         // probes from their own position, as before (the grain of a wall on
@@ -14010,6 +14243,7 @@ impl Backend {
                 _ => 0,
             };
             t.slot_rounds[slot].set(rounds);
+            t.slot_traced[slot].set(self.rt_now);
         }
         let mut first_pass = true;
         let mut take_first = || {
@@ -14559,7 +14793,7 @@ impl Backend {
         // (with those under the water, drawn before it: unclipped here, a
         // face in both lists writes the same depth twice)
         let n_blend = rg.blend.1 + rg.blend_under.1;
-        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some();
+        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
         // Ray Reconstruction's motion, the prepass's, before the passes
         // below draw the blended faces into it (`RrInputs`), with no
         // motion of their own where the impostor cards are nearer (they
@@ -14785,6 +15019,7 @@ impl Backend {
             }
             self.contact.encode(&mut encoder, t, more);
         }
+        mark(&mut encoder, MARK_TRACE_BEGIN);
         // Ray Reconstruction denoises the traced passes itself
         let rr_on = self
             .taa
@@ -14971,10 +15206,47 @@ impl Backend {
             soft.encode(&mut encoder, t, blend_in_ao_depth);
         }
         mark(&mut encoder, MARK_SOFT_END);
-        // ---- FSR: the blended faces drawn over what lies behind them, even
-        // faint glass, give their own depth and motion, so their edges keep
-        // their history (the occlusion and the contact shadows have read
-        // that depth; GTAO those normals). Under DLSS too: its display
+        // TAA moves a pixel without motion by the camera, through the
+        // occlusion's depth: the impostor cards, drawn in scene pass A, have
+        // no prepass, so their depth is drawn here (as for the contact
+        // shadows). Before the blended faces' motion below: a blended face
+        // behind a card fails the depth test there and leaves the card's
+        // pixel without its motion. (Not what was drawn before the cards:
+        // a moving prepass surface behind one, or with the occlusion or ray
+        // tracing on a blended face from `SCREEN_BLEND_ALPHA`, still gives
+        // that pixel its motion)
+        if let (Some((_, view)), true, true) = (
+            &self.targets.ao_depth,
+            n_sprites > 0 && taa_blend_motion(),
+            self.taa.as_ref().is_some_and(|t| t.fsr.is_none()),
+        ) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa impostor cards depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            pass.set_pipeline(&self.impostors.sprite_depth);
+            pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+            pass.draw(0..6, 0..n_sprites as u32);
+        }
+        // ---- FSR and TAA: the blended faces drawn over what lies behind
+        // them, even faint glass, give their own depth and motion, so they
+        // keep their history (the occlusion and the contact shadows have read
+        // that depth; GTAO those normals). Without them TAA moved a blended
+        // pixel as the surface behind it, and blended hair trailed beside
+        // the head while the camera turned (#5681). Under DLSS too: its display
         // depth is FSR's (`encode_depth`), which DOF and the other passes
         // at the display size read; Ray Reconstruction's depth, motion and
         // guides are its own copies, taken before (`RrInputs`)
@@ -14982,7 +15254,9 @@ impl Backend {
             &self.pipelines.fsr_blend_normal,
             &self.targets.ao_depth,
             normals.is_some() && n_blend > 0,
-            self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) && fsr_blend_motion(),
+            self.taa
+                .as_ref()
+                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() }),
         ) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fsr blended faces motion"),
@@ -15355,6 +15629,23 @@ impl Backend {
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_prepass[slot].set(prepass_wanted);
         }
+        // ---- the northern lights' sky map (aurora_map.rs), read by the sky
+        // (the planar reflections and the probes' captures, drawn before, show
+        // last frame's)
+        if crate::aurora_map::wanted(f.rain_look.aurora, f.sky.sun_dir)
+            && let Some(map) = &mut self.aurora_map
+        {
+            map.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                f.rain_look.aurora,
+                f.rain_look.quality.min(2),
+                f.time,
+                index,
+            );
+        }
+        mark(&mut encoder, MARK_AURORA_END);
         // ---- volumetric clouds: the weather map when its parameters changed,
         // the noise slice, the trace and the reconstruction (clouds.rs)
         let scene_samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
@@ -18184,6 +18475,7 @@ impl Backend {
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
         stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
+        stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
@@ -18396,13 +18688,62 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_shader_without_soft_shadows_drops_their_path() {
-        let with = common_shader_for(true);
-        let without = common_shader_for(false);
+    fn the_scene_shader_without_an_optional_path_drops_it() {
+        let with = common_shader_for(ShaderPaths::ALL);
         assert!(with.contains(SOFT_PATH_ON), "common.wgsl has its SOFT_PATH line");
-        assert!(!without.contains(SOFT_PATH_ON));
-        assert!(without.contains("const SOFT_PATH: bool = false;"));
-        assert_eq!(without.len(), with.len() + 1);
+        assert!(with.contains(TRACE_PATH_ON), "common.wgsl has its TRACE_PATH line");
+        assert!(with.contains(SHADOW_PATH_ON), "common.wgsl has its SHADOW_PATH line");
+        let unsoft = common_shader_for(ShaderPaths {
+            soft: false,
+            ..ShaderPaths::ALL
+        });
+        assert!(!unsoft.contains(SOFT_PATH_ON) && unsoft.contains("const SOFT_PATH: bool = false;"));
+        assert!(unsoft.contains(TRACE_PATH_ON));
+        assert_eq!(unsoft.len(), with.len() + 1);
+        let untraced = common_shader_for(ShaderPaths {
+            traced: false,
+            ..ShaderPaths::ALL
+        });
+        assert!(!untraced.contains(TRACE_PATH_ON) && untraced.contains("const TRACE_PATH: bool = false;"));
+        assert!(untraced.contains(SOFT_PATH_ON));
+        let unshadowed = common_shader_for(ShaderPaths {
+            shadows: false,
+            ..ShaderPaths::ALL
+        });
+        assert!(!unshadowed.contains(SHADOW_PATH_ON) && unshadowed.contains("const SHADOW_PATH: bool = false;"));
+        assert!(unshadowed.contains(SOFT_PATH_ON) && unshadowed.contains(TRACE_PATH_ON));
+        let none = common_shader_for(ShaderPaths::NONE);
+        assert!(none.contains("const SOFT_PATH: bool = false;") && none.contains("const TRACE_PATH: bool = false;"));
+        assert!(none.contains("const SHADOW_PATH: bool = false;"));
+        assert_eq!(none.len(), with.len() + 3);
+    }
+
+    /// The traced bits of the frame are read through the switch only: a
+    /// test of `light_mode.w`'s traced bits or of LOCAL_TRACED left outside
+    /// `traced_mode`, `local_traced` or a `TRACE_PATH &&` would keep the ray
+    /// tracer's path in the shaders compiled without it.
+    #[test]
+    fn the_traced_bits_are_read_through_the_trace_path() {
+        let sources = [
+            ("common.wgsl", include_str!("shaders/common.wgsl")),
+            ("object.wgsl", include_str!("shaders/object.wgsl")),
+            ("env.wgsl", include_str!("shaders/env.wgsl")),
+        ];
+        for (name, source) in sources {
+            for (n, line) in source.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                let raw_w = ["TRACED_SKY", "TRACED_INDIRECT", "TRACED_BLEND_DEPTH"]
+                    .iter()
+                    .any(|bit| code.contains("light_mode.w") && code.contains(bit) && !code.contains("traced_mode"));
+                let raw_local = code.contains("& LOCAL_TRACED") && !code.contains("TRACE_PATH");
+                let raw_sun = code.contains("frame.contact.z") && !code.contains("TRACE_PATH");
+                assert!(
+                    !(raw_w || raw_local || raw_sun),
+                    "{name}:{}: a traced bit read outside TRACE_PATH: {line}",
+                    n + 1
+                );
+            }
+        }
     }
 
     #[test]
@@ -18808,6 +19149,7 @@ mod tests {
         MARK_SHADOWS_END,
         MARK_DEPTH_END,
         MARK_SSAO_END,
+        MARK_TRACE_BEGIN,
         MARK_CONTACT_END,
         MARK_SOFT_END,
         MARK_WATER_AIR_BEGIN,
@@ -18816,6 +19158,7 @@ mod tests {
         MARK_SCENE_BEGIN,
         MARK_WATER_INTERFACE_END,
         MARK_DEPTH_MSAA_END,
+        MARK_AURORA_END,
         MARK_CLOUDS_END,
         MARK_FOG_BEGIN,
         MARK_FOG_END,
@@ -19011,11 +19354,11 @@ mod tests {
                 .validate(&module)
                 .map_err(|e| e.emit_to_string(src))
         };
-        if let Err(e) = valid(&Impostors::shader_source(wgpu::Features::empty(), true)) {
+        if let Err(e) = valid(&Impostors::shader_source(wgpu::Features::empty(), ShaderPaths::ALL)) {
             panic!("{e}");
         }
         // the source a device with the test takes is refused there
-        assert!(valid(&Impostors::shader_source(crate::blend_exact::EARLY_TEST, true)).is_err());
+        assert!(valid(&Impostors::shader_source(crate::blend_exact::EARLY_TEST, ShaderPaths::ALL)).is_err());
     }
 
     #[test]

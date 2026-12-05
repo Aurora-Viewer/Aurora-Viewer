@@ -199,6 +199,20 @@ Japanese, beyond the plural:
   ＵＵＩＤをコピー, コピーを購入), even when it is the right that allows it
   (「複製権限のあるアイテムを１つコピーしてください」). Duplicate (a new
   object from a selected one) is 複製 too.
+  An avatar's movement states are verbs: 立つ, 歩く, 走る, 飛ぶ, しゃがむ
+  (しゃがみ歩き), and in the AO 泳ぐ and 浮かぶ; they stay verbs inside a
+  phrase (泳ぐアニメーション, 走るときの倍率, 水上を歩く, しゃがんでいるとき),
+  never 歩行, 走行, 水泳 or 浮遊. Flying or running as an action reads the
+  same way wherever it can: 飛ぶのをやめる (never 飛行を停止),
+  飛び始める, 飛んでいるとき, 飛べます, テレポート後に飛ぶ. A compound noun
+  that names a feature, a flag or a rule keeps 飛行: 飛行アシスト,
+  飛行オーバーライド, 飛行禁止, 飛行許可, 飛行カメラ, and the bridge's
+  movement assists (走行を強化, 飛行を強化, the 走行： status); so does an attribute
+  (歩行可能, a navmesh's Walkable). Floating text (an
+  object's hover text) is フローティングテキスト.
+  A change from one state to another is a 遷移 (遷移時間).
+  The northern lights are オーロラ; the viewer's name stays Aurora in Latin
+  letters, including Aurora's own colours and features (Auroraの青緑).
   The active group is アクティブなグループ, never 有効: the tag アクティブ,
   the action グループをアクティブにする, its reverse アクティブを解除.
   A link label that ends with › in English ends with a full-width space

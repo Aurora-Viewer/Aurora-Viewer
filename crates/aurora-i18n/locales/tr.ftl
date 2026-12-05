@@ -15028,7 +15028,6 @@ ui-weather-northern-lights-direction-tip = Auroranın durduğu yer, bir pusulada
 ui-weather-northern-lights-height = Yükseklik
 ui-weather-northern-lights-height-tip = Alt ucunun ne kadar yüksekte görüldüğü: ufkun hemen üstünde ya da tepede
 ui-weather-northern-lights-colours = Renkler
-ui-weather-northern-lights-colours-tip = Baştan sona yeşil, mor altında yeşil ya da güçlü bir fırtınadaki gibi kırmızı altında yeşil
 ui-weather-northern-lights-green = Yeşil
 ui-weather-northern-lights-violet = Mor
 ui-weather-northern-lights-red = Kırmızı

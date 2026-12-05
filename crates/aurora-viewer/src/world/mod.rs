@@ -3288,7 +3288,7 @@ impl World {
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id {
             return if self.hover_height_available() {
-                self.hover_height.effective()
+                self.hover_height.drawn()
             } else {
                 0.0
             };
