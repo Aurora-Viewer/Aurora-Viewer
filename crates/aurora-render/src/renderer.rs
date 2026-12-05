@@ -5048,9 +5048,12 @@ fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
 /// `nowait` a page opened at once by whoever wants it (pages are lost:
 /// the picture changes), `cycle` the normal pass and the first three in
 /// turn, `pagecycle` normal, `nopages`, `nowait` and `nostore` in turn,
-/// 10 s each (`blend exact diag` lines for each with `AURORA_PROFILE=1`).
-/// 0 when unset: the normal pass. The bits: 1 unlit, 2 unfiled, 4 no
-/// pages, 8 no waits.
+/// 10 s each (`blend exact diag` lines for each with `AURORA_PROFILE=1`);
+/// `glowor` the glows of the pages added to their words with an atomic OR,
+/// as before each slot had its own (the same picture: what that write
+/// costs), `glowcycle` normal and `glowor` in turn. 0 when unset: the
+/// normal pass. The bits: 1 unlit, 2 unfiled, 4 no pages, 8 no waits, 16
+/// glows added.
 fn blend_diag_mode() -> u32 {
     static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
@@ -5071,6 +5074,8 @@ fn blend_diag_parse(v: Option<&str>) -> u32 {
         Some("nowait") => 8,
         Some("cycle") => 32,
         Some("pagecycle") => 33,
+        Some("glowor") => 16,
+        Some("glowcycle") => 34,
         _ => 0,
     }
 }
@@ -5083,6 +5088,7 @@ fn blend_diag_name(diag: u32) -> &'static str {
         3 => "noboth",
         4 => "nopages",
         8 => "nowait",
+        16 => "glowor",
         _ => "other",
     }
 }
@@ -5099,6 +5105,7 @@ fn blend_diag_at(mode: u32, secs: u64) -> u32 {
     match mode {
         32 => ((secs / 10) % 4) as u32,
         33 => [0, 4, 8, 2][((secs / 10) % 4) as usize],
+        34 => [0, 16][((secs / 10) % 2) as usize],
         m => m.min(31),
     }
 }
@@ -19421,11 +19428,14 @@ mod tests {
                 Some("nowait"),
                 Some("cycle"),
                 Some("pagecycle"),
+                Some("glowor"),
+                Some("glowcycle"),
                 Some("x")
             ]
             .map(blend_diag_parse),
-            [0, 1, 2, 3, 4, 8, 32, 33, 0]
+            [0, 1, 2, 3, 4, 8, 32, 33, 16, 34, 0]
         );
+        assert_eq!([0, 10, 20].map(|s| blend_diag_at(34, s)), [0, 16, 0]);
         assert_eq!([0, 9, 10, 25, 39, 40].map(|s| blend_diag_at(32, s)), [0, 0, 1, 2, 3, 0]);
         assert_eq!([0, 10, 20, 30, 40].map(|s| blend_diag_at(33, s)), [0, 4, 8, 2, 0]);
         assert_eq!([0, 35].map(|s| blend_diag_at(2, s)), [2, 2]);

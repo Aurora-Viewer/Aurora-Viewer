@@ -2551,11 +2551,15 @@ fn fs_st_glow(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
 // lights; the lights of slots 0 to 3. The heads are emptied before each
 // view; the slots keep what the view before left, of which the count says
 // what is of this one. After the planes, the pool: a word that counts the
-// pages given out, emptied before each view too, and the pages, sixteen
-// words each: the places of its slots, their lights, two words of glows,
-// and the pages before it. The places and the glows of a page are emptied
-// by the fragment that takes it from the pool, before any other may see
-// it.
+// pages given out, emptied before each view too, and the pages, twenty
+// words each: the places of its slots, the pages before it and a spare
+// word (eight words, what the cuts read), then the lights of its slots and
+// their glows, a word each. The places of a page are emptied by the
+// fragment that takes it from the pool, before any other may see it; the
+// glow of a slot is written with its place, whole: no fragment adds its
+// glow to a word others write too, which the memory does one at a time
+// (#5563: a stack of large glowing faces, of which every layer glows).
+// The glows of a pixel's own slots share its head, where they are few.
 
 struct BlendOrderInfo {
     // the view, in pixels
@@ -2576,7 +2580,8 @@ struct BlendOrderInfo {
     // AURORA_BLEND_DIAG (#5563, a measure only, the picture changes): bit 0
     // the fragments unlit (their colour by their alpha), bit 1 none filed
     // in the fronts (all of the haze), bit 2 none in pages (past the own
-    // slots, of the haze), bit 3 a page opened at once (no waits)
+    // slots, of the haze), bit 3 a page opened at once (no waits); bit 4
+    // the glows of the pages added to their words (the same picture)
     diag: u32,
 };
 
@@ -2604,11 +2609,13 @@ const BLEND_HEAD_GLOWS: u32 = 2u;
 const BLEND_HEAD_PAGE: u32 = 3u;
 const BLEND_COUNT_MASK: u32 = 0xffffu;
 // Words of a page (`blend_exact::PAGE_WORDS` in all), after the places of
-// its slots: their lights, their glows, the pages before it.
-const BLEND_PAGE_WORDS: u32 = 16u;
-const BLEND_PAGE_LIGHTS: u32 = 6u;
-const BLEND_PAGE_GLOWS: u32 = 12u;
-const BLEND_PAGE_NEXT: u32 = 14u;
+// its slots: the pages before it, a spare word, the lights of its slots,
+// their glows (a page is a whole number of four words: `blend_walk` reads
+// them so).
+const BLEND_PAGE_WORDS: u32 = 20u;
+const BLEND_PAGE_NEXT: u32 = 6u;
+const BLEND_PAGE_LIGHTS: u32 = 8u;
+const BLEND_PAGE_GLOWS: u32 = 14u;
 // The pages of a pixel in a word (the head's, and in each page for those
 // before it): how many they are, over the newest of them, as its rank in
 // the pool plus one.
@@ -2711,9 +2718,10 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
             let fresh = blend_page_at(got);
             for (var i = 0u; i < BLEND_SLOTS; i++) {
                 atomicStore(&blend_front[fresh + i], 0u);
+                if ((blend_order.diag & 16u) != 0u) {
+                    atomicStore(&blend_front[fresh + BLEND_PAGE_GLOWS + i], 0u);
+                }
             }
-            atomicStore(&blend_front[fresh + BLEND_PAGE_GLOWS], 0u);
-            atomicStore(&blend_front[fresh + BLEND_PAGE_GLOWS + 1u], 0u);
             spare = got;
         }
         // added if the pixel still has what was read; looked at again
@@ -2962,8 +2970,10 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         }
         if (page != 0u) {
             let slot = rank % BLEND_SLOTS;
-            if (glow8 != 0u) {
-                atomicOr(&blend_front[page + BLEND_PAGE_GLOWS + (slot >> 2u)], glow8 << (8u * (slot & 3u)));
+            if ((blend_order.diag & 16u) == 0u) {
+                atomicStore(&blend_front[page + BLEND_PAGE_GLOWS + slot], glow8);
+            } else if (glow8 != 0u) {
+                atomicOr(&blend_front[page + BLEND_PAGE_GLOWS + slot], glow8);
             }
             atomicStore(&blend_front[page + BLEND_PAGE_LIGHTS + slot], blend_pack(light));
             atomicStore(&blend_front[page + slot], filed);
@@ -3140,11 +3150,10 @@ fn blend_kept(pixel: u32, code: u32, lit: bool) -> vec3<u32> {
             shift = 8u * code - 16u;
         }
     } else {
-        let slot = (code - blend_order.pool) & (BLEND_PAGE_WORDS - 1u);
+        let slot = (code - blend_order.pool) % BLEND_PAGE_WORDS;
         let page = code - slot;
         light_at = page + BLEND_PAGE_LIGHTS + slot;
-        glow_at = page + BLEND_PAGE_GLOWS + (slot >> 2u);
-        shift = 8u * (slot & 3u);
+        glow_at = page + BLEND_PAGE_GLOWS + slot;
     }
     var packed = 0u;
     if (lit) {
@@ -3202,7 +3211,7 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
             keys = array<u32, 6>(p0.x, p0.y, p0.z, p0.w, p1.x, p1.y);
             base = page;
             slots = BLEND_SLOTS;
-            link = blend_front_r[(page >> 2u) + 3u].z;
+            link = p1.z;
         }
         for (var i = 0u; i < slots; i++) {
             let key = keys[i];

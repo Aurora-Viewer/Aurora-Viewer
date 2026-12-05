@@ -153,10 +153,14 @@ const PIXEL_WORDS: u32 = 4 + 2 * SLOTS;
 /// Words of a pixel that are emptied before each view: its head.
 const PIXEL_WORDS_EMPTIED: u32 = 4;
 
-/// Words of a page of the pool (`BLEND_PAGE_WORDS` of object.wgsl): two for
-/// each slot, two of glows, the pages before it, and one to make a cache
-/// line. The count of the pool takes the room of one page before them.
-const PAGE_WORDS: u32 = 2 * SLOTS + 4;
+/// Words of a page of the pool (`BLEND_PAGE_WORDS` of object.wgsl): three
+/// for each slot (its place, its light, its glow: the glow written whole,
+/// where adding it to a word of four made the memory add each glow of a
+/// stack of glowing layers in turn), the pages before it, and one to make it
+/// a whole number of four words. The places and the link come first: eight
+/// words, what the cuts read. The count of the pool takes the room of one
+/// page before them.
+const PAGE_WORDS: u32 = 3 * SLOTS + 2;
 
 /// The most pages a pool has: a pixel names a page in so many bits
 /// (`BLEND_LINK_BITS` of object.wgsl).
@@ -219,7 +223,7 @@ pub(crate) fn pool_pages(pixels: u64) -> u64 {
     (pixels.max(1) * 2).min(POOL_MOST)
 }
 
-/// And at first: one for four pixels (16 bytes a pixel). Most views take
+/// And at first: one for four pixels (20 bytes a pixel). Most views take
 /// none or a few; the pool then follows what the views take
 /// (`pool_wanted`).
 pub(crate) fn pool_start(pixels: u64) -> u64 {
@@ -474,8 +478,9 @@ impl Lists {
         }
     }
 
-    /// `AURORA_BLEND_DIAG` (#5563, a measure only, the picture changes):
-    /// bit 0 the fragments unlit, bit 1 none filed in the fronts.
+    /// `AURORA_BLEND_DIAG` (#5563, a measure only): the bits of
+    /// `BlendOrderInfo::diag` of object.wgsl. All but bit 4 change the
+    /// picture.
     pub fn set_diag(&self, queue: &wgpu::Queue, diag: u32) {
         queue.write_buffer(&self.info, 28, bytemuck::bytes_of(&diag));
     }
@@ -650,18 +655,18 @@ mod tests {
     #[test]
     fn the_fronts_fit_one_binding_or_are_not_made() {
         // 1440p and 4K with the bindings of a desktop card: 64 bytes a
-        // pixel, 64 a page, two pages a pixel, and the count of the pool
+        // pixel, 80 a page, two pages a pixel, and the count of the pool
         let (qhd, uhd) = (2560 * 1440, 3840 * 2160);
-        assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 192 + 64));
-        assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 192 + 64));
-        assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 64));
+        assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 224 + 80));
+        assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 224 + 80));
+        assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 80));
         // 4K with bindings of 128 MB
         assert_eq!(fronts_size(uhd, 0, 128 << 20), None);
         // a pixel names a page in 25 bits
         assert_eq!(pool_pages(1 << 30), POOL_MOST);
         assert_eq!(fronts_size(1, POOL_MOST + 1, u64::MAX), None);
-        // at first 16 bytes of pool a pixel
-        assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 64));
+        // at first 20 bytes of pool a pixel
+        assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 84 + 80));
         assert_eq!(pool_start(0), 1);
     }
 
@@ -705,6 +710,14 @@ mod tests {
         assert!(source.contains(&format!("const BLEND_PAGES: u32 = {PAGES}u;")));
         assert!(source.contains(&format!("const BLEND_MOST: u32 = {}u;", SLOTS * (1 + PAGES))));
         assert!(source.contains(&format!("const BLEND_PAGE_WORDS: u32 = {PAGE_WORDS}u;")));
+        // a page is read four words at a time, its slots from its first
+        assert_eq!(PAGE_WORDS % 4, 0);
+        assert!(source.contains(&format!("const BLEND_PAGE_NEXT: u32 = {SLOTS}u;")));
+        assert!(source.contains(&format!("const BLEND_PAGE_LIGHTS: u32 = {}u;", SLOTS + 2)));
+        assert!(source.contains(&format!("const BLEND_PAGE_GLOWS: u32 = {}u;", 2 * SLOTS + 2)));
+        // (`blend_walk` reads the places and the link in the first two
+        // fours of words)
+        assert!(source.contains("link = p1.z;"));
         assert!(source.contains(&format!("const BLEND_LINK_MASK: u32 = {POOL_MOST:#010x}u;")));
         // four planes of four words, the heads first: they alone are
         // emptied
