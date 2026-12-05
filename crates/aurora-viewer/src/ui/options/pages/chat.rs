@@ -4,14 +4,15 @@
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   newview/llchathistory.cpp, newview/llchathistory.h, llui/llconsole.cpp,
 //   llui/llconsole.h, newview/llfloaterpreference.cpp,
-//   newview/llfloaterpreference.h
+//   newview/llfloaterpreference.h, newview/lltranslate.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/panel_preferences_general.xml
+//   newview/skins/default/xui/en/panel_preferences_general.xml,
+//   newview/skins/default/xui/en/floater_translation_settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -415,6 +416,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
             });
             link_previews(cx);
             gifs(cx);
+            #[cfg(feature = "translate")]
+            translation(cx);
         }
         1 => notifications(cx),
         2 => keyword_alerts(cx),
@@ -846,6 +849,219 @@ fn videos(cx: &mut Cx) {
 /// Where a key is made, for each service.
 const GIPHY_KEYS: &str = "https://developers.giphy.com/dashboard/";
 const KLIPY_KEYS: &str = "https://partner.klipy.com/";
+
+/// The local translation of the chat (a POC, `translate.rs`): the Legacy
+/// Viewer's TranslateChat and TranslateLanguage (Chat › Translation,
+/// floater_translation_settings.xml) with a model file on this PC in place
+/// of its web services and their keys, and Aurora's language of the fields'
+/// translate button.
+#[cfg(feature = "translate")]
+fn translation(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    use aurora_translate::Language;
+    let p = cx.p;
+    cx.group(tr!("ui-options-translation"), |cx| {
+        cx.note(tr!("ui-options-translation-note-per-model"));
+        // the Legacy Viewer's 16 languages, by their own names; "default",
+        // the interface's (LLTranslate::getTranslateLanguage)
+        let names: Vec<(&'static str, String)> = Language::ALL
+            .iter()
+            .map(|l| (l.code(), format!("{} ({})", l.native_name(), l.code())))
+            .collect();
+        let interface = crate::translate::target(crate::translate::DEFAULT_LANGUAGE, aurora_i18n::grid_language());
+        let default = tr!("ui-options-translate-language-default", language = interface.native_name());
+        let mut incoming: Vec<(&'static str, &str)> = vec![(crate::translate::DEFAULT_LANGUAGE, default.as_str())];
+        incoming.extend(names.iter().map(|(code, name)| (*code, name.as_str())));
+        let outgoing = &incoming[1..];
+        let words: Vec<&str> = incoming.iter().map(|(_, n)| *n).collect();
+        let words = words.join(" ");
+        let skip_words: Vec<&str> = Language::ALL
+            .iter()
+            .flat_map(|l| [l.native_name(), l.english_name(), l.code()])
+            .collect();
+        let skip_words = skip_words.join(" ");
+        cx.toggle(
+            tr!("ui-options-translate-incoming"),
+            tr!("ui-options-translate-incoming-hint"),
+            &field!(translate.incoming),
+        );
+        cx.keywords(&words).row(
+            tr!("ui-options-translate-language"),
+            tr!("ui-options-translate-language-hint"),
+            &field!(translate.language),
+            |ui, s| {
+                ui.add_enabled_ui(s.translate.incoming, |ui| {
+                    if language_combo(ui, &mut s.translate.language, &incoming) {
+                        let target = crate::translate::target(&s.translate.language, aurora_i18n::grid_language());
+                        s.translate.skip_languages.retain(|c| c != target.code());
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .inner
+            },
+        );
+        cx.toggle(
+            tr!("ui-options-translate-outgoing-on"),
+            tr!("ui-options-translate-outgoing-on-hint"),
+            &field!(translate.outgoing),
+        );
+        cx.keywords(&words).row(
+            tr!("ui-options-translate-outgoing"),
+            tr!("ui-options-translate-outgoing-hint"),
+            &field!(translate.outgoing_language),
+            |ui, s| {
+                ui.add_enabled_ui(s.translate.outgoing, |ui| {
+                    language_combo(ui, &mut s.translate.outgoing_language, outgoing)
+                })
+                .inner
+            },
+        );
+        cx.keywords(&skip_words).row(
+            tr!("ui-options-translate-skip-languages"),
+            tr!("ui-options-translate-skip-languages-hint"),
+            &field!(translate.skip_languages),
+            |ui, s| {
+                ui.add_enabled_ui(s.translate.incoming, |ui| skip_languages_combo(ui, &p, &mut s.translate))
+                    .inner
+            },
+        );
+        cx.keywords("gguf safetensors qwen gemma translategemma nllb download hugging face")
+            .below()
+            .row_with(
+                tr!("ui-options-translate-model"),
+                tr!("ui-options-translate-model-hint-families"),
+                &field!(translate.model),
+                |ui, s, st, r| {
+                    use crate::ui::widgets::{ActionKind, action_button};
+                    ui.vertical(|ui| {
+                        let set = s.translate.model.trim();
+                        if set.is_empty() {
+                            ui.label(RichText::new(tr!("ui-options-translate-model-none")).size(11.5).color(p.muted));
+                        } else {
+                            path_label(ui, &p, std::path::Path::new(set), ui.available_width());
+                        }
+                        if let Some(path) = &st.translate_model_env {
+                            let text = tr!("ui-options-translate-model-env", path = path.as_str());
+                            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).wrap());
+                        } else if let Some(path) = &st.translate_model_session {
+                            let text = tr!("ui-options-translate-model-session", path = path.as_str());
+                            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).wrap());
+                        }
+                        ui.horizontal(|ui| {
+                            let size = Vec2::new(0.0, 24.0);
+                            if action_button(
+                                ui,
+                                &p,
+                                "folder-open-filled",
+                                tr!("ui-options-translate-model-browse"),
+                                ActionKind::Flat,
+                                size,
+                            )
+                            .clicked()
+                            {
+                                r.folder = Some((Folder::TranslateModel, FolderChoice::Pick));
+                            }
+                            // a model of the catalogue (translate_download.rs)
+                            if action_button(
+                                ui,
+                                &p,
+                                "download-filled",
+                                tr!("ui-options-translate-model-download"),
+                                ActionKind::Flat,
+                                size,
+                            )
+                            .clicked()
+                            {
+                                let dl = &mut st.translate_download;
+                                dl.open = !dl.open;
+                                if !dl.open {
+                                    dl.ask = Some(crate::ui::options::translate_download::Ask::Close);
+                                }
+                            }
+                            if !set.is_empty()
+                                && action_button(ui, &p, "x", tr!("ui-options-translate-model-clear"), ActionKind::Flat, size).clicked()
+                            {
+                                r.folder = Some((Folder::TranslateModel, FolderChoice::Default));
+                            }
+                        });
+                        crate::ui::options::translate_download::panel(ui, &p, &mut st.translate_download);
+                        // off, not loaded, loading, ready or the error; a
+                        // download's failure while it is the last word
+                        let (text, error) = match st.translate_download.failure() {
+                            Some(failure) => (failure.text(), !matches!(failure, crate::translate::download::Failure::Cancelled)),
+                            None => (st.translate_status.text(), st.translate_status.is_error()),
+                        };
+                        let color = if error { p.warn } else { p.muted };
+                        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(color)).wrap());
+                    });
+                    false
+                },
+            );
+        // the card that offers a model, answered once
+        cx.track(&field!(translate.download_offered));
+    });
+}
+
+/// A language among `choices` (codes and names) for a code setting.
+#[cfg(feature = "translate")]
+fn language_combo(ui: &mut egui::Ui, setting: &mut String, choices: &[(&'static str, &str)]) -> bool {
+    let mut code = choices
+        .iter()
+        .find(|(c, _)| *c == setting.as_str())
+        .map_or(choices[0].0, |(c, _)| *c);
+    let changed = super::super::combo(ui, &mut code, choices);
+    if changed {
+        code.clone_into(setting);
+    }
+    changed
+}
+
+/// Incoming languages left untranslated in addition to the target language,
+/// chosen from a multi-select dropdown.
+#[cfg(feature = "translate")]
+fn skip_languages_combo(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut crate::translate::Settings) -> bool {
+    use aurora_translate::Language;
+    let target = crate::translate::target(&s.language, aurora_i18n::grid_language());
+    let chosen: Vec<Language> = Language::ALL
+        .into_iter()
+        .filter(|&l| l != target && s.skip_languages.iter().any(|c| c == l.code()))
+        .collect();
+    let summary = match chosen.as_slice() {
+        [] => aurora_i18n::tr!("ui-options-translate-skip-none").to_owned(),
+        [a] => a.native_name().to_owned(),
+        [a, b] => format!("{}, {}", a.native_name(), b.native_name()),
+        [a, b, rest @ ..] => format!("{}, {} (+{})", a.native_name(), b.native_name(), rest.len()),
+    };
+    let mut changed = false;
+    let resp = egui::ComboBox::from_id_salt(ui.scope_id().with("translate-skip-languages"))
+        .width(COMBO_W)
+        .selected_text(summary)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            for language in Language::ALL.into_iter().filter(|&l| l != target) {
+                let code = language.code();
+                let mut on = s.skip_languages.iter().any(|c| c == code);
+                let label = format!("{} ({})", language.native_name(), code);
+                if crate::ui::widgets::checkbox(ui, p, &mut on, label).changed() {
+                    if on {
+                        s.skip_languages.push(code.to_owned());
+                    } else {
+                        s.skip_languages.retain(|c| c != code);
+                    }
+                    changed = true;
+                }
+            }
+        })
+        .response;
+    if chosen.len() > 2 {
+        let all = chosen.iter().map(|l| l.native_name()).collect::<Vec<_>>().join(", ");
+        resp.on_hover_text(all);
+    }
+    changed
+}
 
 /// The GIF button of the conversations' field and its picker (#932,
 /// `gif_search.rs`): each user brings their own free key, so the group

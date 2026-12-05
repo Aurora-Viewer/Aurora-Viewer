@@ -34,6 +34,9 @@ aurora-net = { version = "0.1.0", path = "../aurora-net" }
 aurora-prim = { version = "0.1.0", path = "../aurora-prim" }
 aurora-proxy = { version = "0.1.0", path = "../aurora-proxy" }
 aurora-render = { version = "0.1.0", path = "../aurora-render" }
+# Local chat translation on the CPU (translate.rs, ui/chat/translation.rs);
+# off by default (`translate` feature).
+aurora-translate = { version = "0.1.0", path = "../aurora-translate", optional = true }
 aurora-voice = { version = "0.1.0", path = "../aurora-voice" }
 aurora-version = { version = "0.1.0", path = "../aurora-version" }
 crossbeam-channel = "0.5.17"
@@ -91,7 +94,7 @@ winit = "0.30"
 ron = "0.12.2"
 flate2 = "1.1.10"
 zip = { version = "9.0.1", default-features = false, features = ["deflate-flate2"] }
-tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "macros", "time"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 serde_path_to_error = "0.1.20"
 # MikkTSpace tangents of the meshes' normal maps (scene/tangents.rs): safe
@@ -202,6 +205,8 @@ xr-static-loader = ["aurora-render/xr-static-loader"]
 # NVIDIA DLSS (aurora-render dlss.rs), from files the user installs (Linux,
 # Windows x86-64); off by default (docs/DLSS.md)
 dlss = ["aurora-render/dlss"]
+# Local chat translation (aurora-translate, translate.rs); off by default.
+translate = ["dep:aurora-translate"]
 
 # libmimalloc-sys is never named in the sources: it is listed only to hold
 # the version mimalloc builds (see the comment above its line)

@@ -143,6 +143,9 @@ mod system_notify;
 mod text_validation;
 mod theme;
 mod tolerant;
+#[cfg(feature = "translate")]
+mod translate;
+mod translate_settings;
 mod ui;
 mod ui_sound;
 mod uninstall;
@@ -183,6 +186,11 @@ fn main() -> anyhow::Result<()> {
     let vulkan_layers_off = unsafe { aurora_render::vulkan_layers::disable(allow_overlays) };
     // SAFETY: as above, no other thread yet.
     let dozen_off = unsafe { aurora_render::vulkan_drivers::disable() };
+    // the threads of a chat translation (aurora-translate's threads.rs):
+    // candle sizes its pool from the environment the first time it runs
+    // SAFETY: as above, no other thread yet.
+    #[cfg(feature = "translate")]
+    let translate_threads = unsafe { aurora_translate::threads::limit_candle() };
     // the switch to a new version shows the startup splash's window
     // throughout (splash/), handed to the new viewer's own splash
     let mut update_window = splash::UpdateWindow::default();
@@ -282,6 +290,11 @@ fn main() -> anyhow::Result<()> {
             aurora_render::vulkan_drivers::DOZEN_GLOB
         );
     }
+    #[cfg(feature = "translate")]
+    log::info!(
+        "chat translation threads: {translate_threads} ({})",
+        aurora_translate::threads::CANDLE_VARIABLE
+    );
     // the hooks injected later (Discord's overlay…) cannot be kept out:
     // they are named in the log when they arrive
     overlay_hooks::start();

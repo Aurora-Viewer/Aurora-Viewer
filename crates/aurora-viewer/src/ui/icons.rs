@@ -136,6 +136,9 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "indent-increase",
     "jacket",
     "label-off",
+    // the local translation of the chat (ui/chat/translation.rs): Tabler
+    // has no filled language icon
+    "language",
     "layers-intersect",
     "layers-subtract",
     "layers-union",

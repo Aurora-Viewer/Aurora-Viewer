@@ -1774,6 +1774,10 @@ pub struct Settings {
     /// The GIF button of the Conversations field and its picker
     /// (Preferences › Chat; `gif_search.rs`).
     pub gifs: crate::gif_search::Settings,
+    /// Local chat translation (Preferences › Chat › Translation; the Legacy
+    /// Viewer's TranslateChat and TranslateLanguage, a model on this PC
+    /// instead of its web services; `translate.rs`).
+    pub translate: crate::translate_settings::Settings,
     /// The Legacy Viewer's conversation options of Preferences › Chat: tab
     /// order and names, moderators, "(You)", brackets, history fade, opening
     /// on offline messages (`ui/chat/conversation_options.rs`).
@@ -3151,6 +3155,7 @@ impl Default for Settings {
             chat_column_collapsed: false,
             link_previews: Default::default(),
             gifs: Default::default(),
+            translate: Default::default(),
             conversation_options: Default::default(),
             notifications_style: NotificationsStyle::Aurora,
             world_map_style: WorldMapStyle::Aurora,
@@ -3478,6 +3483,24 @@ pub fn media_plugins_dir() -> PathBuf {
     directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
         .map(|d| d.data_local_dir().join("media-plugins"))
         .unwrap_or_else(|| PathBuf::from("media-plugins"))
+}
+
+/// Where the local chat translation's models are downloaded
+/// (`translate/download.rs`), one folder per model: next to the media
+/// plugins, outside the cache (a model is no cache asset) and shared by the
+/// demo and the real sessions, as a model weighs up to some GB.
+/// `AURORA_TRANSLATE_MODELS_DIR` names another folder for a launch.
+#[cfg(feature = "translate")]
+pub fn translate_models_dir() -> PathBuf {
+    if let Some(root) = unit_test_root() {
+        return root.join("models");
+    }
+    if let Some(test) = aurora_updater::test_environment() {
+        return test.root.join("models");
+    }
+    directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
+        .map(|d| d.data_local_dir().join("models"))
+        .unwrap_or_else(|| PathBuf::from("models"))
 }
 
 /// What a settings file says of the viewer window: (its maximized state,
@@ -4338,6 +4361,8 @@ impl Settings {
         } else {
             10.0
         };
+        #[cfg(feature = "translate")]
+        crate::translate::sanitize_settings(&mut self.translate);
         self
     }
 
