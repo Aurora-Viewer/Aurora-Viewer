@@ -693,6 +693,12 @@ impl GroupWindow {
             .show(ui, |ui| {
                 super::search::group_details(ui, c, v.id, &v.name, true, &mut pane_actions);
                 ui.add_space(6.0);
+                // LLPanelGroupGeneral's "My Group Settings", for a member:
+                // show in my profile, notices, group chat and the title worn
+                if v.member.is_some() {
+                    home::me(ui, c, v, actions, true);
+                    ui.add_space(6.0);
+                }
                 // the managed members and Administration fit the window under
                 // their header, so that their buttons show with them
                 let fit = (ui.clip_rect().height() - 44.0).max(380.0);
