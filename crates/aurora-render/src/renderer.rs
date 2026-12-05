@@ -18604,9 +18604,23 @@ mod tests {
         (52.982_918_f32 * (x * 0.067_110_56 + y * 0.005_837_15).fract()).fract()
     }
 
-    /// post.wgsl `dithered`, one channel (the red one's noise).
-    fn dithered(c: f32, x: f32, y: f32, step: f32) -> f32 {
-        let noise = post_noise(x, y) + post_noise(x + 13.0, y + 101.0) - 1.0;
+    /// post.wgsl `triangular`.
+    fn triangular(u: f32) -> f32 {
+        let r = 2.0 * u - 1.0;
+        r.signum() * (1.0 - (1.0 - r.abs()).max(0.0).sqrt())
+    }
+
+    /// post.wgsl `dithered`'s noise for the pixel at (x, y), a channel each.
+    fn dither_noise(x: f32, y: f32) -> [f32; 3] {
+        [
+            triangular(post_noise(x, y)),
+            triangular(post_noise(y, x)),
+            triangular(post_noise(x + y, x - y)),
+        ]
+    }
+
+    /// post.wgsl `dithered`, one channel.
+    fn dithered(c: f32, noise: f32, step: f32) -> f32 {
         let room = (c.min(1.0 - c) / step).clamp(0.0, 1.0);
         (c + noise * step * room).clamp(0.0, 1.0)
     }
@@ -18618,39 +18632,81 @@ mod tests {
         assert_eq!(dither_step(wgpu::TextureFormat::Rgb10a2Unorm), 1.0 / 1023.0);
         // a float target has no steps to hide
         assert_eq!(dither_step(wgpu::TextureFormat::Rgba16Float), 0.0);
-        // what an 8-bit target keeps of a level, averaged over a patch of
-        // 256 x 256 pixels (pixel centres, as the shader's `clip.xy`)
-        let kept = |level: f32, noise: bool| -> (f32, f32, f32) {
-            let (mut sum, mut least, mut most) = (0.0f64, f32::MAX, f32::MIN);
+        // what an 8-bit target keeps of a level over a patch of 256 x 256
+        // pixels (pixel centres, as the shader's `clip.xy`), in a channel:
+        // its mean, its least and most, and how far from the level (rms)
+        let kept = |level: f32, channel: Option<usize>| -> (f32, f32, f32, f32) {
+            let (mut sum, mut square, mut least, mut most) = (0.0f64, 0.0f64, f32::MAX, f32::MIN);
             for y in 0..256 {
                 for x in 0..256 {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let c = if noise { dithered(level, px, py, step) } else { level };
+                    let noise = dither_noise(x as f32 + 0.5, y as f32 + 0.5);
+                    let c = channel.map_or(level, |ch| dithered(level, noise[ch], step));
                     let q = (c * 255.0).round();
                     sum += f64::from(q);
+                    square += f64::from(q - level * 255.0).powi(2);
                     least = least.min(q);
                     most = most.max(q);
                 }
             }
-            ((sum / 65536.0) as f32, least, most)
+            ((sum / 65536.0) as f32, least, most, (square / 65536.0).sqrt() as f32)
         };
         // levels between two steps (the shade's floor of the report: about
         // 46 of 255) come out as their own mean, where rounding alone gives
         // the nearest step: the bands
-        for level in [46.0f32, 46.25, 46.5, 46.75, 8.3, 200.6] {
-            let (mean, least, most) = kept(level / 255.0, true);
-            assert!((mean - level).abs() < 0.03, "level {level}: mean {mean}");
-            // never further than the two steps around the noise's reach
-            assert!(
-                least >= level.floor() - 1.0 && most <= level.ceil() + 1.0,
-                "level {level}: {least} to {most}"
-            );
+        for level in [46.0f32, 46.1, 46.25, 46.5, 46.75, 8.3, 200.6] {
+            for channel in 0..3 {
+                let (mean, least, most, rms) = kept(level / 255.0, Some(channel));
+                assert!((mean - level).abs() < 0.03, "level {level}, channel {channel}: mean {mean}");
+                // never further than the two steps around the noise's reach
+                assert!(
+                    least >= level.floor() - 1.0 && most <= level.ceil() + 1.0,
+                    "level {level}, channel {channel}: {least} to {most}"
+                );
+                // the same grain on a level the target holds as between
+                // two: half a step, a triangular noise's (an even one of
+                // half a step each way leaves 0.12 at 46 and 0.5 at 46.5:
+                // bands of grain along a gradient)
+                assert!((rms - 0.5).abs() < 0.02, "level {level}, channel {channel}: rms {rms}");
+            }
         }
-        let (mean, ..) = kept(46.25 / 255.0, false);
+        let (mean, ..) = kept(46.25 / 255.0, None);
         assert_eq!(mean, 46.0);
         // black and white stay exact, everywhere
-        assert_eq!(kept(0.0, true), (0.0, 0.0, 0.0));
-        assert_eq!(kept(1.0, true), (255.0, 255.0, 255.0));
+        for channel in 0..3 {
+            assert_eq!(kept(0.0, Some(channel)), (0.0, 0.0, 0.0, 0.0));
+            assert_eq!(kept(1.0, Some(channel)), (255.0, 255.0, 255.0, 0.0));
+        }
+        // the three channels' noises owe each other nothing: over the
+        // patch, no two go together (a pattern moved over itself, as the
+        // channels' were, gave -0.47)
+        const PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+        let mut products = [0.0f64; 3];
+        let mut squares = [0.0f64; 3];
+        for y in 0..256 {
+            for x in 0..256 {
+                let n = dither_noise(x as f32 + 0.5, y as f32 + 0.5).map(f64::from);
+                for channel in 0..3 {
+                    squares[channel] += n[channel] * n[channel];
+                }
+                for (pair, (a, b)) in PAIRS.into_iter().enumerate() {
+                    products[pair] += n[a] * n[b];
+                }
+            }
+        }
+        for (pair, (a, b)) in PAIRS.into_iter().enumerate() {
+            let together = products[pair] / (squares[a] * squares[b]).sqrt();
+            assert!(together.abs() < 0.03, "channels {a} and {b}: {together}");
+        }
+        // and the shader's noise is this one
+        let post = include_str!("shaders/post.wgsl");
+        for line in [
+            "triangular(post_noise(at)),",
+            "triangular(post_noise(at.yx)),",
+            "triangular(post_noise(vec2<f32>(at.x + at.y, at.x - at.y))),",
+            "return sign(r) * (1.0 - sqrt(max(1.0 - abs(r), 0.0)));",
+        ] {
+            assert!(post.contains(line), "{line}");
+        }
     }
 
     #[test]
