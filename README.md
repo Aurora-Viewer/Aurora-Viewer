@@ -1318,7 +1318,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--vr` | Enters VR once the world shows, with a headset connected (Windows and Linux) |
 | `--language <code>` | Forces the language of this instance (`en`, `fr`, `ja`, or another language added to the catalogues), without changing the saved choice |
 | `--grid <name>` | Selects the login grid: `agni`, `aditi`, a saved grid name/nickname or a login URI (`--loginuri <uri>` too) |
-| `--login <first> <last> <password>` | Logs in with this account as soon as the login screen opens |
+| `--login <first> <last>` | Logs in with this account as soon as the login screen opens, with the password remembered for it (never a password on the command line) |
 | `--autologin` | Logs in immediately using the active remembered account |
 | `--mcp` | Starts the local Model Context Protocol (MCP) server (default port `3847`) |
 | `--mcp-port <port>` | Sets the port for the local MCP server (implies `--mcp`) |
@@ -1363,7 +1363,12 @@ exe before publishing; the local build also writes it to `version.txt`.
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single
   user name is written `<name> Resident`. `--grid` alone selects the grid of
-  a new account's form.
+  a new account's form. Aurora takes no password on the command line, where
+  the process list, the shell history and launcher logs would show it: it
+  logs in with the password remembered for the account on that grid, and
+  without one it stops on the account, waiting for the password to be typed.
+  A third value after the name (the Firestorm form) is ignored with a
+  warning.
 - `--mcp`, `--mcp-port`, `--headless`, `--offscreen-gpu`: starts the loopback
   MCP server and optionally runs without a window (`--headless` on CPU or
   `--offscreen-gpu` with offscreen rendering); see [docs/MCP.md](docs/MCP.md).

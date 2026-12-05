@@ -1276,6 +1276,13 @@ impl Renderer {
         self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len())
     }
 
+    /// Whether build selection can draw the edges of the actual mesh triangles.
+    pub fn supports_selection_wireframe(&self) -> bool {
+        self.device
+            .features()
+            .intersects(wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS)
+    }
+
     /// Supported MSAA sample counts (besides 1).
     pub fn msaa_supported(&self) -> &[u32] {
         &self.msaa_supported
@@ -1413,9 +1420,10 @@ impl Renderer {
     }
 
     /// The last frame the backend finished was drawn with the settings last
-    /// applied: false while the pipelines for new MSAA samples, SSR or
-    /// another G-buffer format compile on their worker (#1746), and until
-    /// the backend has seen them.
+    /// applied: false while the pipelines for new MSAA samples, SSR,
+    /// another G-buffer format or a shader path turned on (the soft or sun
+    /// shadows, the traced light: `ShaderPaths`) compile on their worker
+    /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
     }
@@ -2023,6 +2031,7 @@ impl Renderer {
                 gpu_depth: self.last_stats.gpu_depth,
                 gpu_ssao: self.last_stats.gpu_ssao,
                 gpu_contact: self.last_stats.gpu_contact,
+                gpu_traced: self.last_stats.gpu_traced,
                 gpu_clouds: self.last_stats.gpu_clouds,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
@@ -2448,10 +2457,8 @@ fn open_device(
         "G-buffer at High precision: {}",
         if gbuf_wide { "16 normalized bits" } else { "16-bit floats" }
     );
-    // debug wireframe
-    if afeat.contains(wgpu::Features::POLYGON_MODE_LINE) {
-        features |= wgpu::Features::POLYGON_MODE_LINE;
-    }
+    // Debug wireframe and depth-tested edges of selected triangles.
+    features |= afeat & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS);
     // Keep the actual water triangles across the near plane. The portable
     // shader path restores their real depth when hardware clamp is absent.
     let portable_water =

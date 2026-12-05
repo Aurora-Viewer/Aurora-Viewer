@@ -539,7 +539,9 @@ async fn get(http: &reqwest::Client, cap: &str, object: Uuid) -> Result<ObjectMe
             retry: status == reqwest::StatusCode::SERVICE_UNAVAILABLE,
         });
     }
-    let bytes = resp.bytes().await.map_err(|e| fail(e.without_url().to_string()))?;
+    let bytes = aurora_net::http_body::read(resp, aurora_net::http_body::CAPABILITY_REPLY)
+        .await
+        .map_err(|e| fail(e.to_string()))?;
     let v = aurora_llsd::from_xml(&bytes).map_err(|e| fail(e.to_string()))?;
     parse_get_response(&v, object).map_err(fail)
 }

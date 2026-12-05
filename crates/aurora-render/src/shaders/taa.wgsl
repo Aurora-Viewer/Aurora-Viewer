@@ -1,9 +1,11 @@
 // Temporal anti-aliasing: reprojection through each pixel's motion (the
-// depth prepass's, motion_history.rs) or, for the sky, the water and what
-// did not move, through the camera;
+// depth prepass's and the blended faces', motion_history.rs) or, for the
+// sky, the water and what did not move, through the camera;
 // 3x3 neighbourhood clamp.
 
 @group(0) @binding(0) var cur_tex: texture_2d<f32>;
+// the prepass's depth with the blended faces covered from 10 % drawn over
+// it (renderer.rs `fsr_blend_normal`), the surface `motion_tex` is of
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var hist_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin: sampler;
@@ -22,7 +24,7 @@ struct TaaParams {
 @group(0) @binding(4) var<uniform> taa: TaaParams;
 // xy: the mesh normal (GTAO's), zw: the pixel's screen motion since the
 // last frame in uv, without the jitter (object.wgsl depth_normal); 0
-// where the prepass drew nothing
+// where neither the prepass nor a blended face drew
 @group(0) @binding(5) var motion_tex: texture_2d<f32>;
 
 struct Out {
@@ -79,8 +81,9 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
     let motion = textureLoad(motion_tex, px, 0).zw;
     var puv: vec2<f32>;
     if (taa.motion.x > 0.5 && depth > 0.0 && any(motion != vec2<f32>(0.0))) {
-        // what the prepass drew moved by its own motion, the camera's
-        // included: avatars, animesh and moving objects keep their history
+        // what the prepass or a blended face drew moved by its own motion,
+        // the camera's included: avatars, animesh, moving objects and
+        // blended hair keep their history
         puv = in.uv - motion;
     } else {
         // the sky, what only the main pass drew (water: the prepass left
