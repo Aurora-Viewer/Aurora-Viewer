@@ -795,6 +795,9 @@ pub struct Settings {
     pub second_camera_framing: crate::camera::second::Framing,
     /// Fixed adjustment added to each automatic grounding estimate (metres).
     pub auto_hover_offset: f32,
+    /// Seconds our avatar takes to glide between its standing and crouching
+    /// heights (Hover Height › Crouching; 0 jumps). Aurora's own.
+    pub crouch_hover_glide: f32,
     /// None keeps the former shared hover options until the first login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hover_height_accounts: Option<std::collections::HashMap<uuid::Uuid, hover_height::Preferences>>,
@@ -2796,6 +2799,7 @@ impl Default for Settings {
             auto_hover_height: false,
             second_camera_framing: Default::default(),
             auto_hover_offset: 0.0,
+            crouch_hover_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
             hover_height_accounts: None,
             hover_height_account: None,
             contacts: Default::default(),

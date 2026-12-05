@@ -974,6 +974,10 @@ pub struct App {
     up_since: Option<Instant>,
     /// Last vertical control flags sent (diagnostic log).
     last_vertical_flags: u32,
+    /// The controls last sent asked to crouch (the down key without
+    /// flying): read and cleared once a frame by `update_hover_height`, so a
+    /// frame that sends no controls is no crouch.
+    crouch_sent: bool,
     last_render: RenderStats,
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
@@ -2489,6 +2493,7 @@ impl App {
             lr_since: None,
             up_since: None,
             last_vertical_flags: 0,
+            crouch_sent: false,
             last_render: RenderStats::default(),
             empty_lists: DrawLists::default(),
             quit_at: None,
@@ -12736,6 +12741,7 @@ impl App {
             }
             // diagnostic: vertical controls sent to the simulator
             let vertical = c.control_flags & (control::UP_POS | control::UP_NEG | control::FLY);
+            self.crouch_sent = vertical & control::UP_NEG != 0 && vertical & control::FLY == 0;
             if vertical != self.last_vertical_flags {
                 log::info!(
                     "controls: up {} down {} fly {} (z {:.2})",
@@ -22887,6 +22893,7 @@ impl App {
                         camera: &mut self.settings.camera.hover_affects_camera,
                         automatic: &mut self.settings.auto_hover_height,
                         offset: &mut self.settings.auto_hover_offset,
+                        crouch_glide: &mut self.settings.crouch_hover_glide,
                         automatic_base,
                         neutral_pose_test: &mut self.scene.neutral_pose_test,
                     },

@@ -1394,7 +1394,7 @@ when unfocused") is ignored during a screenshot.
   approach impulses or passing back and forth through the target.
   These actions do not route around walls.
 
-- **`AURORA_DEMO_HOVER_HEIGHT=panel|<metres>|cycle|camera|unsupported|failure|auto-static|auto-static-off|auto-rigged|auto-contact|auto-offset|auto-state|auto-pelvis|auto-stilt|auto-variant|auto-cycle|auto-ik|auto-ik-moving|auto-ik-others|sit-ground`**:
+- **`AURORA_DEMO_HOVER_HEIGHT=panel|<metres>|cycle|camera|unsupported|failure|auto-static|auto-static-off|auto-rigged|auto-contact|auto-offset|auto-state|auto-pelvis|auto-stilt|auto-variant|auto-cycle|auto-ik|auto-ik-moving|auto-ik-others|sit-ground|crouch`**:
   opens the hover-height floater at frame 600. A number sets the height;
   `cycle` previews +0.4 m at 720, commits at 780 and resets at 960. `camera`
   repeats the cycle with "Affect camera view" enabled; otherwise the camera
@@ -1409,6 +1409,11 @@ when unfocused") is ignored during a screenshot.
   the floater follows to its "Sitting on the ground" tab, the avatar sits
   0.5 m above the plaza (capture at 780), then stands back at its standing
   height (capture at 1000).
+  `crouch` turns on a separate -0.3 m crouching height at 600, then holds
+  the crouch key (Page Down) from 660 to 900, tapped twice instead when the
+  crouch toggle is on: the floater follows to its "Crouching" tab, the
+  crouched avatar sits 0.3 m lower (capture at 780), then stands back at its
+  standing height (capture at 1000).
   `auto-ik` enables Aurora placement with rigged shoes, then disables automatic
   height at frame 720 and enables it again at 840 without editing manual
   height. Capture at 700, 800 and 900: soles must keep their floor contact.
@@ -14427,6 +14432,7 @@ What the inventory must show with these scenarios:
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -15668,6 +15674,23 @@ What the inventory must show with these scenarios:
   `off` while the seconds of the clock, divided by five, are even: nothing
   may change on screen, and with `AURORA_PROFILE=1` the `g_ssao` of the
   `perf summary` lines goes up and down with them. Main view only.
+- **`AURORA_READ_SKIP=off|alt`**: by default a face leaves out two kinds
+  of reads whose result it does not use (`read_skip` in `common.wgsl`).
+  The maps it does not have: a face without a normal, a specular (or
+  metallic-roughness) or an emissive map holds the reserved slot of that
+  map, a texture of one texel, white or the flat normal; its fragments
+  take that texel without reading it, and the normal is not turned by a
+  flat map (`eval_material_base` in `object.wgsl`). The reflection it does
+  not show (`shade_pbr`, the lighting under a sky with a probe ambiance):
+  a legacy face has none, so the sky along the reflected ray and that
+  ray's occlusion are not looked up for it; a PBR face under a reflection
+  probe takes the probe's, and the sky along the ray is worked out only
+  where no reflection probe reaches. The image is the same; the time shows
+  in every pass that shades faces, most where blended faces are stacked
+  (`g_transparent`, #5563). `off`: everything is read, as before. `alt`:
+  five seconds each, `off` while the seconds of the clock, divided by
+  five, are even: nothing may change on screen. Main view only: the
+  reflections and the probes' captures always take the shortcuts.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With
@@ -16548,6 +16571,12 @@ parts, against the scene without weather. `--scenes` picks some,
     also counted in `g_effects`;
   - `g_contact`: the sun's contact shadows alone (`AURORA_CONTACT_SHADOWS`),
     also counted in `g_effects`;
+  - `g_traced`: the ray-traced passes alone (their depth layer, the
+    levels' builds, the traced shadows and lights, the indirect light;
+    0 while nothing is traced: ray tracing off, or the Shadows switch
+    off), also counted in `g_effects`. Before it, `g_contact` counted
+    them too. The traced reflections are not in it: they come later,
+    counted in `g_copy`;
   - `g_soft`: the soft sun shadows alone (`AURORA_SOFT_SHADOWS`, 0 while
     off), also counted in `g_effects`;
   - `g_planar`, `g_probe`, `g_copy`, `g_ssr`: the rest of `g_effects`,
