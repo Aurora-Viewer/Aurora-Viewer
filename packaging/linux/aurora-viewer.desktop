@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Aurora Viewer
-GenericName=Second Life Viewer
-GenericName[fr]=Visionneuse Second Life
-GenericName[ja]=Second Life ビューア
-Comment=Explore Second Life
-Comment[fr]=Explorer Second Life
-Comment[ja]=Second Life を探索
+GenericName=3D world viewer
+GenericName[fr]=Visionneuse de mondes 3D
+GenericName[ja]=3Dワールドビューア
+Comment=A viewer for the Second Life® world
+Comment[fr]=Une visionneuse pour le monde Second Life®
+Comment[ja]=Second Life®の世界のビューア
 Exec=aurora-viewer
 Icon=aurora-viewer
 Terminal=false
