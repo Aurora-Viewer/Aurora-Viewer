@@ -4915,6 +4915,11 @@ fn snow_fit_add(f: ptr<function, SnowFit>, p: vec2<f32>, z: f32, w: f32) {
 // Its height at the middle (flattened a little: carried on from one side,
 // a noisy slope would run away).
 fn snow_fit_height(f: SnowFit) -> f32 {
+    return snow_fit_height_at(f, vec2<f32>(0.0));
+}
+
+// Its height at `p` (m from the texel's middle).
+fn snow_fit_height_at(f: SnowFit, p: vec2<f32>) -> f32 {
     if (f.w < 1e-5) { return -1e9; }
     let mx = f.x / f.w;
     let my = f.y / f.w;
@@ -4927,7 +4932,7 @@ fn snow_fit_height(f: SnowFit) -> f32 {
     let det = a * d - b * b;
     let sx = clamp((e * d - b * g) / det, -1.0, 1.0);
     let sy = clamp((a * g - b * e) / det, -1.0, 1.0);
-    return mz - sx * mx - sy * my;
+    return mz + sx * (p.x - mx) + sy * (p.y - my);
 }
 
 @fragment
@@ -4967,9 +4972,23 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
         }
     }
     if (best > SNOW_BASE_NEAR) { return vec4<f32>(-1e9, -1e9, 0.0, 0.0); }
+    // and only on a surface wide enough to hold deep snow: a few texels of it
+    // round the nearest (a tree's leaf cards seen from above were each a level
+    // speck of it, with a piece of snow hanging under the leaves)
+    let si = vec2<i32>(round(seed_at / m));
+    var held = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = snow_base_index(si.x + i, si.y + j);
+            let o = vec2<f32>(f32(i), f32(j)) * m;
+            held += select(0.0, 1.0, level[k] > 0.5 && abs(h[k] - seed) < 0.06 + 0.9 * length(o));
+        }
+    }
+    if (held < 4.0) { return vec4<f32>(-1e9, -1e9, 0.0, 0.0); }
     // the surface of the nearest of them, and the nearest one over or under it
     var other_best = 1e9;
     var other_z = 0.0;
+    var other_at = vec2<f32>(0.0);
     for (var j = -4; j <= 4; j++) {
         for (var i = -4; i <= 4; i++) {
             let k = snow_base_index(i, j);
@@ -4978,6 +4997,7 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             if (abs(h[k] - seed) > 0.1 + 0.9 * length(p - seed_at) && length(p) < other_best && length(p) < SNOW_BASE_NEAR) {
                 other_best = length(p);
                 other_z = h[k];
+                other_at = p;
             }
         }
     }
@@ -5009,7 +5029,9 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             on += band * select(0.0, 1.0, high);
         }
     }
-    let a = snow_fit_height(mine);
+    // (carried on level past its own last texel: along its slope, a rounded
+    // top's (a statue's head, a dome) hung down past it in sheets)
+    let a = snow_fit_height_at(mine, select(seed_at, vec2<f32>(0.0), best < 0.6 * t));
     // alone: open ground, or beside a face: its upper edge (what is not its
     // own lies lower) or its foot (higher)
     var below = 0.0;
@@ -5026,7 +5048,7 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
     }
     if (!pair && below + above < 0.5) { return vec4<f32>(a, -1e9, SNOW_BASE_NEAR, 1.0); }
     if (!pair && above > below) { return vec4<f32>(-1e9, a, -SNOW_BASE_NEAR, 1.0); }
-    let b = snow_fit_height(theirs);
+    let b = snow_fit_height_at(theirs, select(other_at, vec2<f32>(0.0), other_best < 0.6 * t));
     // a straight edge at any angle: 1/d^2 = 1/dx^2 + 1/dy^2 (inside, from the
     // distances along each axis; past it, the nearer)
     let dxy = (on / max(total, vec2<f32>(1e-6)) - vec2<f32>(0.5)) * 2.0 * r * abs(m);
