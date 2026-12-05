@@ -2,8 +2,10 @@
 //! addition, on by default (Preferences › Chat › Toasts), where the Legacy
 //! Viewer only has the toast of OfferFriendship (notifications.xml). The
 //! offer stays the notification center's: answering here answers it there,
-//! "Later" leaves it under the bell, and an offer answered from the bell
-//! leaves the screen with it. Several offers come one after the other.
+//! and an offer answered from the bell or from its card in the conversation
+//! leaves the screen with it. "Later" leaves it under the bell and opens the
+//! conversation with the resident on its card (`chat/friend_card.rs`), where
+//! it can still be answered. Several offers come one after the other.
 
 use super::icons::Icons;
 use super::widgets::{self, ActionKind, action_button};
@@ -51,6 +53,9 @@ pub enum PromptAction {
     Answer(u64, Response),
     /// The resident's name clicked: their profile (the offer stays).
     Profile(Uuid),
+    /// "Later": the offer is put off; the conversation with the resident
+    /// opens on its card.
+    Later(Uuid),
 }
 
 impl FriendPromptUi {
@@ -78,11 +83,15 @@ impl FriendPromptUi {
         first
     }
 
-    /// "Later" on the offer shown (AURORA_DEMO_FRIEND_PROMPT=later).
-    pub fn put_off(&mut self) {
-        if let Some((id, _)) = self.shown.take() {
-            self.later.insert(id);
-        }
+    /// "Later" on the offer shown (AURORA_DEMO_FRIEND_PROMPT=later): who
+    /// offered it, for their conversation to open.
+    pub fn put_off(&mut self, list: &Notifications) -> Option<Uuid> {
+        let (id, _) = self.shown.take()?;
+        self.later.insert(id);
+        list.list.iter().find(|n| n.id == id).and_then(|n| match n.data {
+            Data::Friend { from, .. } => Some(from),
+            _ => None,
+        })
     }
 
     /// The offers waiting behind the one shown.
@@ -206,12 +215,22 @@ impl FriendPromptUi {
                                 ActionKind::Flat,
                                 BUTTON,
                             )
-                            .on_hover_text(aurora_i18n::tr!("ui-friend-prompt-later-hint"))
+                            .on_hover_text(aurora_i18n::tr!("ui-friend-prompt-later-tip"))
                             .clicked()
                             {
                                 later = true;
                             }
                         });
+                        // where Later leaves the offer, and for how long
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(aurora_i18n::tr!("ui-friend-prompt-later-note"))
+                                    .size(11.5)
+                                    .color(p.muted_dim),
+                            )
+                            .wrap(),
+                        );
                         if behind > 0 {
                             ui.add_space(8.0);
                             ui.label(
@@ -226,8 +245,8 @@ impl FriendPromptUi {
         if env.motion {
             ctx.request_repaint();
         }
-        if later {
-            self.put_off();
+        if later && let Some(from) = self.put_off(list) {
+            out = Some(PromptAction::Later(from));
         }
         out
     }
@@ -436,11 +455,14 @@ mod tests {
         for _ in 0..3 {
             output = Some(step(&mut prompt, &mut list, vec![]).0);
         }
+        let mut put_off = None;
         for events in click(output.as_ref().expect("frames ran"), later) {
             let (_, shown, action) = step(&mut prompt, &mut list, events);
             assert_eq!(shown.map(|(id, _)| id), Some(first));
-            assert!(action.is_none());
+            put_off = action.or(put_off);
         }
+        // Later names who offered, for their conversation to open
+        assert!(matches!(put_off, Some(PromptAction::Later(from)) if from == NOVA), "{put_off:?}");
         // put off: still listed, the second offer on screen
         assert!(list.list.iter().any(|n| n.id == first));
         let mut answer = None;

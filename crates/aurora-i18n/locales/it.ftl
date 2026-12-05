@@ -3731,7 +3731,6 @@ ui-options-friend-request-prompt-hint = Una grande scheda con l'immagine del res
 ui-friend-prompt-wants = vuole stringere amicizia
 ui-friend-prompt-note = Ciascuno potrà vedere lo stato online dell'altro.
 ui-friend-prompt-later = Più tardi
-ui-friend-prompt-later-hint = Tenere l'offerta sotto la campanella e rispondere più tardi
 ui-friend-prompt-more = { $count ->
     [one] C'è un'altra offerta di amicizia in attesa
    *[other] Ci sono altre { $count } offerte di amicizia in attesa

@@ -982,6 +982,9 @@ pub struct App {
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
     exit_prompt: ui::exit::ExitPrompt,
+    /// Friendship offers still waiting hold a quit or a logout until the
+    /// user answers them or chooses to leave (`ui/friend_exit.rs`).
+    friend_exit: ui::friend_exit::FriendExit,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
     /// saves the window layout shortly after it changes (ui/layout.rs)
@@ -2500,6 +2503,7 @@ impl App {
             empty_lists: DrawLists::default(),
             quit_at: None,
             exit_prompt: Default::default(),
+            friend_exit: Default::default(),
             oiia: Default::default(),
             layout_autosave: Default::default(),
             loading_stage: String::new(),
@@ -8079,6 +8083,23 @@ impl App {
     }
 
     fn confirm_exit(&mut self, action: ui::exit::Action) {
+        // friendship offers still waiting are dropped by the exit: the user
+        // is asked first (ui/friend_exit.rs), the exit held as it was asked
+        let waiting = if self.in_world() {
+            self.world.waiting_friend_offers().len()
+        } else {
+            0
+        };
+        if self.friend_exit.holds(action, waiting) {
+            log::info!("exit held: {waiting} friendship offer(s) waiting for an answer");
+            self.friend_exit.hold(ui::friend_exit::Held {
+                action,
+                restart: self.restart_after_exit,
+                restart_into_vr: self.restart_into_vr,
+            });
+            self.exit_prompt.open = false;
+            return;
+        }
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
@@ -12326,6 +12347,8 @@ impl App {
                 log::info!("quitting: away for longer than the setting");
                 self.world.status.away_since = None;
                 self.exit_prompt.request();
+                // nobody is there to answer the friendship offers
+                self.friend_exit.let_through();
                 self.confirm_exit(ui::exit::Action::Quit);
             }
             self.world.tick_social();
@@ -15687,8 +15710,11 @@ impl App {
                     self.on_app_event(e);
                 }
             }
-            if mode == "later" && self.frame_count == crate::demo::friend_prompt::LATER_AT {
-                self.friend_prompt.put_off();
+            if mode == "later"
+                && self.frame_count == crate::demo::friend_prompt::LATER_AT
+                && let Some(from) = self.friend_prompt.put_off(&self.world.notifications)
+            {
+                self.on_ctx_action(ui::context::CtxAction::Im(from));
             }
         }
         if self.demo && crate::demo::region_message::enabled() {
@@ -22671,6 +22697,8 @@ impl App {
                     Some(ui::friend_prompt::PromptAction::Profile(id)) => {
                         self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
                     }
+                    // the offer waits on its card in the conversation
+                    Some(ui::friend_prompt::PromptAction::Later(from)) => self.on_ctx_action(ui::context::CtxAction::Im(from)),
                     None => {}
                 }
                 match region_action {
@@ -23603,6 +23631,41 @@ impl App {
             self.net.runtime(),
         );
         a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+        if self.friend_exit.open() {
+            let names: Vec<String> = if self.in_world() {
+                let scope = crate::world::names::NameScope::Roster;
+                self.world
+                    .waiting_friend_offers()
+                    .into_iter()
+                    .map(|from| {
+                        Some(self.world.social.display_name_in(scope, &from))
+                            .filter(|n| n != "…")
+                            .or_else(|| self.world.person_name_in(scope, &from))
+                            .unwrap_or_else(|| from.to_string())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            match self.friend_exit.show(&ctx, &p, &names) {
+                Some(ui::friend_exit::Choice::Leave(held)) => {
+                    log::info!("exit goes on: the friendship offers waiting are dropped");
+                    self.restart_after_exit |= held.restart;
+                    self.restart_into_vr |= held.restart_into_vr;
+                    self.exit_prompt.request();
+                    a.exit = Some(held.action);
+                }
+                Some(ui::friend_exit::Choice::Answer) => {
+                    // the offers under the bell, and the first one's card
+                    self.notif_ui.open = true;
+                    self.notif_ui.center.tab = ui::notification_center::Tab::ToDo;
+                    if let Some(first) = self.world.waiting_friend_offers().first().copied() {
+                        self.on_ctx_action(ui::context::CtxAction::Im(first));
+                    }
+                }
+                None => {}
+            }
+        }
         a.settings_changed |= self.interface_notice(&ctx, &p);
         if let Some(preset) = self.toolbar_ui.preset_request.take() {
             let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();

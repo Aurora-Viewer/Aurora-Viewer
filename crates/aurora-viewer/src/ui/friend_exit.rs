@@ -1,0 +1,255 @@
+//! Friendship offers still waiting when the user quits or logs out: an
+//! Aurora addition. An offer lives in the notification centre and in its
+//! card in the conversation only while the viewer runs, so leaving drops
+//! it. Before a quit, a logout or a restart goes ahead, this dialog names
+//! the residents waiting for an answer: "Answer them" stays in world with
+//! the notification centre open, "Quit anyway" / "Log out anyway" goes on
+//! with the same exit (its restart included). An unattended quit (away for
+//! too long) does not ask.
+
+use super::exit::Action;
+use super::widgets::{self, ActionKind, action_button};
+use crate::theme::Palette;
+use egui::{RichText, Vec2};
+
+/// An exit held back by the dialog, to go on with as it was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub action: Action,
+    /// The restart that quit would have done (after an update of the DLSS
+    /// files, a change of graphics) and the VR start that follows it.
+    pub restart: bool,
+    pub restart_into_vr: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Stay: the offers are answered first.
+    Answer,
+    /// Go on with the exit: the offers are dropped.
+    Leave(Held),
+}
+
+#[derive(Default)]
+pub struct FriendExit {
+    held: Option<Held>,
+    /// The next exit goes ahead without asking (the user chose to leave,
+    /// or nobody is there to answer).
+    pass: bool,
+}
+
+impl FriendExit {
+    /// Whether an exit asked now must wait for the dialog: some offers are
+    /// waiting and the next exit was not let through. Taking the decision
+    /// clears the pass, so a later exit asks again.
+    pub fn holds(&mut self, action: Action, waiting: usize) -> bool {
+        let pass = std::mem::take(&mut self.pass);
+        action != Action::Cancel && waiting > 0 && !pass
+    }
+
+    pub fn hold(&mut self, held: Held) {
+        self.held = Some(held);
+    }
+
+    /// The next exit goes ahead without the dialog.
+    pub fn let_through(&mut self) {
+        self.pass = true;
+    }
+
+    pub fn open(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The dialog, over everything, naming `names`.
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, names: &[String]) -> Option<Choice> {
+        let held = self.held?;
+        if names.is_empty() {
+            // answered meanwhile (from a card, the bell): nothing holds the
+            // exit any more
+            self.held = None;
+            self.pass = true;
+            return Some(Choice::Leave(held));
+        }
+        let mut choice = None;
+        let modal = widgets::Modal::new(egui::Id::unique("friend_exit")).show(ctx, |ui| {
+            let width = (ctx.content_rect().width() - 80.0).clamp(260.0, 440.0);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
+            ui.horizontal_top(|ui| {
+                widgets::glyph(ui, "heart-handshake", p.violet_light, 20.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(aurora_i18n::tr!("friend-exit-title", count = names.len()))
+                            .size(17.0)
+                            .strong()
+                            .color(p.ink),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(aurora_i18n::tr!("friend-exit-body", count = names.len()))
+                        .size(13.0)
+                        .color(p.muted),
+                )
+                .wrap(),
+            );
+            egui::ScrollArea::vertical()
+                .max_height(140.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for name in names {
+                        ui.horizontal(|ui| {
+                            widgets::glyph(ui, "user-filled", p.muted, 14.0);
+                            ui.add(egui::Label::new(RichText::new(name).size(13.0).strong().color(p.ink)).wrap());
+                        });
+                    }
+                });
+            ui.add_space(4.0);
+            let leave = match held.action {
+                Action::Logout => (aurora_i18n::tr!("friend-exit-logout-anyway"), "logout"),
+                _ => (aurora_i18n::tr!("friend-exit-quit-anyway"), "power"),
+            };
+            let answer = aurora_i18n::tr!("friend-exit-answer");
+            let widest = [("user-check", answer), (leave.1, leave.0)]
+                .into_iter()
+                .map(|(icon, label)| widgets::action_button_fit(ui, icon, label))
+                .fold(0.0_f32, f32::max);
+            let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            let size = Vec2::new(if widest <= half { half } else { ui.available_width() }, 32.0);
+            let buttons = |ui: &mut egui::Ui| {
+                if action_button(ui, p, "user-check", answer, ActionKind::Primary, size).clicked() {
+                    choice = Some(Choice::Answer);
+                }
+                if action_button(ui, p, leave.1, leave.0, ActionKind::Danger, size).clicked() {
+                    choice = Some(Choice::Leave(held));
+                }
+            };
+            if widest <= half {
+                ui.horizontal_top(buttons);
+            } else {
+                ui.vertical(buttons);
+            }
+        });
+        // the backdrop or Escape: stay, never the destructive answer
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Answer);
+        }
+        match choice {
+            Some(Choice::Leave(_)) => {
+                self.held = None;
+                self.pass = true;
+            }
+            Some(Choice::Answer) => self.held = None,
+            None => {}
+        }
+        choice
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUIT: Held = Held {
+        action: Action::Quit,
+        restart: true,
+        restart_into_vr: false,
+    };
+
+    /// An exit with offers waiting is held once; the user's "leave" lets the
+    /// next one through, and only that one.
+    #[test]
+    fn an_exit_with_offers_waiting_is_held_until_the_user_leaves() {
+        let mut f = FriendExit::default();
+        assert!(!f.holds(Action::Quit, 0));
+        assert!(!f.holds(Action::Cancel, 2));
+        assert!(f.holds(Action::Logout, 1));
+        f.let_through();
+        assert!(!f.holds(Action::Quit, 1));
+        assert!(f.holds(Action::Quit, 1));
+    }
+
+    fn frame(ctx: &egui::Context, f: &mut FriendExit, names: &[String], events: Vec<egui::Event>) -> (Option<Choice>, egui::FullOutput) {
+        let p = crate::theme::Theme::default().palette();
+        let mut choice = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| choice = f.show(ui.ctx(), &p, names),
+        );
+        output.textures_delta.clear();
+        (choice, output)
+    }
+
+    fn click(ctx: &egui::Context, f: &mut FriendExit, names: &[String], label: &str) -> Option<Choice> {
+        let (_, output) = frame(ctx, f, names, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} shown"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, f, names, vec![egui::Event::PointerMoved(pos)]);
+        frame(ctx, f, names, vec![button(true)]);
+        frame(ctx, f, names, vec![button(false)]).0
+    }
+
+    /// The dialog names who waits; "Answer them" stays, "Quit anyway" goes
+    /// on with the exit as it was asked, its restart included.
+    #[test]
+    fn the_dialog_answers_or_leaves_with_the_held_exit() {
+        let names = vec!["Jin Ichibara".to_owned()];
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut f = FriendExit::default();
+        f.hold(QUIT);
+        // (the modal takes a few frames to size itself)
+        let mut output = frame(&ctx, &mut f, &names, vec![]).1;
+        for _ in 0..3 {
+            output = frame(&ctx, &mut f, &names, vec![]).1;
+        }
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Jin Ichibara"), "{texts:?}");
+        assert_eq!(
+            click(&ctx, &mut f, &names, aurora_i18n::tr!("friend-exit-answer")),
+            Some(Choice::Answer)
+        );
+        assert!(!f.open());
+        assert!(f.holds(Action::Quit, 1), "staying lets nothing through");
+        f.hold(QUIT);
+        assert_eq!(
+            click(&ctx, &mut f, &names, aurora_i18n::tr!("friend-exit-quit-anyway")),
+            Some(Choice::Leave(QUIT))
+        );
+        assert!(!f.holds(Action::Quit, 1), "the exit goes on");
+    }
+
+    /// Offers answered while the dialog is up: the exit goes on by itself.
+    #[test]
+    fn offers_answered_meanwhile_let_the_exit_go_on() {
+        let ctx = egui::Context::default();
+        let mut f = FriendExit::default();
+        f.hold(QUIT);
+        assert_eq!(frame(&ctx, &mut f, &[], vec![]).0, Some(Choice::Leave(QUIT)));
+    }
+}

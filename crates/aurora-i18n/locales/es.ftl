@@ -3743,7 +3743,6 @@ ui-options-friend-request-prompt-hint = Una tarjeta grande con la imagen del res
 ui-friend-prompt-wants = quiere ser su amigo
 ui-friend-prompt-note = Podrán ver el estado en línea de cada uno.
 ui-friend-prompt-later = Más tarde
-ui-friend-prompt-later-hint = Dejar la oferta en la campana y responderla más tarde
 ui-friend-prompt-more =
     { $count ->
         [one] Hay otra oferta de amistad esperando

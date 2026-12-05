@@ -3799,7 +3799,6 @@ ui-options-friend-request-prompt-hint = Велика картка із зобр�
 ui-friend-prompt-wants = хоче стати вашим другом
 ui-friend-prompt-note = Ви зможете бачити, чи в мережі одне одного.
 ui-friend-prompt-later = Пізніше
-ui-friend-prompt-later-hint = Залишити пропозицію під дзвіночком і відповісти пізніше
 ui-friend-prompt-more = { $count ->
     [one] Чекає ще { $count } пропозиція дружби
     [few] Чекають ще { $count } пропозиції дружби

@@ -3831,7 +3831,6 @@ ui-options-friend-request-prompt-hint = Показывает большую ка
 ui-friend-prompt-wants = предлагает вам дружбу
 ui-friend-prompt-note = Вы сможете видеть, в сети ли каждый из вас.
 ui-friend-prompt-later = Позже
-ui-friend-prompt-later-hint = Оставить предложение в центре уведомлений и ответить позже
 ui-friend-prompt-more =
     { $count ->
         [one] Ещё { $count } предложение дружбы ждёт ответа

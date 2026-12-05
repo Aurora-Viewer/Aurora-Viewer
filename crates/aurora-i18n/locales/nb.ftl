@@ -3731,7 +3731,6 @@ ui-options-friend-request-prompt-hint = Et stort kort med bildet av beboeren i s
 ui-friend-prompt-wants = vil bli venn med deg
 ui-friend-prompt-note = Dere kommer til å kunne se hverandres påloggingsstatus.
 ui-friend-prompt-later = Senere
-ui-friend-prompt-later-hint = Behold forespørselen under bjellen og svar på den senere
 ui-friend-prompt-more = { $count ->
     [one] Én venneforespørsel til venter
    *[other] { $count } venneforespørsler til venter

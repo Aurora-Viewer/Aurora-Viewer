@@ -295,6 +295,7 @@ impl World {
             });
             self.notifications.list = list;
             self.close_orphan_inventory_offers();
+            self.close_orphan_friend_offers();
         }
         if self.groups.report_blocks {
             let shown_name = if kind == MuteType::Agent && !self.rlva_can_name(id) {

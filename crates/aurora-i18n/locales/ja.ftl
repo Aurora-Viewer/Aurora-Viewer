@@ -1908,6 +1908,17 @@ exit-waiting = ログアウトしています…
 exit-logout = ログアウト
 exit-logout-hint = セッションを終了してログイン画面に戻ります。
 exit-quit = 終了
+friend-exit-title = { $count ->
+    [one] フレンド申請が返答を待っています
+   *[other] { $count }件のフレンド申請が返答を待っています
+    }
+friend-exit-body = { $count ->
+    [one] この住人からのフレンド申請にまだ返答していません。申請はログアウトすると残りません。今終了すると消えてしまいます。
+   *[other] これらの住人からのフレンド申請にまだ返答していません。申請はログアウトすると残りません。今終了すると消えてしまいます。
+    }
+friend-exit-answer = 今すぐ返答
+friend-exit-quit-anyway = それでも終了
+friend-exit-logout-anyway = それでもログアウト
 bug-browser-mode = ブラウザで
 bug-direct-mode = Auroraから送信
 bug-open-github = GitHubに進む
@@ -4045,7 +4056,8 @@ ui-options-friend-request-prompt-hint = トースト通知の代わりに住人�
 ui-friend-prompt-wants = さんがあなたとフレンドになりたがっています
 ui-friend-prompt-note = お互いのオンライン状態を確認できるようになります。
 ui-friend-prompt-later = 後で
-ui-friend-prompt-later-hint = 申請をベルの下に残し、後で返答します。
+ui-friend-prompt-later-tip = 申請を相手との会話とベルの下に残し、後で返答します
+ui-friend-prompt-later-note = 「後で」を押すと、ログアウトするまで相手との会話とベルの下に残ります。
 ui-friend-prompt-more = { $count ->
     [one] もう一つのフレンド申請のオファーが来ています
    *[other] ほか{ $count }件のフレンド申請のオファーが来ています
@@ -11531,6 +11543,7 @@ ui-chat-today = 今日
 ui-chat-yesterday = 昨日
 ui-chat-invite-accepted = 受け入れました
 ui-chat-invite-declined = 拒否しました
+ui-chat-friend-offer-gone = この申請は終了しました
 ui-chat-invite-change-and-continue = 変更して続ける
 ui-chat-offer-kept = 受け取りました
 ui-chat-offer-rejected = 拒否しました
