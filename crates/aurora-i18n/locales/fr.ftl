@@ -1340,6 +1340,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · { $cost } L$
 import-quick-free-full-size = Envoyer les images gratuites en 2048 × 2048 sans demander
 import-quick-free-full-size-help = « Importer des textures » et « Importer des matériaux » ne demandent alors 1024 ou 2048 que si l’envoi coûte des L$.
+import-quick-preview = Afficher un aperçu avant chaque envoi d’« Importer des textures »
+import-quick-preview-help = Chaque sélection ouvre ses images, noms, descriptions et taille d’envoi, puis Importer ou Annuler, même quand l’envoi est gratuit. Désactivé : les images gratuites partent aussitôt et les payantes ne demandent que leur prix.
+import-quick-preview-position = Image { $index } sur { $count }
+import-quick-preview-upload = { $count ->
+    [one] Importer ({ $cost } L$)
+   *[other] Importer { $count } images ({ $cost } L$)
+}
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.

@@ -1340,6 +1340,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L${ $cost }
 import-quick-free-full-size = Upload free images at 2048 × 2048 without asking
 import-quick-free-full-size-help = "Import textures" and "Import materials" then ask 1024 or 2048 only when the upload costs L$.
+import-quick-preview = Show an image preview before "Import textures" uploads
+import-quick-preview-help = Each pick opens its pictures, names, descriptions and upload size, then Upload or Cancel, even when the upload is free. Off: free images go up at once and paid ones ask only their price.
+import-quick-preview-position = Image { $index } of { $count }
+import-quick-preview-upload = { $count ->
+    [one] Upload (L${ $cost })
+   *[other] Upload { $count } images (L${ $cost })
+}
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = This region does not provide the required upload service.
 import-rejected = The server refused the import. Your draft is preserved.
