@@ -4637,6 +4637,8 @@ impl Settings {
         aurora_render::RenderSettings {
             vr_gamma: self.camera.vr.gamma,
             vr_vibrancy: self.camera.vr.vibrancy,
+            vr_world_scale: self.camera.vr.world_scale,
+            vr_eye_height: self.camera.vr.eye_height,
             vr_resolution: self.camera.vr.resolution,
             render_scale_percent: self.render_scale_percent.clamp(50, 100),
             water_effects,

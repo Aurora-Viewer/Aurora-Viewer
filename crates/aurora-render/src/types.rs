@@ -1736,6 +1736,10 @@ pub struct RenderSettings {
     pub vr_resolution: Option<[u32; 2]>,
     pub vr_gamma: f32,
     pub vr_vibrancy: f32,
+    /// How big the world looks in the headset (1 is 1:1) and the eye height
+    /// offset in metres (`stereo_view::Anchor::set_view_scale`).
+    pub vr_world_scale: f32,
+    pub vr_eye_height: f32,
     /// Percentage of the window resolution used by the world; UI stays native.
     pub render_scale_percent: u32,
     pub water_effects: crate::WaterEffects,
@@ -1865,6 +1869,8 @@ impl Default for RenderSettings {
             vr_resolution: None,
             vr_gamma: 1.0,
             vr_vibrancy: 1.0,
+            vr_world_scale: 1.0,
+            vr_eye_height: 0.0,
             render_scale_percent: 100,
             water_effects: crate::WaterEffects::default(),
             // the state `Renderer::new` builds its pipelines and targets
