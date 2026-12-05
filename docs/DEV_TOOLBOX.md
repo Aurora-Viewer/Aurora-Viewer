@@ -21,8 +21,11 @@ instead of asking for a whole log.
 3. Press the tool you were asked for. Its text appears in **Send a
    diagnostic** on the right.
 4. Keep **Hide residents' names** on (it is on by default): the names and
-   ids of the residents in the text become "Avatar 1", "Avatar 2"…, yours
-   "Me".
+   ids of the residents the viewer knows become "Avatar 1", "Avatar 2"…,
+   yours "Me". That is every avatar of the regions loaded, and also a
+   friend, an IM or group chat partner, a blocked resident or someone met
+   earlier, even when they are not in the scene: a copy is meant for a
+   public issue.
    Asset ids (textures, materials, meshes, animations) are written in full
    only for the assets your inventory holds with copy, modify and transfer
    permissions, the built-in ones and your local textures. Any other reads
