@@ -2229,7 +2229,10 @@ mod tests {
 
     /// Landmarks 10 (sub-folder 11), Favorites 20, Trash 30.
     fn inventory() -> Inventory {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: id(7),
+            ..Default::default()
+        };
         let contents = |f: InvFolder, folders: Vec<InvFolder>, items: Vec<InvItem>| FolderContents {
             folder_id: f.id,
             owner_id: Uuid::nil(),
