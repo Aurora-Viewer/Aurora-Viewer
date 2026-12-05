@@ -68,6 +68,10 @@ pub use bulk_permissions::demo_menu as bulk_permissions_demo;
 mod clipboard;
 pub use clipboard::demo_events as clipboard_demo_events;
 pub(crate) use clipboard::return_focus_to;
+pub(crate) use clipboard::{
+    copy_allowed as clipboard_copy_allowed, holds_marker as clipboard_holds_marker, offer as clipboard_offer, paste as clipboard_paste,
+    paste_allowed as clipboard_paste_allowed,
+};
 mod context;
 mod context_catalog;
 pub(crate) mod context_customize;
@@ -79,6 +83,7 @@ mod delete;
 pub use delete::DeleteRequest;
 pub(crate) use delete::DeleteSelection;
 pub(crate) use delete::request_from_window as delete_from_window;
+pub(crate) use delete::{allowed as delete_allowed, confirm_or_run_from_places as delete_confirm_or_run_from_places};
 pub(crate) mod menu_layout;
 pub use delete::demo_events as delete_demo_events;
 mod dialogs;
@@ -398,41 +403,18 @@ pub struct Facts {
 }
 
 impl Facts {
-    pub fn from_world(world: &World, appearance_busy: bool) -> Self {
-        let worn_labels = super::appearance::items::worn_labels(world);
-        let worn = worn_labels.keys().copied().collect();
-        let mut points: Vec<_> = world
-            .avatar_lib
-            .attach_points
-            .iter()
-            .map(|(id, ap)| {
-                let name = world
-                    .avatar_lib
-                    .attach_names
-                    .get(id)
-                    .map(String::as_str)
-                    .unwrap_or(aurora_i18n::tr!("ui-inventory-attachment"));
-                (*id, ap.hud, super::appearance::items::point_name(name).to_owned())
-            })
-            .collect();
-        points.sort_by_cached_key(|(_, _, name)| crate::natural_order::key(name));
-        let worn_at = world
-            .worn_attachment_points()
-            .into_iter()
-            .filter_map(|(id, point)| {
-                let name = world.avatar_lib.attach_names.get(&point)?;
-                Some((id, super::appearance::items::point_name(name).to_owned()))
-            })
-            .collect();
+    /// The shared permission snapshot for menus and execution. Presentation
+    /// data is filled only by `from_world`; new permission fields belong here.
+    pub(crate) fn permissions_only(world: &World, appearance_busy: bool) -> Self {
         Self {
             agent: world.agent_id,
             god: world.god_level > 0,
             god_level: world.god_level,
-            worn,
+            worn: super::appearance::items::worn_items(world),
             active_gestures: world.active_gestures.clone(),
-            worn_labels,
-            worn_at,
-            points,
+            worn_labels: Default::default(),
+            worn_at: Default::default(),
+            points: Default::default(),
             appearance_busy,
             touchable: world.touchable_attachment_items(),
             names: Default::default(),
@@ -468,6 +450,40 @@ impl Facts {
             // (LLLandmarksPanel::isActionEnabled: @tplm only)
             landmark_blocked: !world.rlva_landmark_button_enabled(),
             opensim: world.home_grid.is_some(),
+        }
+    }
+
+    pub fn from_world(world: &World, appearance_busy: bool) -> Self {
+        let base = Self::permissions_only(world, appearance_busy);
+        let worn_labels = super::appearance::items::worn_labels_for(world, &base.worn);
+        let mut points: Vec<_> = world
+            .avatar_lib
+            .attach_points
+            .iter()
+            .map(|(id, ap)| {
+                let name = world
+                    .avatar_lib
+                    .attach_names
+                    .get(id)
+                    .map(String::as_str)
+                    .unwrap_or(aurora_i18n::tr!("ui-inventory-attachment"));
+                (*id, ap.hud, super::appearance::items::point_name(name).to_owned())
+            })
+            .collect();
+        points.sort_by_cached_key(|(_, _, name)| crate::natural_order::key(name));
+        let worn_at = world
+            .worn_attachment_points()
+            .into_iter()
+            .filter_map(|(id, point)| {
+                let name = world.avatar_lib.attach_names.get(&point)?;
+                Some((id, super::appearance::items::point_name(name).to_owned()))
+            })
+            .collect();
+        Self {
+            worn_labels,
+            worn_at,
+            points,
+            ..base
         }
     }
 
@@ -509,7 +525,11 @@ pub enum EditDialog {
     Discard(Uuid),
     /// Items to give, then one or more residents (LLAvatarActions::shareWithAvatars).
     Share(Vec<Uuid>, Vec<Uuid>),
-    Delete(Vec<Uuid>, bool),
+    Delete {
+        ids: Vec<Uuid>,
+        purge: bool,
+        from_places: bool,
+    },
     /// Delete of a selection holding worn clothing or attachments: take them
     /// off first, then move the selection to the Trash.
     DetachDelete(Vec<Uuid>),
@@ -1180,6 +1200,12 @@ impl InventoryUi {
             ui_id: DUAL_PANE,
             ..Self::default()
         }
+    }
+
+    /// A request from another window must not replace an inventory confirmation
+    /// or race an inventory mutation already in flight.
+    pub(crate) fn external_edit_ready(&self) -> bool {
+        self.pending.is_none() && self.pending_delete.is_none() && self.detach_delete.is_none() && self.dialog.is_none()
     }
 
     /// A dialog of this pane that stays on screen with the window closed.
@@ -6125,6 +6151,11 @@ mod tests {
         world.objects.upsert(1, attach(8110, 32));
         world.objects.upsert(1, attach(8109, 250));
         let facts = Facts::from_world(&world, false);
+        let light = Facts::permissions_only(&world, false);
+        assert_eq!(light.worn, facts.worn);
+        assert_eq!(light.worn, facts.worn_labels.keys().copied().collect::<HashSet<_>>());
+        assert!(light.worn.contains(&Uuid::from_u128(714)), "COF clothing remains worn");
+        assert!(!light.worn.contains(&Uuid::from_u128(717)), "COF alone does not attach an object");
         assert_eq!(
             facts.worn_label(&world.inventory, object),
             Some(

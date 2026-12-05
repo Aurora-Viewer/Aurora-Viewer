@@ -371,7 +371,7 @@ pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     }
 }
 
-pub(super) fn copy_allowed(inv: &Inventory, ids: &[Uuid]) -> bool {
+pub(crate) fn copy_allowed(inv: &Inventory, ids: &[Uuid]) -> bool {
     !ids.is_empty()
         && ids.iter().all(|id| {
             inv.folders.contains_key(id)
@@ -473,7 +473,7 @@ pub fn appearance_request(
 
 /// Whether Paste (not as link) into `to` would go through: the outfit rules
 /// for the outfit folders, the inventory's elsewhere.
-pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
+pub(crate) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
     if rules::received_purchase_folder(inv, to) {
         return !st.cut && rules::received_purchase_copy_allowed(inv, &st.clipboard, to);
     }
@@ -485,7 +485,7 @@ pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: 
     }
 }
 
-pub(super) fn paste(
+pub(crate) fn paste(
     inv: &Inventory,
     to: Uuid,
     links: bool,
@@ -2312,7 +2312,7 @@ mod tests {
             h.frame(vec![release]);
             h.select(id(8100), false);
             assert!(h.frame(vec![delete_key(Default::default())]).is_empty());
-            assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![id(8100)]));
+            assert!(matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![id(8100)]));
         }
     }
 
@@ -2343,7 +2343,11 @@ mod tests {
         h.frame(vec![arrow(true, true)]);
         assert_eq!(h.st.windows[0].state.selection, HashSet::from([first, second]));
         assert_eq!(h.st.selection, main);
-        h.st.windows[0].state.dialog = Some(EditDialog::Delete(vec![first], false));
+        h.st.windows[0].state.dialog = Some(EditDialog::Delete {
+            ids: vec![first],
+            purge: false,
+            from_places: false,
+        });
         h.frame(vec![arrow(true, true)]);
         assert_eq!(h.st.windows[0].state.selection, HashSet::from([first, second]));
     }
@@ -2368,7 +2372,9 @@ mod tests {
                 h.frame(vec![delete_key(Default::default())])
             };
             assert!(actions.is_empty(), "confirmation must precede the move");
-            assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![received_item]));
+            assert!(
+                matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![received_item])
+            );
             h.frame(Vec::new());
             let actions = h.click(h.text(aurora_i18n::tr!("common-delete")).center(), Default::default());
             let [InvAction::Delete(deletion)] = &actions[..] else {
@@ -2396,7 +2402,7 @@ mod tests {
         h.select(id(8104), true);
         h.select(id(8109), true);
         assert!(h.frame(vec![delete_key(Default::default())]).is_empty());
-        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if ids.len() == 3));
+        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if ids.len() == 3));
         h.frame(Vec::new());
         let actions = h.click(h.text(aurora_i18n::tr!("common-delete")).center(), Default::default());
         let [InvAction::Delete(deletion)] = &actions[..] else {
@@ -2565,7 +2571,7 @@ mod tests {
         assert!(button.left() - count.right() < 18.0, "the count sits beside the trash button");
         assert!((button.center().y - count.center().y).abs() < 3.0);
         assert!(h.click(button.center(), Default::default()).is_empty());
-        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![id(8100)]));
+        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![id(8100)]));
         h.frame(Vec::new());
         assert!(
             h.click(h.text(aurora_i18n::tr!("common-cancel")).center(), Default::default())
@@ -2693,7 +2699,9 @@ mod tests {
         h.click(h.row_in(id(8100), &format!("inventory_{window}")), Default::default());
         h.frame(vec![delete_key(Default::default())]);
         assert!(h.st.dialog.is_none());
-        assert!(matches!(&h.st.windows[0].state.dialog, Some(EditDialog::Delete(ids, true)) if *ids == vec![id(8100)]));
+        assert!(
+            matches!(&h.st.windows[0].state.dialog, Some(EditDialog::Delete { ids, purge: true, from_places: false }) if *ids == vec![id(8100)])
+        );
         h.frame(Vec::new());
         let actions = h.click(h.text(aurora_i18n::tr!("ui-inventory-dialogs-purge")).center(), Default::default());
         assert!(
@@ -3273,7 +3281,7 @@ mod tests {
                             if confirm {
                                 assert!(
                                     actions.is_empty()
-                                        && matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![expected]),
+                                        && matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![expected]),
                                     "second Delete: {case}"
                                 );
                             } else {
