@@ -211,15 +211,16 @@ opaque to the eye (heads, bodies, hair that look solid), which give their
 own depth, motion and mesh normal, matte, with their base colour: the
 texture and the face's colour, with the snow on an avatar and Studio's
 white, and a portal its own colour. Their lit colour once stood for it,
-and carried the traced light's grain onto skin and hair. Fainter blended faces (glass, a soft strand edge) and
+and carried the traced light's grain onto skin and hair. A face derezzing
+leaves the guides as it fades: a texel faded below that opacity gives the
+surface behind it. One with an emissive mask still gives the surface
+behind it where its glow is faint: the guides read its texture's alpha,
+the glow, as coverage. Fainter blended faces (glass, a soft strand edge) and
 the water keep the surface behind them in all three, the guide's choice
 for a transparent surface without reflection motion of its own: they are
 in the image alone. Deep snow is a known limit: its raised surface is drawn
 after the guides are taken, so its edges move with the ground buried under
-it. So is an object derezzing: the guides test its texture's alpha
-without the fade, so its fading texels keep their guides until they are
-gone. Streamline's camera matrices are row major, as NVIDIA's guide
-says.
+it. Streamline's camera matrices are row major, as NVIDIA's guide says.
 
 It needs a card and driver with Ray Reconstruction (the choice is greyed
 while it is off, otherwise; on, it can always be turned off, and a note
