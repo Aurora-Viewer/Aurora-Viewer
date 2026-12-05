@@ -2519,6 +2519,12 @@ pub struct FrameParams {
     /// off (`AURORA_SUN_RAYS` overrides it).
     pub sun_rays: f32,
     pub water_height: f32,
+    /// Aurora's own, with the far terrain: past an area (min x, min y, max
+    /// x, max y: the connected regions' water) the water lies at another
+    /// height, the void water's at the area's sea level
+    /// (scene/water.rs), and what is under it there is seen through it.
+    /// None: `water_height` everywhere, as LLVOVoidWater.
+    pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,

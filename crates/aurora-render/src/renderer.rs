@@ -224,6 +224,9 @@ struct FrameU {
     water_air_vp: [[f32; 4]; 4],
     water_air_inv_vp: [[f32; 4]; 4],
     water_air: [f32; 4],
+    /// The connected regions' water (min x, min y, max x, max y): past it
+    /// the water lies at `water_air[2]` (`FrameParams::void_water`).
+    water_void: [f32; 4],
     mirror_plane: [f32; 4],
     mirror_box: [[f32; 4]; 4],
     mirror_view_proj: [[f32; 4]; 4],
@@ -11453,6 +11456,9 @@ impl Backend {
         // SL uses the clamped light norm's GL z component (world x) here
         let ks = 1.0 / f.sky.light_norm.x.max(0.3);
         u.water_air[1] = f32::from(u8::from(f.hide_water));
+        let (area, void) = f.void_water.unwrap_or(([f32::MIN, f32::MIN, f32::MAX, f32::MAX], f.water_height));
+        u.water_air[2] = void;
+        u.water_void = area;
         u.water_fog = lin(w.fog_color.max(Vec3::ZERO)).extend(kd.max(0.0)).to_array();
         u.water_params = [ks, w.fresnel_scale, w.fresnel_offset, w.blur_multiplier];
         u.water_waves = [w.wave1.x, w.wave1.y, w.wave2.x, w.wave2.y];

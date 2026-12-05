@@ -14344,6 +14344,7 @@ impl App {
                 0.0
             },
             water_height: self.world.main_water_height(),
+            void_water: self.scene.void_water(),
             shadows: self.photo_shadow_quality() > 0 && matches!(self.screen, Screen::World),
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,

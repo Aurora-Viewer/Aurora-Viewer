@@ -5495,6 +5495,12 @@ impl Scene {
         self.water.void_height = height;
     }
 
+    /// Where the void water lies at its own height, and that height
+    /// (`water::WaterGpu::void_water`).
+    pub fn void_water(&self) -> Option<([f32; 4], f32)> {
+        self.water.void_water()
+    }
+
     /// Goes on with a look for about `time`. Only references are taken here:
     /// the meshes are made in the background.
     pub fn far_objects(

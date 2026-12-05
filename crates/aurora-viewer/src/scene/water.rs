@@ -108,9 +108,19 @@ pub struct WaterGpu {
     /// so that a region with a lake or a dam of its own neither floods nor
     /// drains the land around. None: the agent region's, as LLVOVoidWater.
     pub void_height: Option<f32>,
+    /// The connected regions' water (min x, min y, max x, max y), as last
+    /// built: past it lies the void water.
+    area: Option<[f32; 4]>,
 }
 
 impl WaterGpu {
+    /// Where the void water lies at its own height, and that height, for
+    /// the shading of what is seen under it (`FrameParams::void_water`);
+    /// None while it is the agent region's.
+    pub fn void_water(&self) -> Option<([f32; 4], f32)> {
+        self.area.zip(self.void_height)
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for r in self.records.drain(..) {
             renderer.records.free(r);
@@ -187,6 +197,10 @@ impl WaterGpu {
         }
         self.key = key;
         self.reach = reach;
+        self.area = regions.iter().fold(None, |area: Option<[f32; 4]>, (o, s, _)| {
+            let [x0, y0, x1, y1] = area.unwrap_or([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
+            Some([x0.min(o.x), y0.min(o.y), x1.max(o.x + s.0 as f32), y1.max(o.y + s.1 as f32)])
+        });
         self.tiles.clear();
         let mut add = |renderer: &mut Renderer, x: f32, y: f32, w: f32, h: f32, z: f32| {
             let mut allocate = |x: f32, y: f32, w: f32, h: f32| {
