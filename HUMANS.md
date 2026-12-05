@@ -170,7 +170,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   3. check the copy from a clone of the repository:
      `./scripts/test-runner-job-hook.ps1 -Hook C:\actions-runner-hooks\runner-job-hook.ps1`.
      The next queue run the runner takes shows "Job let through by the
-     runner's job hook" under "Set up job". If every job then fails there,
+     runner's job hook" in its "Set up runner" step, which the hook adds
+     after "Set up job". If every job then fails there,
      the PowerShell of the runner's service refuses to run scripts: its
      execution policy must allow them (`RemoteSigned` for the service's
      account, or for the machine).
