@@ -92,7 +92,11 @@ impl Job {
                 continue;
             };
             match &known.heights {
-                Some(h) => return Some(h.at(x as usize, y as usize)),
+                Some(h) => {
+                    let land = h.at(x as usize, y as usize);
+                    // (a lake held over the sea, filled up to its water)
+                    return Some(h.lake(self.water).map_or(land, |lake| land.max(lake)));
+                }
                 None => flat = true,
             }
         }
@@ -242,7 +246,10 @@ impl Job {
                     continue;
                 };
                 // (what stands in the sea stands on the sea)
-                let ground = |x: f32, y: f32| known.heights.as_ref().map_or(self.water, |h| h.between(x, y)).max(self.water);
+                let ground = |x: f32, y: f32| {
+                    let lake = known.heights.as_ref().and_then(|h| h.lake(self.water)).unwrap_or(self.water);
+                    known.heights.as_ref().map_or(self.water, |h| h.between(x, y)).max(lake)
+                };
                 all.extend(seen.blocks(ground).iter().filter_map(|b| survey::weighed(b, (dx, dy), side)));
             }
         }
@@ -344,6 +351,29 @@ mod tests {
         }
         assert_eq!(west.vertex(32, 10), Some(90.0));
         assert_eq!(west.vertex(0, 10), Some(50.0));
+    }
+
+    #[test]
+    fn a_lake_held_over_the_sea_is_filled_up_to_its_water() {
+        // a lake bed at 30 m under its own water at 40 m, the sea at 20 m
+        let lake = |sea: f32| {
+            let mut cells = vec![Known::default(); 9];
+            cells[4] = Known {
+                heights: RegionHeights::new(&[30.0; SAMPLES * SAMPLES], 40.0, 0).map(Arc::new),
+                ..hill(0.0)
+            };
+            Job {
+                water: sea,
+                ..job(ONE, cells, None)
+            }
+        };
+        assert_eq!(lake(20.0).vertex(10, 10), Some(40.0));
+        // its own sea: the bed as it is, under the water drawn there
+        assert_eq!(lake(40.0).vertex(10, 10), Some(30.0));
+        // land at the sea's level keeps its shore
+        let mut cells = vec![Known::default(); 9];
+        cells[4] = hill(15.0);
+        assert_eq!(job(ONE, cells, None).vertex(10, 10), Some(15.0));
     }
 
     #[test]

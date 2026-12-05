@@ -5419,7 +5419,12 @@ impl Scene {
             corner: corner.to_array(),
             size: SQUARE,
             range: [f32::MAX, f32::MIN],
-            water: world.main_water_height(),
+            // (the surveyed region's own: a lake's over a dam)
+            water: world
+                .regions
+                .get(&aurora_net::origin_to_handle(cell_x * 256, cell_y * 256))
+                .and_then(|r| r.info.as_ref())
+                .map_or(world.main_water_height(), |i| i.water_height),
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
@@ -5484,6 +5489,12 @@ impl Scene {
         })
     }
 
+    /// The void water's height while the far terrain is drawn (`None`:
+    /// the agent region's), see `water::WaterGpu::void_height`.
+    pub fn set_void_water(&mut self, height: Option<f32>) {
+        self.water.void_height = height;
+    }
+
     /// Goes on with a look for about `time`. Only references are taken here:
     /// the meshes are made in the background.
     pub fn far_objects(
@@ -5530,12 +5541,14 @@ impl Scene {
                 continue;
             }
             let (rx, ry) = aurora_net::handle_to_origin(o.key.region);
+            // (over its own region's land and water, a lake's included)
             let ground = world.regions.get(&o.key.region).map_or(0.0, |r| {
                 let x = g.center.x + (f64::from(ox) - f64::from(rx)) as f32;
                 let y = g.center.y + (f64::from(oy) - f64::from(ry)) as f32;
-                r.heightmap.height(x as i32, y as i32)
+                let water = r.info.as_ref().map_or(world.main_water_height(), |i| i.water_height);
+                r.heightmap.height(x as i32, y as i32).max(water)
             });
-            if center.z - g.radius > ground.max(world.main_water_height()) + far_objects::CEILING {
+            if center.z - g.radius > ground + far_objects::CEILING {
                 continue;
             }
             let id = far_objects::number(o.full_id);

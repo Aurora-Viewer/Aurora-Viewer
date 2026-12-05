@@ -613,6 +613,12 @@ impl FarTerrain {
         }
     }
 
+    /// The sea level the far land is drawn against (m): the area's, which
+    /// the void water takes too (`scene::water::WaterGpu::void_height`).
+    pub fn sea(&self) -> f32 {
+        self.water
+    }
+
     /// Another grid, or turned off: nothing of it is kept but the regions'
     /// heights on the disk.
     pub fn start_over(&mut self) {
@@ -658,18 +664,25 @@ impl FarTerrain {
         if input.grid.is_some() && input.keep {
             self.keep_land(world, now);
         }
-        let water = world.main_water_height();
-        if (water - self.water).abs() > 0.05 {
-            // (a region with a sea level of its own: the flat land follows)
-            self.water = water;
-            self.store.generation += 1;
-        }
-        let reach = reach(input.distance, input.eye.z, water, input.radius);
+        let main = world.main_water_height();
+        let reach = reach(input.distance, input.eye.z, main, input.radius);
         let (start, band) = seam(input.draw_distance);
         let global = (
             (f64::from(origin.0) + f64::from(input.eye.x)).max(0.0),
             (f64::from(origin.1) + f64::from(input.eye.y)).max(0.0),
         );
+        // the area's sea level, not the agent region's: a region with a lake
+        // or a dam of its own neither floods nor drains the land around
+        let here = ((global.0 / 256.0) as u32, (global.1 / 256.0) as u32);
+        let water = self
+            .store
+            .sea_level(here, (reach / 256.0).ceil().max(4.0) as u32, main)
+            .unwrap_or(main);
+        if (water - self.water).abs() > 0.05 {
+            // (the flat land and the lakes follow)
+            self.water = water;
+            self.store.generation += 1;
+        }
         world
             .map
             .want_around(((global.0 / 256.0) as u32, (global.1 / 256.0) as u32), reach / 256.0, now);

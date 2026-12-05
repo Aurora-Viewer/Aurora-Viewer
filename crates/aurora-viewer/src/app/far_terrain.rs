@@ -27,6 +27,7 @@ impl App {
         }
         let distance = far_terrain::wanted(&self.settings).filter(|_| self.in_world());
         let Some(distance) = distance else {
+            self.scene.set_void_water(None);
             if self.far_terrain.take().is_some() {
                 log::info!("far terrain off");
             }
@@ -37,6 +38,7 @@ impl App {
         // with in Firestorm, the strictest of the two)
         let hidden = studio || self.settings.debug.hidden_types.terrain || !crate::ui::minimap::header_image_shown(&self.world);
         if hidden {
+            self.scene.set_void_water(None);
             return None;
         }
         // (as the map's own tiles: `map_tiles.configure`)
@@ -106,6 +108,8 @@ impl App {
                 objects: far_terrain::objects_wanted(&self.settings) || crate::demo::far_terrain::scenario().is_some_and(|s| s.objects),
             },
         );
+        // the void water at the area's sea level, as the far land
+        self.scene.set_void_water(Some(far.sea()));
         // (no look while something is not drawn or not loaded: the objects
         // it leaves out would be taken for removed and dropped)
         if whole && let Some(cell) = far.take_look() {

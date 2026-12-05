@@ -88,6 +88,46 @@ impl RegionHeights {
         let b = self.at(i, j + 1) + (self.at(i + 1, j + 1) - self.at(i, j + 1)) * fx;
         a + (b - a) * fy
     }
+
+    /// The lake the region holds over the area's sea level `sea` (a dam, a
+    /// mountain lake): its own water, when that is over `sea` by more than
+    /// `RAISED`. From afar the void water lies at `sea`, so such a lake is
+    /// drawn as its bed filled up to it.
+    pub fn lake(&self, sea: f32) -> Option<f32> {
+        (self.water > sea + RAISED).then_some(self.water)
+    }
+}
+
+/// How far over the area's sea level a region's water is a lake of its own
+/// (m): sea levels differ by a few centimetres between regions.
+pub const RAISED: f32 = 0.5;
+
+/// The sea level most of `levels` share (to the decimetre), the one nearest
+/// `near` among as many; None without any.
+pub fn most_shared(levels: impl Iterator<Item = f32>, near: f32) -> Option<f32> {
+    let mut counts: HashMap<i32, u32> = HashMap::new();
+    for level in levels.filter(|l| l.is_finite()) {
+        *counts.entry((level * 10.0).round() as i32).or_default() += 1;
+    }
+    let at = |d: i32| d as f32 / 10.0;
+    counts
+        .into_iter()
+        .max_by(|(a, n), (b, m)| n.cmp(m).then((at(*b) - near).abs().total_cmp(&(at(*a) - near).abs())))
+        .map(|(d, _)| at(d))
+}
+
+impl Store<RegionHeights> {
+    /// The sea level of the area: the one most of the regions kept within
+    /// `reach` regions of `around` share, `near` (the agent region's) among
+    /// as many; None while none of them is kept.
+    pub fn sea_level(&self, around: Cell, reach: u32, near: f32) -> Option<f32> {
+        let close = |c: &Cell| c.0.abs_diff(around.0) <= reach && c.1.abs_diff(around.1) <= reach;
+        let levels = self.cells.iter().filter(|(c, _)| close(c)).filter_map(|(_, e)| match e {
+            Entry::Loaded(Some(h)) => Some(h.water),
+            _ => None,
+        });
+        most_shared(levels, near)
+    }
 }
 
 /// What the store keeps of a region.
@@ -368,6 +408,23 @@ mod tests {
         assert!(store.get((1, 2)).flatten().is_some());
         assert!(store.set_grid("aditi"));
         assert_eq!(store.get((1, 2)), Some(None));
+    }
+
+    #[test]
+    fn the_area_s_sea_level_is_the_one_most_regions_share() {
+        // a dam's lake among the sea's regions
+        let levels = [20.0, 20.02, 19.98, 40.0, 40.0, 20.0];
+        assert_eq!(most_shared(levels.into_iter(), 40.0), Some(20.0));
+        // as many each side: the agent region's, or the nearest to it
+        assert_eq!(most_shared([20.0, 35.0].into_iter(), 35.0), Some(35.0));
+        assert_eq!(most_shared([20.0, 35.0].into_iter(), 22.0), Some(20.0));
+        assert_eq!(most_shared([f32::NAN].into_iter(), 20.0), None);
+        assert_eq!(most_shared(std::iter::empty(), 20.0), None);
+        // a lake only over the sea, by more than a few centimetres
+        let lake = RegionHeights::new(&[30.0; SAMPLES * SAMPLES], 40.0, 0).expect("heights");
+        assert_eq!(lake.lake(20.0), Some(40.0));
+        assert_eq!(lake.lake(39.8), None);
+        assert_eq!(lake.lake(45.0), None);
     }
 
     #[test]
