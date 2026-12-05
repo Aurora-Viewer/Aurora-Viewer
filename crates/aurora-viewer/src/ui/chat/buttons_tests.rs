@@ -1113,10 +1113,10 @@ fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
             let mut h = fresh();
             h.right_click(name.center());
             assert!(h.painted(aurora_i18n::tr!("common-view-profile")), "{case}: the name's menu");
-            // a drag across the whole text: the transcript's line, no more
+            // a drag across the whole text: the text, never the time and
+            // name (#5416)
             let mut h = fresh();
-            let message = line("Jane", JANE, ChatKind::Im, said);
-            let expected = format!("{}{said}", super::copy_prefix(&message, &message.from));
+            let expected = said.to_owned();
             let (from, to) = (
                 egui::pos2(text.left() + 1.0, text.top() + 6.0),
                 egui::pos2(text.right() + 2.0, text.bottom() - 4.0),
@@ -1143,8 +1143,8 @@ fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
 
 /// A double click on the first or the last word of a message, then Ctrl+C,
 /// copies that word alone: not the line's "[time] Name: " prefix, nor the
-/// whole message. A third click copies the message as a drag from the start
-/// of its line does, with the prefix.
+/// whole message. A third click copies the message as a drag does: its text
+/// alone, never its time and sender (#5416).
 #[test]
 fn a_double_clicked_word_is_copied_alone() {
     for style in [ChatStyle::Aurora, ChatStyle::Compact] {
@@ -1157,7 +1157,6 @@ fn a_double_clicked_word_is_copied_alone() {
             ] {
                 let mut h = H::new(style);
                 let message = line("Jane", JANE, ChatKind::Im, said);
-                let prefixed = format!("{}{said}", super::copy_prefix(&message, &message.from));
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = [message].into();
                 } else {
@@ -1184,7 +1183,7 @@ fn a_double_clicked_word_is_copied_alone() {
                 });
                 assert_eq!(copied.as_deref(), Some(word), "{style:?}, {conversation:?}, {said:?}");
                 // a third click selects the whole paragraph, copied as a drag
-                // from the start of the line: with the "[time] Name: " prefix
+                // over it: the text alone
                 h.frame(vec![button(true)]);
                 h.frame(vec![button(false)]);
                 h.settle();
@@ -1192,24 +1191,22 @@ fn a_double_clicked_word_is_copied_alone() {
                     egui::OutputCommand::CopyText(t) => Some(t),
                     _ => None,
                 });
-                assert_eq!(copied, Some(prefixed), "{style:?}, {conversation:?}, {said:?}");
+                assert_eq!(copied.as_deref(), Some(said), "{style:?}, {conversation:?}, {said:?}");
             }
         }
     }
 }
 
-/// A triple click on a message of two paragraphs, then Ctrl+C: the first
-/// paragraph is copied with the line's "[time] Name: " prefix, the one after
-/// the line break without it.
+/// A triple click on a message of two paragraphs, then Ctrl+C: each
+/// paragraph alone, never the line's "[time] Name: " prefix (#5416).
 #[test]
-fn a_triple_clicked_paragraph_after_a_line_break_is_copied_without_the_prefix() {
+fn a_triple_clicked_paragraph_is_copied_without_the_prefix() {
     let said = "first paragraph\nsecond one";
     for style in [ChatStyle::Aurora, ChatStyle::Compact] {
         for conversation in [None, Some(JANE)] {
             let message = line("Jane", JANE, ChatKind::Im, said);
-            let prefix = super::copy_prefix(&message, &message.from);
             // the upper and the lower row of the message
-            for (row, expected) in [(0.25, format!("{prefix}first paragraph")), (0.75, "second one".into())] {
+            for (row, expected) in [(0.25, "first paragraph".to_owned()), (0.75, "second one".into())] {
                 let mut h = H::new(style);
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = [message.clone()].into();
@@ -1251,11 +1248,8 @@ fn selected_messages_copy_from_the_menu_even_after_eviction() {
                     line("Jane", JANE, ChatKind::Im, "first selected message"),
                     line("Bob", BOB, ChatKind::Im, "second selected message"),
                 ];
-                let expected = messages
-                    .iter()
-                    .map(|l| format!("{}{}", super::copy_prefix(l, &l.from), l.text))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                // a drag's copy: the texts, never the times and names (#5416)
+                let expected = messages.iter().map(|l| l.text.to_string()).collect::<Vec<_>>().join("\n");
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = messages.into();
                 } else {

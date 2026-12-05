@@ -445,7 +445,11 @@ impl ReportAbuseUi {
                 );
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.ink)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
+                            .wrap()
+                            .selectable(true),
+                    );
                 });
                 ui.add_space(10.0);
                 ok = primary_button_sized(ui, p, aurora_i18n::tr!("common-ok"), Vec2::new(90.0, 26.0)).clicked();
