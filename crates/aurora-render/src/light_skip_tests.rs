@@ -510,7 +510,13 @@ fn rule(v: vec4<f32>) -> f32 {
         if result & 16 == 0 {
             finite += 1;
             assert_eq!(result & 32, 0, "the shortcut makes no value that is not finite: {case:?}");
-            assert_ne!(result & 1, 0, "nor changes a finite one: {case:?}");
+            // Only a light made from finite inputs is compared: WGSL leaves
+            // what a NaN or an infinity gives at run time to the driver, and
+            // NVIDIA's Linux driver (620.85) turns them into finite values
+            // that differ between the two copies of `shade_pbr` (#5793)
+            if case[0].is_finite() && case[1].is_finite() && case[3].is_finite() {
+                assert_ne!(result & 1, 0, "nor changes a finite one: {case:?}");
+            }
         }
     }
     assert!(finite >= cases.len() / 8, "finite lights are among the cases: {finite}");
