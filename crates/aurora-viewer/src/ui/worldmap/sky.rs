@@ -464,18 +464,24 @@ mod tests {
 
     #[test]
     fn a_drag_moves_the_sky_against_the_surface() {
-        // the globe turned so that its surface moves down (a drag down)...
-        let mut g = super::super::globe::Globe::facing(1024.0, 1024.0, 300.0);
-        let c = pos2(0.0, 0.0);
-        let (before, _) = g.project(c, 1024.0, 1024.0);
+        use super::super::globe::Globe;
+        use glam::DVec2;
+        // the globe seen whole, dragged down: its surface moves down...
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 640.0));
+        let zoom = super::super::globe::min_zoom(rect) + 0.5;
+        let mut g = Globe::new(DVec2::new(1024.0, 1024.0), true);
+        let spot = DVec2::new(1024.0, 1024.0);
+        let before = g.view(rect, zoom).to_screen(spot).unwrap();
         let star = -Vec3::Z;
-        let rect = Rect::from_center_size(c, vec2(1040.0, 640.0));
         let sky = sky_radius(rect);
-        let (s0, _) = far_side(&g.rotation(), c, sky, star).expect("behind");
-        g.spin(vec2(0.0, 40.0));
-        let (after, _) = g.project(c, 1024.0, 1024.0);
-        let (s1, _) = far_side(&g.rotation(), c, sky, star).expect("behind");
+        let c = rect.center();
+        let (s0, _) = far_side(&g.view(rect, zoom).rotation(), c, sky, star).expect("behind");
+        let v = g.view(rect, zoom);
+        g.drag(&v, vec2(0.0, 40.0));
+        let after = g.view(rect, zoom).to_screen(spot).unwrap();
+        let (s1, _) = far_side(&g.view(rect, zoom).rotation(), c, sky, star).expect("behind");
         assert!(after.y > before.y, "the surface moves down");
+        // ...and the sky behind it moves up
         assert!(s1.y < s0.y, "the sky moves up: {s0:?} -> {s1:?}");
     }
 

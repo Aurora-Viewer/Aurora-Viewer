@@ -1,56 +1,109 @@
-//! The world map's globe: past the flat map's widest view, the grid's map
-//! tiles are laid on a sphere that turns under a drag. Firestorm has no
-//! counterpart (its map stops at its widest flat zoom,
-//! LLWorldMapView::adjustZoomSliderBounds); this view is Aurora's own.
+//! The world map's globe. Firestorm has no counterpart (its map stops at
+//! its widest flat zoom, LLWorldMapView::adjustZoomSliderBounds); this view
+//! is Aurora's own. Shown past the flat map's widest view, or at every zoom
+//! with the map's Globe switch (`MapSettings::world_globe`), when it is the
+//! whole map: the same tiles, regions, people, items and clicks as the flat
+//! map, through `GlobeView` (`projection.rs` draws either).
 //!
 //! The grid is flat, so it is wrapped as a cap: an azimuthal equidistant
-//! projection around [`GRID_CENTER`]. Directions and distances from the
-//! middle stay true, so the mainland near it keeps its shapes; the far side
-//! of the globe is ocean. At the middle a region is [`RAD_PER_REGION`] of
-//! arc, which ties the globe's radius to the flat map's pixels per region and
-//! lets one zoom run into the other.
+//! projection around a middle (`cap`). Directions and distances from that
+//! middle stay true; further out, shapes widen across (by θ / sin θ). Seen
+//! whole, the middle is [`GRID_CENTER`], where the mainland keeps its shapes
+//! and the far side is ocean. Zooming in, the middle slides to the point
+//! looked at (`close`, from the zoom), so that up close any region, a far
+//! estate too, is drawn true: there the globe is the flat map, north up. At
+//! the middle a region is [`RAD_PER_REGION`] of arc, which ties the globe's
+//! radius to the flat map's pixels per region and lets one zoom run into the
+//! other. Positions are worked in f64: fully zoomed in, the radius is about
+//! 2.7 million points.
 //!
 //! The scale is not a real planet's: with 1024 regions (262 km) to the rim,
 //! the globe's radius is about 167 km, a small moon. At the Earth's 6371 km
 //! the whole grid would cover under 5° of arc, a flat stamp on a blue ball.
 //!
-//! Behind it, the real night sky (`sky.rs`), turned with the globe.
+//! Behind it, the real night sky (`sky.rs`); the region's sun lights it.
 
 use super::OCEAN;
 use super::sky::Sky;
-use crate::ui::map_tiles::{MAP_LEVELS, MapTiles};
 use egui::epaint::Vertex;
 use egui::{Color32, Mesh, Pos2, Rect, Vec2, pos2, vec2};
-use glam::{DVec3, Quat, Vec3};
+use glam::{DMat3, DVec2, DVec3, Quat, Vec3};
 use std::f64::consts::{FRAC_PI_2, PI};
 
-/// The middle of the cap, in regions: the middle of the 2048-region square
-/// the mainland continents sit in.
-pub const GRID_CENTER: (f64, f64) = (1024.0, 1024.0);
+/// The middle of the cap seen whole, in regions: the middle of the
+/// 2048-region square the mainland continents sit in.
+pub const GRID_CENTER: DVec2 = DVec2::new(1024.0, 1024.0);
 /// Radians of arc per region: the square's half side reaches the rim (90°).
 const RAD_PER_REGION: f64 = FRAC_PI_2 / 1024.0;
-/// Tiles are laid up to this far from the middle; the antipode would pinch
-/// them, and the grid has nothing out there.
+/// Tiles are laid up to this far from the cap's middle; the antipode would
+/// pinch them.
 const MAX_THETA: f64 = 0.9 * PI;
-/// The coarsest map tiles (128 regions a side): a few hundred cover the cap.
-const LEVEL: u32 = MAP_LEVELS;
-const TILE_REGIONS: u32 = 1 << (LEVEL - 1);
-/// Quads per tile side: enough for the curve to read round at the rim.
-const SUBDIV: usize = 8;
-/// Pitch stays short of the poles of the drag's axes.
-const MAX_PITCH: f32 = 1.45;
-/// Radius and turn smoothing (the flat map's zoom time).
-const EASE_TIME: f32 = 0.3;
+/// The zooms (log2 of pixels per region / 256, the flat map's) between which
+/// the cap's middle slides from `GRID_CENTER` to the point looked at, and
+/// the sun's shading fades out: the globe seen whole at the first, a view a
+/// few dozen regions across (the flat map's look) at the second.
+const CLOSE_FROM: f32 = -8.5;
+const CLOSE_TO: f32 = -4.5;
+/// The most quads a tile side is cut into (a coarse tile seen whole); a
+/// tile small on the globe takes fewer.
+const SUBDIV_MAX: usize = 8;
 /// The globe at its smallest, as a share of the map's shorter side.
-pub const MIN_RADIUS_SHARE: f32 = 0.3;
+const MIN_RADIUS_SHARE: f32 = 0.3;
 
 /// Behind the globe.
 const SPACE: Color32 = Color32::from_rgb(0x07, 0x0B, 0x16);
 /// The rim's haze.
 const HALO: Color32 = Color32::from_rgb(0x6F, 0xB8, 0xE0);
 
+/// Grid position (regions) -> point on the unit sphere of the cap around
+/// `cap`: the cap's middle at +Z, east +X, north +Y.
+pub fn to_local(cap: DVec2, g: DVec2) -> DVec3 {
+    let d = g - cap;
+    let len = d.length();
+    if len < 1e-12 {
+        return DVec3::Z;
+    }
+    let theta = len * RAD_PER_REGION;
+    let s = theta.sin() / len;
+    DVec3::new(d.x * s, d.y * s, theta.cos())
+}
+
+/// Point on the cap's sphere -> grid position (regions).
+pub fn from_local(cap: DVec2, p: DVec3) -> DVec2 {
+    let p = p.normalize_or(DVec3::Z);
+    let theta = p.z.clamp(-1.0, 1.0).acos();
+    let r = p.truncate().length();
+    if r < 1e-15 {
+        return cap;
+    }
+    cap + p.truncate() / r * (theta / RAD_PER_REGION)
+}
+
+/// East, north and up of the cap's sphere at a grid position.
+fn frame_at(cap: DVec2, g: DVec2) -> (DVec3, DVec3, DVec3) {
+    let up = to_local(cap, g);
+    let east = to_local(cap, g + DVec2::new(0.5, 0.0)) - to_local(cap, g - DVec2::new(0.5, 0.0));
+    let east = (east - up * east.dot(up)).normalize_or(DVec3::X);
+    (east, up.cross(east), up)
+}
+
+/// 0 seen whole (the globe's own look) .. 1 close in (the flat map's): how
+/// far the cap's middle has slid to the point looked at, and the sun's
+/// shading faded.
+pub fn closeness(zoom: f32) -> f64 {
+    let t = ((zoom - CLOSE_FROM) / (CLOSE_TO - CLOSE_FROM)).clamp(0.0, 1.0) as f64;
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The smallest zoom of the globe: seen whole, `MIN_RADIUS_SHARE` of the
+/// map's shorter side across.
+pub fn min_zoom(rect: Rect) -> f32 {
+    let radius = rect.width().min(rect.height()) * MIN_RADIUS_SHARE;
+    ((radius as f64 * RAD_PER_REGION / 256.0).log2()) as f32
+}
+
 /// The region's sun and moon as seen from the globe: their directions in the
-/// globe's frame, each also the point of the globe they stand over.
+/// cap's frame, each also the point of the globe they stand over.
 #[derive(Clone, Copy, Debug)]
 pub struct Light {
     pub sun: Vec3,
@@ -59,210 +112,359 @@ pub struct Light {
 
 impl Light {
     /// The region's sky directions (x east, y north, z up), as they stand
-    /// over our grid position: the sun high over us stands over a point
+    /// over our grid position `me`: the sun high over us stands over a point
     /// near us, a setting sun over a point a quarter of the globe away.
-    pub fn from_region(gx: f64, gy: f64, sun: Vec3, moon: Vec3) -> Light {
+    pub fn from_region(cap: DVec2, me: DVec2, sun: Vec3, moon: Vec3) -> Light {
         Light {
-            sun: sky_to_local(gx, gy, sun),
-            moon: sky_to_local(gx, gy, moon),
+            sun: sky_to_local(cap, me, sun),
+            moon: sky_to_local(cap, me, moon),
         }
     }
 }
 
 /// A direction of a region's sky (x east, y north, z up) at a grid position
-/// -> the globe's frame, through the globe's east, north and up there.
-pub fn sky_to_local(gx: f64, gy: f64, d: Vec3) -> Vec3 {
-    let up = grid_to_local(gx, gy);
-    let east = grid_to_local(gx + 0.5, gy) - grid_to_local(gx - 0.5, gy);
-    let east = (east - up * east.dot(up)).normalize_or(Vec3::X);
-    let north = up.cross(east);
-    (east * d.x + north * d.y + up * d.z).normalize_or(up)
+/// -> the cap's frame, through the globe's east, north and up there.
+pub fn sky_to_local(cap: DVec2, g: DVec2, d: Vec3) -> Vec3 {
+    let (east, north, up) = frame_at(cap, g);
+    let d = d.as_dvec3();
+    (east * d.x + north * d.y + up * d.z).normalize_or(up).as_vec3()
 }
 
-/// Grid position (regions) -> point on the unit sphere, the cap's middle at +Z,
-/// east +X, north +Y.
-pub fn grid_to_local(gx: f64, gy: f64) -> Vec3 {
-    let dx = gx - GRID_CENTER.0;
-    let dy = gy - GRID_CENTER.1;
-    let d = (dx * dx + dy * dy).sqrt();
-    if d < 1e-9 {
-        return Vec3::Z;
-    }
-    let theta = d * RAD_PER_REGION;
-    let s = theta.sin() / d;
-    Vec3::new((dx * s) as f32, (dy * s) as f32, theta.cos() as f32)
-}
-
-/// Point on the sphere -> grid position (regions).
-pub fn local_to_grid(p: Vec3) -> (f64, f64) {
-    let p: DVec3 = p.as_dvec3().normalize_or(DVec3::Z);
-    let theta = p.z.clamp(-1.0, 1.0).acos();
-    let r = (p.x * p.x + p.y * p.y).sqrt();
-    if r < 1e-12 {
-        return GRID_CENTER;
-    }
-    let d = theta / RAD_PER_REGION;
-    (GRID_CENTER.0 + p.x / r * d, GRID_CENTER.1 + p.y / r * d)
-}
-
-/// The globe's radius (points) at which a region at the middle measures
-/// `ppr` points, as on the flat map at that scale.
-pub fn radius_for_ppr(ppr: f32) -> f32 {
-    ppr / RAD_PER_REGION as f32
-}
-
+/// The globe's state: the point looked at, a turn under way, and whether the
+/// map's switch keeps it at every zoom. The zoom is the map's own.
 pub struct Globe {
-    /// Turn about the cap's north axis, and tilt towards it (radians): the
-    /// point facing us. Kept as two angles so that north stays up.
-    yaw: f32,
-    pitch: f32,
-    target_yaw: f32,
-    target_pitch: f32,
-    radius: f32,
-    target_radius: f32,
-    min_radius: f32,
+    focus: DVec2,
+    /// A place asked for (`turn_to`): the flight there starts at the next
+    /// frame, from the view then.
+    pending: Option<DVec2>,
+    flight: Option<Flight>,
+    /// On through the map's Globe switch: the globe at every zoom. Off, it
+    /// is the flat map's widest view gone on, and zooming back in past that
+    /// view brings the flat map back.
+    pub pinned: bool,
 }
 
 impl Globe {
-    /// Facing a grid position, at a radius.
-    pub fn facing(gx: f64, gy: f64, radius: f32) -> Globe {
-        let (yaw, pitch) = angles_facing(gx, gy);
+    pub fn new(focus: DVec2, pinned: bool) -> Globe {
         Globe {
-            yaw,
-            pitch,
-            target_yaw: yaw,
-            target_pitch: pitch,
-            radius,
-            target_radius: radius,
-            min_radius: 0.0,
+            focus: clamp_focus(focus),
+            pending: None,
+            flight: None,
+            pinned,
         }
     }
 
-    pub(super) fn rotation(&self) -> Quat {
-        Quat::from_rotation_x(self.pitch) * Quat::from_rotation_y(-self.yaw)
+    /// The grid position (regions) at the middle of the view.
+    pub fn focus(&self) -> DVec2 {
+        self.focus
     }
 
-    pub fn target_radius(&self) -> f32 {
-        self.target_radius
+    /// The view of the globe for this frame.
+    pub fn view(&self, rect: Rect, zoom: f32) -> GlobeView {
+        GlobeView::new(rect, self.focus, zoom)
     }
 
-    pub fn can_zoom_out(&self) -> bool {
-        self.target_radius > self.min_radius + 0.5
+    /// A drag: the point that was under the pointer stays under it. It
+    /// ends a flight.
+    pub fn drag(&mut self, view: &GlobeView, delta: Vec2) {
+        let middle = view.center_px - delta;
+        if let Some(g) = view.to_grid(middle) {
+            self.focus = clamp_focus(g);
+            self.cancel_flight();
+        }
     }
 
-    /// Zoom by `step` powers of two, like the flat map's slider.
-    pub fn zoom_by(&mut self, step: f32) {
-        self.target_radius *= step.exp2();
-        self.target_radius = self.target_radius.max(self.min_radius);
+    /// A zoom around a point: the grid position `under` keeps its place on
+    /// screen as the scale grows `k` times.
+    pub fn zoom_about(&mut self, under: DVec2, k: f64) {
+        self.focus = clamp_focus(under + (self.focus - under) / k.max(1e-9));
     }
 
-    pub fn set_min_radius(&mut self, min: f32) {
-        self.min_radius = min;
-        self.target_radius = self.target_radius.max(min);
+    /// Fly to a grid position, at the zoom of the moment.
+    pub fn turn_to(&mut self, g: DVec2) {
+        self.pending = Some(clamp_focus(g));
+        self.flight = None;
     }
 
-    /// Turn the globe under a drag: the surface at the middle follows the
-    /// pointer.
-    pub fn spin(&mut self, delta: Vec2) {
-        let r = self.radius.max(1.0);
-        self.yaw -= delta.x / r;
-        self.pitch = (self.pitch + delta.y / r).clamp(-MAX_PITCH, MAX_PITCH);
-        self.target_yaw = self.yaw;
-        self.target_pitch = self.pitch;
+    /// The wheel, the zoom buttons or a drag take over from a flight.
+    pub fn cancel_flight(&mut self) {
+        self.pending = None;
+        self.flight = None;
     }
 
-    /// Turn, smoothly, to face a grid position.
-    pub fn turn_to(&mut self, gx: f64, gy: f64) {
-        let (yaw, pitch) = angles_facing(gx, gy);
-        self.target_yaw = yaw;
-        self.target_pitch = pitch;
-    }
-
-    /// Ease towards the targets; true while still moving.
-    pub fn animate(&mut self, dt: f32) -> bool {
-        let k = (dt / EASE_TIME).min(0.5);
-        let mut moving = false;
-        for (v, t, eps) in [
-            (&mut self.radius, self.target_radius, 0.05),
-            (&mut self.yaw, self.target_yaw, 1e-4),
-            (&mut self.pitch, self.target_pitch, 1e-4),
-        ] {
-            if (*v - t).abs() > eps {
-                *v += (t - *v) * k;
-                moving = true;
-            } else {
-                *v = t;
+    /// One frame of a flight: it starts from `zoom` on a map `view_px`
+    /// points wide when one was asked for, moves the point looked at, and
+    /// gives the zoom to show while it lasts (the last frame's included).
+    pub fn fly(&mut self, dt: f32, zoom: f32, view_px: f32) -> Option<f32> {
+        if let Some(to) = self.pending.take() {
+            self.flight = Flight::new(self.focus, zoom, to, zoom, view_px as f64);
+            if self.flight.is_none() {
+                self.focus = to;
             }
         }
-        moving
+        let f = self.flight.as_mut()?;
+        f.elapsed = (f.elapsed + dt).min(f.duration);
+        let t = (f.elapsed / f.duration) as f64;
+        let (at, zoom) = f.at(f.length * t * t * (3.0 - 2.0 * t));
+        self.focus = clamp_focus(at);
+        if f.elapsed >= f.duration {
+            self.flight = None;
+        }
+        Some(zoom)
+    }
+}
+
+/// A flight between two views (van Wijk and Nuij, "Smooth and efficient
+/// zooming and panning", 2003): the view widens as it leaves, crosses at
+/// height and narrows as it lands, the path that feels shortest; a long
+/// trip rises high, a short hop hardly at all. `ρ` sets how much it rises
+/// (the paper's √2). Worked in view widths (regions across the map) and
+/// the distance along the straight line on the grid.
+struct Flight {
+    from: DVec2,
+    to: DVec2,
+    dir: DVec2,
+    view_px: f64,
+    w0: f64,
+    /// The zoom ratio's direction when there is no distance to cover
+    /// (+1 zooming out, -1 in), else 0.
+    in_place: f64,
+    r0: f64,
+    /// The path's length (`S`, in the paper's units).
+    length: f64,
+    duration: f32,
+    elapsed: f32,
+}
+
+/// How much a flight rises (the paper's ρ).
+const RHO: f64 = std::f64::consts::SQRT_2;
+/// Seconds per unit of path length, and the bounds of a flight's duration.
+const FLIGHT_PACE: f64 = 0.45;
+const FLIGHT_MIN: f32 = 0.5;
+const FLIGHT_MAX: f32 = 3.5;
+
+impl Flight {
+    /// From `from` at `zoom0` to `to` at `zoom1`; `None` when there is
+    /// nothing to fly (already there).
+    fn new(from: DVec2, zoom0: f32, to: DVec2, zoom1: f32, view_px: f64) -> Option<Flight> {
+        let width = |zoom: f32| view_px / (256.0 * (zoom as f64).exp2());
+        let (w0, w1) = (width(zoom0), width(zoom1));
+        let d = from.distance(to);
+        let rho2 = RHO * RHO;
+        let (dir, in_place, r0, length) = if d < 1e-6 * w0.min(w1) {
+            let ratio = (w1 / w0).ln();
+            if ratio.abs() < 1e-6 {
+                return None;
+            }
+            (DVec2::X, ratio.signum(), 0.0, ratio.abs() / RHO)
+        } else {
+            // b_i and r_i of the paper, r = ln(-b + sqrt(b² + 1)) = -asinh(b)
+            let b0 = (w1 * w1 - w0 * w0 + rho2 * rho2 * d * d) / (2.0 * w0 * rho2 * d);
+            let b1 = (w1 * w1 - w0 * w0 - rho2 * rho2 * d * d) / (2.0 * w1 * rho2 * d);
+            let (r0, r1) = (-b0.asinh(), -b1.asinh());
+            ((to - from) / d, 0.0, r0, (r1 - r0) / RHO)
+        };
+        Some(Flight {
+            from,
+            to,
+            dir,
+            view_px,
+            w0,
+            in_place,
+            r0,
+            length,
+            duration: ((length * FLIGHT_PACE) as f32).clamp(FLIGHT_MIN, FLIGHT_MAX),
+            elapsed: 0.0,
+        })
     }
 
-    /// Grid position (regions) at the middle of the view.
-    pub fn center_grid(&self) -> (f64, f64) {
-        local_to_grid(self.rotation().inverse() * Vec3::Z)
+    /// The point looked at and the zoom at path length `s` (0 ..= `length`).
+    fn at(&self, s: f64) -> (DVec2, f32) {
+        let width = if self.in_place != 0.0 {
+            self.w0 * (self.in_place * RHO * s).exp()
+        } else {
+            self.w0 * self.r0.cosh() / (RHO * s + self.r0).cosh()
+        };
+        let at = if s >= self.length {
+            self.to
+        } else if self.in_place != 0.0 {
+            self.from
+        } else {
+            let u = self.w0 / (RHO * RHO) * (self.r0.cosh() * (RHO * s + self.r0).tanh() - self.r0.sinh());
+            self.from + self.dir * u
+        };
+        (at, (self.view_px / width / 256.0).log2() as f32)
+    }
+}
+
+/// The point looked at stays on the part of the cap the tiles are laid on.
+fn clamp_focus(g: DVec2) -> DVec2 {
+    let max = MAX_THETA / RAD_PER_REGION * 0.95;
+    let d = g - GRID_CENTER;
+    if d.length() > max { GRID_CENTER + d.normalize() * max } else { g }
+}
+
+/// One frame's view of the globe: where it sits on screen, its radius, the
+/// cap's middle and the turn that brings the point looked at to the middle,
+/// north up.
+pub struct GlobeView {
+    center_px: Pos2,
+    radius: f64,
+    cap: DVec2,
+    /// Cap frame -> view frame (+Z towards us).
+    rot: DMat3,
+    close: f64,
+    /// The sun in the view's frame, once known (`with_light`).
+    sun: Option<Vec3>,
+}
+
+impl GlobeView {
+    pub fn new(rect: Rect, focus: DVec2, zoom: f32) -> GlobeView {
+        let close = closeness(zoom);
+        let cap = GRID_CENTER.lerp(focus, close);
+        let (east, north, up) = frame_at(cap, focus);
+        GlobeView {
+            center_px: rect.center(),
+            radius: 256.0 * (zoom as f64).exp2() / RAD_PER_REGION,
+            cap,
+            rot: DMat3::from_cols(east, north, up).transpose(),
+            close,
+            sun: None,
+        }
+    }
+
+    pub fn cap(&self) -> DVec2 {
+        self.cap
+    }
+
+    pub fn radius(&self) -> f64 {
+        self.radius
+    }
+
+    /// Light the globe by the region's sun (`light`, cap frame).
+    pub fn with_light(mut self, light: Option<&Light>) -> GlobeView {
+        self.sun = light.map(|l| (self.rot.as_mat3() * l.sun).normalize_or(Vec3::Z));
+        self
+    }
+
+    /// Cap frame -> view frame, for the sky.
+    pub fn rotation(&self) -> Quat {
+        Quat::from_mat3(&self.rot.as_mat3())
+    }
+
+    /// The view-frame point of a grid position.
+    fn view_point(&self, g: DVec2) -> DVec3 {
+        self.rot * to_local(self.cap, g)
+    }
+
+    fn screen_of(&self, v: DVec3) -> Pos2 {
+        pos2(
+            (self.center_px.x as f64 + v.x * self.radius) as f32,
+            (self.center_px.y as f64 - v.y * self.radius) as f32,
+        )
     }
 
     /// Screen point of a grid position, and how much it faces us (> 0: on
     /// the near side).
-    pub fn project(&self, center: Pos2, gx: f64, gy: f64) -> (Pos2, f32) {
-        let v = self.rotation() * grid_to_local(gx, gy);
-        (center + vec2(v.x, -v.y) * self.radius, v.z)
+    pub fn project(&self, g: DVec2) -> (Pos2, f32) {
+        let v = self.view_point(g);
+        (self.screen_of(v), v.z as f32)
+    }
+
+    /// Screen point of a grid position on the near side.
+    pub fn to_screen(&self, g: DVec2) -> Option<Pos2> {
+        let (p, z) = self.project(g);
+        (z > 0.0).then_some(p)
     }
 
     /// Grid position under a screen point, if it is on the globe.
-    pub fn unproject(&self, center: Pos2, at: Pos2) -> Option<(f64, f64)> {
-        let x = (at.x - center.x) / self.radius;
-        let y = (center.y - at.y) / self.radius;
+    pub fn to_grid(&self, at: Pos2) -> Option<DVec2> {
+        let x = (at.x as f64 - self.center_px.x as f64) / self.radius;
+        let y = (self.center_px.y as f64 - at.y as f64) / self.radius;
         let r2 = x * x + y * y;
         if r2 > 1.0 {
             return None;
         }
-        let v = Vec3::new(x, y, (1.0 - r2).sqrt());
-        Some(local_to_grid(self.rotation().inverse() * v))
+        let v = DVec3::new(x, y, (1.0 - r2).sqrt());
+        Some(from_local(self.cap, self.rot.transpose() * v))
     }
 
-    /// Space and the sky, the rim's haze, the ocean and the tiles of the near
-    /// side, lit by the region's sun when `light` is known (day and night
-    /// sides), else by a light from the viewer.
-    pub fn paint(&self, painter: &egui::Painter, sky: &mut Sky, rect: Rect, tiles: &mut MapTiles, light: Option<&Light>) {
-        let c = rect.center();
-        let r = self.radius;
-        let rot = self.rotation();
-        // the sun in the view's frame
-        let sun = light.map(|l| rot * l.sun);
-        painter.rect_filled(rect, 0.0, SPACE);
-        sky.paint(painter, rect, &rot, light);
-        painter.add(halo(c, r, sun));
-        painter.add(ocean_disc(c, r, sun));
+    /// Whether the globe covers the whole of `rect` (no space to draw).
+    fn covers(&self, rect: Rect) -> bool {
+        let c = self.center_px;
+        [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()]
+            .iter()
+            .all(|p| ((p.x - c.x) as f64).hypot((p.y - c.y) as f64) < self.radius * 0.999)
+    }
 
-        let span = (MAX_THETA / RAD_PER_REGION) as u32;
-        let first = |center: f64| (center as u32).saturating_sub(span) / TILE_REGIONS;
-        let last = |center: f64| (center as u32 + span) / TILE_REGIONS;
-        let t = TILE_REGIONS as f64;
-        for ty in first(GRID_CENTER.1)..=last(GRID_CENTER.1) {
-            for tx in first(GRID_CENTER.0)..=last(GRID_CENTER.0) {
-                let (x0, y0) = (tx * TILE_REGIONS, ty * TILE_REGIONS);
-                let (mx, my) = (x0 as f64 + t * 0.5, y0 as f64 + t * 0.5);
-                let theta = (mx - GRID_CENTER.0).hypot(my - GRID_CENTER.1) * RAD_PER_REGION;
-                // a tile's corners lie within about its half diagonal of its
-                // middle: one well behind the rim is skipped, unasked for
-                if theta > MAX_THETA || (rot * grid_to_local(mx, my)).z < -0.3 {
-                    continue;
-                }
-                let Ok(tex) = tiles.get(LEVEL, x0, y0, true) else {
-                    continue;
-                };
-                if let Some(mesh) = tile_mesh(&rot, c, r, tex.id(), x0 as f64, y0 as f64, t, sun) {
-                    painter.add(mesh);
+    /// The grid box (regions) of what shows of the globe in `rect`: the
+    /// points under a lattice over it and, when the rim is in view, the
+    /// whole near side.
+    pub fn visible_bounds(&self, rect: Rect) -> Option<(DVec2, DVec2)> {
+        const N: usize = 16;
+        let mut lo = DVec2::splat(f64::MAX);
+        let mut hi = DVec2::splat(f64::MIN);
+        let mut add = |g: DVec2| {
+            lo = lo.min(g);
+            hi = hi.max(g);
+        };
+        let mut rim = false;
+        for j in 0..=N {
+            for i in 0..=N {
+                let at = rect.min + vec2(rect.width() * i as f32 / N as f32, rect.height() * j as f32 / N as f32);
+                match self.to_grid(at) {
+                    Some(g) => add(g),
+                    None => rim = true,
                 }
             }
         }
+        if rim {
+            for s in 0..64 {
+                let a = s as f64 / 64.0 * std::f64::consts::TAU;
+                let v = DVec3::new(a.cos() * 0.999, a.sin() * 0.999, (1.0 - 0.999f64 * 0.999).sqrt());
+                add(from_local(self.cap, self.rot.transpose() * v));
+            }
+            add(self.to_grid(self.center_px)?);
+        }
+        (lo.x <= hi.x).then_some((lo.max(DVec2::ZERO), hi))
     }
-}
 
-fn angles_facing(gx: f64, gy: f64) -> (f32, f32) {
-    let p = grid_to_local(gx, gy);
-    (p.x.atan2(p.z), p.y.clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH))
+    /// The light on a view-frame point: the sun's day and night, faded to
+    /// the flat map's plain light as the view closes in.
+    fn light_at(&self, v: Vec3) -> Vec3 {
+        lit(v, self.sun).lerp(Vec3::ONE, self.close as f32)
+    }
+
+    /// Space, the sky, the rim's haze and the ocean, under the tiles. Close
+    /// in, where the globe fills the map and the light has faded, the
+    /// flat map's plain ocean.
+    pub fn paint_backdrop(&self, painter: &egui::Painter, rect: Rect, sky: &mut Sky, light: Option<&Light>) {
+        if self.covers(rect) && self.close >= 0.999 {
+            painter.rect_filled(rect, 0.0, OCEAN);
+            return;
+        }
+        let c = self.center_px;
+        let r = self.radius as f32;
+        if !self.covers(rect) {
+            painter.rect_filled(rect, 0.0, SPACE);
+            sky.paint(painter, rect, &self.rotation(), light);
+            painter.add(halo(c, r, self.sun));
+        }
+        painter.add(ocean_disc(c, r, |v| self.light_at(v)));
+    }
+
+    /// One map tile (grid regions `x0`, `y0`, `t` a side), as a patch of the
+    /// globe cut finer the larger its arc; nothing when behind the rim.
+    pub fn paint_tile(&self, painter: &egui::Painter, tex: egui::TextureId, x0: f64, y0: f64, t: f64) {
+        let mid = DVec2::new(x0 + t * 0.5, y0 + t * 0.5);
+        if mid.distance(self.cap) * RAD_PER_REGION > MAX_THETA || self.view_point(mid).z < -0.3 {
+            return;
+        }
+        let subdiv = ((t * RAD_PER_REGION / 0.025).ceil() as usize).clamp(1, SUBDIV_MAX);
+        if let Some(mesh) = tile_mesh(self, tex, x0, y0, t, subdiv) {
+            painter.add(mesh);
+        }
+    }
 }
 
 /// Lambert light from the viewer: the rim darkens, as on a lit ball.
@@ -300,26 +502,25 @@ fn shade(c: Color32, f: Vec3) -> Color32 {
 /// tile left with none is `None`: egui-wgpu panics on a mesh whose vertices
 /// come with no index ("buffer slice can not be empty"), which took the
 /// render thread down on the grid, where tiles sit at the rim.
-#[allow(clippy::too_many_arguments)]
-fn tile_mesh(rot: &Quat, c: Pos2, r: f32, tex: egui::TextureId, x0: f64, y0: f64, t: f64, sun: Option<Vec3>) -> Option<Mesh> {
+fn tile_mesh(view: &GlobeView, tex: egui::TextureId, x0: f64, y0: f64, t: f64, subdiv: usize) -> Option<Mesh> {
     let mut mesh = Mesh::with_texture(tex);
-    let n = SUBDIV + 1;
-    let mut z = [0.0f32; (SUBDIV + 1) * (SUBDIV + 1)];
+    let n = subdiv + 1;
+    let mut z = Vec::with_capacity(n * n);
     for j in 0..n {
         for i in 0..n {
-            let (u, w) = (i as f64 / SUBDIV as f64, j as f64 / SUBDIV as f64);
-            let v = *rot * grid_to_local(x0 + t * u, y0 + t * w);
-            z[j * n + i] = v.z;
+            let (u, w) = (i as f64 / subdiv as f64, j as f64 / subdiv as f64);
+            let v = view.view_point(DVec2::new(x0 + t * u, y0 + t * w));
+            z.push(v.z);
             mesh.vertices.push(Vertex {
-                pos: c + vec2(v.x, -v.y) * r,
+                pos: view.screen_of(v),
                 // the tile's image is north up: its top row is the far edge
                 uv: pos2(u as f32, 1.0 - w as f32),
-                color: shade(Color32::WHITE, lit(v, sun)),
+                color: shade(Color32::WHITE, view.light_at(v.as_vec3())),
             });
         }
     }
-    for j in 0..SUBDIV {
-        for i in 0..SUBDIV {
+    for j in 0..subdiv {
+        for i in 0..subdiv {
             let a = j * n + i;
             let quad = [a, a + 1, a + n, a + n + 1];
             if quad.iter().all(|&k| z[k] > -0.02) {
@@ -335,11 +536,11 @@ fn tile_mesh(rot: &Quat, c: Pos2, r: f32, tex: egui::TextureId, x0: f64, y0: f64
 /// The ocean: a disc in rings, closer together at the rim, lit as the land.
 /// Fine enough everywhere that the terminator, interpolated across its
 /// triangles, stays a smooth curve.
-fn ocean_disc(c: Pos2, r: f32, sun: Option<Vec3>) -> Mesh {
+fn ocean_disc(c: Pos2, r: f32, light: impl Fn(Vec3) -> Vec3) -> Mesh {
     const RINGS: usize = 40;
     const SEGS: usize = 160;
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(c, shade(OCEAN, lit(Vec3::Z, sun)));
+    mesh.colored_vertex(c, shade(OCEAN, light(Vec3::Z)));
     for k in 1..=RINGS {
         // rings closer together at the rim, where the light changes fastest
         let a = k as f32 / RINGS as f32 * std::f32::consts::FRAC_PI_2;
@@ -347,7 +548,7 @@ fn ocean_disc(c: Pos2, r: f32, sun: Option<Vec3>) -> Mesh {
         for s in 0..SEGS {
             let phi = s as f32 / SEGS as f32 * std::f32::consts::TAU;
             let v = Vec3::new(phi.cos() * rr, -phi.sin() * rr, z);
-            mesh.colored_vertex(c + vec2(phi.cos(), phi.sin()) * rr * r, shade(OCEAN, lit(v, sun)));
+            mesh.colored_vertex(c + vec2(phi.cos(), phi.sin()) * rr * r, shade(OCEAN, light(v)));
         }
     }
     let ring = |k: usize, s: usize| (1 + (k - 1) * SEGS + s % SEGS) as u32;
@@ -427,10 +628,11 @@ pub fn demo_tiles() -> Vec<((u32, u32), egui::ColorImage)> {
     // the map server's water is the ocean's blue
     let water = [OCEAN.r(), OCEAN.g(), OCEAN.b()];
     let mut out = Vec::new();
-    let t = TILE_REGIONS as f64;
+    const TILE: u32 = 1 << (crate::ui::map_tiles::MAP_LEVELS - 1);
+    let t = TILE as f64;
     for ty in 6..12u32 {
         for tx in 6..11u32 {
-            let (x0, y0) = (tx * TILE_REGIONS, ty * TILE_REGIONS);
+            let (x0, y0) = (tx * TILE, ty * TILE);
             let mut rgb = Vec::with_capacity(PX * PX * 3);
             for py in 0..PX {
                 let gy = y0 as f64 + t - (py as f64 + 0.5) / PX as f64 * t;
@@ -457,102 +659,164 @@ pub fn demo_tiles() -> Vec<((u32, u32), egui::ColorImage)> {
 mod tests {
     use super::*;
 
-    fn close(a: (f64, f64), b: (f64, f64), eps: f64) -> bool {
-        (a.0 - b.0).abs() < eps && (a.1 - b.1).abs() < eps
+    fn rect() -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))
+    }
+
+    /// The zoom at which a region measures `ppr` points.
+    fn zoom_for(ppr: f64) -> f32 {
+        (ppr / 256.0).log2() as f32
     }
 
     #[test]
     fn grid_positions_round_trip_through_the_sphere() {
         // up to the farthest tiles laid (MAX_THETA); 2048 regions out is
         // the antipode, where the cap wraps
-        for &(gx, gy) in &[
-            (1024.0, 1024.0),
-            (1000.0, 1000.0),
-            (1300.0, 900.0),
-            (200.0, 1800.0),
-            (2200.0, 2000.0),
-        ] {
-            let back = local_to_grid(grid_to_local(gx, gy));
-            assert!(close(back, (gx, gy), 0.05), "{gx},{gy} came back as {back:?}");
+        for cap in [GRID_CENTER, DVec2::new(1800.0, 2300.0)] {
+            for g in [
+                (1024.0, 1024.0),
+                (1000.0, 1000.0),
+                (1300.0, 900.0),
+                (200.0, 1800.0),
+                (2200.0, 2000.0),
+            ] {
+                let g = DVec2::from(g);
+                let back = from_local(cap, to_local(cap, g));
+                assert!(back.distance(g) < 1e-6, "{g} came back as {back}");
+            }
         }
     }
 
     #[test]
-    fn east_is_right_and_north_is_up_at_the_middle() {
-        let g = Globe::facing(1000.0, 1000.0, 600.0);
-        let c = pos2(400.0, 300.0);
-        let (mid, z) = g.project(c, 1000.0, 1000.0);
-        assert!(z > 0.999 && mid.distance(c) < 0.01);
-        let (east, _) = g.project(c, 1010.0, 1000.0);
-        let (north, _) = g.project(c, 1000.0, 1010.0);
-        assert!(east.x > mid.x && (east.y - mid.y).abs() < 0.5);
-        assert!(north.y < mid.y && (north.x - mid.x).abs() < 0.5);
+    fn east_is_right_and_north_is_up_at_the_middle_at_every_zoom() {
+        // seen whole, a spot far from the cap's middle has its grid sheared
+        // by the wrap (north leans): only close in, where the cap has slid
+        // to it, is it straight
+        for (focus, ppr) in [((1000.0, 1000.0), 0.4), ((1600.0, 2200.0), 16.0), ((1600.0, 2200.0), 4096.0)] {
+            let f = DVec2::from(focus);
+            let v = GlobeView::new(rect(), f, zoom_for(ppr));
+            let (mid, z) = v.project(f);
+            assert!(z > 0.999 && mid.distance(rect().center()) < 0.01, "{focus:?} at {ppr}");
+            let step = 2.0 / ppr;
+            let east = v.to_screen(f + DVec2::new(step, 0.0)).unwrap();
+            let north = v.to_screen(f + DVec2::new(0.0, step)).unwrap();
+            assert!(east.x > mid.x && (east.y - mid.y).abs() < 0.05, "{focus:?} at {ppr}: east {east:?}");
+            assert!(
+                north.y < mid.y && (north.x - mid.x).abs() < 0.05,
+                "{focus:?} at {ppr}: north {north:?}"
+            );
+        }
     }
 
     #[test]
     fn a_region_at_the_middle_measures_the_flat_maps_scale() {
-        let ppr = 1.5;
-        let g = Globe::facing(1024.0, 1024.0, radius_for_ppr(ppr));
-        let c = pos2(0.0, 0.0);
-        let (a, _) = g.project(c, 1024.0, 1024.0);
-        let (b, _) = g.project(c, 1034.0, 1024.0);
-        assert!(((b.x - a.x) / 10.0 - ppr).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_click_finds_the_grid_position_drawn_there() {
-        let mut g = Globe::facing(1100.0, 950.0, 420.0);
-        g.spin(vec2(37.0, -21.0));
-        let c = pos2(500.0, 320.0);
-        for &(gx, gy) in &[(1100.0, 950.0), (1180.0, 1010.0), (990.0, 900.0)] {
-            let (at, z) = g.project(c, gx, gy);
-            assert!(z > 0.0);
-            let back = g.unproject(c, at).expect("on the globe");
-            assert!(close(back, (gx, gy), 0.5), "{gx},{gy} picked as {back:?}");
+        for ppr in [1.5, 64.0, 4096.0] {
+            let f = DVec2::new(1024.0, 1024.0);
+            let v = GlobeView::new(rect(), f, zoom_for(ppr));
+            let a = v.to_screen(f).unwrap();
+            let b = v.to_screen(f + DVec2::new(0.25, 0.0)).unwrap();
+            assert!(((b.x - a.x) as f64 / 0.25 - ppr).abs() < ppr * 1e-3, "{ppr}");
         }
-        assert!(g.unproject(c, c + vec2(421.0, 0.0)).is_none());
     }
 
     #[test]
-    fn the_middle_of_the_view_is_what_the_globe_faces() {
-        let g = Globe::facing(1210.0, 870.0, 500.0);
-        assert!(close(g.center_grid(), (1210.0, 870.0), 0.05));
+    fn close_in_a_far_estate_is_drawn_true() {
+        // 1500 regions from the grid's middle, a region seen whole close in
+        let f = DVec2::new(1800.0, 2400.0);
+        let ppr = 256.0;
+        let v = GlobeView::new(rect(), f, zoom_for(ppr));
+        let sw = v.to_screen(f).unwrap();
+        let ne = v.to_screen(f + DVec2::new(1.0, 1.0)).unwrap();
+        let (w, h) = ((ne.x - sw.x) as f64, (sw.y - ne.y) as f64);
+        assert!((w - ppr).abs() < 0.5 && (h - ppr).abs() < 0.5, "{w} x {h}");
+    }
+
+    #[test]
+    fn a_click_finds_the_grid_position_drawn_there_and_stays_steady_up_close() {
+        for (focus, ppr) in [((1100.0, 950.0), 0.5), ((1100.0, 950.0), 4096.0)] {
+            let f = DVec2::from(focus);
+            let v = GlobeView::new(rect(), f, zoom_for(ppr));
+            let span = 200.0 / ppr;
+            for d in [(0.0, 0.0), (span, 0.3 * span), (-0.7 * span, -span)] {
+                let g = f + DVec2::from(d);
+                let at = v.to_screen(g).expect("near side");
+                let back = v.to_grid(at).expect("on the globe");
+                // within a hundredth of a pixel
+                assert!(back.distance(g) * ppr < 0.01 + 1e-3 * ppr * span, "{g} picked as {back} at {ppr}");
+            }
+        }
+        let v = GlobeView::new(rect(), GRID_CENTER, min_zoom(rect()));
+        assert!(v.to_grid(rect().center() + vec2(v.radius() as f32 + 1.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn the_cap_slides_to_the_point_looked_at_as_the_view_closes_in() {
+        let f = DVec2::new(1500.0, 700.0);
+        assert_eq!(GlobeView::new(rect(), f, CLOSE_FROM - 1.0).cap(), GRID_CENTER);
+        assert!(GlobeView::new(rect(), f, CLOSE_TO + 1.0).cap().distance(f) < 1e-9);
+        let mid = GlobeView::new(rect(), f, (CLOSE_FROM + CLOSE_TO) * 0.5).cap();
+        assert!(mid.distance(GRID_CENTER) > 1.0 && mid.distance(f) > 1.0);
+    }
+
+    #[test]
+    fn a_drag_keeps_the_point_under_the_pointer() {
+        for ppr in [0.5, 16.0, 1024.0] {
+            let mut g = Globe::new(DVec2::new(1050.0, 1000.0), true);
+            let zoom = zoom_for(ppr);
+            let v = g.view(rect(), zoom);
+            let at = rect().center() + vec2(60.0, -40.0);
+            let under = v.to_grid(at).unwrap();
+            g.drag(&v, vec2(25.0, 15.0));
+            let after = g.view(rect(), zoom).to_screen(under).unwrap();
+            // seen whole, keeping north up turns the globe a little too
+            let tolerance = if ppr < 1.0 { 1.5 } else { 0.1 };
+            assert!(after.distance(at + vec2(25.0, 15.0)) < tolerance, "{ppr}: {after:?}");
+        }
     }
 
     #[test]
     fn a_tile_behind_the_rim_gives_no_mesh_and_a_facing_one_does() {
         let tex = egui::TextureId::Managed(1);
-        let c = pos2(0.0, 0.0);
+        let zoom = zoom_for(0.5);
         // facing the tile at (1024, 1024): drawn whole
-        let front = Globe::facing(1088.0, 1088.0, 400.0).rotation();
-        let mesh = tile_mesh(&front, c, 400.0, tex, 1024.0, 1024.0, 128.0, None).expect("a facing tile is drawn");
-        assert_eq!(mesh.indices.len(), SUBDIV * SUBDIV * 6);
-        // turned 90° away: the same tile sits just past the rim, every
-        // triangle left out, and no empty mesh reaches egui
-        let mut away = Globe::facing(1088.0, 1088.0, 400.0);
-        away.spin(vec2(-400.0 * std::f32::consts::FRAC_PI_2 * 1.15, 0.0));
-        assert!(tile_mesh(&away.rotation(), c, 400.0, tex, 1024.0, 1024.0, 128.0, None).is_none());
-        // across the rim: only the near part
-        let mut rim = Globe::facing(1088.0, 1088.0, 400.0);
-        rim.spin(vec2(-400.0 * std::f32::consts::FRAC_PI_2, 0.0));
-        let part = tile_mesh(&rim.rotation(), c, 400.0, tex, 1024.0, 1024.0, 128.0, None).map_or(0, |m| m.indices.len());
-        assert!(part < SUBDIV * SUBDIV * 6);
+        let front = GlobeView::new(rect(), DVec2::new(1088.0, 1088.0), zoom);
+        let mesh = tile_mesh(&front, tex, 1024.0, 1024.0, 128.0, 8).expect("a facing tile is drawn");
+        assert_eq!(mesh.indices.len(), 8 * 8 * 6);
+        // looking 1180 regions away (about 104°): the tile is past the rim,
+        // every triangle left out, and no empty mesh reaches egui
+        let away = GlobeView::new(rect(), DVec2::new(1088.0 + 1180.0, 1088.0), zoom);
+        assert!(tile_mesh(&away, tex, 1024.0, 1024.0, 128.0, 8).is_none());
+        // across the rim (90°): only the near part
+        let rim = GlobeView::new(rect(), DVec2::new(1088.0 + 1024.0, 1088.0), zoom);
+        let part = tile_mesh(&rim, tex, 1024.0, 1024.0, 128.0, 8).map_or(0, |m| m.indices.len());
+        assert!(part < 8 * 8 * 6);
+    }
+
+    #[test]
+    fn the_whole_globe_is_in_the_bounds_when_its_rim_shows() {
+        let v = GlobeView::new(rect(), GRID_CENTER, min_zoom(rect()));
+        let (lo, hi) = v.visible_bounds(rect()).unwrap();
+        assert!(lo.x < 100.0 && hi.x > 1900.0 && hi.y > 1900.0, "{lo} {hi}");
+        // close in: a small box around the middle
+        let f = DVec2::new(1000.0, 1000.0);
+        let (lo, hi) = GlobeView::new(rect(), f, zoom_for(64.0)).visible_bounds(rect()).unwrap();
+        assert!(lo.x > 990.0 && hi.x < 1010.0 && lo.y > 994.0 && hi.y < 1006.0, "{lo} {hi}");
     }
 
     #[test]
     fn the_sun_overhead_stands_over_us_and_a_setting_sun_a_quarter_away() {
-        let (gx, gy) = (1100.0, 980.0);
-        let up = grid_to_local(gx, gy);
-        assert!(sky_to_local(gx, gy, Vec3::Z).distance(up) < 1e-4);
+        let me = DVec2::new(1100.0, 980.0);
+        let up = to_local(GRID_CENTER, me).as_vec3();
+        assert!(sky_to_local(GRID_CENTER, me, Vec3::Z).distance(up) < 1e-4);
         // setting in the west: 90° from us, towards lower grid x
-        let west = sky_to_local(gx, gy, Vec3::NEG_X);
+        let west = sky_to_local(GRID_CENTER, me, Vec3::NEG_X);
         assert!(west.dot(up).abs() < 1e-3);
-        let (wx, _) = local_to_grid((up + west * 0.01).normalize());
-        assert!(wx < gx);
+        let w = from_local(GRID_CENTER, (up + west * 0.01).normalize().as_dvec3());
+        assert!(w.x < me.x);
         // north is towards higher grid y
-        let north = sky_to_local(gx, gy, Vec3::Y);
-        let (_, ny) = local_to_grid((up + north * 0.01).normalize());
-        assert!(ny > gy);
+        let north = sky_to_local(GRID_CENTER, me, Vec3::Y);
+        let n = from_local(GRID_CENTER, (up + north * 0.01).normalize().as_dvec3());
+        assert!(n.y > me.y);
     }
 
     #[test]
@@ -565,6 +829,12 @@ mod tests {
         assert!(night.min_element() > 0.1, "the land still reads at night");
         // no sun known: the viewer's light, as before
         assert_eq!(lit(Vec3::Z, None), Vec3::splat(light(1.0)));
+        // close in, the flat map's plain light whatever the hour
+        let close = GlobeView::new(rect(), GRID_CENTER, CLOSE_TO + 1.0).with_light(Some(&Light {
+            sun: -Vec3::Z,
+            moon: Vec3::Z,
+        }));
+        assert_eq!(close.light_at(Vec3::Z), Vec3::ONE);
     }
 
     #[test]
@@ -584,12 +854,63 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_eases_to_its_target() {
-        let mut g = Globe::facing(1024.0, 1024.0, 500.0);
-        g.turn_to(1100.0, 1100.0);
-        for _ in 0..200 {
-            g.animate(1.0 / 60.0);
+    fn a_flight_lands_on_the_place_at_the_zoom_it_left_from() {
+        let mut g = Globe::new(GRID_CENTER, true);
+        let to = DVec2::new(1400.0, 800.0);
+        g.turn_to(to);
+        let zoom = zoom_for(64.0);
+        let mut last = zoom;
+        let mut lowest = zoom;
+        for _ in 0..1000 {
+            match g.fly(1.0 / 60.0, last, 1000.0) {
+                Some(z) => {
+                    lowest = lowest.min(z);
+                    last = z;
+                }
+                None => break,
+            }
         }
-        assert!(close(g.center_grid(), (1100.0, 1100.0), 0.05));
+        assert!(g.focus().distance(to) < 1e-9);
+        assert!((last - zoom).abs() < 1e-3, "landed at {last}, left at {zoom}");
+        // 460 regions away from a view 16 regions across: it rose to see
+        // the whole trip
+        assert!(lowest < zoom - 4.0, "rose only to {lowest}");
+        assert!(g.fly(1.0 / 60.0, last, 1000.0).is_none(), "the flight has ended");
+    }
+
+    #[test]
+    fn a_short_hop_hardly_rises_and_a_long_trip_rises_high() {
+        let rise = |d: f64| {
+            let f = Flight::new(
+                GRID_CENTER,
+                zoom_for(64.0),
+                GRID_CENTER + DVec2::new(d, 0.0),
+                zoom_for(64.0),
+                1000.0,
+            )
+            .unwrap();
+            (0..=100).map(|i| f.at(f.length * i as f64 / 100.0).1).fold(f32::MAX, f32::min)
+        };
+        let start = zoom_for(64.0);
+        assert!(start - rise(2.0) < 0.5, "a hop of an eighth of the view");
+        assert!(start - rise(1000.0) > 5.0, "a trip across the grid");
+        // ends exact, in between it goes the straight way
+        let f = Flight::new(GRID_CENTER, zoom_for(4.0), DVec2::new(1300.0, 1024.0), zoom_for(64.0), 1000.0).unwrap();
+        let (a, za) = f.at(0.0);
+        let (b, zb) = f.at(f.length);
+        assert!(a.distance(GRID_CENTER) < 1e-9 && (za - zoom_for(4.0)).abs() < 1e-4);
+        assert!(b.distance(DVec2::new(1300.0, 1024.0)) < 1e-6 && (zb - zoom_for(64.0)).abs() < 1e-4);
+        let (m, _) = f.at(f.length * 0.5);
+        assert!(m.x > 1024.0 && m.x < 1300.0 && (m.y - 1024.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_drag_ends_a_flight() {
+        let mut g = Globe::new(GRID_CENTER, true);
+        g.turn_to(DVec2::new(1400.0, 800.0));
+        assert!(g.fly(0.1, zoom_for(64.0), 1000.0).is_some());
+        let v = g.view(rect(), zoom_for(64.0));
+        g.drag(&v, vec2(10.0, 0.0));
+        assert!(g.fly(0.1, zoom_for(64.0), 1000.0).is_none());
     }
 }

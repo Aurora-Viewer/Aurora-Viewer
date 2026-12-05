@@ -1506,6 +1506,14 @@ impl WorldMapUi {
                 enabled: detail,
             },
             PillFace {
+                icon: "world-filled",
+                tint: p.teal,
+                label: aurora_i18n::tr!("ui-worldmap-globe"),
+                badges: Vec::new(),
+                on: opts.world_globe,
+                enabled: true,
+            },
+            PillFace {
                 icon: "adjustments-horizontal-filled",
                 tint: p.ink,
                 label: "",
@@ -1521,6 +1529,7 @@ impl WorldMapUi {
             aurora_i18n::tr!("ui-worldmap-landmarks-layer"),
             aurora_i18n::tr!("ui-worldmap-infohubs"),
             aurora_i18n::tr!("ui-worldmap-telehubs"),
+            aurora_i18n::tr!("ui-worldmap-globe-hint"),
             aurora_i18n::tr!("ui-worldmap-layer-options"),
         ];
         // rows filled from the left, each pushed against the right edge
@@ -1625,6 +1634,7 @@ impl WorldMapUi {
             Some(3) => opts.world_landmarks ^= true,
             Some(4) => opts.world_infohubs ^= true,
             Some(5) => opts.world_telehubs ^= true,
+            Some(6) => opts.world_globe ^= true,
             _ => {}
         }
         layer_rect

@@ -30,6 +30,7 @@
 
 mod globe;
 mod overlay;
+mod projection;
 mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
@@ -113,9 +114,15 @@ pub struct WorldMapUi {
     /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
     globe: Option<globe::Globe>,
     globe_pending: bool,
+    /// The globe's smallest zoom for the map's last size (seen whole).
+    globe_min: f32,
     /// AURORA_DEMO_MAP=globe-terminator: the globe turns to where day meets
     /// night, once the sun is known.
     demo_terminator: bool,
+    /// AURORA_DEMO_MAP=globe-zoom:<zoom>: the globe pinned for this launch
+    /// (the saved switch untouched), at that zoom.
+    demo_pin: Option<f32>,
+    demo_pinned: bool,
     /// The night sky behind the globe (its texture, once baked).
     sky: sky::Sky,
     /// The flat map's widest zoom for the map's last size.
@@ -146,7 +153,10 @@ impl Default for WorldMapUi {
             history_zone: crate::settings::HistoryZone::default(),
             globe: None,
             globe_pending: false,
+            globe_min: ZOOM_MIN,
             demo_terminator: false,
+            demo_pin: None,
+            demo_pinned: false,
             sky: Default::default(),
             zoom_min: ZOOM_MIN,
         }
@@ -230,8 +240,9 @@ impl WorldMapUi {
 
     /// AURORA_DEMO_MAP=…,globe: the map opens on the globe, with made-up
     /// tiles (the offline demo has no map server).
-    pub fn demo_globe(&mut self, ctx: &egui::Context, tiles: &mut MapTiles, terminator: bool) {
+    pub fn demo_globe(&mut self, ctx: &egui::Context, tiles: &mut MapTiles, terminator: bool, zoom: Option<f32>) {
         self.demo_terminator = terminator;
+        self.demo_pin = zoom;
         for ((x, y), image) in globe::demo_tiles() {
             let tex = ctx.load_texture(format!("demo-globe-{x}-{y}"), image, egui::TextureOptions::LINEAR);
             tiles.insert_ready(MAP_LEVELS, x, y, tex);
@@ -239,32 +250,53 @@ impl WorldMapUi {
         self.globe_pending = true;
     }
 
-    /// The zoom buttons: on the globe they size it; on the flat map at its
-    /// widest, zooming out goes on to the globe.
+    /// The zoom buttons: on the flat map at its widest, zooming out goes
+    /// on to the globe; on the globe they run down to it seen whole.
     fn zoom_step(&mut self, step: f32) {
-        if let Some(g) = self.globe.as_mut() {
-            g.zoom_by(step);
-        } else if step < 0.0 && self.target_zoom <= self.zoom_min + 1e-3 {
-            self.globe_pending = true;
-        } else {
-            self.target_zoom = (self.target_zoom + step).clamp(ZOOM_MIN, ZOOM_MAX);
-            self.zoom_pivot = None;
+        if let Some(g) = &mut self.globe {
+            g.cancel_flight();
         }
+        if self.globe.is_none() && step < 0.0 && self.target_zoom <= self.zoom_min + 1e-3 {
+            self.globe_pending = true;
+        }
+        let lo = if self.globe.is_some() || self.globe_pending {
+            self.globe_min
+        } else {
+            ZOOM_MIN
+        };
+        self.target_zoom = (self.target_zoom + step).clamp(lo, ZOOM_MAX);
+        self.zoom_pivot = None;
     }
 
     fn can_zoom_in(&self) -> bool {
-        self.globe.is_some() || self.target_zoom < ZOOM_MAX
+        self.target_zoom < ZOOM_MAX
     }
 
     fn can_zoom_out(&self) -> bool {
-        self.globe.as_ref().is_none_or(|g| g.can_zoom_out())
+        self.globe.is_none() || self.target_zoom > self.globe_min + 1e-3
     }
 
-    /// Global position (meters) at the middle of the flat map.
+    /// Global position (meters) at the middle of the map.
     fn view_center(&self, world: &World, cam: &MapCamera) -> (f64, f64) {
+        if let Some(g) = &self.globe {
+            let f = g.focus() * 256.0;
+            return (f.x, f.y);
+        }
         let (cx, cy) = to_global(world, cam.pos);
         let ppm = self.zoom.exp2() as f64;
         (cx - self.pan.x as f64 / ppm, cy + self.pan.y as f64 / ppm)
+    }
+
+    /// Where a globe that takes over starts (regions): the flat map's
+    /// middle once it has slid to its target, so that a place shown as the
+    /// map opens (Show on map, a place link) is where the globe opens.
+    fn view_center_grid(&self, world: &World, cam: &MapCamera) -> glam::DVec2 {
+        if let Some(g) = &self.globe {
+            return g.focus();
+        }
+        let (cx, cy) = to_global(world, cam.pos);
+        let ppm = self.zoom.exp2() as f64;
+        glam::DVec2::new(cx - self.target_pan.x as f64 / ppm, cy + self.target_pan.y as f64 / ppm) / 256.0
     }
 
     /// "Center on my position" (the overlay's button): the globe turns to
@@ -272,7 +304,7 @@ impl WorldMapUi {
     fn center_on_me(&mut self, world: &World) {
         if let Some(g) = self.globe.as_mut() {
             let (x, y) = to_global(world, world.agent.position);
-            g.turn_to(x / 256.0, y / 256.0);
+            g.turn_to(glam::DVec2::new(x, y) / 256.0);
         } else {
             self.target_pan = Vec2::ZERO;
             self.pan_tau = PAN_TAU_CENTER;
@@ -281,6 +313,11 @@ impl WorldMapUi {
 
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
+        if let Some(g) = self.globe.as_mut() {
+            // the globe turns to it
+            g.turn_to(glam::DVec2::new(x, y) / 256.0);
+            return;
+        }
         let (cx, cy) = to_global(world, cam.pos);
         let s = 256.0 * self.zoom.exp2() / 256.0;
         self.target_pan = vec2(-((x - cx) as f32 * s).floor(), ((y - cy) as f32 * s).floor());
@@ -293,11 +330,6 @@ impl WorldMapUi {
     fn focus(&mut self, world: &mut World, cam: &MapCamera) {
         if let Some((x, y)) = world.map.focus_target() {
             world.map.focus_track = false;
-            // a place shown on the map is shown on the flat map, at its widest
-            if self.globe.take().is_some() {
-                self.zoom = self.zoom_min;
-                self.target_zoom = self.zoom_min;
-            }
             self.center_on(world, cam, x, y);
         }
     }
@@ -452,34 +484,73 @@ impl WorldMapUi {
             pin: None,
         };
         self.zoom_min = zoom_min;
+        let globe_min = globe::min_zoom(rect);
+        self.globe_min = globe_min;
+        // the map's Globe switch: on, the globe at every zoom; off, the flat
+        // map, whose widest view goes on to an unpinned globe
+        if let Some(z) = self.demo_pin.take() {
+            self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), true));
+            self.zoom = z.clamp(globe_min, ZOOM_MAX);
+            self.target_zoom = self.zoom;
+            self.demo_pinned = true;
+        }
+        if opts.world_globe || self.demo_pinned {
+            match &mut self.globe {
+                Some(g) => g.pinned = true,
+                None => self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), true)),
+            }
+        } else if let Some(g) = &mut self.globe {
+            g.pinned = false;
+        }
         if std::mem::take(&mut self.globe_pending) && self.globe.is_none() {
-            // the globe takes over at the flat map's scale, facing its middle
-            let (x, y) = self.view_center(world, cam);
-            let at_flat = globe::radius_for_ppr(256.0 * zoom_min.exp2()) * 0.97;
-            let radius = if self.zoom <= zoom_min + 0.01 {
-                at_flat
-            } else {
-                // opened directly (the demo): the whole globe in view
-                rect.width().min(rect.height()) * 0.42
-            };
-            self.globe = Some(globe::Globe::facing(x / 256.0, y / 256.0, radius.min(at_flat)));
+            self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), opts.world_globe));
+            if self.zoom > zoom_min + 0.01 {
+                // opened on the globe (the demo): seen whole
+                self.zoom = globe_min + 0.6;
+                self.target_zoom = self.zoom;
+            }
         }
-        if self.globe.is_some() {
-            return self.globe_map(ui, p, world, tiles, cam, opts, rect, &resp, aurora, input);
-        }
+        let lo = if self.globe.is_some() { globe_min } else { zoom_min };
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 input.touched = true;
-                if scroll < 0.0 && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
-                    // zooming out past the widest flat view: the globe
-                    self.globe_pending = true;
+                if let Some(g) = &mut self.globe {
+                    g.cancel_flight();
                 }
-                self.target_zoom = (self.target_zoom + scroll / 50.0 / 3.0).clamp(zoom_min, ZOOM_MAX);
+                if scroll < 0.0 && self.globe.is_none() && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
+                    // zooming out past the widest flat view: the globe
+                    self.globe = Some(globe::Globe::new(self.view_center_grid(world, cam), false));
+                }
+                let lo = if self.globe.is_some() { globe_min } else { zoom_min };
+                self.target_zoom = (self.target_zoom + scroll / 50.0 / 3.0).clamp(lo, ZOOM_MAX);
                 self.zoom_pivot = resp.hover_pos().map(|m| m - rect.center());
             }
         }
-        self.target_zoom = self.target_zoom.clamp(zoom_min, ZOOM_MAX);
+        self.target_zoom = self.target_zoom.clamp(lo, ZOOM_MAX);
+        if let Some(g) = &self.globe
+            && !g.pinned
+            && self.target_zoom > zoom_min + 1e-3
+        {
+            // an unpinned globe zoomed back in past the flat map's widest
+            // view: the flat map, on the globe's middle
+            let f = g.focus();
+            self.globe = None;
+            self.zoom = self.zoom.max(zoom_min);
+            self.center_on(world, cam, f.x * 256.0, f.y * 256.0);
+            self.pan = self.target_pan;
+        }
+        // a flight to a place (search, landmark, Show on map, our
+        // position): it sets the zoom while it lasts
+        if let Some(g) = &mut self.globe
+            && let Some(z) = g.fly(dt, self.zoom, rect.width())
+        {
+            self.zoom = z.clamp(lo, ZOOM_MAX);
+            self.target_zoom = self.zoom;
+            self.zoom_pivot = None;
+            ui.ctx().request_repaint();
+        }
+        let old_zoom = self.zoom;
         let old_scale = 256.0 * self.zoom.exp2();
         if (self.zoom - self.target_zoom).abs() > 0.005 {
             let k = (dt / ZOOM_TIME).min(ZOOM_MAX_INTERP);
@@ -489,21 +560,37 @@ impl WorldMapUi {
             self.zoom_pivot = None;
         }
         let scale = 256.0 * self.zoom.exp2();
-        if scale != old_scale {
-            // LLWorldMapView::setScale: the point under the pivot stays put
-            let kk = scale / old_scale;
-            let rel = self.zoom_pivot.unwrap_or(Vec2::ZERO);
-            self.pan = self.pan * kk + rel * (1.0 - kk);
-            self.target_pan = self.target_pan * kk + rel * (1.0 - kk);
-        }
-        opts.world_scale = scale;
-        if resp.dragged() {
-            self.pan += resp.drag_delta();
-            self.target_pan = self.pan;
-            self.pan_tau = PAN_TAU;
+        if let Some(g) = &mut self.globe {
+            // the globe: the point under the pivot stays put, a drag turns
+            // it
+            if scale != old_scale {
+                let at = rect.center() + self.zoom_pivot.unwrap_or(Vec2::ZERO);
+                if let Some(under) = g.view(rect, old_zoom).to_grid(at) {
+                    g.zoom_about(under, (scale / old_scale) as f64);
+                }
+            }
+            if resp.dragged() {
+                let v = g.view(rect, self.zoom);
+                g.drag(&v, resp.drag_delta());
+            }
+            opts.world_scale = scale.max(256.0 * zoom_min.exp2());
         } else {
-            let k = 1.0 - (-dt / self.pan_tau).exp2();
-            self.pan += (self.target_pan - self.pan) * k;
+            if scale != old_scale {
+                // LLWorldMapView::setScale: the point under the pivot stays put
+                let kk = scale / old_scale;
+                let rel = self.zoom_pivot.unwrap_or(Vec2::ZERO);
+                self.pan = self.pan * kk + rel * (1.0 - kk);
+                self.target_pan = self.target_pan * kk + rel * (1.0 - kk);
+            }
+            opts.world_scale = scale;
+            if resp.dragged() {
+                self.pan += resp.drag_delta();
+                self.target_pan = self.pan;
+                self.pan_tau = PAN_TAU;
+            } else {
+                let k = 1.0 - (-dt / self.pan_tau).exp2();
+                self.pan += (self.target_pan - self.pan) * k;
+            }
         }
         if scale != self.last_scale {
             self.tiles_complete = false;
@@ -511,23 +598,46 @@ impl WorldMapUi {
         }
 
         let ppm = scale / 256.0;
-        let view = View::new(rect.center() + self.pan, to_global(world, cam.pos), ppm, 0.0);
+        let me = to_global(world, world.agent.position);
+        let proj = match &mut self.globe {
+            Some(g) => {
+                let v = g.view(rect, self.zoom);
+                // the region's sun and moon over our position
+                let (sun, moon) = world.sky_directions;
+                let light = (sun.is_finite() && moon.is_finite() && sun.length_squared() > 1e-6).then(|| {
+                    let sun = sun.normalize();
+                    globe::Light::from_region(v.cap(), glam::DVec2::new(me.0, me.1) / 256.0, sun, moon.normalize_or(-sun))
+                });
+                if let Some(l) = light.filter(|_| std::mem::take(&mut self.demo_terminator)) {
+                    // between us and the point under the sun: day and night
+                    // both in view
+                    let up = globe::to_local(v.cap(), glam::DVec2::new(me.0, me.1) / 256.0);
+                    g.turn_to(globe::from_local(v.cap(), up + l.sun.as_dvec3()));
+                }
+                let v = v.with_light(light.as_ref());
+                v.paint_backdrop(&painter, rect, &mut self.sky, light.as_ref());
+                projection::Projection::Globe(v)
+            }
+            None => {
+                painter.rect_filled(rect, 0.0, OCEAN);
+                projection::Projection::Flat(View::new(rect.center() + self.pan, to_global(world, cam.pos), ppm, 0.0))
+            }
+        };
         let level = scale_to_level(scale);
         let info = level <= DRAW_SIMINFO_THRESHOLD;
 
-        // --- ocean + tiles (coarser levels under the loading one) ---
-        painter.rect_filled(rect, 0.0, OCEAN);
-        let gmin = view.to_global(rect.left_bottom());
-        let gmax = view.to_global(rect.right_top());
-        if !self.tiles_complete {
-            for l in (level + 1..=MAP_LEVELS).rev() {
-                draw_level(&painter, tiles, &view, gmin, gmax, l, false);
+        // --- tiles (coarser levels under the loading one) ---
+        if let Some((gmin, gmax)) = proj.bounds(rect) {
+            if !self.tiles_complete {
+                for l in (level + 1..=MAP_LEVELS).rev() {
+                    draw_level(&painter, tiles, &proj, gmin, gmax, l, false);
+                }
+                if level > 1 {
+                    draw_level(&painter, tiles, &proj, gmin, gmax, level - 1, false);
+                }
             }
-            if level > 1 {
-                draw_level(&painter, tiles, &view, gmin, gmax, level - 1, false);
-            }
+            self.tiles_complete = draw_level(&painter, tiles, &proj, gmin, gmax, level, true);
         }
-        self.tiles_complete = draw_level(&painter, tiles, &view, gmin, gmax, level, true);
 
         // --- regions: down ones, labels, people counts ---
         let my_sim = {
@@ -538,7 +648,9 @@ impl WorldMapUi {
         for (key, s) in &world.map.sims {
             let x0 = key.0 as f64 * 256.0;
             let y0 = key.1 as f64 * 256.0;
-            let r = Rect::from_two_pos(view.to_screen(x0, y0), view.to_screen(x0 + s.size_x as f64, y0 + s.size_y as f64));
+            let Some(r) = proj.box_rect(x0, y0, x0 + s.size_x as f64, y0 + s.size_y as f64) else {
+                continue;
+            };
             if !r.intersects(rect) {
                 continue;
             }
@@ -636,7 +748,9 @@ impl WorldMapUi {
                     if (kind == ItemKind::Infohub && !opts.world_infohubs) || (kind == ItemKind::Telehub && !opts.world_telehubs) {
                         continue;
                     }
-                    let sp = view.to_screen(it.x as f64, it.y as f64);
+                    let Some(sp) = proj.to_screen(it.x as f64, it.y as f64) else {
+                        continue;
+                    };
                     if !rect.contains(sp) {
                         continue;
                     }
@@ -650,34 +764,37 @@ impl WorldMapUi {
         // --- landmarks of the inventory (the full-frame layout's layer) ---
         let mut pin_hits: Vec<(Pos2, usize)> = Vec::new();
         for (i, pin) in pins.iter().enumerate() {
-            let sp = view.to_screen(pin.x, pin.y);
-            if rect.expand(8.0).contains(sp) {
+            if let Some(sp) = proj.to_screen(pin.x, pin.y)
+                && rect.expand(8.0).contains(sp)
+            {
                 pin_hits.push((draw_pin(&painter, p, sp), i));
             }
         }
 
         // --- home ---
-        if let Some((hx, hy, _)) = world.map.home {
-            let sp = view.to_screen(hx, hy);
-            if rect.contains(sp) {
-                draw_icon(&painter, "home-filled", sp, 16.0, Color32::from_rgb(255, 214, 102));
-            }
+        if let Some((hx, hy, _)) = world.map.home
+            && let Some(sp) = proj.to_screen(hx, hy)
+            && rect.contains(sp)
+        {
+            draw_icon(&painter, "home-filled", sp, 16.0, Color32::from_rgb(255, 214, 102));
         }
 
         // --- camera cone: white, fading out ---
         let dir = cam.dir.truncate();
         let dir = if dir.length() < 1e-3 { glam::Vec2::X } else { dir.normalize() };
-        let apex = view.to_screen(view.cam.0, view.cam.1);
-        let len = cam.far * ppm;
-        let half = cam.far * (cam.hfov * 0.5).tan() * ppm;
-        let fwd = vec2(dir.x, -dir.y);
-        let left = vec2(-fwd.y, fwd.x);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(apex, Color32::from_white_alpha(64));
-        mesh.colored_vertex(apex + fwd * len + left * half, Color32::from_white_alpha(5));
-        mesh.colored_vertex(apex + fwd * len - left * half, Color32::from_white_alpha(5));
-        mesh.add_triangle(0, 1, 2);
-        painter.add(egui::Shape::mesh(mesh));
+        let cam_at = to_global(world, cam.pos);
+        if let Some(apex) = proj.to_screen(cam_at.0, cam_at.1) {
+            let len = cam.far * ppm;
+            let half = cam.far * (cam.hfov * 0.5).tan() * ppm;
+            let fwd = vec2(dir.x, -dir.y);
+            let left = vec2(-fwd.y, fwd.x);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(apex, Color32::from_white_alpha(64));
+            mesh.colored_vertex(apex + fwd * len + left * half, Color32::from_white_alpha(5));
+            mesh.colored_vertex(apex + fwd * len - left * half, Color32::from_white_alpha(5));
+            mesh.add_triangle(0, 1, 2);
+            painter.add(egui::Shape::mesh(mesh));
+        }
 
         // --- people (MAP_ITEM_AGENT_LOCATIONS, stacked dots) ---
         if info && opts.world_people {
@@ -685,7 +802,9 @@ impl WorldMapUi {
             let col = super::colors::c(k.map_other);
             for key in &visible {
                 for (x, y, n) in world.map.agents.get(key).map(|v| v.as_slice()).unwrap_or(&[]) {
-                    let sp = view.to_screen(*x as f64, *y as f64);
+                    let Some(sp) = proj.to_screen(*x as f64, *y as f64) else {
+                        continue;
+                    };
                     for i in 0..(*n).clamp(1, 20) {
                         painter.circle(
                             sp - vec2(0.0, 3.0 * i as f32),
@@ -698,28 +817,29 @@ impl WorldMapUi {
             }
         }
 
-        // --- ourselves ---
-        let me = to_global(world, world.agent.position);
-        let sp = view.to_screen(me.0, me.1);
+        // --- ourselves (on the globe's far side: not drawn) ---
         let me_col = super::colors::c(super::colors::get().map_me);
-        if aurora && rect.shrink(2.0).contains(sp) {
-            draw_heading(&painter, p, sp, dir);
-        } else if rect.shrink(2.0).contains(sp) {
-            draw_self(&painter, sp, 4.5, me_col);
-        } else {
-            draw_tracking(
-                &painter,
-                rect,
-                sp,
-                Color32::from_rgb(255, 204, 0),
-                0.0,
-                Some(aurora_i18n::tr!("ui-worldmap-you-are-here")),
-            );
+        if let Some(sp) = proj.to_screen(me.0, me.1) {
+            if aurora && rect.shrink(2.0).contains(sp) {
+                draw_heading(&painter, p, sp, dir);
+            } else if rect.shrink(2.0).contains(sp) {
+                draw_self(&painter, sp, 4.5, me_col);
+            } else {
+                draw_tracking(
+                    &painter,
+                    rect,
+                    sp,
+                    Color32::from_rgb(255, 204, 0),
+                    0.0,
+                    Some(aurora_i18n::tr!("ui-worldmap-you-are-here")),
+                );
+            }
         }
 
         // --- tracking ---
-        if let Some(t) = &world.map.track {
-            let sp = view.to_screen(t.x, t.y);
+        if let Some(t) = &world.map.track
+            && let Some(sp) = proj.to_screen(t.x, t.y)
+        {
             if aurora && rect.shrink(2.0).contains(sp) {
                 // the full-frame layout's pin: its card says the rest
                 let color = if t.pending {
@@ -770,8 +890,7 @@ impl WorldMapUi {
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
 
         // --- ask the regions on screen (updateVisibleBlocks, level <= 3) ---
-        if info {
-            let c = view.to_global(rect.center());
+        if info && let Some(c) = proj.to_global(rect.center()) {
             let (cx, cy) = (c.0 / 256.0, c.1 / 256.0);
             let hw = (rect.width() * 0.5 / scale) as f64;
             let hh = (rect.height() * 0.5 / scale) as f64;
@@ -793,8 +912,7 @@ impl WorldMapUi {
             } else if let Some((_, kind, i)) = item {
                 world_ref_items(&world.map.items, item_type(kind), i).map(|it| item_tooltip_of(it, kind))
             } else {
-                let g = view.to_global(m);
-                world.map.sim_at_global(g.0, g.1).map(|(key, s)| {
+                proj.to_global(m).and_then(|g| world.map.sim_at_global(g.0, g.1)).map(|(key, s)| {
                     let name = if world.rlva.has("showloc") {
                         aurora_i18n::tr!("rlva-hidden-region")
                     } else {
@@ -852,118 +970,11 @@ impl WorldMapUi {
                     }
                 }
                 None => {
-                    let (x, y) = view.to_global(m);
-                    world.map.track_location(x, y, z, teleport);
+                    if let Some((x, y)) = proj.to_global(m) {
+                        world.map.track_location(x, y, z, teleport);
+                    }
                 }
             }
-        }
-        input
-    }
-
-    /// The map as a globe (`globe.rs`): wheel and buttons size it, a drag
-    /// turns it, a click tracks the spot and a double-click teleports as on
-    /// the flat map. Zoomed in past the flat map's widest scale, the flat
-    /// map comes back on the globe's middle.
-    #[allow(clippy::too_many_arguments)]
-    fn globe_map(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &Palette,
-        world: &mut World,
-        tiles: &mut MapTiles,
-        cam: &MapCamera,
-        opts: &MapSettings,
-        rect: Rect,
-        resp: &egui::Response,
-        aurora: bool,
-        mut input: MapInput,
-    ) -> MapInput {
-        let dt = ui.input(|i| i.stable_dt).min(0.1);
-        let exit_radius = globe::radius_for_ppr(256.0 * self.zoom_min.exp2());
-        let Some(g) = self.globe.as_mut() else {
-            return input;
-        };
-        g.set_min_radius((rect.width().min(rect.height()) * globe::MIN_RADIUS_SHARE).min(exit_radius * 0.9));
-        if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                input.touched = true;
-                g.zoom_by(scroll / 50.0 / 3.0);
-            }
-        }
-        if g.target_radius() > exit_radius {
-            // back to the flat map at its widest, on the globe's middle
-            let (gx, gy) = g.center_grid();
-            self.globe = None;
-            self.zoom = self.zoom_min;
-            self.target_zoom = self.zoom_min;
-            self.zoom_pivot = None;
-            self.center_on(world, cam, gx * 256.0, gy * 256.0);
-            self.pan = self.target_pan;
-            ui.ctx().request_repaint();
-            return input;
-        }
-        if resp.dragged() {
-            g.spin(resp.drag_delta());
-        }
-        if g.animate(dt) {
-            ui.ctx().request_repaint();
-        }
-        let painter = ui.painter_at(rect);
-        let c = rect.center();
-        // the region's sun and moon over our position
-        let me = to_global(world, world.agent.position);
-        let (sun, moon) = world.sky_directions;
-        let light = (sun.is_finite() && moon.is_finite() && sun.length_squared() > 1e-6)
-            .then(|| globe::Light::from_region(me.0 / 256.0, me.1 / 256.0, sun.normalize(), moon.normalize_or(-sun.normalize())));
-        if let Some(l) = light.filter(|_| std::mem::take(&mut self.demo_terminator)) {
-            // between us and the point under the sun: day and night both in view
-            let up = globe::grid_to_local(me.0 / 256.0, me.1 / 256.0);
-            let (gx, gy) = globe::local_to_grid((up + l.sun).normalize_or(up));
-            g.turn_to(gx, gy);
-        }
-        g.paint(&painter, &mut self.sky, rect, tiles, light.as_ref());
-        let near = |(at, z): (Pos2, f32)| (z > 0.0 && rect.shrink(2.0).contains(at)).then_some(at);
-
-        if let Some((hx, hy, _)) = world.map.home
-            && let Some(sp) = near(g.project(c, hx / 256.0, hy / 256.0))
-        {
-            draw_icon(&painter, "home-filled", sp, 16.0, Color32::from_rgb(255, 214, 102));
-        }
-        if let Some(sp) = near(g.project(c, me.0 / 256.0, me.1 / 256.0)) {
-            draw_self(&painter, sp, 4.5, super::colors::c(super::colors::get().map_me));
-        }
-        if let Some(t) = &world.map.track
-            && let Some(sp) = near(g.project(c, t.x / 256.0, t.y / 256.0))
-        {
-            if aurora {
-                draw_destination(&painter, sp, if t.invalid { p.muted } else { p.danger });
-            } else {
-                draw_tracking(&painter, rect, sp, TRACK_COLOR, 0.0, Some(&t.label));
-            }
-        }
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
-
-        // the region under the pointer, when the map knows it
-        if let Some(m) = resp.hover_pos().filter(|_| !resp.dragged())
-            && let Some((gx, gy)) = g.unproject(c, m)
-            && let Some((_, s)) = world.map.sim_at_global(gx * 256.0, gy * 256.0)
-        {
-            let name = if world.rlva.has("showloc") {
-                aurora_i18n::tr!("rlva-hidden-region")
-            } else {
-                &s.name
-            };
-            resp.clone().on_hover_text_at_pointer(format!("{} ({})", name, s.access_label()));
-        }
-
-        if let Some(m) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.double_clicked())
-            && let Some((gx, gy)) = g.unproject(c, m)
-        {
-            self.landmark = None;
-            let teleport = resp.double_clicked() && opts.world_double_click_tp;
-            let z = if world.god_level > 0 { 200.0 } else { world.agent.position.z };
-            world.map.track_location(gx * 256.0, gy * 256.0, z, teleport);
         }
         input
     }
@@ -1171,6 +1182,14 @@ impl WorldMapUi {
                 });
             });
         });
+        legend_check(
+            ui,
+            p,
+            &mut opts.world_globe,
+            aurora_i18n::tr!("ui-worldmap-globe"),
+            Some("world-filled"),
+            p.teal,
+        );
         if level > DRAW_SIMINFO_THRESHOLD {
             ui.label(
                 RichText::new(aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details"))
@@ -1604,7 +1623,7 @@ fn draw_pin(painter: &egui::Painter, p: &Palette, at: Pos2) -> Pos2 {
 fn draw_level(
     painter: &egui::Painter,
     tiles: &mut MapTiles,
-    view: &View,
+    proj: &projection::Projection,
     gmin: (f64, f64),
     gmax: (f64, f64),
     level: u32,
@@ -1620,10 +1639,7 @@ fn draw_level(
         while x < gmax.0 {
             let (gx, gy) = tile_origin((x / 256.0) as u32, (y / 256.0) as u32, level);
             match tiles.get(level, gx, gy, load) {
-                Ok(t) => {
-                    let r = Rect::from_two_pos(view.to_screen(x, y + tile_m), view.to_screen(x + tile_m, y));
-                    painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
+                Ok(t) => proj.paint_tile(painter, t.id(), x, y, tile_m),
                 Err(missing) => complete &= missing,
             }
             x += tile_m;
