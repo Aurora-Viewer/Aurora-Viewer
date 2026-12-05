@@ -1494,6 +1494,10 @@ struct GpuTimer {
     /// Those rounds, for each readback slot's frame (0: a frame that
     /// traces nothing over frames, or a photo's own).
     slot_rounds: [std::cell::Cell<u32>; 3],
+    /// Whether each readback slot's frame traced (`rt_now`): its readback
+    /// comes back frames later, after ray tracing may have been turned on
+    /// or off.
+    slot_traced: [std::cell::Cell<bool>; 3],
     /// Marks between and inside passes are written
     /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
     marks: bool,
@@ -1509,7 +1513,9 @@ struct GpuTimer {
     /// Last time of the contact shadows (ms).
     last_contact: Option<f32>,
     /// Last time of the ray-traced passes (ms): their depth layer, the
-    /// levels' builds, the traced shadows and lights and the indirect light.
+    /// levels' builds, the traced shadows and lights and the indirect light;
+    /// None for a frame that traced nothing. The traced reflections come
+    /// later, in `MARK_COPY_END`'s range.
     last_traced: Option<f32>,
     /// Last time of the volumetric clouds' compute (ms).
     last_clouds: Option<f32>,
@@ -1838,6 +1844,7 @@ impl GpuTimer {
             slot_pixels: Default::default(),
             last_photo_ms: None,
             slot_rounds: Default::default(),
+            slot_traced: Default::default(),
             marks: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
@@ -1899,7 +1906,7 @@ impl GpuTimer {
                             self.last_depth = Some(d);
                             self.last_ssao = Some(ms(MARK_DEPTH_END, MARK_SSAO_END));
                             self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
-                            self.last_traced = Some(ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
+                            self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
                             self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
@@ -14141,6 +14148,7 @@ impl Backend {
                 _ => 0,
             };
             t.slot_rounds[slot].set(rounds);
+            t.slot_traced[slot].set(self.rt_now);
         }
         let mut first_pass = true;
         let mut take_first = || {
@@ -18372,7 +18380,7 @@ impl Backend {
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
         stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
-        stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced).filter(|_| self.rt_now);
+        stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);

@@ -2714,7 +2714,8 @@ pub struct RenderStats {
     /// GPU time of the ray-traced passes (ms), part of
     /// [`GpuElement::Effects`]: their depth layer, the levels' builds, the
     /// traced shadows and lights and the indirect light; None while nothing
-    /// is traced (ray tracing off, or the Shadows switch off).
+    /// is traced (ray tracing off, or the Shadows switch off). The traced
+    /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
