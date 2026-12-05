@@ -18,7 +18,8 @@
 //!
 //! Three columns: the set and its groups on the left (`sidebar`), the slots of
 //! the chosen group in the middle (`page`, each slot opening its editor in
-//! place, `slot`), and the preview on the right (`preview`). An account
+//! place, `slot`), and the preview on the right (`preview`), which a title bar
+//! button hides and shows again (`ao::Settings::preview_hidden`). An account
 //! without a set sees the first-run choices instead (`first_run`).
 //!
 //! Every edit goes through the same inventory plans as before
@@ -139,6 +140,9 @@ pub struct AoUi {
     /// opens, then each as left while flipping through the groups; a click
     /// on a slot's title unfolds it, another folds it.
     open_slots: [Option<State>; category::Category::ALL.len()],
+    /// The preview column is off (`ao::Settings::preview_hidden`, as `show`
+    /// was given it this frame): no stage, and nothing offers to preview.
+    preview_hidden: bool,
     preview: preview::Preview,
     /// The preview's 3D stage: our outfit, posed by the preview's skeleton
     /// (app/ao_preview.rs), drawn as Inspect draws an avatar.
@@ -341,8 +345,10 @@ pub fn show(
     movement: &mut super::movement::MovementUi,
     movement_prefs: &mut crate::movement::Preferences,
     movement_status: &str,
+    preview_hidden: &mut bool,
 ) -> Vec<Action> {
     let mut out = Vec::new();
+    state.preview_hidden = *preview_hidden;
     let selected = state.edited(catalog, account);
     state.active_set = catalog.selected(account.selected).map_or(Uuid::nil(), |s| s.id);
     movement.swim_ready = catalog.swimming_ready(account.selected);
@@ -367,12 +373,30 @@ pub fn show(
     }
     // the AO on or off, in the title bar (FloaterAO's "Enable AO")
     let mut on = account.enabled;
-    let mut floater = Floater::new("ao", title, egui::pos2(160.0, 90.0), SIZE).title_switch(aurora_i18n::tr!("ao-switch"), &mut on);
+    // the preview hidden or shown, in the title bar: there in both cases
+    let hidden = *preview_hidden;
+    let (icon, tip) = if hidden {
+        ("layout-sidebar-right-expand-filled", aurora_i18n::tr!("ao-preview-show"))
+    } else {
+        ("layout-sidebar-right-collapse-filled", aurora_i18n::tr!("ao-preview-hide"))
+    };
+    let mut toggle_preview = false;
+    // (without the preview, a save is said in the title bar: nothing on the
+    // page moves for it)
+    let saving = if hidden { state.save_status() } else { None };
+    let mut floater = Floater::new("ao", title, egui::pos2(160.0, 90.0), SIZE)
+        .title_switch(aurora_i18n::tr!("ao-switch"), &mut on)
+        .action(icon, tip, &mut toggle_preview);
+    if let Some((saved, words)) = saving {
+        floater = floater.title_state(if saved { p.success } else { p.muted }, words);
+        ctx.request_repaint();
+    }
     floater.min_size = MIN_SIZE;
     floater.flush_body().show(ctx, p, open, |ui| {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, egui::Sense::hover());
-        let preview_w = preview_width(ui, full);
+        // (hidden, the page takes the preview's room)
+        let preview_w = if hidden { 0.0 } else { preview_width(ui, full) };
         let side = egui::Rect::from_min_size(full.min, Vec2::new(SIDEBAR, full.height()));
         let right = egui::Rect::from_min_max(egui::pos2(full.right() - preview_w, full.top()), full.max);
         let middle = egui::Rect::from_min_max(egui::pos2(side.right(), full.top()), egui::pos2(right.left(), full.bottom()));
@@ -394,13 +418,20 @@ pub fn show(
                 first_run::show(ui, p, inv, catalog, state, &mut out);
             }
         });
-        {
+        // not drawn, the stage is not asked for either: the app takes the
+        // preview's copy and its model away (app/ao_preview.rs)
+        if !hidden {
             column(ui, "ao_preview", right, egui::Margin::ZERO, |ui| {
                 preview::show(ui, p, selected, runtime, state);
             });
+            preview_edge(ui, p, full, preview_w);
         }
-        preview_edge(ui, p, full, preview_w);
     });
+    if toggle_preview {
+        *preview_hidden = !hidden;
+        out.push(Action::Preferences);
+        ctx.request_repaint();
+    }
     send_queued_move(inv, catalog, state, &mut out);
     if let Some(id) = state.use_set.take()
         && account.selected != id
@@ -533,7 +564,8 @@ fn notices(ui: &mut egui::Ui, p: &Palette, inv: &mut Inventory, catalog: &invent
     } else if catalog.loading || state.startup_loading {
         ui.label(RichText::new(aurora_i18n::tr!("ao-loading")).color(p.muted));
     }
-    // (saving is said over the preview, where "Set saved" follows it)
+    // (saving is said over the preview, where "Set saved" follows it, or in
+    // the title bar while the preview is hidden)
     if !state.message.is_empty() {
         ui.label(RichText::new(&state.message).color(p.warn));
     }
