@@ -63,10 +63,16 @@ fn snapshot(ctx: &Context, layer: LayerId, rect: Rect, action: Rect) -> derez::S
 
 /// The line under the account's name: a pin and the region of the last
 /// visit, whose picture is the card's cover; before a first visit, the
-/// "last visited place" caption, which says what will show there.
+/// "last visited place" caption, which says what will show there. A place
+/// saved without its region's name (it was not known yet at the capture)
+/// shows the caption too, rather than a pin alone.
 fn place_line(ui: &mut egui::Ui, p: &Palette, icons: &Icons, account: &Account, width: f32, text_scale: f32) -> egui::Response {
     let (text, hint) = match &account.last_place {
-        Some(place) => (place.region.as_str(), aurora_i18n::tr!("login-accounts-last-place")),
+        Some(place) if !place.region.trim().is_empty() => (place.region.as_str(), aurora_i18n::tr!("login-accounts-last-place")),
+        Some(_) => (
+            aurora_i18n::tr!("login-accounts-last-place"),
+            aurora_i18n::tr!("login-accounts-last-place"),
+        ),
         None => (
             aurora_i18n::tr!("login-accounts-last-place"),
             aurora_i18n::tr!("login-accounts-place-after-visit"),
@@ -232,18 +238,17 @@ pub fn show(
     let available_height = (screen.height() - if first_account { 84.0 } else { 148.0 }).max(100.0);
     let content_height = if form.content_height > 0.0 { form.content_height } else { 650.0 };
     let top = ((screen.height() - 112.0 - content_height.min(available_height)) / 2.0).max(12.0);
-    // The cover: the last place's picture across the whole card at its own
-    // 16:9, lower on a short window; the profile picture sits across its
-    // lower edge, `avatar_below` of it under the cover.
+    // The profile picture, the name and the place stand on the last place's
+    // picture (the card's cover), with as much room above them, from the
+    // card's top edge, as below them, before the menus (the human's choice,
+    // 2026-12-05). The picture is half the height a 16:9 cover of the card
+    // would have, smaller on a short window.
     let picture_room =
         ((screen.height() - 560.0) * 0.15 + 88.0).clamp(88.0, if screen.height() < 800.0 { 100.0 } else { 160.0 }) * layout.scale;
-    let cover_height = (layout.card_width * 9.0 / 16.0).min(picture_room + 24.0 * layout.scale).round();
-    let avatar_side = (cover_height * 0.5).round();
-    let avatar_below = (avatar_side * 0.4).round();
-    let arrow_top = (cover_height + avatar_below + 170.0 * layout.text_scale) / 2.0 - 19.0;
-    // the part of the cover inside the card's margin and border
+    let avatar_side = ((layout.card_width * 9.0 / 16.0).min(picture_room + 24.0 * layout.scale) * 0.5).round();
+    let air = (avatar_side * 0.45).round();
+    let arrow_top = (2.0 * air + avatar_side + 170.0 * layout.text_scale) / 2.0 - 19.0;
     let border = widgets::overlay_frame(&ctx, p).stroke.width;
-    let cover_space = (cover_height - f32::from(layout.margin) - border).max(1.0);
     wheel(&ctx, settings, form, &layout);
     current_key = (settings.login_uri(), settings.username.trim().to_lowercase());
     egui::Area::new(Id::unique("accounts_content"))
@@ -312,7 +317,7 @@ pub fn show(
                         let height = if form.motion.height > 0.0 {
                             form.motion.height
                         } else {
-                            cover_height + avatar_below + 200.0 * layout.text_scale
+                            2.0 * air + avatar_side + 190.0 * layout.text_scale
                         };
                         let viewport = Rect::from_min_size(
                             egui::pos2(screen.center().x - width / 2.0, ui.next_widget_position().y),
@@ -475,17 +480,20 @@ pub fn show(
                                                     // known, below.
                                                     let painter = ui.painter().clone();
                                                     let cover_slot = painter.add(egui::Shape::Noop);
-                                                    let (cover_rect, cover_response) =
-                                                        ui.allocate_exact_size(Vec2::new(inner_width, cover_space), Sense::click());
-                                                    let (below_rect, avatar_response) =
-                                                        ui.allocate_exact_size(Vec2::new(inner_width, avatar_below), Sense::click());
-                                                    let avatar = Rect::from_min_size(
-                                                        egui::pos2(
-                                                            below_rect.center().x - avatar_side / 2.0,
-                                                            below_rect.bottom() - avatar_side,
+                                                    // `air` from the card's top edge to the picture: the
+                                                    // margin, the border and the spacing after this row are
+                                                    // part of it
+                                                    let spacing = ui.spacing().item_spacing.y;
+                                                    let (_, top_response) = ui.allocate_exact_size(
+                                                        Vec2::new(
+                                                            inner_width,
+                                                            (air - f32::from(layout.margin) - border - spacing).max(0.0),
                                                         ),
-                                                        Vec2::splat(avatar_side),
+                                                        Sense::click(),
                                                     );
+                                                    let (avatar_row, avatar_response) =
+                                                        ui.allocate_exact_size(Vec2::new(inner_width, avatar_side), Sense::click());
+                                                    let avatar = Rect::from_center_size(avatar_row.center(), Vec2::splat(avatar_side));
                                                     let radius = ui.visuals().window_corner_radius;
                                                     ui.painter().rect_filled(avatar, radius, p.field);
                                                     if let Some(texture) = account.agent.and_then(|agent| form.portraits.get(&agent)) {
@@ -523,7 +531,10 @@ pub fn show(
                                                         ));
                                                     });
                                                     let place_response = place_line(ui, p, icons, &account, inner_width, layout.text_scale);
-                                                    ui.add_space(10.0);
+                                                    // the picture fades out over most of the room below
+                                                    // the place, so the menus stand on the plain card
+                                                    let cover_bottom = place_response.rect.bottom() + air * 0.6;
+                                                    ui.add_space((air - spacing).max(0.0));
                                                     let mut favorites =
                                                         super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
                                                     if controls(ui, &mut account, &mut form.start_slurl, &mut favorites, &settings.grids) {
@@ -541,7 +552,7 @@ pub fn show(
                                                         form.block_reason.is_none(),
                                                     );
                                                     action_rect = response.rect;
-                                                    if (cover_response.clicked()
+                                                    if (top_response.clicked()
                                                         || avatar_response.clicked()
                                                         || place_response.clicked()
                                                         || response.clicked())
@@ -551,7 +562,7 @@ pub fn show(
                                                     {
                                                         clicked = Some(index);
                                                     }
-                                                    (painter, cover_slot, cover_rect.bottom())
+                                                    (painter, cover_slot, cover_bottom)
                                                 });
                                                 let rect = shown_card.response.rect;
                                                 let (painter, cover_slot, cover_bottom) = shown_card.inner;
@@ -1377,7 +1388,8 @@ mod tests {
         fn surface_border(shape: &egui::Shape, at: egui::Pos2) -> Option<egui::Color32> {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| surface_border(shape, at)),
-                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.rect.height() > 300.0 && rect.stroke.width == 1.0 => {
+                // the card's own frame: the only rect that tall, and with that border
+                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.rect.height() > 200.0 && rect.stroke.width == 1.0 => {
                     Some(rect.stroke.color)
                 }
                 _ => None,

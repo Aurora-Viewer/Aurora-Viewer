@@ -1,19 +1,22 @@
 //! The cover of an account card on the login screen: the last place's
 //! picture (or the card's Aurora gradient, before a first visit) from edge to
 //! edge at the top of the card, melting into its glass, with the profile
-//! picture across its lower edge (`carousel.rs`). One picture per card instead
-//! of a portrait block above a separate place thumbnail.
+//! picture, the name and the place standing on it (`carousel.rs`). One
+//! picture per card instead of a portrait block above a separate place
+//! thumbnail.
 
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Pos2, Rect, Shape, TextureId, Vec2};
 use std::f32::consts::FRAC_PI_2;
 
 /// How the cover fades out down its height: (fraction of the height,
-/// opacity). Solid over the upper half, then an eased fall to nothing, so the
-/// picture ends in the glass and not on an edge. The opacity is carried by
-/// the vertices: whatever is behind the card shows through, a glass or an
-/// opaque skin alike, with no colour of our own to match.
-const FADE: [(f32, f32); 5] = [(0.0, 1.0), (0.5, 1.0), (0.72, 0.62), (0.88, 0.22), (1.0, 0.0)];
+/// opacity). Solid down to the profile picture's middle, then an eased fall
+/// to nothing, so the picture ends in the glass and not on an edge, and the
+/// name written over its lower part stays readable on a bright sky. The
+/// opacity is carried by the vertices: whatever is behind the card shows
+/// through, a glass or an opaque skin alike, with no colour of our own to
+/// match.
+const FADE: [(f32, f32); 5] = [(0.0, 1.0), (0.42, 1.0), (0.66, 0.55), (0.86, 0.18), (1.0, 0.0)];
 
 /// Rows that round each top corner.
 const ARC_ROWS: usize = 4;
@@ -117,7 +120,7 @@ mod tests {
     #[test]
     fn the_cover_is_solid_at_the_top_and_gone_at_the_bottom() {
         assert_eq!(fade(0.0), 1.0);
-        assert_eq!(fade(0.5), 1.0);
+        assert_eq!(fade(0.42), 1.0);
         assert_eq!(fade(1.0), 0.0);
         let mut last = 1.0;
         for step in 0..=100 {
