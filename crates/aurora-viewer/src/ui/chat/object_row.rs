@@ -235,7 +235,8 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
         let middle = caps_middle(ui.painter(), size, baseline);
         let icon = egui::Rect::from_center_size(egui::pos2(left + icon_center, middle), egui::Vec2::splat(ICON));
         let tint = if script_error(line) { p.danger } else { p.muted_dim };
-        if !paint_wearer(ui.painter(), world, line, env.pics, env.wanted, icon, 1.0) {
+        let shown = paint_wearer(ui.painter(), world, line, env.pics, env.wanted, icon, 1.0);
+        if !shown {
             super::thread::paint_icon(ui.painter(), self::icon(world, line), icon, tint);
         }
         if !notice {
@@ -261,8 +262,10 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
             }
             crate::ui::widgets::paint_on_baseline(ui.painter(), galley, r.left(), baseline, color);
             if matches!(line.kind, ChatKind::Object(_) | ChatKind::ObjectIm) && !line.source.is_nil() {
-                for r in [cube, resp] {
-                    object_sender(&r.on_hover_cursor(egui::CursorIcon::PointingHand), p, world, line);
+                // the owner's picture in the cube's place opens their profile
+                let owner = shown.then(|| wearer(world, line)).flatten();
+                for (r, owner) in [(cube, owner), (resp, None)] {
+                    object_sender(&r.on_hover_cursor(egui::CursorIcon::PointingHand), p, world, line, owner);
                 }
             }
             ui.add_space(GAP);

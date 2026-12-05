@@ -579,7 +579,8 @@ fn picture(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str, wh
     if who.object {
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         let (glyph, tint) = super::object_row::object_glyph(line, p, crate::ui::colors::sender_color(line));
-        if !super::object_row::paint_wearer(ui.painter(), env.world, line, env.pics, env.wanted, rect, 1.0) {
+        let shown = super::object_row::paint_wearer(ui.painter(), env.world, line, env.pics, env.wanted, rect, 1.0);
+        if !shown {
             paint_icon(ui.painter(), glyph, rect.shrink(9.0), tint);
         }
         let cube = ui.interact(
@@ -587,7 +588,7 @@ fn picture(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str, wh
             ui.scope_id().with(("thread_pic", line.time, line.source)),
             egui::Sense::click(),
         );
-        super::line_object_sender(cube.on_hover_text(name), p, env.world, line, env.menu);
+        super::line_object_picture(cube.on_hover_text(name), p, env.world, line, env.menu, shown);
         return;
     }
     if !who.avatar.is_nil() {
