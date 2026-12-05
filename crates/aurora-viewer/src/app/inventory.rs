@@ -936,10 +936,10 @@ impl App {
                     .landmarks
                     .request_action(asset, crate::world::landmarks::Action::ShowOnMap, Instant::now());
             }
-            InvAction::ThumbnailCopied { asset, clipboard } => {
-                self.inventory_ui.clipboard = vec![asset];
-                self.inventory_ui.cut = false;
-                self.thumbnail_copied(asset, clipboard);
+            InvAction::ThumbnailCopied { item, asset, clipboard } => {
+                self.inventory_ui.cancel_cut();
+                self.dual_inventory_ui.cancel_cut();
+                self.thumbnail_copied(item, asset, clipboard);
             }
             InvAction::Thumbnail { request, item, input } => self.inventory_image_action(request, item, input),
             InvAction::TeleportLandmark(_) => {}
