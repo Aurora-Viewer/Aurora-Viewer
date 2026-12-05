@@ -73,10 +73,16 @@ Assert-Misses ($good -replace 'In mouselook, a vehicle that steers toward the ca
 Assert-Misses ($good -replace '- \*\*Camera:\*\* the mouselook heading stays a world direction\.', '- **Interface:**') 'area placeholders only' @('it only holds the template''s empty bullets (`- **Interface:**`, `- **Rendering:**`)')
 Assert-Misses ($good -replace '- \[x\] `scripts/check.ps1`', '- [ ] `scripts/check.ps1`') 'Tests boxes left unticked' @('still unticked')
 
-# Tests written by the author, with or without boxes
-Assert-Complete ($good -replace '- \[x\] `scripts/check.ps1` green \(fmt, clippy, tests\)', '- `scripts/check.ps1`: 7,956 passed, zero failures.') 'Tests as bullets'
+# Tests written by the author: boxes only, on every PR
+Assert-Misses ($good -replace '- \[x\] `scripts/check.ps1` green \(fmt, clippy, tests\)', '- `scripts/check.ps1`: 7,956 passed, zero failures.') 'Tests as plain bullets' @('every line here is a checkbox')
+Assert-Misses ($good -replace '- \[x\] `scripts/check.ps1` green \(fmt, clippy, tests\)', 'Tests: all green, see the CI run.') 'Tests as prose' @('every line here is a checkbox')
+Assert-Misses ($good -replace '- \[x\] `scripts/check.ps1` green \(fmt, clippy, tests\)', "- [x] ``scripts/check.ps1`` green`n- cargo test --workspace: all passed") 'Tests mixing a box and a bullet' @('every line here is a checkbox')
 Assert-Complete ($good -replace '- \[x\] `scripts/check.ps1` green \(fmt, clippy, tests\)', '- [ ] Validated by the human before the PR: 2026-11-08, tested on the grid.') 'an unticked box the author completed'
 Assert-Complete ($good -replace '(?s)## Legacy Viewer origin\s+Yes:[^\n]+', "## Legacy Viewer origin`n`nNo.") 'a short "no" origin'
+
+# Limits and follow-up holds open points, never checks
+Assert-Complete ($good -replace '(?s)## Limits and follow-up\s*$', "## Limits and follow-up`n`n- ``AURORA_DEMO_X`` stays to do.") 'plain bullets in Limits and follow-up'
+Assert-Misses ($good -replace '(?s)## Limits and follow-up\s*$', "## Limits and follow-up`n`n- [ ] ``AURORA_DEMO_X`` stays to do.") 'a checkbox in Limits and follow-up' @('this section lists what is left')
 
 # no heading at all: one point, not four
 Assert-Misses "Refs #1`n`nFixes the thing, tested in demo." 'a body with no heading' @('no `##` heading at all')

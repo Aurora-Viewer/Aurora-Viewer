@@ -75,7 +75,7 @@ $PrSectionPurpose = @{
     'What it is for'       = 'two or three sentences, from the user''s point of view, on what this PR changes for them'
     'Legacy Viewer origin' = 'whether the change follows the Legacy Viewer, and if so which files and functions (for example `indra/newview/llagent.cpp`, `LLAgent::setFlying`); a plain `No.` is fine'
     'What changes'         = 'short bullets by area (interface, rendering, network...), with any new option and its default value'
-    'Tests'                = 'what you ran and its result: `scripts/check.ps1` or its cargo steps, demo scenarios, a test on the grid; a ticked box (`- [x]`) or one line each'
+    'Tests'                = 'what you ran and its result, one checkbox per check (`- [x]` once it ran, `- [ ]` while it has not run): `scripts/check.ps1` or its cargo steps, demo scenarios, a test on the grid'
 }
 
 # What a body misses, one Markdown sentence each, saying what the check
@@ -114,12 +114,32 @@ function Get-PrDescriptionProblems([string]$Body) {
         if ($null -eq $key -or (Get-PrOwnLines $sections[$key])) { continue }
         $lines = @(($sections[$key] -split "\r?\n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($name -eq 'Tests' -and ($lines | Where-Object { $_ -match '^[-*+]\s*\[\s\]' })) {
-            $problems.Add("**``## $key``**: every box is still unticked, as in the template, so a reviewer cannot tell what was run. Tick (``- [x]``) the checks you ran and add their result, or write one line per check (for example ``- cargo test --workspace: all passed``).")
+            $problems.Add("**``## $key``**: every box is still unticked, as in the template, so a reviewer cannot tell what was run. Tick (``- [x]``) the checks you ran and add their result.")
         } elseif ($lines | Where-Object { $_ -match '^[-*+]\s*\*\*[^*]+:\*\*$' }) {
             $bullets = ($lines | ForEach-Object { '`' + $_ + '`' }) -join ', '
             $problems.Add("**``## $key``**: it only holds the template's empty bullets ($bullets). Complete them, or replace them with $($PrSectionPurpose[$name]).")
         } else {
             $problems.Add("**``## $key``**: the heading is there, but nothing is written under it (the template's guidance is a hidden comment and does not count). Please add $($PrSectionPurpose[$name]).")
+        }
+    }
+    # The template's shape on every PR, not only when a section is empty:
+    # Tests is a list of checkboxes, Limits and follow-up is plain bullets.
+    $testsKey = Find-PrSection $sections 'Tests'
+    if ($testsKey) {
+        $testsLines = @(($sections[$testsKey] -split "\r?\n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $notBox = @($testsLines | Where-Object { $_ -notmatch '^[-*+]\s*\[[ xX]\]\s+\S' })
+        if ($notBox.Count) {
+            $sample = '`' + $notBox[0].Replace('`', "'") + '`'
+            $problems.Add("**``## $testsKey``**: every line here is a checkbox, ticked or not (``- [x] <what was run and its result>``), so a reviewer sees at a glance what was done; $sample is not one.")
+        }
+    }
+    $limitsKey = Find-PrSection $sections 'Limits and follow-up'
+    if ($limitsKey) {
+        $limitsLines = @(($sections[$limitsKey] -split "\r?\n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $boxes = @($limitsLines | Where-Object { $_ -match '^[-*+]\s*\[[ xX]\]' })
+        if ($boxes.Count) {
+            $sample = '`' + $boxes[0].Replace('`', "'") + '`'
+            $problems.Add("**``## $limitsKey``**: this section lists what is left, not checks: write plain bullets (``- what is not done``) and keep the boxes in ``## Tests``; $sample is a checkbox.")
         }
     }
     # one string per problem; call it as @(Get-PrDescriptionProblems ...)

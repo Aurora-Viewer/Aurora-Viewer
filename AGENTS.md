@@ -769,8 +769,10 @@ in English and must be **readable by a human in two minutes**:
   bullets; options added with their default value.
 - **Screenshots**: demo mode images (section 12).
 - **Tests**: `check.ps1`, demo scenarios, human validation (date and what
-  was tested).
-- **Limits and follow-up**: what is not done, ⬜ lines added to TASKS.md.
+  was tested), one checkbox per check (`- [x]` once it ran, `- [ ]` while it
+  has not run); no other kind of line there.
+- **Limits and follow-up**: what is not done, ⬜ lines added to TASKS.md, in
+  plain bullets (never checkboxes: the check refuses them there).
 
 **Keep the template's headings** (`## What it is for`, `## Legacy Viewer
 origin`, `## What changes`, `## Screenshots`, `## Tests`, `## Limits and

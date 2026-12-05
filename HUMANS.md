@@ -93,7 +93,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
   template (`.github/pull_request_template.md`): the issue line, and text
-  under What it is for, Legacy Viewer origin, What changes and Tests. When
+  under What it is for, Legacy Viewer origin, What changes and Tests.
+  `## Tests` holds checkboxes only (one per check, `- [x]` once it ran, with
+  its result) and `## Limits and follow-up` plain bullets only (never
+  checkboxes). When
   one is missing, the PR description workflow posts a comment listing what
   is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
   `needs-description` label; both go away as soon as the author edits the

@@ -28,10 +28,15 @@ Closes #
 
 ## Tests
 
+<!-- One box per check, ticked (- [x]) once it ran and its result is added.
+     Every line here is a checkbox: the check in scripts/check-pr-description.ps1
+     refuses prose and plain bullets. -->
+
 - [ ] `scripts/check.ps1` green (fmt, clippy, tests)
 - [ ] Demo scenarios: <!-- AURORA_DEMO_* variables used -->
 - [ ] Validated by the human before the PR: <!-- date, what was tested, demo or grid; "not applicable" for a PR with no effect on the viewer (docs, CI, scripts) -->
 
 ## Limits and follow-up
 
-<!-- What is not done; ⬜ lines added to TASKS.md. -->
+<!-- What is not done; ⬜ lines added to TASKS.md. Plain bullets, never
+     checkboxes: the boxes belong in Tests. -->
