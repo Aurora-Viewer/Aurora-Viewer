@@ -153,6 +153,30 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
+- **Self-hosted runners**: the merge queue and `main` may run on the team's
+  own machines (labels `aurora-mini`, Windows, and `aurora-mac`, macOS),
+  never a pull request. The workflows decide it, but a pull request runs its
+  own copy of the workflow files, so each runner also refuses by itself
+  every job that is not this repository's merge queue or a push to `main`.
+  The Mac does it with a hook of its own; on Windows it is
+  `scripts/runner-job-hook.ps1`, which the runner's owner installs once:
+  1. copy the script to a folder of the machine outside the runner's
+     folder, for example `C:\actions-runner-hooks\`. Never point the runner
+     at a checkout: a job could change it;
+  2. add the line
+     `ACTIONS_RUNNER_HOOK_JOB_STARTED=C:\actions-runner-hooks\runner-job-hook.ps1`
+     to the `.env` file of the runner's folder, then restart the runner's
+     service;
+  3. check the copy from a clone of the repository:
+     `./scripts/test-runner-job-hook.ps1 -Hook C:\actions-runner-hooks\runner-job-hook.ps1`.
+     The next queue run the runner takes shows "Job let through by the
+     runner's job hook" under "Set up job". If every job then fails there,
+     the PowerShell of the runner's service refuses to run scripts: its
+     execution policy must allow them (`RemoteSigned` for the service's
+     account, or for the machine).
+
+  A new version of the script is copied again by hand. Approving an outside
+  contributor's run stays needed (above).
 - **Actions policy**: from 2026-12-02 GitHub blocks, by default, the
   workflows of a public repository that start on `pull_request_target`
   (the event that runs with the repository's rights on a PR from a fork).
