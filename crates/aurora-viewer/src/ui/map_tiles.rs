@@ -168,6 +168,22 @@ impl MapTiles {
         !self.base_url.is_empty() && self.rt.is_some()
     }
 
+    /// AURORA_DEMO_MAP=…,globe: a made-up tile, ready as if downloaded (the
+    /// offline demo has no map server).
+    pub fn insert_ready(&mut self, level: u32, x: u32, y: u32, tex: egui::TextureHandle) {
+        let now = Instant::now();
+        self.tiles.insert(
+            (level, x, y),
+            Entry {
+                tile: Tile::Ready(tex, None),
+                used: now,
+                keep: false,
+                kept: now,
+                refetch_failed: None,
+            },
+        );
+    }
+
     /// Tile texture at a level and tile corner (region units), queued for
     /// download when `load` and unknown (LLWorldMipmap::getObjectsTile).
     /// `Err(true)` = settled without an image (missing), `Err(false)` = pending.

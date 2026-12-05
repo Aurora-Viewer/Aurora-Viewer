@@ -28,7 +28,9 @@
 //! Ported from Firestorm's llworldmapview.cpp / llfloaterworldmap.cpp
 //! (originally LGPL 2.1, Linden Research, Inc.).
 
+mod globe;
 mod overlay;
+mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
 use super::minimap::{MapCamera, TRACK_COLOR, View, draw_directions, draw_self, draw_tracking, text_shadow, to_global};
@@ -107,6 +109,17 @@ pub struct WorldMapUi {
     /// The teleport history's days in the drawer: the zone of Places
     /// (`tp_history_zone`), set by the app before each frame.
     pub history_zone: crate::settings::HistoryZone,
+    /// The globe, shown in place of the flat map once zoomed out past its
+    /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
+    globe: Option<globe::Globe>,
+    globe_pending: bool,
+    /// AURORA_DEMO_MAP=globe-terminator: the globe turns to where day meets
+    /// night, once the sun is known.
+    demo_terminator: bool,
+    /// The night sky behind the globe (its texture, once baked).
+    sky: sky::Sky,
+    /// The flat map's widest zoom for the map's last size.
+    zoom_min: f32,
 }
 
 impl Default for WorldMapUi {
@@ -131,6 +144,11 @@ impl Default for WorldMapUi {
             want_folders: HashSet::new(),
             demo_style: None,
             history_zone: crate::settings::HistoryZone::default(),
+            globe: None,
+            globe_pending: false,
+            demo_terminator: false,
+            sky: Default::default(),
+            zoom_min: ZOOM_MIN,
         }
     }
 }
@@ -210,6 +228,57 @@ impl WorldMapUi {
         self.ov.demo_drawer(tab);
     }
 
+    /// AURORA_DEMO_MAP=…,globe: the map opens on the globe, with made-up
+    /// tiles (the offline demo has no map server).
+    pub fn demo_globe(&mut self, ctx: &egui::Context, tiles: &mut MapTiles, terminator: bool) {
+        self.demo_terminator = terminator;
+        for ((x, y), image) in globe::demo_tiles() {
+            let tex = ctx.load_texture(format!("demo-globe-{x}-{y}"), image, egui::TextureOptions::LINEAR);
+            tiles.insert_ready(MAP_LEVELS, x, y, tex);
+        }
+        self.globe_pending = true;
+    }
+
+    /// The zoom buttons: on the globe they size it; on the flat map at its
+    /// widest, zooming out goes on to the globe.
+    fn zoom_step(&mut self, step: f32) {
+        if let Some(g) = self.globe.as_mut() {
+            g.zoom_by(step);
+        } else if step < 0.0 && self.target_zoom <= self.zoom_min + 1e-3 {
+            self.globe_pending = true;
+        } else {
+            self.target_zoom = (self.target_zoom + step).clamp(ZOOM_MIN, ZOOM_MAX);
+            self.zoom_pivot = None;
+        }
+    }
+
+    fn can_zoom_in(&self) -> bool {
+        self.globe.is_some() || self.target_zoom < ZOOM_MAX
+    }
+
+    fn can_zoom_out(&self) -> bool {
+        self.globe.as_ref().is_none_or(|g| g.can_zoom_out())
+    }
+
+    /// Global position (meters) at the middle of the flat map.
+    fn view_center(&self, world: &World, cam: &MapCamera) -> (f64, f64) {
+        let (cx, cy) = to_global(world, cam.pos);
+        let ppm = self.zoom.exp2() as f64;
+        (cx - self.pan.x as f64 / ppm, cy + self.pan.y as f64 / ppm)
+    }
+
+    /// "Center on my position" (the overlay's button): the globe turns to
+    /// face us; the flat map pans back.
+    fn center_on_me(&mut self, world: &World) {
+        if let Some(g) = self.globe.as_mut() {
+            let (x, y) = to_global(world, world.agent.position);
+            g.turn_to(x / 256.0, y / 256.0);
+        } else {
+            self.target_pan = Vec2::ZERO;
+            self.pan_tau = PAN_TAU_CENTER;
+        }
+    }
+
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
         let (cx, cy) = to_global(world, cam.pos);
@@ -224,6 +293,11 @@ impl WorldMapUi {
     fn focus(&mut self, world: &mut World, cam: &MapCamera) {
         if let Some((x, y)) = world.map.focus_target() {
             world.map.focus_track = false;
+            // a place shown on the map is shown on the flat map, at its widest
+            if self.globe.take().is_some() {
+                self.zoom = self.zoom_min;
+                self.target_zoom = self.zoom_min;
+            }
             self.center_on(world, cam, x, y);
         }
     }
@@ -267,10 +341,27 @@ impl WorldMapUi {
             self.target_pan = Vec2::ZERO;
             self.zoom = (opts.world_scale.max(1.0) / 256.0).log2().clamp(ZOOM_MIN, ZOOM_MAX);
             self.target_zoom = self.zoom;
+            self.globe = None;
             self.ov.reopen_card();
             world.map.reload_items(false);
         }
         self.focus(world, cam);
+        if self.globe.is_some() {
+            // the region sky's sun and moon textures, as interface images
+            let b = world.sky_bodies;
+            for id in [b.sun, b.moon] {
+                if !id.is_nil() {
+                    self.wanted_images.insert(id);
+                }
+            }
+            self.sky.bodies = sky::Bodies {
+                sun: pictures.images.get(&b.sun).cloned(),
+                moon: pictures.images.get(&b.moon).cloned(),
+                sun_scale: b.sun_scale,
+                moon_scale: b.moon_scale,
+                moon_brightness: b.moon_brightness,
+            };
+        }
         let screen = ctx.content_rect();
         if self.demo_style.unwrap_or(style) == WorldMapStyle::Aurora {
             // the mockup's window: a map twice the side panel layout's
@@ -360,10 +451,30 @@ impl WorldMapUi {
             dragging: resp.dragged(),
             pin: None,
         };
+        self.zoom_min = zoom_min;
+        if std::mem::take(&mut self.globe_pending) && self.globe.is_none() {
+            // the globe takes over at the flat map's scale, facing its middle
+            let (x, y) = self.view_center(world, cam);
+            let at_flat = globe::radius_for_ppr(256.0 * zoom_min.exp2()) * 0.97;
+            let radius = if self.zoom <= zoom_min + 0.01 {
+                at_flat
+            } else {
+                // opened directly (the demo): the whole globe in view
+                rect.width().min(rect.height()) * 0.42
+            };
+            self.globe = Some(globe::Globe::facing(x / 256.0, y / 256.0, radius.min(at_flat)));
+        }
+        if self.globe.is_some() {
+            return self.globe_map(ui, p, world, tiles, cam, opts, rect, &resp, aurora, input);
+        }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 input.touched = true;
+                if scroll < 0.0 && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
+                    // zooming out past the widest flat view: the globe
+                    self.globe_pending = true;
+                }
                 self.target_zoom = (self.target_zoom + scroll / 50.0 / 3.0).clamp(zoom_min, ZOOM_MAX);
                 self.zoom_pivot = resp.hover_pos().map(|m| m - rect.center());
             }
@@ -745,6 +856,114 @@ impl WorldMapUi {
                     world.map.track_location(x, y, z, teleport);
                 }
             }
+        }
+        input
+    }
+
+    /// The map as a globe (`globe.rs`): wheel and buttons size it, a drag
+    /// turns it, a click tracks the spot and a double-click teleports as on
+    /// the flat map. Zoomed in past the flat map's widest scale, the flat
+    /// map comes back on the globe's middle.
+    #[allow(clippy::too_many_arguments)]
+    fn globe_map(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &mut World,
+        tiles: &mut MapTiles,
+        cam: &MapCamera,
+        opts: &MapSettings,
+        rect: Rect,
+        resp: &egui::Response,
+        aurora: bool,
+        mut input: MapInput,
+    ) -> MapInput {
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        let exit_radius = globe::radius_for_ppr(256.0 * self.zoom_min.exp2());
+        let Some(g) = self.globe.as_mut() else {
+            return input;
+        };
+        g.set_min_radius((rect.width().min(rect.height()) * globe::MIN_RADIUS_SHARE).min(exit_radius * 0.9));
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                input.touched = true;
+                g.zoom_by(scroll / 50.0 / 3.0);
+            }
+        }
+        if g.target_radius() > exit_radius {
+            // back to the flat map at its widest, on the globe's middle
+            let (gx, gy) = g.center_grid();
+            self.globe = None;
+            self.zoom = self.zoom_min;
+            self.target_zoom = self.zoom_min;
+            self.zoom_pivot = None;
+            self.center_on(world, cam, gx * 256.0, gy * 256.0);
+            self.pan = self.target_pan;
+            ui.ctx().request_repaint();
+            return input;
+        }
+        if resp.dragged() {
+            g.spin(resp.drag_delta());
+        }
+        if g.animate(dt) {
+            ui.ctx().request_repaint();
+        }
+        let painter = ui.painter_at(rect);
+        let c = rect.center();
+        // the region's sun and moon over our position
+        let me = to_global(world, world.agent.position);
+        let (sun, moon) = world.sky_directions;
+        let light = (sun.is_finite() && moon.is_finite() && sun.length_squared() > 1e-6)
+            .then(|| globe::Light::from_region(me.0 / 256.0, me.1 / 256.0, sun.normalize(), moon.normalize_or(-sun.normalize())));
+        if let Some(l) = light.filter(|_| std::mem::take(&mut self.demo_terminator)) {
+            // between us and the point under the sun: day and night both in view
+            let up = globe::grid_to_local(me.0 / 256.0, me.1 / 256.0);
+            let (gx, gy) = globe::local_to_grid((up + l.sun).normalize_or(up));
+            g.turn_to(gx, gy);
+        }
+        g.paint(&painter, &mut self.sky, rect, tiles, light.as_ref());
+        let near = |(at, z): (Pos2, f32)| (z > 0.0 && rect.shrink(2.0).contains(at)).then_some(at);
+
+        if let Some((hx, hy, _)) = world.map.home
+            && let Some(sp) = near(g.project(c, hx / 256.0, hy / 256.0))
+        {
+            draw_icon(&painter, "home-filled", sp, 16.0, Color32::from_rgb(255, 214, 102));
+        }
+        if let Some(sp) = near(g.project(c, me.0 / 256.0, me.1 / 256.0)) {
+            draw_self(&painter, sp, 4.5, super::colors::c(super::colors::get().map_me));
+        }
+        if let Some(t) = &world.map.track
+            && let Some(sp) = near(g.project(c, t.x / 256.0, t.y / 256.0))
+        {
+            if aurora {
+                draw_destination(&painter, sp, if t.invalid { p.muted } else { p.danger });
+            } else {
+                draw_tracking(&painter, rect, sp, TRACK_COLOR, 0.0, Some(&t.label));
+            }
+        }
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
+
+        // the region under the pointer, when the map knows it
+        if let Some(m) = resp.hover_pos().filter(|_| !resp.dragged())
+            && let Some((gx, gy)) = g.unproject(c, m)
+            && let Some((_, s)) = world.map.sim_at_global(gx * 256.0, gy * 256.0)
+        {
+            let name = if world.rlva.has("showloc") {
+                aurora_i18n::tr!("rlva-hidden-region")
+            } else {
+                &s.name
+            };
+            resp.clone().on_hover_text_at_pointer(format!("{} ({})", name, s.access_label()));
+        }
+
+        if let Some(m) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.double_clicked())
+            && let Some((gx, gy)) = g.unproject(c, m)
+        {
+            self.landmark = None;
+            let teleport = resp.double_clicked() && opts.world_double_click_tp;
+            let z = if world.god_level > 0 { 200.0 } else { world.agent.position.z };
+            world.map.track_location(gx * 256.0, gy * 256.0, z, teleport);
         }
         input
     }
