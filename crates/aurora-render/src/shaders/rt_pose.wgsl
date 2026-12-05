@@ -2,7 +2,8 @@
 // faces have their world positions only in the vertex shaders, so on the
 // frames a skeleton's bottom level is built again this pass writes them,
 // one vertex per index (unindexed triangles), placed as rt_common.wgsl's
-// `placed_matrix` places them. After rt_common.wgsl (rt_shadows.rs `source`).
+// `placed_matrix` places them, moved by its live morphs first (`live_delta`).
+// After rt_common.wgsl (rt_shadows.rs `source`).
 //
 // A thread poses a triangle, so that it can write it whole: a skeleton's
 // level is updated in place (rt_levels.rs `blas_update`), and an update
@@ -63,10 +64,11 @@ fn sound(t: mat3x3<f32>) -> mat3x3<f32> {
     return mat3x3<f32>(at, at, at);
 }
 
-// Where the vertex shaders put the vertex index `i` of `face` names.
+// Where the vertex shaders put the vertex index `i` of `face` names, its
+// live morphs included.
 fn posed_at(face: Face, i: u32) -> vec3<f32> {
     let v = face.base_vertex + index_at(i);
-    let world = placed_matrix(face.record, v) * vec4<f32>(vertex_pos(v), 1.0);
+    let world = placed_matrix(face.record, v) * vec4<f32>(vertex_pos(v) + live_delta(face.record, v), 1.0);
     return world.xyz / world.w;
 }
 

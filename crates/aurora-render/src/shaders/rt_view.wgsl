@@ -176,13 +176,27 @@ fn mesh_normal(packed: vec2<f32>) -> vec3<f32> {
 // tagging a direct-only fiber receiver. Binary16 represents 2048 exactly.
 fn direct_only_layer(code: f32) -> bool { return abs(code) > 1024.0; }
 
+// How far off its surface a ray from a pixel starts (m), and how much
+// further by metre from the eye. The least that keeps the start outside
+// the level its surface is traced in: an avatar's follows its pose to
+// rt_shadows.rs `DRIFT_LEAST` and `DRIFT_FAR` a metre, and the part of
+// the lift along the normal is cos 45° of it at least (`ray_origin`); far
+// away the depth is coarser. It was a centimetre, and 2 mm a metre, which
+// hid a pose a centimetre late; a shadow then began that far from what
+// cast it. What stood nearer a surface than the lift cast nothing on it
+// (a nose's wing on the cheek, a collar on the neck), and in a crease
+// narrower than the lift the start went through the other side, where
+// every ray is stopped by the face it leaves through: a ragged dark edge
+// (`AURORA_DEMO_LAMP_WALK=crease`).
+const LIFT_LEAST: f32 = 0.0003;
+const LIFT_FAR: f32 = 0.0015;
+
 // Where a ray from the pixel at `world` starts: off the surface along its
 // normal bent towards the eye (the depth's normal is a face's, so on curved
-// meshes, avatars most of all, the eye's side is the one surely outside),
-// by more far away, where depth is coarser.
+// meshes, avatars most of all, the eye's side is the one surely outside).
 fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let off = normalize(n + normalize(params.camera.xyz - world));
-    return world + off * (0.01 + 0.002 * dist);
+    return world + off * (LIFT_LEAST + LIFT_FAR * dist);
 }
 
 // How far along a ray from a pixel the layers lying on its surface reach

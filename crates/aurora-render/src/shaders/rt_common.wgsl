@@ -19,8 +19,8 @@
 // What the ray-traced passes share (rt_shadows.rs): the scene's tables as
 // a ray's hit reads them, the placement of a vertex as the vertex shaders
 // place it (object.wgsl `placed_model`: palette times inverse bind, blended
-// over four joints; a worn prim placed by its anchor; without the live
-// morphs), and the surface under a hit (its record, normal, texture
+// over four joints; a worn prim placed by its anchor; `live_delta` its
+// live morphs), and the surface under a hit (its record, normal, texture
 // coordinates and base colour). Prepended to each ray-traced shader.
 //
 // Group 1 is the scene, group 2 the renderer's bindless textures.
@@ -41,12 +41,14 @@ const FLAG_LEGACY_MAT: u32 = 256u;
 const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
+const FLAG_LIP_SYNC: u32 = 8192u;
 const FLAG_DOUBLE_SIDED: u32 = 2048u;
 // (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
 const PASS_BITS: u32 = 7u;
 const PASS_OPAQUE_2S: u32 = 2u;
 const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
+const LIVE_MORPH_WEIGHTS: u32 = 256u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 19u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -202,6 +204,39 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
         return palettes[flags.y] * record_model(record);
     }
     return record_model(record);
+}
+
+// How far its live morphs move vertex `v` of `record` before it is placed
+// (object.wgsl `lip_delta`'s position: the system avatar's lip sync, body
+// physics, facial expressions and hand poses, from the sparse bank of the
+// palette buffer and the skeleton's weights). A part at rest costs one read.
+fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }
+
+fn live_weight(flags: vec4<u32>, k: u32) -> f32 {
+    return palettes[flags.y + LIVE_MORPH_WEIGHTS + (k >> 4u)][(k >> 2u) & 3u][k & 3u];
+}
+
+fn live_delta(record: u32, v: u32) -> vec3<f32> {
+    let flags = record_vec(record, RECORD_FLAGS);
+    var delta = vec3<f32>(0.0);
+    if ((flags.x & FLAG_LIP_SYNC) == 0u) {
+        return delta;
+    }
+    let anim = record_vec(record, RECORD_ANIM);
+    if (v >= anim.x && v - anim.x < anim.z && live_weight(flags, anim.w) != 0.0) {
+        let head = palette_vector(anim.y + v - anim.x);
+        let first = u32(head.x);
+        // (a bound on the bank's own data: no part has more live morphs)
+        let count = min(u32(head.y), 64u);
+        for (var i = 0u; i < count; i++) {
+            let entry = palette_vector(first + 2u * i);
+            let w = live_weight(flags, u32(entry.w));
+            if (w != 0.0) {
+                delta += entry.xyz * w;
+            }
+        }
+    }
+    return delta;
 }
 
 // Whether the view draws a face of `record` from both sides: its pass, or
