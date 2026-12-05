@@ -307,6 +307,10 @@ pub struct Interactions {
     /// L$ missing for the last confirmed payment or purchase: the app opens
     /// Buy L$ for them (`take_shortfall`).
     shortfall: Option<i32>,
+    /// The owner of the object the last confirmed payment went to, until the
+    /// app sends it (`take_paid_owner`): its objects' offers that follow
+    /// are deliveries of a purchase (`world::purchases`).
+    paid_owner: Option<Uuid>,
 }
 
 pub struct Contents {
@@ -394,6 +398,10 @@ impl Interactions {
     /// The L$ a refused confirmation was missing, once.
     pub fn take_shortfall(&mut self) -> Option<i32> {
         self.shortfall.take()
+    }
+
+    pub fn take_paid_owner(&mut self) -> Option<Uuid> {
+        self.paid_owner.take()
     }
 
     pub fn on_purchase_inventory(&mut self, object: Uuid, result: &Result<Vec<TaskItem>, String>) {
@@ -583,6 +591,7 @@ impl Interactions {
                 return None;
             }
             self.last_amount = price;
+            self.paid_owner = Some(p.owner_id);
             NetCommand::PayObject {
                 handle: d.target.key.region,
                 object: d.target.object,

@@ -363,6 +363,7 @@ impl World {
         let named = self.name_giver_notice(id, im.from_agent_id, from_object);
         if !self.rlva_inventory_offer(im, id) {
             self.received_items.offer(im, id);
+            self.purchases.offer(im, id, Instant::now());
         }
         if !self.inventory_offers.auto_accept || self.rlva_inventory_offer_needs_confirmation(im) {
             return false;

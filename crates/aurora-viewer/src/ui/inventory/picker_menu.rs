@@ -147,6 +147,7 @@ pub(super) fn receive(
         }
         if changed.upload_folders {
             prefs.upload_folders = host.prefs.upload_folders;
+            prefs.purchase_folder = host.prefs.purchase_folder;
         }
         if changed.context_menus {
             prefs.context_menus.clone_from(&host.prefs.context_menus);
@@ -329,6 +330,7 @@ impl Rows {
 struct Before {
     protected: HashSet<Uuid>,
     upload_folders: [Uuid; 5],
+    purchase_folder: Uuid,
     context_menus: super::menu_layout::Preferences,
     pinned: Vec<Uuid>,
 }
@@ -338,6 +340,7 @@ impl Before {
         Self {
             protected: prefs.protected.clone(),
             upload_folders: prefs.upload_folders,
+            purchase_folder: prefs.purchase_folder,
             context_menus: prefs.context_menus.clone(),
             pinned: prefs.pinned.clone(),
         }
@@ -345,7 +348,7 @@ impl Before {
 
     fn compare(self, prefs: &InventoryPreferences, changed: &mut Changed) {
         changed.protected |= self.protected != prefs.protected;
-        changed.upload_folders |= self.upload_folders != prefs.upload_folders;
+        changed.upload_folders |= self.upload_folders != prefs.upload_folders || self.purchase_folder != prefs.purchase_folder;
         changed.context_menus |= self.context_menus != prefs.context_menus;
         changed.pinned |= self.pinned != prefs.pinned;
     }

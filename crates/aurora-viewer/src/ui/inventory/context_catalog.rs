@@ -32,6 +32,8 @@ pub(super) enum Command {
     Invoke(InvAction),
     Folder(Uuid),
     Upload(usize, Uuid),
+    /// Use as default folder for › Purchases: set, or clear when it is set.
+    Purchases(Uuid),
     Empty(Uuid),
     DefaultFolder(Vec<Uuid>),
     /// Out of the Trash, each to the folder it came from, else to the
@@ -1038,6 +1040,21 @@ fn build_mode(
                     e.checked = Some(prefs.upload_folders[slot] == id);
                 }
             }
+            // only on the folders that can hold purchases (and in the
+            // menu editor's full list)
+            if all || crate::world::purchases::holds(inv, id) {
+                c.add(
+                    "upload:purchases",
+                    &upload,
+                    "shopping-cart-filled",
+                    aurora_i18n::tr!("ui-inventory-context-purchases"),
+                    can_create,
+                    Command::Purchases(id),
+                );
+                if let Some(e) = c.entries.last_mut() {
+                    e.checked = Some(prefs.purchase_folder == id);
+                }
+            }
         }
         c.divider("image", TEXT);
         c.add(
@@ -1339,6 +1356,9 @@ pub(super) fn execute(
         // nil: from Recent, Worn or Favorites, at the top
         Command::Folder(id) => super::context::new_folder(st, actions, if id.is_nil() { inv.root } else { id }, false),
         Command::Upload(slot, id) => prefs.upload_folders[slot] = id,
+        Command::Purchases(id) => {
+            prefs.purchase_folder = if prefs.purchase_folder == id { Uuid::nil() } else { id };
+        }
         Command::Empty(id) => st.dialog = Some(EditDialog::Empty(id)),
         Command::DefaultFolder(ids) => {
             let plan = ids.iter().try_fold(Mutation::default(), |mut plan, id| {
@@ -1719,6 +1739,7 @@ mod tests {
             "attach:31",
             "replace-outfit",
             "upload:4",
+            "upload:purchases",
             "restore",
             "purge",
             "empty-trash",

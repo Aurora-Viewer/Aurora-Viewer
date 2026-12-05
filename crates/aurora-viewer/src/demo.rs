@@ -3518,6 +3518,52 @@ pub fn task_offer_delivery(command: &aurora_net::NetCommand, owner: Uuid) -> Opt
     })
 }
 
+/// What a bought object becomes in the demo: one item, in the folder the
+/// purchase named.
+pub const DEMO_PURCHASE: Uuid = Uuid::from_u128(0x0FFE_0000_0000_0000_0000_0000_0000_0004);
+
+/// The simulator's answers to a purchase (`world::purchases`): a payment to
+/// an object is answered by its owner's vendor offering a box (an object's
+/// inventory offer, kept through `task_offer_delivery`); a Buy delivers the
+/// object into the folder `ObjectBuy` names.
+pub fn purchase_reply(command: &aurora_net::NetCommand, paid_owner: Option<Uuid>, agent: Uuid) -> Vec<NetEvent> {
+    match command {
+        aurora_net::NetCommand::PayObject { .. } => paid_owner
+            .map(|owner| {
+                NetEvent::InstantMessage(aurora_net::InstantMessage {
+                    from_agent_id: owner,
+                    from_name: aurora_i18n::tr!("demo-gift-dispenser").into(),
+                    to_agent_id: agent,
+                    dialog: crate::world::notifications::im::TASK_INVENTORY_OFFERED,
+                    session_id: DEMO_TASK_OFFER,
+                    message: aurora_i18n::tr!("received-filing-demo-object").into(),
+                    offline: false,
+                    from_group: false,
+                    binary_bucket: vec![6],
+                    timestamp: 0,
+                })
+            })
+            .into_iter()
+            .collect(),
+        aurora_net::NetCommand::BuyObject { folder, .. } => vec![NetEvent::InventoryUpdated {
+            bulk: false,
+            folders: Vec::new(),
+            items: vec![aurora_net::inventory::InvItem {
+                id: DEMO_PURCHASE,
+                parent: *folder,
+                name: aurora_i18n::tr!("demo-aurora-lantern").into(),
+                asset_type: 6,
+                inv_type: 6,
+                owner: agent,
+                base_mask: 0x7fffffff,
+                owner_mask: 0x7fffffff,
+                ..Default::default()
+            }],
+        }],
+        _ => Vec::new(),
+    }
+}
+
 /// What fetching `DEMO_OFFER` by id returns: the offered object, filed by
 /// the "server" in `parent`.
 pub fn offered_item(parent: Uuid, owner: Uuid) -> aurora_net::inventory::InvItem {
