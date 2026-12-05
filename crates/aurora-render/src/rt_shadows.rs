@@ -5512,6 +5512,14 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
 
+/// The main view's light sets as rt_lights.wgsl reads them: the first two
+/// words of each (its lights are the first [`MAX_TRACED_LIGHTS`] of the
+/// list), two sets per element.
+fn traced_sets<const N: usize>(sets: &[crate::light_tiles::Mask]) -> [[u32; 4]; N] {
+    const { assert!(MAX_TRACED_LIGHTS <= 64) };
+    std::array::from_fn(|k| [sets[2 * k][0], sets[2 * k][1], sets[2 * k + 1][0], sets[2 * k + 1][1]])
+}
+
 /// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
 /// order, as many as cast traced shadows ([`traced_count`]); `places` is
 /// where each was last frame, then where it is. A projector whose shadows
@@ -5703,9 +5711,9 @@ impl RtShadows {
                 light.light_sets.forward[2],
                 light.light_sets.mode[0] as f32,
             ],
-            columns: light.light_sets.columns,
-            rows: light.light_sets.rows,
-            slices: light.light_sets.slices,
+            columns: traced_sets(&light.light_sets.columns),
+            rows: traced_sets(&light.light_sets.rows),
+            slices: traced_sets(&light.light_sets.slices),
             tuning: {
                 // (y: unused)
                 [tuning.lamp_softness.max(0.0), 0.0, LampQuality::of(tuning).reuse as f32, 0.0]
@@ -6658,6 +6666,18 @@ fn row_major(m: &[[f32; 4]; 4]) -> [f32; 12] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The traced lamps read the first 64 lights of each set, two sets per
+    /// element; lights past 64 are not theirs.
+    #[test]
+    fn traced_sets_keep_the_first_64_lights_two_per_element() {
+        let mut sets = [[0u32; crate::light_tiles::WORDS]; 4];
+        sets[2][1] = 1 << 1; // light 33 in set 2
+        sets[3][0] = 1; // light 0 in set 3
+        sets[3][2] = u32::MAX; // lights 64 to 95: beyond the traced ones
+        let packed: [[u32; 4]; 2] = traced_sets(&sets);
+        assert_eq!(packed, [[0; 4], [0, 1 << 1, 1, 0]]);
+    }
 
     /// Ray Reconstruction, unforced, takes no traced pass without its own
     /// à-trous filter: the lights' (the sun's soft shadow's) unfiltered

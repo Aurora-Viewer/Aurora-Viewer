@@ -1944,10 +1944,9 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 256 the renderer holds, the Legacy
+    /// Viewer's default (its slider goes to 8192): every value from 256 up
+    /// draws the same lights there. 8 in Potato, as the Legacy Viewer's Low.
     pub local_light_count: u32,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
@@ -2383,7 +2382,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 49;
+const SETTINGS_VERSION: u32 = 50;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4076,6 +4075,11 @@ impl Settings {
             // the one interface scale became two: the bars start where the
             // windows are, so nothing moves until one of them is changed
             self.bar_scale = self.ui_scale;
+        }
+        if self.settings_version < 50 && self.local_light_count == 64 {
+            // the renderer held 64 lights, so 64 was "all of them": the list
+            // now holds 256, and a file still at the former top takes it
+            self.local_light_count = crate::scene::lights::MAX_LIGHTS as u32;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -6419,6 +6423,22 @@ mod tests {
         let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
         assert!(reloaded.water_effects.enabled, "a choice made after the update stays");
         assert!(reloaded.colored_sky_ambient, "a choice made after the update stays");
+    }
+
+    /// 64 was every light the renderer held: a file still there takes the
+    /// 256 it holds now; a lower count chosen by hand stays.
+    #[test]
+    fn nearby_lights_at_the_former_top_take_the_new_one() {
+        let load = |version: u32, count: u32| {
+            let file = serde_json::json!({ "settings_version": version, "local_light_count": count });
+            serde_json::from_value::<Settings>(file)
+                .expect("load settings")
+                .sanitized()
+                .local_light_count
+        };
+        assert_eq!(load(49, 64), crate::scene::lights::MAX_LIGHTS as u32);
+        assert_eq!(load(49, 20), 20);
+        assert_eq!(load(SETTINGS_VERSION, 64), 64, "a 64 chosen after the update stays");
     }
 
     #[test]
