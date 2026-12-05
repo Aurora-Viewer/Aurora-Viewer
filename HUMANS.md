@@ -667,3 +667,10 @@ as `aurora.previous.log`. Demo sessions have their own logs
   owned path stops before the merge and tells you that it waits; you ask
   another `founders` member to read the diff and approve it on GitHub. When a
   path should have a second reader, add it to the file in a PR.
+- **Weekly security triage.** The `Security` workflow checks the dependencies
+  with `cargo-deny` (the accepted risks and the date each is due are in
+  `deny.toml`), `CodeQL` scans the code and the workflows, and a
+  `Certificates` workflow checks the shipped certificate bundle every week.
+  Take fifteen minutes a week (or ask an agent to) for their runs, the
+  Security tab's code-scanning alerts and the Dependabot pull requests.
+  Secret scanning and push protection are on (Settings › Code security).
