@@ -372,12 +372,25 @@ struct PostU {
     /// A cut-out photo (cutout.rs): 1 the snapshot, 2 the live view over
     /// its checkerboard, 3 the live view over `cutout_key`.
     cutout: f32,
-    _pad: f32,
+    /// One step of a color channel of the target ([`dither_step`]).
+    dither: f32,
     /// The part of the photo the frame draws ([`photo_part`]).
     photo_part: [f32; 4],
     /// The key color of a cut-out live view (`FrameParams::cutout_key`),
     /// linear RGB.
     cutout_key: [f32; 4],
+}
+
+/// One step of a color channel of `format`, for the noise the post pass
+/// adds before the target rounds its color (post.wgsl `dithered`): 0 for a
+/// format with no steps to hide (floats) or one this does not know.
+fn dither_step(format: wgpu::TextureFormat) -> f32 {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb => 1.0 / 255.0,
+        F::Rgb10a2Unorm => 1.0 / 1023.0,
+        _ => 0.0,
+    }
 }
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
@@ -5462,9 +5475,14 @@ impl Backend {
             tex_entry(36, wgpu::TextureSampleType::Uint),
             // GTAO's screen-space indirect light (gtao.rs)
             float_tex(14),
-            // how open each place is, from the traced probes (rt_gi.wgsl
-            // `cs_gi_sky`, common.wgsl `screen_open`)
+            // what the shading reads of the translucent layer before each
+            // traced pixel (rt_gi.wgsl `sky_layer_store`, common.wgsl
+            // `sky_at_layer`); in the reflection passes, how open the place
+            // they are drawn from is (`gi_points`)
             float_tex(32),
+            // what each pixel's reflection sees of the place (rt_gi.wgsl
+            // `cs_gi_filter`, common.wgsl `screen_open`)
+            float_tex(38),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -8384,6 +8402,13 @@ impl Backend {
                         binding: 36,
                         resource: wgpu::BindingResource::TextureView(t.rt.as_ref().map_or(milky_way, |r| &r.layer.direct)),
                     },
+                    // what each pixel's reflection sees of the place (rt_gi.wgsl
+                    // `cs_gi_filter`, common.wgsl `screen_open`; main view
+                    // only: any texture elsewhere, never read)
+                    wgpu::BindGroupEntry {
+                        binding: 38,
+                        resource: wgpu::BindingResource::TextureView(t.rt.as_ref().and_then(|r| r.gi.as_ref()).map_or(open, |g| &g.open)),
+                    },
                     // the fog volume (main view only: the others take the
                     // height fog, `fog_look[2].w`)
                     wgpu::BindGroupEntry {
@@ -8561,7 +8586,8 @@ impl Backend {
                 .map(|g| &g.result)
                 .or(t.gtao.as_ref().and_then(|g| g.indirect.as_ref()).map(|i| &i.result))
                 .unwrap_or(&dummies.black);
-        // how open each place is (rt_gi.wgsl `cs_gi_sky`; white: open)
+        // what the shading reads of the translucent layer before each traced
+        // pixel (rt_gi.wgsl `sky_layer_store`; white: no layer)
         let open =
             t.rt.as_ref()
                 .and_then(|r| r.gi.as_ref())
@@ -12896,6 +12922,8 @@ impl Backend {
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
         let mut depth_jitter = glam::Vec2::ZERO;
+        // what the jitter moves the clip positions by
+        let mut clip_jitter = glam::Vec2::ZERO;
         let fu: &FrameParams = if let Some(taa) = &self.taa {
             // FSR's own number of phases (ffxFsr3UpscalerGetJitterOffset)
             let period = match &taa.fsr {
@@ -12913,6 +12941,7 @@ impl Backend {
                 halton(i, 2) * self.config.width as f32 / world_size.0 as f32,
                 -halton(i, 3) * self.config.height as f32 / world_size.1 as f32,
             );
+            clip_jitter = glam::Vec2::new(jx, jy);
             let mut j = f.clone();
             j.proj = Mat4::from_translation(Vec3::new(jx, jy, 0.0)) * f.proj;
             jittered = j;
@@ -13415,6 +13444,7 @@ impl Backend {
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
         let main_vp = Mat4::from_cols_array_2d(&main.view_proj);
         // (asked in window pixels: a photo frame answers none of them)
@@ -13731,7 +13761,21 @@ impl Backend {
                 (true, false, None) => 2.0,
                 (true, false, Some(_)) => 3.0,
             },
-            _pad: 0.0,
+            dither: {
+                // AURORA_DITHER=0: the image as the target rounds it, to
+                // compare the bands
+                static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *OFF.get_or_init(|| std::env::var("AURORA_DITHER").is_ok_and(|v| v.trim() == "0")) {
+                    0.0
+                } else {
+                    // (SMAA's image is 8 bits whatever the surface's)
+                    dither_step(if self.smaa_targets.is_some() {
+                        Smaa::LDR
+                    } else {
+                        self.config.format
+                    })
+                }
+            },
             photo_part: photo_part(f.photo_tile),
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
         };
@@ -15112,7 +15156,9 @@ impl Backend {
             let light = crate::rt_shadows::TraceLight {
                 light_sets: traced_light_sets,
                 clip_from_world: rt_clip_from_world,
+                unjittered: unjittered_vp,
                 camera: fu_camera,
+                jitter: clip_jitter,
                 sun_dir: f.sun_dir,
                 sun_up: traced_light_up(f.sun_dir),
                 sun_color: fu_sun_color,
@@ -15120,6 +15166,8 @@ impl Backend {
                 sky_horizon: fu_sky[1],
                 ground_color: fu_sky[2],
                 pbr_occlusion: pbr_occlusion_now(),
+                sky_rows: fu_sky_rows,
+                indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -15176,6 +15224,9 @@ impl Backend {
                         gi_points,
                     );
                 }
+            }
+            if !rt_still {
+                rt.encode_noise(&self.device, &self.queue, &mut encoder, t, &self.dummies.black);
             }
         }
         mark(&mut encoder, MARK_CONTACT_END);
@@ -16162,7 +16213,9 @@ impl Backend {
                     let light = crate::rt_shadows::TraceLight {
                         light_sets: traced_light_sets,
                         clip_from_world: rt_clip_from_world,
+                        unjittered: unjittered_vp,
                         camera: fu_camera,
+                        jitter: clip_jitter,
                         sun_dir: f.sun_dir,
                         sun_up: traced_light_up(f.sun_dir),
                         sun_color: fu_sun_color,
@@ -16170,6 +16223,8 @@ impl Backend {
                         sky_horizon: fu_sky[1],
                         ground_color: fu_sky[2],
                         pbr_occlusion: pbr_occlusion_now(),
+                        sky_rows: fu_sky_rows,
+                        indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                     };
                     rt.encode_reflections(
                         &self.device,
@@ -18659,6 +18714,116 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// post.wgsl `post_noise`.
+    fn post_noise(x: f32, y: f32) -> f32 {
+        (52.982_918_f32 * (x * 0.067_110_56 + y * 0.005_837_15).fract()).fract()
+    }
+
+    /// post.wgsl `triangular`.
+    fn triangular(u: f32) -> f32 {
+        let r = 2.0 * u - 1.0;
+        r.signum() * (1.0 - (1.0 - r.abs()).max(0.0).sqrt())
+    }
+
+    /// post.wgsl `dithered`'s noise for the pixel at (x, y), a channel each.
+    fn dither_noise(x: f32, y: f32) -> [f32; 3] {
+        [
+            triangular(post_noise(x, y)),
+            triangular(post_noise(y, x)),
+            triangular(post_noise(x + y, x - y)),
+        ]
+    }
+
+    /// post.wgsl `dithered`, one channel.
+    fn dithered(c: f32, noise: f32, step: f32) -> f32 {
+        let room = (c.min(1.0 - c) / step).clamp(0.0, 1.0);
+        (c + noise * step * room).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn the_dither_keeps_a_level_between_two_steps_and_leaves_black_and_white_exact() {
+        let step = dither_step(wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(step, 1.0 / 255.0);
+        assert_eq!(dither_step(wgpu::TextureFormat::Rgb10a2Unorm), 1.0 / 1023.0);
+        // a float target has no steps to hide
+        assert_eq!(dither_step(wgpu::TextureFormat::Rgba16Float), 0.0);
+        // what an 8-bit target keeps of a level over a patch of 256 x 256
+        // pixels (pixel centres, as the shader's `clip.xy`), in a channel:
+        // its mean, its least and most, and how far from the level (rms)
+        let kept = |level: f32, channel: Option<usize>| -> (f32, f32, f32, f32) {
+            let (mut sum, mut square, mut least, mut most) = (0.0f64, 0.0f64, f32::MAX, f32::MIN);
+            for y in 0..256 {
+                for x in 0..256 {
+                    let noise = dither_noise(x as f32 + 0.5, y as f32 + 0.5);
+                    let c = channel.map_or(level, |ch| dithered(level, noise[ch], step));
+                    let q = (c * 255.0).round();
+                    sum += f64::from(q);
+                    square += f64::from(q - level * 255.0).powi(2);
+                    least = least.min(q);
+                    most = most.max(q);
+                }
+            }
+            ((sum / 65536.0) as f32, least, most, (square / 65536.0).sqrt() as f32)
+        };
+        // levels between two steps (the shade's floor of the report: about
+        // 46 of 255) come out as their own mean, where rounding alone gives
+        // the nearest step: the bands
+        for level in [46.0f32, 46.1, 46.25, 46.5, 46.75, 8.3, 200.6] {
+            for channel in 0..3 {
+                let (mean, least, most, rms) = kept(level / 255.0, Some(channel));
+                assert!((mean - level).abs() < 0.03, "level {level}, channel {channel}: mean {mean}");
+                // never further than the two steps around the noise's reach
+                assert!(
+                    least >= level.floor() - 1.0 && most <= level.ceil() + 1.0,
+                    "level {level}, channel {channel}: {least} to {most}"
+                );
+                // the same grain on a level the target holds as between
+                // two: half a step, a triangular noise's (an even one of
+                // half a step each way leaves 0.12 at 46 and 0.5 at 46.5:
+                // bands of grain along a gradient)
+                assert!((rms - 0.5).abs() < 0.02, "level {level}, channel {channel}: rms {rms}");
+            }
+        }
+        let (mean, ..) = kept(46.25 / 255.0, None);
+        assert_eq!(mean, 46.0);
+        // black and white stay exact, everywhere
+        for channel in 0..3 {
+            assert_eq!(kept(0.0, Some(channel)), (0.0, 0.0, 0.0, 0.0));
+            assert_eq!(kept(1.0, Some(channel)), (255.0, 255.0, 255.0, 0.0));
+        }
+        // the three channels' noises owe each other nothing: over the
+        // patch, no two go together (a pattern moved over itself, as the
+        // channels' were, gave -0.47)
+        const PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+        let mut products = [0.0f64; 3];
+        let mut squares = [0.0f64; 3];
+        for y in 0..256 {
+            for x in 0..256 {
+                let n = dither_noise(x as f32 + 0.5, y as f32 + 0.5).map(f64::from);
+                for channel in 0..3 {
+                    squares[channel] += n[channel] * n[channel];
+                }
+                for (pair, (a, b)) in PAIRS.into_iter().enumerate() {
+                    products[pair] += n[a] * n[b];
+                }
+            }
+        }
+        for (pair, (a, b)) in PAIRS.into_iter().enumerate() {
+            let together = products[pair] / (squares[a] * squares[b]).sqrt();
+            assert!(together.abs() < 0.03, "channels {a} and {b}: {together}");
+        }
+        // and the shader's noise is this one
+        let post = include_str!("shaders/post.wgsl");
+        for line in [
+            "triangular(post_noise(at)),",
+            "triangular(post_noise(at.yx)),",
+            "triangular(post_noise(vec2<f32>(at.x + at.y, at.x - at.y))),",
+            "return sign(r) * (1.0 - sqrt(max(1.0 - abs(r), 0.0)));",
+        ] {
+            assert!(post.contains(line), "{line}");
+        }
+    }
 
     #[test]
     fn reflex_alone_logs_once_at_the_first_real_frame_and_each_600th() {

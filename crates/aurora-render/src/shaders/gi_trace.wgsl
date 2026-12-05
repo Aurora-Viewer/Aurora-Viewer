@@ -4,13 +4,19 @@
 // per ray of the frame's update list: from the probe, nearest hit among the
 // scene's and the posed faces (SOLID: the glass is not seen yet), and what
 // it sends back towards the probe, shaded as the indirect light shades the
-// hits its view does not see (rt_gi.wgsl, rt_light.wgsl `hit_light`): the
-// sun and the lamps with their shadow rays, the face's emission, and for
-// its ambient the volume itself as last updated, so that the light bounces
-// once more at each update (the paper's infinite bounces, with a loss at
-// each: GI_ENERGY), the sky's hemisphere where the volume has no light
-// yet. A miss brings the sky's hemisphere along the ray (w GI_MISS); a hit
-// on a face's back side (the probe is in a wall or a closed object) brings
+// hits its view does not see (rt_gi.wgsl, gi_hit.wgsl `gi_hit_radiance`):
+// the sun and the lamps with their shadow rays, the face's emission, the
+// sky's ambient by the share of the sky the volume sees there, and the
+// volume's own light as last updated, so that the light bounces once more
+// at each update (the paper's infinite bounces, with a loss at each:
+// GI_ENERGY). A miss brings no light and is counted as sky (w GI_MISS): the
+// volume's light is what the faces bounce, and the sky's own light is the
+// lighting model's, by the share of the rays that met nothing (gi_hit.wgsl
+// `gi_bounced`, gi_sample.wgsl `gi_sky_share`). With the sky's hemisphere
+// along its missed rays, the bounced light had to be the volume's less an
+// estimate of the sky's part, a small difference of two large numbers on a
+// classic sky: half the light a shaded wall takes from the ground went
+// missing. A hit on a face's back side (the probe is in a wall or a closed object) brings
 // nothing, its w minus a fifth of its distance, so that the visibility
 // test hides that probe from what lies beyond the wall and the relocation
 // moves it out (gi_update.wgsl `cs_settle`). The update's fixed rays only
@@ -100,7 +106,7 @@ fn gi_trace_ray(id: vec3<u32>) {
         }
     }
     if (t < 0.0) {
-        gi_rays[id.x] = vec4<f32>(hemisphere(trace.lit, dir), GI_MISS);
+        gi_rays[id.x] = vec4<f32>(0.0, 0.0, 0.0, GI_MISS);
         return;
     }
     let s = surface_at(record, primitive, bary, dir);
@@ -117,9 +123,7 @@ fn gi_trace_ray(id: vec3<u32>) {
     let hit = origin + dir * t;
     let lamps = Lamps(u32(trace.lamps.x), trace.lamps.y > 0.5, random2(vec2<u32>(id.x, 7u), trace.frame.x).x);
     let base = min(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, vec3<f32>(GI_ALBEDO_MAX));
-    let g = gi_irradiance(hit, s.normal, -dir * t);
-    let ambient = mix(hemisphere(trace.lit, s.normal), g.rgb * GI_ENERGY, g.a);
-    let light = base * hit_light(trace.lit, s, hit, 0.01 + 0.002 * t, reach, posed, lamps, ambient) + emissive_color(s.record);
+    let light = gi_hit_radiance(trace.lit, s, hit, dir * t, base, GI_ENERGY, 0.01 + 0.002 * t, reach, posed, lamps);
     let bounded = min(light, vec3<f32>(1.0e4));
     let capped = bounded * min(1.0, GI_RAY_MAX / max(dot(bounded, LUMA), 1e-6));
     gi_rays[id.x] = vec4<f32>(capped, t);
