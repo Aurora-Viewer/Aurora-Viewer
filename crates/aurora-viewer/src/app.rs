@@ -6051,6 +6051,7 @@ impl App {
             // @alwaysrun does not touch it.
             if self.temp_run.is_none()
                 && !self.world.rlva.has("temprun")
+                && self.settings.double_tap_run
                 && let Some((last, at)) = self.last_tap
                 && last == group
                 && at.elapsed().as_secs_f32() < NUDGE_TIME
