@@ -270,6 +270,76 @@ pub struct Faces {
     /// crossing, a teleport): every place the frames before it knew is
     /// elsewhere now (the probes of the global illumination start again).
     pub rebased: u64,
+    /// Where the see-through rigged layers of each skeleton take the
+    /// place's indirect light ([`fiber_places`]): none, or [`FIBER_SLOTS`].
+    pub fibers: Vec<[f32; 4]>,
+}
+
+/// Slots of the table of the places the see-through rigged layers take the
+/// indirect light at ([`fiber_places`]; rt_gi.wgsl and common.wgsl
+/// `FIBER_SLOTS`): a skeleton each, in its own ([`fiber_slot`]) or one of
+/// the next few when another skeleton has it.
+pub(crate) const FIBER_SLOTS: usize = 64;
+const FIBER_PROBES: usize = 4;
+/// Rows the table takes under the layers' light in its image (`GiTargets`'
+/// `shading_sky`): a slot's skeleton, then the light along the six axes,
+/// then how open the place is along each.
+pub(crate) const FIBER_ROWS: u32 = 13;
+/// How far above its skeleton's origin an avatar's place is taken (m):
+/// about its chest, clear of the floor it stands or sits on.
+const FIBER_LIFT: f32 = 0.5;
+/// The palette entries the table can name: 22 bits, in two 16-bit floats.
+const FIBER_BASES: u32 = 1 << 22;
+
+/// The first slot of the skeleton whose palette starts at `base` (common.wgsl
+/// `read_fiber_place`).
+fn fiber_slot(base: u32) -> usize {
+    (base.wrapping_mul(0x9E37_79B1) >> 26) as usize
+}
+
+/// Where the see-through rigged layers of each skinned skeleton (strands of
+/// hair, lashes, a gloss on the lips: object.wgsl `screen_gi_weight`) take
+/// the place's indirect light, which rt_gi.wgsl `fiber_place` reads from
+/// the probes there: xyz the place, about the skeleton's chest, w its
+/// palette's first entry plus one (0: no skeleton). The screen's indirect
+/// light describes one surface a pixel, which overlapping strands are not:
+/// they took the whole sky's ambient wherever they stood, and glowed in a
+/// dark room (#5729). One place a skeleton: the probes stand a metre and a
+/// half apart, and every strand of a hair then takes the same light. The
+/// nearest to the eye first; one whose slots are all taken is left out, and
+/// its layers are lit as before.
+fn fiber_places(skeletons: &BTreeMap<u32, Skeleton>, palettes: &[[[f32; 4]; 4]], camera: glam::Vec3) -> Vec<[f32; 4]> {
+    let places = skeletons.iter().filter(|(_, s)| s.first & flags::SKINNED != 0).map(|(&key, s)| {
+        let up = s
+            .anchor(key, palettes)
+            .map_or(glam::Vec3::Z, |m| m.z_axis.truncate().normalize_or(glam::Vec3::Z));
+        (key, s.origin(key, palettes) + up * FIBER_LIFT)
+    });
+    fiber_table(places, camera)
+}
+
+/// [`fiber_places`]' table, of each skeleton's palette entry and place:
+/// none without a skeleton, or [`FIBER_SLOTS`] slots.
+fn fiber_table(places: impl Iterator<Item = (u32, glam::Vec3)>, camera: glam::Vec3) -> Vec<[f32; 4]> {
+    let mut near: Vec<(f32, u32, glam::Vec3)> = places
+        .filter(|(key, at)| *key < FIBER_BASES && at.is_finite())
+        .map(|(key, at)| (at.distance_squared(camera), key, at))
+        .collect();
+    if near.is_empty() {
+        return Vec::new();
+    }
+    near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut table = vec![[0.0; 4]; FIBER_SLOTS];
+    for (_, key, at) in near {
+        let first = fiber_slot(key);
+        let free = (0..FIBER_PROBES)
+            .map(|k| (first + k) % FIBER_SLOTS)
+            .find(|&slot| table[slot][3] == 0.0);
+        if let Some(slot) = free {
+            table[slot] = [at.x, at.y, at.z, (key + 1) as f32];
+        }
+    }
+    table
 }
 
 /// Posed triangles built again in one frame besides the nearest avatar's,
@@ -1696,6 +1766,7 @@ pub(crate) fn gather(
         }
     }
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, &mut tracker.skeletons, out);
+    out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
     out.spent = tracker.spent;
@@ -2387,7 +2458,9 @@ pub(crate) struct GiTargets {
     /// What the shading reads of the translucent layer before each traced
     /// pixel: its distance, what it sees of the sky and what its reflection
     /// sees of the place, and under them the light bounced onto it (rt_gi.wgsl
-    /// `sky_layer_store`).
+    /// `sky_layer_store`); then, in [`FIBER_ROWS`] more rows, the light of
+    /// the place each skeleton's see-through rigged layers take (rt_gi.wgsl
+    /// `fiber_place`, [`fiber_places`]).
     pub shading_sky: wgpu::TextureView,
     /// How open the places the reflection passes are drawn from are, 2 x 1
     /// (rt_gi.wgsl `gi_points`), read by those passes (common.wgsl
@@ -2536,6 +2609,7 @@ struct GiU {
     grid: [f32; 4],
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
+    fibers: [[f32; 4]; FIBER_SLOTS],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -2995,6 +3069,9 @@ pub(crate) struct RtShadows {
     /// The most skeletons left waiting in a frame, and the farthest one's
     /// level stood behind it, since the last log line.
     left_waiting: (u32, f32),
+    /// The frame's places for the see-through rigged layers
+    /// ([`Faces::fibers`]), for the indirect light's pass.
+    fibers: Vec<[f32; 4]>,
     /// The still faces by size, for the log: how many have up to 64, 256,
     /// 1024 and 4096 triangles or more, and their triangles.
     still_sizes: [(u32, u64); 5],
@@ -3297,6 +3374,7 @@ impl RtShadows {
             scene_instances: 0,
             scene_builds: 0,
             left_waiting: (0, 0.0),
+            fibers: Vec::new(),
             still_sizes: [(0, 0); 5],
             why: [0; 10],
             spent: [0; 3],
@@ -3907,7 +3985,7 @@ impl Targets {
                     view("rt gi sky history", half, GI_SKY_KEPT_FORMAT),
                     view("rt gi sky history", half, GI_SKY_KEPT_FORMAT),
                 ],
-                shading_sky: view("rt gi surface lighting", (half.0, 2 * half.1), GI_FORMAT),
+                shading_sky: view("rt gi surface lighting", (half.0, 2 * half.1 + FIBER_ROWS), GI_FORMAT),
                 points: view("rt gi points", (2, 1), GI_FORMAT),
                 result: view("rt gi", size, GI_FORMAT),
             }
@@ -4156,6 +4234,7 @@ impl RtShadows {
         self.frame += 1;
         let frame = self.frame;
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
+        self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
             if let Some((ms, frames)) = timer.harvest() {
                 let st = &self.stats;
@@ -6302,6 +6381,10 @@ impl RtShadows {
             1.0 / history_frames,
             valid,
         );
+        let mut fibers = [[0.0; 4]; FIBER_SLOTS];
+        if self.fibers.len() == FIBER_SLOTS {
+            fibers.copy_from_slice(&self.fibers);
+        }
         let u = GiU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
@@ -6356,6 +6439,7 @@ impl RtShadows {
                 .extend(0.0)
                 .extend(0.0)
                 .to_array(),
+            fibers,
         };
         put(device, queue, encoder, &g.buffer, bytemuck::bytes_of(&u), round);
         // the probes first: the hits of this frame's rays read their light
@@ -9133,6 +9217,89 @@ mod tests {
         };
         let kept = LampQuality::of(asked);
         assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
+    }
+
+    /// The table of the places the see-through rigged layers take their
+    /// light at is laid out as rt_gi.wgsl writes it and common.wgsl reads
+    /// it: the same slots, rows and first slot of a skeleton, and a
+    /// palette entry that comes back whole from two 16-bit floats.
+    #[test]
+    fn rt_shadows_the_fiber_table_is_the_shaders() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        let common = include_str!("shaders/common.wgsl");
+        let slots = format!("const FIBER_SLOTS: u32 = {FIBER_SLOTS}u;");
+        assert!(gi.contains(&slots) && common.contains(&slots));
+        assert!(common.contains(&format!("const FIBER_PROBES: u32 = {FIBER_PROBES}u;")));
+        assert!(common.contains(&format!("const FIBER_ROWS: i32 = {FIBER_ROWS};")));
+        assert!(gi.contains("fibers: array<vec4<f32>, FIBER_SLOTS>,"));
+        // the rows: under the two images of the layers' light, the first
+        // a slot's skeleton, the six after its axes
+        assert!(gi.contains("let at = vec2<i32>(i32(slot), 2 * i32(params.half.y));"));
+        assert!(gi.contains("at + vec2<i32>(0, 1 + i32(a))"));
+        assert!(gi.contains("at + vec2<i32>(0, 7 + i32(a))"));
+        assert!(gi.contains("if (id.y < 6u && id.x < FIBER_SLOTS) {"));
+        assert!(common.contains("top + 6 + rows.x"));
+        assert!(common.contains("let top = size.y - FIBER_ROWS;"));
+        assert!(common.contains("- vec2<i32>(0, FIBER_ROWS)) / vec2<i32>(1, 2);"));
+        assert_eq!(FIBER_ROWS, 1 + 6 + 6);
+        // a skeleton's first slot
+        assert!(common.contains("let first = (base * 0x9E3779B1u) >> 26u;"));
+        assert_eq!(1usize << (32 - 26), FIBER_SLOTS);
+        assert!((0..100_000).all(|base| fiber_slot(base) < FIBER_SLOTS));
+        // its palette entry, in two numbers a 16-bit float holds whole
+        assert!(gi.contains("vec4<f32>(f32(base & 2047u), f32(base >> 11u), 0.0, 1.0)"));
+        assert!(common.contains("u32(head.r) + (u32(head.g) << 11u) != base"));
+        assert_eq!((FIBER_BASES - 1) >> 11, 2047);
+        // (the palette entry plus one is whole in the constants' float)
+        const { assert!(FIBER_BASES < 1 << 24) };
+    }
+
+    /// Each skeleton has a slot the shader finds: its own or one of the
+    /// next few, the nearest to the eye served first, and one whose slots
+    /// are all taken is left out.
+    #[test]
+    fn rt_shadows_each_skeleton_s_place_is_where_the_shader_looks_for_it() {
+        // what common.wgsl `read_fiber_place` finds for a palette entry
+        let found = |table: &[[f32; 4]], base: u32| {
+            (0..FIBER_PROBES)
+                .map(|k| table[(fiber_slot(base) + k) % FIBER_SLOTS])
+                .take_while(|slot| slot[3] > 0.0)
+                .find(|slot| slot[3] as u32 - 1 == base)
+                .map(|slot| glam::Vec3::new(slot[0], slot[1], slot[2]))
+        };
+        let eye = glam::Vec3::new(100.0, 100.0, 25.0);
+        assert!(fiber_table(std::iter::empty(), eye).is_empty());
+        // a crowd, each palette a skeleton's stride after the last
+        let stride = crate::types::PALETTE_STRIDE;
+        let crowd: Vec<(u32, glam::Vec3)> = (0..40)
+            .map(|k| (1 + k * stride, eye + glam::Vec3::new(k as f32, 0.0, 0.0)))
+            .collect();
+        let table = fiber_table(crowd.iter().copied(), eye);
+        assert_eq!(table.len(), FIBER_SLOTS);
+        for &(base, at) in &crowd {
+            assert_eq!(found(&table, base), Some(at), "{base}");
+        }
+        assert_eq!(found(&table, 1 + 40 * stride), None);
+        // skeletons that share a first slot: the nearest ones keep it and
+        // the next few, the farthest is left out, whatever their order
+        let first = fiber_slot(7);
+        let same: Vec<u32> = (0..FIBER_BASES)
+            .filter(|&base| fiber_slot(base) == first)
+            .take(FIBER_PROBES + 1)
+            .collect();
+        let places: Vec<(u32, glam::Vec3)> = same
+            .iter()
+            .enumerate()
+            .map(|(k, &base)| (base, eye + glam::Vec3::new(0.0, (FIBER_PROBES + 1 - k) as f32, 0.0)))
+            .collect();
+        let table = fiber_table(places.iter().copied(), eye);
+        assert_eq!(found(&table, same[0]), None);
+        for &(base, at) in &places[1..] {
+            assert_eq!(found(&table, base), Some(at), "{base}");
+        }
+        // a palette entry the table cannot name, a place that is no number
+        let odd = [(FIBER_BASES, eye), (5, glam::Vec3::NAN)];
+        assert!(fiber_table(odd.into_iter(), eye).is_empty());
     }
 
     /// The share's history keeps, with its frames, the frames left to the
