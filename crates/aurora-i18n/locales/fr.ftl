@@ -11126,6 +11126,7 @@ contents-copy-move-more = { $count ->
    *[other] …et { $count } autres éléments
     }
 contents-copy-requested = Copie du contenu dans « { $folder } » demandée.
+contents-copy-delivering = Copie du contenu… { $received } / { $count } reçus
 contents-copy-folder-timeout = La création du dossier « { $folder } » n’a pas été confirmée en 60 secondes. Aucun contenu n’a été transféré.
 contents-copy-complete = { $count ->
     [one] Contenu copié dans « { $folder } » : { $count } élément reçu.
