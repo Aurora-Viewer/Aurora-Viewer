@@ -67,6 +67,10 @@ pub fn set_all(s: &mut Settings, look: Look) {
     s.classic_controls = !aurora;
     s.classic_restart_alert = !aurora;
     s.classic_chat_lines = !aurora;
+    // Preferences › Chat's usernames: Firestorm's chat headers name them
+    // (FSChatHistoryHeader, fschathistory.cpp), the Aurora look leaves the
+    // display name alone (the human's decision of 2026-12-03)
+    s.chat_show_usernames = !aurora;
     s.classic_rez_effect = !aurora;
     s.classic_hover_tips = !aurora;
     if !aurora {
@@ -585,6 +589,15 @@ mod tests {
         assert!(s.volumetric_clouds, "nor off by the Legacy one");
         set_all(&mut s, Look::Aurora);
         assert!(s.volumetric_clouds);
+    }
+
+    #[test]
+    fn the_looks_set_the_chat_usernames() {
+        let mut s = Settings::default();
+        set_all(&mut s, Look::Legacy);
+        assert!(s.chat_show_usernames, "Firestorm's chat headers name the username");
+        set_all(&mut s, Look::Aurora);
+        assert!(!s.chat_show_usernames, "the Aurora look shows the display name alone");
     }
 
     #[test]

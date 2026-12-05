@@ -475,7 +475,7 @@ async fn get_with(
             return Err(failure);
         }
         let wait = retry_after(&response);
-        let body = match tokio::time::timeout(timeout, response.bytes()).await {
+        let body = match tokio::time::timeout(timeout, crate::http_body::read(response, crate::http_body::INVENTORY_REPLY)).await {
             Err(_) => {
                 if let Some(t) = timed {
                     t.finish(status, 0, false);
@@ -495,8 +495,13 @@ async fn get_with(
                 if let Some(state) = state {
                     state.sending(None);
                 }
+                // a reply over the limit says the same again: no retry
+                if matches!(error, crate::http_body::BodyError::TooLarge) {
+                    log::warn!("AIS inventory reply over {} bytes refused", crate::http_body::INVENTORY_REPLY);
+                    return Err(FetchError::new(FetchFailure::Fatal, Some(status)));
+                }
                 if attempt <= retries {
-                    log::debug!("AIS inventory reply failed ({}); retry {attempt}", error.without_url());
+                    log::debug!("AIS inventory reply failed ({error}); retry {attempt}");
                     tokio::time::sleep(retry_backoff(attempt, wait)).await;
                     continue;
                 }

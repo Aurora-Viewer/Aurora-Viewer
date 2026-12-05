@@ -210,7 +210,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 cx.subs(off, |cx| {
                     cx.toggle(
                         tr!("ui-options-with-username"),
-                        tr!("ui-options-below-the-name-in-name-tags-beside-it-in"),
+                        tr!("ui-options-with-username-hint"),
                         &field!(show_usernames),
                     );
                     cx.toggle(

@@ -318,7 +318,7 @@ fn right_drag_id() -> egui::Id {
 /// the pickers, the profile…): it holds only while the right button is
 /// down or is being released, and is forgotten otherwise, so a later left
 /// drag from anywhere is never taken for a right one.
-pub(super) fn right_drag(ctx: &egui::Context) -> bool {
+pub(crate) fn right_drag(ctx: &egui::Context) -> bool {
     if !ctx.data(|d| d.get_temp::<bool>(right_drag_id())).unwrap_or(false) {
         return false;
     }
