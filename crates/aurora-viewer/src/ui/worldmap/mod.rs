@@ -62,11 +62,13 @@ const PAN_TAU: f32 = 0.75;
 const SIDE_W: f32 = 236.0;
 const SIDE_MAP_MIN: (f32, f32) = (120.0, 160.0);
 const PAN_TAU_CENTER: f32 = 0.1;
-/// A move of the camera's global position by more than this in one frame
-/// is a jump (a teleport, a sit far away, a region change not yet followed
-/// by the positions), not walking or flying: with
-/// `world_keep_place_on_teleport` the map stays on its place.
+/// A move of the camera's global position by more than this in one frame,
+/// during a teleport or just after it (`TELEPORT_SETTLE`), is the teleport's
+/// jump: with `world_keep_place_on_teleport` the map stays on its place.
 const JUMP_M: f64 = 32.0;
+/// Frames after a teleport finished during which the camera may still land
+/// on the arrival (a camera placed the frame after the agent).
+const TELEPORT_SETTLE: u32 = 30;
 /// Items clickable within this many points.
 const ITEM_PICK: f32 = 6.0;
 
@@ -92,6 +94,8 @@ pub struct WorldMapUi {
     anchor: Option<(f64, f64)>,
     /// `World::teleports_finished` last frame: a teleport finished since.
     teleports_seen: u64,
+    /// Frames left of the last teleport's `TELEPORT_SETTLE`.
+    settling: u32,
     /// log2(pixels per region / 256), animated towards `target_zoom`.
     zoom: f32,
     target_zoom: f32,
@@ -133,6 +137,7 @@ impl Default for WorldMapUi {
             pan_tau: PAN_TAU,
             anchor: None,
             teleports_seen: 0,
+            settling: 0,
             zoom: -1.0,
             target_zoom: -1.0,
             zoom_pivot: None,
@@ -236,11 +241,18 @@ impl WorldMapUi {
     /// centres on the agent again (LLFloaterWorldMap::onTeleportFinished,
     /// setPan(0, 0, true)); a failed or cancelled one leaves it. With
     /// `keep` (Aurora's own option, `world_keep_place_on_teleport`) a jump
-    /// of the camera's global position (`JUMP_M`, a teleport or any other)
-    /// moves the pan by the same distance the other way instead, so the map
-    /// keeps showing the place it showed; "Me" still centres on the agent.
-    fn keep_place(&mut self, anchor: (f64, f64), keep: bool, teleport_done: bool) {
+    /// of the camera's global position (`JUMP_M`) while `teleporting` or
+    /// just after a teleport moves the pan by the same distance the other
+    /// way instead, so the map keeps showing the place it showed; any other
+    /// move of the camera, a snap back from a far Alt view included, is
+    /// followed. "Me" still centres on the agent.
+    fn keep_place(&mut self, anchor: (f64, f64), keep: bool, teleporting: bool, teleport_done: bool) {
         let last = self.anchor.replace(anchor);
+        self.settling = if teleport_done {
+            TELEPORT_SETTLE
+        } else {
+            self.settling.saturating_sub(1)
+        };
         if !keep {
             if teleport_done {
                 self.pan = Vec2::ZERO;
@@ -248,7 +260,7 @@ impl WorldMapUi {
             }
             return;
         }
-        let Some(last) = last else {
+        let Some(last) = last.filter(|_| teleporting || self.settling > 0) else {
             return;
         };
         let (dx, dy) = (anchor.0 - last.0, anchor.1 - last.1);
@@ -297,10 +309,10 @@ impl WorldMapUi {
         // show it while @showworldmap holds, whatever asked for it: no frame
         // is drawn and no map item is asked for.
         *open &= !world.rlva.has("showworldmap");
-        let teleport_done = std::mem::replace(&mut self.teleports_seen, world.teleports_finished) != world.teleports_finished;
+        // a new World (a relog) counts from 0 again: no teleport there
+        let teleport_done = world.teleports_finished > std::mem::replace(&mut self.teleports_seen, world.teleports_finished);
         if !*open {
             self.was_open = false;
-            self.anchor = None;
             self.focus_search = false;
             widgets::take_floater_quiet(ctx, "worldmap");
             widgets::take_floater_shown(ctx, "worldmap");
@@ -327,6 +339,7 @@ impl WorldMapUi {
         self.keep_place(
             to_global(world, cam.pos),
             opts.world_keep_place_on_teleport || self.demo_keep_place,
+            world.teleporting,
             teleport_done,
         );
         self.focus(world, cam);
@@ -2397,6 +2410,58 @@ mod focus_tests {
             assert_near(before, place(&bench), &format!("{style:?}, local teleport"));
             assert_ne!(bench.map.target_pan, Vec2::ZERO);
         }
+    }
+
+    /// With the option on, a jump of the camera that is no teleport (Esc
+    /// after a far Alt view) is followed like walking, and so is a jump long
+    /// after the last teleport.
+    #[test]
+    fn with_the_option_a_camera_snap_without_a_teleport_follows_the_camera() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        let pan = bench.map.target_pan;
+        bench.camera.pos.x += 60.0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan, "no teleport: the map follows");
+        // a teleport, then the settling frames, then another snap
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+        for _ in 0..TELEPORT_SETTLE {
+            bench.frame(true, vec![]);
+        }
+        bench.camera.pos.x -= 60.0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan, "long after the teleport: the map follows");
+    }
+
+    /// With the option on, a camera landing on the arrival the frame after
+    /// the teleport finished still keeps the place.
+    #[test]
+    fn with_the_option_a_camera_landing_late_keeps_the_place() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        let before = place(&bench);
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+        bench.camera.pos = glam::Vec3::new(10.0, 230.0, 25.0);
+        bench.frame(true, vec![]);
+        assert_near(before, place(&bench), "camera placed a frame late");
+    }
+
+    /// A relog makes a new World, whose count starts again: no teleport.
+    #[test]
+    fn a_relog_is_no_teleport() {
+        let mut bench = panned(WorldMapStyle::Aurora, false);
+        bench.world.teleports_finished = 3;
+        bench.frame(true, vec![]);
+        bench.map.target_pan = vec2(50.0, 20.0);
+        bench.world.teleports_finished = 0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, vec2(50.0, 20.0));
     }
 
     /// Walking or flying, the map follows the camera either way
