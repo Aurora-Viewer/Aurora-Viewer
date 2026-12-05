@@ -9,7 +9,9 @@ later version** (see [LICENSE](LICENSE)). A modified version must keep these
 notices, including where the viewer shows them in its About window, and say
 that it was modified (sections 4 and 5 of the licence).
 
-The licence covers the code and the assets; it grants no right to the name
+The licence covers the code and Aurora's own assets (the third-party files
+named under "Second Life viewer artwork" and "Bundled assets" keep their own
+licences); it grants no right to the name
 "Aurora Viewer" or to the Aurora logo as trademarks. What a modified version may
 do with them is in [TRADEMARKS.md](TRADEMARKS.md).
 
@@ -64,13 +66,15 @@ artwork" below says. Rows are retained top-down.
 
 The RLVa command parser, restriction rules, inventory conventions and camera
 behaviors in `crates/aurora-viewer/src/world/rlva/` and `world/rlva.rs` follow
-Firestorm's `indra/newview/rlv*.cpp` and `rlv*.h`, and
-`world/rlva/legacy_strings.rs` the texts of its
-`skins/default/xui/*/rlva_strings.xml`; the outfit link comparison in
+Firestorm's `indra/newview/rlv*.cpp` and `rlv*.h`; the outfit link comparison in
 `crates/aurora-net/src/outfits.rs` follows its `sync_inventory_folder`
 (`indra/newview/llviewerinventory.cpp`) and `RlvPredIsEqualOrLinkedItem`
 (`rlvcommon.cpp`): Copyright © 2009-2020 Kitty Barnett, originally LGPL 2.1, distributed here under
-GPL-3.0-or-later as described above. Other files apply the same restrictions
+GPL-3.0-or-later as described above. `world/rlva/legacy_strings.rs` takes the
+texts of RLVa's `skins/default/xui/*/rlva_strings.xml`, which have no
+copyright line in their header: like the other headerless sources, they are
+credited to Linden Research, Inc. and The Phoenix Firestorm Project, Inc.,
+under the sources' LICENSE (LGPL 2.1). Other files apply the same restrictions
 where they act (menus, windows, chat, inventory); each names the RLVa files
 it follows, with their notices, at its top.
 
@@ -177,6 +181,7 @@ above.
 | Interface sounds, `newview/fspanelpreferenceuisounds.cpp` — Copyright © 2026 Firestorm Viewer Project | `aurora-viewer/src/ui_sound.rs`, `ui/options/pages/sound.rs` | Originally LGPL 2.1 |
 | Avatar alignment (Compass, Face nearest avatar), `newview/fsfloateravataralign.cpp` — Copyright © 2026 Ayane Lyla | `aurora-viewer/src/avatar_align.rs`, `app/avatar_align.rs`, `ui/avatar_align.rs` | Originally LGPL 2.1 |
 | Chat bar command line, `newview/chatbar_as_cmdline.cpp` — Copyright © 2010 Modular Systems | `aurora-viewer/src/cmdline/`, `app/chat_commands.rs` | BSD-3-Clause, retained alongside this GPL-3.0-or-later adaptation (section "Chat bar command line" below) |
+| LSL preprocessor, `newview/fslslpreproc.cpp`, `fslslpreproc.h` — Copyright © 2010 Modular Systems | `aurora-viewer/src/ui/scripts/preprocessor/`, `app/scripts.rs` | BSD-3-Clause, retained alongside this GPL-3.0-or-later adaptation (section "Chat bar command line" below) |
 | Calculator, `llmath/llcalc.cpp`, `llcalcparser.h` — Copyright © 2008 Aimee Walton | `aurora-viewer/src/cmdline/calc.rs` | Originally LGPL 2.1 |
 | Search and replace, `newview/llfloatersearchreplace.cpp` — Copyright © 2010-2013 Kitty Barnett | `aurora-viewer/src/ui/scripts/dialogs.rs`, `ui/inventory/find.rs` | Originally LGPL 2.1 |
 | Script recovery, `newview/llfloaterscriptrecover.cpp` — Copyright © 2011-2012 Kitty Barnett | `aurora-net/src/session/asset_imports.rs`; `aurora-viewer/src/app/script_recovery.rs`, `ui/scripts/recovery.rs` | Originally LGPL 2.1 |
@@ -192,6 +197,10 @@ above.
 | Irradiance filtering, `newview/app_settings/shaders/class2/interface/irradianceGenF.glsl`, derived there from the Khronos glTF Sample Viewer's `ibl_filtering.frag` (The Khronos Group), with the Hammersley points by Holger Dammertz | `aurora-render/src/shaders/probe_filter.wgsl` | Originally LGPL 2.1; the Sample Viewer's code Apache-2.0 (section "Apache License 2.0 code" below), the Hammersley points CC BY 3.0 (section "Hammersley points" below) |
 | Khronos PBR Neutral tone mapper (The Khronos Group, KhronosGroup/ToneMapping), as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl`, `shaders/preview.wgsl` | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation (section "Apache License 2.0 code" below) |
 | ACES tone curve fitted by Stephen Hill, from `ACES.hlsl` of BakingLab (TheRealMJP/BakingLab, by MJP and David Neubelt) — Copyright © 2016 MJP, as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MIT notices" below) |
+| Physically based shading, `newview/app_settings/shaders/class1/deferred/deferredUtil.glsl`, `class1/interface/radianceGenF.glsl`, parts taken from Sascha Willems' Vulkan glTF PBR — Copyright © 2018 Sascha Willems | `aurora-render/src/shaders/common.wgsl`, `shaders/env.wgsl`, `shaders/object.wgsl`, `shaders/probe_filter.wgsl` | Originally LGPL 2.1; the parts by Sascha Willems MIT, retained alongside this GPL-3.0-or-later adaptation (section "Vulkan glTF PBR by Sascha Willems" below) |
+| Triplanar mapping of the PBR terrain, `newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl`, adapted there from Inigo Quilez' example shader — Copyright © 2015 Inigo Quilez | `aurora-render/src/shaders/env.wgsl` | Originally LGPL 2.1; Inigo Quilez' code MIT, retained alongside this GPL-3.0-or-later adaptation (section "Triplanar mapping by Inigo Quilez" below) |
+| SMAA, as Firestorm ships it in `newview/app_settings/shaders/class1/deferred/SMAA.glsl` — Copyright © 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez | `aurora-render/src/shaders/smaa.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "SMAA" below) |
+| Contrast adaptive sharpening (AMD FidelityFX CAS, `ffx_cas.h`), the sharpening as `newview/app_settings/shaders/class1/deferred/CASF.glsl` ships it — Copyright © 2017-2019, 2021 Advanced Micro Devices, Inc.; Copyright © 2014 Michal Drobot | `aurora-render/src/shaders/post.wgsl`, `shaders/rlva_resolution.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "AMD FidelityFX CAS" below) |
 
 ## Ideas from other viewers
 
@@ -677,7 +686,8 @@ SOFTWARE.
 ## Pose stand by Cinder Roxley
 
 The pose stand (`crates/aurora-viewer/src/pose_stand.rs`,
-`ui/pose_stand.rs`, `app/pose_stand.rs`) is a port of Firestorm's
+`ui/pose_stand.rs`, `app/pose_stand.rs`; also followed in `app.rs` and
+`app/avatar_health.rs`) is a port of Firestorm's
 `newview/fsfloaterposestand.cpp`, `fsfloaterposestand.h`, `fspose.cpp` and
 `fspose.h`, which are not LGPL: their author released them under the Beer-Ware Licence (Revision 42),
 whose only condition is to retain this notice, kept here and at the top of
@@ -691,7 +701,7 @@ stuff is worth it, you can buy me a beer in return <cinder.roxley@phoenixviewer.
 ## Desktop notifications by Katharine Berry, Greg Hendrickson and Discrete Dreamscape
 
 The system notifications (`crates/aurora-viewer/src/system_notify.rs`,
-`app/attention.rs`, `world/attention.rs`) follow Firestorm's
+`app/attention.rs`, `world/attention.rs`, `world/mod.rs`) follow Firestorm's
 `newview/growlmanager.cpp`, `growlnotifierwin.cpp` and
 `desktopnotifierlinux.cpp`, which are not LGPL: their authors released them
 under the 3-clause BSD licence. Their notices are kept here and at the top of
@@ -829,11 +839,13 @@ THE POSSIBILITY OF SUCH DAMAGE.
 ## Chat bar command line by Modular Systems
 
 The chat bar's commands (`crates/aurora-viewer/src/cmdline/`,
-`app/chat_commands.rs`) are a port of Firestorm's
+`app/chat_commands.rs`; also followed in `camera/mod.rs`,
+`world/rlva/policy.rs`, `world/rlva/sitting.rs` and
+`world/rlva/interaction_parity_tests.rs`) are a port of Firestorm's
 `newview/chatbar_as_cmdline.cpp`, which is not LGPL: Modular Systems released
 it under the 3-clause BSD licence. Its notice is kept here and at the top of
 `cmdline/mod.rs`. The LSL preprocessor
-(`crates/aurora-viewer/src/ui/scripts/preprocessor/`), a port of
+(`crates/aurora-viewer/src/ui/scripts/preprocessor/`, `app/scripts.rs`), a port of
 `newview/fslslpreproc.cpp`, is under the same notice, word for word, also
 kept in
 [PREPROCESSOR-LICENSE.txt](crates/aurora-viewer/assets/lsl/PREPROCESSOR-LICENSE.txt):
@@ -871,9 +883,14 @@ THE POSSIBILITY OF SUCH DAMAGE.
 ## Contact set windows by Cinder Roxley
 
 The contact sets panel, the editor of a set and the "Add to contact set" list
-(`crates/aurora-viewer/src/ui/people/sets.rs`, `ui/contacts.rs`,
-`ui/contacts/set_editor.rs`, `ui/context.rs`, `ui/context/entries.rs`,
-`world/contact_sets/notices.rs`) follow Firestorm's
+(`crates/aurora-viewer/src/ui/people/sets.rs`, `ui/people/sets/sidebar.rs`,
+`ui/people/sheet.rs`, `ui/contacts.rs`, `ui/contacts/set_editor.rs`,
+`ui/contacts/set_options.rs`, `ui/contacts/drag.rs`,
+`ui/contacts/importing.rs`, `ui/contacts/quick_sort.rs`,
+`ui/contacts/visuals.rs`, `ui/contacts/window_tests.rs`, `ui/colors.rs`,
+`ui/context.rs`, `ui/context/entries.rs`, `world/contact_sets.rs`,
+`world/contact_sets/appearance.rs`, `world/contact_sets/appearance_tests.rs`,
+`world/contact_sets/importing.rs`, `world/contact_sets/notices.rs`) follow Firestorm's
 `newview/fspanelcontactsets.cpp`, `fsfloatercontactsetconfiguration.cpp` and
 `fsfloateraddtocontactset.cpp`, which are not LGPL: their author released
 them under the Boost Software License, Version 1.0. Its notice, the same in
@@ -925,7 +942,8 @@ The symbol an OpenSim grid or region names in place of "L$"
 them under the Boost Software License, Version 1.0. Its notice is kept here
 and at the top of `crates/aurora-i18n/src/lib.rs`:
 
-Copyright (C) 2012 arminweatherwax
+Copyright (C) 2012 arminweatherwax (at) lavabit.com
+You can use it under the following license:
 
 Boost Software License - Version 1.0 - August 17th, 2003
 
