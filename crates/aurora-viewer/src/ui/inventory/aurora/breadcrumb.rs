@@ -117,10 +117,11 @@ pub(crate) fn subfolders(inv: &Inventory, folder: Uuid) -> Vec<(Uuid, String)> {
     list
 }
 
-/// `text` without its head `name`, ignoring case, if it starts with it.
+/// Strip a complete leading path component, ignoring case.
 fn strip_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let head = text.get(..name.len())?;
-    (head.to_lowercase() == name.to_lowercase()).then(|| &text[name.len()..])
+    let after = &text[name.len()..];
+    ((after.is_empty() || after.starts_with(SEPARATOR)) && head.to_lowercase() == name.to_lowercase()).then_some(after)
 }
 
 /// The folder a typed path names, read from `base` (its own name may lead
@@ -140,7 +141,15 @@ pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
     }
     // a top's own name may lead the path: the window's top, or the Library
     for top in tops(inv, base) {
-        if let Some(after) = strip_name(rest, &folder_name(inv, top)).filter(|after| after.is_empty() || after.starts_with(SEPARATOR)) {
+        let after = strip_name(rest, &folder_name(inv, top));
+        // A folder window can start at a system folder with a translated label.
+        let after = after.or_else(|| {
+            if top == inv.root || top == inv.lib_root {
+                return None;
+            }
+            strip_name(rest, &rules::name(inv, top))
+        });
+        if let Some(after) = after {
             rest = after;
             at = top;
             break;
@@ -159,11 +168,7 @@ pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
                 [label, rules::name(inv, id)]
                     .into_iter()
                     .enumerate()
-                    .filter_map(move |(index, name)| {
-                        strip_name(rest, &name)
-                            .filter(|after| after.is_empty() || after.starts_with(SEPARATOR))
-                            .map(|after| (id, (name.len(), index == 0), after))
-                    })
+                    .filter_map(move |(index, name)| strip_name(rest, &name).map(|after| (id, (name.len(), index == 0), after)))
             })
             .max_by_key(|(_, len, _)| *len)?;
         at = next.0;
@@ -608,6 +613,10 @@ mod tests {
         assert_ne!(displayed, "~/Stored clothing/Shirts");
         assert_eq!(resolve(&inv, root, &displayed), Some(shirts));
         assert_eq!(resolve(&inv, root, "~/Stored clothing/Shirts"), Some(shirts));
+        let scoped = path_text(&inv, clothing, shirts);
+        assert_eq!(resolve(&inv, clothing, &scoped), Some(shirts));
+        assert_eq!(resolve(&inv, clothing, "Stored clothing/Shirts"), Some(shirts));
+        assert_eq!(resolve(&inv, clothing, "Shirts"), Some(shirts));
     }
 
     #[test]
