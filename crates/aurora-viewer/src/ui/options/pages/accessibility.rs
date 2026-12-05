@@ -104,6 +104,13 @@ pub fn page(cx: &mut Cx) {
         cx.borrow(Page::Chat, 0, &["link_previews.subtitles"]);
     });
     cx.group(tr!("ui-options-pointer"), |cx| {
+        // First person with a free pointer, and the interface it needs to be
+        // of any use: the Camera page's Mouselook rows, drawn here as well.
+        cx.borrow(
+            Page::Camera,
+            2,
+            &["camera.mouselook_free_cursor", "camera.show_interface_in_mouselook"],
+        );
         cx.greyed(cx.s.pointer.look == crate::cursors::PointerLook::System);
         cx.slider(
             tr!("ui-options-pointer-size"),

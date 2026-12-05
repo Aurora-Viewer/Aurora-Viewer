@@ -513,6 +513,13 @@ pub struct CameraSettings {
     /// mouselook; otherwise they go (LLAgent::changeCameraToMouselook) and
     /// the chat bar only shows with text in it.
     pub show_interface_in_mouselook: bool,
+    /// Aurora's, not the Legacy Viewer's: in mouselook the pointer stays free
+    /// — the view no longer turns with the mouse, clicks land where the
+    /// pointer is, the right button opens the menu and the crosshair stays —
+    /// so the windows and the Controls window can be used with a pointer. Off
+    /// by default. The Controls window's zoom in that mode is the camera's
+    /// session lens (`Camera::free_lens`).
+    pub mouselook_free_cursor: bool,
     pub vr_at_start: bool,
     /// Kept flat in the saved file for compatibility with earlier VR builds.
     #[serde(flatten)]
@@ -601,6 +608,7 @@ impl Default for CameraSettings {
             mouselook_iff: false,
             mouselook_iff_range: 380.0,
             show_interface_in_mouselook: false,
+            mouselook_free_cursor: false,
             vr_at_start: false,
             vr: VrSettings::default(),
         }
