@@ -162,11 +162,20 @@ impl PendingCopy {
                         .or_insert(0usize) += 1;
                 }
             }
-            self.arrived = self
+            let arrived = self
                 .expected
                 .iter()
                 .map(|(key, count)| (*count).min(received.get(key).copied().unwrap_or(0)))
                 .sum();
+            if arrived != self.arrived {
+                log::info!(
+                    "contents copy {}: {arrived}/{} received after {:.2}s",
+                    self.request,
+                    self.count,
+                    now.saturating_duration_since(self.since).as_secs_f32()
+                );
+                self.arrived = arrived;
+            }
             self.generation = Some(inv.generation);
         }
         if folder.state == FetchState::Fetched && self.arrived == self.count {
@@ -360,7 +369,7 @@ impl App {
         let Some(aurora_net::inventory::operations::Operation::Folder { id: folder, .. }) = change.operations.first() else {
             return;
         };
-        log::info!("contents copy: folder for {} item(s) of {}", request.items.len(), request.object);
+        log::info!("contents copy {id}: folder requested for {} item(s)", request.items.len());
         self.contents_copies.folders.insert(
             id,
             FolderCreation {
@@ -384,7 +393,7 @@ impl App {
         let reply = match result {
             Ok(reply) => reply,
             Err(reason) => {
-                log::warn!("contents copy: folder not created: {reason}");
+                log::warn!("contents copy {id}: folder not created: {reason}");
                 if !creation.timed_out {
                     self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-failed", reason = reason));
                 }
@@ -447,22 +456,31 @@ impl App {
         }
         self.flush_build();
         self.world.inventory.request(folder);
+        let since = Instant::now();
+        let copy = PendingCopy::new(id, folder, &request, since);
+        log::info!(
+            "contents copy {id}: folder confirmed and {} transfers queued after {:.2}s",
+            copy.count,
+            since.saturating_duration_since(creation.since).as_secs_f32()
+        );
+        self.inventory_ui.set_contents_delivery(id, folder, 0, copy.count);
         // callbackMoveInventory: the new folder selected in the inventory
         self.inventory_ui.show_original(&self.world.inventory, folder);
-        self.contents_copies
-            .copies
-            .push(PendingCopy::new(id, folder, &request, Instant::now()));
+        self.contents_copies.copies.push(copy);
     }
 
     /// LLInventoryCopyAndWearObserver: the folder is worn once it holds as
     /// many items as the object gave.
     pub(super) fn contents_copy_tick(&mut self, now: Instant) {
         for (id, name) in self.contents_copies.expired_folders(now) {
+            log::warn!("contents copy {id}: folder creation timed out");
             self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-folder-timeout", folder = name.as_str()));
         }
         for (copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
+            self.inventory_ui.clear_contents_delivery(copy.folder);
             match state {
                 CopyState::Complete => {
+                    log::info!("contents copy {}: completed {}/{}", copy.request, copy.arrived, copy.count);
                     self.inventory_ui.finish_contents_copy(
                         copy.request,
                         aurora_i18n::tr!("contents-copy-complete", folder = copy.name.as_str(), count = copy.count),
@@ -479,21 +497,31 @@ impl App {
                         });
                     }
                 }
-                CopyState::Unavailable => self.contents_copy_failed(
-                    copy.request,
-                    aurora_i18n::tr!("contents-copy-unavailable", folder = copy.name.as_str()),
-                ),
-                CopyState::Timeout => self.contents_copy_failed(
-                    copy.request,
-                    aurora_i18n::tr!(
-                        "contents-copy-timeout",
-                        folder = copy.name.as_str(),
-                        received = copy.arrived,
-                        count = copy.count
-                    ),
-                ),
+                CopyState::Unavailable | CopyState::Timeout => {
+                    log::warn!(
+                        "contents copy {}: {state:?} with {}/{} received",
+                        copy.request,
+                        copy.arrived,
+                        copy.count
+                    );
+                    let text = if state == CopyState::Timeout {
+                        aurora_i18n::tr!(
+                            "contents-copy-timeout",
+                            folder = copy.name.as_str(),
+                            received = copy.arrived,
+                            count = copy.count
+                        )
+                    } else {
+                        aurora_i18n::tr!("contents-copy-unavailable", folder = copy.name.as_str())
+                    };
+                    self.contents_copy_failed(copy.request, text);
+                }
                 CopyState::Pending => {}
             }
+        }
+        for copy in &self.contents_copies.copies {
+            self.inventory_ui
+                .set_contents_delivery(copy.request, copy.folder, copy.arrived, copy.count);
         }
         if self.contents_copies.wear.is_empty() {
             return;
