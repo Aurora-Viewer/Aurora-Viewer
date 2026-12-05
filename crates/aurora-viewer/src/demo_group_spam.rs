@@ -1,7 +1,8 @@
-//! AURORA_DEMO_GROUP_SPAM: Tess's group messages, some linking to a region
-//! (`group_spam`), to watch the filter: every 5 s, in turn, spam into the
-//! open Aurora Builders chat, a plain message there, and spam inviting
-//! into the closed Northern Wolves chat.
+//! AURORA_DEMO_GROUP_SPAM=1|off: Tess's group messages, some linking to a
+//! region (`group_spam`), to watch the filter (on for every group this
+//! run, `off` left off; `App`): every 5 s, in turn, spam into the open
+//! Aurora Builders chat, a plain message there, and spam inviting into the
+//! closed Northern Wolves chat.
 
 use super::{DEMO_GROUP1, DEMO_GROUP2, DEMO_TESS};
 use aurora_net::NetEvent;
