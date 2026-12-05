@@ -2158,8 +2158,9 @@ fn item_response(
     st.hover.record(&r, id, permissions);
     // A drop that stayed within egui's click distance is no click: the
     // dragged selection stays selected.
-    if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
-        super::sound_cues::draggable_clicked(&r);
+    let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
+    row_click_sound(&r, click, st.selection.contains(&id));
+    if click {
         st.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, st, id);
     }
@@ -2287,8 +2288,9 @@ fn folder_response(
     drag::target(ui, p, &destination, inv, id, state, prefs, facts, actions);
     drag::navigation::folder(ui, &destination, state.ui_id, id, open);
     state.hover.record(&r, id, None);
-    if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
-        super::sound_cues::draggable_clicked(&r);
+    let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
+    row_click_sound(&r, click, state.selection.contains(&id));
+    if click {
         state.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, state, id);
     }
@@ -2417,6 +2419,15 @@ fn scroll_to_row(ui: &egui::Ui, row: &egui::Response, align: egui::Align) {
     // view. Aligning a whole, potentially very wide label would also pan right.
     let rect = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), row.rect.y_range());
     ui.scroll_to_rect(rect, Some(align));
+}
+
+/// The click sound of a row, before `click` selects it: UISndClick for a
+/// right click, or a left one on a row not `selected` yet, like
+/// LLFolderViewItem::handleRightMouseDown / handleMouseDown (so a
+/// double-click sounds once); nothing for a drop within the click distance.
+fn row_click_sound(r: &egui::Response, click: bool, selected: bool) {
+    let sound = click && (r.secondary_clicked() || !selected);
+    super::sound_cues::click_sound(r, sound.then_some(crate::ui_sound::UiSound::Click));
 }
 
 /// LLFolderViewItem::handleMouseUp selects on release; like
