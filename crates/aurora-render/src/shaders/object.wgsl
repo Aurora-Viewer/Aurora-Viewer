@@ -855,6 +855,50 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     return out;
 }
 
+// vs_depth_mask_normal with the avatar's snow (vs_main): the blended faces
+// opaque to the eye give Ray Reconstruction their base colour
+// (fs_depth_rr_face), snow included. Its own entry, so the other passes
+// drawn with DepthMaskOut carry no snow.
+struct RrFaceVsOut {
+    @invariant @builtin(position) clip: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) record: u32,
+    @location(4) motion_cur: vec4<f32>,
+    @location(5) motion_prev: vec4<f32>,
+    @location(6) @interpolate(flat) snow: f32,
+    @location(7) snow_up: f32,
+};
+
+@vertex
+fn vs_depth_rr_face(in: VsIn) -> RrFaceVsOut {
+    let rec = records[in.instance];
+    if (depth_contact_none(rec)) {
+        // (as vs_main)
+        var none: RrFaceVsOut;
+        none.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+        return none;
+    }
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    var out: RrFaceVsOut;
+    out.clip = eye_clip(rec, ep);
+    out.world_pos = ep.xyz + frame.eye.xyz;
+    out.normal = cofactor(model) * vertex_normal(rec, in);
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+    out.record = in.instance;
+    let motion = motion_clips(rec, in, ep);
+    out.motion_cur = motion[0];
+    out.motion_prev = motion[1];
+    out.snow = avatar_snow(rec);
+    out.snow_up = 0.0;
+    if (out.snow > 0.0) {
+        out.snow_up = avatar_rest_up(rec, in, out.normal);
+    }
+    return out;
+}
+
 // The world normal facing the side drawn (eval_material), octahedral as in
 // the G-buffer (plus `composition` on x), then the pixel's motion.
 fn depth_normal(n: vec3<f32>, front: bool, motion_cur: vec4<f32>, motion_prev: vec4<f32>, composition: f32) -> vec4<f32> {
@@ -1048,7 +1092,8 @@ struct RrFaceOut {
 
 // The base colour eval_material_base takes from the diffuse texture and the
 // face's colour: no light in it. Its lit colour in its place carried the
-// traced indirect light's noise into the guide (#5822).
+// traced indirect light's noise into the guide (#5822). fs_depth_rr_face
+// adds what the scene pass adds to it (g_albedo): the snow, Studio's white.
 fn face_base_color(rec: DrawRecord, uv: vec2<f32>) -> vec3<f32> {
     let s = sample_tex(rec.tex.x, uv).rgb;
     if ((rec.flags.x & FLAG_PBR) != 0u) {
@@ -1059,12 +1104,29 @@ fn face_base_color(rec: DrawRecord, uv: vec2<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_depth_rr_face(in: DepthMaskOut, @builtin(front_facing) front: bool) -> RrFaceOut {
+fn fs_depth_rr_face(in: RrFaceVsOut, @builtin(front_facing) front: bool) -> RrFaceOut {
+    // (before any discard, as fs_blend)
+    let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
     let rec = records[in.record];
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
     let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
-    return RrFaceOut(n + vec4<f32>(0.0, NORMAL_RR_FACE, 0.0, 0.0), vec4<f32>(face_base_color(rec, in.uv), 1.0));
+    // (sampled outside the branches below: the sample takes derivatives)
+    var albedo = face_base_color(rec, in.uv);
+    if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
+        // the colour fs_blend draws it with: its own light, no texture
+        albedo = min(portal_surface(rec, in.uv, portal_aa).color * frame.sky_cloud_pd2.w, vec3<f32>(1.0));
+    } else {
+        // the snow as avatar_snow_on lays it, on the mesh normal: a normal
+        // map's bumps do not move its edge here
+        let cover = avatar_snow_cover(in.snow, in.snow_up, normalize(select(-in.normal, in.normal, front)).z, in.uv);
+        albedo = mix(albedo, AVATAR_SNOW_COLOR, cover);
+        // Studio's white, as shade_material's `white`
+        let white = select(0.0, clamp(frame.studio_aurora[3].w, 0.0, 1.0),
+            frame.studio_aurora[3].w > 0.0 && (rec.flags.w & FLAG_STUDIO_STAGE) == 0u);
+        albedo = mix(albedo, vec3<f32>(1.0), white);
+    }
+    return RrFaceOut(n + vec4<f32>(0.0, NORMAL_RR_FACE, 0.0, 0.0), vec4<f32>(albedo, 1.0));
 }
 
 // Within how far of the solid surface behind it a fading blended texel
@@ -1208,16 +1270,16 @@ fn avatar_rest_up(rec: DrawRecord, in: VsIn, world_n: vec3<f32>) -> f32 {
     return dot(normalize(world_n), up);
 }
 
-// Snow on an avatar's material: on what faces up, in patches that follow
-// the face's texture (not the world: they stay put as it walks), the more
-// of it the more snow; a matte white, its shine and glow covered.
-fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
-    var m = m_in;
+// How much snow covers a point of an avatar (0..1): on what faces up, in
+// patches that follow the face's texture (not the world: they stay put as
+// it walks), the more of it the more snow. `snow` and `snow_up` are
+// VsOut's, `n_z` the facing's height in the world.
+fn avatar_snow_cover(snow: f32, snow_up: f32, n_z: f32, uv: vec2<f32>) -> f32 {
     // on what faces up on the avatar standing; sliding off what now
     // faces the ground (the avatar upside down)
-    let up = smoothstep(0.2, 0.75, in.snow_up) * smoothstep(-0.6, -0.1, m.n.z);
-    if (in.snow <= 0.001 || up <= 0.0 || hud_pass) { return m; }
-    let p = in.uv * 7.0;
+    let up = smoothstep(0.2, 0.75, snow_up) * smoothstep(-0.6, -0.1, n_z);
+    if (snow <= 0.001 || up <= 0.0 || hud_pass) { return 0.0; }
+    let p = uv * 7.0;
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
@@ -1227,8 +1289,18 @@ fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
         fract(sin(dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453),
         fract(sin(dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453));
     let patches = mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
-    let cover = smoothstep(patches * 0.8, patches * 0.8 + 0.3, in.snow * up * 1.25);
-    m.color = vec4<f32>(mix(m.color.rgb, vec3<f32>(0.86, 0.88, 0.9), cover), m.color.a);
+    return smoothstep(patches * 0.8, patches * 0.8 + 0.3, snow * up * 1.25);
+}
+
+// The colour of the snow on an avatar.
+const AVATAR_SNOW_COLOR: vec3<f32> = vec3<f32>(0.86, 0.88, 0.9);
+
+// Snow on an avatar's material: a matte white, its shine and glow covered.
+fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
+    var m = m_in;
+    let cover = avatar_snow_cover(in.snow, in.snow_up, m.n.z, in.uv);
+    if (cover <= 0.0) { return m; }
+    m.color = vec4<f32>(mix(m.color.rgb, AVATAR_SNOW_COLOR, cover), m.color.a);
     m.roughness = mix(m.roughness, 0.85, cover);
     m.metallic *= 1.0 - cover;
     m.legacy_spec *= 1.0 - cover;

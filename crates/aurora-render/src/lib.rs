@@ -1318,6 +1318,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         assert_eq!(position_steps(src, "vs_depth_normal"), scene);
         // and its masked, portal-clipped and contact faces
         assert_eq!(position_steps(src, "vs_depth_mask_normal"), scene);
+        // and Ray Reconstruction's blended faces (`rr_blend`)
+        assert_eq!(position_steps(src, "vs_depth_rr_face"), scene);
     }
 
     /// Equal operations give equal depths only if the compiler may not
@@ -1331,6 +1333,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             (object, "DepthOut"),
             (object, "DepthNormalOut"),
             (object, "DepthMaskOut"),
+            (object, "RrFaceVsOut"),
             (object, "VsOut"),
             (env, "TerrainOut"),
             (env, "TerrainPbrOut"),
@@ -1425,6 +1428,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             &fn_lines(src, "vs_depth_mask_normal"),
             "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
             "vs_depth_mask_normal uv",
+        );
+        has_line(
+            &fn_lines(src, "vs_depth_rr_face"),
+            "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
+            "vs_depth_rr_face uv",
         );
         let vs_main = fn_lines(src, "vs_main");
         has_line(&vs_main, "st = tex_anim_st(st, rec, frame.anim_clock.zw);", "vs_main animation");

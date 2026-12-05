@@ -5428,8 +5428,9 @@ mod imp {
     }
 
     /// The guides' pass reads the depth, the G-buffer and the base colour,
-    /// and the motion and the colour for the blended faces the renderer
-    /// marked there (renderer.rs `RrInputs`).
+    /// the blended faces the renderer marked there included (their normal
+    /// in the motion, their base colour in the albedo: renderer.rs
+    /// `RrInputs`).
     fn guides_group(
         device: &wgpu::Device,
         pipeline: &wgpu::RenderPipeline,

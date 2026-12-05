@@ -208,8 +208,10 @@ DLSS reads one surface for the depth, the motion and the guides, as
 NVIDIA's Ray Reconstruction guide asks: the opaque surface, the impostor
 cards (moved by the camera through their depth), and the blended faces
 opaque to the eye (heads, bodies, hair that look solid), which give their
-own depth, motion and mesh normal, matte, with their colour standing for
-their base colour. Fainter blended faces (glass, a soft strand edge) and
+own depth, motion and mesh normal, matte, with their base colour: the
+texture and the face's colour, with the snow on an avatar and Studio's
+white, and a portal its own colour. Their lit colour once stood for it,
+and carried the traced light's grain onto skin and hair. Fainter blended faces (glass, a soft strand edge) and
 the water keep the surface behind them in all three, the guide's choice
 for a transparent surface without reflection motion of its own: they are
 in the image alone. Deep snow is a known limit: its raised surface is drawn
