@@ -501,12 +501,17 @@ pub struct Fog {
     walls_coarse: wgpu::ComputePipeline,
 }
 
+/// The fog's module: common and fog.wgsl.
+pub(crate) fn shader_source() -> String {
+    format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl"))
+}
+
 impl Fog {
     /// `noise` the noise's mip levels (`noise_ready`).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, noise: &[Vec<u8>]) -> Fog {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fog"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
         });
         let cs = wgpu::ShaderStages::COMPUTE;
         let tex = |binding, visibility, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
