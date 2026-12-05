@@ -15112,6 +15112,7 @@ impl Backend {
             let light = crate::rt_shadows::TraceLight {
                 light_sets: traced_light_sets,
                 clip_from_world: rt_clip_from_world,
+                unjittered: unjittered_vp,
                 camera: fu_camera,
                 sun_dir: f.sun_dir,
                 sun_up: traced_light_up(f.sun_dir),
@@ -16162,6 +16163,7 @@ impl Backend {
                     let light = crate::rt_shadows::TraceLight {
                         light_sets: traced_light_sets,
                         clip_from_world: rt_clip_from_world,
+                        unjittered: unjittered_vp,
                         camera: fu_camera,
                         sun_dir: f.sun_dir,
                         sun_up: traced_light_up(f.sun_dir),
