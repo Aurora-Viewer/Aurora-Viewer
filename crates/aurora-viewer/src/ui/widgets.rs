@@ -1368,6 +1368,7 @@ impl<'a> Floater<'a> {
                     egui::Rect::from_min_size(self.default_pos, expanded),
                     work,
                     self.min_size,
+                    reset,
                 )
             })
             .filter(|_| return_pos.is_none());
