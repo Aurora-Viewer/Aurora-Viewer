@@ -142,11 +142,12 @@ fn environment(cx: &mut Cx) {
         );
         let near = !cx.s.far_terrain;
         cx.subs(near, |cx| {
-            cx.slider_whole(
+            cx.slider_step(
                 tr!("ui-options-far-terrain-distance"),
                 tr!("ui-options-far-terrain-distance-help"),
                 &field!(far_terrain_km),
                 crate::settings::FAR_TERRAIN_KM,
+                crate::settings::FAR_TERRAIN_KM_STEP,
                 " km",
             );
             cx.experimental().toggle(

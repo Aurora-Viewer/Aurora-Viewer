@@ -485,14 +485,16 @@ impl FarTerrain {
             return;
         }
         self.models_for = Some(now);
-        let around = (input.limits.reach / 256.0) as i64 + 1;
+        // (no farther than the land itself goes)
+        let reach = input.limits.reach.min(input.distance);
+        let around = (reach / 256.0) as i64 + 1;
         let home = ((global.0 / 256.0) as i64, (global.1 / 256.0) as i64);
         let mut near: Vec<(f64, Cell)> = (-around..=around)
             .flat_map(|dy| (-around..=around).map(move |dx| (dx, dy)))
             .filter_map(|(dx, dy)| Some((u32::try_from(home.0 + dx).ok()?, u32::try_from(home.1 + dy).ok()?)))
             .filter(|cell| self.cells.contains(cell) || self.land.contains_key(cell))
             .map(|cell| (objects::away(cell, global), cell))
-            .filter(|(d, _)| *d < f64::from(input.limits.reach))
+            .filter(|(d, _)| *d < f64::from(reach))
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut models = Vec::new();

@@ -1041,6 +1041,23 @@ fn slider_whole(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<
     .changed()
 }
 
+/// Slider moving by `step` (0.25: 0.25, 0.5, 0.75, 1 …), shown with at most
+/// the step's decimals.
+fn slider_step(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = SLIDER_W;
+    let decimals = (0..4).find(|d| (step * 10f64.powi(*d)).fract().abs() < 1e-9).unwrap_or(4) as usize;
+    ui.add(widgets::restricted_number(
+        egui::Slider::new(v, range)
+            .suffix(suffix)
+            .custom_parser(aurora_i18n::parse_number)
+            .max_decimals(decimals)
+            .step_by(step)
+            .trailing_fill(true),
+        widgets::TextPolicy::Decimal,
+    ))
+    .changed()
+}
+
 /// Stepped slider with a named level shown next to it; narrower than
 /// Preferences' width where the row is (the photo's Light panel).
 pub(super) fn stepped(ui: &mut egui::Ui, p: &Palette, v: &mut u8, labels: &[&str]) -> bool {
