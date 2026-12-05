@@ -83,6 +83,13 @@ impl App {
         let stats = &self.scene.stats;
         let quiet = stats.geom_pending == 0 && stats.sync_backlog == 0 && stats.jobs < 8;
         let whole = self.settings.debug.hidden_types == Default::default() && !self.world.photo_isolation.applied();
+        // (on OpenSim, once the region has said which grid it is on)
+        let said = (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
+            features: self.world.main().is_some_and(|r| r.features_known),
+            named: self.world.opensim_extras().is_some_and(|e| !e.grid_url.is_empty()),
+            named_before: self.world.grid_named,
+        });
+        let keep = far_terrain::grid_sure(said);
         let mut frame = far.update(
             &mut self.world,
             &Input {
@@ -91,7 +98,8 @@ impl App {
                 draw_distance: self.scene.draw_distance,
                 radius: self.settings.planet_radius(),
                 grid: grid.as_deref(),
-                survey: whole && (self.demo || grid.is_some()),
+                keep,
+                survey: whole && keep && (self.demo || grid.is_some()),
                 quiet,
                 limits,
                 dt: self.prev_dt,

@@ -111,6 +111,9 @@ pub struct Input<'a> {
     pub radius: Option<f32>,
     /// The grid's name for what is kept, None when it is not known.
     pub grid: Option<&'a str>,
+    /// Whether what is seen now may be kept under that name (`grid_sure`):
+    /// the land, the surveys and the objects.
+    pub keep: bool,
     /// Whether the regions' objects are shown, and how much of them.
     pub objects: bool,
     pub limits: objects::Limits,
@@ -119,6 +122,28 @@ pub struct Input<'a> {
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
     pub quiet: bool,
+}
+
+/// What the region we are on has said of its grid, on OpenSim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridSaid {
+    /// Its SimulatorFeatures came.
+    pub features: bool,
+    /// They name its grid (GridURL).
+    pub named: bool,
+    /// A region of this session named its grid.
+    pub named_before: bool,
+}
+
+/// Whether what is seen now may be kept under the grid's name. On Second
+/// Life (None), always. On OpenSim the name comes from the region's
+/// SimulatorFeatures, a moment after it is reached, and is the login grid's
+/// until then: nothing is kept before they come, or the land of a Hypergrid
+/// visit would be kept as the login grid's. Once a region of the session
+/// named its grid, one that names none is not kept either: it may be on a
+/// grid reached by Hypergrid that does not say so.
+pub fn grid_sure(said: Option<GridSaid>) -> bool {
+    said.is_none_or(|s| s.features && (s.named || !s.named_before))
 }
 
 /// How far the far terrain goes (m): the setting, and on a curved planet no
@@ -630,7 +655,7 @@ impl FarTerrain {
         self.store.update();
         self.surveys.update();
         self.objects.update();
-        if input.grid.is_some() {
+        if input.grid.is_some() && input.keep {
             self.keep_land(world, now);
         }
         let water = world.main_water_height();
@@ -1140,6 +1165,28 @@ pub fn chunk_masks(corner: Cell, across: u32, chunks: impl Iterator<Item = u32>,
 mod tests {
     use super::*;
     use aurora_render::far_terrain::PICTURE;
+
+    #[test]
+    fn on_opensim_the_land_is_kept_once_the_region_has_said_its_grid() {
+        let said = |features, named, named_before| {
+            Some(GridSaid {
+                features,
+                named,
+                named_before,
+            })
+        };
+        // Second Life: always
+        assert!(grid_sure(None));
+        // before the region's features: never
+        assert!(!grid_sure(said(false, false, false)));
+        assert!(!grid_sure(said(false, false, true)));
+        // a grid that names itself
+        assert!(grid_sure(said(true, true, true)));
+        // a login grid that never names itself
+        assert!(grid_sure(said(true, false, false)));
+        // a Hypergrid visit to a grid that names none, after one that did
+        assert!(!grid_sure(said(true, false, true)));
+    }
 
     #[test]
     fn the_variable_sets_the_distance_or_turns_it_off() {
