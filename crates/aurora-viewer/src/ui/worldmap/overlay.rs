@@ -24,7 +24,7 @@
 //! has its place here. The panels fade while the map is dragged, and those
 //! of the last frame keep the map from taking their clicks.
 
-use super::{DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, PAN_TAU_CENTER, WorldMapAction, WorldMapUi, item_icon, own_place};
+use super::{DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, WorldMapAction, WorldMapUi, item_icon, own_place};
 use crate::settings::MapSettings;
 use crate::theme::Palette;
 use crate::ui::map_tiles::{MapTiles, scale_to_level};
@@ -1506,7 +1506,7 @@ impl WorldMapUi {
                 enabled: detail,
             },
             PillFace {
-                icon: "world-filled",
+                icon: "globe-filled",
                 tint: p.teal,
                 label: aurora_i18n::tr!("ui-worldmap-globe"),
                 badges: Vec::new(),
@@ -2043,8 +2043,7 @@ impl WorldMapUi {
             self.landmark = None;
             self.ov.landmark_at = None;
             self.selected = None;
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         if close {
             self.ov.card_closed = Some(selection);

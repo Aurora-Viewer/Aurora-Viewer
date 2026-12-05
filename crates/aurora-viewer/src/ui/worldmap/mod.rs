@@ -118,6 +118,8 @@ pub struct WorldMapUi {
     /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
     globe: Option<globe::Globe>,
     globe_pending: bool,
+    /// AURORA_DEMO_MAP=globe: the pending globe opens seen whole.
+    demo_whole: bool,
     /// The globe's smallest zoom for the map's last size (seen whole).
     globe_min: f32,
     /// AURORA_DEMO_MAP=globe-terminator: the globe turns to where day meets
@@ -158,6 +160,7 @@ impl Default for WorldMapUi {
             second_life: true,
             globe: None,
             globe_pending: false,
+            demo_whole: false,
             globe_min: ZOOM_MIN,
             demo_terminator: false,
             demo_pin: None,
@@ -253,6 +256,7 @@ impl WorldMapUi {
             tiles.insert_ready(MAP_LEVELS, x, y, tex);
         }
         self.globe_pending = true;
+        self.demo_whole = zoom.is_none();
     }
 
     /// The zoom buttons: on the flat map at its widest, zooming out goes
@@ -281,17 +285,6 @@ impl WorldMapUi {
         self.globe.is_none() || self.target_zoom > self.globe_min + 1e-3
     }
 
-    /// Global position (meters) at the middle of the map.
-    fn view_center(&self, world: &World, cam: &MapCamera) -> (f64, f64) {
-        if let Some(g) = &self.globe {
-            let f = g.focus() * 256.0;
-            return (f.x, f.y);
-        }
-        let (cx, cy) = to_global(world, cam.pos);
-        let ppm = self.zoom.exp2() as f64;
-        (cx - self.pan.x as f64 / ppm, cy + self.pan.y as f64 / ppm)
-    }
-
     /// A globe on the place the map shows, around the grid's land.
     fn new_globe(&self, world: &World, cam: &MapCamera, pinned: bool) -> globe::Globe {
         let focus = self.view_center_grid(world, cam);
@@ -315,7 +308,7 @@ impl WorldMapUi {
     fn center_on_me(&mut self, world: &World) {
         if let Some(g) = self.globe.as_mut() {
             let (x, y) = to_global(world, world.agent.position);
-            g.turn_to(glam::DVec2::new(x, y) / 256.0);
+            g.turn_to(glam::DVec2::new(x, y) / 256.0, self.target_zoom);
         } else {
             self.target_pan = Vec2::ZERO;
             self.pan_tau = PAN_TAU_CENTER;
@@ -325,8 +318,9 @@ impl WorldMapUi {
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
         if let Some(g) = self.globe.as_mut() {
-            // the globe turns to it
-            g.turn_to(glam::DVec2::new(x, y) / 256.0);
+            // the globe flies to it, landing at the zoom asked for (a
+            // search's -1, else the zoom of the moment)
+            g.turn_to(glam::DVec2::new(x, y) / 256.0, self.target_zoom);
             return;
         }
         let (cx, cy) = to_global(world, cam.pos);
@@ -389,7 +383,11 @@ impl WorldMapUi {
             world.map.reload_items(false);
         }
         self.focus(world, cam);
-        if self.globe.is_some() {
+        if self.globe.is_none() {
+            // no globe: its sky's texture is let go (baked again from
+            // memory if the globe comes back)
+            self.sky = sky::Sky::default();
+        } else {
             // the region sky's sun and moon textures, as interface images
             let b = world.sky_bodies;
             for id in [b.sun, b.moon] {
@@ -515,7 +513,7 @@ impl WorldMapUi {
         }
         if std::mem::take(&mut self.globe_pending) && self.globe.is_none() {
             self.globe = Some(self.new_globe(world, cam, opts.world_globe));
-            if self.zoom > zoom_min + 0.01 {
+            if std::mem::take(&mut self.demo_whole) {
                 // opened on the globe (the demo): seen whole
                 self.zoom = globe_min + 0.6;
                 self.target_zoom = self.zoom;
@@ -544,8 +542,9 @@ impl WorldMapUi {
             && self.target_zoom > zoom_min + 1e-3
         {
             // an unpinned globe zoomed back in past the flat map's widest
-            // view: the flat map, on the globe's middle
-            let f = g.focus();
+            // view: the flat map, on the globe's middle or where it was
+            // going (a search from the globe zooms in on its place)
+            let f = g.destination();
             self.globe = None;
             self.zoom = self.zoom.max(zoom_min);
             self.center_on(world, cam, f.x * 256.0, f.y * 256.0);
@@ -623,7 +622,7 @@ impl WorldMapUi {
                     // between us and the point under the sun: day and night
                     // both in view
                     let up = globe::to_local(v.cap(), glam::DVec2::new(me.0, me.1) / 256.0);
-                    g.turn_to(globe::from_local(v.cap(), up + l.sun.as_dvec3()));
+                    g.turn_to(globe::from_local(v.cap(), up + l.sun.as_dvec3()), self.zoom);
                 }
                 let v = v.with_light(light.as_ref());
                 v.paint_backdrop(&painter, rect, &mut self.sky, light.as_ref());
@@ -1005,8 +1004,7 @@ impl WorldMapUi {
             self.search.clear();
             self.landmark = None;
             self.selected = None;
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         response
     }
@@ -1116,8 +1114,7 @@ impl WorldMapUi {
                 .on_hover_text(aurora_i18n::tr!("ui-worldmap-center-map-on-my-position"))
                 .clicked()
             {
-                self.target_pan = Vec2::ZERO;
-                self.pan_tau = PAN_TAU_CENTER;
+                self.center_on_me(world);
             }
             // LLFloaterWorldMap's Go Home button: greyed under RLVa @tplm + @tploc
             let home = ui
@@ -1198,7 +1195,7 @@ impl WorldMapUi {
             p,
             &mut opts.world_globe,
             aurora_i18n::tr!("ui-worldmap-globe"),
-            Some("world-filled"),
+            Some("globe-filled"),
             p.teal,
         );
         if level > DRAW_SIMINFO_THRESHOLD {
@@ -1648,6 +1645,11 @@ fn draw_level(
     while y < gmax.1 {
         let mut x = x0;
         while x < gmax.0 {
+            if !proj.tile_shows(x, y, tile_m) {
+                // behind the globe's rim: neither drawn nor downloaded
+                x += tile_m;
+                continue;
+            }
             let (gx, gy) = tile_origin((x / 256.0) as u32, (y / 256.0) as u32, level);
             match tiles.get(level, gx, gy, load) {
                 Ok(t) => proj.paint_tile(painter, t.id(), x, y, tile_m),

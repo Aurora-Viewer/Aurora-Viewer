@@ -43,8 +43,9 @@ const RAD_PER_REGION: f64 = FRAC_PI_2 / 1024.0;
 /// pinch them.
 const MAX_THETA: f64 = 0.9 * PI;
 /// How far (regions) the point looked at may lie from the middle seen whole
-/// before the middle follows it: a little short of the tiles' reach.
-const REACH: f64 = MAX_THETA / RAD_PER_REGION * 0.95;
+/// before the middle follows it: the whole side facing us around it then
+/// stays within the tiles' reach (`MAX_THETA`), drawn and unstretched.
+const REACH: f64 = (MAX_THETA - FRAC_PI_2) / RAD_PER_REGION;
 /// The zooms (log2 of pixels per region / 256, the flat map's) between which
 /// the cap's middle slides from the globe's middle seen whole to the point looked at, and
 /// the sun's shading fades out: the globe seen whole at the first, a view a
@@ -150,9 +151,9 @@ pub fn middle_for(second_life: bool, focus: DVec2) -> DVec2 {
 pub struct Globe {
     middle: DVec2,
     focus: DVec2,
-    /// A place asked for (`turn_to`): the flight there starts at the next
-    /// frame, from the view then.
-    pending: Option<DVec2>,
+    /// A place asked for and the zoom to land at (`turn_to`): the flight
+    /// there starts at the next frame, from the view then.
+    pending: Option<(DVec2, f32)>,
     flight: Option<Flight>,
     /// On through the map's Globe switch: the globe at every zoom. Off, it
     /// is the flat map's widest view gone on, and zooming back in past that
@@ -209,10 +210,19 @@ impl Globe {
         self.look_at(under + (self.focus - under) / k.max(1e-9));
     }
 
-    /// Fly to a grid position, at the zoom of the moment.
-    pub fn turn_to(&mut self, g: DVec2) {
-        self.pending = Some(g);
+    /// Fly to a grid position, landing at `zoom`.
+    pub fn turn_to(&mut self, g: DVec2, zoom: f32) {
+        self.pending = Some((g, zoom));
         self.flight = None;
+    }
+
+    /// Where the view is going: a flight's end, else the point looked at.
+    pub fn destination(&self) -> DVec2 {
+        match (&self.pending, &self.flight) {
+            (Some((g, _)), _) => *g,
+            (None, Some(f)) => f.to,
+            (None, None) => self.focus,
+        }
     }
 
     /// The wheel, the zoom buttons or a drag take over from a flight.
@@ -225,8 +235,8 @@ impl Globe {
     /// points wide when one was asked for, moves the point looked at, and
     /// gives the zoom to show while it lasts (the last frame's included).
     pub fn fly(&mut self, dt: f32, zoom: f32, view_px: f32) -> Option<f32> {
-        if let Some(to) = self.pending.take() {
-            self.flight = Flight::new(self.focus, zoom, to, zoom, view_px as f64);
+        if let Some((to, to_zoom)) = self.pending.take() {
+            self.flight = Flight::new(self.focus, zoom, to, to_zoom, view_px as f64);
             if self.flight.is_none() {
                 self.look_at(to);
             }
@@ -278,6 +288,10 @@ impl Flight {
     fn new(from: DVec2, zoom0: f32, to: DVec2, zoom1: f32, view_px: f64) -> Option<Flight> {
         let width = |zoom: f32| view_px / (256.0 * (zoom as f64).exp2());
         let (w0, w1) = (width(zoom0), width(zoom1));
+        if !(w0 > 0.0 && w1 > 0.0 && w0.is_finite() && w1.is_finite()) {
+            // no view to fly in (a map with no width)
+            return None;
+        }
         let d = from.distance(to);
         let rho2 = RHO * RHO;
         let (dir, in_place, r0, length) = if d < 1e-6 * w0.min(w1) {
@@ -359,6 +373,7 @@ impl GlobeView {
         self.cap
     }
 
+    #[cfg(test)]
     pub fn radius(&self) -> f64 {
         self.radius
     }
@@ -475,11 +490,18 @@ impl GlobeView {
         painter.add(ocean_disc(c, r, |v| self.light_at(v)));
     }
 
+    /// Whether any of a map tile (grid regions `x0`, `y0`, `t` a side) may
+    /// show: within the tiles' reach and not wholly behind the rim. Asked
+    /// before the tile is loaded, so the far side is never downloaded.
+    pub fn tile_shows(&self, x0: f64, y0: f64, t: f64) -> bool {
+        let mid = DVec2::new(x0 + t * 0.5, y0 + t * 0.5);
+        mid.distance(self.cap) * RAD_PER_REGION <= MAX_THETA && self.view_point(mid).z >= -0.3
+    }
+
     /// One map tile (grid regions `x0`, `y0`, `t` a side), as a patch of the
     /// globe cut finer the larger its arc; nothing when behind the rim.
     pub fn paint_tile(&self, painter: &egui::Painter, tex: egui::TextureId, x0: f64, y0: f64, t: f64) {
-        let mid = DVec2::new(x0 + t * 0.5, y0 + t * 0.5);
-        if mid.distance(self.cap) * RAD_PER_REGION > MAX_THETA || self.view_point(mid).z < -0.3 {
+        if !self.tile_shows(x0, y0, t) {
             return;
         }
         let subdiv = ((t * RAD_PER_REGION / 0.025).ceil() as usize).clamp(1, SUBDIV_MAX);
@@ -881,8 +903,8 @@ mod tests {
     fn a_flight_lands_on_the_place_at_the_zoom_it_left_from() {
         let mut g = Globe::new(GRID_CENTER, GRID_CENTER, true);
         let to = DVec2::new(1400.0, 800.0);
-        g.turn_to(to);
         let zoom = zoom_for(64.0);
+        g.turn_to(to, zoom);
         let mut last = zoom;
         let mut lowest = zoom;
         for _ in 0..1000 {
@@ -900,6 +922,15 @@ mod tests {
         // the whole trip
         assert!(lowest < zoom - 4.0, "rose only to {lowest}");
         assert!(g.fly(1.0 / 60.0, last, 1000.0).is_none(), "the flight has ended");
+        // a search from the globe seen whole lands at the zoom it asks for
+        let whole = min_zoom(rect());
+        g.turn_to(GRID_CENTER, -1.0);
+        let mut z = whole;
+        while let Some(next) = g.fly(1.0 / 60.0, z, rect().width()) {
+            z = next;
+        }
+        assert!(g.focus().distance(GRID_CENTER) < 1e-9);
+        assert!((z + 1.0).abs() < 1e-3, "landed at {z}");
     }
 
     #[test]
@@ -941,8 +972,8 @@ mod tests {
         // a place 8000 regions away: the flight lands on it, the middle
         // following, and it is drawn true up close
         let far = DVec2::new(2000.5, 10000.5);
-        g.turn_to(far);
         let zoom = zoom_for(64.0);
+        g.turn_to(far, zoom);
         let mut z = zoom;
         while let Some(next) = g.fly(1.0 / 60.0, z, 1000.0) {
             z = next;
@@ -951,17 +982,29 @@ mod tests {
         assert!(g.middle.distance(far) <= REACH + 1e-6);
         let v = g.view(rect(), zoom);
         assert!(v.to_screen(far).expect("faces us").distance(rect().center()) < 1e-3);
-        // seen whole from there, the place still faces us
+        // seen whole from there, the place faces us, and so does the land
+        // just short of the rim beyond it, within the tiles' reach
         let v = g.view(rect(), whole);
         assert!(v.to_screen(far).is_some());
+        let beyond = far + (far - g.middle).normalize() * 1000.0;
+        assert!(v.tile_shows(beyond.x - 0.5, beyond.y - 0.5, 1.0));
         // Second Life keeps the mainland square whatever the place
         assert_eq!(middle_for(true, here), GRID_CENTER);
     }
 
     #[test]
+    fn a_tile_on_the_far_side_is_not_asked_for() {
+        let v = GlobeView::new(rect(), GRID_CENTER, GRID_CENTER, min_zoom(rect()));
+        assert!(v.tile_shows(1024.0, 1024.0, 128.0));
+        assert!(v.tile_shows(1024.0 + 900.0, 1024.0, 128.0), "near the rim");
+        assert!(!v.tile_shows(1024.0 + 1500.0, 1024.0, 128.0), "behind the rim");
+        assert!(!v.tile_shows(1024.0 + 2000.0, 1024.0, 128.0), "past the tiles' reach");
+    }
+
+    #[test]
     fn a_drag_ends_a_flight() {
         let mut g = Globe::new(GRID_CENTER, GRID_CENTER, true);
-        g.turn_to(DVec2::new(1400.0, 800.0));
+        g.turn_to(DVec2::new(1400.0, 800.0), zoom_for(64.0));
         assert!(g.fly(0.1, zoom_for(64.0), 1000.0).is_some());
         let v = g.view(rect(), zoom_for(64.0));
         g.drag(&v, vec2(10.0, 0.0));

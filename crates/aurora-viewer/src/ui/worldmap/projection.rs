@@ -57,6 +57,15 @@ impl Projection {
         }
     }
 
+    /// Whether a map tile over the global box (meters) `x`, `y`, `size` a
+    /// side may show: always on the flat map, not behind the globe's rim.
+    pub fn tile_shows(&self, x: f64, y: f64, size: f64) -> bool {
+        match self {
+            Projection::Flat(_) => true,
+            Projection::Globe(g) => g.tile_shows(x / 256.0, y / 256.0, size / 256.0),
+        }
+    }
+
     /// One map tile over the global box (meters) `x`, `y`, `size` a side.
     pub fn paint_tile(&self, painter: &egui::Painter, tex: egui::TextureId, x: f64, y: f64, size: f64) {
         match self {
