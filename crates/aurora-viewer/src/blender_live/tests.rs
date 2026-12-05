@@ -428,6 +428,32 @@ fn linked_objects() -> serde_json::Value {
     value
 }
 
+/// A removed root's prims each get a row of their own, none nested under
+/// another; the root's row counts its prims as meshes, as its line does.
+#[test]
+fn blender_live_rows_keep_a_removed_roots_prims_apart() {
+    let mut value = linked_objects();
+    let mut second = value["meshes"][0].clone();
+    second["source_id"] = serde_json::json!(Uuid::from_u128(4));
+    second["name"] = "Second child".into();
+    value["meshes"].as_array_mut().expect("meshes").insert(1, second);
+    let mut live = Live::default();
+    live.receive(prepare(&value).expect("snapshot"));
+    let (root, first, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(4));
+    let rows = super::ui::row_ids(&live);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, root);
+    assert_eq!(rows[0].1.len(), 2, "both prims nested under their root");
+    let prims = live.linkset_rows()[0].prims;
+    assert_eq!(super::ui::second_figure(&live, root), Some(aurora_i18n::integer(prims as i64)));
+    live.set_state(root, SourceState::Removed);
+    let mut rows = super::ui::row_ids(&live);
+    rows.sort();
+    let mut expected = vec![(first, vec![]), (other, vec![])];
+    expected.sort();
+    assert_eq!(rows, expected, "each prim is a row of its own, nothing nested");
+}
+
 #[test]
 fn blender_live_linked_sources_validate_parentage_and_install_roots_before_children() {
     let value = linked_objects();
@@ -961,7 +987,10 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
     live.view.show = super::ui::Show::Static;
     let out = frame(&mut live, true, vec![]);
     assert!(positions(&out, "Test garment").is_empty() && positions(&out, "Other garment").is_empty());
-    assert_eq!(positions(&out, aurora_i18n::tr!("livemesh-no-match")).len(), 1);
+    // (the search is empty: the filter is named, and the View button stays
+    // outlined once its sheet closes)
+    assert_eq!(positions(&out, aurora_i18n::tr!("livemesh-no-match-filter")).len(), 1);
+    assert!(positions(&out, aurora_i18n::tr!("livemesh-no-match")).is_empty());
     live.view.show = super::ui::Show::Rigged;
     let out = frame(&mut live, true, vec![]);
     assert_eq!(positions(&out, "Test garment").len(), 1);
@@ -1009,6 +1038,13 @@ fn blender_live_cards_tabs_and_import_follow_the_selection() {
     let out = press(&mut frame, &mut live, true, clear);
     assert!(sources.iter().all(|id| live.state(*id) == SourceState::Removed));
     assert!(positions(&out, aurora_i18n::tr!("blender-live-restore")).is_empty());
+    // back on Objects: the preview is empty, not waiting for the plug-in
+    live.tab = Tab::Objects;
+    let out = frame(&mut live, true, vec![]);
+    assert!(positions(&out, "Test garment").is_empty());
+    assert_eq!(positions(&out, aurora_i18n::tr!("blender-live-empty")).len(), 1);
+    assert!(positions(&out, aurora_i18n::tr!("livemesh-empty-waiting")).is_empty());
+    live.tab = Tab::Setup;
     for id in &sources {
         live.set_state(*id, SourceState::Visible);
     }
@@ -1633,7 +1669,7 @@ fn blender_lods_transport_accepts_compressed_lods() {
 }
 
 /// A compressed LOD body that cannot be inflated fails the import that
-/// waits, with the cause, and the plug-in is told: the Import tab no longer
+/// waits, with the cause, and the plug-in is told: the importer no longer
 /// waits out its time with nothing shown.
 #[test]
 fn blender_lods_transport_fails_the_import_on_a_body_that_does_not_inflate() {

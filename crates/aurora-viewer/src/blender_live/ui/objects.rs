@@ -38,8 +38,8 @@ pub enum Show {
     Static,
 }
 
-/// The search over the list, with Ctrl F in it, and the View button; the
-/// View sheet under them while it is open.
+/// The search over the list, with Ctrl F in it, and the View button (its
+/// sheet opens at the top of the list, which scrolls with it).
 pub(super) fn search_row(live: &mut Live, ui: &mut egui::Ui, p: &Palette) {
     if live.snapshot.is_none() {
         return;
@@ -53,8 +53,8 @@ pub(super) fn search_row(live: &mut Live, ui: &mut egui::Ui, p: &Palette) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         board::search(ui, p, rect, &mut live.view.query, aurora_i18n::tr!("livemesh-search-objects"));
         let response = widgets::action_button_if(ui, p, icon, label, widgets::ActionKind::Flat, Vec2::new(view_w, height), true);
-        if live.view.sheet {
-            // open: outlined, as an on filter is
+        if live.view.sheet || live.view.show != Show::All {
+            // open, or a filter on: outlined
             ui.painter().rect_stroke(
                 response.rect,
                 ui.visuals().widgets.inactive.corner_radius,
@@ -66,9 +66,6 @@ pub(super) fn search_row(live: &mut Live, ui: &mut egui::Ui, p: &Palette) {
             live.view.sheet = !live.view.sheet;
         }
     });
-    if live.view.sheet {
-        view_sheet(live, ui, p);
-    }
 }
 
 /// The View sheet: sort, which objects show, Hide all and Show all.
@@ -182,10 +179,13 @@ fn groups(live: &Live) -> Vec<Group> {
             });
         } else if removed {
             continue;
-        } else if let Some(group) = groups.last_mut().filter(|group| !group.orphans) {
+        } else if let Some(group) = groups
+            .last_mut()
+            .filter(|group| !group.orphans && row.source.link.is_some_and(|link| link.parent == group.root.source.id))
+        {
             group.kids.push(row);
         } else {
-            // a removed root's prims still show, as their own rows
+            // a removed root's prims still show, each as a row of its own
             groups.push(Group {
                 root: row,
                 kids: Vec::new(),
@@ -213,21 +213,61 @@ fn groups(live: &Live) -> Vec<Group> {
     groups
 }
 
+/// The list's rows as ids: each top row with the prims nested under it.
+#[cfg(test)]
+pub(in crate::blender_live) fn row_ids(live: &Live) -> Vec<(Uuid, Vec<Uuid>)> {
+    groups(live)
+        .iter()
+        .map(|group| (group.root.source.id, group.kids.iter().map(|kid| kid.source.id).collect()))
+        .collect()
+}
+
+/// The opened row's Prims or Joints figure, for the top row of `id`.
+#[cfg(test)]
+pub(in crate::blender_live) fn second_figure(live: &Live, id: Uuid) -> Option<String> {
+    let groups = groups(live);
+    let group = groups.iter().find(|group| group.root.source.id == id)?;
+    row_figures(live, &group.members()).into_iter().nth(1).map(|figure| figure.0)
+}
+
 pub(super) fn show(live: &mut Live, ui: &mut egui::Ui, p: &Palette, can_upload: bool) {
     let all_removed = live
         .snapshot
         .as_ref()
         .is_none_or(|s| s.sources.iter().all(|source| live.state(source.id) == SourceState::Removed));
-    if live.snapshot.is_none() || (all_removed && not_sent_count(live) == 0) {
+    let nothing_sent = live.snapshot.as_ref().is_none_or(|s| s.sources.is_empty());
+    if nothing_sent && not_sent_count(live) == 0 {
         empty(live, ui, p);
         return;
     }
-    if all_removed {
+    // the open row goes with its object: removed, or no longer sent
+    if let Some(open) = live.quick_look
+        && live
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| !s.sources.iter().any(|source| source.id == open) || live.state(open) == SourceState::Removed)
+    {
+        live.quick_look = None;
+    }
+    // in the scrolled list, so that a short window keeps its rows in reach
+    if live.view.sheet {
+        view_sheet(live, ui, p);
+    }
+    if all_removed && !nothing_sent {
         note(ui, p, aurora_i18n::tr!("blender-live-empty"));
     }
     let groups = groups(live);
     if groups.is_empty() && !all_removed {
-        note(ui, p, aurora_i18n::tr!("livemesh-no-match"));
+        // the search, or the View sheet's filter when there is none
+        note(
+            ui,
+            p,
+            if live.view.query.trim().is_empty() {
+                aurora_i18n::tr!("livemesh-no-match-filter")
+            } else {
+                aurora_i18n::tr!("livemesh-no-match")
+            },
+        );
     }
     for group in &groups {
         let id = group.root.source.id;
@@ -235,12 +275,12 @@ pub(super) fn show(live: &mut Live, ui: &mut egui::Ui, p: &Palette, can_upload: 
             let kids_id = ui.make_persistent_id(("blender_live_kids", id));
             let kids_open = ui.ctx().data(|d| d.get_temp::<bool>(kids_id)).unwrap_or(true);
             let caret = (!group.kids.is_empty()).then_some(kids_open);
-            if row(live, ui, p, &group.members(), caret, can_upload) {
+            if row(live, ui, p, &group.members(), caret, false, can_upload) {
                 ui.ctx().data_mut(|d| d.insert_temp(kids_id, !kids_open));
             }
             if kids_open {
                 for kid in &group.kids {
-                    ui.push_id(kid.source.id, |ui| row(live, ui, p, &[kid], None, can_upload));
+                    ui.push_id(kid.source.id, |ui| row(live, ui, p, &[kid], None, true, can_upload));
                 }
             }
         });
@@ -289,20 +329,28 @@ fn empty(live: &mut Live, ui: &mut egui::Ui, p: &Palette) {
 
 /// One row of the list: the eye, the thumbnail, the name with its line,
 /// the time; the linkset's caret and the menu. `members`: the row first,
-/// then the prims it counts (a root's). A click opens it in place, a second
-/// one closes it. True when the caret was clicked.
-fn row(live: &mut Live, ui: &mut egui::Ui, p: &Palette, members: &[&links::Row], caret: Option<bool>, can_upload: bool) -> bool {
+/// then the prims it counts (a root's); `nested`: a prim under its root's
+/// row. A click opens it in place, a second one closes it. True when the
+/// caret was clicked.
+fn row(
+    live: &mut Live,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    members: &[&links::Row],
+    caret: Option<bool>,
+    nested: bool,
+    can_upload: bool,
+) -> bool {
     let row = members[0];
     let source = &row.source;
     let id = source.id;
-    let kid = source.link.is_some();
     let open = live.quick_look == Some(id);
     let mut toggle_kids = false;
     let mut toggle_open = false;
     let face = ui.painter().add(egui::Shape::Noop);
     let inner = ui
         .horizontal(|ui| {
-            if kid {
+            if nested {
                 ui.add_space(KID_INDENT);
             }
             egui::Frame::new()
@@ -320,7 +368,7 @@ fn row(live: &mut Live, ui: &mut egui::Ui, p: &Palette, members: &[&links::Row],
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             eye(live, ui, p, id);
-                            toggle_open |= thumbnail(live, ui, p, id);
+                            toggle_open |= thumbnail(live, ui, p, source);
                             let buttons = 20.0 + 6.0 + if caret.is_some() { 20.0 + 6.0 } else { 0.0 };
                             let width = (ui.available_width() - buttons).max(40.0);
                             toggle_open |= name_line(live, ui, p, members, width);
@@ -412,8 +460,17 @@ fn thumbnail_view(p: &Palette) -> aurora_render::preview::View {
 
 /// A row's live thumbnail (`thumbnail.rs`), or its empty square while it is
 /// built. True when clicked: it opens the row like its name.
-fn thumbnail(live: &mut Live, ui: &mut egui::Ui, p: &Palette, id: Uuid) -> bool {
+fn thumbnail(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol::PreparedSource) -> bool {
+    let id = source.id;
     let size = Vec2::splat(THUMBNAIL);
+    if source.link.is_some() {
+        // the pictures are made per linkset, under its root: a prim shows
+        // the link mark in their place
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
+        crate::ui::sheet::icon_at(ui, "link", rect.center(), 16.0, p.muted);
+        return response.on_hover_text(aurora_i18n::tr!("livemesh-row-open-tip")).clicked();
+    }
     let response = match live.thumbnails.get(id) {
         Some(model) => {
             aurora_render::preview::paint_hint(ui, egui::Id::unique(("blender_live_thumbnail", id)), model, thumbnail_view(p), size)
@@ -519,7 +576,14 @@ fn name_line(live: &Live, ui: &mut egui::Ui, p: &Palette, members: &[&links::Row
     right = board::text_ending(ui, right, y, &meta, 11.0, p.muted) - 8.0;
     let warn = members.iter().any(|row| texture_warning(live, row.source.id).is_some());
     if warn {
-        ui.painter().circle_filled(egui::pos2(right - 3.0, y), 3.0, p.amber);
+        let dot = egui::pos2(right - 3.0, y);
+        ui.painter().circle_filled(dot, 3.0, p.amber);
+        ui.interact(
+            egui::Rect::from_center_size(dot, Vec2::splat(12.0)),
+            ui.scope_id().with(("blender_live_warning_dot", source.id)),
+            Sense::hover(),
+        )
+        .on_hover_text(aurora_i18n::tr!("blender-live-warning-textures"));
         right -= 12.0;
     }
     let tag = source.rigged().then(|| aurora_i18n::tr!("blender-live-tag-rigged").ui_upper());
@@ -549,7 +613,7 @@ fn row_menu(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol::
             live.selected = Some(source.id);
             live.upload_requested = Some(source.id);
         }
-        if menu::item_if(ui, p, "edit", aurora_i18n::tr!("blender-object-edit"), edit) {
+        if menu::item_if(ui, p, "edit-filled", aurora_i18n::tr!("blender-object-edit"), edit) {
             live.object_action = Some((source.id, objects_action::Action::Edit));
         }
     });
@@ -601,9 +665,20 @@ fn details(live: &mut Live, ui: &mut egui::Ui, p: &Palette, members: &[&links::R
     let source = members[0].source.clone();
     ui.add_space(4.0);
     ui.spacing_mut().item_spacing.y = 8.0;
-    quick_look(live, ui, p, &source);
-    if let Some(reason) = texture_warning(live, source.id) {
-        warning_line(ui, p, aurora_i18n::tr!("blender-live-warning-textures"), &reason);
+    // (a prim has no picture of its own: its root's shows the linkset)
+    if source.link.is_none() {
+        quick_look(live, ui, p, &source);
+    }
+    // the warnings of the row and of the prims it counts, by name
+    for member in members {
+        if let Some(reason) = texture_warning(live, member.source.id) {
+            let reason = if member.source.id == source.id {
+                reason
+            } else {
+                format!("{} · {reason}", display_name(member))
+            };
+            warning_line(ui, p, aurora_i18n::tr!("blender-live-warning-textures"), &reason);
+        }
     }
     if source.rigged() {
         if action_row(
@@ -682,7 +757,13 @@ fn row_figures(live: &Live, members: &[&links::Row]) -> Vec<(String, &'static st
             aurora_i18n::tr!("livemesh-figure-joints"),
         )
     } else {
-        let prims = members.len();
+        // the prims as the row's line counts them: a source sent as several
+        // meshes is several prims
+        let prims = if source.link.is_none() {
+            members[0].prims
+        } else {
+            members.iter().map(|row| row.prims).sum()
+        };
         (aurora_i18n::integer(prims as i64), aurora_i18n::tr!("livemesh-figure-prims"))
     };
     vec![
@@ -796,7 +877,10 @@ fn placement(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol:
                     .and_then(|s| s.sources.iter().find(|s| s.id == link.parent))
                     .map_or("", |s| s.name.as_str());
                 note(ui, p, &aurora_i18n::tr!("blender-object-child-frame", root = root));
-            } else {
+            }
+            {
+                // a prim's actions move its whole linkset (the app acts on
+                // the root), as the old Place tab did; Edit picks the prim
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                     // what can be done where it is: Edit always, the rest

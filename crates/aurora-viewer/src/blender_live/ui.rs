@@ -26,7 +26,7 @@ use egui::{RichText, Sense, Stroke, Vec2};
 
 pub(super) use objects::ListView;
 #[cfg(test)]
-pub(super) use objects::Show;
+pub(super) use objects::{Show, row_ids, second_figure};
 
 const SIZE: Vec2 = Vec2::new(420.0, 760.0);
 const MIN_SIZE: Vec2 = Vec2::new(360.0, 380.0);
@@ -160,14 +160,14 @@ fn summary(live: &mut Live, ui: &mut egui::Ui, p: &Palette, roomy: bool) -> bool
         (_, false) if live.running() => ("plug-connected", aurora_i18n::tr!("livemesh-waiting-plugin").to_owned(), p.amber),
         (_, false) => ("plug-connected", aurora_i18n::tr!("blender-live-stopped").to_owned(), p.muted),
     };
-    let subline = if connected {
-        match (live.snapshot.as_ref().map(|s| s.revision), live.received_at) {
-            (Some(revision), Some(at)) => {
-                let ago = ago(at).0;
-                aurora_i18n::tr!("livemesh-summary-changed", revision = revision, ago = ago.as_str())
-            }
-            _ => aurora_i18n::tr!("livemesh-summary-nothing").to_owned(),
-        }
+    // the revision shown stays named after a disconnection, as the preview
+    // stays
+    let shown = live.snapshot.as_ref().map(|s| s.revision).zip(live.received_at);
+    let subline = if let Some((revision, at)) = shown {
+        let ago = ago(at).0;
+        aurora_i18n::tr!("livemesh-summary-changed", revision = revision, ago = ago.as_str())
+    } else if connected {
+        aurora_i18n::tr!("livemesh-summary-nothing").to_owned()
     } else if live.running() {
         aurora_i18n::tr!("livemesh-summary-waiting").to_owned()
     } else {

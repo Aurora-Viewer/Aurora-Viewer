@@ -15619,6 +15619,7 @@ livemesh-show-all = すべて
 livemesh-show-rigged = リグ付き
 livemesh-show-static = 静的
 livemesh-no-match = 検索に一致するオブジェクトはありません。
+livemesh-no-match-filter = この種類のオブジェクトはありません。表示でリグ付きのみ、または静的のみに絞り込まれています。
 livemesh-empty-off = プレビューは無効です
 livemesh-empty-off-text = 上で有効にしてから、BlenderまたはMayaから接続してください。メッシュが自分の体にライブで表示されます。
 livemesh-empty-waiting = プラグインからまだ何も届いていません

@@ -15848,6 +15848,7 @@ livemesh-show-all = All
 livemesh-show-rigged = Rigged
 livemesh-show-static = Static
 livemesh-no-match = No object matches the search.
+livemesh-no-match-filter = No object of this kind: View shows only rigged or only static objects.
 livemesh-empty-off = The preview is off
 livemesh-empty-off-text = Enable it above, then connect from Blender or Maya. Your meshes show on you, live.
 livemesh-empty-waiting = Nothing from the plug-in yet

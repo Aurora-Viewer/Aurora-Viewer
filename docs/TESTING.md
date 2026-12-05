@@ -4518,7 +4518,7 @@ manual-install labels, in EN/FR/JA and narrow windows. Switching tabs or reopeni
 must preserve the preview, selection and installer state. Port, address and
 start/stop can wrap at narrow widths. Each tab retains its own scroll position.
 Opening LiveMesh must not discover Blender installations or launch Blender probes.
-In Plugins, Search for Blender explicitly detects installed executables on a worker
+In Setup, Search for Blender explicitly detects installed executables on a worker
 and rescans on subsequent clicks. Check that paths and per-version plug-in
 statuses/actions are readable. Install in Blender opens an executable picker;
 choosing one file checks and installs only that executable, even without a prior

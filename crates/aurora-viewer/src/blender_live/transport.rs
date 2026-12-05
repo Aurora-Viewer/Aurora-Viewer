@@ -265,6 +265,8 @@ fn control(bytes: &[u8], shared: &Shared) -> bool {
         #[serde(default)]
         features: Vec<String>,
         // read apart, so a value we cannot use never drops the features
+        // (one that is not JSON at all, or nested past serde_json's limit,
+        // fails the whole control, as any malformed control does)
         #[serde(default)]
         client: serde_json::Value,
         id: Option<uuid::Uuid>,
@@ -376,6 +378,12 @@ mod tests {
             shared.status.lock().program.as_ref().map(|p| (p.app, p.version.as_str())),
             Some((super::super::App::Maya, "2025"))
         );
+        // the digits as numbers: leading zeros go
+        assert!(control(
+            features(r#","client":{"app":"blender","version":"0004.0005.1"}"#).as_bytes(),
+            &shared
+        ));
+        assert_eq!(shared.status.lock().program.as_ref().map(|p| p.version.clone()), Some("4.5".into()));
         // an unknown program, a version that is not numbers, or a value of
         // the wrong kind name nothing, and the features still count
         for bad in [

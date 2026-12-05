@@ -15850,6 +15850,7 @@ livemesh-show-all = Tous
 livemesh-show-rigged = Riggés
 livemesh-show-static = Statiques
 livemesh-no-match = Aucun objet ne correspond à la recherche.
+livemesh-no-match-filter = Aucun objet de ce genre : Affichage ne montre que les objets riggés ou que les objets statiques.
 livemesh-empty-off = L’aperçu est désactivé
 livemesh-empty-off-text = Activez-le ci-dessus, puis connectez-vous depuis Blender ou Maya. Vos maillages s’affichent sur vous, en direct.
 livemesh-empty-waiting = Rien du plugin pour l’instant

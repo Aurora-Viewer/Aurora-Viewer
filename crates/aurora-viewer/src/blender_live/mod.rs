@@ -90,9 +90,15 @@ impl Program {
         {
             return None;
         }
+        // as numbers: "04" is 4
+        let numbers: Vec<String> = parts[..parts.len().min(2)]
+            .iter()
+            .map(|part| part.parse::<u16>().map(|n| n.to_string()))
+            .collect::<Result<_, _>>()
+            .ok()?;
         Some(Self {
             app,
-            version: parts[..parts.len().min(2)].join("."),
+            version: numbers.join("."),
         })
     }
 }

@@ -78,7 +78,24 @@ pub(super) fn section(fit: &mut FitLab, ui: &mut egui::Ui, p: &Palette, primary:
         .position(|motion| std::mem::discriminant(motion) == std::mem::discriminant(&fit.motion))
         .unwrap_or(0);
     let labels = Motion::ALL.map(|motion| (motion.short_label(), true));
-    if widgets::segmented(ui, p, &mut index, &labels) {
+    // one switch where it fits; chips that wrap in a narrow window or a
+    // longer language
+    let picked = if widgets::segmented_size(ui, &labels).x <= ui.available_width() {
+        widgets::segmented(ui, p, &mut index, &labels)
+    } else {
+        let mut picked = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (i, (label, _)) in labels.iter().enumerate() {
+                if crate::ui::board::pill(ui, p, label, i == index) {
+                    index = i;
+                    picked = true;
+                }
+            }
+        });
+        picked
+    };
+    if picked {
         let chosen = Motion::ALL[index.min(Motion::ALL.len() - 1)];
         if std::mem::discriminant(&chosen) != std::mem::discriminant(&fit.motion) {
             fit.motion = chosen;
