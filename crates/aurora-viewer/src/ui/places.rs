@@ -2056,8 +2056,12 @@ mod tests {
             inv.items.insert(item.id, item);
             inv.folders.get_mut(&id(parent)).expect("parent").items.push(id(n));
         }
+        // the agent's own items, as an inventory read from the grid gives them
+        inv.owner = id(2);
         for n in [100, 101, 102, 200, 300, 400, 500, 501] {
-            inv.items.get_mut(&id(n)).expect("item").owner_mask = crate::world::inventory::actions::COPY
+            let item = inv.items.get_mut(&id(n)).expect("item");
+            item.owner = id(2);
+            item.owner_mask = crate::world::inventory::actions::COPY
                 | crate::world::inventory::actions::MODIFY
                 | crate::world::inventory::actions::TRANSFER;
         }
@@ -2190,7 +2194,11 @@ mod tests {
             world.apply(event);
         }
         world.inventory = legacy_inventory_fixture();
+        let fixture_owner = world.inventory.owner;
         world.inventory.owner = world.agent_id;
+        for item in world.inventory.items.values_mut().filter(|item| item.owner == fixture_owner) {
+            item.owner = world.agent_id;
+        }
         world.active_gestures.clear();
         world
     }
