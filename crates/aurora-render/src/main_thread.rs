@@ -1848,7 +1848,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                     });
-                    Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
+                    Some(crate::packet::Capture::Film(film.tag, spec, film.shutter, film.target))
                 }
                 None => capture_for(self.capture_scene, self.capture_request, self.can_capture),
             },

@@ -314,6 +314,7 @@ mod own_motion;
 mod pay;
 mod photo_isolate;
 mod photo_reel;
+mod photo_video;
 mod phototools;
 mod physics_editor;
 mod plate_click;
@@ -15227,6 +15228,8 @@ impl App {
         // the Director's recording: the view of this frame, when one of the
         // film's is due
         self.director_record_frame(&mut gfx.renderer);
+        // Photo window's standalone video recording (decoupled from Director)
+        self.photo_video_frame(&mut gfx.renderer);
         self.frame_profile.lap(Lap::Actions);
         // ---- render: the frame is closed and leaves as a packet for the
         // render thread (aurora-render, main_thread.rs), which draws it
@@ -16001,6 +16004,7 @@ impl App {
         // {
         //     self.bug_report.captured(w, h, pixels);
         // }
+        self.photo_video_recorded(&mut gfx.renderer);
         self.director_recorded(&mut gfx.renderer);
         self.report_abuse_captured(&mut gfx.renderer);
         if self.inventory_images.capturing.is_some()

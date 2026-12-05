@@ -39,6 +39,7 @@ pub mod profile;
 pub mod quality;
 pub mod reel;
 pub mod save;
+pub mod video;
 pub mod viewfinder;
 
 use glam::{Mat4, Vec4};
@@ -299,6 +300,8 @@ pub struct Settings {
     pub look_favorites: Vec<String>,
     /// The 360° snapshot window's (`capture_360`).
     pub capture_360: capture_360::Settings,
+    /// Video recording settings integrated into the Photo window (`video`).
+    pub video: video::VideoSettings,
 }
 
 /// The "Look intensity" steps of the viewfinder's quick menu, from full to
@@ -350,6 +353,7 @@ impl Default for Settings {
             look_settings: Default::default(),
             look_favorites: Vec::new(),
             capture_360: Default::default(),
+            video: Default::default(),
         }
     }
 }
