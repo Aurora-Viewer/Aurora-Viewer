@@ -83,7 +83,7 @@ mod delete;
 pub use delete::DeleteRequest;
 pub(crate) use delete::DeleteSelection;
 pub(crate) use delete::request_from_window as delete_from_window;
-pub(crate) use delete::{allowed as delete_allowed, confirm_or_run as delete_confirm_or_run};
+pub(crate) use delete::{allowed as delete_allowed, confirm_or_run_from_places as delete_confirm_or_run_from_places};
 pub(crate) mod menu_layout;
 pub use delete::demo_events as delete_demo_events;
 mod dialogs;
@@ -403,6 +403,19 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// Permission facts for the Legacy Places controls, without inventory
+    /// presentation data. Execution still uses the complete world facts.
+    pub(crate) fn for_places_permissions(world: &World) -> Self {
+        let mut worn = super::appearance::items::worn_items(world);
+        worn.extend(world.worn_attachment_points().into_keys());
+        Self {
+            worn,
+            active_gestures: world.active_gestures.clone(),
+            rlva: world.rlva_wear_locks(),
+            ..Default::default()
+        }
+    }
+
     pub fn from_world(world: &World, appearance_busy: bool) -> Self {
         let worn_labels = super::appearance::items::worn_labels(world);
         let worn = worn_labels.keys().copied().collect();
@@ -514,7 +527,8 @@ pub enum EditDialog {
     Discard(Uuid),
     /// Items to give, then one or more residents (LLAvatarActions::shareWithAvatars).
     Share(Vec<Uuid>, Vec<Uuid>),
-    Delete(Vec<Uuid>, bool),
+    /// Items, permanent deletion, and whether the request came from Places.
+    Delete(Vec<Uuid>, bool, bool),
     /// Delete of a selection holding worn clothing or attachments: take them
     /// off first, then move the selection to the Trash.
     DetachDelete(Vec<Uuid>),
@@ -1187,13 +1201,13 @@ impl InventoryUi {
         }
     }
 
-    /// A dialog of this pane that stays on screen with the window closed.
     /// A request from another window must not replace an inventory confirmation
     /// or race an inventory mutation already in flight.
     pub(crate) fn external_edit_ready(&self) -> bool {
         self.pending.is_none() && self.pending_delete.is_none() && self.detach_delete.is_none() && self.dialog.is_none()
     }
 
+    /// A dialog of this pane that stays on screen with the window closed.
     fn has_dialog(&self) -> bool {
         self.dialog.is_some() || self.move_to.is_some() || self.thumbnail.item.is_some() || self.bulk_permissions.active()
     }

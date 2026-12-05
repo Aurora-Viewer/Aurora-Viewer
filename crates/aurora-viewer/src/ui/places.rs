@@ -2097,7 +2097,7 @@ mod tests {
         let run = |state: &mut InventoryUi, sel, action| {
             let mut actions = Vec::new();
             let mut action = Some(action);
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {
                 if let Some(action) = action.take() {
                     actions = legacy_inventory::execute(
                         &ctx,
@@ -2111,7 +2111,7 @@ mod tests {
                         },
                     );
                 }
-            });
+            }));
             actions
         };
         assert!(run(&mut state, Sel::Item(id(100)), InventoryAction::Copy).is_empty());
@@ -2162,7 +2162,7 @@ mod tests {
             InventoryEnv {
                 state,
                 prefs: &prefs,
-                facts: &facts,
+                facts: &|| &facts,
             }
             .enabled(inv, target, command)
         };
@@ -2204,7 +2204,7 @@ mod tests {
         assert!(run(&mut state, &prefs, item, InventoryAction::Rename("Plage".into())).is_empty());
         prefs.confirm_delete = true;
         assert!(run(&mut state, &prefs, link, InventoryAction::Delete).is_empty());
-        assert!(matches!(&state.dialog, Some(EditDialog::Delete(ids, false)) if ids == &[id(300)]));
+        assert!(matches!(&state.dialog, Some(EditDialog::Delete(ids, false, true)) if ids == &[id(300)]));
         state.dialog = None;
         prefs.confirm_delete = false;
         let actions = run(&mut state, &prefs, link, InventoryAction::Delete);

@@ -147,7 +147,7 @@ impl Viewer {
 }
 
 fn delete() -> EditDialog {
-    EditDialog::Delete(vec![Uuid::from_u128(8100)], false)
+    EditDialog::Delete(vec![Uuid::from_u128(8100)], false, false)
 }
 
 fn delete_title() -> String {

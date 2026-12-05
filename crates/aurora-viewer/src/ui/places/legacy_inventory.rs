@@ -24,7 +24,7 @@ use uuid::Uuid;
 pub struct Env<'a> {
     pub state: &'a InventoryUi,
     pub prefs: &'a InventoryPreferences,
-    pub facts: &'a Facts,
+    pub facts: &'a dyn Fn() -> &'a Facts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,22 +112,23 @@ impl Env<'_> {
             return false;
         }
         match command {
-            Command::Cut => rules::relocatable(inv, id, &self.prefs.protected) && self.facts.rlva.removable(inv, id),
+            Command::Cut => rules::relocatable(inv, id, &self.prefs.protected) && (self.facts)().rlva.removable(inv, id),
             Command::Copy => inventory::clipboard_copy_allowed(inv, &[id]),
             Command::Paste => target.destination(inv).is_some_and(|to| {
-                // LLFolderBridge::perform_pasteFromClipboard only puts
-                // landmarks into the Favorites root, never folders or other assets.
+                // LLFolderBridge::perform_pasteFromClipboard skips non-landmarks
+                // when pasting into Favorites. Aurora deliberately rejects the
+                // entire mixed clipboard instead of performing a partial paste.
                 (system_folder(inv, FOLDER_FAVORITES) != Some(to)
                     || self
                         .state
                         .clipboard
                         .iter()
                         .all(|id| crate::world::landmarks::inventory_item(inv, *id).is_some()))
-                    && (!self.state.cut || self.state.clipboard.iter().all(|id| self.facts.rlva.removable(inv, *id)))
-                    && inventory::clipboard_paste_allowed(inv, self.state, to, self.prefs, self.facts)
+                    && (!self.state.cut || self.state.clipboard.iter().all(|id| (self.facts)().rlva.removable(inv, *id)))
+                    && inventory::clipboard_paste_allowed(inv, self.state, to, self.prefs, (self.facts)())
             }),
             Command::Rename => rules::renameable(inv, id),
-            Command::Delete => rules::system(inv, 14).is_some() && inventory::delete_allowed(inv, &[id], self.prefs, self.facts),
+            Command::Delete => rules::system(inv, 14).is_some() && inventory::delete_allowed(inv, &[id], self.prefs, (self.facts)()),
         }
     }
 }
@@ -143,7 +144,11 @@ pub(crate) fn execute(
     request: Request,
 ) -> Vec<InvAction> {
     let mut actions = Vec::new();
-    let env = Env { state, prefs, facts };
+    let env = Env {
+        state,
+        prefs,
+        facts: &|| facts,
+    };
     if !env.enabled(inv, request.target, request.action.command()) {
         return actions;
     }
@@ -186,7 +191,7 @@ pub(crate) fn execute(
         }
         Action::Delete => {
             state.message.clear();
-            inventory::delete_confirm_or_run(inv, state, prefs, facts, &mut actions, vec![id]);
+            inventory::delete_confirm_or_run_from_places(inv, state, prefs, facts, &mut actions, vec![id]);
             if !state.message.is_empty() {
                 actions.push(InvAction::Notice(state.message.clone()));
             }

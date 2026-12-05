@@ -23167,12 +23167,12 @@ impl App {
                     sort: self.settings.places_sort,
                     favorites: &favorites_order,
                 });
-                let legacy_facts =
-                    (open && classic_places).then(|| ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some()));
-                let legacy_env = legacy_facts.as_ref().map(|facts| ui::places::legacy_inventory::Env {
+                let legacy_facts = std::cell::OnceCell::new();
+                let permission_facts = || legacy_facts.get_or_init(|| ui::inventory::Facts::for_places_permissions(&self.world));
+                let legacy_env = (open && classic_places).then_some(ui::places::legacy_inventory::Env {
                     state: &self.inventory_ui,
                     prefs: &self.settings.inventory,
-                    facts,
+                    facts: &permission_facts,
                 });
                 self.places_ui.history_zone = self.places_ui.demo_zone.unwrap_or(self.settings.tp_history_zone);
                 let places_acts = self.places_ui.show(
@@ -26566,7 +26566,7 @@ impl ApplicationHandler for App {
                         }
                         self.inventory_ui.selection.extend(items.iter().copied());
                         if view == "delete" {
-                            self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Delete(items, false));
+                            self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Delete(items, false, false));
                         } else {
                             self.inventory_ui.demo_menu = Some(id);
                         }
