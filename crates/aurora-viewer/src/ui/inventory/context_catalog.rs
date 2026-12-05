@@ -1472,7 +1472,8 @@ mod tests {
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {
         let mut inv = inventory();
         let facts = facts();
-        crate::world::inventory::demo::seed_received(&mut inv, facts.agent);
+        let agent = inv.owner;
+        crate::world::inventory::demo::seed_received(&mut inv, agent);
         let item = Uuid::from_u128(8_300_002);
         let st = InventoryUi::default();
         let prefs = InventoryPreferences::default();

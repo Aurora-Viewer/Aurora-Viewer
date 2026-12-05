@@ -55,6 +55,7 @@ fn item(inv: &mut Inventory, me: Uuid, parent: Uuid) {
             parent,
             name: format!("Item {}", me.as_u128()),
             asset_type: 6,
+            owner: inv.owner,
             owner_mask: 0x7fff_ffff,
             ..Default::default()
         },
@@ -67,6 +68,7 @@ fn item(inv: &mut Inventory, me: Uuid, parent: Uuid) {
 fn received() -> Inventory {
     let mut inv = Inventory {
         root: id(ROOT),
+        owner: id(4),
         ..Default::default()
     };
     folder(&mut inv, id(ROOT), Uuid::nil(), 8);
