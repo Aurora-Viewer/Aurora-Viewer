@@ -98,13 +98,15 @@ impl App {
                 objects: far_terrain::objects_wanted(&self.settings) || crate::demo::far_terrain::scenario().is_some_and(|s| s.objects),
             },
         );
-        if let Some(cell) = far.take_look() {
+        // (no look while something is not drawn or not loaded: the objects
+        // it leaves out would be taken for removed and dropped)
+        if whole && let Some(cell) = far.take_look() {
             match self.scene.far_look(&self.world, cell, self.camera.position) {
                 Some(look) => far.look_next(look),
                 None => far.look_lost(cell),
             }
         }
-        if let Some(mut look) = far.look_on() {
+        if whole && let Some(mut look) = far.look_on() {
             match self.scene.far_objects(&self.world, renderer, &mut look, far.look_time()) {
                 Step::More => far.look_next(look),
                 Step::Lost => far.look_lost(look.cell),

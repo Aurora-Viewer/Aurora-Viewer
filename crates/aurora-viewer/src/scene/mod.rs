@@ -1063,6 +1063,9 @@ pub struct Scene {
     /// water reaches the horizon and is drawn finely enough to bend.
     pub planet_radius: Option<f32>,
     hidden_types_applied: render_types::Hidden,
+    /// `hidden_types.unloaded` the objects were last synced for: a change
+    /// syncs every object again, to drop or load what it covers.
+    objects_unloaded: bool,
     /// The instant a photo drawn in several frames shows
     /// (`snapshot::Hold`): the sync places and moves what it visits at it,
     /// not at the clock's.
@@ -1996,6 +1999,7 @@ impl Scene {
             hidden_types: Default::default(),
             planet_radius: None,
             hidden_types_applied: Default::default(),
+            objects_unloaded: false,
             held_at: None,
             photo_marks: Default::default(),
             poser_part: None,
@@ -3401,6 +3405,15 @@ impl Scene {
                 }
             }
         }
+        if self.objects_unloaded != self.hidden_types.unloaded {
+            self.objects_unloaded = self.hidden_types.unloaded;
+            for (idx, object) in world.objects.slots.iter_mut().enumerate() {
+                if let Some(object) = object.as_mut().filter(|o| !o.is_avatar()) {
+                    object.render.needs_records = true;
+                    self.sets.dirty.insert(idx);
+                }
+            }
+        }
         let rlva_state = (
             world.rlva.camera_texture(),
             world.rlva.has("showself"),
@@ -4239,6 +4252,15 @@ impl Scene {
                 o.shape_dirty = false;
                 o.material_dirty = false;
             }
+            return;
+        }
+
+        // objects not loaded (Advanced › Rendering types): nothing drawn
+        // and nothing asked for, as for a stopped plant, synced again when
+        // the switch changes
+        if !hud && self.hidden_types.unloads_object(world, idx) {
+            self.stop_drawing(renderer, world, idx);
+            self.sets.lod.forget(idx);
             return;
         }
 

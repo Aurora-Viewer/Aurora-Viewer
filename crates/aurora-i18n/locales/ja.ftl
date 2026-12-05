@@ -287,6 +287,7 @@ render-types-animesh = アニメッシュ
 render-types-trees = 木
 render-types-grass = 草
 render-types-particles = パーティクル
+render-types-load-objects = オブジェクトを読み込む
 render-types-show-all = すべて表示
 keybinds-render-trees = レンダリングタイプ：木
 keybinds-render-avatars = レンダリングタイプ：アバター

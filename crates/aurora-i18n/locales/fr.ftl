@@ -287,6 +287,7 @@ render-types-animesh = Animesh
 render-types-trees = Arbres
 render-types-grass = Herbe
 render-types-particles = Particules
+render-types-load-objects = Charger les objets
 render-types-show-all = Tout afficher
 keybinds-render-trees = Type de rendu : arbres
 keybinds-render-avatars = Type de rendu : avatars
