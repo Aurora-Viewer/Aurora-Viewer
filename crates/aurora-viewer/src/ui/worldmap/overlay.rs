@@ -71,6 +71,8 @@ const ROW_GAP: f32 = 4.0;
 const CARD_THUMB: Vec2 = Vec2::new(74.0, 56.0);
 const ROW_THUMB: Vec2 = Vec2::new(44.0, 32.0);
 const PILL_H: f32 = 24.0;
+/// Space between two tabs of the drawer.
+const TAB_GAP: f32 = 5.0;
 const BUTTON_H: f32 = 26.0;
 const NAV_BUTTON: f32 = 28.0;
 /// Widest row of layer pills.
@@ -613,6 +615,63 @@ impl PillFace<'_> {
     }
 }
 
+/// The drawer's height between `top` and `bottom` (the place card's top):
+/// all of that room, and never less than its tabs. It used to keep 140 px
+/// at least and covered the card's top in a small map or with a large font.
+fn drawer_height(top: f32, bottom: f32) -> f32 {
+    let tabs = PILL_H + 6.0 + 2.0 * f32::from(PAD) + 2.0;
+    (bottom - top).max(tabs)
+}
+
+#[cfg(test)]
+#[test]
+fn the_drawer_stops_above_the_place_card() {
+    let tabs = PILL_H + 6.0 + 2.0 * f32::from(PAD) + 2.0;
+    // room enough: all of it
+    assert_eq!(drawer_height(100.0, 400.0), 300.0);
+    // a small map: down to the card, even under the old 140 px
+    assert_eq!(drawer_height(178.0, 250.0), 72.0);
+    assert!(drawer_height(178.0, 250.0) < 140.0);
+    // never less than the tabs
+    assert_eq!(drawer_height(178.0, 180.0), tabs);
+}
+
+/// Which drawer tabs keep their full label in `room`: the others show their
+/// icon and count. The tabs that are not open give theirs up first, from the
+/// last; the open one last of all (#5825: a wide font pushed Friends past the
+/// panel).
+fn fit_tabs(full: &[f32], short: &[f32], active: usize, room: f32, gap: f32) -> Vec<bool> {
+    let mut keep = vec![true; full.len()];
+    let width = |keep: &[bool]| -> f32 {
+        let pills: f32 = keep.iter().enumerate().map(|(i, k)| if *k { full[i] } else { short[i] }).sum();
+        pills + gap * full.len().saturating_sub(1) as f32
+    };
+    let order = (0..full.len()).rev().filter(|i| *i != active).chain(std::iter::once(active));
+    for i in order {
+        if width(&keep) <= room {
+            break;
+        }
+        keep[i] = false;
+    }
+    keep
+}
+
+#[cfg(test)]
+#[test]
+fn the_drawer_tabs_give_up_their_labels_to_fit() {
+    let full = [110.0, 80.0, 90.0];
+    let short = [50.0, 23.0, 40.0];
+    // all fit
+    assert_eq!(fit_tabs(&full, &short, 0, 300.0, 5.0), [true, true, true]);
+    // Friends first, then History, the open Landmarks last
+    assert_eq!(fit_tabs(&full, &short, 0, 250.0, 5.0), [true, true, false]);
+    assert_eq!(fit_tabs(&full, &short, 0, 200.0, 5.0), [true, false, false]);
+    assert_eq!(fit_tabs(&full, &short, 0, 120.0, 5.0), [false, false, false]);
+    // Friends open: History then Landmarks give way
+    assert_eq!(fit_tabs(&full, &short, 2, 250.0, 5.0), [true, false, true]);
+    assert_eq!(fit_tabs(&full, &short, 2, 200.0, 5.0), [false, false, true]);
+}
+
 fn pill_font(ui: &egui::Ui) -> egui::FontId {
     egui::FontId::new(12.0, crate::ui::fonts::semibold(ui.ctx()))
 }
@@ -1044,7 +1103,7 @@ impl WorldMapUi {
         fade: f32,
         actions: &mut Vec<WorldMapAction>,
     ) {
-        let height = (bottom - top).max(140.0);
+        let height = drawer_height(top, bottom);
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1073,27 +1132,43 @@ impl WorldMapUi {
         ];
         let mut new_tab = None;
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PILL_H), Sense::hover());
-        let mut x = row.left();
-        for (t, icon_name, tint, label, n) in faces {
-            let text = match n {
-                Some(n) => format!("{label} {n}"),
-                None => label.to_owned(),
-            };
-            let face = PillFace {
-                icon: icon_name,
-                tint,
-                label: &text,
+        // the full face ("Landmarks 568") and the short one (icon and count):
+        // the font and the map's width decide which fit (#5825)
+        let texts: Vec<(String, String)> = faces
+            .iter()
+            .map(|(_, _, _, label, n)| match n {
+                Some(n) => (format!("{label} {n}"), n.clone()),
+                None => ((*label).to_owned(), String::new()),
+            })
+            .collect();
+        fn face<'a>(f: &(Drawer, &'a str, Color32, &str, Option<String>), text: &'a str, tab: Drawer) -> PillFace<'a> {
+            PillFace {
+                icon: f.1,
+                tint: f.2,
+                label: text,
                 badges: Vec::new(),
-                on: tab == t,
+                on: tab == f.0,
                 enabled: true,
-            };
-            let w = face.width(ui);
-            let r = Rect::from_min_size(pos2(x, row.top()), Vec2::new(w, PILL_H));
-            let id = ui.scope_id().with(("drawer-tab", t as u8));
-            if face.show(ui, p, r, id).clicked() {
-                new_tab = Some(t);
             }
-            x += w + 5.0;
+        }
+        let full: Vec<f32> = (0..faces.len()).map(|i| face(&faces[i], &texts[i].0, tab).width(ui)).collect();
+        let short: Vec<f32> = (0..faces.len()).map(|i| face(&faces[i], &texts[i].1, tab).width(ui)).collect();
+        let active = faces.iter().position(|f| f.0 == tab).unwrap_or(0);
+        let keep = fit_tabs(&full, &short, active, row.width(), TAB_GAP);
+        let mut x = row.left();
+        for (i, (t, _, _, label, _)) in faces.iter().enumerate() {
+            let (text, w) = if keep[i] { (&texts[i].0, full[i]) } else { (&texts[i].1, short[i]) };
+            let r = Rect::from_min_size(pos2(x, row.top()), Vec2::new(w, PILL_H));
+            let id = ui.scope_id().with(("drawer-tab", *t as u8));
+            let mut resp = face(&faces[i], text, tab).show(ui, p, r, id);
+            if !keep[i] {
+                resp = resp.on_hover_text(texts[i].0.as_str());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, tab == *t, *label));
+            }
+            if resp.clicked() {
+                new_tab = Some(*t);
+            }
+            x += w + TAB_GAP;
         }
         ui.add_space(6.0);
         // the lines
@@ -1106,6 +1181,9 @@ impl WorldMapUi {
             .id_salt(("worldmap-drawer", tab as u8))
             .auto_shrink([false, false])
             .max_height(avail)
+            // egui keeps 64 px by default, which pushed a short drawer over
+            // the place card
+            .min_scrolled_height(avail.max(0.0))
             .show_viewport(ui, |ui, viewport| {
                 ui.set_height(total);
                 let width = ui.available_width();
