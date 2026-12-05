@@ -2879,37 +2879,22 @@ independently of terrain adaptation, and seeds position once before leaving
 normal controls free. Slope, steps, elevated supports, lift, movement and disabled
 comparisons expose contacts and transitions; frontal views show both knees.
 
-`scene/anim/ground_sit.rs` (`Settings::ground_sit_height`, "Dynamic ground
-sit", a sub-option of Aurora feet, off by default; and our own automatic
-ground hover, `world::hover_height::SeatedHeight::automatic`, which takes
-each solve's change into the on-ground height sent to the region instead of
-a local offset) corrects custom ground sits whose baked pelvis
-height floats or sinks: once per settled pose it takes the deepest of the
-seat, leg and foot collision volumes and the soles over a short window (pose
-math only), casts once below the seat, each knee and each foot for their
-ground planes, and moves the body until its first contact touches (a
-standing foot first hands the sit to foot placement); it holds that rigid
-vertical pelvis offset, clamped and blended. A leg still floating over its
-held plane (a slope's downhill side) swings at the hip until it touches,
-recomputed each frame from the pose without a new query; a hand the pose
-rests near the ground gets its own plane and a two-bone arm bend to it; a
-lying torso (chest, head) bends at the lower back and the neck, capped, and
-the arms reach from the bent spine. While held, each group's lowest moment
-over the loop is tracked; a new depth or a newly resting part (a sit that
-lies down mid-loop) solves again, at most once a second, and each fit
-fades with its part's distance from where it was seen resting. Legs held at
-the seat's level swing up or down (capped) to follow a slope instead of
-lifting the body; legs under a raised seat carry it. The body height follows
-each phase of the pose against the held planes (pose math each frame); the
-automatic ground hover takes one height per loop. A bent leg's foot the hip
-swing cannot reach comes down by straightening the knee; a lying back bends
-up before the body rises for it. The hand, knee and back fits are
-experimental (`Settings::ground_sit_experimental_limbs`, off by default), and
-every limb fit fades out unless the pose is upright or lying on its back. Only motions
-driving the pelvis or legs restart a solve (mesh heads play face one-shots
-constantly). A sit standing on its soles (a squat) only gets its soles
-brought to the standing floor, in the source pose, before terrain foot
-placement fits them to the support.
+`scene/anim/ground_sit.rs` rests custom ground sits (whose baked pelvis
+height floats or sinks) on the ground. It serves "Dynamic ground sit"
+(`Settings::ground_sit_height`, Preferences › Avatars › Animations › Ground
+sit, off by default, with or without Aurora feet; ours and the other avatars
+of the shared budget, `scene::grounding::ground_sit_frame`) and our automatic
+ground hover (`world::hover_height::SeatedHeight::automatic`, which takes each
+solve's change into the on-ground height sent to the region). A solve casts
+once per contact group (seat, knees, feet; a lying torso and head) below its
+lowest moment over the animation's loop, holds those ground planes, and
+solves again only for something new (at most once a second). Each frame,
+pose math only, the body rests on its first contact against the held planes,
+outstretched legs swing at the hip up or down (capped) to follow a slope,
+and legs under a raised seat carry the body; a squat on its soles is handed
+to foot placement when it is on. Hands, a raised knee and a lying back are
+experimental fits (`Settings::ground_sit_experimental_limbs`), and every limb
+fit fades out unless the pose is upright or lying on its back.
 `demo_ground_sit.rs` (`AURORA_DEMO_GROUND_SIT`) stages such sits offline.
 
 Object and attachment menus offer Object information immediately after Script

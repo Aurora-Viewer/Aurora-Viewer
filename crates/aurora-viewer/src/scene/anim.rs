@@ -2006,8 +2006,7 @@ impl Controller {
         };
         // A ground sit, not the stand drawn over an owned anchor sit.
         let ground_sit = self.ground.or(self.sit_frame).zip(self.sit_height).filter(|(frame, _)| {
-            (self.aurora_feet || self.sit_server || self.sit_limbs)
-                && !frame.standing_anchor
+            !frame.standing_anchor
                 && self
                     .motions
                     .iter()
@@ -2022,8 +2021,14 @@ impl Controller {
                 // Only motions that can move a contact: mesh heads and hands
                 // play short face/hand one-shots all the time, and each would
                 // otherwise restart the solve before it completes.
+                let arms: &[&str] = if self.sit_limbs && self.sit_experimental {
+                    &ground_sit::ARM_JOINTS
+                } else {
+                    &[]
+                };
                 let contact: Vec<usize> = ground_sit::CONTACT_JOINTS
                     .iter()
+                    .chain(arms)
                     .filter_map(|name| rig.names.get(*name).copied())
                     .collect();
                 let mut signature = std::hash::DefaultHasher::new();

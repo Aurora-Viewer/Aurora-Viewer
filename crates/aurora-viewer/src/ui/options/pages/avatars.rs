@@ -334,14 +334,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         0.0..=crate::settings::MAX_GROUND_FEET_HEIGHT,
                         " m",
                     );
-                    cx.slider(
-                        tr!("ui-options-aurora-ground-feet-avatars"),
-                        tr!("ui-options-aurora-ground-feet-avatars-help"),
-                        &field!(ground_feet_max_avatars),
-                        0..=crate::settings::MAX_GROUND_FEET_AVATARS,
-                        "",
-                    );
                 });
+                // shared with Dynamic ground sit, which does not need foot
+                // placement: never behind its cog
+                cx.slider(
+                    tr!("ui-options-aurora-ground-feet-avatars"),
+                    tr!("ui-options-aurora-ground-feet-avatars-help"),
+                    &field!(ground_feet_max_avatars),
+                    0..=crate::settings::MAX_GROUND_FEET_AVATARS,
+                    "",
+                );
             });
             // Aurora's own: custom ground sits rested on the ground (the
             // automatic on-ground hover is in the Hover height window)

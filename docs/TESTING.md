@@ -4676,8 +4676,8 @@ of priority 5/6 must retain control. These fixtures never connect to a grid.
 custom sit over the simulator's `sit_ground_constrained`, its pelvis baked
 for another body size: `float` and `sink` (legs straight ahead, 12 cm too
 high or 8 cm too low), `kneel` (on the shins, 10 cm too high) and `squat`
-(on the soles, 10 cm too high). Aurora foot placement and "Adjust ground sit
-height" are switched on; append `-off` to keep the correction off. After
+(on the soles, 10 cm too high). Aurora foot placement and "Dynamic ground
+sit" are switched on; append `-off` to keep the correction off. After
 about a second the seat, shins or soles should rest on the plaza floor;
 `squat` brings its soles to the floor, then hands them to foot placement. Both
 settings stay free in Preferences › Avatars to compare live.

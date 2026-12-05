@@ -94,7 +94,7 @@ impl Scene {
     /// A ground sit's support frame when Aurora foot placement (and so
     /// `grounding_frame`) is off: ours for the automatic ground hover or
     /// Dynamic ground sit, another avatar's for Dynamic ground sit within
-    /// the other-avatar budget (its Controller checks the sit motion).
+    /// the other-avatar budget while it plays the ground sit.
     pub(super) fn ground_sit_frame(&self, world: &World, idx: usize, now: Instant) -> Option<Frame> {
         let object = world.objects.get(idx)?;
         if !object.is_avatar() || object.parent_id != 0 {
@@ -104,7 +104,16 @@ impl Scene {
         if own && (!world.agent.ground_sit || world.agent.seated || world.agent.flying || world.animation_preview_clock.is_some()) {
             return None;
         }
-        if !own && (!self.ground_sit_height || !self.foot_scope.allows(object.full_id)) {
+        // another avatar only while it plays the ground sit: no support
+        // geometry kept under the ones standing about
+        if !own
+            && (!self.ground_sit_height
+                || !self.foot_scope.allows(object.full_id)
+                || !world
+                    .animations_of(&object.full_id)
+                    .iter()
+                    .any(|playing| playing.id == crate::ao::State::GroundSit.motion()))
+        {
             return None;
         }
         self.support_frame(world, idx, now, false)
@@ -411,7 +420,7 @@ mod tests {
         scene.ground_avatar_feet = false;
         assert!(
             scene.grounding_frame(&world, idx, now).is_none(),
-            "a sub-option of Aurora foot placement"
+            "with foot placement off, its frame comes from ground_sit_frame"
         );
     }
 
@@ -475,6 +484,17 @@ mod tests {
             .map(|(i, _)| i)
             .expect("other avatar");
         assert!(scene.grounding_frame(&world, remote, now).is_none(), "no foot placement frame");
+        assert!(scene.ground_sit_frame(&world, remote, now).is_none(), "standing about: none");
+        let remote_id = world.objects.get(remote).expect("remote").full_id;
+        world.animations.insert(
+            remote_id,
+            vec![crate::world::PlayingAnimation::from_signal(
+                crate::ao::State::GroundSit.motion(),
+                1,
+                now,
+                None,
+            )],
+        );
         assert!(
             scene.ground_sit_frame(&world, remote, now).is_some(),
             "the other avatar's sit frame"

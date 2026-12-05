@@ -41,7 +41,12 @@
 use super::grounding::{Frame, Height, Setup, Surface, footprint, hinge, orientation};
 use super::{Rig, SkeletonBase};
 use glam::{Mat3, Mat4, Quat, Vec3};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Solve ids, unique for the session: a SitHeight rebuilt (released,
+/// edited, reset) never repeats one the automatic ground hover took.
+static SOLVE_IDS: AtomicU64 = AtomicU64::new(1);
 
 /// Contact candidates: the seat, thighs, shins and feet. Hands never carry
 /// the body here, and joint centres would sink it by the flesh around them.
@@ -81,10 +86,10 @@ const TORSO_REST: f32 = 0.10;
 /// reads as a broken back.
 const SPINE_BEND: f32 = 0.4;
 
-/// Joints that move a contact candidate or a resting hand; other motions
-/// (faces, fingers, the head and neck that mesh heads and look-at turn all
-/// the time) never re-solve or delay the offset.
-pub(super) const CONTACT_JOINTS: [&str; 19] = [
+/// Joints that move a contact candidate; other motions (faces, fingers,
+/// the head and neck that mesh heads and look-at turn all the time, the
+/// arms of a typing animation) never re-solve or delay the offset.
+pub(super) const CONTACT_JOINTS: [&str; 13] = [
     "mPelvis",
     "mTorso",
     "mChest",
@@ -98,6 +103,9 @@ pub(super) const CONTACT_JOINTS: [&str; 19] = [
     "mFootRight",
     "mToeLeft",
     "mToeRight",
+];
+/// With the experimental hand fits on, the arms move a resting hand too.
+pub(super) const ARM_JOINTS: [&str; 6] = [
     "mShoulderLeft",
     "mShoulderRight",
     "mElbowLeft",
@@ -387,6 +395,15 @@ impl Track {
     }
 }
 
+/// A render-origin jump of whole regions (a border crossing re-bases every
+/// position by 256 m steps), with the avatar's own small move left out.
+fn region_shift(delta: Vec3) -> Option<Vec3> {
+    const REGION: f32 = 256.0;
+    let whole = |d: f32| (d / REGION).round() * REGION;
+    let shift = Vec3::new(whole(delta.x), whole(delta.y), 0.0);
+    (shift != Vec3::ZERO && (delta - shift).length() < RESOLVE_DISTANCE * 20.0).then_some(shift)
+}
+
 /// How much of a fit applies: `float` is the part's height over its ground
 /// as posed now, `rest` at its own lowest moment. Whole near its rest, none
 /// once the animation has lifted it away.
@@ -511,6 +528,8 @@ pub(super) struct SitHeight {
     solution: Option<(u64, f32)>,
     sampled: Option<Instant>,
     last_solve: Option<Instant>,
+    /// The last frame's automatic-hover mode.
+    server: Option<bool>,
 }
 
 impl SitHeight {
@@ -584,9 +603,13 @@ impl SitHeight {
             self.target
         };
         // no ground found under any contact: nothing to give
-        self.solution = touch.map(|_| (self.solves, change.clamp(-max_height, max_height)));
-        log::info!(
+        let id = SOLVE_IDS.fetch_add(1, Ordering::Relaxed);
+        self.solution = touch.map(|_| (id, change.clamp(-max_height, max_height)));
+        // (ours, sent as the automatic hover, at info; every other avatar's
+        // at debug)
+        log::log!(
             target: "aurora_viewer::ground_sit",
+            if input.server { log::Level::Info } else { log::Level::Debug },
             "ground sit solve {}: change {:+.3} m (measured {:+.3}, ground found {}, soles {:?}, planted {}, server {}, resting torso {:?}, hands {:?}, rests seat/knees/feet/torso/chest/head {})",
             self.solves,
             change,
@@ -641,9 +664,26 @@ impl SitHeight {
             self.setup = Setup::new(rig, base, frame.sole_height);
             self.solve = Solve::Waiting;
         }
+        // A region crossing moves every avatar's render origin by whole
+        // regions: carry the held planes along rather than starting over.
+        if let Some(previous) = self.origin
+            && let Some(shift) = region_shift(origin - previous)
+        {
+            for plane in self.planes.iter_mut().chain(self.hand_planes.iter_mut()).flatten() {
+                plane.position += shift;
+            }
+            self.origin = Some(previous + shift);
+        }
+        // Turning the automatic ground hover on or off re-solves: a solve
+        // made for the other mode may not be measured against the ground.
+        if self.server.replace(input.server).is_some_and(|server| server != input.server) {
+            self.solve = Solve::Waiting;
+        }
         if let Some(previous) = self.origin {
             if previous.distance_squared(origin) > TELEPORT_DISTANCE_SQUARED {
                 self.height = None;
+                self.target = 0.0;
+                self.lifts = [0.0; GROUPS];
                 self.planes = Default::default();
                 self.rests = Default::default();
                 self.hand_rests = Default::default();
@@ -811,7 +851,7 @@ impl SitHeight {
             _ => [None; 2],
         };
         let knees = match (&self.setup, rigid) {
-            (Some(setup), true) => bend_knees(
+            (Some(setup), true) if extra > 1e-4 => bend_knees(
                 rig,
                 setup,
                 &with_hips(rig, input.world, frame.to_world, &hips),
@@ -2842,6 +2882,76 @@ mod tests {
         };
         let result = f.settle(&mut SitHeight::default(), &world, frame, 1, true, 0.25, now, 3.0, &tilted);
         assert!(result.spine.iter().all(Option::is_none), "{:?}", result.spine);
+    }
+
+    #[test]
+    fn ground_sit_carries_its_correction_over_a_region_crossing() {
+        // Crossing a border re-bases every position by whole regions: the
+        // corrected avatar keeps its height and planes, no snap, no new cast.
+        let f = Fixture::new();
+        let now = Instant::now();
+        let frame = f.frame(Vec3::new(10.0, 20.0, 30.0));
+        let world = f.world(&long_sit(&f), Vec3::ZERO);
+        let floor = f.rest(&world, frame, Vec3::ZERO, &flat(0.0)).gap - 0.1;
+        let queries = std::cell::Cell::new(0u32);
+        let ground = |p: Vec3| {
+            queries.set(queries.get() + 1);
+            flat(floor)(p)
+        };
+        let mut sit = SitHeight::default();
+        let before = f.settle(&mut sit, &world, frame, 1, true, 0.25, now, 2.0, &ground);
+        let cast = queries.get();
+        // the region to the east becomes the main one: everything is now
+        // 256 m further west, the flat ground keeps its height
+        let crossed = f.frame(Vec3::new(10.0 - 256.0, 20.0, 30.0));
+        let after = f.settle(&mut sit, &world, crossed, 1, true, 0.25, now + Duration::from_secs(2), 0.2, &ground);
+        assert!(
+            (after.pelvis - before.pelvis).length() < 0.002,
+            "{:?} → {:?}",
+            before.pelvis,
+            after.pelvis
+        );
+        assert_eq!(queries.get(), cast, "no new cast for a crossing");
+        assert!(region_shift(Vec3::new(-256.0, 0.0, 0.0)).is_some());
+        assert!(region_shift(Vec3::new(3.0, 0.0, 0.0)).is_none(), "a teleport nearby is no crossing");
+    }
+
+    #[test]
+    fn ground_sit_solve_ids_never_repeat_and_switching_the_hover_re_solves() {
+        // A SitHeight rebuilt (released, edited, reset) must not hand the
+        // automatic hover an id it already took; turning the hover on or
+        // off solves again rather than reuse a solve made for the other mode.
+        let f = Fixture::new();
+        let now = Instant::now();
+        let frame = f.frame(Vec3::new(0.0, 0.0, 5.0));
+        let world = f.world(&long_sit(&f), Vec3::ZERO);
+        let ground = flat(f.rest(&world, frame, Vec3::ZERO, &flat(0.0)).gap - 0.1);
+        let mut first = SitHeight::default();
+        f.settle(&mut first, &world, frame, 1, true, 0.25, now, 2.0, &ground);
+        let mut rebuilt = SitHeight::default();
+        f.settle(&mut rebuilt, &world, frame, 1, true, 0.25, now, 2.0, &ground);
+        let (a, _) = first.solution().expect("solved");
+        let (b, _) = rebuilt.solution().expect("solved");
+        assert_ne!(a, b, "ids are unique across rebuilt solvers");
+        let solves = rebuilt.solves;
+        for step in 0..60u32 {
+            let input = Input {
+                world: &world,
+                frame,
+                signature: 1,
+                settled: true,
+                feet_available: true,
+                legs_available: [true; 2],
+                limbs: true,
+                server: true,
+                experimental: true,
+                reference_offset: Vec3::ZERO,
+                max_height: 0.25,
+            };
+            let at = now + Duration::from_secs(3) + Duration::from_secs_f32(step as f32 / 60.0);
+            rebuilt.update(&f.rig, &f.base, Some(input), at, &ground);
+        }
+        assert_eq!(rebuilt.solves, solves + 1, "switching to the hover solves again");
     }
 
     #[test]
