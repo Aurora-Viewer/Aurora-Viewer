@@ -59,12 +59,12 @@ pub mod water;
 #[path = "demo_horizon.rs"]
 pub mod horizon;
 
-/// Land past the draw distance (AURORA_DEMO_FAR_TERRAIN).
-#[path = "demo_far_terrain.rs"]
-pub mod far_terrain;
 /// Objects at the edge of the draw distance (AURORA_DEMO_EDGE_FADE).
 #[path = "demo_edge_fade.rs"]
 pub mod edge_fade;
+/// Land past the draw distance (AURORA_DEMO_FAR_TERRAIN).
+#[path = "demo_far_terrain.rs"]
+pub mod far_terrain;
 
 pub(crate) const HANDLE: u64 = (256000u64 << 32) | 256000;
 
