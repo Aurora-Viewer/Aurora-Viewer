@@ -81,3 +81,5 @@ try {
 }
 if ($failed) { Write-Host "$failed of $($cases.Count) runner job hook case(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host "Runner job hook: $($cases.Count) cases as expected."
+# the last case's refusal left its exit code behind, which check.ps1 reads
+exit 0
