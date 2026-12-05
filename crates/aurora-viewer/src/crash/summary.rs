@@ -161,6 +161,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if !record.cpu.is_empty() {
         rows.push(("CPU", label(&record.cpu, 120)));
     }
+    if record.pc_ram_mb > 0 {
+        rows.push(("PC memory total (MB)", record.pc_ram_mb.to_string()));
+    }
     let (head, tail) = log(&dir.join("session.log"));
     let gpu_error_ring = gpu_error_ring(&tail, stopped.or(tick));
     if !gpu_error_ring.is_empty() {
@@ -1532,6 +1535,7 @@ mod tests {
             demo: false,
             os: "Windows 11 Pro (26200, x86_64)".into(),
             cpu: "Intel(R) Core(TM) i9-14900KF (32 threads)".into(),
+            pc_ram_mb: 65_441,
             crash_reports: Default::default(),
         };
         (dir, record)
@@ -1737,6 +1741,7 @@ mod tests {
             "| Session duration | 42 s |",
             "| System | Windows 11 Pro (26200, x86_64) |",
             "| CPU | Intel(R) Core(TM) i9-14900KF (32 threads) |",
+            "| PC memory total (MB) | 65441 |",
             "| GPU | NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57) |",
             "00 aurora_viewer+0x1b2c3d4\n01 ?\n02 nvoglv64+0x9abc\n",
             "aurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000",
@@ -1854,11 +1859,13 @@ mod tests {
         record.version = "| <b>".into();
         record.os.clear();
         record.cpu.clear();
+        record.pc_ram_mb = 0;
         let summary = build(&record, &dir);
         assert_eq!(summary.title, "Crash: unexpected shutdown (b)");
         assert!(!summary.body.contains("### Stack"));
         assert!(!summary.body.contains("| System |"));
         assert!(!summary.body.contains("| CPU |"));
+        assert!(!summary.body.contains("| PC memory total"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

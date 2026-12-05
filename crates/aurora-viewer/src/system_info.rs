@@ -77,15 +77,31 @@ fn brand(system: &sysinfo::System) -> Option<&str> {
     system.cpus().first().map(|c| c.brand().trim()).filter(|b| !b.is_empty())
 }
 
-/// The processor for the crash report's CPU row, read at the start, as
+/// The machine as a crash report names it, read once at the start, as
 /// Firestorm's crash reports carry it (LLAppViewer::writeSystemInfo's
-/// CPUInfo/CPUString, indra/newview/llappviewer.cpp, originally LGPL 2.1).
-/// Only the list of processors, not their load: on Windows the load
-/// counters are the slow part of sysinfo.
-pub fn cpu_now() -> String {
-    use sysinfo::{CpuRefreshKind, RefreshKind, System};
-    let system = System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
-    cpu_text(brand(&system), system.cpus().len())
+/// CPUInfo/CPUString and RAMInfo/Physical, indra/newview/llappviewer.cpp,
+/// originally LGPL 2.1): a crash in the first seconds, before the first
+/// note of memory, still says how much the PC has.
+pub struct AtStart {
+    /// `cpu_text`, empty when the system names no processor.
+    pub cpu: String,
+    /// The PC's physical memory, 0 when the system does not tell.
+    pub ram_mb: u64,
+}
+
+/// Read `AtStart`: only the list of processors, not their load (on Windows
+/// the load counters are the slow part of sysinfo), and the RAM total.
+pub fn at_start() -> AtStart {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+    let system = System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::nothing())
+            .with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    AtStart {
+        cpu: cpu_text(brand(&system), system.cpus().len()),
+        ram_mb: system.total_memory() / MIB,
+    }
 }
 
 /// "Intel(R) Core(TM) i9-14900KF (32 threads)"; empty when the system

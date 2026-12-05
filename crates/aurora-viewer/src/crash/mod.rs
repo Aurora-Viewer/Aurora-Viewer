@@ -68,10 +68,14 @@ pub struct Record {
     pub demo: bool,
     #[serde(default)]
     pub os: String,
-    /// The processor and its logical processors (`system_info::cpu_text`),
+    /// The processor and its logical processors (`system_info::AtStart`),
     /// empty in a record from before it was kept.
     #[serde(default)]
     pub cpu: String,
+    /// The PC's physical memory at the start, 0 when unknown or in a
+    /// record from before it was kept.
+    #[serde(default)]
+    pub pc_ram_mb: u64,
     /// The Preferences choice of the session that crashed.
     #[serde(default)]
     pub crash_reports: crate::settings::CrashReports,
@@ -227,6 +231,7 @@ fn start_inner() -> anyhow::Result<()> {
     crate::language_file::select(&settings.language, settings.custom_language);
     let dir = root().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir)?;
+    let machine = crate::system_info::at_start();
     let record = Record {
         schema: 1,
         pid: std::process::id(),
@@ -247,7 +252,8 @@ fn start_inner() -> anyhow::Result<()> {
             sysinfo::System::kernel_version().unwrap_or_default(),
             std::env::consts::ARCH
         ),
-        cpu: crate::system_info::cpu_now(),
+        cpu: machine.cpu,
+        pc_ram_mb: machine.ram_mb,
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
@@ -993,6 +999,7 @@ mod tests {
             demo: true,
             os: String::new(),
             cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();
@@ -1136,6 +1143,7 @@ mod tests {
             demo: true,
             os: String::new(),
             cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();

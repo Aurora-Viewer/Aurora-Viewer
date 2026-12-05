@@ -71,6 +71,7 @@ mod tests {
             demo: true,
             os: String::new(),
             cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
