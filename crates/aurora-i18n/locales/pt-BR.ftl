@@ -10448,7 +10448,6 @@ contents-copy-complete =
         [one] Conteúdo copiado para "{ $folder }": { $count } item recebido.
        *[other] Conteúdo copiado para "{ $folder }": { $count } itens recebidos.
     }
-contents-copy-unavailable = Não foi possível confirmar a cópia para "{ $folder }": a pasta de destino está ausente ou não pôde ser carregada.
 contents-copy-wear-busy = Conteúdo copiado para "{ $folder }", mas seu visual não pôde ser trocado enquanto outra troca de visual estava pendente. Vista a pasta a partir do seu inventário.
 contents-copy-failed = Não foi possível criar a pasta para o conteúdo do objeto: { $reason }
 contents-copy-wear-timeout = Nem todos os itens de "{ $folder }" chegaram ao seu inventário: seu visual não foi alterado. Vista a pasta a partir do seu inventário.

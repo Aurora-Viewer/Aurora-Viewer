@@ -20,6 +20,9 @@ mod tests;
 /// The items reach the inventory one by one after the moves; past this, the
 /// outfit is left as it is.
 const WEAR_TIMEOUT: Duration = Duration::from_secs(60);
+// Unlike the Legacy Viewer's single burst (move_task_inventory_callback),
+// Aurora bounds outstanding moves, refetches a stalled destination and stops
+// after 60 seconds without progress. This request pattern needs admin approval.
 const COPY_TIMEOUT: Duration = Duration::from_secs(60);
 const COPY_WINDOW: usize = 16;
 const COPY_RECONCILE: Duration = Duration::from_secs(10);
@@ -94,6 +97,8 @@ struct PendingCopy {
     count: usize,
     sent: usize,
     moved_sent: bool,
+    moved_batch: Vec<Uuid>,
+    confirmed_moved: HashSet<Uuid>,
     active: bool,
     last_read: Option<Instant>,
     reported: Option<usize>,
@@ -125,6 +130,8 @@ impl PendingCopy {
             expected: HashMap::new(),
             sent: 0,
             moved_sent: false,
+            moved_batch: Vec::new(),
+            confirmed_moved: HashSet::new(),
             active: false,
             last_read: None,
             reported: None,
@@ -142,13 +149,23 @@ impl PendingCopy {
     }
 
     fn batch(&self) -> Option<CopyRequest> {
-        if !self.active || self.sent != self.arrived || self.sent == self.count {
+        if !self.active || self.sent == self.count {
+            return None;
+        }
+        let outstanding = self.sent.saturating_sub(self.arrived);
+        // A mixed/no-copy transfer or Copy and wear keeps full-batch confirmation.
+        // Only entirely copyable transfers can refill on individual arrivals.
+        if outstanding != 0 && (self.wear.is_some() || !self.source.transfer.moved.is_empty()) {
+            return None;
+        }
+        let room = COPY_WINDOW.saturating_sub(outstanding);
+        if room == 0 {
             return None;
         }
         Some(CopyRequest {
             object: self.source.object,
             name: self.source.name.clone(),
-            items: self.source.items[self.sent..(self.sent + COPY_WINDOW).min(self.count)].to_vec(),
+            items: self.source.items[self.sent..(self.sent + room).min(self.count)].to_vec(),
             transfer: self.source.transfer.clone(),
             wear: self.wear,
         })
@@ -161,11 +178,29 @@ impl PendingCopy {
                 .entry((item.name.clone(), i32::from(item.asset_type), i32::from(item.inv_type)))
                 .or_default() += 1;
         }
+        if self.sent == 0 {
+            self.since = now;
+            self.last_read = None;
+        }
         self.sent += batch.items.len();
         self.moved_sent |= !batch.transfer.moved.is_empty();
-        self.since = now;
-        self.last_read = None;
+        self.moved_batch.extend(batch.transfer.moved.iter().copied());
         self.generation = None;
+    }
+
+    fn confirm_moves(&mut self, inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
+        use crate::world::inventory::FetchState;
+        if self.sent != self.arrived
+            || inv
+                .folders
+                .get(&self.folder)
+                .is_none_or(|folder| folder.state != FetchState::Fetched)
+        {
+            return Vec::new();
+        }
+        let moved = std::mem::take(&mut self.moved_batch);
+        self.confirmed_moved.extend(moved.iter().copied());
+        moved
     }
 
     fn reconcile_due(&self, now: Instant) -> bool {
@@ -231,6 +266,27 @@ struct Wear {
 }
 
 impl ContentsCopies {
+    // Aurora refuses duplicate requests while the original is pending; the
+    // Legacy Viewer has no equivalent refusal. A timed-out folder cannot send moves.
+    fn object_pending(&self, object: Uuid) -> bool {
+        self.confirm.as_ref().is_some_and(|confirm| confirm.request.object == object)
+            || self
+                .folders
+                .values()
+                .any(|creation| !creation.timed_out && creation.request.object == object)
+            || self.copies.iter().any(|copy| copy.source.object == object)
+    }
+
+    /// An older source listing must not put a confirmed move back into either
+    /// contents view while the copy is still running.
+    pub(super) fn filter_confirmed_moves(&self, object: Uuid, items: &mut Vec<aurora_net::build::TaskItem>) {
+        if let Some(copy) = self.copies.iter().find(|copy| copy.source.object == object)
+            && !copy.confirmed_moved.is_empty()
+        {
+            items.retain(|item| !copy.confirmed_moved.contains(&item.item_id));
+        }
+    }
+
     pub fn owns(&self, request: Uuid) -> bool {
         self.folders.contains_key(&request)
     }
@@ -261,6 +317,77 @@ impl ContentsCopies {
             }
         });
         finished
+    }
+}
+
+fn dispatch_contents_batch(
+    build: &mut crate::build::BuildTool,
+    world: &crate::world::World,
+    folder: Uuid,
+    batch: CopyRequest,
+) -> Result<CopyRequest, String> {
+    if !rules::destination(&world.inventory, folder) {
+        return Err(aurora_i18n::tr!("task-transfer-destination").to_owned());
+    }
+    let before = batch.transfer.clone();
+    let original = batch.items.clone();
+    let batch = refresh_copy(batch, build, world)?;
+    if !copy_approval_covers(&before, &batch.transfer)
+        || original
+            .iter()
+            .zip(&batch.items)
+            .any(|(old, new)| new.is_folder || old.name != new.name || old.asset_type != new.asset_type || old.inv_type != new.inv_type)
+    {
+        return Err(aurora_i18n::tr!("task-transfer-unavailable").to_owned());
+    }
+    let (handle, local_id) = world
+        .objects
+        .index_of_uuid(&batch.object)
+        .and_then(|i| world.objects.get(i))
+        .map(|o| (o.key.region, o.key.local_id))
+        .ok_or_else(|| aurora_i18n::tr!("task-transfer-source-gone").to_owned())?;
+    for item in &batch.items {
+        build.send(aurora_net::build::BuildCmd::MoveTaskInventory {
+            handle,
+            local_id,
+            item_id: item.item_id,
+            folder_id: folder,
+        });
+    }
+    Ok(batch)
+}
+
+// Keep both local views current only after destination confirmation, rather
+// than the Legacy Viewer's optimistic removal on send. Final readback still
+// reconciles the simulator's source listing, including ambiguous moves.
+fn remove_confirmed_moves(
+    build: &mut crate::build::BuildTool,
+    interactions: &mut crate::interaction::Interactions,
+    object: Uuid,
+    moved: &[Uuid],
+) {
+    if moved.is_empty() {
+        return;
+    }
+    if let Some(inv) = build.contents.objects.get_mut(&object) {
+        inv.items.retain(|item| !moved.contains(&item.item_id));
+    }
+    if let Some(c) = interactions.contents.as_mut().filter(|c| c.target.object == object)
+        && let Some(Ok(items)) = c.result.as_mut()
+    {
+        items.retain(|item| !moved.contains(&item.id));
+    }
+}
+
+fn queue_copied_source_refresh(build: &mut crate::build::BuildTool, world: &crate::world::World, copy: &PendingCopy) -> bool {
+    if copy.moved_sent
+        && let Some(idx) = world.objects.index_of_uuid(&copy.source.object)
+    {
+        build.contents_changed(copy.source.object);
+        build.request_contents(world, idx, true);
+        true
+    } else {
+        false
     }
 }
 
@@ -330,6 +457,10 @@ impl App {
     /// The contents copy: the move warning first when no-copy
     /// items leave the object (warn_move_inventory), then the folder.
     pub(super) fn copy_contents(&mut self, request: CopyRequest) {
+        if self.contents_copies.object_pending(request.object) {
+            self.contents_copy_alert(aurora_i18n::tr!("contents-copy-already-pending").to_owned());
+            return;
+        }
         let request = match refresh_copy(request, &self.build, &self.world) {
             Ok(request) => request,
             Err(reason) => {
@@ -379,13 +510,7 @@ impl App {
 
     /// createNewCategory under the root, or under Clothing for a copy to wear.
     fn create_contents_folder(&mut self, request: CopyRequest) {
-        if self
-            .contents_copies
-            .folders
-            .values()
-            .any(|creation| !creation.timed_out && creation.request.object == request.object)
-            || self.contents_copies.copies.iter().any(|copy| copy.source.object == request.object)
-        {
+        if self.contents_copies.object_pending(request.object) {
             self.contents_copy_alert(aurora_i18n::tr!("contents-copy-already-pending").to_owned());
             return;
         }
@@ -426,8 +551,8 @@ impl App {
         self.send(NetCommand::EditInventory { request: id, change });
     }
 
-    /// The folder is there: schedule its contents, using the same
-    /// MoveTaskInventory messages as LLViewerObject::moveInventory.
+    /// The folder is there: schedule its contents using LLViewerObject::moveInventory's
+    /// messages, but with Aurora's bounded pacing instead of the Legacy burst.
     pub(super) fn contents_copy_result(&mut self, id: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
         let Some(creation) = self.contents_copies.folders.remove(&id) else {
             return;
@@ -470,51 +595,18 @@ impl App {
             return;
         }
         self.inventory_ui.show_original(&self.world.inventory, folder);
+        if !self.contents_copies.copies.is_empty() {
+            let name = crate::build::task_inventory::contents_folder_name(&request.name);
+            self.inventory_ui
+                .update_contents_copy(id, aurora_i18n::tr!("contents-copy-waiting", folder = name.as_str()));
+        }
         self.contents_copies
             .copies
             .push(PendingCopy::new(id, folder, &request, Instant::now()));
     }
 
-    fn dispatch_contents_batch(&mut self, folder: Uuid, batch: CopyRequest) -> Result<CopyRequest, String> {
-        if !rules::destination(&self.world.inventory, folder) {
-            return Err(aurora_i18n::tr!("task-transfer-destination").to_owned());
-        }
-        let before = batch.transfer.clone();
-        let original = batch.items.clone();
-        let batch = refresh_copy(batch, &self.build, &self.world)?;
-        if !copy_approval_covers(&before, &batch.transfer)
-            || original
-                .iter()
-                .zip(&batch.items)
-                .any(|(old, new)| new.is_folder || old.name != new.name || old.asset_type != new.asset_type || old.inv_type != new.inv_type)
-        {
-            return Err(aurora_i18n::tr!("task-transfer-unavailable").to_owned());
-        }
-        let (handle, local_id) = self
-            .world
-            .objects
-            .index_of_uuid(&batch.object)
-            .and_then(|i| self.world.objects.get(i))
-            .map(|o| (o.key.region, o.key.local_id))
-            .ok_or_else(|| aurora_i18n::tr!("task-transfer-source-gone").to_owned())?;
-        for item in &batch.items {
-            self.build.send(aurora_net::build::BuildCmd::MoveTaskInventory {
-                handle,
-                local_id,
-                item_id: item.item_id,
-                folder_id: folder,
-            });
-        }
-        self.flush_build();
-        Ok(batch)
-    }
-
     fn refresh_copied_source(&mut self, copy: &PendingCopy) {
-        if copy.moved_sent
-            && let Some(idx) = self.world.objects.index_of_uuid(&copy.source.object)
-        {
-            self.build.contents_changed(copy.source.object);
-            self.build.request_contents(&self.world, idx, true);
+        if queue_copied_source_refresh(&mut self.build, &self.world, copy) {
             self.flush_build();
         }
     }
@@ -549,15 +641,21 @@ impl App {
         {
             return;
         }
-        if copy.reconcile_due(now) {
-            copy.last_read = Some(now);
-            self.world.inventory.mark_unread([folder]);
-            self.world.inventory.request(folder);
+        let moved = copy.confirm_moves(&self.world.inventory);
+        remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
+        let Some(batch) = copy.batch() else {
+            if copy.reconcile_due(now) {
+                copy.last_read = Some(now);
+                self.world.inventory.mark_unread([folder]);
+                self.world.inventory.request(folder);
+            }
             return;
-        }
-        let Some(batch) = copy.batch() else { return };
-        match self.dispatch_contents_batch(folder, batch) {
-            Ok(batch) => self.contents_copies.copies[0].record_batch(&batch, now),
+        };
+        match dispatch_contents_batch(&mut self.build, &self.world, folder, batch) {
+            Ok(batch) => {
+                self.contents_copies.copies[0].record_batch(&batch, now);
+                self.flush_build();
+            }
             Err(reason) => {
                 let copy = self.contents_copies.copies.remove(0);
                 self.refresh_copied_source(&copy);
@@ -572,7 +670,9 @@ impl App {
         for (id, name) in self.contents_copies.expired_folders(now) {
             self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-folder-timeout", folder = name.as_str()));
         }
-        for (copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
+        for (mut copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
+            let moved = copy.confirm_moves(&self.world.inventory);
+            remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
             self.refresh_copied_source(&copy);
             match state {
                 CopyState::Complete => {
@@ -592,9 +692,7 @@ impl App {
                         });
                     }
                 }
-                CopyState::Unavailable => {
-                    self.report_incomplete_copy(&copy, &aurora_i18n::tr!("contents-copy-unavailable", folder = copy.name.as_str()))
-                }
+                CopyState::Unavailable => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-destination-unavailable")),
                 CopyState::Timeout => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-stalled")),
                 CopyState::Pending => {}
             }

@@ -10449,7 +10449,6 @@ contents-copy-complete =
         [one] Inhalt nach „{ $folder }“ kopiert: { $count } Objekt erhalten.
        *[other] Inhalt nach „{ $folder }“ kopiert: { $count } Objekte erhalten.
     }
-contents-copy-unavailable = Kopieren nach „{ $folder }“ konnte nicht bestätigt werden: Der Zielordner fehlt oder konnte nicht geladen werden.
 contents-copy-wear-busy = Inhalte wurden nach „{ $folder }“ kopiert, aber Ihr Outfit konnte nicht geändert werden, während noch ein anderer Outfitwechsel ausstand. Ziehen Sie den Ordner aus Ihrem Inventar an.
 contents-copy-failed = Der Ordner für den Inhalt des Objekts konnte nicht erstellt werden: { $reason }
 contents-copy-wear-timeout = Nicht alle Objekte aus „{ $folder }“ sind in Ihrem Inventar angekommen: Ihr Outfit wurde nicht geändert. Ziehen Sie den Ordner aus Ihrem Inventar an.

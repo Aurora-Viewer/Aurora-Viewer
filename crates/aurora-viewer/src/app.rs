@@ -4597,13 +4597,20 @@ impl App {
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
             NetEvent::AbuseReportSent(result) => self.report_abuse_sent(result),
-            NetEvent::TaskInventory { object, serial, result } => {
+            NetEvent::TaskInventory {
+                object,
+                serial,
+                mut result,
+            } => {
                 if self.demo
                     && let Ok(items) = &result
                 {
                     self.build_demo.adopt_contents(object, items);
                 }
                 self.interactions.on_purchase_inventory(object, &result);
+                if let Ok(items) = &mut result {
+                    self.contents_copies.filter_confirmed_moves(object, items);
+                }
                 let items = result
                     .as_ref()
                     .map(|v| v.iter().filter_map(|i| i.to_inv_item()).collect())
