@@ -29,6 +29,13 @@
 //!
 //! `AURORA_PIPELINE_FOLD=off` turns it off, `alt` five seconds in ten, to
 //! measure it in one session ([`Mode`]).
+//!
+//! The frame's other switches are folded too, in groups ([`more`]): the
+//! other mode words, the shadows on or off, the fog's mode, a mirror or
+//! none, the probes. `AURORA_PIPELINE_FOLD_MORE` chooses the groups, or
+//! alternates them with the first folding alone ([`More`]). Three switches
+//! stay uniforms: folded, each was measured to slow `blend once` down
+//! (common.wgsl, above `MORE_MODES`).
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
@@ -93,8 +100,68 @@ impl Mode {
         match self {
             Self::On => true,
             Self::Off => false,
-            Self::Alternate => !(now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 5).is_multiple_of(2),
+            Self::Alternate => !even_five(now),
         }
+    }
+}
+
+/// Whether the seconds of the clock, divided by five, are even: the half of
+/// an alternation that draws as before.
+fn even_five(now: SystemTime) -> bool {
+    (now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 5).is_multiple_of(2)
+}
+
+/// The groups of the frame's other switches (common.wgsl `MORE_*`).
+pub(super) mod more {
+    /// `light_mode.y` and `.z`.
+    pub const MODES: u32 = 1;
+    /// `params.z`: the sun's shadows are drawn.
+    pub const SHADOWS: u32 = 2;
+    /// `features.x` and `.y`.
+    pub const FEATURES: u32 = 4;
+    /// `fog_look[2].w`: Aurora Weather's fog.
+    pub const FOG: u32 = 8;
+    /// `sky_obj_light.w` and `tex_lod.x`.
+    pub const VALUES: u32 = 16;
+    /// Whether `mirror_plane` holds a mirror.
+    pub const MIRROR: u32 = 32;
+    /// The probes' set: `probe_set.enabled`.
+    pub const PROBES: u32 = 64;
+    pub const ALL: u32 = 127;
+}
+
+/// `AURORA_PIPELINE_FOLD_MORE`: the groups of [`more`] that are folded.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct More {
+    groups: u32,
+    /// `alt`: none of them on the seconds [`Mode::Alternate`] draws generic,
+    /// to measure them against the first folding in one session.
+    alternate: bool,
+}
+
+impl More {
+    /// `off`, a mask of groups in hexadecimal, `alt`, or `alt:` and a mask.
+    fn parse(value: Option<&str>) -> Self {
+        let value = value.map_or("", str::trim);
+        let (alternate, mask) = match value.strip_prefix("alt") {
+            Some(rest) => (true, rest.strip_prefix(':').unwrap_or(rest)),
+            None => (false, value),
+        };
+        let groups = match mask {
+            "off" => 0,
+            mask => u32::from_str_radix(mask.trim_start_matches("0x"), 16).map_or(more::ALL, |m| m & more::ALL),
+        };
+        Self { groups, alternate }
+    }
+
+    fn from_env() -> Self {
+        static MORE: std::sync::OnceLock<More> = std::sync::OnceLock::new();
+        *MORE.get_or_init(|| Self::parse(std::env::var("AURORA_PIPELINE_FOLD_MORE").ok().as_deref()))
+    }
+
+    /// The groups a frame drawn at `now` folds.
+    fn groups(self, now: SystemTime) -> u32 {
+        if self.alternate && even_five(now) { 0 } else { self.groups }
     }
 }
 
@@ -109,6 +176,19 @@ pub(super) struct Words {
     pub soft: [f32; 4],
     pub photo: [f32; 4],
     pub water_air: [f32; 4],
+    /// `light_mode.y` and `.z`.
+    pub light_mode: [u32; 2],
+    pub params_z: f32,
+    /// `features.x` and `.y`.
+    pub features: [u32; 2],
+    /// `fog_look[2].w`.
+    pub fog_mode: f32,
+    pub sky_obj_light_w: f32,
+    pub tex_lod_x: f32,
+    /// `mirror_plane.xyz`.
+    pub mirror_normal: [f32; 3],
+    /// The `enabled` of the probes' set, as `Probes::upload` writes it.
+    pub probes_enabled: u32,
 }
 
 /// The folded elements of the float words: the constant's name and where it
@@ -132,6 +212,52 @@ const FLOATS: [(&str, fn(&Words) -> f32); 14] = [
     ("FOLD_WATER_AIR_Y", |w| w.water_air[1]),
 ];
 
+/// The constants of the groups of [`more`]: the name, the group, and whether
+/// the value is a float (its bits are kept) or a word.
+const EXTRA: [(&str, u32, bool); 10] = [
+    ("FOLD_LIGHT_MODE_Y", more::MODES, false),
+    ("FOLD_LIGHT_MODE_Z", more::MODES, false),
+    ("FOLD_PARAMS_Z", more::SHADOWS, true),
+    ("FOLD_FEATURES_X", more::FEATURES, false),
+    ("FOLD_FEATURES_Y", more::FEATURES, false),
+    ("FOLD_FOG_MODE", more::FOG, true),
+    ("FOLD_SKY_OBJ_LIGHT_W", more::VALUES, true),
+    ("FOLD_TEX_LOD_X", more::VALUES, true),
+    ("FOLD_MIRROR_UNSET", more::MIRROR, false),
+    ("FOLD_PROBES_ENABLED", more::PROBES, false),
+];
+
+/// The values of [`EXTRA`] for a frame with these words, none where the
+/// value cannot be folded: the group is then read from the uniforms.
+fn extra_values(words: &Words) -> [Option<u32>; EXTRA.len()] {
+    // (-0 and 0 are one switch)
+    let float = |v: f32| v.is_finite().then(|| (v + 0.0).to_bits());
+    // common.wgsl `frame_mirror_unset` tests the squared length against a
+    // half: only a zero normal and a unit one are folded, which no rounding
+    // of that sum on the GPU can take across it
+    let n = words.mirror_normal;
+    let length2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    let mirror_unset = if n == [0.0; 3] {
+        Some(1)
+    } else if length2.is_finite() && length2 > 0.9 {
+        Some(0)
+    } else {
+        None
+    };
+    [
+        Some(words.light_mode[0]),
+        Some(words.light_mode[1]),
+        float(words.params_z),
+        Some(words.features[0]),
+        Some(words.features[1]),
+        float(words.fog_mode),
+        float(words.sky_obj_light_w),
+        float(words.tex_lod_x),
+        mirror_unset,
+        Some(words.probes_enabled),
+    ]
+}
+
 /// A frame's switches: what a set of folded pipelines is compiled for, and
 /// drawn with only on frames that have exactly these.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -139,13 +265,19 @@ pub(super) struct Switches {
     light_mode_w: u32,
     /// The bits of [`FLOATS`]' values.
     floats: [u32; FLOATS.len()],
+    /// The groups of [`more`] folded with them.
+    more: u32,
+    /// The values of [`EXTRA`], zero for a group that is not folded: frames
+    /// that differ only by a switch read from the uniforms share a set.
+    extra: [u32; EXTRA.len()],
 }
 
 impl Switches {
     /// The switches of a frame with these words, or none for a frame that
     /// is not folded: a photo's tile (`frame_photo` folds to none), or a
-    /// value that is not a number.
-    pub(super) fn of(words: &Words) -> Option<Self> {
+    /// value that is not a number. `groups` are the groups of [`more`] asked
+    /// for; one with a value that cannot be folded is left to the uniforms.
+    pub(super) fn of(words: &Words, groups: u32) -> Option<Self> {
         if words.photo != [0.0; 4] {
             return None;
         }
@@ -158,9 +290,24 @@ impl Switches {
             // (-0 and 0 are one switch)
             *bits = (value + 0.0).to_bits();
         }
+        let values = extra_values(words);
+        let mut more = groups & more::ALL;
+        for ((_, group, _), value) in EXTRA.iter().zip(values) {
+            if value.is_none() {
+                more &= !group;
+            }
+        }
+        let mut extra = [0; EXTRA.len()];
+        for (kept, ((_, group, _), value)) in extra.iter_mut().zip(EXTRA.iter().zip(values)) {
+            if more & group != 0 {
+                *kept = value.unwrap_or(0);
+            }
+        }
         Some(Self {
             light_mode_w: words.light_mode_w,
             floats,
+            more,
+            extra,
         })
     }
 
@@ -172,6 +319,13 @@ impl Switches {
                 .iter()
                 .zip(self.floats)
                 .map(|((name, _), bits)| (*name, f64::from(f32::from_bits(bits)))),
+        );
+        constants.push(("FOLD_MORE", f64::from(self.more)));
+        constants.extend(
+            EXTRA
+                .iter()
+                .zip(self.extra)
+                .map(|((name, _, float), bits)| (*name, if *float { f64::from(f32::from_bits(bits)) } else { f64::from(bits) })),
         );
         constants
     }
@@ -229,6 +383,7 @@ impl Recorder {
             sources: sources.map(Arc::new),
             fold: Fold::default(),
             mode: Mode::from_env(),
+            more: More::from_env(),
         }
     }
 }
@@ -380,6 +535,7 @@ pub(super) struct Folder {
     sources: Option<Arc<[Source; SLOTS]>>,
     fold: Fold<Set>,
     mode: Mode,
+    more: More,
 }
 
 impl Folder {
@@ -395,8 +551,9 @@ impl Folder {
         settled: bool,
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
-        let folds = self.mode.folds(SystemTime::now());
-        let now = Switches::of(words).filter(|_| folds);
+        let clock = SystemTime::now();
+        let folds = self.mode.folds(clock);
+        let now = Switches::of(words, self.more.groups(clock)).filter(|_| folds);
         if !settled {
             return self.fold.frame_idle(now);
         }
@@ -442,11 +599,24 @@ mod tests {
             soft: [1.0, 0.25, 0.4, 0.0],
             photo: [0.0; 4],
             water_air: [1.0, 0.0, 0.0, 0.0],
+            light_mode: [0, 0x8100_8402],
+            params_z: 1.0,
+            features: [1, 2],
+            fog_mode: 3.0,
+            sky_obj_light_w: 1.0,
+            tex_lod_x: -0.5,
+            mirror_normal: [0.0, 0.0, 1.0],
+            probes_enabled: 1,
         }
     }
 
+    /// The switches of `words` with every group asked for.
+    fn of(words: &Words) -> Option<Switches> {
+        Switches::of(words, more::ALL)
+    }
+
     fn switches(light_mode_w: u32) -> Switches {
-        Switches::of(&Words { light_mode_w, ..words() }).expect("plain words fold")
+        of(&Words { light_mode_w, ..words() }).expect("plain words fold")
     }
 
     /// A set arriving at once, as a worker that has finished.
@@ -473,7 +643,7 @@ mod tests {
     #[test]
     fn the_switches_keep_each_folded_value_as_the_uniform_has_it() {
         let w = words();
-        let constants = Switches::of(&w).expect("plain words fold").constants();
+        let constants = of(&w).expect("plain words fold").constants();
         let value = |name: &str| {
             let found: Vec<f64> = constants.iter().filter(|(n, _)| *n == name).map(|(_, v)| *v).collect();
             assert_eq!(found.len(), 1, "{name}");
@@ -488,9 +658,21 @@ mod tests {
         assert_eq!(value("FOLD_MISC_Y"), 1.0);
         assert_eq!(value("FOLD_SOFT_X"), 1.0);
         assert_eq!(value("FOLD_WATER_AIR_X"), 1.0);
-        assert_eq!(constants.len(), 2 + FLOATS.len());
+        assert_eq!(constants.len(), 3 + FLOATS.len() + EXTRA.len());
+        // the other switches: words whole, floats by their value
+        assert_eq!(value("FOLD_MORE"), f64::from(more::ALL));
+        assert_eq!(value("FOLD_LIGHT_MODE_Y"), 0.0);
+        assert_eq!(value("FOLD_LIGHT_MODE_Z"), f64::from(0x8100_8402_u32));
+        assert_eq!(value("FOLD_PARAMS_Z"), 1.0);
+        assert_eq!(value("FOLD_FEATURES_X"), 1.0);
+        assert_eq!(value("FOLD_FEATURES_Y"), 2.0);
+        assert_eq!(value("FOLD_FOG_MODE"), 3.0);
+        assert_eq!(value("FOLD_SKY_OBJ_LIGHT_W"), 1.0);
+        assert_eq!(value("FOLD_TEX_LOD_X"), -0.5);
+        assert_eq!(value("FOLD_MIRROR_UNSET"), 0.0);
+        assert_eq!(value("FOLD_PROBES_ENABLED"), 1.0);
         // a word's highest bit goes through the constant's f64 whole
-        let high = Switches::of(&Words {
+        let high = of(&Words {
             light_mode_w: u32::MAX,
             ..w
         })
@@ -502,13 +684,13 @@ mod tests {
     #[test]
     fn what_slides_is_not_a_switch() {
         let w = words();
-        let base = Switches::of(&w);
+        let base = of(&w);
         // the sky's distance multiplier, the shadows' intensity and softness
         let mut slid = w;
         slid.sky_ll[1] = 3.7;
         slid.soft[1] = 0.9;
         slid.soft[2] = 0.05;
-        assert_eq!(Switches::of(&slid), base);
+        assert_eq!(of(&slid), base);
         // each folded element is one
         for (name, _) in FLOATS {
             let mut other = w;
@@ -530,21 +712,21 @@ mod tests {
                 _ => panic!("{name} has no element here"),
             };
             *element += 1.0;
-            assert_ne!(Switches::of(&other), base, "{name}");
+            assert_ne!(of(&other), base, "{name}");
         }
-        assert_ne!(Switches::of(&Words { light_mode_w: 0x0803, ..w }), base);
+        assert_ne!(of(&Words { light_mode_w: 0x0803, ..w }), base);
         // -0 is the switch 0
         let mut negative = w;
         negative.misc[2] = -0.0;
-        assert_eq!(Switches::of(&negative), base);
+        assert_eq!(of(&negative), base);
     }
 
     #[test]
     fn a_photo_tile_or_a_value_that_is_no_number_is_not_folded() {
         let w = words();
-        assert!(Switches::of(&w).is_some());
+        assert!(of(&w).is_some());
         assert!(
-            Switches::of(&Words {
+            of(&Words {
                 photo: [0.25, 0.0, 0.5, 0.5],
                 ..w
             })
@@ -552,7 +734,7 @@ mod tests {
         );
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(
-                Switches::of(&Words {
+                of(&Words {
                     photo: [bad, 0.0, 0.0, 0.0],
                     ..w
                 })
@@ -567,14 +749,123 @@ mod tests {
                     n if n.starts_with("FOLD_SOFT") => other.soft = [bad; 4],
                     _ => other.water_air = [bad; 4],
                 }
-                assert!(Switches::of(&other).is_none(), "{name} {bad}");
+                assert!(of(&other).is_none(), "{name} {bad}");
             }
         }
         // what stays a uniform may be anything: the generic shader reads it too
         let mut slid = w;
         slid.sky_ll[1] = f32::NAN;
         slid.soft[2] = f32::INFINITY;
-        assert_eq!(Switches::of(&slid), Switches::of(&w));
+        assert_eq!(of(&slid), of(&w));
+    }
+
+    #[test]
+    fn the_other_switches_are_asked_for_by_groups() {
+        assert_eq!(More::parse(None).groups, more::ALL);
+        assert_eq!(More::parse(Some(" off ")).groups, 0);
+        assert_eq!(More::parse(Some("41")).groups, more::MODES | more::PROBES);
+        assert_eq!(More::parse(Some("0x1ff")).groups, more::ALL);
+        assert_eq!(More::parse(Some("ff")).groups, more::ALL);
+        assert_eq!(More::parse(Some("what")).groups, more::ALL);
+        let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        assert!(!More::parse(Some("3")).alternate && More::parse(Some("3")).groups(at(10)) == 3);
+        // the alternation: the first folding alone on the seconds
+        // `AURORA_PIPELINE_FOLD=alt` draws generic
+        for (text, groups) in [("alt", more::ALL), ("alt:22", 0x22), ("alt:off", 0)] {
+            let asked = More::parse(Some(text));
+            assert!(asked.alternate, "{text}");
+            assert!((10..15).all(|s| asked.groups(at(s)) == 0), "{text}");
+            assert!((15..20).all(|s| asked.groups(at(s)) == groups), "{text}");
+        }
+        // every group has constants, and no constant is of a group unknown
+        let named = EXTRA.iter().fold(0, |all, (_, group, _)| all | group);
+        assert_eq!(named, more::ALL);
+    }
+
+    #[test]
+    fn a_group_that_is_not_folded_is_no_switch() {
+        let w = words();
+        let mut changes: [(u32, Words); 10] = [(0, w); 10];
+        changes[0] = (
+            more::MODES,
+            Words {
+                light_mode: [1, 0x8100_8402],
+                ..w
+            },
+        );
+        changes[1] = (
+            more::MODES,
+            Words {
+                light_mode: [0, 0x8300_8402],
+                ..w
+            },
+        );
+        changes[2] = (
+            more::MIRROR,
+            Words {
+                mirror_normal: [0.0; 3],
+                ..w
+            },
+        );
+        changes[3] = (more::SHADOWS, Words { params_z: 0.0, ..w });
+        changes[4] = (more::FEATURES, Words { features: [0, 2], ..w });
+        changes[5] = (more::FEATURES, Words { features: [1, 0], ..w });
+        changes[6] = (more::FOG, Words { fog_mode: 0.0, ..w });
+        changes[7] = (more::VALUES, Words { sky_obj_light_w: 0.0, ..w });
+        changes[8] = (more::VALUES, Words { tex_lod_x: 0.0, ..w });
+        changes[9] = (more::PROBES, Words { probes_enabled: 0, ..w });
+        for (n, (group, other)) in changes.iter().enumerate() {
+            // folded: another set
+            assert_ne!(Switches::of(other, more::ALL), Switches::of(&w, more::ALL), "change {n}");
+            assert_ne!(Switches::of(other, *group), Switches::of(&w, *group), "change {n}");
+            // read from the uniforms: the same set, which names no value of it
+            let without = more::ALL & !group;
+            assert_eq!(Switches::of(other, without), Switches::of(&w, without), "change {n}");
+            assert_eq!(Switches::of(other, 0), Switches::of(&w, 0), "change {n}");
+        }
+        // no group: the first folding's constants, the others at their zero
+        let first = Switches::of(&w, 0).expect("folds").constants();
+        for (name, _, _) in EXTRA {
+            assert!(first.contains(&(name, 0.0)), "{name}");
+        }
+        assert!(first.contains(&("FOLD_MORE", 0.0)));
+        // and the groups asked for differ from none
+        assert_ne!(Switches::of(&w, more::ALL), Switches::of(&w, 0));
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_folded_leaves_its_group_to_the_uniforms() {
+        let w = words();
+        let groups = |words: &Words| Switches::of(words, more::ALL).expect("still folded").more;
+        assert_eq!(groups(&w), more::ALL);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(groups(&Words { params_z: bad, ..w }), more::ALL & !more::SHADOWS);
+            assert_eq!(groups(&Words { fog_mode: bad, ..w }), more::ALL & !more::FOG);
+            assert_eq!(groups(&Words { sky_obj_light_w: bad, ..w }), more::ALL & !more::VALUES);
+            assert_eq!(groups(&Words { tex_lod_x: bad, ..w }), more::ALL & !more::VALUES);
+            let mirror = Words {
+                mirror_normal: [bad, 0.0, 0.0],
+                ..w
+            };
+            assert_eq!(groups(&mirror), more::ALL & !more::MIRROR);
+            // and its constants stay at their zero, whatever the value was
+            let left = Switches::of(&Words { params_z: bad, ..w }, more::ALL);
+            assert_eq!(left, Switches::of(&Words { params_z: 7.0, ..w }, more::ALL & !more::SHADOWS));
+        }
+        // a mirror: no normal at all, or a unit one; nothing in between
+        let mirror = |n: [f32; 3]| {
+            let s = Switches::of(&Words { mirror_normal: n, ..w }, more::MIRROR).expect("folds");
+            (s.more == more::MIRROR).then(|| s.constants().iter().find(|(name, _)| *name == "FOLD_MIRROR_UNSET").map(|(_, v)| *v))
+        };
+        assert_eq!(mirror([0.0; 3]), Some(Some(1.0)));
+        assert_eq!(mirror([-0.0, 0.0, -0.0]), Some(Some(1.0)));
+        assert_eq!(mirror([0.0, 0.0, 1.0]), Some(Some(0.0)));
+        assert_eq!(mirror([0.6, -0.8, 0.0]), Some(Some(0.0)));
+        for between in [[0.0, 0.0, 0.3], [0.5, 0.5, 0.0], [0.0, 0.7, 0.0], [0.0, 0.94, 0.0]] {
+            assert_eq!(mirror(between), None, "{between:?}");
+        }
+        // -0 is the switch 0
+        assert_eq!(of(&Words { fog_mode: -0.0, ..w }), of(&Words { fog_mode: 0.0, ..w }));
     }
 
     #[test]
@@ -774,9 +1065,33 @@ mod tests {
                 !src.contains("frame.light_mode.w"),
                 "{file} reads frame.light_mode.w itself: use frame_light_mode_w()"
             );
+            // the other switches (`more`)
+            for (read, accessor) in [
+                ("frame.light_mode.y", "frame_light_mode_y()"),
+                ("frame.light_mode.z", "frame_light_mode_z()"),
+                ("frame.params.z", "frame_params_z()"),
+                ("frame.features.x", "frame_features_x()"),
+                ("frame.features.y", "frame_features_y()"),
+                ("frame.fog_look[2].w", "frame_fog_mode()"),
+                ("frame.sky_obj_light.w", "frame_sky_obj_light_w()"),
+                ("frame.tex_lod.x", "frame_tex_lod_x()"),
+                ("frame.mirror_plane.xyz, frame.mirror_plane.xyz", "frame_mirror_unset()"),
+                ("probe_set.enabled", "probe_set_enabled()"),
+            ] {
+                assert!(
+                    !src.contains(read),
+                    "{file} reads {read} itself: a folded pipeline would not, use {accessor}"
+                );
+            }
         }
         // and the accessors are in use
         assert!(shaders[1].1.contains("frame_light_mode_w()") && shaders[2].1.contains("frame_misc()"));
+        assert!(shaders[1].1.contains("frame_light_mode_z()") && shaders[0].1.contains("probe_set_enabled()"));
+        assert!(shaders[0].1.contains("frame_mirror_unset()"));
+        // what stays a uniform on purpose is read where the comments say
+        assert!(shaders[0].1.contains("(frame_light_mode_z_uniform() & LOCAL_TRACED)"));
+        assert_eq!(shaders[0].1.matches("frame_light_mode_z_uniform()").count(), 1);
+        assert!(shaders[0].1.contains("if (frame.light_mode.x != 0u)") && shaders[0].1.contains("(water_fx.counts.z & bit)"));
     }
 
     #[test]

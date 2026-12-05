@@ -239,7 +239,7 @@ const FEATURE_NO_EMISSIVE: u32 = 1u;
 const FEATURE_FACE_SELECT_SLOT: u32 = 2u;
 
 fn deferred_emissive_off() -> bool {
-    return (frame.features.x & FEATURE_NO_EMISSIVE) != 0u;
+    return (frame_features_x() & FEATURE_NO_EMISSIVE) != 0u;
 }
 
 // ------------------------------------------- the frame's switches, folded
@@ -276,6 +276,17 @@ const FOLD_SOFT_X: f32 = 0.0;
 const FOLD_SOFT_W: f32 = 0.0;
 const FOLD_WATER_AIR_X: f32 = 0.0;
 const FOLD_WATER_AIR_Y: f32 = 0.0;
+const FOLD_MORE: u32 = 0u;
+const FOLD_LIGHT_MODE_Y: u32 = 0u;
+const FOLD_LIGHT_MODE_Z: u32 = 0u;
+const FOLD_PARAMS_Z: f32 = 0.0;
+const FOLD_FEATURES_X: u32 = 0u;
+const FOLD_FEATURES_Y: u32 = 0u;
+const FOLD_FOG_MODE: f32 = 0.0;
+const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
+const FOLD_TEX_LOD_X: f32 = 0.0;
+const FOLD_MIRROR_UNSET: u32 = 0u;
+const FOLD_PROBES_ENABLED: u32 = 0u;
 
 fn frame_light_mode_w() -> u32 {
     if (FOLD_FRAME) { return FOLD_LIGHT_MODE_W; }
@@ -311,6 +322,93 @@ fn frame_photo() -> vec4<f32> {
 fn frame_water_air() -> vec4<f32> {
     if (FOLD_FRAME) { return vec4<f32>(FOLD_WATER_AIR_X, FOLD_WATER_AIR_Y, frame.water_air.z, frame.water_air.w); }
     return frame.water_air;
+}
+
+// ----------------------------------- more of the frame's switches, folded
+//
+// The switches the first folding left as uniforms, in groups (MORE_*): a
+// folded pipeline takes the groups of FOLD_MORE as constants and reads the
+// others, so that each group can be measured on its own and against the
+// first folding alone (AURORA_PIPELINE_FOLD_MORE, pipeline_fold.rs `More`).
+// As above, each constant holds the very value the uniform has that frame.
+//
+// Three switches stay uniforms on purpose. Folded, each made the exact
+// blend order's `blend once` slower, and the opaque faces no faster than
+// the rest does (RTX 3090, 12 white shells seen from inside, each against
+// the first folding alone in one session, pipeline_fold.rs):
+// - `light_mode.x`, the light list narrowed to the fragment's sets
+//   (`light_walk`): +5 %;
+// - `local_traced`'s test of `light_mode.z` (below): with the traced lights
+//   off, +9 % with the whole word folded, -6 % with all of it but this test;
+// - `water_fx.counts.z`, the water effects in use (`water_fx_on`): +12 %
+//   with the effects off.
+const MORE_MODES: u32 = 1u;     // light_mode.y, .z
+const MORE_SHADOWS: u32 = 2u;   // params.z
+const MORE_FEATURES: u32 = 4u;  // features.x, .y
+const MORE_FOG: u32 = 8u;       // fog_look[2].w
+const MORE_VALUES: u32 = 16u;   // sky_obj_light.w, tex_lod.x
+const MORE_MIRROR: u32 = 32u;   // whether mirror_plane holds a mirror
+const MORE_PROBES: u32 = 64u;   // probe_set.enabled
+
+fn frame_light_mode_y() -> u32 {
+    if ((FOLD_MORE & MORE_MODES) != 0u) { return FOLD_LIGHT_MODE_Y; }
+    return frame.light_mode.y;
+}
+
+fn frame_light_mode_z() -> u32 {
+    if ((FOLD_MORE & MORE_MODES) != 0u) { return FOLD_LIGHT_MODE_Z; }
+    return frame.light_mode.z;
+}
+
+// `light_mode.z` as the uniform has it, in a folded pipeline too: for
+// `local_traced` alone (above).
+fn frame_light_mode_z_uniform() -> u32 {
+    return frame.light_mode.z;
+}
+
+// (the sun's shadows are drawn)
+fn frame_params_z() -> f32 {
+    if ((FOLD_MORE & MORE_SHADOWS) != 0u) { return FOLD_PARAMS_Z; }
+    return frame.params.z;
+}
+
+fn frame_features_x() -> u32 {
+    if ((FOLD_MORE & MORE_FEATURES) != 0u) { return FOLD_FEATURES_X; }
+    return frame.features.x;
+}
+
+fn frame_features_y() -> u32 {
+    if ((FOLD_MORE & MORE_FEATURES) != 0u) { return FOLD_FEATURES_Y; }
+    return frame.features.y;
+}
+
+// (Aurora Weather's fog: FOG_MODE_*)
+fn frame_fog_mode() -> f32 {
+    if ((FOLD_MORE & MORE_FOG) != 0u) { return FOLD_FOG_MODE; }
+    return frame.fog_look[2].w;
+}
+
+fn frame_sky_obj_light_w() -> f32 {
+    if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_SKY_OBJ_LIGHT_W; }
+    return frame.sky_obj_light.w;
+}
+
+// (the mip bias: 0 unless FSR draws the world smaller than the window)
+fn frame_tex_lod_x() -> f32 {
+    if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_TEX_LOD_X; }
+    return frame.tex_lod.x;
+}
+
+// Whether the frame has no mirror (a zero normal). Folded only for a zero
+// or a unit normal, where no rounding of the sum can tell otherwise.
+fn frame_mirror_unset() -> bool {
+    if ((FOLD_MORE & MORE_MIRROR) != 0u) { return FOLD_MIRROR_UNSET != 0u; }
+    return dot(frame.mirror_plane.xyz, frame.mirror_plane.xyz) < 0.5;
+}
+
+fn probe_set_enabled() -> u32 {
+    if ((FOLD_MORE & MORE_PROBES) != 0u) { return FOLD_PROBES_ENABLED; }
+    return probe_set.enabled;
 }
 
 // ------------------------------------------------------ planet curvature
@@ -591,6 +689,7 @@ fn light_first(n: u32) -> vec2<u32> {
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
     // the lights of the fragment's sets or, without the sets, the list
     var held = light_first(u32(frame.params.w));
+    // (a uniform in a folded pipeline too: folded, `blend once` is slower)
     if (frame.light_mode.x != 0u) {
         held = light_set(world_pos, frag);
     }
@@ -629,7 +728,7 @@ fn next_light(walk: ptr<function, LightWalk>) -> i32 {
 // list reaches the fragment without being in its set. That never happens:
 // the image is the one the whole list gives.
 fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
-    if (frame.light_mode.y == 0u) {
+    if (frame_light_mode_y() == 0u) {
         return col;
     }
     let held = light_set(world_pos, frag);
@@ -655,7 +754,7 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 
 fn sample_tex(idx: u32, uv: vec2<f32>) -> vec4<f32> {
     let loc = tex_loc.values[idx];
-    return textureSampleBias(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, frame.tex_lod.x);
+    return textureSampleBias(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, frame_tex_lod_x());
 }
 
 // Without the frame's mip bias: the shadow maps have their own size, and
@@ -695,17 +794,17 @@ const PROBE_CAPTURE_DOME: u32 = 0x80000u;
 // Probes are sampled in the main view and in the captures of the probes
 // themselves (planar reflections and the sky-only default probe see the sky).
 fn probes_on() -> bool {
-    return probe_set.enabled != 0u && (!in_reflection_pass() || (frame.light_mode.z & PROBE_CAPTURE_LIT) != 0u);
+    return probe_set_enabled() != 0u && (!in_reflection_pass() || (frame_light_mode_z() & PROBE_CAPTURE_LIT) != 0u);
 }
 
 // What the pass multiplies the probes' irradiance by (refParams.x).
 fn probe_pass_ambiance() -> f32 {
-    return select(1.0, 0.0, (frame.light_mode.z & PROBE_CAPTURE_AMBIANCE) != 0u);
+    return select(1.0, 0.0, (frame_light_mode_z() & PROBE_CAPTURE_AMBIANCE) != 0u);
 }
 
 // What the pass multiplies the probes' radiance by (refParams.y).
 fn probe_pass_radiance() -> f32 {
-    return select(1.0, 0.5, (frame.light_mode.z & PROBE_CAPTURE_AMBIANCE) != 0u);
+    return select(1.0, 0.5, (frame_light_mode_z() & PROBE_CAPTURE_AMBIANCE) != 0u);
 }
 
 fn probe_max_lod() -> f32 {
@@ -732,7 +831,7 @@ const PROBE_FACE_OFFSET: f32 = 0.01;
 // does not show (the rounding is about 1 mm at the top of a skybox's
 // 4096 m).
 fn probe_point(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    if ((frame.light_mode.z & PROBE_FACE_EXACT) != 0u) {
+    if ((frame_light_mode_z() & PROBE_FACE_EXACT) != 0u) {
         return world_pos;
     }
     return world_pos + n * PROBE_FACE_OFFSET;
@@ -1599,11 +1698,11 @@ const FOG_SHELTERED_DENSITY: f32 = 0.0;
 const FOG_SHELTERED_SKY: f32 = 0.25;
 
 fn fog_mode() -> u32 {
-    return u32(frame.fog_look[2].w) & 3u;
+    return u32(frame_fog_mode()) & 3u;
 }
 
 fn fog_shelter_on() -> bool {
-    return (u32(frame.fog_look[2].w) & FOG_MODE_SHELTER) != 0u;
+    return (u32(frame_fog_mode()) & FOG_MODE_SHELTER) != 0u;
 }
 
 // How much a point is under cover (1 under a roof, 0 in the open), from the
@@ -1611,8 +1710,8 @@ fn fog_shelter_on() -> bool {
 // fill the houses, and the sky does not light it there. 0 where the map is
 // not drawn or does not reach.
 fn fog_sheltered(p: vec3<f32>) -> f32 {
-    if (frame.features.y == 0u) { return 0.0; }
-    let slot = frame.features.y - 1u;
+    if (frame_features_y() == 0u) { return 0.0; }
+    let slot = frame_features_y() - 1u;
     let lp = frame.spot_vp[min(slot, 15u)] * vec4<f32>(p, 1.0);
     if (lp.w < 0.5) { return 0.0; }
     let ndc = lp.xyz / lp.w;
@@ -2039,7 +2138,7 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);
     let span = 3.0 * spacing;
     var taps = shadow_taps(span, texel);
-    if ((frame.light_mode.z & SHADOW_FILTER_GAPS) != 0u) {
+    if ((frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u) {
         taps = 4u;
     }
     let step = span / f32(taps - 1u);
@@ -2061,7 +2160,7 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     // the bias of before, AURORA_SHADOW_BIAS.)
     let depth_per_metre = length(vec3<f32>(m[0].z, m[1].z, m[2].z));
     var receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
-    if ((frame.light_mode.z & SHADOW_BIAS_LEGACY) != 0u) {
+    if ((frame_light_mode_z() & SHADOW_BIAS_LEGACY) != 0u) {
         receiver_bias = 0.0005;
     }
     var sum = 0.0;
@@ -2099,7 +2198,7 @@ fn screen_motion(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
 // occluded (and everywhere when the effect is off), whatever the exposure
 // of the sky; cubed, the occlusion being too faint to read as it is.
 fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> vec3<f32> {
-    let view = frame.light_mode.z & 0xffu;
+    let view = frame_light_mode_z() & 0xffu;
     if (view == 0u) {
         return col;
     }
@@ -2299,12 +2398,13 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
 // darkened with the wall. An Aurora difference: the Legacy Viewer shadows
 // no point light, on any face.
 fn local_traced(frag: vec2<f32>) -> bool {
-    return (frame.light_mode.z & LOCAL_TRACED) != 0u && !in_reflection_pass();
+    // (the uniform in a folded pipeline too: folded, `blend once` is slower)
+    return (frame_light_mode_z_uniform() & LOCAL_TRACED) != 0u && !in_reflection_pass();
 }
 
 // Whether light `i` of the frame is one the traced share is of.
 fn light_traced(i: i32) -> bool {
-    return u32(i) <= ((frame.light_mode.z >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
+    return u32(i) <= ((frame_light_mode_z() >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
 }
 
 // Point light `i` of the frame with its colour times `share` (local_share),
@@ -2373,7 +2473,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
         return select(visibility, shadow_lift(visibility), frame_sky_ll().x < 0.5);
     }
     // the traced mask holds where the surface is the prepass's
-    if (frame_contact().z > 0.5 && frame.params.z > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
+    if (frame_contact().z > 0.5 && frame_params_z() > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
         let p = vec2<i32>(frag);
         let size = vec2<i32>(textureDimensions(sun_glass_tex));
         if (has_layer_direct) { sun_glass = layer_sun.rgb; }
@@ -2393,7 +2493,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
     if (s < 0.0) {
         s = shadow_factor(world_pos, n, vertex_depth);
     }
-    if (frame.params.z < 0.5) {
+    if (frame_params_z() < 0.5) {
         return s;
     }
     if (contact_share > 0.0) {
@@ -2423,7 +2523,7 @@ fn classic_shadowed(nl: f32, shadow: f32) -> f32 {
 }
 
 fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
-    if (frame.params.z < 0.5) {
+    if (frame_params_z() < 0.5) {
         return 1.0;
     }
     let splits = frame.cascade_splits;
@@ -2596,7 +2696,7 @@ fn fiber_guide_coverage(alpha: f32, texture_mean: f32) -> f32 {
 // The share of the screen-space terms the fragment being shaded takes (see
 // screen_share).
 fn screen_terms() -> f32 {
-    if ((frame.light_mode.z & BLEND_SCREEN_TERMS) != 0u) {
+    if ((frame_light_mode_z() & BLEND_SCREEN_TERMS) != 0u) {
         return 1.0;
     }
     return screen_share;
@@ -2624,7 +2724,7 @@ fn screen_ao(frag: vec2<f32>) -> f32 {
 // gone.
 fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     let share = screen_terms();
-    if ((frame.light_mode.z & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
+    if ((frame_light_mode_z() & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
     }
     if (screen_gi_weight <= 0.0) { return vec3<f32>(0.0); }
@@ -2644,7 +2744,7 @@ fn reflection_open() -> f32 {
         return 1.0;
     }
     let last = i32(textureDimensions(gi_open_tex).x) - 1;
-    let i = min(select(1, 0, (frame.light_mode.z & PROBE_CAPTURE_DOME) != 0u), last);
+    let i = min(select(1, 0, (frame_light_mode_z() & PROBE_CAPTURE_DOME) != 0u), last);
     return clamp(textureLoad(gi_open_tex, vec2<i32>(i, 0), 0).r, 0.0, 1.0);
 }
 
@@ -2662,7 +2762,7 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if ((frame_light_mode_w() & TRACED_SKY) == 0u || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
+    if ((frame_light_mode_w() & TRACED_SKY) == 0u || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
@@ -2677,7 +2777,7 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if ((frame_light_mode_w() & TRACED_SKY) == 0u || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
+    if ((frame_light_mode_w() & TRACED_SKY) == 0u || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return 1.0; }
@@ -2774,7 +2874,7 @@ fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: 
 /// the mirror pass's camera: exact on the plane, and a tilted or normal
 /// mapped face looks up the same direction the cube map would.
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> {
-    if (dot(frame.mirror_plane.xyz, frame.mirror_plane.xyz) < 0.5 || in_reflection_pass()) {
+    if (frame_mirror_unset() || in_reflection_pass()) {
         return vec4<f32>(0.0);
     }
     let lp = (frame.mirror_box * vec4<f32>(world_pos, 1.0)).xyz;
@@ -2984,7 +3084,7 @@ fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, vt: vec3<f32>, vt_s
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
     let invmax = sign(dot(dp1, dp2perp)) * inverseSqrt(max(dot(t, t), dot(b, b)) + 1e-12);
     var tbn = mat3x3<f32>(t * invmax, b * invmax, n);
-    if ((frame.light_mode.z & TANGENT_UNIT) != 0u) {
+    if ((frame_light_mode_z() & TANGENT_UNIT) != 0u) {
         // The Legacy Viewer's frame (LLVolumeFace::createTangents, read by
         // materialF.glsl getNormal): T along dP/du made orthogonal to N and of
         // unit length, B = cross(N, T) times the handedness, whatever the
@@ -3317,7 +3417,7 @@ fn projector_soft(k: u32, q: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, receiver: f
 // with the sun's (the last tenth of its shadow distance).
 fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let slot = frame.projectors[i].tex.y;
-    if (frame.params.z < 0.5 || slot == 0u) {
+    if (frame_params_z() < 0.5 || slot == 0u) {
         return 1.0;
     }
     let k = slot - 1u;
@@ -3424,7 +3524,7 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     // lights' tint where it is traced (rt_lights.wgsl, which draws the
     // projectors with the point lights), by its shadow map elsewhere
     var beam = vec3<f32>(1.0);
-    if (local_traced(frag) && (frame.light_mode.z & PROJECTORS_TRACED) != 0u && light_traced(i)) {
+    if (local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u && light_traced(i)) {
         beam = local_share(frag);
         at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
     } else {
@@ -3628,7 +3728,7 @@ fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, gl
 // Second_Life_Release#843866d-DRTVWR-559). It had no classic branch: a
 // classic sky keeps its colour either way and only takes the 0.7 curve.
 fn colored_sky_ambient() -> bool {
-    return frame.sky_obj_light.w > 0.5;
+    return frame_sky_obj_light_w() > 0.5;
 }
 
 // ambientLighting: a touch of light opposite the sun.

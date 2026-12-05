@@ -13420,22 +13420,25 @@ impl Backend {
         // the pipelines compiled for these switches, once they are made:
         // scene pass A and the exact blend order draw with them, and they
         // read this buffer alone (pipeline_fold.rs)
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none();
-        let folded = self.pipelines.fold.frame(
-            &self.device,
-            &mut self.pipeline_workers,
-            &pipeline_fold::Words {
-                light_mode_w: main.light_sets.mode[3],
-                sky_ll: main.sky_ll,
-                contact: main.contact,
-                misc: main.misc,
-                soft: main.soft,
-                photo: main.photo,
-                water_air: main.water_air,
-            },
-            pipelines_settled,
-        );
-        let folded = folded.as_deref();
+        // (the probes' set, which they read too, is written further down:
+        // the set is chosen after it)
+        let mut fold_words = pipeline_fold::Words {
+            light_mode_w: main.light_sets.mode[3],
+            sky_ll: main.sky_ll,
+            contact: main.contact,
+            misc: main.misc,
+            soft: main.soft,
+            photo: main.photo,
+            water_air: main.water_air,
+            light_mode: [main.light_sets.mode[1], main.light_sets.mode[2]],
+            params_z: main.params[2],
+            features: [main.features[0], main.features[1]],
+            fog_mode: main.fog_look[2][3],
+            sky_obj_light_w: main.sky_obj_light[3],
+            tex_lod_x: main.tex_lod[0],
+            mirror_normal: [main.mirror_plane[0], main.mirror_plane[1], main.mirror_plane[2]],
+            probes_enabled: 0,
+        };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
@@ -13565,6 +13568,13 @@ impl Backend {
         }
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
+        fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
+        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none();
+        let folded = self
+            .pipelines
+            .fold
+            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+        let folded = folded.as_deref();
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own

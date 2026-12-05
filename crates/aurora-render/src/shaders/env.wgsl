@@ -628,7 +628,7 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
     // no water pass, so this stands in for the open sea around the terrain: the
     // sky in the mirror, by a Fresnel term. Haze here lit the sides of everything
     // outdoors; black left a band the Legacy Viewer does not have.
-    if ((frame.light_mode.z & PROBE_CAPTURE_DOME) != 0u) {
+    if ((frame_light_mode_z() & PROBE_CAPTURE_DOME) != 0u) {
         let rim_up = 0.92387953 - frame.sky_misc.x;
         let d = normalize(dir);
         if (d.z < rim_up / sqrt(0.14644661 + rim_up * rim_up)) {
@@ -2122,12 +2122,12 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 // The shelter map is drawn this frame, in the projector map past the
 // projectors' (renderer.rs `rain_shelter_map`, features.y its slot + 1).
 fn rain_shelter_on() -> bool {
-    return frame.features.y != 0u;
+    return frame_features_y() != 0u;
 }
 
 // Its slot among the projector maps.
 fn rain_shelter_slot() -> u32 {
-    return frame.features.y - 1u;
+    return frame_features_y() - 1u;
 }
 
 // Its view-projection.

@@ -691,7 +691,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.tangent_sign = 1.0;
     let pbr = (rec.flags.x & FLAG_PBR) != 0u;
     var vt = vec4<f32>(0.0);
-    if ((frame.light_mode.z & TANGENT_VERTEX) != 0u && !(pbr && animated)) {
+    if ((frame_light_mode_z() & TANGENT_VERTEX) != 0u && !(pbr && animated)) {
         vt = vertex_tangent(in);
     }
     if (vt.w != 0.0) {
@@ -1143,7 +1143,7 @@ struct Material {
 // the lookup followed the relief of the map and drew its pattern along the
 // shadow edges. AURORA_SHADOW_FILTER=mapped brings that back, to compare.
 fn shadow_normal(m: Material) -> vec3<f32> {
-    if ((frame.light_mode.z & SHADOW_OFFSET_MAPPED) != 0u) {
+    if ((frame_light_mode_z() & SHADOW_OFFSET_MAPPED) != 0u) {
         return m.n;
     }
     return m.geo_n;
@@ -1294,7 +1294,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
-    if ((frame.light_mode.z & SPECULAR_AA) != 0u) {
+    if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
                 m.legacy_spec.a = specular_aa_gloss(m.legacy_spec.a, n_var);
@@ -1360,7 +1360,7 @@ fn not_finite(x: f32) -> bool {
 // away. Tested on the bits, as legacy_glare_alpha: a driver may fold
 // `x != x` to false.
 fn legacy_finite(x: f32) -> f32 {
-    if ((frame.light_mode.z & LEGACY_NAN_OFF) != 0u) {
+    if ((frame_light_mode_z() & LEGACY_NAN_OFF) != 0u) {
         return x;
     }
     let bad = not_finite(x);
@@ -1369,7 +1369,7 @@ fn legacy_finite(x: f32) -> f32 {
 }
 
 fn legacy_finite3(c: vec3<f32>) -> vec3<f32> {
-    if ((frame.light_mode.z & LEGACY_NAN_OFF) != 0u) {
+    if ((frame_light_mode_z() & LEGACY_NAN_OFF) != 0u) {
         return c;
     }
     let bad = not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
@@ -1394,7 +1394,7 @@ var<private> legacy_glare: f32 = 0.0;
 const LEGACY_GLARE_OFF: u32 = 0x100000u;
 
 fn legacy_glare_on() -> bool {
-    return (frame.light_mode.z & LEGACY_GLARE_OFF) == 0u;
+    return (frame_light_mode_z() & LEGACY_GLARE_OFF) == 0u;
 }
 
 // The alpha the glare gives a face of emissive mask `unlit`, as
@@ -1876,7 +1876,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     fiber_direct = false;
     layer_confidence = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
-        let in_depth = (frame.light_mode.z & BLEND_SCREEN_DEPTH) != 0u;
+        let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);
         let screen = frame_misc().x > 0.5;
@@ -1899,7 +1899,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
         }
         if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
-                ((frame_light_mode_w() & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame.light_mode.z & LOCAL_TRACED) != 0u)) {
+                ((frame_light_mode_w() & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame_light_mode_z() & LOCAL_TRACED) != 0u)) {
             // The last mip gives the face's typical coverage, independent
             // of zoom. A tinted or uniformly translucent pane keeps the
             // room's light. A fading texel of solid fur gets its own light.
@@ -2032,7 +2032,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
-    if ((frame.light_mode.z & LEGACY_NAN_CHECK) != 0u) {
+    if ((frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
         // magenta: a legacy term caught by legacy_finite; cyan: the colour
         // is still not a number, from a source the guard does not cover
         if (not_finite(col.x) || not_finite(col.y) || not_finite(col.z)) {
@@ -2806,7 +2806,7 @@ fn blend_unpack(word: u32) -> vec3<f32> {
 // its neighbours no derivative.
 fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let loc = tex_loc.values[idx];
-    let bias = exp2(frame.tex_lod.x);
+    let bias = exp2(frame_tex_lod_x());
     return textureSampleGrad(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, dx * bias, dy * bias);
 }
 
