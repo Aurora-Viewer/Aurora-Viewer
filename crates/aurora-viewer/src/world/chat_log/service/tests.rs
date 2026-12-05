@@ -173,25 +173,6 @@ fn case_13_legacy_and_dotted_names_are_one_sender() {
 }
 
 #[test]
-fn case_14_legacy_admission_uses_utc_minus_7_strictly() {
-    let wall = 1000.0;
-    let daylight_utc = wall + 7.0 * 3600.0;
-    assert!(
-        legacy_wall_may_precede_service(wall, daylight_utc + 1.0),
-        "possible pre-boundary row retained"
-    );
-    assert!(!legacy_wall_may_precede_service(wall, daylight_utc), "row at boundary excluded");
-    assert!(
-        !legacy_wall_may_precede_service(wall, daylight_utc - 1.0),
-        "post-boundary row excluded"
-    );
-    assert!(
-        legacy_wall_may_precede_service(wall, daylight_utc + 30.0 * 60.0),
-        "ambiguous DST row retained"
-    );
-}
-
-#[test]
 fn case_15_complete_names_compare_their_username() {
     assert!(
         same_direct_sender_name("Bridie (bridie.linden)", "Bridie Linden"),
@@ -310,6 +291,34 @@ fn case_18_interleave_by_time_keeping_live_order() {
     let order: Vec<&str> = merged.iter().map(|m| m.message.as_str()).collect();
     assert_eq!(order, ["hello 3", "hello 2", "tie", "hello 1", "undated"]);
     assert!(live.len() == 3 && history.len() == 2, "interleaving leaves source lists unchanged");
+}
+
+#[test]
+fn dated_plaintext_is_interleaved_with_live_messages() {
+    let at = seconds("2026-11-24T19:10:00Z");
+    let plaintext = Hm {
+        message: "recovered plaintext".to_owned(),
+        legacy_wall_time: Some(f64::from(at - 8 * 3600)),
+        ..Hm::default()
+    };
+    let mut current = vec![
+        Hm {
+            message: "later live".to_owned(),
+            timestamp: Some(at + 60),
+            ..Hm::default()
+        },
+        Hm {
+            message: "earlier live".to_owned(),
+            timestamp: Some(at - 60),
+            ..Hm::default()
+        },
+    ];
+    assert!(replace_history(&mut current, std::slice::from_ref(&plaintext), true));
+    assert_eq!(
+        current.iter().map(|m| m.message.as_str()).collect::<Vec<_>>(),
+        ["later live", "recovered plaintext", "earlier live"]
+    );
+    assert!(!replace_history(&mut current, &[plaintext], true));
 }
 
 #[test]
