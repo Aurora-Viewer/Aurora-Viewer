@@ -577,7 +577,6 @@ impl App {
 
     /// The window's live values, the target line and the last warnings.
     fn refresh_toolbox_view(&mut self, renderer: &Renderer) {
-        let residents = self.residents();
         let ids: Vec<&'static str> = tools::all().filter(|t| t.kind == Kind::Toggle).map(|t| t.id).collect();
         let on = ids.into_iter().filter(|id| self.toggle_on(id)).collect();
         let mut live: HashMap<&'static str, String> = HashMap::new();
@@ -646,7 +645,7 @@ impl App {
             .collect();
         let target = self.target_text();
         self.toolbox.view.target_text = if self.dev_toolbox.hide_names {
-            anonymize::anonymize(&target, &residents, Some(self.world.agent_id))
+            anonymize::anonymize(&target, &self.residents(), Some(self.world.agent_id))
         } else {
             target
         };
