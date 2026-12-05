@@ -63,7 +63,7 @@ pub(crate) fn drag_autoscroll(ui: &egui::Ui, response: &egui::Response, visible:
     ui.ctx().request_repaint();
 }
 
-/// [`drag_autoscroll`] for a word-wrapped multi-line field, called with the
+/// [`drag_autoscroll`] for a text field, called with the
 /// `Ui` it was added to: the field's own rect is its text, and the scroll
 /// area around it (the field's, or the window's) is the view. Outside any
 /// scroll area nothing scrolls, so that egui's scroll delta, which the next
