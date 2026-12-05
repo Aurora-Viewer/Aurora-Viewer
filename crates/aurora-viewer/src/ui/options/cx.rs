@@ -878,6 +878,27 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
     }
 
+    /// `choice` whose choices with a reason cannot be picked: greyed, the
+    /// reason on hover. `shown` is the choice lit, which may be one the
+    /// setting does not hold (the account's content access holds it below
+    /// the setting, #5835); a made choice stores its value.
+    pub fn choice_blocked<T: PartialEq + Copy + Clone>(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<T>,
+        shown: T,
+        choices: &[(T, &str, bool, Option<&str>)],
+    ) -> bool {
+        let (p, get) = (self.p, f.get_mut);
+        let words: Vec<&str> = choices.iter().map(|(_, l, _, _)| *l).collect();
+        self.keywords(&words.join(" "));
+        if super::segmented_blocked_width(self.ui, choices) > 230.0 {
+            self.wide();
+        }
+        self.row(label, hint, f, |ui, s| super::segmented_blocked(ui, &p, get(s), shown, choices))
+    }
+
     /// A colour.
     pub fn color(&mut self, label: &str, hint: &str, f: &F<crate::settings::Rgba>) -> bool {
         let (p, get) = (self.p, f.get_mut);

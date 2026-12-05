@@ -2616,7 +2616,16 @@ impl LureScene {
 }
 
 /// The demo account's content ceiling and preference (login letters).
+/// AURORA_DEMO_ACCESS=general|moderate limits it, whatever a lure scenario
+/// wants: the windows that honour the rating (the GIF filter, #5835;
+/// search; teleports) then show what a restricted account sees.
 fn demo_access() -> (&'static str, &'static str) {
+    match std::env::var("AURORA_DEMO_ACCESS").ok().as_deref() {
+        Some("general") => return ("P", "P"),
+        Some("moderate") => return ("M", "M"),
+        Some("") | Some("adult") | None => {}
+        Some(other) => log::warn!("AURORA_DEMO_ACCESS={other}: unknown"),
+    }
     match lure_scene() {
         Some(LureScene::Exceeded | LureScene::ExceededContinue) => ("A", "M"),
         Some(LureScene::Blocked) => ("M", "M"),

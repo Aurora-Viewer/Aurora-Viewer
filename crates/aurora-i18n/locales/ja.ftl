@@ -6781,6 +6781,7 @@ ui-options-gifs-rating-hint = GIPHYとKLIPYが表示するGIFに対する厳し�
 ui-options-gifs-rating-strict = 厳格
 ui-options-gifs-rating-moderate = Moderate
 ui-options-gifs-rating-relaxed = リラックス
+ui-options-gifs-rating-capped = アカウントのコンテンツレーティングにより、GIFのフィルタは最大でも{ $cap }です。
 ui-options-gifs-key = { $service }のキー
 ui-options-gifs-key-placeholder = ＡＰＩキー
 build-ui-floaters-preview = プレビュー
