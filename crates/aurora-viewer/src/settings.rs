@@ -4781,6 +4781,9 @@ pub struct MapSettings {
     pub world_grid_coords: bool,
     /// FSWorldMapDoubleclickTeleport.
     pub world_double_click_tp: bool,
+    /// The world map as a globe at every zoom (its Globe switch; not in
+    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    pub world_globe: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -4813,6 +4816,7 @@ impl Default for MapSettings {
             world_landmarks: true,
             world_grid_coords: false,
             world_double_click_tp: true,
+            world_globe: false,
             ban_lines: 1,
         }
     }
