@@ -228,8 +228,13 @@ mod tests {
     use super::*;
     use crate::scene::avatar::AvatarLibrary;
     use crate::world::groups::SessionInfo;
+    use crate::world::mutes::{Mute, MuteType};
     use crate::world::social::Friend;
     use aurora_net::AvatarNameData;
+    use aurora_net::objects::ObjectUpdate;
+    use aurora_prim::{ExtraParams, VolumeParams};
+    use glam::{Quat, Vec3};
+    use std::time::SystemTime;
 
     fn r(id: u128, names: &[&str]) -> Resident {
         Resident {
@@ -242,6 +247,41 @@ mod tests {
         World::new(std::sync::Arc::new(AvatarLibrary::load()))
     }
 
+    /// The object update the simulator sends for an avatar, whose name is
+    /// not in the name cache.
+    fn avatar_update(local_id: u32, id: Uuid, first: &str, last: &str) -> ObjectUpdate {
+        ObjectUpdate {
+            local_id,
+            full_id: id,
+            parent_id: 0,
+            pcode: aurora_prim::params::LL_PCODE_LEGACY_AVATAR,
+            state: 0,
+            crc: 0,
+            material: 3,
+            click_action: 0,
+            scale: Vec3::ONE,
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            velocity: Vec3::ZERO,
+            acceleration: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            update_flags: 0,
+            owner_id: Uuid::nil(),
+            volume: VolumeParams::default(),
+            texture_entry: None,
+            extra: ExtraParams::default(),
+            name_values: format!("FirstName STRING RW SV {first}\nLastName STRING RW SV {last}"),
+            text: String::new(),
+            text_color: [255; 4],
+            media_url: String::new(),
+            tree_species: None,
+            texture_anim: None,
+            foot_plane: None,
+            particles: Default::default(),
+            sound: Default::default(),
+        }
+    }
+
     fn name(id: u128, display: &str, first: &str, last: &str, username: &str) -> AvatarNameData {
         AvatarNameData {
             id: Uuid::from_u128(id),
@@ -252,6 +292,39 @@ mod tests {
             is_default: false,
             next_update: 0.0,
         }
+    }
+
+    #[test]
+    fn every_store_of_the_session_is_hidden() {
+        let mut world = world();
+        // a name only the object update gives: no cached name for that id
+        let scene = Uuid::from_u128(0x10);
+        world.objects.upsert(1, avatar_update(10, scene, "Scene", "Avatar"));
+        world.objects.refresh_labelled();
+        // the legacy names the grid gave (UUIDNameReply)
+        let legacy = Uuid::from_u128(0x20);
+        world.social.names.insert(legacy, "Legacy Name".into());
+        // a contact set's alias
+        let alias = Uuid::from_u128(0x30);
+        world.contact_sets.set_pseudonym(&[alias], "The Alias", |_| true);
+        // a blocked resident, and one met lately whose name is not cached
+        let blocked = Uuid::from_u128(0x40);
+        let mute = Mute {
+            id: blocked,
+            name: "Blocked Name".into(),
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        assert!(world.mutes.add(mute, 0).is_ok());
+        let met = Uuid::from_u128(0x50);
+        world.recent.add(world.agent_id, met, false, "", SystemTime::now());
+        let text = format!(
+            "scene 'Scene Avatar' {scene} · legacy 'Legacy Name' {legacy} · alias 'The Alias' {alias} · blocked 'Blocked Name' {blocked} · met {met}"
+        );
+        assert_eq!(
+            anonymize(&text, &known_residents(&world), None),
+            "scene 'Avatar 1' Avatar 1 · legacy 'Avatar 2' Avatar 2 · alias 'Avatar 3' Avatar 3 · blocked 'Avatar 4' Avatar 4 · met Avatar 5"
+        );
     }
 
     #[test]
