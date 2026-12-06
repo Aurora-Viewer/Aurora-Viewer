@@ -1141,6 +1141,28 @@ impl Camera {
         self.set_focus_global(Some(focus), object.map(|o| o.0), object.map(|o| o.1), s);
     }
 
+    /// Alt+click or the Focus tool on the drawn world: `alt_focus`, then,
+    /// when the focus is our own avatar, the "Follow body part" joint's
+    /// movement taken back out of the point. A point picked on our posed
+    /// body or on what we wear already holds that movement, and the shot
+    /// adds it again every frame: a ground sit, which lowers the head and
+    /// pelvis far below their rest, aimed well under the click (#5780).
+    pub fn alt_focus_posed(
+        &mut self,
+        point: Vec3,
+        object: Option<(Uuid, FocusObject)>,
+        ray: (Vec3, Vec3),
+        joint: Option<Vec3>,
+        agent: &mut AgentState,
+        s: &CameraSettings,
+    ) {
+        self.alt_focus(point, object, ray, agent, s);
+        if !self.own.is_nil() && self.focus_object == Some(self.own) {
+            self.focus_target -= self.third_person_joint_delta(s, joint);
+            self.update_focus_offset();
+        }
+    }
+
     /// Aim the displayed shot at the posed body surface the user clicked.
     /// Express the eye relative to that point before applying optical zoom,
     /// and account for the joint motion already present in the surface pick.
@@ -8397,6 +8419,59 @@ mod tests {
         cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, &mut w.agent);
         assert_eq!(w.agent.yaw, heading, "orbit around the hit must not steer");
         assert!((cam.focus_target - hit).length() < 1e-3, "focus stays on the hit");
+    }
+
+    #[test]
+    fn alt_click_on_a_ground_sitting_body_followed_by_a_joint_aims_at_the_click() {
+        // #5780: a ground sit lowers the followed joint far below its rest.
+        // The picked surface already holds that drop: it must not be added
+        // a second time, neither on the click nor on the frames after it.
+        for joint in [CameraFollowJoint::Head, CameraFollowJoint::Pelvis] {
+            let mut world = hover_world(false);
+            world.agent.ground_sit = true;
+            let settings = CameraSettings {
+                third_person_follow_joint: Some(joint),
+                smoothing: 0.0,
+                ..Default::default()
+            };
+            let mut camera = Camera::default();
+            let mut input = frame(1.0 / 60.0);
+            input.follow_joint_offset = Some(Vec3::new(0.15, 0.0, -0.6));
+            camera.update(&mut world, &settings, &input);
+            let idx = world.objects.index_of_uuid(&world.agent_id).unwrap();
+            let object = pick_focus_object(&world, idx, input.now).unwrap();
+            assert!(object.1.avatar);
+            let hit = camera.avatar.render_root + camera.avatar.render_rotation * Vec3::new(0.1, 0.05, 0.2);
+            let ray = (camera.position, (hit - camera.position).normalize_or(Vec3::X));
+            camera.alt_focus_posed(hit, Some(object), ray, input.follow_joint_offset, &mut world.agent, &settings);
+            assert_eq!(camera.focus_object_id(), Some(world.agent_id));
+            for _ in 0..240 {
+                camera.update(&mut world, &settings, &input);
+            }
+            assert!(
+                camera.target.abs_diff_eq(hit, 1e-3),
+                "{joint:?}: aimed at {} instead of the click {hit}",
+                camera.target
+            );
+        }
+        // A click on the land keeps its point whatever the joint does.
+        let mut world = hover_world(false);
+        let settings = CameraSettings {
+            third_person_follow_joint: Some(CameraFollowJoint::Head),
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut camera = Camera::default();
+        let mut input = frame(1.0 / 60.0);
+        input.follow_joint_offset = Some(Vec3::new(0.15, 0.0, -0.6));
+        camera.update(&mut world, &settings, &input);
+        let ground = camera.avatar.position + Vec3::new(3.0, 1.0, -1.0);
+        let ray = (camera.position, (ground - camera.position).normalize_or(Vec3::X));
+        camera.alt_focus_posed(ground, None, ray, input.follow_joint_offset, &mut world.agent, &settings);
+        for _ in 0..240 {
+            camera.update(&mut world, &settings, &input);
+        }
+        assert!(camera.target.abs_diff_eq(ground, 1e-3), "land focus moved to {}", camera.target);
     }
 
     #[test]

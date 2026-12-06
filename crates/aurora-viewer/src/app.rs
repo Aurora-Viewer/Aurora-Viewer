@@ -6708,7 +6708,9 @@ impl App {
                     None => self.scene.interaction_at(&self.world, p, now, self.build.open),
                 };
                 let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
-                self.camera.alt_focus(p, object, ray, &mut self.world.agent, &self.settings.camera);
+                let joint = self.own_follow_joint_offset();
+                self.camera
+                    .alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &self.settings.camera);
                 self.camera.begin_drag(false);
                 self.mouse_mode = MouseMode::FocusOrbit;
                 self.hold_focus_cursor();
@@ -6726,9 +6728,7 @@ impl App {
             let object = own_idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
             if s.click_avatar_keeps_camera {
                 if self.world.rlva.camera_value("setcam_unlock").is_none() {
-                    let joint = s
-                        .third_person_follow_joint
-                        .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
+                    let joint = self.own_follow_joint_offset();
                     self.camera.focus_own_surface(p, object, joint, s);
                 }
             } else {
@@ -9652,6 +9652,16 @@ impl App {
         used
     }
 
+    /// Our "Follow body part" joint's movement from its rest, as last posed
+    /// (None when the option is Disabled): what a point picked on our drawn
+    /// body already holds, for the camera to take back out of it.
+    fn own_follow_joint_offset(&self) -> Option<Vec3> {
+        self.settings
+            .camera
+            .third_person_follow_joint
+            .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()))
+    }
+
     /// Focus tool press (LLToolCamera): focus on the clicked point, then
     /// the drag zooms, orbits or pans as the tool's radio or Ctrl / Shift say.
     fn focus_tool_down(&mut self) -> bool {
@@ -9668,7 +9678,9 @@ impl App {
                 None => self.scene.pick_at(&self.world, p, now),
             };
             let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
-            self.camera.alt_focus(p, object, ray, &mut self.world.agent, &self.settings.camera);
+            let joint = self.own_follow_joint_offset();
+            self.camera
+                .alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &self.settings.camera);
         }
         self.camera.begin_drag(false);
         self.mouse_mode = MouseMode::FocusOrbit;
