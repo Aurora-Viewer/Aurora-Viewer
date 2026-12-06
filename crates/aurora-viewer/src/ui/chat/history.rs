@@ -634,7 +634,7 @@ impl HistoryUi {
                 width,
             );
             let mark = (!needle.is_empty()).then_some(Mark { needle: &needle, wash });
-            let content = view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+            let (content, _) = view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
                 let Some(line) = lines.get(row.line) else {
                     return;
                 };

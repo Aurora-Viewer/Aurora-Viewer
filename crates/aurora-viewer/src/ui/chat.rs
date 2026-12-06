@@ -3715,7 +3715,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                     view.scroll_to(row);
                 }
             }
-            let content = view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+            let (content, correction) = view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
                 let Some(line) = lines.get(row.line) else {
                     return;
                 };
@@ -3771,7 +3771,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             }
             lines_id = Some(content.id);
             to_field = select_lines(ui, &content, &drawn, selection, &copied);
-            navigate_transcript(ui, &content, st.selected, viewport);
+            navigate_transcript(ui, &content, st.selected, viewport.translate(egui::vec2(0.0, correction)));
             if matches!(rows, Rows::Thread(_)) {
                 line_menu::demo_mark(ui, &drawn);
                 let first = clock.first;
@@ -3905,7 +3905,7 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
         });
     });
     if offset != start {
-        ui.scroll_with_delta_animation(egui::vec2(0.0, start - offset), egui::style::ScrollAnimation::none());
+        ui.scroll_with_delta_animation(egui::vec2(0.0, viewport.min.y - offset), egui::style::ScrollAnimation::none());
         ctx.request_repaint();
     }
 }
@@ -6319,7 +6319,7 @@ mod tests {
         let transcript = Id::unique("transcript");
         let composer = Id::unique(("conv_input", Option::<uuid::Uuid>::None));
         let elsewhere = Id::unique(("conv_input", Some(uuid::Uuid::from_u128(1))));
-        let frame = |focus, keys: &[Key], modifiers, focused| {
+        let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32| {
             let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
             let mut offset = 0.0;
             let _ = ctx.run_ui(
@@ -6337,13 +6337,15 @@ mod tests {
                         .show_viewport(ui, |ui, viewport| {
                             let (_, rect) = ui.allocate_space(egui::vec2(50.0, 500.0));
                             let response = ui.interact(rect, transcript, Sense::click_and_drag());
-                            super::navigate_transcript(ui, &response, None, viewport);
+                            ui.scroll_with_delta(egui::vec2(0.0, -correction));
+                            super::navigate_transcript(ui, &response, None, viewport.translate(egui::vec2(0.0, correction)));
                         });
                     offset = out.state.unclamped_offset().y;
                 },
             );
             offset
         };
+        let frame = |focus, keys: &[Key], modifiers, focused| frame_with_correction(focus, keys, modifiers, focused, 0.0);
         let end = frame(transcript, &[], Modifiers::NONE, true);
         assert!(end > 100.0);
         let older = frame(transcript, &[Key::PageDown, Key::PageUp], Modifiers::NONE, true);
@@ -6356,6 +6358,8 @@ mod tests {
         assert_eq!(frame(transcript, &[Key::PageUp, Key::PageDown], Modifiers::NONE, true), 100.0);
         assert_eq!(frame(transcript, &[Key::End, Key::PageUp], Modifiers::NONE, true), older);
         assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        assert_eq!(frame_with_correction(composer, &[Key::Home], Modifiers::NONE, true, 30.0), 0.0);
+        assert_eq!(frame_with_correction(composer, &[Key::End], Modifiers::NONE, true, -30.0), end);
     }
 
     fn transcript_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
