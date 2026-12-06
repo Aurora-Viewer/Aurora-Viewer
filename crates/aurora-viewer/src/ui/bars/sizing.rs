@@ -3,6 +3,9 @@
 //   llui/lltoolbar.cpp, llui/lltoolbar.h
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llchiclet.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -361,9 +364,174 @@ pub fn place(align: crate::ui::toolbar::Align, start: f32, end: f32, width: f32)
     x.max(start)
 }
 
+/// The full-width bottom bar with the chat a block of its row (#3552): the
+/// row's widths and lead, laid out by `layout` in `room`. The conversations'
+/// thumbnails (`want` wide) take room from the row after the chat's block,
+/// as Firestorm's chiclets stand after its nearby chat bar
+/// (`LLChicletPanel`, indra/newview/llchiclet.cpp), only when that leaves
+/// the chat where it is: the row is laid out again narrower, and the
+/// separator that ends the chat's block (`sep`; None: the chat ends the
+/// row) widens by what they take. Else the row is laid out as without them
+/// and they keep to the room it leaves (`spare_beside_chat`): the chat
+/// never moves with the count of conversations.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn row_beside_chat(
+    layout: impl Fn(f32) -> (Vec<f32>, f32),
+    room: f32,
+    gap: f32,
+    pad: f32,
+    chat: usize,
+    sep: Option<usize>,
+    want: f32,
+) -> (Vec<f32>, f32) {
+    let (widths, lead) = layout(room);
+    if want <= 0.0 || chat >= widths.len() {
+        return (widths, lead);
+    }
+    let extra = want + gap + pad * 2.0;
+    let (mut narrow, narrow_lead) = layout(room - extra);
+    if narrow.len() != widths.len() {
+        return (widths, lead);
+    }
+    let end = sep.unwrap_or(widths.len()).min(widths.len());
+    let chat_x = |widths: &[f32], lead: f32| lead + widths[..chat].iter().sum::<f32>() + gap * chat as f32;
+    let kept = (chat_x(&widths, lead) - chat_x(&narrow, narrow_lead)).abs() < 0.5
+        && widths[chat..end].iter().zip(&narrow[chat..end]).all(|(a, b)| (a - b).abs() < 0.5);
+    if !kept {
+        return (widths, lead);
+    }
+    if let Some(sep) = sep.filter(|sep| *sep < narrow.len()) {
+        narrow[sep] += extra;
+    }
+    (narrow, narrow_lead)
+}
+
+/// The room a row leaves the thumbnails beside its chat block (#3552), from
+/// its buttons' x `spans` as drawn (`gaps`: the separators), in order of
+/// preference: after the chat's block (to the next block, or the row's
+/// `end`), before the row (from its `start`), after the row. Each `(from,
+/// to)` keeps `gap` and the islands' `pad` from the blocks beside it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spare_beside_chat(
+    spans: &[(f32, f32)],
+    gaps: &[bool],
+    start: f32,
+    end: f32,
+    chat: usize,
+    sep: Option<usize>,
+    gap: f32,
+    pad: f32,
+) -> [(f32, f32); 3] {
+    let shown = |index: usize| !gaps.get(index).copied().unwrap_or(false) && spans[index].1 > spans[index].0;
+    let block_end = sep.unwrap_or(spans.len()).min(spans.len());
+    let chat_right = (chat..block_end)
+        .filter(|index| shown(*index))
+        .map(|index| spans[index].1)
+        .fold(spans.get(chat).map_or(start, |span| span.1), f32::max);
+    let next = (block_end..spans.len()).find(|index| shown(*index)).map(|index| spans[index].0);
+    let first = (0..spans.len()).find(|index| shown(*index)).map_or(end, |index| spans[index].0);
+    let last = (0..spans.len())
+        .filter(|index| shown(*index))
+        .map(|index| spans[index].1)
+        .fold(chat_right, f32::max);
+    [
+        (chat_right + pad + gap, next.map_or(end, |next| next - pad - gap)),
+        (start, first - pad - gap),
+        (last + pad + gap, end),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row of `widths` laid out from `lead`: its spans, as `toolbar_row`
+    /// draws them.
+    fn spans(widths: &[f32], lead: f32, gap: f32) -> Vec<(f32, f32)> {
+        let mut x = lead;
+        widths
+            .iter()
+            .map(|width| {
+                let span = (x, x + width);
+                x += width + gap;
+                span
+            })
+            .collect()
+    }
+
+    /// #3552, the full-width bottom bar: a chat block first, then a
+    /// separator and buttons that fill the rest. The thumbnails stand after
+    /// the chat's block and the buttons after them shrink; the chat keeps
+    /// its place and width whatever their count.
+    #[test]
+    fn thumbnails_in_a_full_bar_stand_after_the_chat_block_without_moving_it() {
+        let (gap, pad, room) = (4.0, 4.0, 1200.0);
+        // chat block (fixed 380), separator (fixed 12), 6 buttons sharing
+        // the rest (Fill)
+        let layout = |room: f32| {
+            let rest = ((room - 380.0 - 12.0 - gap * 7.0) / 6.0).max(22.0);
+            let mut widths = vec![380.0, 12.0];
+            widths.extend(std::iter::repeat_n(rest, 6));
+            (widths, 0.0)
+        };
+        let gaps = [false, true, false, false, false, false, false, false];
+        let (none, none_lead) = row_beside_chat(layout, room, gap, pad, 0, Some(1), 0.0);
+        for want in [26.0, 120.0, 400.0] {
+            let (widths, lead) = row_beside_chat(layout, room, gap, pad, 0, Some(1), want);
+            assert_eq!(lead, none_lead);
+            assert_eq!(widths[0], none[0]);
+            let drawn = spans(&widths, lead, gap);
+            let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
+            assert_eq!(spare[0].0, 380.0 + pad + gap);
+            assert!(spare[0].1 - spare[0].0 >= want, "{want}: {spare:?}");
+            // the buttons after it gave the room
+            assert!(widths[2] < none[2]);
+        }
+    }
+
+    /// #3552: when taking room from the row would move the chat (a Fill
+    /// block before it, or a row centred as a whole), the row stays as it
+    /// is without thumbnails; they keep to the room it leaves, or none.
+    #[test]
+    fn thumbnails_never_take_room_that_moves_the_chat_block() {
+        let (gap, pad, room) = (4.0, 4.0, 1200.0);
+        // a button before the chat that fills: the chat would move left
+        let fill_before = |room: f32| {
+            let first = (room - 380.0 - 12.0 - 34.0 - gap * 3.0).max(22.0);
+            (vec![first, 380.0, 12.0, 34.0], 0.0)
+        };
+        let (none, lead) = fill_before(room);
+        let (widths, kept) = row_beside_chat(fill_before, room, gap, pad, 1, Some(2), 200.0);
+        assert_eq!((widths.clone(), kept), (none, lead));
+        let drawn = spans(&widths, kept, gap);
+        let spare = spare_beside_chat(&drawn, &[false, false, true, false], 0.0, room, 1, Some(2), gap, pad);
+        assert!(spare.iter().all(|(from, to)| to - from < 22.0), "{spare:?}");
+        // a row centred as a whole, the chat last: the room before and after it
+        let centred = |room: f32| {
+            let widths = vec![34.0, 12.0, 380.0];
+            let used = widths.iter().sum::<f32>() + gap * 2.0;
+            (widths, place(Align::Center, 0.0, room, used))
+        };
+        let (none, lead) = centred(room);
+        let (widths, kept) = row_beside_chat(centred, room, gap, pad, 2, None, 200.0);
+        assert_eq!((widths.clone(), kept), (none, lead));
+        let drawn = spans(&widths, kept, gap);
+        let spare = spare_beside_chat(&drawn, &[false, true, false], 0.0, room, 2, None, gap, pad);
+        // after the chat, the row's last block, to the bar's end
+        assert_eq!(spare[0], (drawn[2].1 + pad + gap, room));
+        assert_eq!(spare[1], (0.0, drawn[0].0 - pad - gap));
+        // start-aligned with the chat last: the row keeps its place and the
+        // thumbnails stand right after the chat
+        let start = |room: f32| {
+            let _ = room;
+            (vec![34.0, 12.0, 380.0], 0.0)
+        };
+        let (widths, kept) = row_beside_chat(start, room, gap, pad, 2, None, 200.0);
+        assert_eq!((widths.clone(), kept), (vec![34.0, 12.0, 380.0], 0.0));
+        let drawn = spans(&widths, kept, gap);
+        let spare = spare_beside_chat(&drawn, &[false, true, false], 0.0, room, 2, None, gap, pad);
+        assert_eq!(spare[0].0, drawn[2].1 + pad + gap);
+    }
 
     #[test]
     fn independent_block_anchors_expand_only_the_inter_block_slots() {
