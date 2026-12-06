@@ -101,7 +101,9 @@ pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, water: &
 /// quality (Preferences › Graphics' Effects quality, the same setting),
 /// greyed while enhanced water is off.
 pub(super) fn foot(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
-    ui.horizontal(|ui| {
+    // (the choices go under the label where a narrow window or a long
+    // language leaves no room beside it)
+    ui.horizontal_wrapped(|ui| {
         let options = [
             (aurora_i18n::tr!("ui-options-low"), true),
             (aurora_i18n::tr!("water-effects-medium"), true),

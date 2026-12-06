@@ -563,14 +563,12 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
         word(water && on, name, None);
     }
     word(water && wet_avatars, "wet-avatars", None);
-    for (on, name) in [
-        (wet_beads, "wet-beads"),
-        (wet_line, "wet-line"),
-        (wet_drips, "wet-drips"),
-        (wet_others, "wet-others"),
-    ] {
+    for (on, name) in [(wet_beads, "wet-beads"), (wet_drips, "wet-drips"), (wet_others, "wet-others")] {
         word(water && wet_avatars && on, name, None);
     }
+    // (the water line is its own switch: round what stands in the water
+    // too, wet avatars or not)
+    word(water && wet_line, "wet-line", None);
     // Image
     word(s.specular_aa, "specular-aa", None);
     word(true, "blend", Some(u32::from(s.blend_order)));

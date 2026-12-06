@@ -108,7 +108,7 @@ struct Motion {
     splash_at: f32,
     bubble_at: f32,
     foot_armed: bool,
-    carrier_z: f32,
+    carrier: Vec3,
     /// Sprays owed while it ploughs through the surface (`PLOUGH_RATE`).
     plough: f32,
     fling_at: f32,
@@ -153,7 +153,10 @@ pub(super) struct Sample {
     pub level: f32,
     pub surface: f32,
     pub ground: f32,
-    pub carrier_z: f32,
+    /// How far what the body stands on carries it now (m: a riding deck,
+    /// up and down and sideways as it rocks, `World::water_visual_shift`;
+    /// a swimmer, its float): moving with it is no motion through the water.
+    pub carrier: Vec3,
     /// How fast the water here moves sideways (m/s, `Sea::flow`: a swell's
     /// orbits): a body standing in a sea has it pushing past.
     pub flow: Vec2,
@@ -181,14 +184,14 @@ impl Bodies {
             level,
             surface,
             ground,
-            carrier_z,
+            carrier,
             flow,
         } = sample;
         if !matrix.is_finite()
             || !level.is_finite()
             || !surface.is_finite()
             || !ground.is_finite()
-            || !carrier_z.is_finite()
+            || !carrier.is_finite()
             || !flow.is_finite()
             || !time.is_finite()
         {
@@ -207,7 +210,7 @@ impl Bodies {
             splash_at: time - 0.4,
             bubble_at: time - 1.25,
             foot_armed: foot && bottom > surface + 0.02,
-            carrier_z,
+            carrier,
             plough: 0.0,
             fling_at: time - 0.3,
         };
@@ -222,17 +225,18 @@ impl Bodies {
         let mut state = Motion {
             matrix,
             time,
-            carrier_z,
+            carrier,
             ..previous
         };
-        let carried_speed = (carrier_z - previous.carrier_z) / dt;
+        let carried = (carrier - previous.carrier) / dt;
         // The part's motion through the water: sideways, less the swell's
         // orbits pushing past it (a crest flowing against a standing body
         // leaves a wake round it and throws spray off it; against the still
         // water alone, waves passed through bodies as if they were not
-        // there); up and down, its own (water rising over a still foot is
-        // no step, and a swimmer carried with the waves disturbs nothing).
-        let water = flow.extend(carried_speed);
+        // there); less what carries it (water rising over a still foot is
+        // no step, a swimmer carried with the waves disturbs nothing, nor
+        // does a body standing on a deck that heaves and rolls).
+        let water = flow.extend(0.0) + carried;
         // Like the independent contact transitions of updateFootstepSounds
         // (indra/newview/llvoavatar.cpp), each foot must lift before another hit.
         // The visual extension tests the water surface, with hysteresis for waves.
@@ -398,7 +402,7 @@ impl Bodies {
             state.foot_armed = false;
         }
         // One head owns air, regardless of how many limbs touch the surface.
-        let head_velocity = displacement / dt - Vec3::Z * carried_speed;
+        let head_velocity = displacement / dt - carried;
         if part == HEAD
             && settings.bubbles
             && matrix.w_axis.z < surface - 0.10
@@ -536,7 +540,7 @@ mod tests {
                 level: 0.0,
                 surface: 0.0,
                 ground: -2.0,
-                carrier_z: 0.0,
+                carrier: Vec3::ZERO,
                 flow: Vec2::ZERO,
             },
             time,
@@ -560,7 +564,7 @@ mod tests {
                         level: 0.0,
                         surface: z,
                         ground: -3.0,
-                        carrier_z: z,
+                        carrier: Vec3::Z * z,
                         flow: Vec2::ZERO,
                     },
                     time,
@@ -621,7 +625,7 @@ mod tests {
                         level: 0.0,
                         surface: 0.0,
                         ground,
-                        carrier_z: 0.0,
+                        carrier: Vec3::ZERO,
                         flow: Vec2::ZERO,
                     },
                     time,
@@ -708,7 +712,7 @@ mod tests {
                         level: 0.0,
                         surface: 0.0,
                         ground: -1.0,
-                        carrier_z: 0.0,
+                        carrier: Vec3::ZERO,
                         flow,
                     },
                     time,
@@ -766,7 +770,7 @@ mod tests {
                         level: 0.0,
                         surface: 0.0,
                         ground: -2.0,
-                        carrier_z: 0.0,
+                        carrier: Vec3::ZERO,
                         flow: Vec2::ZERO,
                     },
                     time,
@@ -800,7 +804,7 @@ mod tests {
                         level: 0.0,
                         surface: 0.0,
                         ground: -3.0,
-                        carrier_z: 0.0,
+                        carrier: Vec3::ZERO,
                         flow: Vec2::ZERO,
                     },
                     time,
@@ -829,7 +833,7 @@ mod tests {
                         level: 0.0,
                         surface: if moving { 0.0 } else { (time * 4.0).sin() * 0.1 },
                         ground: -0.2,
-                        carrier_z: 0.0,
+                        carrier: Vec3::ZERO,
                         flow: Vec2::ZERO,
                     },
                     time,
@@ -861,7 +865,7 @@ mod tests {
                     level: 0.0,
                     surface: (t * 3.0).sin() * 0.1,
                     ground: -2.0,
-                    carrier_z: 0.0,
+                    carrier: Vec3::ZERO,
                     flow: Vec2::ZERO,
                 },
                 t,

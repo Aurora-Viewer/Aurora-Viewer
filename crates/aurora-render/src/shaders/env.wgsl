@@ -958,13 +958,17 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // with the wind's waves the sand is wet as far up as the swash
         // runs: soaked under its front, damp below its highest, drying in
         // its backwash, so each wave leaves its line on the beach
-        if(water_fx_on(1u) && water_fx.counts.w==0u) {
+        if(water_fx_on(1u) && water_fx.counts.w==0u && e>0.0 && e<1.1) {
             // (at low quality, a damp band as high as the main swell's
             // swash runs on the whole, not each wave's own run up the sand
             // and back: 0.2 ms of the frame on a beach, RTX 3090,
-            // 2026-12-05)
+            // 2026-12-05; only as far as the swell reaches and the shore
+            // is open to it, one read of the sea grid: none in a harbour,
+            // up a lee shore or round a lake, as the swash)
+            let c=water_fx_sea_cell(in.world_pos.xy);
+            let open=clamp(c.shelter.x,0.0,1.0)*clamp(c.shadow,0.0,1.0);
             let top=clamp(0.9*water_fx.sea.trains[0].w,0.45,1.1);
-            wet=max(wet,(1.0-smoothstep(0.6*top,top,e))*smoothstep(-2.0,-0.1,e)*0.8);
+            wet=max(wet,(1.0-smoothstep(0.6*top,top,e))*smoothstep(-2.0,-0.1,e)*0.8*open);
         } else if(water_fx_on(1u) && e>0.0 && e<1.1) {
             let at=water_fx_sea_at(in.world_pos.xy);
             // (all of the swash here is the beach's share of it: none, and

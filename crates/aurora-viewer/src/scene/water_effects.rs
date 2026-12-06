@@ -532,6 +532,11 @@ impl Effects {
             return;
         }
         let Some(by) = self.region.and_then(|r| world.region_offset(r)).map(|o| o.truncate()) else {
+            // (no way to place them in the new region, as after a log out:
+            // they start again there, not from another place's sea and
+            // ground)
+            self.sea_grid = None;
+            self.bed = Default::default();
             return;
         };
         self.sea.shift(by);
@@ -1112,7 +1117,7 @@ impl Effects {
                         level: water,
                         surface,
                         ground,
-                        carrier_z: world.water_visual_dz(&o.full_id),
+                        carrier: world.water_visual_shift(&o.full_id),
                         flow: sea.flow(center.truncate(), time, 4, &at),
                     });
                 }
