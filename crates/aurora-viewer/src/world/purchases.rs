@@ -23,9 +23,13 @@
 //! - **Buy** (Buy Copy, Buy Original, Buy Contents): `ObjectBuy` names the
 //!   chosen folder. Buy Contents gets its new folder made inside it.
 //! - **Vendors**: an object's inventory offer counts as a purchase when its
-//!   owner is one we paid through Pay a moment before (networked vendors
-//!   deliver from another object of the same owner). Every other offer from
-//!   an object (gift givers, HUDs, unpackers) keeps the Legacy Viewer's folder.
+//!   owner is one we paid through Pay in the last 5 minutes (networked
+//!   vendors deliver from another object of the same owner). The rule goes by
+//!   owner, not by object: any payment to an object, a rent box or a tip jar
+//!   included, opens that window for every object of its owner, so the same
+//!   owner's free gift giver or notecard giver files there too. Each owner
+//!   paid has its own window. Offers from objects whose owner was not paid
+//!   (gift givers, HUDs, unpackers) keep Firestorm's folder.
 //!
 //! Until a folder is chosen, or once it is gone (deleted, in the Trash, no
 //! longer a valid destination), everything goes where Firestorm sends it. So
