@@ -725,6 +725,9 @@ pub struct App {
     command: bool,
     super_held: bool,
     ime_preedit: bool,
+    /// The IME kept attached to the window, opened and closed instead
+    /// (ime_keep.rs, #2161).
+    ime_keep: crate::ime_keep::ImeKeep,
     screen: Screen,
     login_form: LoginForm,
     // Bug report form (disabled, see main.rs):
@@ -2372,6 +2375,7 @@ impl App {
             own_modifiers: ModifiersState::empty(),
             super_held: false,
             ime_preedit: false,
+            ime_keep: Default::default(),
             screen: Screen::Login,
             login_form: LoginForm::default(),
             // Bug report form (disabled, see main.rs):
@@ -14994,6 +14998,10 @@ impl App {
             .cursor_image
             .take()
             .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
+        // the IME stays attached to the window, opened and closed instead
+        // (ime_keep.rs, #2161)
+        #[cfg(windows)]
+        crate::ime_keep::win32::frame(&mut self.ime_keep, &gfx.window, &mut full.platform_output.ime);
         let icon = full.platform_output.cursor_icon;
         gfx.egui_state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);
@@ -27408,6 +27416,10 @@ impl ApplicationHandler for App {
                 Ime::Commit(_) | Ime::Disabled => self.ime_preedit = false,
                 Ime::Enabled => {}
             }
+            // (a window outside follows its own composition, outside.rs)
+            if !from_outside {
+                self.ime_keep.on_ime(ime);
+            }
             if self.exit_prompt.open {
                 return;
             }
@@ -28181,7 +28193,9 @@ fn wait_until(until: Instant) {
     }
     let rest = until - now;
     if rest > Duration::from_millis(2) {
-        std::thread::sleep(rest - Duration::from_millis(1));
+        // (on Windows, answering what other programs send the windows
+        // meanwhile, sent_messages.rs)
+        crate::sent_messages::sleep(rest - Duration::from_millis(1));
     }
     while Instant::now() < until {
         std::hint::spin_loop();
