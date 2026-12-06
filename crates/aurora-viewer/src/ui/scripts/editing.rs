@@ -226,6 +226,27 @@ fn selection_command_in(ctx: &egui::Context, id: Id, source: &mut String, comman
     true
 }
 
+/// The spaces Shift+Tab removes before `at` (a byte index): back to the
+/// previous four-column stop when they are all spaces, else one, none
+/// when the cursor does not follow a space (LLTextEditor::handleSpecialKey,
+/// indra/llui/lltexteditor.cpp).
+fn pseudo_tab_before(source: &str, at: usize) -> Option<usize> {
+    let line = source[..at].rsplit('\n').next().unwrap_or_default();
+    if !line.ends_with(' ') {
+        return None;
+    }
+    let offset = line.chars().count();
+    let step = match offset % 4 {
+        0 => 4,
+        rest => rest,
+    };
+    Some(if line.chars().rev().take(step).all(|c| c == ' ') && offset >= step {
+        step
+    } else {
+        1
+    })
+}
+
 /// Commands run at an input boundary. If native cursor movement / typing came
 /// first, defer the suffix to the next frame so it uses egui's actual cursor.
 pub(super) fn keyboard(ui: &mut egui::Ui, id: Id, source: &mut String, scope: &dyn Fn(&str, usize) -> Option<Range<usize>>) -> bool {
@@ -299,6 +320,19 @@ pub(super) fn keyboard(ui: &mut egui::Ui, id: Id, source: &mut String, scope: &d
             let language = scope(source, selected.start).filter(|range| selected.end <= range.end);
             if matches!(command, SelectionCommand::LineComment | SelectionCommand::BlockComment) && language.is_none() {
                 native.push(event);
+                continue;
+            }
+            // Text with no language (a notecard): Shift+Tab after spaces
+            // removes a pseudo-tab before the cursor, as Firestorm's
+            // LLTextEditor::handleSpecialKey does (FS:Ansariel, Shift-Tab
+            // tab-remove); elsewhere on the line it outdents the line.
+            if matches!(command, SelectionCommand::Outdent)
+                && language.is_none()
+                && selected.is_empty()
+                && let Some(count) = pseudo_tab_before(source, selected.start)
+            {
+                let at = source[..selected.start].chars().count();
+                changed |= replace(ui.ctx(), id, source, at - count..at, "");
                 continue;
             }
             if selection_command_in(ui.ctx(), id, source, command, language.unwrap_or(0..source.len())) {
@@ -642,6 +676,16 @@ mod tests {
         assert_eq!(source, "    éあ\r\n      second\r\nthird");
         undo(&ctx, id, &mut source, false);
         assert_eq!(source, original);
+    }
+
+    #[test]
+    fn shift_tab_removes_a_pseudo_tab_before_the_cursor_like_firestorm() {
+        assert_eq!(pseudo_tab_before("a       b", 8), Some(4), "back to the stop");
+        assert_eq!(pseudo_tab_before("a   b", 4), Some(1), "text within the stop: one space");
+        assert_eq!(pseudo_tab_before("        x", 8), Some(4));
+        assert_eq!(pseudo_tab_before("ab x ", 5), Some(1), "fewer than a stop of spaces");
+        assert_eq!(pseudo_tab_before("ab\n", 3), None, "line start");
+        assert_eq!(pseudo_tab_before("abc", 3), None, "after text");
     }
 
     #[test]

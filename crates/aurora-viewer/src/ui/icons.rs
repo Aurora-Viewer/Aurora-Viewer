@@ -118,6 +118,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "grid-3x3",
     "grip-horizontal",
     "grip-vertical",
+    "hammer",
     "hammer-off",
     "hand-grab",
     "hand-move",

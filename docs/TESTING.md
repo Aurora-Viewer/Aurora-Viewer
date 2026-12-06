@@ -1394,7 +1394,7 @@ when unfocused") is ignored during a screenshot.
   approach impulses or passing back and forth through the target.
   These actions do not route around walls.
 
-- **`AURORA_DEMO_HOVER_HEIGHT=panel|<metres>|cycle|camera|unsupported|failure|auto-static|auto-static-off|auto-rigged|auto-contact|auto-offset|auto-state|auto-pelvis|auto-stilt|auto-variant|auto-cycle|auto-ik|auto-ik-moving|auto-ik-others|sit-ground`**:
+- **`AURORA_DEMO_HOVER_HEIGHT=panel|<metres>|cycle|camera|unsupported|failure|auto-static|auto-static-off|auto-rigged|auto-contact|auto-offset|auto-state|auto-pelvis|auto-stilt|auto-variant|auto-cycle|auto-ik|auto-ik-moving|auto-ik-others|sit-ground|crouch`**:
   opens the hover-height floater at frame 600. A number sets the height;
   `cycle` previews +0.4 m at 720, commits at 780 and resets at 960. `camera`
   repeats the cycle with "Affect camera view" enabled; otherwise the camera
@@ -1409,6 +1409,11 @@ when unfocused") is ignored during a screenshot.
   the floater follows to its "Sitting on the ground" tab, the avatar sits
   0.5 m above the plaza (capture at 780), then stands back at its standing
   height (capture at 1000).
+  `crouch` turns on a separate -0.3 m crouching height at 600, then holds
+  the crouch key (Page Down) from 660 to 900, tapped twice instead when the
+  crouch toggle is on: the floater follows to its "Crouching" tab, the
+  crouched avatar sits 0.3 m lower (capture at 780), then stands back at its
+  standing height (capture at 1000).
   `auto-ik` enables Aurora placement with rigged shoes, then disables automatic
   height at frame 720 and enables it again at 840 without editing manual
   height. Capture at 700, 800 and 900: soles must keep their floor contact.
@@ -1577,7 +1582,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1585,7 +1590,9 @@ when unfocused") is ignored during a screenshot.
   n frames (60 by default), then the camera no longer moves (close-up with a
   fixed camera, to compare consecutive screenshots); `drift`: the same
   close-up, then a very slow orbit (one fiftieth of a mouse pixel per frame)
-  until frame 1200; press on our own name plate then drag (steering);
+  until frame 1200, or `speed` mouse pixels per frame (30: about 3° a
+  frame; negative, the other way) until frame `last`, where the camera
+  stays; press on our own name plate then drag (steering);
   entering / leaving mouselook (frame 650 shows "Press Esc to return to
   world view" above the bottom bar); `ml-zoom`: the right button held in
   mouselook at 640 (the normal angle stays: no zoom was set with the wheel
@@ -6781,7 +6788,7 @@ both open states and the selection count. Capture at frame 620.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
-| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|refuse` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `refuse` one the bars do not take. |
+| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|place\|missing` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `place` one held without full permissions, `missing` shows the button of an item the inventory does not have. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
@@ -6949,16 +6956,21 @@ and gives them a shortcut (a function key alone works too, a text field having
 the keyboard or not); the right click removes them. `drag` carries the first
 landmark from the middle of the view (frame 700) to the end of the bottom bar
 (720), where the bar shows its place, and lets go of it (760): its button stands
-there. `refuse` carries the same landmark with its modify right taken away, onto
-the bar's last button: the cursor says no, no button is made, and a notice in the
-chat says that only an item held with full permissions becomes one. The bars of
+there. `place` carries the same landmark with its modify right taken away: it
+makes a button too, which names the landmark's folders and name instead of its
+asset ("Edit button…" shows where it is looked for), and teleports as the first.
+`missing` ends the bottom bar with the button of a landmark this inventory does
+not have ("The harbour shop" in Landmarks / Shops): dimmed, its tip says where it
+was looked for, and a click does nothing. The bars of
 the run are the demo's own, kept until it ends and never saved: drag other
 landmarks and environments from the inventory window onto a bar, a block, a drawer
 or another button's face (held there, it makes a drawer of the two); a notecard, a
 folder, several entries or a right-button drag make no button, and locked bars
-take none. Near a bar, the landmark dropped makes its button, not a portal. A
-button names its asset, not its item: it keeps working once its item is deleted,
-and on an account that never had it.
+take none. Near a bar, the landmark dropped makes its button, not a portal. The
+button of an item held with full permissions names its asset, not its item: it
+keeps working once its item is deleted, and on an account that never had it. Any
+other names the item's place, and works on an account that has an item of that
+name in folders of those names.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Buttons and menus" window at frame 300;
 `split-controls` shows the independent status, balance, clock, FPS and three
@@ -7384,6 +7396,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_UPDATE_NOTICE=1\|ready` | The notice of a new version in the world, or of one downloaded |
 | `AURORA_DEMO_GPU_DRIVER=old\|old-linux\|aged` | Out of date graphics driver warning on the login screen |
 | `AURORA_DEMO_GPU_STALL=<frame>[:<seconds>]` | The render thread holds a frame as a graphics card that stopped answering would |
+| `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
 | `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
@@ -7402,7 +7415,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -8030,6 +8043,16 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   paid flows (`texture`, `sound-confirm`…) still ask. The confirmation only
   shows for a free upload when it has destination folders to create, without
   a price line.
+- **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free|quick-texture-preview|quick-texture-preview-free`**
+  runs the toolbar's "Import textures" on two copies of the demo image, at
+  L$10 each or free (`-free`), with no import window. `quick-texture` asks
+  "Import 2 textures for L$20?" and `quick-texture-free` sends them at once,
+  as with the image preview setting off (its default). The `-preview` modes
+  turn that setting on for the launch, without saving it: the image preview
+  (Firestorm's LLFloaterImagePreview) opens, even when free, with "Image 1 of
+  2" and the arrows, the name and description, "Preview image as", the
+  picture, the upload size, then "Upload 2 images (L$20)" (L$0 when free) and
+  Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
 - **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-aurora|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed`**:
@@ -8511,8 +8534,9 @@ failure. Grid validation and any paid upload are performed by the human.
   `Cl`, Tab, Enter, then `~/` alone (the top); a path whose last name is that of
   several folders side by side (make a second `Subfolder` in the right-click
   tests) shows their parent with the folder filter holding the name; a drag
-  from the empty space or a row's Type / Rights / Date columns (the band, Ctrl
-  adds, near the bottom it scrolls; from a name the item is dragged);
+  from the empty space or an unselected row's Type / Rights / Date columns
+  (the band, Ctrl adds, near the bottom it scrolls; from a name the item is
+  dragged, from anywhere on a selected row the selection);
   Home / End / Page keys, Ctrl+A, Ctrl+Shift+A, Esc, letters typed; Ctrl+↑ /
   ↓ then Ctrl+Space; F2 then Tab; Ctrl+Shift+N; Alt+Enter; Shift+F10; a
   drag with Ctrl (Copy badge), with Alt (Link badge), with the right button
@@ -8523,6 +8547,18 @@ failure. Grid validation and any paid upload are performed by the human.
   tooltip names F6; a key the list keeps (Enter, an arrow) is refused with a
   notice; Ctrl+Shift+A still opens People when the list does not have the
   keyboard, and unbinding Invert selection gives the chord back to People.
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-band|aurora-explorer-band-selected|aurora-explorer-band-empty`**:
+  the wide explorer in the right-click tests folder; at frame 650 the
+  pointer presses beside the Instructions notecard's name, moves 4 then 5
+  points (as a hand starts) and goes up to the Subfolder's row, let go at
+  frame 672. `-band`: a band selects the rows from Subfolder to the
+  notecard and nothing moves (before the fix the notecard went into
+  Subfolder). `-selected` first clicks there (frame 560) and Ctrl-clicks
+  beside the Demo object's name (frame 600): the drag carries both into
+  Subfolder, no band. `-empty` presses under the last row and bands up to
+  the notecard. The log's `demo inventory band` lines (frames 660 and 690)
+  give the notecard's and the object's folders, the selection, whether a
+  band is out and whether a menu is open.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-enter`**: the medium explorer in
   the right-click tests folder; at frame 640 its `Subfolder` is selected with
   the list holding the keyboard, at frame 680 Enter is pressed and the
@@ -10307,6 +10343,28 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `AURORA_FPS_LIMIT=60`, frame 600 comes about 10 s after the start.
   The window's close button during the stall closes at once (the exit
   prompt cannot be drawn).
+- **`AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: the
+  render thread holds that frame (30 s by default) inside its setup
+  (`setup_work.rs`), as NVIDIA's DLSS start does for about 13 s on the
+  first start after a driver update, while it rebuilds its cache. The log
+  says `AURORA_DEMO_GPU_SETUP: frame <n> held <s> in setup`, then after 2 s
+  `the render thread has held a frame for …, … of it in a demo setup
+  (AURORA_DEMO_GPU_SETUP): frames wait`; the image stays as it was, the
+  window keeps answering, and **no** "the graphics card is not responding"
+  box shows, nor any `notice shown` line. It is still a stall for the
+  records, as a setup may hang: after 6 s (`…: recorded, no notice in
+  setup`) the crash session holds `gpu-stall.txt`, its second line `In
+  setup: <s> s of it, a demo setup (AURORA_DEMO_GPU_SETUP) still running`,
+  so a viewer closed or ended from outside (`kill -9`) meanwhile offers the
+  safe graphics at the next start. When the frame ends, `the graphics card
+  finished its frame again: drawing resumes`, and the file goes. Setup past 60 s counts as a stall again
+  (`SETUP_CAP`): with `AURORA_DEMO_GPU_SETUP=300:70` the box shows about
+  66 s in. Compare `AURORA_DEMO_GPU_STALL=300:15`, which shows the box at
+  6 s. The real setups counted (`dlss.rs`) are DLSS's start and its
+  feature's creation; on Windows each feature's first evaluate, where
+  Streamline makes it, and frame generation's first present; on Linux
+  frame generation's presenter and each feature's first generated frame.
+  The log line `DLSS: start took … ms` gives the start's time.
 - **`AURORA_DEMO_GPU_RESTART_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#4508): after the simulated loss, the first start
   of the new renderer fails with the panic wgpu gives on a device lost
@@ -10821,7 +10879,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the `maps` part). `friend` follows Nova: the card shows "Loading…" then her
   region, the drawer's Friends tab lights her line; Orion, who does not share
   his position, is greyed. `legacy` shows the side panel layout without
-  touching the setting (Preferences › Aurora › World map). `show-on-map`
+  touching the setting (Preferences › Aurora › World map). `keep-place`
+  turns on "Keep the place after a teleport" without touching the setting;
+  `scale:<px>` opens the map at that many pixels per region (1 to 4096),
+  the setting (`maps.world_scale`) untouched and not saved.
+  With `show-on-map`, `scale:1024` and `AURORA_DEMO_TP="40,40,25"` it shows the map after
+  a teleport: without `keep-place` the map centres on the avatar once the
+  teleport ends, as Firestorm does; with it, it stays on the place
+  it showed. `show-on-map`
   shows a place in another region the way Places, the favorites bar and
   search do: the map opens on it, not on the avatar. `show-link` shows the
   same place from a place link, by region name (a chat link's Show on map, a
@@ -14436,6 +14501,7 @@ What the inventory must show with these scenarios:
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -14610,6 +14676,10 @@ What the inventory must show with these scenarios:
   for <n> pipelines`, `… not used (<reason>)` or `none yet`, then
   `pipelines at start: <n> made in <ms>` with the three slowest. Its file
   is `<cache>/pipelines/<wgpu key>.bin` (`cache\demo\pipelines` in demo).
+  Intel's Windows driver (or an Intel driver that gives no name) never
+  gets this cache, whatever the variable: it crashed handing the cache back
+  to be saved (#4502), and the log says `pipeline cache: off on this
+  driver, which crashes saving it`.
 - **`AURORA_BANDWIDTH_KBPS=<n>`**: the "Maximum bandwidth" of Preferences ›
   Network and cache for this launch, without changing the saved setting,
   from 100 to 10,000. A session first asks its simulator for one and a
@@ -15179,6 +15249,14 @@ What the inventory must show with these scenarios:
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
   around the room.
+  The traced light's history after a turn of the view: with
+  `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`, `AURORA_FPS_LIMIT=60` and
+  `AURORA_DEMO_CAMERA=drift,956,1220,30,-30,660` in a 3200 x 1800 window
+  (a quarter turn round the ball in 30 frames), compare captures at frames
+  661 and 1000, the same view just stopped and settled: the ball at 661
+  has no pink band along the turn (before 2026-12-05 it had, for half a
+  second, and so had our avatar's arm and flank with
+  `AURORA_DEMO_CAMERA=drift,1600,1350,40,30,670`, frames 671 and 1000).
 - **`AURORA_SOFT_SHADOWS=0|1|alt`**: the soft sun shadows (Preferences ›
   Graphics › Soft shadows, experimental; `soft_shadows.rs`) for this
   launch, without changing the saved setting: `0` off, `1` on, `alt` off and
@@ -15677,6 +15755,23 @@ What the inventory must show with these scenarios:
   `off` while the seconds of the clock, divided by five, are even: nothing
   may change on screen, and with `AURORA_PROFILE=1` the `g_ssao` of the
   `perf summary` lines goes up and down with them. Main view only.
+- **`AURORA_READ_SKIP=off|alt`**: by default a face leaves out two kinds
+  of reads whose result it does not use (`read_skip` in `common.wgsl`).
+  The maps it does not have: a face without a normal, a specular (or
+  metallic-roughness) or an emissive map holds the reserved slot of that
+  map, a texture of one texel, white or the flat normal; its fragments
+  take that texel without reading it, and the normal is not turned by a
+  flat map (`eval_material_base` in `object.wgsl`). The reflection it does
+  not show (`shade_pbr`, the lighting under a sky with a probe ambiance):
+  a legacy face has none, so the sky along the reflected ray and that
+  ray's occlusion are not looked up for it; a PBR face under a reflection
+  probe takes the probe's, and the sky along the ray is worked out only
+  where no reflection probe reaches. The image is the same; the time shows
+  in every pass that shades faces, most where blended faces are stacked
+  (`g_transparent`, #5563). `off`: everything is read, as before. `alt`:
+  five seconds each, `off` while the seconds of the clock, divided by
+  five, are even: nothing may change on screen. Main view only: the
+  reflections and the probes' captures always take the shortcuts.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With
@@ -16557,6 +16652,12 @@ parts, against the scene without weather. `--scenes` picks some,
     also counted in `g_effects`;
   - `g_contact`: the sun's contact shadows alone (`AURORA_CONTACT_SHADOWS`),
     also counted in `g_effects`;
+  - `g_traced`: the ray-traced passes alone (their depth layer, the
+    levels' builds, the traced shadows and lights, the indirect light;
+    0 while nothing is traced: ray tracing off, or the Shadows switch
+    off), also counted in `g_effects`. Before it, `g_contact` counted
+    them too. The traced reflections are not in it: they come later,
+    counted in `g_copy`;
   - `g_soft`: the soft sun shadows alone (`AURORA_SOFT_SHADOWS`, 0 while
     off), also counted in `g_effects`;
   - `g_planar`, `g_probe`, `g_copy`, `g_ssr`: the rest of `g_effects`,
@@ -17552,7 +17653,9 @@ Human validation: enable the protection, exercise ordinary inventory/teleport of
 
 `fuzz/` feeds arbitrary bytes to the readers of data that any resident or
 simulator controls, the way the viewer calls them: JPEG2000 textures
-(`j2k`), mesh assets and their sections (`mesh`), animations (`anim`), LLSD
+(`j2k`), the same decoded by OpenJPEG alone behind the viewer's checks
+(`openjpeg`: `j2k` reaches OpenJPEG only with what `aurora-j2k` refuses),
+mesh assets and their sections (`mesh`), animations (`anim`), LLSD
 in its three encodings and XML-RPC replies (`llsd`), GLTF materials and
 their per-face overrides (`material`), UDP packets with the object and
 terrain messages (`packet`), compressed object updates and texture
@@ -17587,12 +17690,16 @@ replay the file. `--timeout` and `--max-alloc-mb` change the limits.
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) runs the coverage-guided
 version every night on Linux: libFuzzer through `cargo fuzz` on nightly
-Rust, with AddressSanitizer (OpenJPEG is C), 10 minutes per target
-(`workflow_dispatch` takes another duration). The corpus each target grows
-is kept from one run to the next; a failing input is uploaded as the job's
-artifact. Locally on Linux:
-`cargo +nightly fuzz run -O mesh --features libfuzzer`. Pull
-requests that change `fuzz/` only check that every target reads its seeds.
+Rust, with AddressSanitizer, 10 minutes per target (`workflow_dispatch`
+takes another duration). `cargo fuzz` instruments the Rust only: the
+workflow builds the C of the crates (OpenJPEG) with clang and
+`-fsanitize=address,fuzzer-no-link`, so that AddressSanitizer sees its
+memory errors and its branches guide the mutations. The corpus each target
+grows is kept from one run to the next; a failing input is uploaded as the
+job's artifact. Locally on Linux:
+`CC=clang CFLAGS=-fsanitize=address,fuzzer-no-link cargo +nightly fuzz run -O openjpeg --features libfuzzer`.
+Pull requests that change `fuzz/` only check that every target reads its
+seeds.
 
 ### Lost inventory recovery
 

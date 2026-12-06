@@ -34,7 +34,7 @@ mod window;
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]
-pub(crate) use watchdog::WINDOW_STATES;
+pub(crate) use watchdog::{OPTION_WORDS, WINDOW_STATES};
 pub use watchdog::{State, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
@@ -68,6 +68,14 @@ pub struct Record {
     pub demo: bool,
     #[serde(default)]
     pub os: String,
+    /// The processor and its logical processors (`system_info::AtStart`),
+    /// empty in a record from before it was kept.
+    #[serde(default)]
+    pub cpu: String,
+    /// The PC's physical memory at the start, 0 when unknown or in a
+    /// record from before it was kept.
+    #[serde(default)]
+    pub pc_ram_mb: u64,
     /// The Preferences choice of the session that crashed.
     #[serde(default)]
     pub crash_reports: crate::settings::CrashReports,
@@ -223,6 +231,7 @@ fn start_inner() -> anyhow::Result<()> {
     crate::language_file::select(&settings.language, settings.custom_language);
     let dir = root().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir)?;
+    let machine = crate::system_info::at_start();
     let record = Record {
         schema: 1,
         pid: std::process::id(),
@@ -243,6 +252,8 @@ fn start_inner() -> anyhow::Result<()> {
             sysinfo::System::kernel_version().unwrap_or_default(),
             std::env::consts::ARCH
         ),
+        cpu: machine.cpu,
+        pc_ram_mb: machine.ram_mb,
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
@@ -371,9 +382,11 @@ pub fn failure(message: &str) {
 /// The GPU has kept a frame for `seconds` while the window still answers:
 /// `gpu-stall.txt` (with the render thread's stack on Windows and Linux), so a
 /// session ended now is reported as such. [`gpu_answered`] takes it back.
-pub fn gpu_stalled(seconds: u64) {
+/// `setup`: the render thread's setup inside the hold, named in the file
+/// ([`watchdog::stall_header`]).
+pub fn gpu_stalled(seconds: u64, setup: Option<&str>) {
     if let Some(session) = SESSION.get() {
-        watchdog::save_gpu_stall(&session.dir, seconds);
+        watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup));
     }
 }
 
@@ -987,6 +1000,8 @@ mod tests {
             log_path: dir.join("viewer.log"),
             demo: true,
             os: String::new(),
+            cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();
@@ -1021,7 +1036,7 @@ mod tests {
             let dir = root.join(uuid::Uuid::new_v4().to_string());
             std::fs::create_dir(&dir).unwrap();
             if trouble == "stall" {
-                watchdog::save_gpu_stall(&dir, 6);
+                watchdog::save_gpu_stall(&dir, &watchdog::stall_header(6, None));
                 let text = std::fs::read_to_string(dir.join("gpu-stall.txt")).unwrap();
                 assert_eq!(text, "GPU stall: no frame for 6 s\n");
             } else {
@@ -1129,6 +1144,8 @@ mod tests {
             log_path: dir.join("viewer.log"),
             demo: true,
             os: String::new(),
+            cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();
