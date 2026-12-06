@@ -347,16 +347,8 @@ pub struct Part {
 }
 
 /// The colour of a face whose texture has not come: a grey (the next look
-/// has it), or magenta with `AURORA_FAR_OBJECTS_MISSING=1`, to tell it from
-/// a grey that is one.
-fn missing() -> [f32; 4] {
-    static TINT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *TINT.get_or_init(|| std::env::var("AURORA_FAR_OBJECTS_MISSING").is_ok_and(|v| v.trim() == "1")) {
-        [1.0, 0.0, 1.0, 1.0]
-    } else {
-        [0.35, 0.35, 0.35, 1.0]
-    }
-}
+/// has it).
+const MISSING: [f32; 4] = [0.35, 0.35, 0.35, 1.0];
 
 /// What was found of a region (`Scene::far_objects`).
 #[derive(Default)]
@@ -582,7 +574,7 @@ impl Part {
         let whole: usize = faces.iter().map(|(_, g)| g.indices.len()).sum();
         for (face, geometry) in faces {
             let swatch = swatches.get(&face.texture).and_then(Option::as_ref);
-            let mean = swatch.map_or_else(missing, |s| s.mean);
+            let mean = swatch.map_or(MISSING, |s| s.mean);
             let there = if face.see_through { mean[3] * face.color[3].min(1.0) } else { 1.0 };
             if there < THIN {
                 continue;
