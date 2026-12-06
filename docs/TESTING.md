@@ -14603,7 +14603,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
-| `AURORA_J2K=openjpeg` | Textures decoded by OpenJPEG, as before `aurora-j2k` |
+| `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
 | `AURORA_TEXTURE_BC7_CACHE=0` | BC7 without its disk cache |
@@ -16392,17 +16392,25 @@ What the inventory must show with these scenarios:
   the screen under the window and its refresh rate at each change
   (`screen under the window: \\.\DISPLAY2, 144 Hz`); `present=` and
   `screen_hz=` appear in the `perf settings` line.
-- **`AURORA_J2K=openjpeg`**: every JPEG2000 texture is decoded by OpenJPEG,
-  as it was before `aurora-j2k` (the Rust decoder of the workspace), to
-  compare the two on the same place: the image, and the decode time of the
-  `texture load:` line. Without it, `aurora-j2k` decodes and OpenJPEG only
-  takes what it refuses (the log then has `aurora-j2k: …; decoding with
-  OpenJPEG` at the debug level, target `aurora_assets::j2k`). Whole
-  textures have the same pixels either way on x86-64 (on Apple Silicon
-  OpenJPEG's own lossy pixels can be one unit off in a few places, where
-  `aurora-j2k` has the x86-64 ones); a texture whose download is
-  still partial can be finer with `aurora-j2k`, which keeps the code-blocks
-  of the packet the bytes end in where OpenJPEG drops them. Offline, on a
+- **`AURORA_J2K=openjpeg|aurora-j2k`**: the textures are decoded by pnj2k
+  (the codec of the Alchemy viewer) unless this names another decoder, to
+  compare them on the same place: the image, and the decode time of the
+  `texture load:` line. `openjpeg`: every JPEG2000 texture by OpenJPEG, as
+  before the Rust decoders; `aurora-j2k`: by the Rust decoder of the
+  workspace that came before pnj2k (a port of neo-j2k, with OpenJPEG's
+  pixels), until the grid has validated pnj2k. Without it, OpenJPEG only
+  takes what pnj2k refuses (the log then has `pnj2k: …; decoding with
+  OpenJPEG` at the debug level, target `aurora_assets::j2k`). pnj2k's lossy
+  samples are one value off OpenJPEG's in about half a percent of them,
+  never more (`aurora-assets/examples/pnj2k_diff.rs` draws where);
+  `aurora-j2k` has OpenJPEG's pixels on x86-64 (on Apple Silicon
+  OpenJPEG's own lossy pixels can be one unit off in a few places). A
+  texture whose download is still partial can be finer with either Rust
+  decoder than with OpenJPEG, which drops the code-blocks of the packet the
+  bytes end in. Offline, `cargo run -p aurora-j2k --example pnj2k_compare --
+  [<folder>] [--firestorm <texturecache>] [--cuts N] [--bench]` compares
+  the three (folders of `.j2c`, or a Firestorm texture cache read where it
+  is) and `aurora-assets`' `pnj2k_encode` the encoders; on a
   folder of `.j2c` files (a demo cache's `tex`, never the sealed store):
   `cargo run --release -p aurora-j2k --example j2k_compare -- <folder>
   [--sample N] [--cuts N] [--bench]` decodes every file with both, whole at
@@ -16414,9 +16422,15 @@ What the inventory must show with these scenarios:
   the decoded level is decoded by the thread that has its job and by the
   threads of the background pool that have none at that moment, `n` at most
   in all (16 without the variable; `1`: one thread a texture, as before).
-  The pixels are the same whatever the number. Nothing changes while the
-  pool has as many jobs as threads, or more (an arrival in a busy place):
-  the decoder then asks for no help and each texture has its one thread;
+  pnj2k spreads every decode and encode over one pool of its own, shared by
+  them all as the Alchemy viewer shares its own (`alimagej2crs.cpp`,
+  `PoolShare`): each takes the pool's threads divided among the decodes
+  running, at least two and `n` at most, and pnj2k hands them work only for
+  tiles with enough to repay them; the decoding thread works too and waits
+  on its own, never on the pool. `aurora-j2k` (`AURORA_J2K=aurora-j2k`)
+  lends the idle threads of the background pool instead, and asks for no
+  help while that pool has as many jobs as threads, or more (an arrival in
+  a busy place). The pixels are the same whatever the number;
   what changes is the decode time of a large texture that arrives alone
   (the `texture load:` line). Offline,
   `j2k_compare … --bench --threads T` also times each decode with T
