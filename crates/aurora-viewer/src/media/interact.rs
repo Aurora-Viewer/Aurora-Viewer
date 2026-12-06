@@ -173,16 +173,17 @@ impl MediaManager {
             let Some(faces) = self.cpu_faces(world, scene, idx) else {
                 continue;
             };
-            // A face at alpha 0 is not a media hit, except on a HUD click.
+            // A face at alpha 0 is not a media hit, except on a HUD.
             // On a left press Firestorm picks alpha-0 faces through the
             // transparent pick (LLToolPie::handleMouseDown, lltoolpie.cpp:125),
             // with or without the special cursor, and
             // LLToolPie::handleMediaClick gives the click to the hidden
-            // face's page whenever that pick finds the face. A HUD click keeps
-            // that: `picked` is the object the pick found, and its hidden face
-            // still counts on a prim with the special cursor
-            // (specialHoverCursor: physics, a touch script, a click action;
-            // #2967).
+            // face's page whenever that pick finds the face. A HUD keeps that
+            // for click, hover and the wheel, but only on a prim with the
+            // special cursor (specialHoverCursor: physics, a touch script, a
+            // click action; #2967). A plain hidden HUD panel still lets the
+            // press through. Hover and the wheel call hit_test with no pick,
+            // so the gate is `hud`, not `picked`.
             // The world search is different. It tests every media face along
             // the ray, with a 0.15 m depth allowance below, where Firestorm
             // looks only at the one face its pick found. So a hidden media
@@ -193,9 +194,7 @@ impl MediaManager {
             // depth allowance is why the search needs the rule. Build mode
             // still reaches the hidden face.
             let special_cursor = crate::interaction::special_hover_cursor(o);
-            let shown = |fi: usize| {
-                self.build_mode || (picked.is_some() && special_cursor) || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0)
-            };
+            let shown = |fi: usize| self.build_mode || (hud && special_cursor) || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0);
             let tris = faces.iter().enumerate().filter_map(|(fi, f)| {
                 let f = f.as_ref()?;
                 (with_media.get(fi).copied().unwrap_or(false) && shown(fi)).then_some(FaceTris {
@@ -620,6 +619,18 @@ mod tests {
         // A touch script makes the transparent front face a deliberate clicker.
         world.objects.get_mut(front).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
         assert_eq!(press(&mut media, &world, &scene), front);
+        // Hover and the wheel call hit_test with no pick, even over a HUD.
+        // After the press has focused the hidden face, they must still find it.
+        let (_idx, _point, ray) = scene.hud_click_pick(&world, cursor).unwrap();
+        let hover = media
+            .hit_test(&world, &scene, ray.0, ray.1, None, true, None)
+            .expect("HUD hover and the wheel still reach the hidden face");
+        match hover.key {
+            MediaKey::Prim { object, .. } => {
+                assert_eq!(world.objects.get(front).unwrap().full_id, object);
+            }
+            other => panic!("expected a prim hit, got {other:?}"),
+        }
     }
 
     /// A HUD resized on this screen only (the HUD key + wheel): a click on
@@ -773,13 +784,6 @@ mod tests {
         // world search (#5483)...
         world.objects.get_mut(idx).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
-        // ...but a click whose own pick found the object (a HUD's) still gives
-        // it the page, as before (#2967)
-        assert!(
-            media
-                .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, Some(idx))
-                .is_some()
-        );
         // build mode still selects it, and a visible face still does
         media.build_mode = true;
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_some());
