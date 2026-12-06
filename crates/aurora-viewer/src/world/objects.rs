@@ -5,7 +5,7 @@
 //   newview/llviewerobjectlist.h, newview/llviewertextureanim.cpp,
 //   newview/llviewertextureanim.h, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
-//   newview/pipeline.cpp
+//   newview/pipeline.cpp, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -1601,6 +1601,49 @@ impl ObjectStore {
         if !v.contains(&idx) {
             v.push(idx);
         }
+        self.break_parent_loop(idx);
+    }
+
+    /// Every walk down a linkset (`subtree`, the kill and derender paths,
+    /// the scene) counts on the links holding no loop, and a simulator can
+    /// send one: a prim parented to itself, or a parent sent onto its own
+    /// child (a relink whose other update is lost, or a malformed region).
+    /// LLXform::setParent (indra/llmath/xform.h) refuses a parent that makes
+    /// a loop, and LLViewerObject::processUpdateMessage
+    /// (indra/newview/llviewerobject.cpp) unlinks the child first when a
+    /// parent is sent onto it: the link just made from `idx` wins, and the
+    /// older one that closes the loop is cut (the object at its end becomes
+    /// a root until its next update). Firestorm kills both objects of a
+    /// longer loop and asks for them again; the next update of the cut
+    /// object puts it back here, without the objects leaving the scene.
+    /// The store never holds a loop, so the walk up from `idx` either ends
+    /// or comes back to `idx`.
+    fn break_parent_loop(&mut self, idx: usize) {
+        let mut cur = idx;
+        for _ in 0..=self.count {
+            let Some(up) = self
+                .get(cur)
+                .and_then(Object::parent_key)
+                .and_then(|k| self.by_key.get(&k).copied())
+            else {
+                return;
+            };
+            if up == idx {
+                if let Some(o) = self.get(cur) {
+                    log::warn!(
+                        "object {} parented into a loop through {}: made a root",
+                        o.full_id,
+                        self.get(idx).map_or(Uuid::nil(), |p| p.full_id)
+                    );
+                }
+                self.detach(cur);
+                return;
+            }
+            cur = up;
+        }
+        // (a loop that does not go through `idx`: cut it at `idx`'s side)
+        log::warn!("object parent chain longer than the store from slot {idx}: made a root");
+        self.detach(idx);
     }
 
     fn unlink(&mut self, idx: usize) {
@@ -1654,6 +1697,9 @@ impl ObjectStore {
             }
             self.children.insert(key, kids);
         }
+        // (what waited under the new key now hangs from it, and may be one
+        // of its own ancestors)
+        self.break_parent_loop(idx);
         self.rekeyed.push((old, key));
         self.touch(idx);
     }
@@ -3635,5 +3681,93 @@ mod tests {
         assert!((s.report_clock(1, Some(tick - Duration::from_millis(100))) - (10.12 - 0.05)).abs() < 1e-9);
         // without a time, the clock as it is
         assert_eq!(s.report_clock(1, None), s.motion_time(1));
+    }
+
+    /// Every chain of parents ends: the store holds no loop.
+    fn assert_no_parent_loop(s: &ObjectStore) {
+        for (start, _) in s.iter() {
+            let mut cur = start;
+            for _ in 0..=s.len() {
+                match s.get(cur).and_then(Object::parent_key).and_then(|k| s.index_of(&k)) {
+                    Some(up) => cur = up,
+                    None => break,
+                }
+                assert_ne!(cur, start, "slot {start} is its own ancestor");
+            }
+        }
+    }
+
+    fn parent_of(s: &ObjectStore, idx: usize) -> u32 {
+        s.get(idx).expect("object").parent_id
+    }
+
+    #[test]
+    fn a_prim_parented_to_itself_is_a_root() {
+        let mut s = ObjectStore::default();
+        let prim = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!(parent_of(&s, prim), 0);
+        assert!(s.children_of(&key(1, 5)).is_empty());
+        assert_eq!(s.subtree(prim), [prim]);
+        // and again on its next update
+        let again = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!((again, parent_of(&s, prim)), (prim, 0));
+        assert_no_parent_loop(&s);
+    }
+
+    /// A relink whose other update is lost: the root is sent onto its old
+    /// child, which still says it hangs from the root. The newest link wins
+    /// (LLViewerObject::processUpdateMessage).
+    #[test]
+    fn a_parent_sent_onto_its_own_child_takes_the_newest_link() {
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 0, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        s.upsert(1, resent(100, 10, 11, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (11, 0));
+        assert_eq!(s.children_of(&key(1, 11)), [a]);
+        assert!(s.children_of(&key(1, 10)).is_empty());
+        assert_eq!(s.subtree(b), [b, a]);
+        assert_no_parent_loop(&s);
+        // B's own update comes after all: the linkset as the region has it
+        s.upsert(1, resent(101, 11, 0, PRIM));
+        assert_eq!(s.subtree(b), [b, a]);
+    }
+
+    #[test]
+    fn a_loop_of_children_arriving_before_their_parents_is_cut() {
+        // two: A waits for B, then B comes under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 11, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (0, 10));
+        assert_eq!(s.subtree(a), [a, b]);
+        assert_no_parent_loop(&s);
+        // three: A under C under B under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 12, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        let c = s.upsert(1, resent(102, 12, 11, PRIM));
+        assert_eq!(parent_of(&s, a), 0, "the older link that closed the loop");
+        assert_eq!((parent_of(&s, b), parent_of(&s, c)), (10, 11));
+        assert_eq!(s.subtree(a), [a, b, c]);
+        assert_no_parent_loop(&s);
+        // an avatar in it: the seat and the avatar sitting on it
+        let mut s = ObjectStore::default();
+        let seat = s.upsert(1, resent(100, 10, 20, PRIM));
+        let avatar = s.upsert(1, resent(1, 20, 10, AVATAR));
+        assert_eq!((parent_of(&s, seat), parent_of(&s, avatar)), (0, 10));
+        assert_no_parent_loop(&s);
+    }
+
+    /// An object renumbered onto the local id a child of its own waited for.
+    #[test]
+    fn a_renumbered_object_does_not_hang_from_its_own_child() {
+        let mut s = ObjectStore::default();
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 30, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (0, 30));
+        assert_eq!(s.subtree(w), [w, x]);
+        assert_no_parent_loop(&s);
     }
 }

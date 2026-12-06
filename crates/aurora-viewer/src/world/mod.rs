@@ -5638,15 +5638,24 @@ impl World {
         }
     }
 
+    /// An object and everything under it. A walk with a stack, bounded by
+    /// the store's size: the store refuses parent loops
+    /// (`ObjectStore::break_parent_loop`), and this never recurses on data a
+    /// simulator sent.
     fn mark_tree_material_dirty(&mut self, idx: usize) {
-        let Some(o) = self.objects.get_mut(idx) else {
-            return;
-        };
-        o.material_dirty = true;
-        let key = o.key;
-        let kids: Vec<usize> = self.objects.children_of(&key).to_vec();
-        for k in kids {
-            self.mark_tree_material_dirty(k);
+        let mut stack = vec![idx];
+        let mut budget = self.objects.len();
+        while let Some(i) = stack.pop() {
+            let Some(o) = self.objects.get_mut(i) else {
+                continue;
+            };
+            o.material_dirty = true;
+            let key = o.key;
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
+            stack.extend_from_slice(self.objects.children_of(&key));
         }
     }
 
@@ -7553,12 +7562,19 @@ impl World {
         let now = Instant::now();
         let mut seated = Vec::new();
         let mut stack = vec![root];
+        // (bounded by the store's size: it refuses parent loops,
+        // `ObjectStore::break_parent_loop`, and this must end whatever came)
+        let mut budget = self.objects.len();
         while let Some(i) = stack.pop() {
             let Some(o) = self.objects.get(i) else {
                 continue;
             };
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
             for &k in self.objects.children_of(&o.key) {
-                if self.objects.get(k).is_some_and(|c| c.is_avatar()) {
+                if self.objects.get(k).is_some_and(|c| c.is_avatar()) && !seated.contains(&k) {
                     seated.push(k);
                 } else {
                     stack.push(k);
