@@ -60,12 +60,12 @@ default, to its own server; here a report is a public issue in the
 tester's name, hence Ask.
 
 Each crash session folder also holds `public-report.md`: what an automatic
-crash report would publish (version, commit, crash kind, system, GPU, the
-stack as `module+0xoffset` with the modules' PDB identities, the panic
-location inside the sources, recognised warning categories). It never
-contains raw addresses, panic messages, paths or log lines; the
-`<!-- aurora-crash v1 -->` marker at its top is for the repository's crash
-triage.
+crash report would publish (version, commit, crash kind, system, CPU, PC
+memory, GPU, the stack as `module+0xoffset` with the modules' PDB
+identities, the panic location inside the sources, recognised warning
+categories). It never contains raw addresses, panic messages, paths or log
+lines; the `<!-- aurora-crash v1 -->` marker at its top is for the
+repository's crash triage.
 
 What each part tells the one who fixes it:
 

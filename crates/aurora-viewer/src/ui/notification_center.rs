@@ -294,7 +294,7 @@ pub fn bell(
     } else {
         Vec2::new(26.0, 22.0)
     };
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, resp) = super::notifications::bell_button(ui, size);
     if resp.hovered() || open {
         let radius = if island {
             ui.visuals().window_corner_radius

@@ -1612,6 +1612,14 @@ impl WorldMapUi {
                             aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
                             &mut opts.world_double_click_tp,
                         );
+                        crate::ui::menu::toggle_tip(
+                            ui,
+                            p,
+                            "pinned-filled",
+                            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport"),
+                            &mut opts.world_keep_place_on_teleport,
+                            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"),
+                        );
                     });
                 } else if resp.clicked() {
                     clicked = Some(i);

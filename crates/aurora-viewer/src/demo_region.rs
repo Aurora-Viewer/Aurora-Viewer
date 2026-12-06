@@ -664,6 +664,10 @@ pub fn covenant_text(asset: Uuid) -> Option<&'static str> {
 
 /// AURORA_DEMO_REGION: two notecards in the inventory, for the covenant.
 pub fn seed_notecards(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     if inv.items.contains_key(&Uuid::from_u128(NOTECARDS[0].0)) {
         return;
     }
