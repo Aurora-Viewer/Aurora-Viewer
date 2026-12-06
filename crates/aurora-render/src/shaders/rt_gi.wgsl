@@ -124,7 +124,14 @@ struct Params {
     // xy: last frame's jitter less this frame's, in pixels: how far from
     // that place last frame's pixels showed the surface.
     jitter_back: vec4<f32>,
+    // Where the see-through rigged layers of each skeleton take the place's
+    // light (`fiber_place`, rt_shadows.rs `fiber_places`): xyz the place, w
+    // its palette's first entry plus one, 0 for an empty slot.
+    fibers: array<vec4<f32>, FIBER_SLOTS>,
 };
+
+// rt_shadows.rs `FIBER_SLOTS`.
+const FIBER_SLOTS: u32 = 64u;
 
 // Frames the history averages at most on a surface that moved on its own,
 // whose light changes as it goes.
@@ -1347,6 +1354,44 @@ fn gi_points() {
     }
 }
 
+// The light of the place the see-through rigged layers of the skeleton of
+// `slot` take (strands of hair, lashes, a gloss on the lips: common.wgsl
+// `read_fiber_place`), along the axis `a` (x, y, z, then their opposites),
+// in the rows under the layers' light (`sky_layer_store`), the slot's
+// column. Such layers overlap, and the screen's light describes one surface
+// a pixel: they took the whole sky's ambient and none of the bounced light,
+// and glowed in a dark room (#5729). The first row, written with the first
+// axis: the skeleton's palette entry in r (its low eleven bits) and g (the
+// others: a 16-bit float holds 2048 whole), and 1 in a, 0 for an empty
+// slot. The six after, one an axis: the light the faces around bounce onto
+// a face turned that way, at the Indirect light intensity, and in a the
+// share of the sky it sees. The six last: how open the place is that way
+// (`GiRead::open`, 1 where the volume does not cover it). The probes' own
+// answer, their visibility by rays: they stand a metre and a half apart, so
+// one place a skeleton is all they tell apart, and every strand takes the
+// same light. One axis a call: a pixel that read the six kept its whole
+// group waiting, 0.08 ms more a frame before a crowd of twenty.
+fn fiber_place(slot: u32, a: u32) {
+    let at = vec2<i32>(i32(slot), 2 * i32(params.half.y));
+    let place = params.fibers[slot];
+    if (place.w <= 0.0) {
+        if (a == 0u) {
+            textureStore(out_shading_sky, at, vec4<f32>(0.0));
+        }
+        return;
+    }
+    let axis = a % 3u;
+    let s = select(-1.0, 1.0, a < 3u);
+    let n = vec3<f32>(select(0.0, s, axis == 0u), select(0.0, s, axis == 1u), select(0.0, s, axis == 2u));
+    let r = gi_read(place.xyz, n, vec3<f32>(0.0), 0.0);
+    textureStore(out_shading_sky, at + vec2<i32>(0, 1 + i32(a)), vec4<f32>(gi_bounced(r) * params.half.z, gi_sky_share(r)));
+    textureStore(out_shading_sky, at + vec2<i32>(0, 7 + i32(a)), vec4<f32>(clamp(mix(1.0, r.open, r.weight), 0.0, 1.0), 0.0, 0.0, 1.0));
+    if (a == 0u) {
+        let base = u32(place.w) - 1u;
+        textureStore(out_shading_sky, at, vec4<f32>(f32(base & 2047u), f32(base >> 11u), 0.0, 1.0));
+    }
+}
+
 // The sky's pass: `gi_sky_pixel`, counted as `cs_gi`, and its tile's mark
 // (`sky_tiles`).
 @compute @workgroup_size(8, 8)
@@ -1718,6 +1763,9 @@ fn gi_sky_pixel(id: vec3<u32>) -> u32 {
     gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
     if (all(id.xy == vec2<u32>(0u))) {
         gi_points();
+    }
+    if (id.y < 6u && id.x < FIBER_SLOTS) {
+        fiber_place(id.x, id.y);
     }
     let hp = vec2<i32>(id.xy);
     if (any(hp >= vec2<i32>(params.half.xy))) {
