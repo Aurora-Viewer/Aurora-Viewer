@@ -10203,6 +10203,7 @@ mod tests {
                     faces: 1,
                     rebuild: true,
                     place: IDENTITY,
+                    motion: Motion::default(),
                 },
                 PosedGroup {
                     key: 300,
@@ -10212,6 +10213,7 @@ mod tests {
                     faces: 2,
                     rebuild: true,
                     place: IDENTITY,
+                    motion: Motion::default(),
                 },
             ],
             ..Default::default()
