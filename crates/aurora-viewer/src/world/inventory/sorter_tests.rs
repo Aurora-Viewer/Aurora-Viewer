@@ -33,6 +33,9 @@ fn fixture(names: &[&str]) -> Inventory {
     static FIXTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let mut inv = Inventory {
         root: id(1),
+        // the agent, as the login sets it: the rights rule gives the owner's
+        // mask only to the item's owner (actions::agent_mask)
+        owner: id(AGENT),
         generation: FIXTURES.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed),
         ..Default::default()
     };
