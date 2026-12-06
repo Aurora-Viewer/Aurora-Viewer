@@ -5799,6 +5799,13 @@ fn deep_snow_over(world: vec3<f32>) -> f32 {
     if (max(d.x, d.y) > snow_mesh_grid().y * SNOW_MESH_EDGE_FROM) { return 0.0; }
     let surface = snow_mesh_surface(world.xy, frame.camera_pos.z);
     if (surface < -1e8) { return 0.0; }
+    // (and only where deep snow's own base map holds snow: where it left a
+    // surface out (too small, a steep face, nothing level near) the flat snow
+    // was left off too, and the ground showed bare or through a thin veil)
+    let base = snow_base_at(world.xy);
+    if (base.w < -0.5) { return 0.0; }
+    let base_z = snow_base_own(base);
+    if (base_z < -1e8 || abs(base_z - surface) > 0.15 + 0.5 * max(world.z - surface, 0.0)) { return 0.0; }
     // 8 mm at least: the surface's lift over what it lies on
     let up = world.z - surface;
     // (a lip past an edge: well over the ground below it, within the snow's
