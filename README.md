@@ -273,6 +273,9 @@ are planned or in progress: they are not in the viewer yet.
   to see at once whether the grid has a known problem.
 - **Unbox in one click**: copy an object's contents into a new inventory
   folder, or wear them straight away, replacing your outfit or adding to it.
+- **Friends-only sounds**: Preferences › Sound and voice can limit gesture and
+  worn-attachment sounds to yourself and friends. Off by default and saved per
+  account; ordinary rezzed objects, music and voice are unaffected.
 - **Sound Explorer**: find which object plays a sound, preview it, stop it or
   block it.
 - **Experiences that set the scene**: an experience you allow can change

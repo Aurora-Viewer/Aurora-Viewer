@@ -441,6 +441,25 @@ impl SoundManager {
 
     /// LLViewerObject::setAttachedSound (object updates and AttachedSound).
     pub fn set_attached(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: Uuid, gain: f32, flags: u8) {
+        self.set_attached_filtered(
+            engine,
+            object,
+            AttachedSound {
+                id: sound,
+                gain,
+                flags,
+                ..Default::default()
+            },
+            true,
+        );
+    }
+
+    /// Retain a filtered loop's latest state without requesting its asset.
+    /// A later friendship or setting change resumes it; stop packets still win.
+    pub fn set_attached_filtered(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, allowed: bool) {
+        let AttachedSound {
+            id: sound, gain, flags, ..
+        } = sound;
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if sound.is_nil() {
             let Some(s) = self.sources.get_mut(&object) else {
@@ -470,7 +489,9 @@ impl SoundManager {
             s.gain = gain;
             return;
         }
-        self.want(sound);
+        if allowed {
+            self.want(sound);
+        }
         let s = self.sources.entry(object).or_insert(Source {
             owner: Uuid::nil(),
             sound,
@@ -802,7 +823,10 @@ impl SoundManager {
             }
         }
         self.triggered.retain(|t| {
-            if !world.sound_blocked(&t.source, &t.owner) && !world.sound_blacklisted(t.sound, t.source, t.owner) {
+            if !world.sound_blocked(&t.source, &t.owner)
+                && !world.sound_blacklisted(t.sound, t.source, t.owner)
+                && world.friend_sound_allowed(t.source, t.owner)
+            {
                 return true;
             }
             if let (Some(p), Some(e)) = (t.playing, engine) {
@@ -866,7 +890,7 @@ impl SoundManager {
             let origin = Scene::wearer_avatar(world, idx)
                 .and_then(|(_, wearer)| Scene::object_transform(world, wearer, now, 0))
                 .map_or(pos, |t| t.0);
-            if !world.can_hear_sound(origin) && !same_seat(world, idx) {
+            if !world.friend_sound_allowed(*id, s.owner) || (!world.can_hear_sound(origin) && !same_seat(world, idx)) {
                 if let (Some(p), Some(e)) = (s.playing.take(), engine) {
                     e.stop_world(p.voice);
                 }
@@ -995,6 +1019,7 @@ impl SoundManager {
                     }
                 }
                 None if audible => {
+                    self.want(sound);
                     let Some(clip) = self.ready(&sound) else {
                         if self.failed(&sound) {
                             self.set_playing(kind, key, None, false);
@@ -1563,6 +1588,76 @@ mod tests {
 
     fn object_id(world: &World, local_id: u32) -> Uuid {
         world.objects.iter().find(|(_, o)| o.key.local_id == local_id).unwrap().1.full_id
+    }
+
+    #[test]
+    fn friends_filter_follows_wearer_and_updates_live_loops_without_replaying_one_shots() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        let wearer = Scene::wearer_avatar(&world, world.objects.index_of_uuid(&worn).unwrap()).unwrap().0;
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        world.gesture_sounds_friends_only = true;
+        let rezzed = object_id(&world, 101);
+        assert!(!world.friend_sound_allowed(wearer, wearer));
+        assert!(
+            !world.friend_sound_allowed(worn, world.agent_id),
+            "wearer, not owner, determines friendship"
+        );
+        assert!(world.friend_sound_allowed(rezzed, wearer), "ordinary rezzed objects remain audible");
+        assert!(
+            world.friend_sound_allowed(Uuid::from_u128(900002), wearer),
+            "unknown objects follow the reference rule"
+        );
+        assert!(world.friend_sound_allowed(world.agent_id, world.agent_id));
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friends-sound-tests"));
+        let asset = Uuid::from_u128(900003);
+        let sound = AttachedSound {
+            id: asset,
+            gain: 1.0,
+            flags: FLAG_LOOP,
+            ..Default::default()
+        };
+        sounds.set_attached_filtered(None, worn, sound, world.friend_sound_allowed(worn, wearer));
+        assert!(!sounds.clips.contains_key(&asset), "filtered admission does not preload the sound");
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 0);
+        world.social.friends.push(crate::world::social::Friend {
+            id: wearer,
+            online: false,
+            rights_given: 0,
+            rights_has: 0,
+        });
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 1, "friendship restores a retained loop");
+        sounds.trigger_owned(
+            asset,
+            world.agent.position,
+            None,
+            1.0,
+            Origin {
+                object: wearer,
+                owner: wearer,
+            },
+        );
+        world.social.friends.clear();
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 0, "unfriending stops current and pending sounds");
+        assert!(sounds.triggered.is_empty());
+        world.gesture_sounds_friends_only = false;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(30));
+        assert_eq!(sounds.voices(), 1, "only the loop resumes");
+        world.gesture_sounds_friends_only = true;
+        sounds.set_attached_filtered(None, worn, AttachedSound::default(), false);
+        world.gesture_sounds_friends_only = false;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(40));
+        assert_eq!(sounds.voices(), 0, "a stop received while filtered must not resurrect the loop");
+        world.agent_id = wearer;
+        world.gesture_sounds_friends_only = true;
+        assert!(world.friend_sound_allowed(worn, Uuid::nil()), "own attachments are always allowed");
     }
 
     fn assert_gain(playing: Option<Playing>, gain: (f32, f32)) {

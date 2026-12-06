@@ -13,6 +13,9 @@
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -396,6 +399,32 @@ impl World {
             || (!owner.is_nil() && self.mutes.sounds_muted(owner))
             || self.anti_spam.is_blocked(super::anti_spam::Queue::Sound, *object)
             || self.anti_spam.is_blocked(super::anti_spam::Queue::Sound, *owner)
+    }
+
+    /// EnableGestureSoundsFriendsOnly: process_sound_trigger / process_preload_sound
+    /// and LLViewerObject::setAttachedSound (the contributor's Firestorm fork,
+    /// commit f6147ac48c; indra/newview/llviewermessage.cpp and llviewerobject.cpp).
+    /// Follow the real parent chain, never an animesh control skeleton. Unknown
+    /// objects and rezzed objects stay audible; late parents are rechecked live.
+    pub fn friend_sound_allowed(&self, object: Uuid, owner: Uuid) -> bool {
+        if !self.gesture_sounds_friends_only {
+            return true;
+        }
+        let allowed = |id| id == self.agent_id || self.social.is_friend(&id);
+        if object == owner && !owner.is_nil() {
+            return allowed(owner);
+        }
+        let mut idx = self.objects.index_of_uuid(&object);
+        for _ in 0..64 {
+            let Some(o) = idx.and_then(|i| self.objects.get(i)) else {
+                break;
+            };
+            if o.is_avatar() {
+                return allowed(o.full_id);
+            }
+            idx = self.objects.parent_of(o);
+        }
+        true
     }
 
     /// is_sound_blacklisted (indra/newview/llviewermessage.cpp): flags distinguish
