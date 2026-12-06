@@ -340,6 +340,7 @@ mod scripts;
 mod second_camera;
 mod selection_turn;
 mod settings_backup;
+mod shader_notice;
 mod shape_editor;
 mod shortcuts;
 mod snapshot;
@@ -359,6 +360,7 @@ mod toolbar_notecards;
 mod ui_image_cache;
 mod uninstall;
 mod update_notice;
+mod vehicle_hud;
 mod viewer_stats;
 mod viewfinder;
 mod wearable_editor;
@@ -982,6 +984,9 @@ pub struct App {
     /// frame that sends no controls is no crouch.
     crouch_sent: bool,
     last_render: RenderStats,
+    /// The shaders compiling or loading after a change of the graphics
+    /// settings, as the interface says it (`ui/shader_notice.rs`).
+    shader_notice: ui::shader_notice::Notice,
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
     exit_prompt: ui::exit::ExitPrompt,
@@ -1156,6 +1161,8 @@ pub struct App {
     /// view asked of the renderer this frame.
     second_camera: crate::camera::second::SecondCamera,
     second_camera_ui: ui::second_camera::SecondCameraUi,
+    /// The vehicle instruments' session state (app/vehicle_hud.rs).
+    vehicle_hud: vehicle_hud::VehicleHud,
     second_camera_picture: Option<ui::second_camera::Picture>,
     second_camera_job: Option<aurora_render::second_view::SecondViewJob>,
     /// Mark ▸ Custom color… of the radar and mini-map menus, and the last
@@ -1337,6 +1344,14 @@ pub struct App {
     crash_timeline: crash_state::Timeline,
     /// The window is hidden behind others (`WindowEvent::Occluded`).
     occluded: bool,
+    /// The main window not shown by the compositor, on Wayland, where
+    /// winit tells nothing of it (window_hidden.rs).
+    window_hidden: crate::window_hidden::WindowHidden,
+    /// The session's lock, followed once the window's signal is on and the
+    /// mute when minimised first is (session_lock.rs): only the mute reads
+    /// it, and waits a lock out.
+    #[cfg(target_os = "linux")]
+    session_lock: Option<crate::session_lock::SessionLock>,
     /// The graphics card stopped finishing frames (app/gpu_stall.rs).
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
@@ -2046,6 +2061,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
+    // a view from under the ground (the soles of an avatar, the underside
+    // of what stands on the land) needs the camera's limits lifted
+    if let Ok(v) = std::env::var("AURORA_CAMERA_LIMITS") {
+        settings.camera.disable_constraints = v == "0";
+    }
     if let Ok(v) = std::env::var("AURORA_NORMAL_PRECISION") {
         match v.as_str() {
             "auto" => settings.normal_precision = crate::settings::NORMAL_PRECISION_AUTO,
@@ -2501,6 +2521,7 @@ impl App {
             last_vertical_flags: 0,
             crouch_sent: false,
             last_render: RenderStats::default(),
+            shader_notice: Default::default(),
             empty_lists: DrawLists::default(),
             quit_at: None,
             exit_prompt: Default::default(),
@@ -2596,6 +2617,7 @@ impl App {
             hover_height_ui: Default::default(),
             second_camera: Default::default(),
             second_camera_ui: Default::default(),
+            vehicle_hud: Default::default(),
             second_camera_picture: None,
             second_camera_job: None,
             avatar_mark_ui: None,
@@ -2718,6 +2740,9 @@ impl App {
             crash_recent: Default::default(),
             crash_timeline: Default::default(),
             occluded: false,
+            window_hidden: Default::default(),
+            #[cfg(target_os = "linux")]
+            session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
@@ -7960,15 +7985,42 @@ impl App {
         self.settings.save();
     }
 
+    /// The session locked (session_lock.rs), followed from the frame after
+    /// the window's signal found Wayland with "Mute when minimised" on, its
+    /// only reader; `None` while the option is off (the follower, once
+    /// started, keeps running), before it starts, and elsewhere.
+    fn session_locked(&mut self) -> Option<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            if !self.settings.audio.mute_when_minimized {
+                return None;
+            }
+            if self.session_lock.is_none() && self.window_hidden.on_wayland() {
+                self.session_lock = Some(crate::session_lock::SessionLock::follow());
+            }
+            self.session_lock.as_ref().map(crate::session_lock::SessionLock::locked)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// MuteWhenMinimized (audio_update_volume): every sound stops while the
     /// window is minimised, losing the focus alone does not. Called each
     /// frame and when the window's size changes, frames being rare while it
-    /// is minimised.
+    /// is minimised. Wayland tells no window that it is minimised: there
+    /// the window counts as minimised while the compositor does not draw it
+    /// and the viewer (its window or a window outside) does not have the
+    /// focus, from a cause that mutes (window_hidden.rs): not a locked
+    /// session, nor its screen asleep or switched off, which keep the
+    /// sound. Firestorm mutes on a minimise only
+    /// (LLViewerWindow::handleActivate): with a lock or the screens asleep
+    /// what it does depends on whether the system minimises its window,
+    /// and on another workspace, where this mutes, it keeps the sound.
     fn sync_minimized_mute(&mut self) {
         let minimized = self
             .gfx
             .as_ref()
-            .and_then(|g| g.window.is_minimized())
+            .and_then(|g| self.window_hidden.minimized_for_mute(&g.window))
             .map(|minimized| effective_window_state(self.focused, minimized, self.vr_camera.is_some()).1);
         if !self.minimized_mute.update(self.settings.audio.mute_when_minimized, minimized) {
             return;
@@ -11677,11 +11729,20 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let locked = self.session_locked();
+        // the window's state on Wayland has two readers, the mute when
+        // minimised and gaming mode's rate out of sight: while both are off
+        // the compositor is asked nothing (window_hidden.rs)
+        let wanted = self.settings.audio.mute_when_minimized || self.gaming_mode.on;
+        let in_front = self.in_front();
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
         if let Some(g) = &mut self.gfx {
             g.renderer.mark_input(Instant::now());
             self.vr_focused = g.renderer.vr_focused();
+            // the compositor's answers, on Wayland (window_hidden.rs); the
+            // focus in a window outside is the viewer's too
+            self.window_hidden.frame(event_loop, &g.window, wanted, in_front, locked);
         }
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)
@@ -15273,6 +15334,7 @@ impl App {
         } else {
             gfx.renderer.render(fp, lists, Some(egui_frame))
         };
+        self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
@@ -15348,7 +15410,7 @@ impl App {
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
-        let hidden = self.occluded || gfx.window.is_minimized().unwrap_or(false);
+        let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`)
@@ -18166,6 +18228,7 @@ impl App {
             BarAction::StandUp => self.send(NetCommand::OneShotControl(control::STAND_UP)),
             BarAction::ResetCamera => self.reset_camera_view(),
             BarAction::BanLines(v) => self.settings.maps.ban_lines = v,
+            BarAction::VehicleHud(action) => self.vehicle_hud_action(action),
             BarAction::WorldOverlays(overlays) => {
                 self.settings.world_overlays = overlays;
                 self.settings.save();
@@ -19886,6 +19949,8 @@ impl App {
                 &ctx,
                 &p,
                 &self.skin.icons,
+                self.logo.as_ref(),
+                &self.login_info.news,
                 &mut self.updater,
                 &mut self.settings,
                 self.net.runtime(),
@@ -19909,8 +19974,10 @@ impl App {
         if !matches!(self.screen, Screen::World) && self.interface.ui_off {
             self.interface.set_ui_off(&ctx, false);
         }
+        self.follow_shader_notice(&ctx);
         // (none of the notices while the UI is not drawn: Ctrl+Alt+F1)
         if !self.interface.ui_off {
+            self.shader_notice_ring(&ctx, &p);
             self.busy_pause_notice(&ctx, &p);
             self.video_memory_notice(&ctx, &p);
             self.media_pack_card(&ctx, &p);
@@ -20503,6 +20570,7 @@ impl App {
                     show_huds: self.settings.show_huds,
                     hud_zoom: self.world.hud_zoom,
                     ban_lines: self.settings.maps.ban_lines,
+                    vehicle_hud: self.vehicle_prefs(),
                     world_overlays: self.settings.world_overlays,
                     show_transparency: self.settings.debug.show_alpha,
                     hidden_types: self.settings.debug.hidden_types,
@@ -22930,6 +22998,7 @@ impl App {
                 );
                 self.conversation_log_window(&ctx, &p);
                 self.avatar_align_window(&ctx, &p);
+                self.vehicle_hud_windows(&ctx, &p);
                 if let Some(ui::voice_controls::Action::LeaveCall) = self.voice_controls_ui.show(
                     &ctx,
                     &p,
@@ -24058,6 +24127,7 @@ impl ApplicationHandler for App {
                 if matches!(
                     mode.as_str(),
                     "cards"
+                        | "news"
                         | "cards1"
                         | "cards2"
                         | "cards8"
@@ -24111,6 +24181,8 @@ impl ApplicationHandler for App {
                         })
                         .collect();
                     self.login_form.accounts_loaded = true;
+                    // `news`: the three cards with "All news" open
+                    self.login_form.show_info = mode == "news";
                     // AURORA_DEMO_LOGIN_FAVORITES: stored favourites for two of them
                     if let Some(favorites) = crate::login_favorites::demo() {
                         let uri = self.settings.login_uri();
@@ -25737,6 +25809,14 @@ impl ApplicationHandler for App {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
                 self.demo_sky_view = Some((eye, target));
             }
+            // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
+            // at the plate before its foot
+            if let Some((eye, target)) = crate::demo::reflect_edge::view()
+                && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.demo_sky_view = Some((eye, target));
+            }
             // (held only in an automated capture: a window left open is the
             // user's to move)
             if self.capture.is_none() {
@@ -27313,6 +27393,7 @@ impl ApplicationHandler for App {
         crate::crash::renderer_dropped();
         // (their surfaces went with the renderer)
         self.outside.exit();
+        self.window_hidden.exit();
         // The voice threads end before the process does, the current
         // session's and those of the sessions left moments ago: still
         // running at the exit, an HTTPS logout found the TLS library's
@@ -28390,10 +28471,20 @@ impl App {
                 *free = crate::camera::FreeCamera::from_view(eye, target);
             }
         }
-        let Some(view) = self.demo_sky_view else { return };
+        let Some(mut view) = self.demo_sky_view else { return };
         if self.capture.as_ref().is_none_or(|(frames, _)| frames.is_empty()) {
             self.demo_sky_view = None;
             return;
+        }
+        // AURORA_DEMO_REFLECT_EDGE=turn: the held view turns, frame by frame
+        if let Some(turned) = crate::demo::reflect_edge::turning(self.frame_count)
+            && turned != view
+            && self.camera.initialized()
+        {
+            view = turned;
+            self.demo_sky_view = Some(view);
+            self.camera.set_view(view.0, view.1, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
         }
         // (until the camera has computed a view, its direction is not one)
         if self.camera.initialized() && left_view(self.camera.forward(), view) {
