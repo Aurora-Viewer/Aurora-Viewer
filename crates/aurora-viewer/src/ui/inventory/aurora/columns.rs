@@ -295,26 +295,61 @@ pub(super) fn sidebar(ui: &mut egui::Ui, p: &Palette, area: Rect, pane: f32, lay
         egui::pos2(area.left() + width, area.top()),
         egui::pos2(area.left() + width + 8.0, area.bottom()),
     );
-    let response = ui
-        .interact(hit, ui.scope_id().with("inventory_sidebar_resize"), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-        .on_hover_text(aurora_i18n::tr!("inventory-resize-sidebar"));
+    let response = widgets::splitter(
+        ui,
+        p,
+        hit,
+        ui.scope_id().with("inventory_sidebar_resize"),
+        aurora_i18n::tr!("inventory-resize-sidebar"),
+    );
     #[cfg(test)]
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("inventory_sidebar_handle"), hit));
-    if response.hovered() || response.dragged() {
-        ui.painter().vline(
-            hit.center().x,
-            hit.y_range(),
-            widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet_light)),
-        );
-    }
     if response.double_clicked() {
         prefs.sidebar_width = 0;
         default.clamp(140.0, max)
-    } else if response.dragged() && response.drag_delta().x != 0.0 {
-        let width = (width + response.drag_delta().x).clamp(140.0, max);
+    } else if let Some(width) = widgets::splitter_width(ui, &response, width, false, 140.0, max) {
         prefs.sidebar_width = width.round() as u16;
+        width
+    } else {
+        width
+    }
+}
+
+/// The wide layout's details pane, dragged by its left edge. The list keeps
+/// at least 360 points and the folder sidebar at least 140; a width saved in
+/// a wider window is only clamped for the frame, like the others.
+pub(super) fn details(ui: &mut egui::Ui, p: &Palette, area: Rect, prefs: &mut ExplorerPreferences) -> f32 {
+    const DEFAULT: f32 = 300.0;
+    const MIN: f32 = 240.0;
+    const CONTENT_MIN: f32 = 360.0;
+    const SIDEBAR_MIN: f32 = 140.0;
+    let max = (area.width() - SIDEBAR_MIN - 16.0 - CONTENT_MIN).max(MIN);
+    let width = if prefs.details_width == 0 {
+        DEFAULT
+    } else {
+        f32::from(prefs.details_width)
+    }
+    .clamp(MIN, max);
+    let hit = Rect::from_min_max(
+        egui::pos2(area.right() - width - 8.0, area.top()),
+        egui::pos2(area.right() - width, area.bottom()),
+    );
+    let response = widgets::splitter(
+        ui,
+        p,
+        hit,
+        ui.scope_id().with("inventory_details_resize"),
+        aurora_i18n::tr!("inventory-resize-details"),
+    );
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("inventory_details_handle"), hit));
+    if response.double_clicked() {
+        prefs.details_width = 0;
+        DEFAULT.clamp(MIN, max)
+    } else if let Some(width) = widgets::splitter_width(ui, &response, width, true, MIN, max) {
+        prefs.details_width = width.round() as u16;
         width
     } else {
         width
@@ -448,6 +483,7 @@ mod tests {
         assert_eq!(old.explorer, ExplorerPreferences::default());
         let mut changed = old.clone();
         changed.explorer.sidebar_width = 314;
+        changed.explorer.details_width = 282;
         changed.explorer.columns.slot_mut(ColumnId::Kind).width = 230;
         changed.explorer.columns.slot_mut(ColumnId::Date).show = false;
         changed.explorer.columns.slot_mut(ColumnId::Creator).show = true;
