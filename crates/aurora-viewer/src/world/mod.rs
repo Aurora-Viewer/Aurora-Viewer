@@ -6002,6 +6002,11 @@ impl World {
             // the Chat Service's capture and activity, offline too
             // (processNewMessage, LL viewer 26.5)
             self.direct_incoming(im.from_agent_id, line_time, &line_text, &im.message, im.offline, im.timestamp);
+            // under @recvim the grid's history still keeps the real text
+            // (#5246): its copy is masked the same
+            if rlva_filter == rlva::communication::Received::Masked {
+                self.direct_masked(im.from_agent_id, &im.message);
+            }
             // sessionAdded with has_offline_msg: the log marks it unread
             if im.offline && opened {
                 self.log_conversation(im.from_agent_id, true);
