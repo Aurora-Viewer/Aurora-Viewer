@@ -17330,6 +17330,7 @@ vehicle-radar-restricted = RLVa restriction
 vehicle-radar-risk = COLLISION COURSE
 
 webcam-video-motion-title = Webcam and Video Motion Tracking
+webcam-setup-required = Run Motion Capture Setup to install the local tracker, then try again.
 webcam-local = Drives your avatar in this viewer. Camera images stay on this computer. Other residents see your usual animations.
 webcam-mirror = Mirror motion
 webcam-waiting = Waiting for a face, hands or upper body…

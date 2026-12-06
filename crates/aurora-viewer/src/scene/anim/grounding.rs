@@ -363,11 +363,13 @@ fn hinge(hip: Vec3, knee: Vec3, ankle: Vec3, target: Vec3, side: Vec3) -> Option
 
 /// File mocap contacts are relative to the avatar, independent of terrain
 /// placement and of inferred root translation in the source video.
+#[cfg(feature = "motion-capture")]
 #[derive(Default)]
 pub(crate) struct WebcamFeet {
     anchors: [Option<(u64, Vec3, Quat)>; 2],
 }
 
+#[cfg(feature = "motion-capture")]
 impl WebcamFeet {
     pub(crate) fn apply(
         &mut self,

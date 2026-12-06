@@ -8,20 +8,39 @@ its normal avatar animations to the grid.
 
 ## Try it
 
-1. With Python 3.12 installed, use PowerShell on Windows to create a venv,
-   install the tested packages, and launch the demo.
+1. Install native CPython 3.12, then run **Motion Capture Setup** separately
+   from the Viewer. Setup shows the download and licenses before asking you
+   to enter `INSTALL`. It creates a user-local environment and installs
+   hash-locked wheels directly from PyPI. No administrator access is needed.
 
-   ```powershell
-   py -3.12 -m venv "$env:LOCALAPPDATA\AuroraWebcam\venv"
-   $env:AURORA_WEBCAM_PYTHON = "$env:LOCALAPPDATA\AuroraWebcam\venv\Scripts\python.exe"
-   & $env:AURORA_WEBCAM_PYTHON -m pip install 'mediapipe==0.10.21' 'opencv-contrib-python==4.11.0.86' 'cv2-enumerate-cameras==1.3.0' 'pillow==13.0.0'
-   $env:AURORA_DEMO = '1'
-   cargo run -p aurora-viewer -- --title 'Test local-webcam-tracking'
-   ```
+   | Platform | Setup | Worker directory |
+   | --- | --- | --- |
+   | Windows x64 | Double-click `scripts/motion-capture/Setup.cmd` | `%LOCALAPPDATA%\AuroraMotionCapture\v1` |
+   | macOS 13+ Apple silicon or Intel | `sh scripts/motion-capture/Setup.command` | `~/Library/Application Support/AuroraMotionCapture/v1` |
+   | Linux x64 with glibc 2.28+ | `sh scripts/motion-capture/Setup.command` | `${XDG_DATA_HOME:-~/.local/share}/AuroraMotionCapture/v1` |
 
-   Launch the viewer from the same shell so it inherits the interpreter
-   path. With the dependencies installed in the default `python` interpreter
-   on your PATH, the environment variable is optional.
+   Linux also needs Python's `venv` module, pip support, and system
+   libraries for OpenCV and PortAudio (on Debian or Ubuntu, `libgl1`,
+   `libglib2.0-0` or its distribution equivalent, and `libportaudio2`). On macOS, run
+   setup with a native interpreter and grant the launching application
+   camera access when the OS requests it. Expected first download on
+   CPython 3.12 is 238 MB on Windows, 276 MB on Linux, 221 MB on Apple
+   silicon, and 293 MB on Intel macOS. These estimates include transitive
+   dependencies. Allow 1.5 GiB for unpacking. Add `--plan` to print the
+   plan without installing.
+   [Third-party terms](../scripts/motion-capture/THIRD-PARTY.md)
+
+   Build the experimental viewer with
+   `cargo build -p aurora-viewer --features motion-capture`. This feature
+   is off by default. The default build has no tracking menu or worker.
+   Setup, the Python runtime and the weights are distributed separately.
+   The Viewer discovers the installed worker from the directory above.
+   For development, set both `AURORA_WEBCAM_PYTHON` and
+   `AURORA_WEBCAM_WORKER` to absolute paths to an interpreter and
+   `crates/aurora-viewer/src/webcam_capture.py`.
+   To uninstall, close the tracking panel and remove only the worker
+   directory for your platform above. Your Viewer settings and saved
+   animations are stored separately.
 2. Open **Build › Webcam and Video Motion Tracking**, choose a camera from **Input source**,
    and select **Start camera**. **Refresh cameras** lists attached devices,
    including OBS Virtual Camera on Windows. **Next camera** cycles through
@@ -46,7 +65,8 @@ still image (PNG, JPEG, BMP, or WebP). GIFs follow the frame delays stored
 in the file. **Loop playback** repeats a video or GIF. A still image is
 analyzed once and holds the detected pose until you stop or switch inputs. Set
 `AURORA_DEMO_WEBCAM_VIDEO` before launching the offline demo to preselect a
-clip and warm the models during viewer startup. The preview keeps its place
+clip. The worker starts when you select a source to play or start capture.
+The preview keeps its place
 while idle, opening a source, or switching inputs. The preview and tracking
 rates are shown separately. File playback previews the first image as soon
 as it is decoded, then starts motion and audio after a short lookahead. Video
@@ -76,7 +96,7 @@ package in the tracking interpreter. YouTube may also need Deno. FFmpeg
 on PATH can merge separate video and audio tracks:
 
 ```powershell
-& $env:AURORA_WEBCAM_PYTHON -m pip install --upgrade 'yt-dlp[default]'
+& "$env:LOCALAPPDATA\AuroraMotionCapture\v1\venv\Scripts\python.exe" -m pip install --upgrade 'yt-dlp[default]'
 ```
 
 Deno can be on PATH or configured with `AURORA_WEBCAM_DENO`. The helper

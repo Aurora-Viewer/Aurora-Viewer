@@ -1237,6 +1237,9 @@ support. On Linux,
 see [Installing on Linux](docs/LINUX.md#building-from-source); on macOS,
 [Installing on macOS](docs/MACOS.md#building-from-source).
 
+The experimental motion capture build uses a separate, optional setup.
+See [Motion Capture Setup](docs/WEBCAM_TRACKING.md) for supported systems.
+
 **Development environment:** create a folder for the project, clone this
 repository into it, then double-click **`aurora-tools.cmd`**:
 

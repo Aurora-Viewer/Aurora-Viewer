@@ -23,8 +23,6 @@ pub(crate) use retarget::Pose;
 use uuid::Uuid;
 
 pub const WINDOW: &str = "webcam_tracking";
-const SCRIPT: &str = include_str!("webcam_capture.py");
-const LOAD_SCRIPT: &str = "import sys; _aurora_script = sys.stdin.buffer.read(int(sys.stdin.buffer.readline())); exec(compile(_aurora_script, '<aurora-webcam>', 'exec'))";
 const FRAME_BYTES: u64 = 131_072;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -183,27 +181,34 @@ struct Capture {
     latest: Arc<Mutex<Latest>>,
 }
 
-fn companion() -> Command {
-    let python = std::env::var_os("AURORA_WEBCAM_PYTHON").unwrap_or_else(|| "python".into());
+fn companion() -> std::io::Result<Command> {
+    let root = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("AuroraMotionCapture").join("v1"));
+    let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "run Motion Capture Setup first");
+    let worker = std::env::var_os("AURORA_WEBCAM_WORKER")
+        .map(PathBuf::from)
+        .or_else(|| root.as_ref().map(|root| root.join("worker.py")))
+        .filter(|path| path.is_absolute() && path.is_file())
+        .ok_or_else(missing)?;
+    let python = std::env::var_os("AURORA_WEBCAM_PYTHON")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let executable = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
+            root.as_ref().map(|root| root.join("venv").join(executable))
+        })
+        .filter(|path| path.is_absolute() && path.is_file())
+        .ok_or_else(missing)?;
     let mut command = Command::new(python);
-    // Keep the script out of the Windows command line (32,767 characters).
-    command.args(["-I", "-u", "-c", LOAD_SCRIPT]).stdin(Stdio::piped());
+    command.args(["-I", "-u"]).arg(worker).stdin(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    command
-}
-
-fn send_script(input: &mut ChildStdin) -> std::io::Result<()> {
-    writeln!(input, "{}", SCRIPT.len())?;
-    input.write_all(SCRIPT.as_bytes())
+    Ok(command)
 }
 
 fn enumerate_cameras() -> std::io::Result<Vec<Device>> {
-    let mut child = companion().arg("--list-cameras").stdout(Stdio::piped()).spawn()?;
-    send_script(&mut child.stdin.take().expect("piped webcam stdin"))?;
+    let child = companion()?.arg("--list-cameras").stdout(Stdio::piped()).spawn()?;
     let output = child.wait_with_output()?;
     if output.status.success() {
         Ok(serde_json::from_slice(&output.stdout)?)
@@ -214,15 +219,10 @@ fn enumerate_cameras() -> std::io::Result<Vec<Device>> {
 
 impl Capture {
     fn launch() -> std::io::Result<Self> {
-        let mut command = companion();
+        let mut command = companion()?;
         command.stdout(Stdio::piped());
         let mut child = command.spawn()?;
-        let mut input = child.stdin.take().expect("piped webcam stdin");
-        if let Err(error) = send_script(&mut input) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+        let input = child.stdin.take().expect("piped webcam stdin");
         let stdout = child.stdout.take().expect("piped webcam stdout");
         let capture = Self {
             child: Some(child),
@@ -320,11 +320,6 @@ impl Capture {
 
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         self.child.as_mut().expect("active webcam process").try_wait()
-    }
-
-    fn stop(&mut self) {
-        *self.latest.lock().unwrap() = Latest::default();
-        let _ = self.send(serde_json::json!({"stop": true}));
     }
 }
 
@@ -426,8 +421,6 @@ pub(crate) struct Webcam {
     capture: Option<Capture>,
     running: bool,
     still: bool,
-    warm_attempted: bool,
-    warming_before_open: bool,
     panel: panel::Panel,
     mirror: bool,
     error: bool,
@@ -454,11 +447,7 @@ impl Webcam {
     }
 
     pub fn stop(&mut self) {
-        if self.running
-            && let Some(capture) = &mut self.capture
-        {
-            capture.stop();
-        }
+        self.capture = None;
         self.clear_input();
     }
 
@@ -488,20 +477,6 @@ impl Webcam {
             self.capture = Some(Capture::launch()?);
         }
         Ok(self.capture.as_mut().unwrap())
-    }
-
-    fn prewarm(&mut self) {
-        if !self.warm_attempted {
-            self.warm_attempted = true;
-            if let Err(error) = self.warm() {
-                log::warn!("cannot prewarm webcam tracking: {error}");
-            }
-        }
-    }
-
-    pub fn prewarm_demo(&mut self) {
-        self.prewarm();
-        self.warming_before_open = self.capture.is_some();
     }
 
     fn start(&mut self) {
@@ -634,11 +609,8 @@ impl Webcam {
 
     fn update_live(&mut self, audio: Option<&aurora_audio::AudioEngine>) -> Option<Arc<Pose>> {
         if !self.open {
-            if !self.warming_before_open {
-                if self.capture.take().is_some() {
-                    self.clear_input();
-                }
-                self.warm_attempted = false;
+            if self.capture.take().is_some() {
+                self.clear_input();
             }
             return None;
         }

@@ -37,6 +37,7 @@ pub(super) struct State {
     pub manager: Manager,
     pub ui: GesturesUi,
     pub new_editor: bool,
+    #[cfg(feature = "motion-capture")]
     webcam_pending: Option<(Uuid, String, Gesture)>,
     pending: BTreeMap<Uuid, Load>,
     saves: BTreeMap<Uuid, Save>,
@@ -70,6 +71,7 @@ struct Save {
 }
 
 impl State {
+    #[cfg(feature = "motion-capture")]
     pub(super) fn cancel_webcam_gesture(&mut self) {
         self.webcam_pending = None;
     }
@@ -141,6 +143,7 @@ impl State {
 }
 
 impl App {
+    #[cfg(feature = "motion-capture")]
     pub(super) fn create_webcam_gesture(&mut self, assets: crate::webcam::GestureAssets) {
         if self.gesture_state.webcam_pending.is_some() {
             return;
@@ -193,6 +196,7 @@ impl App {
         });
     }
 
+    #[cfg(feature = "motion-capture")]
     pub(super) fn open_webcam_gesture(&mut self, id: Uuid) -> bool {
         let Some(item) = self.world.inventory.items.get(&id) else {
             return false;

@@ -136,7 +136,9 @@ pub enum Action {
     Folder,
     Start,
     StartFor(Choice),
+    #[cfg(feature = "motion-capture")]
     StartWebcam(Vec<Uuid>, i32),
+    #[cfg(feature = "motion-capture")]
     CancelWebcam,
     Cancel,
     Preview(Uuid),
@@ -428,6 +430,7 @@ pub fn show(
             imports.confirm_choice = None;
         }
     }
+    #[cfg(feature = "motion-capture")]
     if !imports.confirm
         && !imports.busy()
         && imports.quick.is_none()

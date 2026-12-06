@@ -603,6 +603,7 @@ pub struct Imports {
     pub message: String,
     pub confirm: bool,
     pub confirm_choice: Option<Choice>,
+    #[cfg(feature = "motion-capture")]
     pub(crate) webcam_confirm: Option<Vec<Uuid>>,
     pub pending_files: Option<Uuid>,
     pending_picker: Option<file_picker::Pending>,
@@ -672,6 +673,7 @@ impl Default for Imports {
             message: String::new(),
             confirm: false,
             confirm_choice: None,
+            #[cfg(feature = "motion-capture")]
             webcam_confirm: None,
             pending_files: None,
             pending_picker: None,
@@ -746,6 +748,7 @@ impl Imports {
         id
     }
 
+    #[cfg(feature = "motion-capture")]
     pub(crate) fn review_webcam_uploads(&mut self, ctx: &egui::Context, ids: &[Uuid]) {
         for entry in &mut self.entries {
             entry.selected = ids.contains(&entry.id);
@@ -753,6 +756,7 @@ impl Imports {
         self.open_window(ctx);
     }
 
+    #[cfg(feature = "motion-capture")]
     pub(crate) fn authored_sound(
         &mut self,
         world: &crate::world::World,

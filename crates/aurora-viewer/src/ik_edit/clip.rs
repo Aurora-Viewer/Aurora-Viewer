@@ -31,6 +31,7 @@ mod together;
 mod ui;
 use document::{Document, FPS, MAX_FRAME};
 pub use files::Prepared;
+#[cfg(feature = "motion-capture")]
 pub(crate) use files::write_atomic;
 pub(super) use ui::equal_width;
 

@@ -4285,6 +4285,7 @@ To check with these scenarios:
 | `AURORA_DEMO_WEBCAM_VIDEO=<file>` | Replay a local video through webcam tracking in offline demo mode |
 | `AURORA_WEBCAM_DEMOS=<directory>` | Show local face, hand and body clips in the offline webcam input menu |
 | `AURORA_WEBCAM_PYTHON=<executable>` | Python interpreter for webcam tracking |
+| `AURORA_WEBCAM_WORKER=<file>` | External tracking worker script for a developer setup |
 | `AURORA_DEMO_ANIMESH_TRIS=<n>` | Triangles added to the demo's rigged mesh |
 | `AURORA_DEMO_IK_EDIT=<mode>` | Local pose and animation editor (IK Edit, Poser, native animation creation) |
 | `AURORA_DEMO_COUPLE=1\|leave\|clip\|hover\|mirror` | The animation editor's couple mode with a partner who accepts (see Details) |
@@ -4313,9 +4314,10 @@ Disable Loop and check that the end of the clip restores the usual animation.
 preview before starting, while the camera or video opens, and after stopping.
 The preview and Stop button keep their positions. The first source frame can
 appear while the landmark models are still starting.
-Set
-`AURORA_WEBCAM_PYTHON` to the interpreter in the environment described in
-[Webcam tracking](WEBCAM_TRACKING.md).
+Build with `--features motion-capture` and install the worker with Motion
+Capture Setup. Check that opening the tracking panel leaves Python idle,
+starting a source launches the worker, and stopping tracking exits it.
+For manual setups, see [Webcam tracking](WEBCAM_TRACKING.md).
 
 `AURORA_DEMO_BLENDER_LIVE=1` opens the local bridge and places a purple shell
 on our animated avatar, through the production protocol and GPU skinning.

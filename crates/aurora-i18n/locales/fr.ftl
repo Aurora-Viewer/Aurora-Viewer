@@ -17339,6 +17339,7 @@ vehicle-radar-restricted = Restriction RLVa
 vehicle-radar-risk = ROUTE DE COLLISION
 
 webcam-video-motion-title = Suivi de mouvement par webcam et vidéo
+webcam-setup-required = Lancez Motion Capture Setup pour installer le suivi local, puis réessayez.
 webcam-local = Anime votre avatar dans cette visionneuse. Les images restent sur cet ordinateur. Les autres résidents voient vos animations habituelles.
 webcam-mirror = Inverser les mouvements
 webcam-waiting = En attente d’un visage, des mains ou du haut du corps…

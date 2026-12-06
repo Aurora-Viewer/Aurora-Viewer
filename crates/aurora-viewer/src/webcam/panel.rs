@@ -8,7 +8,7 @@ use std::{
 use aurora_i18n::tr;
 
 use super::{
-    Camera, Channels, Device, FileKind, IMAGE_EXTENSIONS, LinkError, PreviewImage, Source, VIDEO_EXTENSIONS, WINDOW, Webcam,
+    Camera, Channels, Device, FileKind, IMAGE_EXTENSIONS, LinkError, PreviewImage, Source, VIDEO_EXTENSIONS, WINDOW, Webcam, companion,
     enumerate_cameras,
 };
 use crate::{theme::Palette, ui::widgets};
@@ -72,7 +72,6 @@ impl Panel {
                 self.source = Source::file(video.into());
             }
         }
-        self.refresh_devices();
     }
 
     fn refresh_devices(&mut self) {
@@ -262,8 +261,6 @@ impl Webcam {
             return;
         }
         self.panel.initialize(demo);
-        self.warming_before_open = false;
-        self.prewarm();
         let was_running = self.running;
         let previous_source = self.panel.source.clone();
         let previous_loop = self.panel.loop_video;
@@ -402,6 +399,7 @@ impl Webcam {
                 Some(LinkError::DirectUnavailable) => tr!("webcam-direct-unavailable"),
                 Some(LinkError::TooLarge) => tr!("webcam-link-too-large"),
                 Some(LinkError::Download) => tr!("webcam-link-failed"),
+                None if companion().is_err() => tr!("webcam-setup-required"),
                 None => tr!("webcam-preview-error"),
             }
         } else if self.running && matches!(self.panel.source, Source::Link(_)) && self.link_path.is_none() {

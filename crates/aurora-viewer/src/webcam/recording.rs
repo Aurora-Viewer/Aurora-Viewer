@@ -3,7 +3,7 @@
 use super::{
     Frame, MediaClock, Pose, companion,
     retarget::Channels,
-    send_script, soundtrack,
+    soundtrack,
     take_tools::{self, AudioPass, RotationFrame},
 };
 use crate::{
@@ -1171,6 +1171,7 @@ type HandObservation = Option<[[f32; 3]; 21]>;
 
 fn read_hand_pass(pass: &AudioPass, side: usize, times: &[f32]) -> Result<Vec<HandObservation>, Failure> {
     let mut child = companion()
+        .map_err(|_| Failure::NoHand)?
         .arg("--retrack-hand")
         .arg(&pass.source.path)
         .arg(["left", "right"][side])
@@ -1178,10 +1179,10 @@ fn read_hand_pass(pass: &AudioPass, side: usize, times: &[f32]) -> Result<Vec<Ha
         .spawn()
         .map_err(|_| Failure::NoHand)?;
     let mut input = child.stdin.take().expect("piped hand repair input");
-    let send = send_script(&mut input).and_then(|()| {
+    let send = (|| {
         serde_json::to_writer(&mut input, times).map_err(std::io::Error::other)?;
         input.write_all(b"\n")
-    });
+    })();
     drop(input);
     if send.is_err() {
         let _ = child.kill();

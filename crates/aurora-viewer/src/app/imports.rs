@@ -18,7 +18,9 @@
 //! entirely offline demo server.
 
 use super::*;
-use crate::imports::{Choice, Playback, Source, ui::Action};
+#[cfg(feature = "motion-capture")]
+use crate::imports::Choice;
+use crate::imports::{Playback, Source, ui::Action};
 use aurora_net::inventory::upload::{Prices, Receipt};
 
 const SOUND_PREVIEW: u64 = u64::MAX - 10;
@@ -488,6 +490,7 @@ impl App {
                         imports.start_confirmed(&self.world, &self.settings.inventory, &self.settings.imports, &prices);
                     });
                 }
+                #[cfg(feature = "motion-capture")]
                 Action::StartWebcam(ids, approved_cost) => {
                     let prices = self.import_prices();
                     self.imports.with_choice(Choice::Bulk, |imports| {
@@ -498,6 +501,7 @@ impl App {
                         });
                     });
                 }
+                #[cfg(feature = "motion-capture")]
                 Action::CancelWebcam => self.webcam.clear_gesture_upload(),
                 Action::Cancel => self.imports.cancel_remaining(),
                 Action::Quick(answer) => {

@@ -1007,6 +1007,7 @@ pub struct Scene {
     /// of its couple mode.
     pub ik_edit_others: HashMap<Uuid, ik::EditRequest>,
     pub poser: HashMap<Uuid, Arc<crate::ik_edit::poser::SubjectPose>>,
+    #[cfg(feature = "motion-capture")]
     pub(crate) webcam_pose: Option<Arc<crate::webcam::Pose>>,
     /// Follow receipt clocks instead of the Legacy Viewer's activation / pause clock.
     pub synchronize_animations: bool,
@@ -1947,6 +1948,7 @@ impl Scene {
             ik_edit: ik::EditRequest::default(),
             ik_edit_others: HashMap::new(),
             poser: HashMap::new(),
+            #[cfg(feature = "motion-capture")]
             webcam_pose: None,
             synchronize_animations: false,
             preview_bend: anim::PreviewBend::default(),
@@ -6453,11 +6455,14 @@ impl Scene {
                 world.avatar_models.insert(owner, model);
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
-            motions.webcam_pose = if !control && owner == world.agent_id {
-                self.webcam_pose.clone()
-            } else {
-                None
-            };
+            #[cfg(feature = "motion-capture")]
+            {
+                motions.webcam_pose = if !control && owner == world.agent_id {
+                    self.webcam_pose.clone()
+                } else {
+                    None
+                };
+            }
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock

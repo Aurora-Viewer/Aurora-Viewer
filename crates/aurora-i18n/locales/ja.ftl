@@ -17121,6 +17121,7 @@ vehicle-radar-restricted = ＲＬＶａの制限
 vehicle-radar-risk = 衝突コース
 
 webcam-video-motion-title = ウェブカメラ・動画モーショントラッキング
+webcam-setup-required = Motion Capture Setup でローカルのトラッカーをインストールしてから、もう一度お試しください。
 webcam-local = このビューアーで自分のアバターを動かします。カメラ映像はこのコンピューター内で処理されます。他の住人には通常のアニメーションが表示されます。
 webcam-mirror = 動きを左右反転
 webcam-waiting = 顔、手、または上半身の検出を待っています…
