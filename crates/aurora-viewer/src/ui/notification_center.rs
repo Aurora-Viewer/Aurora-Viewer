@@ -123,12 +123,15 @@ pub struct Moment {
 }
 
 /// How long `n` stays rolled out.
-pub fn show_seconds(n: &Notification, message_seconds: f64) -> f64 {
+pub fn show_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f64 {
     match n.data {
         // a message is information; a shorter IM toast setting shortens it
         Data::Message { .. } => message_seconds.clamp(1.0, SHOW_INFO),
         // ShowMyComplexityChanges (the notice's expiry)
         Data::Complexity { seconds } => f64::from(seconds),
+        // a scripted AO tip has no stored card: it leaves with the notify
+        // tip's own lifetime (NotificationTipToastLifeTime)
+        Data::ScriptedAo => tip_seconds,
         _ if n.interactive() => SHOW_ANSWER,
         _ => SHOW_INFO,
     }
@@ -152,7 +155,7 @@ fn may_show(n: &Notification, m: &Moment) -> bool {
 /// (`ToastPrefs::im_in_bell` off) or the complexity notice, whose card
 /// leaves with its time.
 fn card(n: &Notification) -> bool {
-    !n.transient || matches!(n.data, Data::Message { .. } | Data::Complexity { .. })
+    !n.transient || matches!(n.data, Data::Message { .. } | Data::Complexity { .. } | Data::ScriptedAo)
 }
 
 /// The count on the bell: what waits in "To do", without the cards still
@@ -167,7 +170,7 @@ pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
 /// answered) folds into the bell. A scripted object's window has no time: it
 /// stays out until answered, and comes back after whatever kept it in.
 /// Returns whether something moves (a repaint is needed).
-pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds: f64) -> bool {
+pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds: f64, tip_seconds: f64) -> bool {
     let dt = c.last_time.map_or(0.0, |t| (m.now - t).max(0.0));
     c.last_time = Some(m.now);
     // a friend online: its own small toast, never a card nor a count
@@ -186,7 +189,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     }
     for n in list.list.iter().filter(|n| n.id > c.last_seen && card(n)) {
         if !n.stays_until_answered() && !n.read && !n.quiet && may_show(n, &m) {
-            let total = show_seconds(n, message_seconds);
+            let total = show_seconds(n, message_seconds, tip_seconds);
             c.peek.push(Peek {
                 id: n.id,
                 total,
@@ -397,6 +400,7 @@ pub fn show(
             under_bell: env.presence_at == PresencePosition::TopRight,
         },
         env.message_seconds,
+        env.tip_seconds,
     );
     // a friend's notice leaves the list with its toast, a message kept out
     // of the bell with its card

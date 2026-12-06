@@ -1016,6 +1016,13 @@ fn notifications(cx: &mut Cx) {
             0.0..=crate::settings::TOAST_GAP_MAX,
             " px",
         );
+        // Firestorm's FSAOScriptedNotification can be ignored; the AO still
+        // follows the script when this is off.
+        cx.toggle(
+            tr!("ui-options-scripted-ao-notice"),
+            tr!("ui-options-scripted-ao-notice-hint"),
+            &field!(scripted_ao_notice),
+        );
         // OnlineOfflinetoNearbyChat, beside its toast as in the Legacy
         // Viewer's "Notify me when my friends log in or out"
         cx.toggle(

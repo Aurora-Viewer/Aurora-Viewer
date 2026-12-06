@@ -356,16 +356,11 @@ impl App {
             } else {
                 aurora_i18n::tr!("ao-scripted-stands-paused")
             };
-            // Firestorm's FSAOScriptedNotification is a notify tip. Aurora's
-            // notification center hides transient information, so this stays
-            // a normal information card: it unrolls under the bell, then waits
-            // there, which also tells the resident later why the AO paused.
-            self.world.notifications.push(
-                crate::world::notifications::Kind::Info,
-                aurora_i18n::tr!("ao-title"),
-                message,
-                crate::world::notifications::Data::None,
-            );
+            // Firestorm's FSAOScriptedNotification is a transient notify tip,
+            // replaced by the next state change and never kept in the bell.
+            if self.settings.scripted_ao_notice {
+                self.world.notifications.scripted_ao(aurora_i18n::tr!("ao-title"), message);
+            }
         }
     }
 
