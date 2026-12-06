@@ -15339,7 +15339,17 @@ What the inventory must show with these scenarios:
   (the faces posed, the levels built and the trace on the GPU, the faces
   placed, and the render thread's time), `rt lights:`, `rt gi:`,
   `gi probes:` (the probes' rays and their update) and `rt reflections:`
-  (each pass's GPU time).
+  (each pass's GPU time). **A view in motion**: the sun's and the lamps'
+  history is read between the four pixels about where the surface was on
+  last frame's screen (rt_lights.wgsl `history_taps`,
+  rt_shadows.rs `history_projection`). With `AURORA_RT_SHADOWS=1`,
+  `AURORA_GRAPHICS_PRESET=deluxe`, `AURORA_FPS_LIMIT=60`,
+  `AURORA_DEMO_CAMERA=swing,800,600,1,-6,0` and
+  `AURORA_CAPTURE_FRAMES=2990,3020`, the shadows of the plaza's pillars on
+  the floor have straight edges in the frame taken while the view orbits
+  (3020), as in the still one (2990) and as the shadow maps draw them
+  (`AURORA_RT_SHADOWS=0`); read at the nearest pixel alone, the edges
+  waved by two or three pixels for as long as the view moved.
 - **`AURORA_DEMO_NEON_ROOM=1`**: a closed room on the open patch at
   (100, 100), 9 × 7 × 3.4 m, its floor a metre over the ground on a
   foundation: a 3 m doorway in its south wall lets the sky in (the demo is

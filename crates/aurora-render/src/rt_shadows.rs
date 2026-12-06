@@ -2347,7 +2347,8 @@ struct Lights {
     last: usize,
     /// The targets the history was written to (`Targets::serial`).
     history_for: Option<u64>,
-    prev_clip_from_world: glam::Mat4,
+    /// Last frame's projection, without its jitter (`history_projection`).
+    prev_unjittered: glam::Mat4,
     prev_camera: glam::Vec3,
     frame: u32,
 }
@@ -2804,6 +2805,20 @@ struct ReflectU {
     changes: [f32; 4],
 }
 
+/// Last frame's projection as a traced pass reads its history through it
+/// (rt_history.wgsl `prev_pixel`): last frame's without its jitter, under
+/// this frame's jitter. A pixel's place is unprojected through this frame's
+/// jittered projection, so through this one it lands where its surface was
+/// on last frame's screen by the camera's move alone: on its own pixel's
+/// centre while the view is still, whatever the two frames' jitters. Through
+/// last frame's jittered projection it landed one jitter's difference away,
+/// which the history's four taps (rt_lights.wgsl `history_taps`) would blur
+/// a little more at each frame of a still view. The product is in f64, as
+/// renderer.rs `camera_reproj`'s, and adds no error of its own.
+pub(crate) fn history_projection(jittered: glam::Mat4, unjittered: glam::Mat4, prev_unjittered: glam::Mat4) -> glam::Mat4 {
+    (jittered.as_dmat4() * unjittered.as_dmat4().inverse() * prev_unjittered.as_dmat4()).as_mat4()
+}
+
 /// The frame's view and light, as the reflections and the GI shade what
 /// the view does not see.
 pub(crate) struct TraceLight {
@@ -2811,6 +2826,8 @@ pub(crate) struct TraceLight {
     /// list in its order (the whole list where the frame has none).
     pub light_sets: crate::light_tiles::LightSets,
     pub clip_from_world: glam::Mat4,
+    /// The same without the anti-aliasing's jitter (`history_projection`).
+    pub unjittered: glam::Mat4,
     pub camera: glam::Vec3,
     /// The jitter `clip_from_world` carries: what the anti-aliasing moved
     /// the frame's clip positions by (x right, y up), zero without it.
@@ -5619,7 +5636,7 @@ impl Lights {
             timer: Timer::new(device, queue, 5),
             last: 0,
             history_for: None,
-            prev_clip_from_world: glam::Mat4::IDENTITY,
+            prev_unjittered: glam::Mat4::IDENTITY,
             prev_camera: glam::Vec3::ZERO,
             frame: 0,
         }
@@ -5908,7 +5925,7 @@ impl RtShadows {
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let u = LightsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
-            prev_clip_from_world: l.prev_clip_from_world.to_cols_array_2d(),
+            prev_clip_from_world: history_projection(clip_from_world, light.unjittered, l.prev_unjittered).to_cols_array_2d(),
             camera: camera.extend(normals).to_array(),
             prev_camera: l.prev_camera.extend(if tinted { 1.0 } else { 0.0 }).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
@@ -6108,7 +6125,7 @@ impl RtShadows {
         }
         l.last = write;
         l.history_for = Some(t.serial);
-        l.prev_clip_from_world = clip_from_world;
+        l.prev_unjittered = light.unjittered;
         l.prev_camera = camera;
         l.frame = l.frame.wrapping_add(1);
     }
@@ -6920,6 +6937,72 @@ fn row_major(m: &[[f32; 4]; 4]) -> [f32; 12] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where rt_history.wgsl `prev_pixel` puts a world point on last frame's
+    /// screen, in pixels, through `projection`.
+    fn history_place(projection: glam::Mat4, world: glam::Vec3, size: glam::Vec2) -> glam::Vec2 {
+        let c = projection * world.extend(1.0);
+        let ndc = c.truncate() / c.w;
+        glam::Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * size
+    }
+
+    /// A projection under an anti-aliasing jitter of `pixels` (y down).
+    fn jittered_by(projection: glam::Mat4, pixels: glam::Vec2, size: glam::Vec2) -> glam::Mat4 {
+        let mut jitter = glam::Mat4::IDENTITY;
+        jitter.w_axis.x = 2.0 * pixels.x / size.x;
+        jitter.w_axis.y = -2.0 * pixels.y / size.y;
+        jitter * projection
+    }
+
+    #[test]
+    fn a_still_view_reads_its_own_pixel_of_the_history_whatever_the_jitter() {
+        let size = glam::Vec2::new(1600.0, 1000.0);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(
+            glam::Vec3::new(80.0, 100.0, 24.0),
+            glam::Vec3::new(92.0, 106.0, 21.0),
+            glam::Vec3::Z,
+        );
+        let unjittered = proj * view;
+        let jitters = [(0.0, 0.0), (0.25, -0.17), (-0.5, 0.33), (0.37, 0.44)].map(|(x, y)| glam::Vec2::new(x, y));
+        let pixel = glam::Vec2::new(701.5, 466.5);
+        for now in jitters {
+            let jittered = jittered_by(unjittered, now, size);
+            // the surface the pixel's centre shows this frame, as rt_view.wgsl
+            // `unproject` finds it
+            let ndc = glam::Vec2::new(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
+            let w = jittered.inverse() * glam::Vec4::new(ndc.x, ndc.y, 0.004, 1.0);
+            let world = w.truncate() / w.w;
+            let at = history_place(history_projection(jittered, unjittered, unjittered), world, size);
+            assert!((at - pixel).length() < 0.01, "jitter {now}: {at}");
+            // through last frame's jittered projection it was one jitter's
+            // difference away
+            for before in jitters {
+                let old = history_place(jittered_by(unjittered, before, size), world, size);
+                assert!((old - pixel - (before - now)).length() < 0.01, "jitters {before} then {now}: {old}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moving_view_reads_the_history_where_the_camera_alone_moved_the_surface() {
+        let size = glam::Vec2::new(1600.0, 1000.0);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        let eye = glam::Vec3::new(80.0, 100.0, 24.0);
+        let look = |at: glam::Vec3| proj * glam::camera::rh::view::look_at_mat4(eye, at, glam::Vec3::Z);
+        // a turn of the view between two frames
+        let (before, now) = (look(glam::Vec3::new(92.0, 106.0, 21.0)), look(glam::Vec3::new(92.0, 106.3, 21.0)));
+        let world = glam::Vec3::new(90.0, 105.0, 21.5);
+        let moved = history_place(before, world, size) - history_place(now, world, size);
+        assert!(moved.length() > 2.0, "the turn moves the point by pixels: {moved}");
+        for jitter in [(0.0, 0.0), (0.25, -0.17), (-0.5, 0.33)].map(|(x, y)| glam::Vec2::new(x, y)) {
+            let jittered = jittered_by(now, jitter, size);
+            // where the point is drawn this frame, and where its history is
+            let drawn = history_place(jittered, world, size);
+            let at = history_place(history_projection(jittered, now, before), world, size);
+            assert!((at - drawn - moved).length() < 0.01, "jitter {jitter}: {at} from {drawn}");
+        }
+    }
 
     /// Ray Reconstruction, unforced, takes no traced pass without its own
     /// à-trous filter: the lights' (the sun's soft shadow's) unfiltered

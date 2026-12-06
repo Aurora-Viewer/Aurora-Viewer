@@ -230,8 +230,9 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             }
         }
         // `close`, then the view stays for the light to settle and orbits
-        // sideways for 40 frames from frame 3000: a frame taken at 3042 shows
-        // what the turn uncovered beside the settled frame taken later.
+        // sideways for 40 frames (3001 to 3040): a frame taken during the
+        // orbit (3020) shows the view in motion, and one taken before it
+        // (2990) the settled view.
         "swing" => {
             let (Some(x), Some(y)) = (num(1), num(2)) else {
                 return out;
@@ -639,6 +640,30 @@ mod tests {
         // the number of zoom frames is the camera's final distance
         assert_eq!(steps("close,400,300,20", 620), vec![Step::Drag(0.0, -3.0)]);
         assert!(steps("close,400,300,20", 621).contains(&Step::Release));
+    }
+
+    #[test]
+    fn swing_scenario_zooms_settles_then_orbits_for_forty_frames() {
+        let orbit = Step::Mods {
+            ctrl: true,
+            shift: false,
+            alt: true,
+        };
+        assert!(steps("swing,400,300", 600).contains(&Step::Press));
+        assert_eq!(steps("swing,400,300", 630), vec![Step::Drag(0.0, -3.0)]);
+        // the view stays while the light settles
+        assert!(steps("swing,400,300", 2990).is_empty());
+        // the orbit: Ctrl+Alt, the given pixels a frame or 3 to the left
+        for frame in [3001, 3020, 3040] {
+            assert_eq!(steps("swing,400,300,1,-6,0", frame), vec![orbit, Step::Drag(-6.0, 0.0)]);
+            assert_eq!(steps("swing,400,300", frame), vec![orbit, Step::Drag(-3.0, 0.0)]);
+        }
+        assert!(steps("swing,400,300", 3041).contains(&Step::Release));
+        assert!(steps("swing,400,300", 3100).is_empty());
+        // the number of zoom frames is the camera's distance, as in `close`
+        assert_eq!(steps("swing,400,300,1,-6,0", 601), vec![Step::Drag(0.0, -3.0)]);
+        assert!(steps("swing,400,300,1,-6,0", 602).is_empty());
+        assert!(steps("swing", 600).is_empty() && steps("swing", 3020).is_empty());
     }
 
     #[test]
