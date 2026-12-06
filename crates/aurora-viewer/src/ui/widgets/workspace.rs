@@ -989,6 +989,10 @@ impl Modal {
                         d.insert_temp(offset_id, (start + moved).clamp(-room, room));
                     });
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    // a modal never leaves the viewer: the cursor stays in
+                    // its window, as for a window dragged by its title
+                    // (app/window_drag_cursor.rs)
+                    super::super::layout::window_dragged(ctx);
                 }
             }
             glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
