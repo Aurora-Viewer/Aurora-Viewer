@@ -4030,8 +4030,9 @@ texture uploaded by `scene/snow_detail.rs` (assets/snow, CC0) and footprints pre
 (`fs_snow_trail_update`), the thunder and lightning by
 `scene/thunder.rs` (its bolts as particles),
 the rain's sound by `scene/rain_sound.rs`, the snow gathering on the avatars
-near the camera by `scene/avatar_snow.rs` (an amount per avatar in its joint
-palette, melting under cover or in rain) and the terrain's dips the puddles
+near the camera by `scene/avatar_snow.rs` (per body part and side, a block of
+its joint palette read by `vs_main`: gathering on what faces the sky in the
+open, melting under cover, in rain or turned away, sliding off what turns steep) and the terrain's dips the puddles
 gather in by `scene/rain_ground.rs` (the heightmap around the camera, only
 while it rains). The footprints and the snow on avatars run only while snow
 falls or lies (`RenderStats::snow_lying`). The fog (the Fog card) is

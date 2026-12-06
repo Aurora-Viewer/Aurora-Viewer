@@ -140,8 +140,9 @@ pub struct WeatherSettings {
     /// How far around my avatar footprints are kept (m, the width of their
     /// map: 32 to 64, the wider the coarser).
     pub snow_footprints_reach: f32,
-    /// Snow gathers on avatars out in the open while it snows, and melts
-    /// away under cover, in rain or once it stops (`scene/avatar_snow.rs`).
+    /// Snow gathers on what faces the sky on avatars out in the open while
+    /// it snows, and melts away under cover, in rain, once it stops or
+    /// turned away; it slides off what turns steep (`scene/avatar_snow.rs`).
     pub snow_on_avatars: bool,
     /// Puddles freeze while it snows (or snow lies): ice sheets.
     pub ice: bool,

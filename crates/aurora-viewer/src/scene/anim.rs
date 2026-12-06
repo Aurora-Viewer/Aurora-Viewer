@@ -54,10 +54,10 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 /// Palette entries reserved per skeleton instance: its joints, the anchors
 /// of the objects it wears (anchors.rs), the weights of its live morphs
 /// (live_morphs.rs), then the snow on it (avatar_snow.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_SNOW + 1;
+pub const PALETTE_JOINTS: usize = AVATAR_SNOW + super::avatar_snow::ENTRIES;
 
-/// The palette entry holding how much snow is on the avatar (x of its
-/// first column): after the live morphs' weights.
+/// The first palette entry of the snow on the avatar (a block of
+/// `avatar_snow::ENTRIES` matrices): after the live morphs' weights.
 pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
 
 // the shaders find them as these (common.wgsl)
