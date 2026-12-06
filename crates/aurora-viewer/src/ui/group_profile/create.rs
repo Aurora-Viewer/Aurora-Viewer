@@ -855,7 +855,7 @@ impl GroupCreateUi {
             ui.set_width(380.0);
             ui.label(egui::RichText::new(title).size(15.0).strong().color(p.ink));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&text).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.muted));
             ui.add_space(12.0);
             clicked = widgets::dialog_buttons(ui, p, &buttons, 28.0);
         });
@@ -883,7 +883,7 @@ fn levels_list(ui: &mut egui::Ui, p: &Palette, world: &World, classic: bool) {
     let levels = world.login.as_ref().map(|l| levels_of(&l.raw)).unwrap_or_default();
     if levels.is_empty() {
         let text = aurora_i18n::tr!("ui-group-create-fee-line", cost = aurora_i18n::integer(i64::from(fee(world))));
-        ui.label(egui::RichText::new(text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(text).size(12.5).color(p.ink));
         return;
     }
     for l in levels {
