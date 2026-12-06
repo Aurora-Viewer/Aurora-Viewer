@@ -1,6 +1,6 @@
-//! The lighting's shortcuts (common.wgsl `light_skip`) leave the image as it
-//! is: the production lighting functions, run on the GPU with and without
-//! what the shortcuts leave out.
+//! The lighting's shortcuts (common.wgsl `light_skip`, `read_skip`) leave the
+//! image as it is: the production lighting functions, run on the GPU with
+//! and without what the shortcuts leave out.
 use crate::blend_tests::{evaluate, shader_function};
 
 /// The source of the shader struct `name`.
@@ -14,7 +14,9 @@ fn shader_struct(shader: &str, name: &str) -> String {
 
 /// What stands for the frame and its lookups around the production
 /// lighting functions: one point light, one projector with an ambiance,
-/// a probe's ambiance, and a count of the screen and probe lookups made.
+/// a probe's ambiance (and its reflection once `reflection_probe` is set),
+/// and counts of the screen and probe lookups, of the sky's reflections and
+/// of the reflected rays' occlusions made.
 fn surroundings(common: &str) -> String {
     let mut source = String::from(
         "struct Frame {
@@ -31,6 +33,9 @@ var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> classic_mode: bool = true;
 var<private> lookups: u32 = 0u;
+var<private> sky_reads: u32 = 0u;
+var<private> ray_reads: u32 = 0u;
+var<private> reflection_probe: bool = false;
 const PI: f32 = 3.14159265359;
 ",
     );
@@ -59,8 +64,11 @@ fn colored_sky_ambient() -> bool { return true; }
 fn screen_ao(frag: vec2<f32>) -> f32 { lookups += 1u; return 0.8; }
 fn screen_sky(frag: vec2<f32>) -> f32 { lookups += 1u; return 0.9; }
 fn screen_indirect(frag: vec2<f32>) -> vec3<f32> { lookups += 1u; return vec3<f32>(0.02, 0.03, 0.05); }
-fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: f32) -> f32 { return otherwise; }
-fn sky_color(dir: vec3<f32>) -> vec3<f32> { return vec3<f32>(0.3, 0.5, 0.9); }
+fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: f32) -> f32 {
+    ray_reads += 1u;
+    return otherwise * 0.7;
+}
+fn sky_color(dir: vec3<f32>) -> vec3<f32> { sky_reads += 1u; return vec3<f32>(0.3, 0.5, 0.9); }
 fn probes_on() -> bool { return true; }
 fn probe_point(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return world_pos; }
 fn probe_max_lod() -> f32 { return 5.0; }
@@ -69,9 +77,9 @@ fn probe_pass_radiance() -> f32 { return 1.0; }
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
                       amblit: vec3<f32>) -> ProbePair {
     lookups += 1u;
-    // an ambiance, and no reflection probe: the sky's reflection, which
-    // the sun's shadow dims
-    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), vec4<f32>(0.0));
+    // an ambiance, and no reflection probe unless asked for: the sky's
+    // reflection, which the sun's shadow dims
+    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
 // a normal `angle` away from the sun's direction
@@ -106,7 +114,7 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
     ] {
         source += &shader_function(common, name, &[]);
     }
-    source + &shader_function(common, "light_skip", &["LIGHT_SKIP_OFF"])
+    source + &shader_function(common, "light_skip", &["LIGHT_SKIP_OFF"]) + &shader_function(common, "read_skip", &["READ_SKIP_OFF"])
 }
 
 /// (angle of the normal from the sun, shadow, third value, grey of the
@@ -234,12 +242,12 @@ fn rule(v: vec4<f32>) -> f32 {
     let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
     let legacy = v.z < 0.5;
     frame.light_mode = vec4<u32>(0u, 0u, 0u, LIGHT_SKIP_OFF);
-    let whole = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    let whole = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
     let whole_local = shade_pbr_local;
-    let lit = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), 1.0, vec2<f32>(0.0), legacy);
+    let lit = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), 1.0, vec2<f32>(0.0), legacy);
     frame.light_mode = vec4<u32>(0u);
     lookups = 0u;
-    let skipped = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    let skipped = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
     var out = 0u;
     if (same(whole, skipped) && same(whole_local, shade_pbr_local)) { out |= 1u; }
     if (same(whole, lit)) { out |= 2u; }
@@ -343,9 +351,9 @@ fn rule(v: vec4<f32>) -> f32 {
         // (the switch read from the input, both times: one copy of
         // shade_pbr, not one compiled for each state)
         frame.light_mode = vec4<u32>(0u, 0u, 0u, which & LIGHT_SKIP_OFF);
-        before = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), max(v.y, 0.0), vec2<f32>(0.0), true);
+        before = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), max(v.y, 0.0), vec2<f32>(0.0), true);
         frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (LIGHT_SKIP_OFF << 1u));
-        after = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), max(shadow, 0.0), vec2<f32>(0.0), true);
+        after = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), max(shadow, 0.0), vec2<f32>(0.0), true);
     }
     var out = 0u;
     if (bad(before)) { out |= 1u; }
@@ -411,5 +419,165 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
     // and `plain` is those two conditions, on a legacy face that is lit
     assert!(object.contains(
         "let plain = light_skip() && (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PBR)) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;"
+    ));
+}
+
+/// `shade_pbr` works its reflection out only where it shows (`read_skip`):
+/// a legacy face, which has none, looks up neither the sky along the
+/// reflected ray nor that ray's occlusion; a PBR face under a reflection
+/// probe takes the probe's and leaves the sky's out; one that no reflection
+/// probe reaches looks both up, as before. The light is the same either
+/// way, and where what is injected is not a finite number the shortcut
+/// makes no such value of its own.
+#[test]
+fn a_face_works_its_reflection_out_only_where_it_shows_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + &shader_function(&common, "shade_pbr", &[])
+        + &shader_function(&object, "not_finite", &[])
+        + "
+fn bad(c: vec3<f32>) -> bool {
+    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
+}
+// v: the normal's angle from the sun, the shadow, the case (1 a PBR face,
+// 2 a reflection probe at the place, READ_SKIP_OFF as the frame holds it
+// for the whole lighting), the grey
+fn rule(v: vec4<f32>) -> f32 {
+    let which = u32(v.z);
+    frame.sun_dir = vec4<f32>(0.3, -0.5, 0.8, 1.0);
+    frame.sun_color = vec4<f32>(2.0, 1.8, 1.5, 1.0);
+    frame.ground_color = vec4<f32>(0.1, 0.09, 0.08, 1.0);
+    frame.sky_horizon = vec4<f32>(0.5, 0.6, 0.7, 1.0);
+    frame.sky_zenith = vec4<f32>(0.2, 0.3, 0.6, 1.0);
+    sun_glass = vec3<f32>(0.9, 0.8, 0.7);
+    let n = normal_at(v.x);
+    let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    let legacy = (which & 1u) == 0u;
+    reflection_probe = (which & 2u) != 0u;
+    // (the switch read from the input, both times: one copy of shade_pbr,
+    // not one compiled for each state)
+    frame.light_mode = vec4<u32>(0u, 0u, 0u, which & READ_SKIP_OFF);
+    let whole = shade_pbr(base, 0.3, 0.6, 0.6, 0.9, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    let whole_reads = vec2<u32>(sky_reads, ray_reads);
+    frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (READ_SKIP_OFF << 1u));
+    sky_reads = 0u;
+    ray_reads = 0u;
+    let lazy = shade_pbr(base, 0.3, 0.6, 0.6, 0.9, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    var out = 0u;
+    if (same(whole, lazy)) { out |= 1u; }
+    if (sky_reads == 1u) { out |= 2u; }
+    if (ray_reads == 1u) { out |= 4u; }
+    if (all(whole_reads == vec2<u32>(1u))) { out |= 8u; }
+    if (bad(whole)) { out |= 16u; }
+    if (bad(lazy)) { out |= 32u; }
+    if (sky_reads > 1u || ray_reads > 1u) { out |= 64u; }
+    return f32(out);
+}";
+    const READ_SKIP_OFF: f32 = 8192.0;
+    assert!(common.contains("const READ_SKIP_OFF: u32 = 0x2000u;"), "the switch the cases carry");
+    let mut cases = Vec::new();
+    for angle in [0.0, 1.2, 2.0, f32::NAN] {
+        for shadow in [0.0, 0.37, 1.0, f32::NAN, f32::INFINITY] {
+            for case in [0.0, 1.0, 2.0, 3.0] {
+                for grey in [0.5, 1.0, f32::NAN, f32::INFINITY] {
+                    cases.push([angle, shadow, case + READ_SKIP_OFF, grey]);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else {
+        return;
+    };
+    let mut compared = 0;
+    for (case, result) in cases.iter().zip(&results) {
+        let result = *result as u32;
+        let which = case[2] as u32;
+        let (pbr, probe) = (which & 1 != 0, which & 2 != 0);
+        assert_ne!(result & 8, 0, "the whole lighting looks the sky and the ray up once each: {case:?}");
+        assert_eq!(result & 64, 0, "and the shortcut never twice: {case:?}");
+        assert_eq!(
+            result & 2 != 0,
+            pbr && !probe,
+            "the sky along the ray, where it shows alone: {case:?}"
+        );
+        assert_eq!(
+            result & 4 != 0,
+            pbr,
+            "the ray's occlusion, for a face that reflects alone: {case:?}"
+        );
+        // Only a light made from finite inputs is compared: WGSL lets the
+        // driver assume a shader meets no NaN or infinity, so what one gives
+        // at run time is indeterminate, and NVIDIA's Linux driver (620.85)
+        // turns them into finite values that differ between the two calls
+        // of `shade_pbr`, with and without the shortcut (#5793)
+        if case[0].is_finite() && case[1].is_finite() && case[3].is_finite() {
+            compared += 1;
+            assert_eq!(result & 48, 0, "a light made from finite inputs is finite, both ways: {case:?}");
+            assert_ne!(result & 1, 0, "and the shortcut does not change it: {case:?}");
+        } else if result & 16 == 0 {
+            assert_eq!(result & 32, 0, "the shortcut makes no value that is not finite: {case:?}");
+        }
+    }
+    assert!(
+        compared >= cases.len() / 8,
+        "lights made from finite inputs are among the cases: {compared}"
+    );
+}
+
+/// A face without a normal, a specular or an emissive map holds the reserved
+/// slot of that map, whose texture is one texel: `eval_material_base` takes
+/// that texel without reading it (`read_skip`). White reads as 1 in every
+/// channel; the flat normal is never used, each use of the normal map's
+/// texel being under the test of the face having one.
+#[test]
+fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
+    use crate::textures::{FLAT_NORMAL, WHITE, reserved_levels};
+    assert_eq!((WHITE, FLAT_NORMAL), (0, 1), "the slots object.wgsl compares with");
+    assert_eq!(reserved_levels(WHITE), Some(vec![(1, 1, vec![255; 4])]));
+    assert_eq!(reserved_levels(FLAT_NORMAL), Some(vec![(1, 1, vec![128, 128, 255, 255])]));
+    let slots = crate::types::DrawRecord::default().tex;
+    assert_eq!(slots[1..], [FLAT_NORMAL, WHITE, WHITE], "a face without maps");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let body = shader_function(&object, "eval_material_base", &[]);
+    for (texel, kept, read) in [
+        (
+            "var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);",
+            "rec.tex.y != 1u",
+            "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
+        ),
+        (
+            "var mr_s = vec4<f32>(1.0);",
+            "rec.tex.z != 0u",
+            "mr_s = sample_tex(rec.tex.z, in.uv_s);",
+        ),
+        (
+            "var em_s = vec4<f32>(1.0);",
+            "rec.tex.w != 0u",
+            "em_s = sample_tex(rec.tex.w, in.uv_e);",
+        ),
+    ] {
+        assert!(body.contains(&format!("    {texel}\n")), "{texel}");
+        let guarded = format!("    if (!lean || {kept}) {{\n        {read}\n    }}\n");
+        assert!(body.contains(&guarded), "{read}");
+        assert_eq!(body.matches(read).count(), 1, "one read of the map: {read}");
+    }
+    assert!(body.contains("    let lean = read_skip();\n"));
+    // the flat normal: perturb_normal is under the same test, and its result
+    // kept, like the gloss and the variance, for a face with a normal map
+    let uses: Vec<&str> = body.lines().filter(|line| line.contains("nrm_s")).map(str::trim).collect();
+    assert_eq!(
+        uses,
+        [
+            "var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);",
+            "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
+            "let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);",
+            "let gloss = rec.legacy.z * select(nrm_s.a, 1.0, rec.tex.y == 1u);",
+            "let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));",
+        ]
+    );
+    assert!(body.contains(
+        "    m.n = n;\n    if (!lean || rec.tex.y != 1u) {\n        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);\n        if (rec.tex.y != 1u) {\n            m.n = mapped;\n        }\n    }\n"
     ));
 }

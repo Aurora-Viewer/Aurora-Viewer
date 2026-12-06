@@ -10,6 +10,9 @@
 //   llui/lluictrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   llui/llfolderview.cpp, newview/llinventorypanel.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -84,6 +87,18 @@ fn lacks_rights(item: &InvItem, agent: Uuid, required: u32) -> bool {
     crate::world::inventory::actions::agent_mask(item, agent) & required != required
 }
 
+/// Whether the inventory row `id` (through a link, its original) is greyed
+/// out under the rights `required`. LLTextureCtrl's immediate filter hides
+/// such an item, and LLInventoryPanel::setSelectionByID
+/// (indra/newview/llinventorypanel.cpp) selects an item only once it
+/// passedFilter(): Firestorm's list never selects it, even
+/// implicitly, so its Select button never takes it.
+fn row_locked(inv: &Inventory, agent: Uuid, id: Uuid, required: u32) -> bool {
+    actions::original(inv, id)
+        .and_then(|id| inv.items.get(&id))
+        .is_some_and(|item| lacks_rights(item, agent, required))
+}
+
 /// A drop that needs copy and transfer (`drop_target_copy_transfer`): a
 /// library texture, or one whose owner may copy and transfer it.
 fn copy_and_transfer(inv: &Inventory, item: &aurora_net::inventory::InvItem) -> bool {
@@ -114,13 +129,19 @@ pub struct TexturePicker {
     pub open: bool,
     pipette_id: Option<egui::Id>,
     pipette_error: bool,
-    pipette_lookup: Option<(u64, Uuid, Option<Uuid>)>,
+    /// The eyedropper's miss is a copyable item the list greys out.
+    pipette_restricted: bool,
+    /// (inventory generation, sampled asset, `required_permissions`), the
+    /// item the eyedropper takes, whether one was greyed out.
+    pipette_lookup: Option<((u64, Uuid, u32), Option<Uuid>, bool)>,
     title: String,
     filter: String,
     /// Asset of the selected item.
     selected: Option<Uuid>,
     selected_item: Option<Uuid>,
-    selected_lookup: Option<(u64, Option<Uuid>)>,
+    /// Inventory generation, asset shown and `required_permissions` the
+    /// highlighted row was looked up for.
+    selected_lookup: Option<(u64, Option<Uuid>, u32)>,
     reveal_selection: bool,
     tree: tree::Tree,
     local_open: [bool; 2],
@@ -144,7 +165,8 @@ pub struct TexturePicker {
     /// Only callers with a client-only application path expose local assets.
     pub(crate) allow_local: bool,
     /// Rights an inventory item needs here. LLTextureCtrl's immediate filter
-    /// hides the others; they stay listed here, greyed out.
+    /// hides the others; they stay listed here, greyed out (`row_locked`),
+    /// and are never highlighted nor confirmed.
     pub(crate) required_permissions: u32,
     /// Rights an item dropped on the open picker needs (LLTextureCtrl's
     /// DnD filter), on top of `required_permissions`.
@@ -303,6 +325,7 @@ impl TexturePicker {
         self.open = true;
         self.pipette_id = Some(egui::Id::unique("texture_picker_session").with(Uuid::new_v4()));
         self.pipette_error = false;
+        self.pipette_restricted = false;
         self.pipette_lookup = None;
         self.title = title.to_owned();
         self.filter.clear();
@@ -455,9 +478,17 @@ impl TexturePicker {
     /// OK takes what the picker shows: a valid choice the item's rights allow
     /// here, and not the stand-in of a tentative control
     /// (LLFloaterTexturePicker::draw: `mSelectBtn->setEnabled(mActive &&
-    /// mCanApply && valid_dims && !getTentative())`).
+    /// mCanApply && valid_dims && !getTentative())`). Never an item the list
+    /// greys out (`row_locked`), whatever selected it: Firestorm's
+    /// list cannot select it, and Select takes the list's selection.
     fn can_confirm(&self, inv: &Inventory, agent: Uuid) -> bool {
-        self.selected.is_some() && !self.tentative && !self.uuid_error && !self.confirm_blocked(inv, agent)
+        self.selected.is_some()
+            && !self.tentative
+            && !self.uuid_error
+            && !self.confirm_blocked(inv, agent)
+            && !self
+                .selected_item
+                .is_some_and(|id| row_locked(inv, agent, id, self.required_permissions))
     }
 
     #[cfg(test)]
@@ -539,37 +570,33 @@ impl TexturePicker {
         if let Some(asset) = self.take_swatch_drop(ctx, p, &world.inventory, world.agent_id) {
             return Some(asset);
         }
-        self.pipette_input(ctx, &world.inventory);
+        self.pipette_input(ctx, &world.inventory, world.agent_id);
         if !self.open {
             return None;
         }
         let mut chosen = None;
         let mut open = true;
         let screen = ctx.content_rect();
-        let lookup = (world.inventory.generation, self.selected);
+        // The row highlighted for the asset shown: an item of that asset the
+        // list does not grey out. LLInventoryPanel::setSelectionByID selects
+        // an item only once it passedFilter(), so a greyed-out one is never
+        // highlighted, and never confirmed below.
+        let (inv, agent, required, materials, shown) = (
+            &world.inventory,
+            world.agent_id,
+            self.required_permissions,
+            self.materials,
+            self.selected,
+        );
+        let highlights = |id: Uuid| inventory_asset(inv, id, materials) == shown && !row_locked(inv, agent, id, required);
+        let lookup = (inv.generation, shown, required);
         if self.selected_lookup != Some(lookup) {
             self.selected_lookup = Some(lookup);
-            if !self.preset
-                && !self
-                    .selected_item
-                    .is_some_and(|id| inventory_asset(&world.inventory, id, self.materials) == self.selected)
-            {
-                self.selected_item = self.selected.and_then(|asset| {
-                    world
-                        .inventory
-                        .items
-                        .values()
-                        .filter(|it| inventory_asset(&world.inventory, it.id, self.materials) == Some(asset))
-                        .map(|it| it.id)
-                        .min()
-                });
+            if !self.preset && !self.selected_item.is_some_and(highlights) {
+                self.selected_item = shown.and_then(|_| inv.items.values().map(|it| it.id).filter(|&id| highlights(id)).min());
             }
         }
-        if self.highlight_confirms
-            && self
-                .selected_item
-                .is_some_and(|id| inventory_asset(&world.inventory, id, self.materials) == self.selected)
-        {
+        if self.highlight_confirms && self.selected_item.is_some_and(highlights) {
             // LLFloaterTexturePicker::postBuild selects the current asset with
             // TAKE_FOCUS_NO before the select callback is installed.
             // LLFolderView::update then signals that selection
@@ -944,11 +971,7 @@ impl TexturePicker {
                             } else {
                                 self.selected_item == Some(id)
                             };
-                        let locked = !local
-                            && !folder
-                            && actions::original(inv, id)
-                                .and_then(|id| inv.items.get(&id))
-                                .is_some_and(|item| lacks_rights(item, agent, self.required_permissions));
+                        let locked = !local && !folder && row_locked(inv, agent, id, self.required_permissions);
                         let enabled = folder || asset.is_some() && !locked;
                         // Keyed on the row's item, not its place: its menu
                         // stays open while the list scrolls or changes.
@@ -1211,7 +1234,10 @@ impl TexturePicker {
                 });
             }
             let message = if self.pipette_error {
-                if self.materials {
+                // the greyed-out rows' own reason
+                if self.pipette_restricted {
+                    aurora_i18n::tr!("build-ui-texture-drop-restricted")
+                } else if self.materials {
                     aurora_i18n::tr!("picker-pipette-no-material")
                 } else {
                     aurora_i18n::tr!("picker-pipette-no-texture")
@@ -1519,6 +1545,152 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_greyed_out_texture_is_never_highlighted_nor_confirmed() {
+        // LLInventoryPanel::setSelectionByID (indra/newview/llinventorypanel.cpp)
+        // selects an item only once it passedFilter(), and LLTextureCtrl's
+        // immediate filter (`required_permissions`) hides the others: the
+        // implicit selection of postBuild never reaches onSelectionChange for
+        // them. A picker opened on targets that differ stays tentative, and
+        // OK off, when the first target's value is held only by such an item.
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let agent = Uuid::from_u128(0xd0);
+        world.agent_id = agent;
+        world.inventory.owner = agent;
+        let other = Uuid::from_u128(0xd1);
+        let library_root = Uuid::from_u128(0x4200_0002);
+        world.inventory.folders.insert(
+            library_root,
+            crate::world::inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: library_root,
+                    ..Default::default()
+                },
+                state: crate::world::inventory::FetchState::Fetched,
+                children: Vec::new(),
+                items: Vec::new(),
+                library: true,
+            },
+        );
+        let (copy, modify, transfer, full) = (actions::COPY, actions::MODIFY, actions::TRANSFER, actions::FULL);
+        let asset = Uuid::from_u128(0x4200_000a);
+        let (item, second) = (Uuid::from_u128(0x4200_0010), Uuid::from_u128(0x4200_0011));
+        let texture = |id: Uuid, owner: Uuid, group_owned: bool, owner_mask: u32, everyone_mask: u32, library: bool| InvItem {
+            id,
+            parent: if library { library_root } else { Uuid::nil() },
+            asset_id: asset,
+            name: "Stone".into(),
+            inv_type: INV_TEXTURE,
+            asset_type: 0,
+            owner,
+            group_owned,
+            owner_mask,
+            base_mask: full,
+            everyone_mask,
+            ..Default::default()
+        };
+        // (case, owner, group-owned, owner mask, everyone mask, in the Library, taken)
+        let cases = [
+            ("full permissions", agent, false, full, 0, false, true),
+            ("no modify", agent, false, copy | transfer, 0, false, true),
+            ("no copy", agent, false, modify | transfer, 0, false, false),
+            ("no transfer", agent, false, copy | modify, 0, false, false),
+            ("group-owned", other, true, full, copy, false, false),
+            ("someone else's", other, false, full, copy, false, false),
+            (
+                "someone else's, copy and transfer",
+                other,
+                false,
+                full,
+                copy | transfer,
+                false,
+                true,
+            ),
+            ("a Library texture", other, false, full, copy | transfer, true, true),
+            ("a Library texture without transfer", other, false, full, copy, true, false),
+        ];
+        let mut ui = PickerUi::new();
+        let mut picker = TexturePicker::default();
+        let mut settle = |picker: &mut TexturePicker, world: &mut World| {
+            ui.settle(|ctx, p| {
+                picker.show(ctx, p, world, &HashMap::new());
+            })
+        };
+        for (case, owner, group_owned, owner_mask, everyone_mask, library, taken) in cases {
+            world.inventory.items.clear();
+            world
+                .inventory
+                .items
+                .insert(item, texture(item, owner, group_owned, owner_mask, everyone_mask, library));
+            world.inventory.generation += 1;
+            // the build picker of a PBR map on objects the agent owns and
+            // does not sell: only the control's filter stands in the way
+            picker.open_with_defaults("Texture", asset, None, false);
+            picker.required_permissions = copy | transfer;
+            picker.set_tentative(true);
+            settle(&mut picker, &mut world);
+            if taken {
+                assert_eq!(picker.selected_item, Some(item), "{case}: highlighted");
+                assert!(!picker.tentative(), "{case}: the highlighted row ends Multiple");
+                assert!(picker.can_confirm(&world.inventory, agent), "{case}: OK takes it");
+            } else {
+                assert_eq!(picker.selected_item, None, "{case}: a greyed-out row is not highlighted");
+                assert!(picker.tentative(), "{case}: still Multiple");
+                assert!(!picker.can_confirm(&world.inventory, agent), "{case}: OK stays off");
+                assert_eq!(picker.chosen_item(asset), None, "{case}");
+                // and OK refuses it, whatever selected it
+                picker.selected_item = Some(item);
+                picker.set_tentative(false);
+                assert!(!picker.can_confirm(&world.inventory, agent), "{case}: never confirmed");
+                // one target: OK keeps its value, with no item behind it
+                picker.open_with_defaults("Texture", asset, None, false);
+                picker.required_permissions = copy | transfer;
+                settle(&mut picker, &mut world);
+                assert_eq!(picker.selected_item, None, "{case}");
+                assert!(picker.can_confirm(&world.inventory, agent), "{case}: the value as it is");
+                assert_eq!(picker.chosen_item(asset), None, "{case}: no item applied");
+            }
+            // a control without that filter takes them all
+            picker.open_with_defaults("Texture", asset, None, false);
+            picker.set_tentative(true);
+            settle(&mut picker, &mut world);
+            assert_eq!(picker.selected_item, Some(item), "{case}: unfiltered");
+            assert!(
+                !picker.tentative() && picker.can_confirm(&world.inventory, agent),
+                "{case}: unfiltered"
+            );
+        }
+
+        // Two items of that value: the one the control takes is highlighted,
+        // even when a greyed-out one comes first.
+        world.inventory.items.clear();
+        world
+            .inventory
+            .items
+            .insert(item, texture(item, agent, false, copy | modify, 0, false));
+        world.inventory.items.insert(second, texture(second, agent, false, full, 0, false));
+        world.inventory.generation += 1;
+        picker.open_with_defaults("Texture", asset, None, false);
+        picker.required_permissions = copy | transfer;
+        picker.set_tentative(true);
+        settle(&mut picker, &mut world);
+        assert_eq!(picker.selected_item, Some(second));
+        assert!(!picker.tentative() && picker.can_confirm(&world.inventory, agent));
+
+        // A filter that changes under an open picker (the build selection
+        // now holds a worn object) takes the highlight off the row it greys
+        // out at once.
+        world.inventory.items.remove(&second);
+        world.inventory.generation += 1;
+        picker.open_with_defaults("Texture", asset, None, false);
+        settle(&mut picker, &mut world);
+        assert_eq!(picker.selected_item, Some(item), "no filter yet");
+        picker.required_permissions = copy | transfer;
+        settle(&mut picker, &mut world);
+        assert_eq!(picker.selected_item, None, "greyed out now");
+        assert_eq!(picker.chosen_item(asset), None);
+    }
+
+    #[test]
     fn a_worn_object_greys_out_a_texture_without_copy_and_transfer() {
         let agent = Uuid::from_u128(0xd0);
         let both = actions::COPY | actions::TRANSFER;
@@ -1718,11 +1890,14 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_and_transfer_drop_target_takes_only_such_textures() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0xa9e7);
+        world.inventory.owner = world.agent_id;
         let (copy_only, open) = (Uuid::from_u128(0xd011), Uuid::from_u128(0xd012));
         for (item, mask) in [(copy_only, actions::COPY), (open, actions::COPY | actions::TRANSFER)] {
             world.inventory.items.insert(
                 item,
                 aurora_net::inventory::InvItem {
+                    owner: Uuid::from_u128(0xa9e7),
                     id: item,
                     asset_id: Uuid::from_u128(item.as_u128() + 0x100),
                     asset_type: 0,
@@ -1865,6 +2040,8 @@ pub(crate) mod tests {
         for mode in 0..3 {
             let mut ui = PickerUi::new();
             let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.agent_id = Uuid::from_u128(0xa9e7);
+            world.inventory.owner = world.agent_id;
             let mut picker = TexturePicker::default();
             let original = Uuid::from_u128(70);
             let asset = Uuid::from_u128(71);
@@ -1872,6 +2049,7 @@ pub(crate) mod tests {
             world.inventory.items.insert(
                 item,
                 aurora_net::inventory::InvItem {
+                    owner: Uuid::from_u128(0xa9e7),
                     id: item,
                     asset_id: asset,
                     inv_type: if mode == 2 { INV_MATERIAL } else { INV_TEXTURE },
@@ -1912,6 +2090,67 @@ pub(crate) mod tests {
             });
             assert_eq!(changes, [asset, original]);
         }
+    }
+
+    #[test]
+    fn the_pipette_takes_only_a_texture_the_control_lists() {
+        // Stricter than Firestorm's onPipetteSelect: the eyedropper
+        // takes what a click on a row could, never a greyed-out row.
+        let mut ui = PickerUi::new();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let agent = Uuid::from_u128(0xd0);
+        world.agent_id = agent;
+        world.inventory.owner = world.agent_id;
+        let (original, asset) = (Uuid::from_u128(93), Uuid::from_u128(94));
+        let (restricted, taken) = (Uuid::from_u128(95), Uuid::from_u128(96));
+        let texture = |id: Uuid, owner_mask: u32| aurora_net::inventory::InvItem {
+            id,
+            asset_id: asset,
+            inv_type: INV_TEXTURE,
+            owner: agent,
+            owner_mask,
+            ..Default::default()
+        };
+        // copyable, without transfer: greyed out in a copy and transfer control
+        world
+            .inventory
+            .items
+            .insert(restricted, texture(restricted, actions::COPY | actions::MODIFY));
+        let draw = |picker: &mut TexturePicker, world: &mut World, ctx: &egui::Context, p: &Palette| {
+            picker.show(ctx, p, world, &HashMap::new());
+        };
+        let mut picker = TexturePicker::default();
+        picker.open_copy_transfer("Picture", original);
+        ui.settle(|ctx, p| draw(&mut picker, &mut world, ctx, p));
+        ui.click(aurora_i18n::tr!("color-picker-pipette"), |ctx, p| {
+            draw(&mut picker, &mut world, ctx, p)
+        });
+        pipette::sample(&ui.ctx, Some((Uuid::from_u128(100), 0, asset)));
+        ui.settle(|ctx, p| draw(&mut picker, &mut world, ctx, p));
+        assert!(picker.pipette_error && pipette::failed(&ui.ctx));
+        assert!(picker.pipette_restricted, "the status says the greyed-out rows' reason");
+        assert_eq!((picker.selected, picker.selected_item), (Some(original), None));
+        assert_eq!(picker.take_preview(), None);
+        // a copy and transfer item of the same asset is taken
+        world.inventory.items.insert(taken, texture(taken, actions::FULL));
+        world.inventory.generation += 1;
+        pipette::sample(&ui.ctx, Some((Uuid::from_u128(100), 0, asset)));
+        ui.settle(|ctx, p| draw(&mut picker, &mut world, ctx, p));
+        assert!(!picker.pipette_error);
+        assert_eq!((picker.selected, picker.selected_item), (Some(asset), Some(taken)));
+        assert!(picker.can_confirm(&world.inventory, agent));
+        // an unfiltered control takes the first copyable one
+        world.inventory.items.remove(&taken);
+        world.inventory.generation += 1;
+        picker.open("Picture", original);
+        ui.settle(|ctx, p| draw(&mut picker, &mut world, ctx, p));
+        ui.click(aurora_i18n::tr!("color-picker-pipette"), |ctx, p| {
+            draw(&mut picker, &mut world, ctx, p)
+        });
+        pipette::sample(&ui.ctx, Some((Uuid::from_u128(100), 0, asset)));
+        ui.settle(|ctx, p| draw(&mut picker, &mut world, ctx, p));
+        assert!(!picker.pipette_error);
+        assert_eq!(picker.selected_item, Some(restricted));
     }
 
     #[test]
@@ -2002,7 +2241,7 @@ pub(crate) mod tests {
         });
         pipette::sample(&ui.ctx, Some((Uuid::nil(), 0, BLANK_MATERIAL)));
         pipette::release(&ui.ctx);
-        picker.pipette_input(&ui.ctx, &world.inventory);
+        picker.pipette_input(&ui.ctx, &world.inventory, world.agent_id);
         assert_eq!(picker.take_preview(), Some(BLANK_MATERIAL));
         assert!(!picker.pipette_error);
         ui.settle(|ctx, p| {
@@ -2291,6 +2530,7 @@ pub(crate) mod tests {
         // "okignore"; only for a build picker (the caller's setting).
         let mut ui = PickerUi::new();
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0xa9e7);
         let root = Uuid::from_u128(1);
         world.inventory.root = root;
         let items = [
@@ -2692,6 +2932,7 @@ pub(crate) mod tests {
     fn texture_uuid_uses_the_shared_asset_rule_and_resolves_links() {
         let mut inv = Inventory::default();
         let agent = Uuid::from_u128(91);
+        inv.owner = agent;
         let item = Uuid::from_u128(92);
         let link = Uuid::from_u128(93);
         let asset = Uuid::from_u128(96);
@@ -2709,6 +2950,7 @@ pub(crate) mod tests {
         inv.items.insert(
             link,
             aurora_net::inventory::InvItem {
+                owner: agent,
                 id: link,
                 asset_type: 24,
                 asset_id: item,
@@ -2725,7 +2967,7 @@ pub(crate) mod tests {
         let original = inv.items.get_mut(&item).unwrap();
         original.owner_mask = full;
         original.owner = Uuid::from_u128(94);
-        assert!(actions::asset_uuid_shown(&inv, asset));
+        assert!(!actions::asset_uuid_shown(&inv, asset), "someone else's item");
         inv.items.get_mut(&item).unwrap().everyone_mask = full;
         assert!(actions::asset_uuid_shown(&inv, asset));
         inv.items.remove(&item);
@@ -2756,8 +2998,11 @@ pub(crate) mod tests {
     #[test]
     fn texture_uuid_refreshes_permissions_without_applying_or_replacing_the_selection() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0xa9e7);
+        world.inventory.owner = world.agent_id;
         let asset = Uuid::from_u128(0x1943);
         let mut item = aurora_net::inventory::InvItem {
+            owner: Uuid::from_u128(0xa9e7),
             id: Uuid::from_u128(0x1944),
             asset_id: asset,
             owner_mask: actions::FULL,
@@ -2877,19 +3122,24 @@ pub(crate) mod tests {
 
     #[test]
     fn inventory_links_resolve_assets_and_a_null_material_is_blank() {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(0xa9e7),
+            ..Default::default()
+        };
         let texture = Uuid::from_u128(1);
         let asset = Uuid::from_u128(2);
         let link = Uuid::from_u128(3);
         let material = Uuid::from_u128(4);
         for item in [
             aurora_net::inventory::InvItem {
+                owner: Uuid::from_u128(0xa9e7),
                 id: texture,
                 asset_id: asset,
                 inv_type: INV_TEXTURE,
                 ..Default::default()
             },
             aurora_net::inventory::InvItem {
+                owner: Uuid::from_u128(0xa9e7),
                 id: link,
                 asset_id: texture,
                 asset_type: 24,
@@ -2897,6 +3147,7 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             aurora_net::inventory::InvItem {
+                owner: Uuid::from_u128(0xa9e7),
                 id: material,
                 inv_type: INV_MATERIAL,
                 ..Default::default()
@@ -3004,6 +3255,8 @@ pub(crate) mod tests {
                 for key in [Some(egui::Key::Delete), Some(egui::Key::Backspace), None] {
                     let mut ui = PickerUi::new();
                     let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+                    world.agent_id = Uuid::from_u128(0xa9e7);
+                    world.inventory.owner = world.agent_id;
                     world.inventory.root = Uuid::from_u128(1);
                     let parent = if source == 2 { 3 } else { 1 };
                     world.inventory.created_folders(
@@ -3031,6 +3284,7 @@ pub(crate) mod tests {
                     world.inventory.add_items(
                         (0..100)
                             .map(|i| aurora_net::inventory::InvItem {
+                                owner: Uuid::from_u128(0xa9e7),
                                 id: Uuid::from_u128(100 + i),
                                 asset_id: Uuid::from_u128(1000 + i),
                                 parent: Uuid::from_u128(6),

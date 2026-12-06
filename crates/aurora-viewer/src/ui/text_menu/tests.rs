@@ -223,6 +223,23 @@ fn chosen_entries_run_in_the_field() {
 }
 
 #[test]
+fn a_paste_chosen_from_another_menu_refocuses_the_field_and_reads_the_clipboard_next_frame() {
+    // #5040: the script editor's menus and toolbar choose Paste while the
+    // field has lost the keyboard to the click
+    let mut b = Bench::new("hello ", Kind::Editable);
+    b.click(Pos2::new(480.0, 380.0), PointerButton::Primary);
+    assert!(!b.ctx.memory(|m| m.has_focus(Id::unique(FIELD))));
+    b.clipboard = Some("world".into());
+    b.menu.paste_into(&b.ctx, Id::unique(FIELD));
+    b.frame(Vec::new());
+    assert!(b.text.ends_with("world"), "pasted: {:?}", b.text);
+    assert!(b.menu.pending.is_none());
+    // nothing pasted again on the next frame
+    b.frame(Vec::new());
+    assert_eq!(b.text.matches("world").count(), 1);
+}
+
+#[test]
 fn passwords_and_read_only_fields_are_recognised() {
     let mut b = Bench::new("secret", Kind::Password);
     b.select_all();

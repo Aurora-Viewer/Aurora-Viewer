@@ -5300,7 +5300,6 @@ ui-options-stream-title-announce = Enviar o título para um canal
 ui-options-stream-title-announce-help = Também sussurra o título neste canal, para os scripts que o escutam
 ui-options-stream-title-channel = Canal
 ui-options-mute-when-minimized = Silenciar quando minimizado
-ui-options-mute-when-minimized-help = Nenhum som enquanto o viewer está minimizado na barra de tarefas (perder o foco não basta). Não funciona no Wayland, que não informa a uma janela que ela está minimizada
 ui-options-camera-smoothing = Suavização
 build-land-smooth = Suavizar
 ui-bars-block-list = Lista de bloqueio
