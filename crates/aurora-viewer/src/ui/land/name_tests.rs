@@ -277,3 +277,52 @@ fn parcel_rename_closing_keeps_valid_edits_in_both_layouts() {
         )));
     }
 }
+
+/// The creator line is Aurora's: it belongs to the Aurora Manage section and
+/// the experience pickers, not to About Land's classic Legacy list.
+#[test]
+fn experience_creators_show_in_the_aurora_layout_only() {
+    use aurora_net::NetEvent;
+    use aurora_net::experience::ExperienceDetails;
+    use aurora_net::land::LandEvent;
+
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    let owner = Uuid::from_u128(0xA7);
+    let id = Uuid::from_u128(0xE7);
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        harness.world.land.sel.as_mut().expect("selection").allowed_experiences = vec![id];
+        harness.world.social.avatar_names.on_legacy(owner, "Test", "Creator");
+        harness
+            .world
+            .apply(NetEvent::Land(LandEvent::ExperienceInfo(vec![ExperienceDetails {
+                id,
+                name: "Shared experience".into(),
+                owner,
+                ..Default::default()
+            }])));
+        assert_eq!(harness.world.land.experience_name(&id).as_deref(), Some("Shared experience"));
+        let (name, creator) = super::experiences::describe(&mut harness.world, id);
+        assert_eq!(name, "Shared experience");
+        assert_eq!(creator.as_deref(), Some("Test Creator"));
+        harness.land.set_tab("experiences");
+        let mut output = harness.frame(vec![]);
+        for _ in 0..60 {
+            output = harness.frame(vec![]);
+        }
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|t| t == "Shared experience"), "classic={classic}: {texts:?}");
+        let creator = aurora_i18n::tr!("ui-experiences-by", creator = "Test Creator");
+        assert_eq!(texts.iter().any(|t| t == &creator), !classic, "classic={classic}: {texts:?}");
+    }
+}
