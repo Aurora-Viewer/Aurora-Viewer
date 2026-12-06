@@ -211,7 +211,7 @@ opaque to the eye (heads, bodies, hair that look solid), which give their
 own depth, motion and mesh normal, matte, with their base colour: the
 texture and the face's colour, with the snow on an avatar and Studio's
 white, and a portal its own colour. Their lit colour once stood for it,
-and carried the traced light's grain onto skin and hair. A face derezzing
+the traced light and its noise included. A face derezzing
 leaves the guides as it fades: a texel faded below that opacity gives the
 surface behind it. One with an emissive mask still gives the surface
 behind it where its glow is faint: the guides read its texture's alpha,

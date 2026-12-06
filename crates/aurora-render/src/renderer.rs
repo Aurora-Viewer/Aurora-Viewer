@@ -1153,9 +1153,8 @@ fn rr_inputs_behind() -> bool {
 /// instead of scene pass A's G-buffer (dlss_guides.wgsl), and its base colour
 /// drawn over scene pass A's in the albedo: a blended avatar moving over a
 /// wall keeps its own history. Its lit colour taken as its albedo, as
-/// before, carried the traced indirect light's noise into the guide, which
-/// Ray Reconstruction keeps as the skin's own texture: grain and blotches on
-/// shadowed skin (#5822). Fainter blended faces
+/// before, put the traced indirect light and its noise into the guide, where
+/// NVIDIA's guide asks for the surface's own colour. Fainter blended faces
 /// and the water keep the surface behind them in all three (the guide's
 /// choice for a transparent surface without specular motion, 3.4.1, and
 /// for refraction, 3.5): they are in the colour alone.
