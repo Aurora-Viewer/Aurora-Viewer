@@ -20,7 +20,7 @@
 //! hundred thousand items under 2 frames per second while it was open (#1297).
 
 use super::*;
-use crate::ui::widgets::{Floater, above_footer, flat_button};
+use crate::ui::widgets::{Floater, above_footer, checkbox, flat_button};
 use aurora_net::inventory::InvItem;
 use aurora_net::inventory::operations::Operation;
 use rayon::prelude::*;
@@ -58,6 +58,12 @@ pub struct ReplaceLinks {
     /// "ItemsFound").
     links: usize,
     refused: bool,
+    /// Firestorm's "Delete links only" (FIRE-17695): the links are deleted,
+    /// none is made in their place.
+    pub(super) delete_only: bool,
+    /// A first click on Delete links for a body part, waiting for the
+    /// second one that confirms it, as Firestorm's ConfirmReplaceLink does.
+    armed: bool,
 }
 
 impl ReplaceLinks {
@@ -75,6 +81,8 @@ impl ReplaceLinks {
             query: None,
             links: 0,
             refused: false,
+            delete_only: false,
+            armed: false,
         }
     }
 
@@ -227,6 +235,31 @@ fn plan(inv: &Inventory, old: Uuid, new: Uuid) -> Mutation {
     change
 }
 
+/// Each link to `old` deleted, with nothing in its place: "Delete links
+/// only" (LLFloaterLinkReplace::processBatch with mDeleteOnly, FIRE-17695).
+/// The links of the Current Outfit go too, as there. Firestorm then renumbers
+/// an outfit's clothing order (updateClothingOrderingInfo); the order left in
+/// the other links' descriptions keeps the same layering, only with a gap.
+fn delete_plan(inv: &Inventory, old: Uuid) -> Mutation {
+    let mut change = Mutation::default();
+    for link in links(inv, old) {
+        change.operations.push(Operation::Delete {
+            id: link.id,
+            folder: false,
+        });
+        change.removed.push(link.id);
+        change.refresh.push(link.parent);
+    }
+    change
+}
+
+/// Whether deleting the links to `old` asks a second click first: a body
+/// part, which Firestorm's ConfirmReplaceLink asks about when nothing of
+/// the same wearable type takes its place.
+fn delete_needs_confirm(inv: &Inventory, old: Uuid) -> bool {
+    inv.items.get(&old).is_some_and(|it| it.asset_type == 13)
+}
+
 /// An item's icon, name and path in `rect`.
 #[allow(clippy::too_many_arguments)]
 fn paint_item(ui: &egui::Ui, p: &Palette, icons: &Icons, rect: egui::Rect, icon: &str, tint: egui::Color32, name: &str, path: &str) {
@@ -278,7 +311,35 @@ pub(super) fn show(
     )
     .show(ctx, p, &mut open, |ui| {
         let old = rules::name(inv, picker.old).to_string();
-        ui.add(egui::Label::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-to-with", value0 = old)).truncate());
+        let header = if picker.delete_only {
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-to", value0 = old)
+        } else {
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-to-with", value0 = old)
+        };
+        ui.add(egui::Label::new(header).truncate());
+        // Firestorm draws the box under the target field and hides that
+        // field while it is ticked; here it sits above, so that it does not
+        // move when the target, the filter and the list go.
+        let mut delete_only = picker.delete_only;
+        let toggle = checkbox(ui, p, &mut delete_only, aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-only"));
+        #[cfg(test)]
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_delete_only", st.ui_id)), toggle.rect));
+        if toggle.changed() {
+            // onDeleteOnlyToggle clears the target
+            picker.delete_only = delete_only;
+            picker.selected = None;
+            picker.refused = false;
+            picker.armed = false;
+        }
+        if picker.delete_only {
+            let (mut list, foot) = above_footer(ui);
+            list.label(RichText::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-help")).color(p.muted));
+            foot.show(ui, |ui| delete_footer(ui, p, inv, st, facts, picker, actions, &mut done));
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                done = true;
+            }
+            return;
+        }
 
         // the drop field of the Legacy Viewer, which shows the chosen target
         let (zone, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
@@ -443,6 +504,60 @@ pub(super) fn show(
         }
     });
     open && !done
+}
+
+/// The footer of "Delete links only": the links found and the button that
+/// deletes them, which, as Firestorm's Start, needs at least one link.
+#[allow(clippy::too_many_arguments)]
+fn delete_footer(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    facts: &Facts,
+    picker: &mut ReplaceLinks,
+    actions: &mut Vec<InvAction>,
+    done: &mut bool,
+) {
+    let status = if st.fetch_all {
+        aurora_i18n::tr!("ui-inventory-dialogs-loading-all-folders-before-replacing").to_owned()
+    } else {
+        aurora_i18n::tr!(
+            "ui-inventory-dialogs-replace-links-found",
+            count = picker.links,
+            number = aurora_i18n::integer(picker.links as i64)
+        )
+        .to_owned()
+    };
+    ui.label(RichText::new(status).size(11.0).color(p.muted));
+    // above the buttons: the footer grows upwards, so they stay under the
+    // pointer for the second click
+    if picker.armed {
+        ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-body-part")).color(p.warn));
+    }
+    ui.horizontal(|ui| {
+        let enabled = picker.links > 0 && st.pending.is_none() && !st.fetch_all && !facts.appearance_busy;
+        ui.add_enabled_ui(enabled, |ui| {
+            let button = flat_button(ui, p, aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete"));
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_confirm", st.ui_id)), button.rect));
+            if button.clicked() && enabled {
+                if delete_needs_confirm(inv, picker.old) && !picker.armed {
+                    picker.armed = true;
+                    return;
+                }
+                let change = delete_plan(inv, picker.old);
+                if change.operations.is_empty() {
+                    st.message = aurora_i18n::tr!("ui-inventory-dialogs-no-editable-links-in-the-loaded-folders").into();
+                } else {
+                    actions.push(InvAction::Edit(change));
+                }
+                *done = true;
+            }
+        });
+        *done |= flat_button(ui, p, aurora_i18n::tr!("extra-close-cancel")).clicked();
+    });
 }
 
 #[cfg(test)]
@@ -738,5 +853,117 @@ mod tests {
         assert!(change.operations.iter().any(|operation| matches!(operation,
             Operation::Links { links, .. } if links[0].target == id(21_000_050))));
         assert!(st.dialog.is_none(), "the window closes once submitted");
+    }
+
+    #[test]
+    fn deleting_links_only_removes_each_link_and_makes_none() {
+        let inv = fixture(2_000);
+        let old = crate::world::inventory::demo::BIG_LINKED;
+        let change = delete_plan(&inv, old);
+        let expected: HashSet<_> = links(&inv, old).iter().map(|it| it.id).collect();
+        assert!(!expected.is_empty());
+        assert_eq!(change.removed.iter().copied().collect::<HashSet<_>>(), expected);
+        assert!(change.operations.iter().all(|operation| matches!(operation,
+            Operation::Delete { id, folder: false } if expected.contains(id))));
+        assert_eq!(change.operations.len(), expected.len(), "one deletion per link, nothing made");
+        assert!(delete_plan(&inv, id(999)).operations.is_empty(), "an item without links");
+    }
+
+    /// Ticking "Delete links only" hides the target and deletes on one
+    /// click; a body part takes a second one (ConfirmReplaceLink).
+    #[test]
+    fn delete_links_only_submits_the_deletions_and_a_body_part_asks_twice() {
+        for body_part in [false, true] {
+            let ctx = egui::Context::default();
+            let mut inv = fixture(2_000);
+            let old = crate::world::inventory::demo::BIG_LINKED;
+            if body_part {
+                let it = inv.items.get_mut(&old).expect("item");
+                it.asset_type = 13;
+                it.inv_type = 18;
+            }
+            let mut st = InventoryUi::default();
+            st.begin_replace_links(old);
+            st.fetch_all = false;
+            let prefs = InventoryPreferences::default();
+            let facts = Facts::default();
+            let frame = |st: &mut InventoryUi, events: Vec<egui::Event>| {
+                let mut actions = Vec::new();
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        super::super::dialogs::show(
+                            ui.ctx(),
+                            &crate::theme::Theme::default().palette(),
+                            &Icons::default(),
+                            &inv,
+                            st,
+                            &prefs,
+                            &facts,
+                            &Default::default(),
+                            &mut actions,
+                        );
+                    },
+                );
+                drop(super::super::headless_output(output));
+                actions
+            };
+            let ui_id = st.ui_id;
+            let rect = |key: &str| {
+                ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((key, ui_id))))
+                    .expect("widget drawn")
+            };
+            let click = |st: &mut InventoryUi, at: egui::Pos2| {
+                let mut actions = Vec::new();
+                for pressed in [true, false] {
+                    actions.extend(frame(
+                        st,
+                        vec![
+                            egui::Event::PointerMoved(at),
+                            egui::Event::PointerButton {
+                                pos: at,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    ));
+                }
+                actions
+            };
+            for _ in 0..3 {
+                frame(&mut st, Vec::new());
+            }
+            assert!(click(&mut st, rect("inventory_replace_links_delete_only").center()).is_empty());
+            frame(&mut st, Vec::new());
+            let Some(EditDialog::ReplaceLinks(picker)) = &st.dialog else {
+                panic!("open")
+            };
+            assert!(picker.delete_only && picker.selected.is_none());
+            let delete = rect("inventory_replace_links_confirm").center();
+            let mut actions = click(&mut st, delete);
+            if body_part {
+                assert!(actions.is_empty(), "a body part waits for the second click");
+                assert!(st.dialog.is_some());
+                frame(&mut st, Vec::new());
+                assert_eq!(rect("inventory_replace_links_confirm").center(), delete, "the button stays put");
+                actions = click(&mut st, delete);
+            }
+            let [InvAction::Edit(change)] = actions.as_slice() else {
+                panic!("one deletion batch (body part {body_part}): {} actions", actions.len())
+            };
+            assert!(!change.removed.is_empty());
+            assert!(
+                change
+                    .operations
+                    .iter()
+                    .all(|operation| matches!(operation, Operation::Delete { .. }))
+            );
+            assert!(st.dialog.is_none(), "the window closes once submitted");
+        }
     }
 }
