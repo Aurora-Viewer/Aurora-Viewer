@@ -249,7 +249,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push((
             "GPU not responding",
             if software {
-                format!("noticed after {seconds} s, the window still answering{setup}; the CPU draws the frames (software renderer), no GPU hung")
+                format!("noticed after {seconds} s, the window still answering{setup}; no GPU hung: the CPU was drawing the frames (software renderer)")
             } else {
                 format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}")
             },
@@ -1620,7 +1620,7 @@ mod tests {
         for expected in [
             "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
             "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened device request failed the GPU driver lacks descriptor indexing (texture binding arrays) |",
-            "| GPU not responding | noticed after 9 s, the window still answering; the CPU draws the frames (software renderer), no GPU hung |",
+            "| GPU not responding | noticed after 9 s, the window still answering; no GPU hung: the CPU was drawing the frames (software renderer) |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
