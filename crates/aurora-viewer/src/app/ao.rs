@@ -319,6 +319,7 @@ impl App {
             .get(&self.world.agent_id)
             .is_some_and(|account| account.enabled);
         if !enabled {
+            log::info!("Animation Overrider: scripted {state:?} ignored (AO off)");
             return;
         }
         let paused = state.paused();
@@ -332,6 +333,11 @@ impl App {
             self.ao_runtime.stands = stands;
         }
         if paused_changed || stands_changed {
+            log::info!(
+                "Animation Overrider: scripted {state:?} applied (paused={}, stands={})",
+                self.ao_runtime.paused,
+                self.ao_runtime.stands
+            );
             let message = if paused_changed {
                 if self.ao_runtime.paused {
                     aurora_i18n::tr!("ao-scripted-paused")

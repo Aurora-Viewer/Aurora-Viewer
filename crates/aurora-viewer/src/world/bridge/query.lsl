@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.45: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query and posing-consent services v1.47: the Legacy Viewer's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.45";
+string VERSION = "1.47";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -97,24 +97,30 @@ integrationCheckLM() {
 }
 aoControl(integer channel, key sender, string message) {
     if (channel == gAoChannelOC && (gAoCollarKey == NULL_KEY || sender == gAoCollarKey)) {
-        integer zhaoPos;
+        integer zhaoPos = llSubStringIndex(message, "ZHAO_");
+        if (zhaoPos >= 0) {
+            // Private diagnostic for the viewer's log, hidden from chat.
+            llOwnerSay("<auroraAOEvent>oc " + llGetSubString(message, zhaoPos + 5, zhaoPos + 12) + "</auroraAOEvent>");
+        }
         if ((gAoCollarKey == NULL_KEY) && (message == "OpenCollar=Yes")) {
             aoListenOC(sender, TRUE);           // Pair with the collar
         } else if (message == "OpenCollar=No") {
             aoListenOC(NULL_KEY, TRUE);         // Unpair, still listening
-        } else if ((zhaoPos = llSubStringIndex(message, "ZHAO_")) >= 0) {
+        } else if (zhaoPos >= 0) {
             zhaoPos += 5;
             if (llGetSubString(message, zhaoPos, zhaoPos + 4) == "AOOFF") aoState("off");
             else if (llGetSubString(message, zhaoPos, zhaoPos + 3) == "AOON") aoState("on");
             else if (llGetSubString(message, zhaoPos, zhaoPos + 7) == "STANDOFF") aoState("standoff");
             else if (llGetSubString(message, zhaoPos, zhaoPos + 6) == "STANDON") aoState("standon");
         }
-    } else if (channel == AO_CHANNEL_LM
-        && (key)llGetSubString(message, 0, 35) == gOwner
-        && llList2Key(llGetObjectDetails(sender, [OBJECT_ROOT]), 0) != gAoCollarKey) {
+    } else if (channel == AO_CHANNEL_LM && (key)llGetSubString(message, 0, 35) == gOwner) {
         string command = llList2String(llParseStringKeepNulls(llGetSubString(message, 36, -1), ["|"], []), 0);
-        if (command == "booton") aoState("on");
-        else if (command == "bootoff") aoState("off");
+        // Private diagnostic for the viewer's log, hidden from chat.
+        llOwnerSay("<auroraAOEvent>lm " + llGetSubString(command, 0, 15) + "</auroraAOEvent>");
+        if (llList2Key(llGetObjectDetails(sender, [OBJECT_ROOT]), 0) != gAoCollarKey) {
+            if (command == "booton") aoState("on");
+            else if (command == "bootoff") aoState("off");
+        }
     }
 }
 
@@ -155,7 +161,7 @@ initialize() {
     gAoCollarKey = NULL_KEY;
     gAoChannelOC = (integer)("0x" + llGetSubString((string)gOwner, 30, -1));
     if (gAoChannelOC > 0) gAoChannelOC = -gAoChannelOC;
-    llMessageLinked(LINK_THIS, 0, "ao?", NULL_KEY);
+    llMessageLinked(LINK_SET, 0, "ao?", NULL_KEY);
     requestURL();
 }
 query(key request, string kind, string targets) {
@@ -325,6 +331,9 @@ default {
             gAoEnabledLM = lm;
             integrationCheckLM();
         }
+        // Private diagnostic for the viewer's log: the switches the query
+        // script actually received (hidden from chat, world/bridge.rs).
+        llOwnerSay("<auroraAOSync>" + (string)gAoEnabledOC + "|" + (string)gAoEnabledLM + "</auroraAOSync>");
     }
     timer() { requestURL(); }
     http_request(key request, string method, string body) {

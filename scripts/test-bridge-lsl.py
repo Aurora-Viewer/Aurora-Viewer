@@ -595,19 +595,24 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         await sim.probe()
         await sim.event("link_message", 0, 0, "ao|0|1", NULL)
         owner = str(OWNER)
-        await sim.event("listen", -8888, "Device", OTHER, f"{owner}|bootoff")
-        self.assertEqual(sim.messages[-1], "<auroraAO>off</auroraAO>")
-        await sim.event("listen", -8888, "Device", OTHER, f"{owner}|booton")
-        self.assertEqual(sim.messages[-1], "<auroraAO>on</auroraAO>")
-        count = len(sim.messages)
-        await sim.event("listen", -8888, "Device", OTHER, f"{str(OTHER)}|bootoff")
-        self.assertEqual(len(sim.messages), count, "another owner's message is ignored")
+
+        def states():
+            # <auroraAOEvent> is the hidden diagnostic, not the state.
+            return [message for message in sim.messages if message.startswith("<auroraAO>")]
+
+        await sim.event("listen", -8888, "Device", OTHER, f"{owner}bootoff")
+        self.assertEqual(states()[-1], "<auroraAO>off</auroraAO>")
+        await sim.event("listen", -8888, "Device", OTHER, f"{owner}booton")
+        self.assertEqual(states()[-1], "<auroraAO>on</auroraAO>")
+        count = len(states())
+        await sim.event("listen", -8888, "Device", OTHER, f"{str(OTHER)}bootoff")
+        self.assertEqual(len(states()), count, "another owner's message is ignored")
         oc = opencollar_channel(OWNER)
         await sim.event("link_message", 0, 0, "ao|1|1", NULL)
         await sim.event("listen", oc, "Collar", SEAT, "OpenCollar=Yes")
-        count = len(sim.messages)
-        await sim.event("listen", -8888, "Collar", OTHER, f"{owner}|bootoff")
-        self.assertEqual(len(sim.messages), count, "the paired collar's root is excluded")
+        count = len(states())
+        await sim.event("listen", -8888, "Collar", OTHER, f"{owner}bootoff")
+        self.assertEqual(len(states()), count, "the paired collar's root is excluded")
 
     async def test_revoking_pairing_suppresses_the_final_motor_report(self):
         sim = Simulator("bridge.lsl")

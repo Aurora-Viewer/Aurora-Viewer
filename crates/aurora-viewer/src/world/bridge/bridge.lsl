@@ -1,4 +1,4 @@
-// Aurora LSL Bridge v1.45. Movelock physics follow the Legacy Viewer's movelockMe,
+// Aurora LSL Bridge v1.47. Movelock physics follow the Legacy Viewer's movelockMe,
 // and the OpenCollar/LockMeister AO control its AO interface
 // (EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt, originally LGPL 2.1).
 // Mono's 64 KB holds this compiled controller too, with little to spare: the
@@ -7,7 +7,7 @@
 // OpenCollar/LockMeister AO control lives in query.lsl and receives its two
 // switches from here.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.45";
+string VERSION = "1.47";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -658,7 +658,7 @@ detachUnsupported() {
     else llRequestPermissions(gOwner, PERMISSION_TAKE_CONTROLS | PERMISSION_TRACK_CAMERA | PERMISSION_ATTACH);
 }
 syncAo() {
-    llMessageLinked(LINK_THIS, 0, "ao|" + (string)gAoEnabledOC + "|" + (string)gAoEnabledLM, NULL_KEY);
+    llMessageLinked(LINK_SET, 0, "ao|" + (string)gAoEnabledOC + "|" + (string)gAoEnabledLM, NULL_KEY);
 }
 initialize() {
     // state_entry and attach can both arrive for the same rez. A second

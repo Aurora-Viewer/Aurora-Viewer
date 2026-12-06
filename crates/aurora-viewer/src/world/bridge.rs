@@ -48,11 +48,11 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.45";
+const VERSION: &str = "1.47";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
-const PRIVATE_TAGS: [&str; 10] = [
+const PRIVATE_TAGS: [&str; 12] = [
     // The retired IK relay's tags: a bridge made before its removal runs it
     // until `RETIRED_IK_NAME` is deleted from the worn object.
     "<auroraBridgeIK>",
@@ -63,6 +63,8 @@ const PRIVATE_TAGS: [&str; 10] = [
     "<auroraPortal>",
     "<auroraMoveLock>",
     "<auroraAO>",
+    "<auroraAOSync>",
+    "<auroraAOEvent>",
     "<auroraBridgeError>",
     "<auroraBridgeStatus>",
 ];
@@ -388,6 +390,8 @@ pub struct Bridge {
     sequence: u32,
     pending: Option<(Uuid, u32, (bool, bool, Motion, bool, bool))>,
     sent: Option<(bool, bool, Motion, bool, bool)>,
+    /// The AO switches last put in a bridge command, for the log.
+    reported_ao: Option<(bool, bool)>,
     pub motion: Motion,
     last_send: Option<Instant>,
     capture_sent: Option<Instant>,
@@ -1484,6 +1488,14 @@ impl Bridge {
         let request = Uuid::new_v4();
         self.pending = Some((request, self.sequence, mode));
         self.last_send = Some(now);
+        if self.reported_ao != Some((prefs.opencollar_ao, prefs.lockmeister_ao)) {
+            self.reported_ao = Some((prefs.opencollar_ao, prefs.lockmeister_ao));
+            log::info!(
+                "Aurora bridge: AO control OpenCollar={} LockMeister={}",
+                prefs.opencollar_ao,
+                prefs.lockmeister_ao
+            );
+        }
         self.commands.push(NetCommand::Bridge {
             request,
             command: Command {
@@ -1550,7 +1562,22 @@ impl Bridge {
                             consent.receive(world, &chat.message, now);
                             world.poser_consent = consent;
                         }
+                        if let Some(flags) = chat
+                            .message
+                            .strip_prefix("<auroraAOSync>")
+                            .and_then(|text| text.strip_suffix("</auroraAOSync>"))
+                        {
+                            log::info!("Aurora bridge: query AO switches {flags}");
+                        }
+                        if let Some(event) = chat
+                            .message
+                            .strip_prefix("<auroraAOEvent>")
+                            .and_then(|text| text.strip_suffix("</auroraAOEvent>"))
+                        {
+                            log::info!("Aurora bridge: AO control event {event}");
+                        }
                         if let Some(state) = scripted_ao_tag(&chat.message) {
+                            log::info!("Aurora bridge: scripted AO {state:?}");
                             self.scripted_ao = Some(state);
                         }
                         if let Some(boot) = boot_status(&chat.message, self.folder)
