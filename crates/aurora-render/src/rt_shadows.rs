@@ -8198,7 +8198,7 @@ mod tests {
     fn motions(t: &mut BTreeMap<u32, Skeleton>, palettes: &[[[f32; 4]; 4]]) -> Vec<(bool, Motion)> {
         let mut out = Faces::default();
         let written = std::iter::once(0..palettes.len()).collect::<Vec<_>>();
-        choose_rebuilds(palettes, &written, glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+        choose_rebuilds(palettes, &written, glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
         out.groups.iter().map(|g| (g.rebuild, g.motion)).collect()
     }
 
