@@ -6988,8 +6988,10 @@ impl World {
             let in_chat = !muted && (self.notifications.toasts.presence_in_chat || (self.contact_sets.notices_chat && for_set));
             let blocked = self.mutes.is_muted_id(&id);
             // FIRE-2731 (on_avatar_name_cache_notify). Visible difference:
-            // the Legacy Viewer plays it for a blocked resident too, whose
-            // toast and system notice it already skips (#4955)
+            // Firestorm plays it for a blocked resident too, whose
+            // toast and system notice it already skips (#4955). Justified
+            // difference: a resident the user blocked should not make a sound
+            // (noted in TASKS.md)
             if !muted && !blocked {
                 self.ui_sounds
                     .push(if online { UiSound::FriendOnline } else { UiSound::FriendOffline });

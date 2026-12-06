@@ -485,7 +485,7 @@ fn a_muted_friend_keeps_only_the_line_of_an_open_conversation() {
 }
 
 /// The online / offline sound of a blocked resident is not played, like
-/// their toast and system notice (#4955; the Legacy Viewer plays it).
+/// their toast and system notice (#4955; Firestorm plays it, a justified difference).
 #[test]
 fn a_blocked_friend_plays_no_online_sound() {
     let mut w = world();

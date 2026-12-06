@@ -135,7 +135,7 @@ impl ContactSets {
     }
 
     /// `id`'s online / offline alerts are muted (#4955). An Aurora addition:
-    /// the Legacy Viewer has only the global choices and the sets' "Show
+    /// Firestorm has only the global choices and the sets' "Show
     /// notifications". It wins over a set's notifications.
     pub fn notices_muted(&self, id: &Uuid) -> bool {
         self.muted_notices.contains(id)
@@ -156,7 +156,7 @@ impl ContactSets {
 
     /// The muted friends, kept in `globalSettings` as a map of ids (like
     /// `extraAvs`): a key at the top of the file would be read as a set by
-    /// the Legacy Viewer's importFromLLSD.
+    /// Firestorm's importFromLLSD.
     pub(super) fn read_muted_notices(&mut self, value: &Llsd) {
         if let Some(m) = value.as_map() {
             self.muted_notices
@@ -308,7 +308,7 @@ mod tests {
         assert!(cs.notices_muted(&id(1)) && !cs.notices_muted(&id(2)));
         let exported = cs.export();
         assert!(exported["globalSettings"][MUTED_NOTICES].has(&id(1).to_string()));
-        assert!(!exported.has(MUTED_NOTICES), "never a set of its own for the Legacy Viewer");
+        assert!(!exported.has(MUTED_NOTICES), "never a set of its own for Firestorm");
         let mut again = ContactSets::default();
         again.import(&aurora_llsd::from_xml(&aurora_llsd::to_xml(&exported)).expect("valid xml"));
         assert!(again.notices_muted(&id(1)) && !again.notices_muted(&id(2)) && !again.notices_muted(&Uuid::nil()));
