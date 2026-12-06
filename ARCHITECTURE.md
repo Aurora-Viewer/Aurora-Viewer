@@ -3751,7 +3751,11 @@ world panning or attenuation. Triggered sounds retain their world positions.
 World voices also carry an occlusion amount (`AudioEngine::world_occlusion`,
 from `scene/sound_occlusion.rs`): the mixer runs their mono signal through
 two one-pole low-passes and a gain cut that glide to it, with neither
-allocation nor lock in the audio callback.
+allocation nor lock in the audio callback. A muffled sound whose way around
+(a doorway, a roof's edge) is clearer than its straight way is panned from
+the first turn of that way, as far as it is clearer (`scene/sounds/heard.rs`,
+fed by the occlusion's answers, gliding over a quarter of a second); its
+distance gain and Doppler shift stay its own.
 With the 3D sound for headphones (Preferences › Sound, Aurora's own, off),
 `scene/sounds.rs` places a world sound by its distance gain and its direction
 in the camera's frame (`AudioEngine::play_world_binaural` / `world_binaural`)

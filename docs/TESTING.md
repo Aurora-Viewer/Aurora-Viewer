@@ -14472,15 +14472,20 @@ What the inventory must show with these scenarios:
   let the sound through; tinted glass does not.
   The sound also comes over the top or round the end of what is in the
   way (when that edge is within 8 m of where the straight way meets it,
-  for a sound within 16 m; no way around under a hill): the middle one is a little less muffled than a wall
+  for a sound within 16 m; no way around under a hill), and is heard from
+  there as far as that way is clearer than the straight one (the middle one
+  a little from above its wall; a radio in the next room from the open
+  door): the middle one is a little less muffled than a wall
   alone would make it (it comes over the wall), and a sound on a roof is
   heard from the street below over the roof's edge. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
   sound's amount when it changes (`sound occlusion: voice <n> <amount>
-  (<layers> layers, straight <amount>) from <object>`; 0 clear, 0.5 one
-  layer, 1 two or more; `straight` is the straight way's alone, the amount
-  lower when a way around through a doorway or a window, or over an
-  edge, was found),
+  (<layers> layers, straight <amount>, heard <pull> from its way around)
+  from <object>`; 0 clear, 0.5 one layer, 1 two or more; `straight` is the
+  straight way's alone, the amount lower when a way around through a
+  doorway or a window, or over an edge, was found; `heard` how far the
+  sound's direction goes to that way's first turn, 0 from where it is, 1
+  from the doorway or the edge),
   at info level in this scenario (debug otherwise); with `AURORA_PROFILE=1`,
   a `sound occlusion summary` line every ten seconds gives the measures'
   cost on the main thread and in their job. Sounds play without
