@@ -273,6 +273,7 @@ impl State {
 
 /// egui mis-positions further cascading sub-menus when a horizontal one's body
 /// sits inside a [`ScrollArea`] (Wear › Attach to › body part on scene objects).
+/// Inventory menus keep their scroll: only a scene menu uses this.
 fn skip_submenu_scroll(resolved: &Resolved, child: &str) -> bool {
     resolved.get(child).is_some_and(|entries| {
         entries.iter().any(|entry| {
@@ -809,7 +810,7 @@ impl View<'_> {
                     self.query.clear();
                 }
                 let child = children(&entry.id);
-                let scroll_submenu_body = !skip_submenu_scroll(self.resolved, &child);
+                let scroll_submenu_body = !(self.scope.starts_with("scene:") && skip_submenu_scroll(self.resolved, &child));
                 let mut bottom = response.rect.bottom();
                 let inside = !icon
                     && ui
@@ -826,18 +827,20 @@ impl View<'_> {
                             self.scope.starts_with("scene:"),
                             |ui| {
                                 let max_height = (ui.ctx().content_rect().height() - 40.0).min(550.0);
-                                let mut draw = |ui: &mut Ui| {
-                                    self.state.submenus.push(ui.layer_id());
-                                    menu::distinct_surface(ui);
-                                    ui.set_min_width(WIDTH);
-                                    self.zone(ui, &child, depth + 1);
-                                    self.state.regions.push(ui.min_rect().expand(4.0));
-                                };
+                                self.state.submenus.push(ui.layer_id());
+                                menu::distinct_surface(ui);
+                                ui.set_min_width(WIDTH);
                                 if scroll_submenu_body {
-                                    egui::ScrollArea::vertical().max_height(max_height).show(ui, draw);
+                                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                                        self.zone(ui, &child, depth + 1);
+                                    });
                                 } else {
-                                    draw(ui);
+                                    ui.set_max_height(max_height);
+                                    self.zone(ui, &child, depth + 1);
                                 }
+                                // The scroll content's rect is the full list, taller than the
+                                // popup. A click under the popup must not count as inside it.
+                                self.state.regions.push(ui.min_rect().expand(4.0));
                             },
                         );
                     }
