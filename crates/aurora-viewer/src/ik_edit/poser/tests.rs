@@ -2215,7 +2215,7 @@ fn poser_exports_nothing_of_a_captured_animation_through_any_format() {
     assert!(storage::native(rig, &other.authored(rig, Mat4::IDENTITY).unwrap(), "Pose".into(), 4).is_err());
 }
 #[test]
-fn poser_touching_or_mirroring_joints_exports_the_change_and_not_the_captured_rotation() {
+fn poser_touching_or_mirroring_joints_exports_them_as_shown_and_leaves_the_others_at_rest() {
     let (world, mut editor, left, right, played) = captured_animation();
     let rig = world.avatar_lib.rig.clone();
     let frame = Frame::new(&world).unwrap();
@@ -2223,18 +2223,26 @@ fn poser_touching_or_mirroring_joints_exports_the_change_and_not_the_captured_ro
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     Arc::make_mut(&mut session.pose).rotations[left] = played * change;
     let authored = session.authored(&rig, frame.model).unwrap();
-    assert!(near(authored.rotations[left], rig.local_rot[left] * change));
+    assert!(
+        near(authored.rotations[left], played * change),
+        "the edited joint as the poser shows it"
+    );
+    let head = rig.names["mHead"];
+    assert!(near(authored.rotations[head], rig.local_rot[head]), "an untouched joint stays free");
     editor.select(left, &rig, &frame);
     editor.pose_operation(&rig, &frame, controls::Operation::Mirror);
     let session = &editor.poser.sessions[&world.agent_id];
     assert!(session.edited(right), "the right arm shows the mirrored pose");
     let authored = session.authored(&rig, frame.model).unwrap();
-    let mirrored = data::mirrored(&rig, rig.local_rot[left] * change, left, right);
-    assert!(near(authored.rotations[right], mirrored), "the mirror carries the change only");
+    assert!(
+        near(authored.rotations[right], session.pose.rotations[right]),
+        "the mirror exports as shown"
+    );
     editor.pose_operation(&rig, &frame, controls::Operation::Flip);
-    let authored = editor.poser.sessions[&world.agent_id].authored(&rig, frame.model).unwrap();
-    assert!(near(authored.rotations[rig.names["mHead"]], rig.local_rot[rig.names["mHead"]]));
-    assert!(near(authored.rotations[left], rig.local_rot[left] * change));
+    let session = &editor.poser.sessions[&world.agent_id];
+    let authored = session.authored(&rig, frame.model).unwrap();
+    assert!(near(authored.rotations[head], rig.local_rot[head]));
+    assert!(near(authored.rotations[left], session.pose.rotations[left]));
     editor.poser.preset = 1;
     editor.hand_preset(&rig, Some(true));
     let session = &editor.poser.sessions[&world.agent_id];
@@ -2244,6 +2252,32 @@ fn poser_touching_or_mirroring_joints_exports_the_change_and_not_the_captured_ro
         near(authored.rotations[finger], session.pose.rotations[finger]),
         "a preset is the user's"
     );
+}
+/// #5275: a joint edited on a captured animation uploaded and saved as .bvh
+/// without its captured rotation, so neither matched the pose on screen.
+#[test]
+fn poser_upload_and_bvh_of_a_joint_edited_on_a_captured_animation_match_the_screen() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let shown = played * Quat::from_euler(EulerRot::XYZ, 0.3, -0.5, 0.25);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    Arc::make_mut(&mut session.pose).rotations[left] = shown;
+    let authored = session.authored(&rig, frame.model).unwrap();
+    let upload = storage::native(&rig, &authored, "Pose".into(), 4).unwrap();
+    let elbow = upload.animation.joints.iter().find(|j| j.joint_name == "mElbowLeft").unwrap();
+    assert!(
+        elbow.rot_keys.iter().all(|key| near(key.rotation, shown)),
+        "the upload keys what the poser shows"
+    );
+    assert!(
+        upload.animation.joints.iter().all(|j| j.joint_name != "mHead"),
+        "the untouched captured joint is left to attachments"
+    );
+    let bvh = bvh::encode(&rig, &authored, false).unwrap();
+    let imported = aurora_assets::import_animation::parse_bvh(bvh.as_bytes(), world.avatar_lib.skeleton.as_ref().unwrap()).unwrap();
+    let elbow = imported.animation.joints.iter().find(|j| j.joint_name == "mElbowLeft").unwrap();
+    assert!(near(elbow.rot_keys[0].rotation, shown), "the .bvh reads back as shown");
 }
 #[test]
 fn poser_t_pose_makes_the_whole_pose_the_users_until_undo_or_reset() {

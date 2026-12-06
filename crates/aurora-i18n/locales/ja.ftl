@@ -14378,6 +14378,7 @@ poser-import-legacy-title = レガシービューアまたはAlchemyのポーズ
 poser-legacy-invalid = このファイルはレガシービューアまたはAlchemyのポーズではありません。
 poser-imported = ライブラリに追加したポーズ：{ $added }。すでにあるため残したポーズ：{ $kept }。読み込めないファイル：{ $unreadable }。
 poser-saved-to = ポーズを{ $path }に保存しました。
+poser-saved-with-bvh = ポーズを{ $path }に、.bvhを{ $bvh }に保存しました。
 poser-save-as = 別名で保存…
 poser-pose-filter = Auroraのポーズ
 poser-format-limits = ローカルのポーズ形式はスケールとコリジョンボリュームを保持します。ネイティブアニメーションとＢＶＨにはスケールのトラックが含まれず、BVHは衝突ボリュームも含みません。アップロードでは常に通常のプレビューと料金の確認が表示されます。
