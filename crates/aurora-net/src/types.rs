@@ -1535,6 +1535,8 @@ pub enum NetEvent {
         /// Session-owned lifetime of the inventory capability used by this read.
         read_scope: Option<std::sync::Weak<()>>,
     },
+    /// Foreground folder reads left unsent after their capability expired.
+    InventoryFetchDeferred(Vec<Uuid>),
     InventoryFetchFailed {
         folders: Vec<Uuid>,
         /// The server refuses these folders even alone: over its reply limit.
