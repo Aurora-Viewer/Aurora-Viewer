@@ -679,7 +679,8 @@ impl GroupCreateUi {
                     }
                     self.texture.drop_target(ui, pic.rect, false, enabled);
                     ui.add_enabled_ui(enabled, |ui| {
-                        ui.add(
+                        crate::ui::widgets::text_edit(
+                            ui,
                             egui::TextEdit::multiline(&mut self.draft.info.charter)
                                 .hint_text(aurora_i18n::tr!("ui-group-create-charter-hint"))
                                 .desired_rows(6)

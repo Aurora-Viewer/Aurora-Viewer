@@ -390,13 +390,13 @@ impl ReportAbuseUi {
                     .color(p.muted),
             );
         });
-        if ui
-            .add(
-                egui::TextEdit::multiline(&mut self.form.details)
-                    .desired_width(width)
-                    .desired_rows(4),
-            )
-            .changed()
+        if crate::ui::widgets::text_edit(
+            ui,
+            egui::TextEdit::multiline(&mut self.form.details)
+                .desired_width(width)
+                .desired_rows(4),
+        )
+        .changed()
         {
             rules::clamp_chars(&mut self.form.details, rules::DETAILS_MAX_CHARS);
         }
