@@ -5283,6 +5283,27 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     }
     let edge = range > apart || lone || bent > 0.06 + 0.2 * range;
     let side = select(apart, min(apart, 0.5 * range), range > 0.15);
+    // a triangle that cannot lie on what is under it is left out whole: one
+    // over a blanket's folds and a pillow, cut pixel by pixel, left shards
+    // of it hung in the air over them. Its middle and the middles of its
+    // sides against the surface there, lower than all its corners' (one
+    // across a stair's step meets one or the other: its snow fills the
+    // step) (by its corners' own surfaces; the
+    // upper's at an edge, where what is lower is the other side of the edge
+    // and the snow is cut there pixel by pixel, unless it is a third
+    // surface between the two)
+    if (!edge || layer == 1u) {
+        let tol = 0.06 + 0.25 * reach_t;
+        for (var k = 0u; k < 4u; k++) {
+            var w = vec3<f32>(1.0 / 3.0);
+            if (k < 3u) { w = vec3<f32>(0.5); w[k] = 0.0; }
+            var plane = 0.0;
+            for (var c = 0u; c < 3u; c++) { plane += w[c] * select(snow_base_own(b[c]), hi_ref, edge); }
+            let p = w.x * at[0] + w.y * at[1] + w.z * at[2];
+            let f = snow_floor_at(p);
+            if (f.y > 0.5 && plane - f.x > tol && select((f.x < lo_ref - tol), (f.x > lo_ref + tol), edge)) { return out; }
+        }
+    }
     // and in under an upper surface, the lower one's snow, sloping down to
     // what it lies on: a wall hides it, under a roof it is the snow's end (a
     // sheet cut off at a cell's edge hung in the air there)
