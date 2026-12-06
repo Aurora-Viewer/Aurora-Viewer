@@ -500,16 +500,16 @@ mod tests {
         assert_eq!(s, Software::NoGpu { asked: None });
         assert!(s.log_line().contains("no GPU visible to Vulkan"));
         // the card saved in Preferences is named
-        let p = plan(&list, &Wanted::parse("NVIDIA GeForce GTX 1660 SUPER"));
+        let p = plan(&list, &Wanted::parse("NVIDIA GeForce GTX 1660"));
         assert_eq!(p.reason, Reason::WantedNotFound);
-        let s = software(&list, &p, 0, &[], " NVIDIA GeForce GTX 1660 SUPER ").unwrap();
+        let s = software(&list, &p, 0, &[], " NVIDIA GeForce GTX 1660 ").unwrap();
         assert_eq!(
             s,
             Software::NoGpu {
-                asked: Some("NVIDIA GeForce GTX 1660 SUPER".into())
+                asked: Some("NVIDIA GeForce GTX 1660".into())
             }
         );
-        assert!(s.log_line().contains("\"NVIDIA GeForce GTX 1660 SUPER\" asked for"));
+        assert!(s.log_line().contains("\"NVIDIA GeForce GTX 1660\" asked for"));
     }
 
     #[test]

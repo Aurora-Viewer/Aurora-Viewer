@@ -57,7 +57,7 @@ pub(crate) fn demo(case: &str) -> Option<Software> {
         },
         "cannot-present" => Software::CannotPresent("NVIDIA GeForce RTX 3060".into()),
         "gone" => Software::NoGpu {
-            asked: Some("NVIDIA GeForce GTX 1660 SUPER".into()),
+            asked: Some("NVIDIA GeForce GTX 1660".into()),
         },
         "none" => Software::NoGpu { asked: None },
         "chosen" => Software::Chosen,
@@ -122,9 +122,9 @@ mod tests {
             )
         );
         let gone = Software::NoGpu {
-            asked: Some("NVIDIA GeForce GTX 1660 SUPER".into()),
+            asked: Some("NVIDIA GeForce GTX 1660".into()),
         };
-        assert!(text(&gone).contains("GTX 1660 SUPER"));
+        assert!(text(&gone).contains("GTX 1660"));
         assert!(text(&Software::CannotPresent("NVIDIA GeForce RTX 3060".into())).contains("RTX 3060"));
         for s in [gone, Software::NoGpu { asked: None }, Software::Chosen] {
             assert!(!text(&s).is_empty());

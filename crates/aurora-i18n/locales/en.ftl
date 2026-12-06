@@ -2881,7 +2881,7 @@ app-gpu-stall-software =
 
     Keep waiting? Yes keeps waiting; No closes Aurora (you are logged out properly).
 app-gpu-software-title = The processor is drawing the viewer, not a graphics card
-app-gpu-software-failed = { $gpu } could not be opened, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. The card or its driver lacks something Aurora needs (the reason is below); a newer driver may help.
+app-gpu-software-failed = { $gpu } could not be opened, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. The reason is below: a newer graphics driver may help, unless the card is too old for Aurora.
 app-gpu-software-cannot-present = { $gpu } cannot draw the viewer's window, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. Plug the monitor into that card's outputs, not the motherboard's.
 app-gpu-software-no-gpu = Vulkan shows no graphics card, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. The graphics card's driver may be missing or not loaded: install it again, then restart the computer.
 app-gpu-software-asked-gone = { $gpu }, chosen in Preferences, is not found, and Vulkan shows no graphics card, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. Its driver may be missing or not loaded: install it again, then restart the computer.

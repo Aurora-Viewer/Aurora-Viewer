@@ -174,11 +174,12 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("GPU", gpu.clone()));
     }
     let notice = gpu_notice_in(&head);
-    if let Some(notice) = notice {
-        rows.push(("GPU notice", label(notice, 160)));
-    }
-    // no GPU drew: the CPU did, and a busy scene takes it seconds (#3740)
+    // no GPU drew: the CPU did, and a busy scene takes it seconds (#3740);
+    // its line names the card and the error, longer than the other notices
     let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
+    if let Some(notice) = notice {
+        rows.push(("GPU notice", label(notice, if software { 320 } else { 160 })));
+    }
     if let Some(descriptors) = logged(&head, "] GPU descriptors: ") {
         rows.push(("GPU descriptors", label(descriptors, 160)));
     }
@@ -1610,7 +1611,7 @@ mod tests {
         std::fs::write(
             dir.join("session.log"),
             format!(
-                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: no descriptor indexing\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: no descriptor indexing\n"
+                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n"
             ),
         )
         .unwrap();
@@ -1618,7 +1619,7 @@ mod tests {
         let body = build_at(&record, &dir, None).body;
         for expected in [
             "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
-            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened no descriptor indexing |",
+            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened device request failed the GPU driver lacks descriptor indexing (texture binding arrays) |",
             "| GPU not responding | noticed after 9 s, the window still answering; the CPU draws the frames (software renderer), no GPU hung |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
