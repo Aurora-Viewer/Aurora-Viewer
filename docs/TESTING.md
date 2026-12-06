@@ -5971,7 +5971,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
-| `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin |
+| `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
@@ -6672,7 +6672,7 @@ both open states and the selection count. Capture at frame 620.
   - `up`: the view is level, the mirror under the screen. The pillar's own
     colour must be the one of `1`: its indirect light comes from the
     mirror and the plate, which the view shows in `1` and not here.
-- **`AURORA_DEMO_THIN_SHADOWS=1|turn|slit`** (`demo_thin_shadows.rs`): 7 m
+- **`AURORA_DEMO_THIN_SHADOWS=1|turn|slit|shade|bars[,turn]`** (`demo_thin_shadows.rs`): 7 m
   ahead of the start view, a pale slab of 9 × 12 m level whatever the
   terrain, with dark parts over it: four rods 12 cm up, 2, 4, 8 and 16 mm
   thick (sharp shadows, the thinnest well under a pixel), four rods 80 cm
@@ -6707,6 +6707,18 @@ both open states and the selection count. Capture at frame 620.
   ones, a little grainy there; before, no line at all. (Bright dots with
   gaps between them, or a line with a part missing, is the history given
   up between the rays that meet the line: rt_lights.wgsl `SHARP_DOUBT`.)
+
+  `shade` replaces the rods with a roof of slats 3 m over the slab and
+  2 m past its edges, 4 mm apart every 5 cm across the view: with
+  `AURORA_DEMO_SUN="207,60"` about a sixteenth of the sun passes, in lines
+  of faint light a centimetre wide at Preferences' softness of 0.2 (sharp
+  shadows far down the slab) and as an even shade with
+  `AURORA_RT_SUN_SOFTNESS=1`. It is the view in which the most pixels ask
+  for the sun's further rays (rt_lights.wgsl `sun_more_count`), a sixth of
+  them: measure what those rays cost there, with `AURORA_RT_SUN_MORE`.
+  `bars` leaves a gap every half metre: bars of faint light with full
+  shade between them, so the pixels that ask lie in stripes. The view is
+  `1`'s, still; `shade,turn` and `bars,turn` turn it as `turn` does.
 
   The shadow of something that moves is left out of all this: check it
   with `AURORA_DEMO_RT_WALK=1`, `AURORA_DEMO_POS="80,100"` and
@@ -14699,6 +14711,7 @@ What the inventory must show with these scenarios:
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
 | `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
+| `AURORA_RT_SUN_MORE=<0 to 3072>` | The further rays the traced sun may send a frame at sharp shadows' edges, for each 1024 pixels of the view, in place of the ray tracing quality's (to measure them) |
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
 | `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
@@ -15450,7 +15463,17 @@ What the inventory must show with these scenarios:
   before them. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
   for the launch without writing the shared settings (types.rs
   `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
-  wide soft shadows). **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
+  wide soft shadows). **`AURORA_RT_SUN_MORE=<0 to 3072>`** sets how many
+  further rays the traced sun may send a frame at sharp shadows' edges,
+  for each 1024 pixels of the view (rt_shadows.rs `sun_more_budget`,
+  rt_lights.wgsl `sun_more_count`), in place of the ray tracing quality's
+  64 (High), 32 (Medium) or 16 (Low): `0` sends none, `3072` gives every
+  pixel that asks its three, as many as ask. Measure them with
+  `AURORA_PROFILE=1` (the `rt lights:` line's `reuse`) and
+  `AURORA_RT_NOISE=1` (the sun's dots on a young history) in
+  `AURORA_DEMO_THIN_SHADOWS=shade,turn`, where a sixth of the view asks,
+  and in `bars,turn`, `turn` and `slit`, where few pixels do and the
+  quality's count leaves each its three. **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
   traced indirect light's quality for the launch (types.rs
   `GI_QUALITIES`): `high` traces one pixel of each 2 x 2 and updates 2,048
   probes a frame; `medium` one of each 3 x 3 and 1,024 probes; `low` one
