@@ -1340,6 +1340,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L${ $cost }
 import-quick-free-full-size = Upload free images at 2048 × 2048 without asking
 import-quick-free-full-size-help = "Import textures" and "Import materials" then ask 1024 or 2048 only when the upload costs L$.
+import-quick-preview = Show an image preview before "Import textures" uploads
+import-quick-preview-help = Each pick opens its pictures, names, descriptions and upload size, then Upload or Cancel, even when the upload is free. Off: free images go up at once and paid ones ask only their price.
+import-quick-preview-position = Image { $index } of { $count }
+import-quick-preview-upload = { $count ->
+    [one] Upload (L${ $cost })
+   *[other] Upload { $count } images (L${ $cost })
+}
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = This region does not provide the required upload service.
 import-rejected = The server refused the import. Your draft is preserved.
@@ -9385,6 +9392,8 @@ ui-worldmap-moderate-events = Moderate events
 ui-worldmap-adult-events = Adult events
 ui-worldmap-grid-coordinates = Grid coordinates
 ui-worldmap-double-click-teleport = Double-click to teleport
+ui-worldmap-keep-place-on-teleport = Keep the place after a teleport
+ui-worldmap-keep-place-on-teleport-help = After a teleport, the map keeps showing the place it showed instead of moving to your new position.
 ui-worldmap-zoom-in = Zoom in
 ui-worldmap-zoom-out = Zoom out
 ui-worldmap-hide-card = Hide (the marker stays)
@@ -10849,6 +10858,8 @@ script-preferences-include-path = Include directory
 script-preferences-choose-directory = Choose the folder…
 script-preferences-owner-say = Route llOwnerSay to script debug
 script-preferences-recompile = Allow recompilation without source changes
+script-recompile = Recompile
+script-recompile-hint = Compile the script again, even without changes
 script-preferences-external = External editor command
 script-preferences-external-hint = Use %s for the file; quote paths that contain spaces.
 script-preferences-websocket = Enable WebSocket sync
@@ -10884,6 +10895,7 @@ script-color-preprocessor = Preprocessor
 script-color-variable = Variables
 
 script-preproc-processing = Preprocessing script…
+script-error-in-include = (in { $file }, line { $line })
 script-preproc-failed = Preprocessing failed. Your source is preserved.
 script-preproc-expression = Invalid integer expression in a preprocessor condition.
 script-preproc-macro = Invalid macro definition or arguments.

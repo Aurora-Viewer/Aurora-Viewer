@@ -1340,6 +1340,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · { $cost } L$
 import-quick-free-full-size = Envoyer les images gratuites en 2048 × 2048 sans demander
 import-quick-free-full-size-help = « Importer des textures » et « Importer des matériaux » ne demandent alors 1024 ou 2048 que si l’envoi coûte des L$.
+import-quick-preview = Afficher un aperçu avant chaque envoi d’« Importer des textures »
+import-quick-preview-help = Chaque sélection ouvre ses images, noms, descriptions et taille d’envoi, puis Importer ou Annuler, même quand l’envoi est gratuit. Désactivé : les images gratuites partent aussitôt et les payantes ne demandent que leur prix.
+import-quick-preview-position = Image { $index } sur { $count }
+import-quick-preview-upload = { $count ->
+    [one] Importer ({ $cost } L$)
+   *[other] Importer { $count } images ({ $cost } L$)
+}
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.
@@ -9396,6 +9403,8 @@ ui-worldmap-moderate-events = Événements modérés
 ui-worldmap-adult-events = Événements adultes
 ui-worldmap-grid-coordinates = Coordonnées de la grille
 ui-worldmap-double-click-teleport = Double-clic pour se téléporter
+ui-worldmap-keep-place-on-teleport = Garder le lieu après une téléportation
+ui-worldmap-keep-place-on-teleport-help = Après une téléportation, la carte reste sur le lieu affiché au lieu de se placer sur votre nouvelle position.
 ui-worldmap-zoom-in = Zoom avant
 ui-worldmap-zoom-out = Zoom arrière
 ui-worldmap-hide-card = Masquer (le repère reste)
@@ -10848,6 +10857,8 @@ script-preferences-include-path = Dossier des inclusions
 script-preferences-choose-directory = Choisir le dossier…
 script-preferences-owner-say = Diriger llOwnerSay vers le débogage des scripts
 script-preferences-recompile = Autoriser la recompilation sans modifier la source
+script-recompile = Recompiler
+script-recompile-hint = Compiler à nouveau le script, même sans modification
 script-preferences-external = Commande de l’éditeur externe
 script-preferences-external-hint = Utilisez %s pour le fichier ; les chemins avec des espaces doivent être entre guillemets.
 script-preferences-websocket = Activer la synchronisation WebSocket
@@ -10883,6 +10894,7 @@ script-color-preprocessor = Préprocesseur
 script-color-variable = Variables
 
 script-preproc-processing = Prétraitement du script…
+script-error-in-include = (dans { $file }, ligne { $line })
 script-preproc-failed = Le prétraitement a échoué. La source est conservée.
 script-preproc-expression = Expression entière invalide dans une condition du préprocesseur.
 script-preproc-macro = Définition ou arguments de macro invalides.
