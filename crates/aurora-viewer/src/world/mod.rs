@@ -2216,12 +2216,19 @@ impl World {
         self.inventory.expire_given_up(std::time::Instant::now());
         let commands = self.inventory_background.pump(&mut self.inventory, self.agent_id);
         self.inventory.set_background_idle(self.inventory_background.is_idle());
+        self.inventory.walk_busy = !self.inventory_background.is_idle();
         commands
     }
 
     /// The background inventory walk's state (Dev Toolbox N4).
     pub fn inventory_loading_report(&self) -> String {
         self.inventory_background.report(&self.inventory, std::time::Instant::now())
+    }
+
+    /// Read these folders with all they hold through the background walk
+    /// (Auto-sort's layout to share), in its batches and at its pace.
+    pub fn fetch_inventory_subtrees(&mut self, folders: &[Uuid]) {
+        self.inventory_background.fetch_subtrees(&self.inventory, folders);
     }
 
     /// Persist the fetched inventory (next login skips unchanged folders).
