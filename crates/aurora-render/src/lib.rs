@@ -127,11 +127,14 @@ mod rlva;
 mod rt_flags_tests;
 mod rt_gi_counts;
 mod rt_gi_probes;
+mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
+mod setup_work;
+pub mod shader_prune;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
@@ -1113,6 +1116,7 @@ var<private> frame:FogFrame;
 {}
 {}
 {}
+{}
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     frame.camera_pos=vec4<f32>(0.0,0.0,-2.0,0.0);
@@ -1160,6 +1164,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     result[id.x*2u+1u]=vec4<f32>(fog.color,water_dielectric(sin(angles[min(id.x,6u)]*0.01745329252)));
 }}
 "#,
+            crate::blend_tests::frame_accessors(common, &["frame_water_air"]),
             &function[..end],
             &common[common.find("fn water_fogs_source(").unwrap()..common.find("// Density of that fog").unwrap()],
             dielectric
@@ -1471,18 +1476,37 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
     }
 
-    /// The variants compiled while the soft shadows are off (`SOFT_PATH`
-    /// false in common.wgsl) are valid too.
+    /// The variants compiled without an optional path (`SOFT_PATH`,
+    /// `TRACE_PATH` or `SHADOW_PATH` false in common.wgsl: the soft shadows,
+    /// the ray tracing or the sun's shadows off) are valid too, each alone
+    /// and all together.
     #[test]
-    fn scene_and_ssr_shaders_without_the_soft_path_are_valid() {
-        let common = crate::renderer::common_shader_for(false);
-        validate(&format!(
-            "{}\n{}\n{}",
-            common,
-            include_str!("shaders/object.wgsl"),
-            include_str!("shaders/env.wgsl")
-        ));
-        validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
+    fn scene_and_ssr_shaders_without_the_optional_paths_are_valid() {
+        use crate::renderer::ShaderPaths;
+        for paths in [
+            ShaderPaths {
+                soft: false,
+                ..ShaderPaths::ALL
+            },
+            ShaderPaths {
+                traced: false,
+                ..ShaderPaths::ALL
+            },
+            ShaderPaths {
+                shadows: false,
+                ..ShaderPaths::ALL
+            },
+            ShaderPaths::NONE,
+        ] {
+            let common = crate::renderer::common_shader_for(paths);
+            validate(&format!(
+                "{}\n{}\n{}",
+                common,
+                include_str!("shaders/object.wgsl"),
+                include_str!("shaders/env.wgsl")
+            ));
+            validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
+        }
     }
 
     #[test]

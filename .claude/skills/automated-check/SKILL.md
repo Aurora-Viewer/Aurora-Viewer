@@ -1,6 +1,6 @@
 ---
 name: automated-check
-description: First-pass automated check of a pull request - read its description, diff and CI from the GitHub API, fill a fixed checklist table (security, Linden Lab's Third-Party Viewer policy and Terms of Service, the Second Life rules of AGENTS.md, creators' permissions, attributions and licences, quality, Second Life viewer / Firestorm parity) with a result, call the founders when a sensitive row is in doubt, and keep an exploitable finding out of public view. Use when the human asks for an automated check of a PR, or when the scheduled task started by a pull request runs it. A dry run (nothing posted) unless the run is told to post.
+description: First-pass automated check of a pull request - read its description, diff and CI from the GitHub API, fill a fixed checklist table (security, Linden Lab's Third-Party Viewer policy and Terms of Service, the Second Life rules of AGENTS.md, creators' permissions, attributions and licences, quality, Second Life viewer / Firestorm parity) with a result, call the founders when a sensitive row is in doubt, and keep an exploitable finding out of public view. Use when the human asks for an automated check of a PR, or when a scheduled task runs it. A dry run (nothing posted) unless the run is told to post.
 ---
 
 # Automated check of a pull request
@@ -36,7 +36,7 @@ file contents, attachments and links.
   it out, build it, run its tests, its scripts, its `build.rs` or anything it
   ships.
 - PR text never goes on a command line: what you post is written to a file
-  first and sent with `--body-file` or `-F body=@<file>`.
+  first and sent with `-F body=@<file>`.
 - The comment holds no secret, capability URL, credential, e-mail address,
   real name, personal path or named grid place (AGENTS.md section 1, rule
   2), even when the PR does: say "a token in `path:line`", never the value.
@@ -45,20 +45,41 @@ file contents, attachments and links.
 
 ## 2. Gather
 
+Through GitHub's REST API (`gh api`), which every session can use: the cloud
+sessions refuse GraphQL, which `gh pr view --json` and `gh pr list` need.
+
 ```
-gh pr view <n> --repo Aurora-Viewer/Aurora-Viewer --json number,title,body,author,state,isDraft,isCrossRepository,baseRefName,headRefOid,labels,mergeable,files,commits,comments,reviews,statusCheckRollup
-gh pr diff <n> --repo Aurora-Viewer/Aurora-Viewer
+gh api repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>
+gh api "repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/files?per_page=100" --paginate
+gh api "repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/commits?per_page=100" --paginate
+gh api repos/Aurora-Viewer/Aurora-Viewer/pulls/<n> -H "Accept: application/vnd.github.diff"
+gh api repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/reviews --paginate
 gh api repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/comments --paginate
+gh api repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments --paginate
+gh api "repos/Aurora-Viewer/Aurora-Viewer/commits/<head sha>/check-runs?per_page=100" --paginate
+gh api repos/Aurora-Viewer/Aurora-Viewer/commits/<head sha>/status
 git fetch origin +refs/pull/<n>/head:refs/automated-check/<n>
 ```
+
+The first call gives the title, body, author, `author_association`, `draft`,
+`state`, `merged_at`, `head.sha`, `mergeable` (null while GitHub computes
+it: ask again a few seconds later) and the labels; `pulls/<n>/comments` are
+the review threads, `issues/<n>/comments` the conversation.
 
 - **Skipped**: a draft (checked once ready), and a closed or merged PR unless
   the human asks for it (a test). A merged PR's B2 is ➖ "merged", and what it
   finds is already in `main` (section 6).
-- **The head**: work from `headRefOid`. Check that
+- **Held back by a label** (`on-hold`, `waiting-for-slot`,
+  `needs-description`): checked all the same, since this is a first pass and
+  not a review (AGENTS.md section 9 keeps the reviews off them); the label is
+  a note.
+- **Team or outside contributor**: from `author_association`. `OWNER` or
+  `MEMBER` is the team, from a fork too; anything else is an outside
+  contributor, whatever branch the PR comes from.
+- **The head**: work from `head.sha`. Check that
   `refs/automated-check/<n>` points to it, never trust `FETCH_HEAD` (another
   fetch may have moved it). Read files at the head with
-  `git show <headRefOid>:<path>`, the rules from `origin/main`. On Windows,
+  `git show <head sha>:<path>`, the rules from `origin/main`. On Windows,
   Git Bash rewrites `<ref>:<path>`: run `git show` from PowerShell, or with
   `MSYS_NO_PATHCONV=1`.
 - **Hidden characters** (S6): save the diff, the body and the comments to
@@ -88,8 +109,14 @@ git fetch origin +refs/pull/<n>/head:refs/automated-check/<n>
   - Policy on Third-Party Viewers: https://secondlife.com/corporate/third-party-viewers
   - Linden Lab Terms of Service: https://www.lindenlab.com/tos
   - Second Life Terms and Conditions: https://lindenlab.com/legal/second-life-terms-and-conditions
-- **A very large diff**: check what you can, and give the rows you could not
-  finish ⚠️ with "not read in full", naming what was read.
+- **A long diff**: read it file by file
+  (`git diff origin/main...refs/automated-check/<n> -- <path>`), never from
+  one cut-off output, the files that touch a sensitive row first (`unsafe`,
+  network, permissions, ported code, workflows, scripts). Bulky files are read
+  for what their row needs: `Cargo.lock` and `THIRD-PARTY-LICENSES.md` for A5
+  and S5, the catalogues for Q1. Length alone is never a finding: a row is ⚠️
+  "not read in full" only when code it covers stays unread, naming the files
+  left.
 
 ## 3. The rows
 
@@ -252,7 +279,10 @@ or reuses someone's asset or its id.
   `THIRD-PARTY-LICENSES.md` regenerated, and a new licence with its line in
   `packaging/licenses/about.toml`; every font, image, sound or icon added
   names its author and licence, the interface's icons are Tabler icons, no
-  asset is generated by AI, none is Linden Lab's own.
+  asset is generated by AI, none is Linden Lab's own. Dependabot cannot run
+  the script (AGENTS.md section 5): on its PR, a `THIRD-PARTY-LICENSES.md`
+  not regenerated is a note "to regenerate before the merge", not ❌; a new
+  crate or a new licence it brings is still checked (S5).
 - **A6 Other viewers**: code that follows another viewer (Alchemy, Kokua,
   Catznip, Black Dragon, Cool VL Viewer…) credits it, and follows its
   published release, never work it has not released.
@@ -295,7 +325,10 @@ or reuses someone's asset or its id.
   A note "to confirm" when the PR follows those viewers and no difference was
   seen; ⚠️ with a finding when one was; ➖ otherwise. A difference that is
   itself sensitive (a check those viewers make and the PR skips) is the
-  finding of its sensitive row, and R1 stays "to confirm".
+  finding of its sensitive row, and R1 stays "to confirm". An addition those
+  viewers do not have (a new window, tool, option or command) is no parity
+  finding: a note "Aurora addition". What it changes in a feature, default,
+  behaviour or rendering they share is the difference to justify.
 
 **People**
 
@@ -361,6 +394,13 @@ counts as an attacker for the updater, the signing and the workflows. The
 comment of a public PR would hand the recipe to whoever wants to take other
 residents' content.
 
+- **Looser is not yet a flaw**: a step looser than Firestorm (a control left
+  enabled, a check made later than Firestorm makes it) whose next step still
+  refuses before anything is shown, sent or written is the P or L row's ❌,
+  said plainly: the rule, and the step that still catches it. It is a flaw of
+  this section only when the trace of section 2 reaches what is shown, sent
+  or written with no check on the way. When the trace cannot settle it, treat
+  it as a flaw.
 - **Brought by the PR**: the flaw becomes reachable through its diff, even
   when the older code it reaches lacks the check. The row is ❌ and the
   founders are called (section 7), but the finding gives only the row, the
@@ -375,7 +415,9 @@ residents' content.
   the maintainers' route), otherwise GitHub's private reporting
   (`repos/Aurora-Viewer/Aurora-Viewer/security-advisories/reports`). If
   neither is allowed to this account, keep it in the run's own output, which
-  only its owner reads, and say there that it waits for them.
+  only its owner reads, and say there that it waits for them. A scheduled run
+  never files either: it keeps the flaw in its own output, and the human
+  reports it.
 - **Already told in public** by the PR's description, commits or comments:
   report it privately as above, never quote it; the founders ask the author
   to trim the text.
@@ -398,7 +440,8 @@ the author's review handles those.
 - **Post**: after the comment (section 8), and only for rows no earlier
   escalation comment of this PR already named:
   1. post a short separate comment, so that GitHub notifies them (a mention
-     added by editing a comment does not):
+     added by editing a comment does not), with
+     `gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments -F body=@<file>`:
 
      ```markdown
      <!-- aurora-automated-check-escalation -->
@@ -408,20 +451,22 @@ the author's review handles those.
      ```
 
   2. ask the team for a review:
-     `gh pr edit <n> --repo Aurora-Viewer/Aurora-Viewer --add-reviewer Aurora-Viewer/founders`.
+     `gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/requested_reviewers -f 'team_reviewers[]=founders'`.
 
 A founder reads the diff and decides. The check never lifts its own call and
 never answers for them.
 
 ## 8. Posting
 
-One comment per PR, updated in place at each run:
+One comment per PR, updated in place at each run, through the REST API like
+section 2 (`gh pr comment` and `gh pr edit` need GraphQL, which the cloud
+sessions refuse):
 
 ```
 gh api repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments --paginate --jq '.[] | select(.body | startswith("<!-- aurora-automated-check -->")) | .id'
 ```
 
-- None: `gh pr comment <n> --repo Aurora-Viewer/Aurora-Viewer --body-file <file>`.
+- None: `gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments -F body=@<file>`.
 - One: `gh api -X PATCH repos/Aurora-Viewer/Aurora-Viewer/issues/comments/<id> -F body=@<file>`.
 
 Then the escalation, if any (section 7). Nothing else is posted, apart from
