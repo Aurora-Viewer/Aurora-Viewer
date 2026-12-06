@@ -104,7 +104,12 @@ pub fn save(job: Job, progress: &AtomicU32) -> Result<Saved, String> {
     let rgb: Vec<u8> = if alpha && format == FileFormat::Png {
         rgba
     } else {
-        rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+        // Pre-allocate exact RGB capacity so 4K/8K photos avoid repeated multi-MB reallocations.
+        let mut out = Vec::with_capacity((width as usize) * (height as usize) * 3);
+        for p in rgba.as_chunks::<4>().0 {
+            out.extend_from_slice(&[p[0], p[1], p[2]]);
+        }
+        out
     };
     set(progress, 0.1);
     if let Some(folder) = path.parent() {

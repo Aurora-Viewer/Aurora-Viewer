@@ -25,6 +25,20 @@ const FAILED: u8 = 2;
 /// Readback buffers kept for the next frames of a film.
 const POOL: usize = 4;
 
+/// Optional GPU-side crop and downscale for a live film frame.
+///
+/// When present, the renderer crops `crop` (`[x, y, width, height]` in source
+/// pixels) and, if `output != (crop[2], crop[3])`, bilinearly scales it on the
+/// GPU into `output` (`(width, height)`) before reading back to CPU memory.
+/// This dramatically reduces PCIe readback bandwidth on 4K/8K viewports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilmTarget {
+    /// Source rectangle `[x, y, width, height]` in pixels.
+    pub crop: [u32; 4],
+    /// Output dimensions `(width, height)` in pixels.
+    pub output: (u32, u32),
+}
+
 /// What a film asks of the renderer for one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilmRequest {
@@ -40,6 +54,8 @@ pub struct FilmRequest {
     /// stays open (shutter.rs): this one's place among them. Only the last
     /// is read back and answered, with their average.
     pub shutter: Option<Shutter>,
+    /// Optional GPU-side crop and downscale for live capture.
+    pub target: Option<FilmTarget>,
 }
 
 /// A sub-frame of an offline film frame (shutter.rs).
@@ -96,25 +112,312 @@ impl Layout {
 
 /// The RGBA8 pixels of a mapped readback, without its rows' padding (the
 /// same reading as `Backend::read_capture`).
+///
+/// Copies rows contiguously out of mapped GPU memory first (avoiding slow
+/// per-pixel reads from write-combined memory on 4K/8K captures), then runs
+/// an in-place, auto-vectorisable BGRA/alpha pass in cached RAM only if needed.
 pub(crate) fn decode(view: &[u8], layout: Layout) -> Option<Vec<u8>> {
     let (w, h, row) = (layout.width as usize, layout.height as usize, layout.row as usize);
-    if view.len() < row * h.saturating_sub(1) + w * 4 {
+    let row_bytes = w.checked_mul(4)?;
+    let total = row_bytes.checked_mul(h)?;
+    if h > 0 && view.len() < row * (h - 1) + row_bytes {
         return None;
     }
-    let opaque = if layout.cutout { 0 } else { 255 };
-    let mut out = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        let line = &view[y * row..y * row + w * 4];
-        for px in line.as_chunks::<4>().0 {
-            let a = px[3] | opaque;
-            if layout.bgra {
-                out.extend_from_slice(&[px[2], px[1], px[0], a]);
-            } else {
-                out.extend_from_slice(&[px[0], px[1], px[2], a]);
+    let mut out = vec![0u8; total];
+    if row == row_bytes {
+        out.copy_from_slice(&view[..total]);
+    } else {
+        for (y, dst) in out.chunks_exact_mut(row_bytes).enumerate() {
+            let src_start = y * row;
+            dst.copy_from_slice(&view[src_start..src_start + row_bytes]);
+        }
+    }
+    match (layout.bgra, layout.cutout) {
+        (false, true) => {}
+        (false, false) => {
+            for px in out.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        (true, true) => {
+            for px in out.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
+        (true, false) => {
+            for px in out.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+                px[3] = 255;
             }
         }
     }
     Some(out)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BlitParams {
+    uv_rect: [f32; 4],
+    opaque: f32,
+    _pad: [f32; 3],
+}
+
+/// Cached GPU resources for cropping and bilinearly downscaling a frame before
+/// CPU readback (`shaders/film_blit.wgsl`).
+struct FilmBlit {
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    params: wgpu::Buffer,
+    pipeline_unorm: wgpu::RenderPipeline,
+    pipeline_srgb: wgpu::RenderPipeline,
+    /// Offscreen RGBA8 destination texture of the last scaled output size.
+    dst: Option<(u32, u32, bool, wgpu::Texture, wgpu::TextureView)>,
+    /// Intermediate `TEXTURE_BINDING` copy used only when the source swapchain
+    /// texture does not advertise `TEXTURE_BINDING`.
+    src_copy: Option<(u32, u32, wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
+}
+
+impl FilmBlit {
+    fn new(device: &wgpu::Device) -> FilmBlit {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("film blit shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/film_blit.wgsl").into()),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("film blit bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("film blit layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let make_pipeline = |format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("film blit pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("film blit sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("film blit params"),
+            size: std::mem::size_of::<BlitParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        FilmBlit {
+            bind_group_layout,
+            sampler,
+            params,
+            pipeline_unorm: make_pipeline(wgpu::TextureFormat::Rgba8Unorm),
+            pipeline_srgb: make_pipeline(wgpu::TextureFormat::Rgba8UnormSrgb),
+            dst: None,
+            src_copy: None,
+        }
+    }
+
+    /// Crop `crop` (`[x, y, w, h]`) from `texture` and bilinearly scale it into
+    /// a cached RGBA8 texture of `output` (`(w, h)`). Returns the output texture.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        crop: [u32; 4],
+        output: (u32, u32),
+        cutout: bool,
+    ) -> &wgpu::Texture {
+        let srgb = texture.format().is_srgb();
+        let dst_format = if srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let need_dst = self
+            .dst
+            .as_ref()
+            .is_none_or(|(w, h, s, _, _)| *w != output.0 || *h != output.1 || *s != srgb);
+        if need_dst {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("film blit target"),
+                size: wgpu::Extent3d {
+                    width: output.0,
+                    height: output.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: dst_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            self.dst = Some((output.0, output.1, srgb, tex, view));
+        }
+
+        let (src_view, uv_rect) = if texture.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            let tw = texture.width().max(1) as f32;
+            let th = texture.height().max(1) as f32;
+            (
+                texture.create_view(&Default::default()),
+                [crop[0] as f32 / tw, crop[1] as f32 / th, crop[2] as f32 / tw, crop[3] as f32 / th],
+            )
+        } else {
+            let fmt = texture.format();
+            let need_src = self
+                .src_copy
+                .as_ref()
+                .is_none_or(|(w, h, f, _, _)| *w != crop[2] || *h != crop[3] || *f != fmt);
+            if need_src {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("film blit src copy"),
+                    size: wgpu::Extent3d {
+                        width: crop[2],
+                        height: crop[3],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: fmt,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                self.src_copy = Some((crop[2], crop[3], fmt, tex, view));
+            }
+            let (_, _, _, src_tex, src_view) = self.src_copy.as_ref().expect("created above");
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: crop[0],
+                        y: crop[1],
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: src_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: crop[2],
+                    height: crop[3],
+                    depth_or_array_layers: 1,
+                },
+            );
+            (src_view.clone(), [0.0, 0.0, 1.0, 1.0])
+        };
+
+        let params = BlitParams {
+            uv_rect,
+            opaque: if cutout { 0.0 } else { 1.0 },
+            _pad: [0.0; 3],
+        };
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("film blit bg"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&src_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.params.as_entire_binding(),
+                },
+            ],
+        });
+
+        let (_, _, _, dst_tex, dst_view) = self.dst.as_ref().expect("created above");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("film blit"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(if srgb { &self.pipeline_srgb } else { &self.pipeline_unorm });
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        dst_tex
+    }
 }
 
 struct Pending {
@@ -131,6 +434,7 @@ struct Pending {
 pub(crate) struct FilmReads {
     pending: VecDeque<Pending>,
     pool: Vec<(Layout, wgpu::Buffer)>,
+    blit: Option<FilmBlit>,
     /// The film frame the frame being drawn carries, until its copy is
     /// encoded (`encode`): a frame that ends before (no swapchain image)
     /// answers it as failed.
@@ -138,6 +442,15 @@ pub(crate) struct FilmReads {
     /// The frame being drawn carries a film frame.
     this_frame: bool,
     answers: Vec<FilmFrame>,
+}
+
+/// Clamp `crop` (`[x, y, w, h]`) into a texture of `(tw, th)`.
+pub(crate) fn clamp_crop(crop: [u32; 4], tw: u32, th: u32) -> [u32; 4] {
+    let x = crop[0].min(tw.saturating_sub(1));
+    let y = crop[1].min(th.saturating_sub(1));
+    let w = crop[2].clamp(1, tw.saturating_sub(x).max(1));
+    let h = crop[3].clamp(1, th.saturating_sub(y).max(1));
+    [x, y, w, h]
 }
 
 impl FilmReads {
@@ -165,12 +478,49 @@ impl FilmReads {
     }
 
     /// Copy `texture` (the frame's picture) into a readback buffer; its
-    /// mapping begins with `map`, after the frame's submit.
-    pub fn encode(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, bgra: bool, cutout: bool) {
+    /// mapping begins with `map`, after the frame's submit. When `target` is
+    /// `Some`, crops and optionally downscales on the GPU first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        bgra: bool,
+        cutout: bool,
+        target: Option<FilmTarget>,
+    ) {
         let Some(tag) = self.wanted.take() else {
             return;
         };
-        let layout = Layout::new(texture.width(), texture.height(), bgra, cutout);
+        let (src_tex, origin, layout) = match target {
+            Some(t) if t.output.0 > 0 && t.output.1 > 0 && t.crop[2] > 0 && t.crop[3] > 0 => {
+                let crop = clamp_crop(t.crop, texture.width(), texture.height());
+                if t.output == (crop[2], crop[3]) {
+                    // Crop-only: copy the exact sub-rectangle directly with no extra GPU pass.
+                    (
+                        texture,
+                        wgpu::Origin3d {
+                            x: crop[0],
+                            y: crop[1],
+                            z: 0,
+                        },
+                        Layout::new(crop[2], crop[3], bgra, cutout),
+                    )
+                } else {
+                    // Crop + bilinear downscale on the GPU into Rgba8 (alpha already finalised).
+                    let blit = self.blit.get_or_insert_with(|| FilmBlit::new(device));
+                    let scaled = blit.run(device, queue, encoder, texture, crop, t.output, cutout);
+                    (scaled, wgpu::Origin3d::ZERO, Layout::new(t.output.0, t.output.1, false, true))
+                }
+            }
+            _ => (
+                texture,
+                wgpu::Origin3d::ZERO,
+                Layout::new(texture.width(), texture.height(), bgra, cutout),
+            ),
+        };
         let kept = self.pool.iter().position(|(l, _)| l.row == layout.row && l.height == layout.height);
         let buffer = match kept {
             Some(i) => self.pool.swap_remove(i).1,
@@ -183,9 +533,9 @@ impl FilmReads {
         };
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture,
+                texture: src_tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
@@ -328,5 +678,44 @@ mod tests {
         assert_eq!(a >> 16, 32768);
         // (clamped to the frame)
         assert_eq!(b, 65535 | (65535 << 16));
+    }
+
+    #[test]
+    fn film_blit_wgsl_parses_and_validates_with_naga() {
+        let src = include_str!("shaders/film_blit.wgsl");
+        let module = naga::front::wgsl::parse_str(src).expect("film_blit.wgsl parses");
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        validator.validate(&module).expect("film_blit.wgsl validates");
+    }
+
+    #[test]
+    fn decode_handles_all_four_channel_modes_and_unpadded_fast_path() {
+        // Width 64 -> row_bytes = 256 == row (hits the single-memcpy fast path)
+        let w = 64u32;
+        let h = 2u32;
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for i in 0..(w * h) as usize {
+            src[i * 4..i * 4 + 4].copy_from_slice(&[10, 20, 30, 40]);
+        }
+        // RGBA + cutout (zero swizzle)
+        let a = decode(&src, Layout::new(w, h, false, true)).unwrap();
+        assert_eq!(&a[..4], &[10, 20, 30, 40]);
+        // RGBA + opaque
+        let b = decode(&src, Layout::new(w, h, false, false)).unwrap();
+        assert_eq!(&b[..4], &[10, 20, 30, 255]);
+        // BGRA + cutout
+        let c = decode(&src, Layout::new(w, h, true, true)).unwrap();
+        assert_eq!(&c[..4], &[30, 20, 10, 40]);
+        // BGRA + opaque
+        let d = decode(&src, Layout::new(w, h, true, false)).unwrap();
+        assert_eq!(&d[..4], &[30, 20, 10, 255]);
+        assert_eq!(d.len(), (w * h * 4) as usize);
+    }
+
+    #[test]
+    fn clamp_crop_bounds_out_of_range_rectangles() {
+        assert_eq!(clamp_crop([0, 0, 1920, 1080], 1920, 1080), [0, 0, 1920, 1080]);
+        assert_eq!(clamp_crop([100, 50, 5000, 5000], 1920, 1080), [100, 50, 1820, 1030]);
+        assert_eq!(clamp_crop([9999, 9999, 100, 100], 1920, 1080), [1919, 1079, 1, 1]);
     }
 }

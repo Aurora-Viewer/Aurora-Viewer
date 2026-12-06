@@ -214,7 +214,7 @@ mod tests {
         let (size, fps, frames) = ((64, 36), 24, 24u64);
         let mut failures = Vec::new();
         for format in recorder::Format::ALL {
-            let (Some(video), Some(audio)) = (tool.encoder(format), tool.audio_encoder(format)) else {
+            let (Some(video), Some(audio)) = (tool.encoder_for_size(format, size), tool.audio_encoder(format)) else {
                 eprintln!("skip  {format:?}: no encoder");
                 continue;
             };

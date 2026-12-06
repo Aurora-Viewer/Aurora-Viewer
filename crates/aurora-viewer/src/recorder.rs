@@ -43,6 +43,8 @@ pub enum Format {
     /// H.264 in an MP4: plays everywhere.
     #[default]
     Mp4,
+    /// H.265 / HEVC in an MP4: half the size and handles 4K / 8K on GPU encoders.
+    Hevc,
     /// ProRes 422 in a MOV: for editing.
     ProRes,
     /// ProRes 4444 in a MOV, with its transparency: the isolation's empty
@@ -55,21 +57,39 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [Format::Mp4, Format::ProRes, Format::ProResAlpha, Format::Webm, Format::Lossless];
+    pub const ALL: [Format; 6] = [
+        Format::Mp4,
+        Format::Hevc,
+        Format::ProRes,
+        Format::ProResAlpha,
+        Format::Webm,
+        Format::Lossless,
+    ];
 
     pub fn extension(self) -> &'static str {
         match self {
-            Format::Mp4 => "mp4",
+            Format::Mp4 | Format::Hevc => "mp4",
             Format::ProRes | Format::ProResAlpha => "mov",
             Format::Webm => "webm",
             Format::Lossless => "mkv",
         }
     }
 
-    /// The ffmpeg encoders that write it, the preferred first.
+    /// The ffmpeg encoders that write it, the preferred first (GPU hardware
+    /// encoders ahead of CPU encoders so 4K/8K recording does not stall).
     pub fn encoders(self) -> &'static [&'static str] {
         match self {
-            Format::Mp4 => &["libx264", "h264_mf", "libopenh264", "mpeg4"],
+            Format::Mp4 => &[
+                "h264_nvenc",
+                "h264_amf",
+                "h264_qsv",
+                "h264_videotoolbox",
+                "libx264",
+                "h264_mf",
+                "libopenh264",
+                "mpeg4",
+            ],
+            Format::Hevc => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_videotoolbox", "libx265", "hevc_mf"],
             Format::ProRes => &["prores_ks", "prores"],
             Format::ProResAlpha => &["prores_ks"],
             Format::Webm => &["libvpx-vp9"],
@@ -87,7 +107,7 @@ impl Format {
     /// MOV), Opus in a WebM, FLAC (lossless, like its picture) in an MKV.
     pub fn audio_encoders(self) -> &'static [&'static str] {
         match self {
-            Format::Mp4 => &["aac", "libfdk_aac"],
+            Format::Mp4 | Format::Hevc => &["aac", "libfdk_aac"],
             Format::ProRes | Format::ProResAlpha => &["pcm_s16le"],
             Format::Webm => &["libopus", "opus"],
             Format::Lossless => &["flac", "libopus"],
@@ -99,10 +119,36 @@ impl Format {
     /// one, the other ProRes encoder refuses it).
     fn even(self) -> (bool, bool) {
         match self {
-            Format::Mp4 | Format::Webm => (true, true),
+            Format::Mp4 | Format::Hevc | Format::Webm => (true, true),
             Format::ProRes => (true, false),
             Format::ProResAlpha | Format::Lossless => (false, false),
         }
+    }
+}
+
+/// Whether `encoder` offloads video compression to a GPU hardware block.
+pub fn is_hardware_encoder(encoder: &str) -> bool {
+    matches!(
+        encoder,
+        "h264_nvenc" | "hevc_nvenc" | "h264_amf" | "hevc_amf" | "h264_qsv" | "hevc_qsv" | "h264_videotoolbox" | "hevc_videotoolbox"
+    )
+}
+
+/// Whether `encoder` depends on GPU/OS driver support that must be probed at
+/// runtime (`ffmpeg -encoders` lists it even when the machine cannot open it).
+fn needs_runtime_probe(encoder: &str) -> bool {
+    is_hardware_encoder(encoder) || matches!(encoder, "h264_mf" | "hevc_mf")
+}
+
+/// Short hardware/software badge for the active encoder (e.g. "NVENC", "CPU").
+pub fn encoder_label(encoder: &str) -> &'static str {
+    match encoder {
+        "h264_nvenc" | "hevc_nvenc" => "NVENC",
+        "h264_amf" | "hevc_amf" => "AMF",
+        "h264_qsv" | "hevc_qsv" => "QSV",
+        "h264_videotoolbox" | "hevc_videotoolbox" => "VideoToolbox",
+        "h264_mf" | "hevc_mf" => "MF",
+        _ => "CPU",
     }
 }
 
@@ -236,6 +282,60 @@ pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u3
         Quality::Best => best,
     };
     let codec: Vec<&str> = match (encoder, format) {
+        ("h264_nvenc" | "hevc_nvenc", _) => vec![
+            "-c:v",
+            encoder,
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            level("28", "22", "16"),
+            "-b:v",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ],
+        ("h264_amf" | "hevc_amf", _) => vec![
+            "-c:v",
+            encoder,
+            "-quality",
+            "balanced",
+            "-rc",
+            "cqp",
+            "-qp_i",
+            level("26", "20", "16"),
+            "-qp_p",
+            level("26", "20", "16"),
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ],
+        ("h264_qsv" | "hevc_qsv", _) => vec![
+            "-c:v",
+            encoder,
+            "-preset",
+            "veryfast",
+            "-global_quality",
+            level("28", "22", "16"),
+            "-pix_fmt",
+            "nv12",
+            "-movflags",
+            "+faststart",
+        ],
+        ("h264_videotoolbox" | "hevc_videotoolbox", _) => vec![
+            "-c:v",
+            encoder,
+            "-q:v",
+            level("55", "70", "85"),
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ],
         ("libx264", _) => vec![
             "-c:v",
             "libx264",
@@ -248,6 +348,21 @@ pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u3
             "-movflags",
             "+faststart",
         ],
+        ("libx265", _) => vec![
+            "-c:v",
+            "libx265",
+            "-preset",
+            "veryfast",
+            "-crf",
+            level("28", "23", "18"),
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ],
+        ("hevc_mf", _) => vec!["-c:v", "hevc_mf", "-b:v", level("6M", "14M", "40M"), "-pix_fmt", "nv12"],
         ("h264_mf" | "libopenh264", _) => vec!["-c:v", encoder, "-b:v", level("6M", "14M", "40M"), "-pix_fmt", "yuv420p"],
         ("mpeg4", _) => vec!["-c:v", "mpeg4", "-q:v", level("8", "4", "2"), "-pix_fmt", "yuv420p"],
         (_, Format::ProResAlpha) => vec!["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"],
@@ -362,6 +477,64 @@ pub fn find_on_path(path: &OsStr) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
+/// Test whether a hardware encoder actually initialises on this machine by
+/// encoding a single tiny black frame into the null muxer.
+fn probe_hardware_encoder(program: &Path, encoder: &str) -> bool {
+    let Ok(output) = quiet(program)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:r=30:d=0.05",
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    output.status.success()
+}
+
+/// Compute the GPU crop rectangle (`[x, y, w, h]`) and scaled output size
+/// `(out_w, out_h)` for a live recording of a `window` frame with optional
+/// `aspect` and optional maximum long-side `max_long` (e.g. `Some(1920)` for
+/// 1080p, `Some(2560)` for 1440p, `Some(3840)` for 4K, `None` for window size).
+/// Both output sides respect `format.even()`.
+pub fn live_target(window: (u32, u32), aspect: Option<f32>, max_long: Option<u32>, format: Format) -> ([u32; 4], (u32, u32)) {
+    let [cw, ch, cx, cy] = picture(window, aspect, format);
+    let (mut ow, mut oh) = (cw, ch);
+    if let Some(limit) = max_long {
+        let long = cw.max(ch);
+        if long > limit && limit >= 2 {
+            let scale = limit as f64 / long as f64;
+            ow = ((cw as f64 * scale).round() as u32).max(2);
+            oh = ((ch as f64 * scale).round() as u32).max(2);
+        }
+    }
+    let (even_w, even_h) = format.even();
+    if even_w {
+        ow = (ow - ow % 2).max(2);
+    }
+    if even_h {
+        oh = (oh - oh % 2).max(2);
+    }
+    ([cx, cy, cw, ch], (ow, oh))
+}
+
 /// A command that opens no console window of its own.
 #[cfg(windows)]
 fn quiet(program: &Path) -> Command {
@@ -399,10 +572,22 @@ impl Tool {
             return Err(format!("{}: {}", path.display(), output.status));
         }
         let listing = String::from_utf8_lossy(&output.stdout);
-        let encoders = parse_encoders(&listing);
+        let mut encoders = parse_encoders(&listing);
         if encoders.is_empty() {
             return Err(format!("{}: no video encoder listed", path.display()));
         }
+        // Hardware and OS-backed encoders are listed by `ffmpeg -encoders` even
+        // when the machine lacks that GPU vendor or codec extension; probe them
+        // in parallel and keep only those that actually open.
+        let to_probe: Vec<String> = encoders.iter().filter(|n| needs_runtime_probe(n)).cloned().collect();
+        let working: Vec<String> = std::thread::scope(|s| {
+            let handles: Vec<_> = to_probe
+                .into_iter()
+                .map(|name| s.spawn(move || probe_hardware_encoder(path, &name).then_some(name)))
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+        });
+        encoders.retain(|name| !needs_runtime_probe(name) || working.iter().any(|ok| ok == name));
         Ok(Tool {
             path: path.to_owned(),
             encoders,
@@ -427,6 +612,20 @@ impl Tool {
             .iter()
             .copied()
             .find(|name| self.encoders.iter().any(|have| have == name))
+    }
+
+    /// The encoder for `format` at `size`: skips hardware encoders when the
+    /// picture is smaller than GPU minimum dimensions (160×160), falling back
+    /// to a software encoder so tiny frames never fail to initialise.
+    pub fn encoder_for_size(&self, format: Format, size: (u32, u32)) -> Option<&'static str> {
+        let too_small_for_hw = size.0 < 160 || size.1 < 160;
+        format
+            .encoders()
+            .iter()
+            .copied()
+            .filter(|name| !too_small_for_hw || !is_hardware_encoder(name))
+            .find(|name| self.encoders.iter().any(|have| have == name))
+            .or_else(|| self.encoder(format))
     }
 
     #[cfg(test)]
@@ -1182,5 +1381,47 @@ mod tests {
             bytes.chunks(16).enumerate().all(|(i, frame)| frame.iter().all(|&b| b == i as u8)),
             "in order, none twice"
         );
+    }
+
+    #[test]
+    fn hardware_encoders_and_hevc_are_preferred_when_present() {
+        let nv = Tool::with(&["libx264", "h264_nvenc", "libx265", "hevc_nvenc"]);
+        assert_eq!(nv.encoder(Format::Mp4), Some("h264_nvenc"));
+        assert_eq!(nv.encoder(Format::Hevc), Some("hevc_nvenc"));
+        assert!(is_hardware_encoder("h264_nvenc"));
+        assert!(is_hardware_encoder("hevc_nvenc"));
+        assert!(!is_hardware_encoder("libx264"));
+        assert_eq!(encoder_label("hevc_nvenc"), "NVENC");
+        assert_eq!(encoder_label("h264_amf"), "AMF");
+        assert_eq!(encoder_label("hevc_qsv"), "QSV");
+        assert_eq!(encoder_label("h264_videotoolbox"), "VideoToolbox");
+        assert_eq!(encoder_label("libx264"), "CPU");
+
+        let text = |args: Vec<OsString>| args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+        let hevc = text(arguments(
+            "hevc_nvenc",
+            Format::Hevc,
+            Quality::Good,
+            (3840, 2160),
+            [3840, 2160, 0, 0],
+            60,
+            Path::new("clip.mp4"),
+        ));
+        assert!(hevc.contains("-c:v hevc_nvenc") && hevc.contains("-cq 22") && hevc.contains("-movflags +faststart"));
+    }
+
+    #[test]
+    fn live_target_crops_and_downscales_for_4k_and_8k_viewports() {
+        // 8K 16:9 viewport capped to 4K
+        let (crop, out) = live_target((7680, 4320), Some(16.0 / 9.0), Some(3840), Format::Hevc);
+        assert_eq!(crop, [0, 0, 7680, 4320]);
+        assert_eq!(out, (3840, 2160));
+        // 4K viewport cropped to 9:16 portrait (2160 * 9/16 = 1215 -> even 1214) and capped to 1080p
+        let (crop, out) = live_target((3840, 2160), Some(9.0 / 16.0), Some(1920), Format::Mp4);
+        assert_eq!(crop[2], 1214);
+        assert_eq!(crop[3], 2160);
+        assert_eq!(out.1, 1920);
+        assert_eq!(out.0 % 2, 0);
+        assert_eq!(out.1 % 2, 0);
     }
 }

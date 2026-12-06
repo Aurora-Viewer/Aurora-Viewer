@@ -832,8 +832,8 @@ impl App {
                 Some(Some(tool.path.as_path())),
                 recorder::Format::ALL.map(|format| tool.encoder(format).is_some()),
             ),
-            Ffmpeg::Missing => (Some(None), [false; 5]),
-            Ffmpeg::Unknown | Ffmpeg::Asking(_) => (None, [false; 5]),
+            Ffmpeg::Missing => (Some(None), [false; recorder::Format::ALL.len()]),
+            Ffmpeg::Unknown | Ffmpeg::Asking(_) => (None, [false; recorder::Format::ALL.len()]),
         };
         let (render, films_finishing) = (self.director_render_state(), self.director_films_finishing());
         let mut record_changed = false;
