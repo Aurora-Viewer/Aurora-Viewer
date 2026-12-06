@@ -4803,6 +4803,9 @@ pub struct MapSettings {
     /// instead of centring on the agent as LLFloaterWorldMap::
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
+    /// The world map as a globe at every zoom (its Globe switch; not in
+    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    pub world_globe: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -4836,6 +4839,7 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
+            world_globe: false,
             ban_lines: 1,
         }
     }
