@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A fourth toolbar in the top row, sharing the existing button renderer,
 //! menus, microphone, overflow scrolling and drag/drop machinery.
 
@@ -405,7 +416,7 @@ fn composed(
                 body(ui, ui.max_rect());
             });
     } else {
-        let screen = ui.ctx().content_rect();
+        let screen = crate::ui::bar_scale::screen(ui.ctx());
         let rect = Rect::from_min_size(
             screen.min + Vec2::splat(islands::MARGIN),
             Vec2::new(screen.width() - islands::MARGIN * 2.0, height),

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterstreamtitle.cpp, newview/fsfloaterstreamtitle.h
+//     Copyright (c) 2022 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/streamtitledisplay.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     Copyright (c) 2013 Cinder Roxley
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World › Stream title: the title the parcel's radio plays now, and the
 //! titles it played before (`stream_title.rs`). Port of
 //! FSFloaterStreamTitle and FSFloaterStreamTitleHistory

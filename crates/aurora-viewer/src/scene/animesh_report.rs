@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/lljoint.cpp, llcharacter/lljoint.h,
+//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Dev Toolbox J9: the skeleton of each animated object (animesh) the target
 //! wears. Gathered from the scene (`Scene::worn_animesh_report`), written by
 //! `text`, a pure function the tests read. Its rules restate the ones the
@@ -772,12 +785,16 @@ mod tests {
         assert!(!t.contains("region"));
         // mesh and animation ids follow the asset id rule: mesh 9 is held
         // with full permissions, the other assets are not
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(98),
+            ..Default::default()
+        };
         inv.items.insert(
             Uuid::from_u128(99),
             aurora_net::inventory::InvItem {
                 id: Uuid::from_u128(99),
                 asset_id: Uuid::from_u128(9),
+                owner: inv.owner,
                 owner_mask: crate::world::inventory::actions::FULL,
                 ..Default::default()
             },

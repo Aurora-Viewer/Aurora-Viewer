@@ -60,6 +60,13 @@ impl App {
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
         // never again in a run whose runtime closed (`reopen_without_vr`)
         self.vr_set_up = !self.vr_runtime_gone && (crate::cli::get().vr || self.settings.camera.vr_at_start);
+        // DLSS frame generation and Reflex as the settings are now: on
+        // Windows, Streamline loads them with the instance or not at all
+        aurora_render::dlss_fg_at_start(self.settings.dlss_fg);
+        aurora_render::dlss_reflex_at_start(aurora_render::DlssReflex::from_index(self.settings.dlss_reflex));
+        // (the device takes a second queue for frame generation's presents
+        // only while it is on)
+        aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
         let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
@@ -81,6 +88,8 @@ impl App {
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
+        self.options_ui.dlss = renderer.info.dlss;
+        self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -168,6 +177,7 @@ impl App {
     fn forget_gpu_scene(&mut self, old: &mut Renderer) {
         self.scene.forget_gpu(old);
         self.blender_live.forget_gpu();
+        self.director_cards_forget_gpu();
         self.probes.reset();
         self.forget_gpu_requests();
     }
@@ -196,6 +206,7 @@ impl App {
             region.terrain_surface.gpu_reset();
         }
         self.media.gpu_reset();
+        self.lost_textures.clear();
         // Blender Live's images first, while the new pool is empty: they are
         // staged here, and no chunk comes back before the next frame
         self.blender_live.gpu_reset(self.scene.textures.staging.clone());
@@ -345,6 +356,10 @@ impl App {
             "GPU recovery: the scene let go of the lost device in {} ms",
             released.elapsed().as_millis()
         );
+        // a job started before the loss may still hold its staging memory
+        // (App::exiting)
+        self.retired_staging.retain(|pool| pool.strong_count() > 0);
+        self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
         // handles (Renderer::new's contract)
         drop(renderer);
@@ -375,7 +390,8 @@ impl App {
         // the new egui renderer has none of egui's textures
         self.egui_replay = true;
         // nor a surface for a window outside the viewer's
-        self.outside.renderer_replaced(&self.egui_ctx);
+        self.outside
+            .renderer_replaced(&self.egui_ctx, &mut self.settings.outside_window_placements);
         Some(started)
     }
 }

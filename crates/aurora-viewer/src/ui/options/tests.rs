@@ -41,6 +41,37 @@ fn a_search_reaching_the_system_fonts_row_does_not_wait_for_the_list() {
     assert!(!frame(&mut st), "the row still waits once the list is there");
 }
 
+/// The Online status menu's "Auto-reply messages…" opens the tab that holds
+/// the auto-reply texts, and asks for their first row.
+#[test]
+fn auto_reply_messages_open_the_away_and_replies_tab() {
+    assert_eq!(
+        super::pages::tabs(Page::Chat)[super::AWAY_AND_REPLIES_TAB],
+        aurora_i18n::tr!("ui-options-tab-away-and-replies")
+    );
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("autoresponse.dnd_text".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Chat, super::AWAY_AND_REPLIES_TAB, Some(_)))));
+    st.open_auto_replies();
+    assert_eq!((st.page, st.tab), (Page::Chat, super::AWAY_AND_REPLIES_TAB));
+    assert_eq!(
+        st.reveal,
+        Some((
+            Page::Chat,
+            super::AWAY_AND_REPLIES_TAB,
+            aurora_i18n::tr!("ui-options-in-do-not-disturb-mode")
+        ))
+    );
+}
+
 #[test]
 fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
     let ctx = egui::Context::default();
@@ -233,8 +264,14 @@ const BEFORE: &[&str] = &[
     "language_is_public",
     "update_mode",
     "ui_scale",
+    "bar_scale",
+    "pointer.size",
+    "pointer.look",
+    "pointer.touch_size",
+    "pointer.touch_look",
     "use_pie_menu",
     "snap_windows",
+    "window_display_recovery",
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
@@ -1006,7 +1043,7 @@ fn keyboard_scale_survives_an_unrelated_preference_change_and_reload() {
             })
             .collect();
         frames.run(events, |ui| {
-            assert!(scale_keyboard(ui.ctx(), &mut s.ui_scale));
+            assert!(scale_keyboard(ui.ctx(), &mut s.ui_scale, &mut s.bar_scale));
         });
         frames.ctx.set_zoom_factor(s.ui_scale);
         let mut texts = Vec::new();
@@ -1033,6 +1070,8 @@ fn keyboard_scale_survives_an_unrelated_preference_change_and_reload() {
         let saved = serde_json::to_string(&s).expect("serialize settings");
         let restored: Settings = serde_json::from_str(&saved).expect("reload settings");
         assert_eq!(restored.ui_scale, expected);
+        // the keys move the bars' scale by the same step
+        assert_eq!((s.bar_scale, restored.bar_scale), (expected, expected));
     }
 }
 
@@ -1785,6 +1824,8 @@ fn the_demo_opens_the_page_asked() {
     demo(&mut st, "0:tonemap");
     assert_eq!(st.page, Page::Graphics);
     assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
+    demo(&mut st, "graphics/4:reflex");
+    assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
     demo(&mut st, "graphics:search=ombre");
     assert_eq!(st.query, "ombre");
     demo(&mut st, "7:voice");
@@ -1950,7 +1991,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     }
     let shows = |key: &str| texts.iter().any(|t| t.source == key);
     for key in [
-        tr!("ui-options-interface-scale"),
+        tr!("ui-options-window-scale"),
+        tr!("ui-options-bar-scale"),
         tr!("ui-options-text-size"),
         tr!("ui-options-bundled-fonts"),
         tr!("ui-options-high-contrast"),
@@ -1962,9 +2004,6 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
-        tr!("ui-options-hover-tips-show"),
-        tr!("ui-options-hover-tips-delay"),
-        tr!("inventory-hover-pictures"),
         tr!("ui-options-reduce-motion"),
         tr!("ui-options-flash-unread"),
         tr!("ui-options-dof-enable"),
@@ -1972,6 +2011,10 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-interface-sounds"),
         tr!("voice-show-visualizers"),
         tr!("ui-options-video-subtitles"),
+        tr!("ui-options-hover-tips-show"),
+        tr!("ui-options-hover-tips-delay"),
+        tr!("inventory-hover-tooltips"),
+        tr!("inventory-hover-pictures"),
     ] {
         assert!(shows(key), "{key} on Accessibility");
     }
@@ -1982,6 +2025,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-dof-edit"),
         tr!("voice-show-self"),
         tr!("ui-options-all-interface-colors"),
+        tr!("ui-options-hover-tips-land"),
+        tr!("inventory-folder-colors"),
     ] {
         assert!(!shows(key), "{key} stays on its page");
     }
@@ -2003,6 +2048,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
 #[test]
 fn a_borrowed_row_edits_the_setting_of_its_page() {
     let mut frames = Frames::new();
+    // the whole page, its two scales included, without the window's scroll area
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     s.flash_unread_conversations = !s.flash_unread_conversations;
     s.audio.perceptual_volume = !s.audio.perceptual_volume;

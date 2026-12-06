@@ -1,3 +1,7 @@
+// Ported from the AMD FidelityFX SDK 1.1.4.
+// Copyright (C) 2024 Advanced Micro Devices, Inc. MIT License:
+// shaders/fsr/LICENSE-FidelityFX.txt.
+
 // FSR 3.1 luma and shading change pyramids (ffx_fsr3upscaler_luma_pyramid.h,
 // ffx_fsr3upscaler_shading_change_pyramid.h), as one pass per level read
 // downstream instead of the single pass downsampler: the farthest depth at

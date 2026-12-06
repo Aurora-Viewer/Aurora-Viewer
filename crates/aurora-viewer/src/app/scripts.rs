@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslpreproc.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/llagent.cpp, newview/llagent.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpreviewscript.cpp,
+//   newview/llpreviewscript.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Script editor actions, permission checks and offline simulated assets.
 
 use super::*;
@@ -744,11 +760,7 @@ impl App {
                     self.settings.save();
                 }
             }
-            Action::Paste(target) => {
-                if let Some(text) = self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()) {
-                    self.script_editors.paste(&self.egui_ctx, target, &text);
-                }
-            }
+            Action::Paste(field) => self.text_menu.paste_into(&self.egui_ctx, field),
             Action::Save {
                 request,
                 target,

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llwatchdog.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session's sign of life, for the report of a session that ends
 //! without a word of its own (killed, frozen then ended, Windows gone):
 //! every few seconds a thread writes `alive.txt` with the time, the last
@@ -6,7 +17,9 @@
 //! When the window stops answering (Windows' own test, the one behind
 //! "Not responding"; on Linux the main loop not going round for as long),
 //! it saves the stacks of the main and render threads in `freeze.txt`,
-//! removed again if the window answers once more.
+//! removed again if the window answers once more; that freeze's length and
+//! the time the window answered again then go into `alive.txt`, written at
+//! once, so a session ended seconds later still tells it.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -70,6 +83,12 @@ pub struct State {
     /// ([`EFFECT_WORDS`]) with a number where they have a level, comma
     /// separated: `shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100`.
     pub effects: String,
+    /// Every option of Preferences › Graphics, as fixed words
+    /// ([`OPTION_WORDS`]): a switch's word when it is on, a level or an
+    /// amount as its word and a number (a fraction in hundredths), the
+    /// options under a switch only when it is on. Kept apart from
+    /// [`State::effects`], whose words the risk factors read.
+    pub options: String,
     /// `focused`, `background`, `minimized` or `occluded`.
     pub window_state: &'static str,
     /// The latest GPU frame time measured, the longest one of the last
@@ -84,6 +103,9 @@ pub struct State {
     /// The ambient occlusion and contact shadows of that longest frame (ms),
     /// which its `effects` pass gathers with others.
     pub gpu_peak_ao_contact: Option<(f32, f32)>,
+    /// The ray-traced passes of that longest frame (ms), in the same
+    /// `effects` pass; None while nothing is traced.
+    pub gpu_peak_traced: Option<f32>,
     pub gpu_last_pass: Option<&'static str>,
     /// Texture uploads since the previous note: how many and how many MB,
     /// and the most MB one frame uploaded in that time.
@@ -130,6 +152,11 @@ pub const EFFECT_WORDS: &[&str] = &[
     "aa-msaa",
     "aa-taa",
     "aa-smaa",
+    "aa-fsr",
+    "aa-dlss",
+    "aa-dlaa",
+    "aa-dlss-rr",
+    "dlss-fg",
     "blend-exact",
     "bloom",
     "glow",
@@ -142,6 +169,147 @@ pub const EFFECT_WORDS: &[&str] = &[
     "hdr",
     "photo",
     "vr",
+];
+
+/// The words of [`State::options`], before an optional number, grouped by
+/// the sections of Preferences › Graphics (`options` in app/crash_state.rs).
+pub const OPTION_WORDS: &[&str] = &[
+    // Environment
+    "sky-time",
+    "sky-fade",
+    "night-legacy",
+    "night-clock",
+    "night-gain",
+    "milky-way",
+    "sky-ambient",
+    "sun-rays",
+    "sun-rays-strength",
+    "curvature",
+    "planet-km",
+    "env-persist",
+    // Ray tracing
+    "rt",
+    "rt-quality",
+    "rt-sun-soft",
+    "rt-lights",
+    "rt-lamp-soft",
+    "rt-lamps",
+    "rt-indirect",
+    "rt-gi-probes",
+    "rt-reflections",
+    // Anti-aliasing, graphics card, frames per second, parcels
+    "aa",
+    "dlss",
+    "overlays",
+    "scale-auto",
+    "scale",
+    "vsync",
+    "fullscreen",
+    "fps-cap",
+    "bg-fps-cap",
+    "bg-gpu-pause",
+    "gpu-recovery",
+    "gaming-leave-focus",
+    "parcels",
+    "parcels-same-owner",
+    "parcels-same-group",
+    // Quality
+    "weather",
+    "draw",
+    "draw-stepping",
+    "lod",
+    "tree-lod",
+    "particles",
+    "attached-particles",
+    "occlusion",
+    "tex-auto",
+    "tex-mb",
+    "aniso",
+    "max-tex",
+    "avatars",
+    "complexity",
+    "attach-area",
+    "complexity-notice",
+    "loading-avatars",
+    "avatar-cache",
+    "complexity-mode",
+    "avatar-physics",
+    "physics-detail",
+    "photo-quality",
+    "photo-quality-crash-off",
+    // Light
+    "lights",
+    "others-lights",
+    "shadows",
+    "projector-shadows",
+    "projector-limit",
+    "contact-shadows",
+    "soft-shadows",
+    "shadow-soft",
+    "shadow-intensity",
+    "ssao",
+    "ao-method",
+    "gtao",
+    "indirect-light",
+    "indirect-intensity",
+    "exposure",
+    "glow",
+    "bloom",
+    "bloom-strength",
+    // Reflections and water
+    "water-reflections",
+    "mirrors",
+    "ssr",
+    "normals",
+    "probes",
+    "probe-count",
+    "probe-range",
+    "water-fx",
+    "water-fx-quality",
+    "water-waves",
+    "water-absorption",
+    "water-fresnel",
+    "water-shore-foam",
+    "water-wet-ground",
+    "water-contact-foam",
+    "water-crest-foam",
+    "water-ripples",
+    "water-caustics",
+    "water-splashes",
+    "water-bubbles",
+    // Image
+    "specular-aa",
+    "blend",
+    "fsr-quality",
+    "dlss-model",
+    "dlss-rr",
+    "dlss-rr-model",
+    "dlss-fg",
+    "reflex",
+    "fsr-sharpness",
+    "fsr-fg",
+    "hdr",
+    "tonemapper",
+    "tonemap-mix",
+    "sharpen",
+    // Motion blur, world look, depth of field
+    "motion-blur",
+    "motion-blur-strength",
+    "world-look",
+    "dof",
+    "dof-edit",
+    "dof-focus",
+    "dof-focus-point",
+    "dof-f",
+    "dof-focal",
+    "dof-fov",
+    "dof-coc",
+    "dof-transition",
+    "dof-quality",
+    // Not an option: the draw lists built on the CPU (no
+    // MULTI_DRAW_INDIRECT_COUNT, AURORA_CPU_CULL, or a scene past the GPU
+    // tables)
+    "cull-cpu",
 ];
 
 /// The names `window_state` takes.
@@ -169,6 +337,9 @@ impl State {
         if !self.effects.is_empty() {
             let _ = writeln!(out, "effects={}", self.effects);
         }
+        if !self.options.is_empty() {
+            let _ = writeln!(out, "options={}", self.options);
+        }
         if !self.window_state.is_empty() {
             let _ = writeln!(out, "window_state={}", self.window_state);
         }
@@ -183,6 +354,9 @@ impl State {
         }
         if let Some((ao, contact)) = self.gpu_peak_ao_contact {
             let _ = writeln!(out, "gpu_peak_ao_contact={ao:.1}/{contact:.1}");
+        }
+        if let Some(ms) = self.gpu_peak_traced {
+            let _ = writeln!(out, "gpu_peak_traced={ms:.1}");
         }
         if let Some(pass) = self.gpu_last_pass {
             let _ = writeln!(out, "gpu_last_pass={pass}");
@@ -298,6 +472,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let mut hung_since: Option<Instant> = None;
     let mut captured: Option<Instant> = None;
     let mut responsive: Option<u64> = None;
+    let mut answered: Option<Answered> = None;
     let mut written: Option<Instant> = None;
     loop {
         std::thread::sleep(TICK);
@@ -314,32 +489,58 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                     save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
                 }
             } else {
-                responsive = Some(unix());
+                let now = unix();
+                responsive = Some(now);
                 if let Some(since) = hung_since.take() {
                     captured = None;
-                    let _ = std::fs::remove_file(dir.join("freeze.txt"));
+                    let after_s = since.elapsed().as_secs() + HUNG_AFTER;
+                    answered = Some(came_out_of_freeze(dir, now, after_s));
+                    written = Some(Instant::now());
                     // Only now: the frozen thread may have held the logger.
-                    log::warn!(
-                        "the window did not answer for about {} s, then answered again",
-                        since.elapsed().as_secs() + HUNG_AFTER
-                    );
+                    log::warn!("the window did not answer for about {after_s} s, then answered again");
                 }
             }
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
             written = Some(Instant::now());
-            write_alive(dir, responsive);
+            write_alive(dir, responsive, answered);
         }
     }
 }
 
+/// The window answered again at `now` after `after_s` s: the sign of life
+/// tells it at once, not at its next 5 s note, as Windows may end a window
+/// it took for hung seconds after it answers again (0xCFFFFFFF, #5278) and
+/// the report would then read "answering until the end". Written before
+/// the freeze's stacks go and before the log line, which can block on a
+/// logger the main thread holds: a viewer ended in between keeps the
+/// freeze told one way or the other.
+fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> Answered {
+    let answered = Answered { at: now, after_s };
+    write_alive(dir, Some(now), Some(answered));
+    let _ = std::fs::remove_file(dir.join("freeze.txt"));
+    answered
+}
+
+/// The last freeze the window came out of: when it answered again (Unix
+/// seconds) and how long it had not answered, as the log line gives it.
+#[derive(Clone, Copy)]
+struct Answered {
+    at: u64,
+    after_s: u64,
+}
+
 /// Written apart then renamed: a session stopped midway leaves the last
 /// complete one.
-fn write_alive(dir: &Path, responsive: Option<u64>) {
+fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) {
     use std::fmt::Write;
     let mut text = format!("tick={}\n", unix());
     if let Some(at) = responsive {
         let _ = writeln!(text, "responsive={at}");
+    }
+    if let Some(Answered { at, after_s }) = answered {
+        let _ = writeln!(text, "answered_at={at}");
+        let _ = writeln!(text, "answered_after_s={after_s}");
     }
     if let Some(memory) = crate::sys_probe::process_memory() {
         let _ = writeln!(text, "ram_mb={}", memory.working_set >> 20);
@@ -367,11 +568,22 @@ fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) {
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main);
 }
 
+/// `gpu-stall.txt`'s header: the stall's length on the first line, the one
+/// the crash summary parses, then the render thread's setup inside it when
+/// there was some (`aurora_render::Renderer::stall_setup`).
+pub fn stall_header(seconds: u64, setup: Option<&str>) -> String {
+    match setup {
+        Some(setup) => format!("GPU stall: no frame for {seconds} s\nIn setup: {setup}"),
+        None => format!("GPU stall: no frame for {seconds} s"),
+    }
+}
+
 /// The render thread kept a frame in the GPU (the window still answers,
-/// `aurora_render::Renderer::stalled_for`): its stack in `gpu-stall.txt`.
+/// `aurora_render::Renderer::stalled_for`): `header` ([`stall_header`]) and
+/// its stack in `gpu-stall.txt`.
 #[cfg(windows)]
-pub fn save_gpu_stall(dir: &Path, seconds: u64) {
-    save_stacks(dir, "gpu-stall", &format!("GPU stall: no frame for {seconds} s"), None);
+pub fn save_gpu_stall(dir: &Path, header: &str) {
+    save_stacks(dir, "gpu-stall", header, None);
 }
 
 /// On Linux the render thread's stack is asked for by a signal, which a
@@ -382,8 +594,8 @@ pub fn save_gpu_stall(dir: &Path, seconds: u64) {
 /// the stacks replace the header only if it is still there once read, so a
 /// GPU that answered during the reading leaves no stall behind.
 #[cfg(target_os = "linux")]
-pub fn save_gpu_stall(dir: &Path, seconds: u64) {
-    let header = format!("GPU stall: no frame for {seconds} s");
+pub fn save_gpu_stall(dir: &Path, header: &str) {
+    let header = header.to_owned();
     let answers = GPU_ANSWERS.load(Ordering::SeqCst);
     let pending = dir.join("gpu-stall.pending");
     if std::fs::write(&pending, format!("{header}\n")).is_err() || std::fs::rename(&pending, dir.join("gpu-stall.txt")).is_err() {
@@ -418,9 +630,9 @@ pub fn gpu_answered() {
 /// Elsewhere no other thread's stack can be read: the header alone, which
 /// is all the next start's safe graphics offer needs.
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn save_gpu_stall(dir: &Path, seconds: u64) {
+pub fn save_gpu_stall(dir: &Path, header: &str) {
     let pending = dir.join("gpu-stall.pending");
-    if std::fs::write(&pending, format!("GPU stall: no frame for {seconds} s\n")).is_ok() {
+    if std::fs::write(&pending, format!("{header}\n")).is_ok() {
         let _ = std::fs::rename(pending, dir.join("gpu-stall.txt"));
     }
 }
@@ -483,4 +695,41 @@ pub fn alive_written(dir: &Path) -> Option<u64> {
         .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
         .map(|at| at.as_secs())
         .max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sign_of_life_keeps_the_last_freeze_the_window_came_out_of() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        write_alive(&dir, Some(1099), None);
+        assert_eq!(value("responsive").as_deref(), Some("1099"));
+        assert_eq!(value("answered_at"), None);
+        write_alive(&dir, Some(1099), Some(Answered { at: 1099, after_s: 12 }));
+        assert_eq!(value("answered_at").as_deref(), Some("1099"));
+        assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        assert!(!dir.join("alive.pending").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_answers_again_is_told_at_once_and_its_freeze_cleared() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        // the 5 s note before the freeze, then the freeze's stacks
+        write_alive(&dir, Some(1080), None);
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        came_out_of_freeze(&dir, 1092, 12);
+        // no 5 s note in between: the viewer may be ended right after
+        assert_eq!(value("responsive").as_deref(), Some("1092"));
+        assert_eq!(value("answered_at").as_deref(), Some("1092"));
+        assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        assert!(!dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

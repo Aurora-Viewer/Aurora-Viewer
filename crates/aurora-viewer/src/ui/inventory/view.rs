@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llfoldertype.cpp, newview/llinventorybridge.cpp,
+//   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
+//   newview/llinventoryfunctions.cpp, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory sorting and filtering rules from Firestorm LLInventorySort,
 //! LLInventoryFilter and LLFolderBridge::getSortGroup (indra/newview,
 //! originally LGPL 2.1), including SHOW_NON_EMPTY_FOLDERS used by
@@ -1910,6 +1928,7 @@ mod tests {
             name: name.into(),
             created_at: date,
             creator: id(99),
+            owner: id(99),
             asset_type: 6,
             inv_type: 6,
             owner_mask: rules::COPY | rules::MODIFY | rules::TRANSFER,
@@ -2124,6 +2143,7 @@ mod tests {
         let mut inv = Inventory {
             root: id(1),
             lib_root: id(3),
+            owner: id(99),
             ..Default::default()
         };
         for (n, kind, name) in [

@@ -99,7 +99,10 @@ fn drag(manip: &mut Manip, world: &mut World, s: &BuildSettings, cam: &Cam, sel:
 /// The cursor that drags the grabbed handle by `by` metres (in its plane).
 fn along(cam: &Cam, manip: &Manip, by: Vec3) -> (f32, f32) {
     let drag = manip.drag.as_ref().unwrap();
-    let p = cam.project_px(drag.start_hit + by).unwrap();
+    let p = cam
+        .relative_to(drag.pivot.as_dvec3())
+        .project_px(drag.start_hit_offset + by)
+        .unwrap();
     if matches!(drag.part, Part::Plane(_)) {
         let offset = plane_cursor_offset(&drag.camera, drag.pivot, drag.start_cursor);
         (p.0 + offset.0, p.1 + offset.1)

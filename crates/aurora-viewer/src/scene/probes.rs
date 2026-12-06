@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llprimitive.h, newview/llreflectionmap.cpp,
+//   newview/llreflectionmap.h, newview/llreflectionmapmanager.cpp,
+//   newview/llreflectionmapmanager.h, newview/llvovolume.cpp,
+//   newview/llvovolume.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Reflection probe placement and update scheduling, after
 //! LLReflectionMapManager::update / registerSpatialGroup / registerViewerObject
 //! and LLReflectionMap::autoAdjustOrigin of the Second Life / Firestorm viewer

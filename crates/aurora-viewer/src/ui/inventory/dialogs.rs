@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llinventoryfunctions.cpp, llui/llmodaldialog.cpp,
+//   llui/llmodaldialog.h, llui/llpanel.cpp, llui/llpanel.h,
+//   newview/llpreview.cpp, newview/llpreview.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h, newview/llpreviewsound.cpp,
+//   newview/llpreviewsound.h, newview/lltoastalertpanel.cpp,
+//   newview/lltoastalertpanel.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp, newview/rlvui.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory properties, thumbnail and confirmation floaters.
 //! Follows LLFloaterProperties / LLFloaterInventory (Firestorm, LGPL 2.1).
 
@@ -37,8 +61,8 @@ pub(super) fn show(
     let mut done = false;
     let title = match &dialog {
         EditDialog::Properties(..) => aurora_i18n::tr!("ui-inventory-dialogs-object-properties"),
-        EditDialog::Delete(_, true) => aurora_i18n::tr!("ui-inventory-dialogs-purge-selection"),
-        EditDialog::Delete(_, false) => aurora_i18n::tr!("ui-inventory-dialogs-delete-selection"),
+        EditDialog::Delete { purge: true, .. } => aurora_i18n::tr!("ui-inventory-dialogs-purge-selection"),
+        EditDialog::Delete { purge: false, .. } => aurora_i18n::tr!("ui-inventory-dialogs-delete-selection"),
         EditDialog::DetachDelete(_) => aurora_i18n::tr!("ui-inventory-dialogs-detach-and-delete"),
         EditDialog::Empty(_) => aurora_i18n::tr!("common-empty-trash"),
         EditDialog::Ungroup(_) => aurora_i18n::tr!("ui-inventory-dialogs-ungroup-folder"),
@@ -52,7 +76,10 @@ pub(super) fn show(
         dialog,
         EditDialog::Discard(_) | EditDialog::CopyEmbedded(..) | EditDialog::SaveEmbedded(_)
     );
-    let confirmation = matches!(dialog, EditDialog::Delete(..) | EditDialog::DetachDelete(_) | EditDialog::Empty(_));
+    let confirmation = matches!(
+        dialog,
+        EditDialog::Delete { .. } | EditDialog::DetachDelete(_) | EditDialog::Empty(_)
+    );
     let window_id = format!(
         "inventory_{}_{}",
         if properties {
@@ -167,7 +194,7 @@ pub(super) fn show(
             }
             // windows of their own (`share`, `replace_links::show`)
             EditDialog::Share(..) | EditDialog::ReplaceLinks(..) => done = true,
-            EditDialog::Delete(ids, purge) => {
+            EditDialog::Delete { ids, purge, from_places } => {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(if ids.len() == 1 {
@@ -219,7 +246,13 @@ pub(super) fn show(
                             if silence {
                                 actions.push(InvAction::StopConfirmingDelete);
                             }
-                            actions.push(InvAction::Delete(Box::new(super::DeleteRequest::new(inv, st, ids, change))));
+                            actions.push(InvAction::Delete(Box::new(super::DeleteRequest::with_origin(
+                                inv,
+                                st,
+                                ids,
+                                change,
+                                *from_places,
+                            ))));
                             done = true;
                         }
                         Err(reason) => st.message = reason,
@@ -363,7 +396,7 @@ pub(super) fn show(
     }
     if open && !done {
         st.dialog = Some(dialog);
-    } else if matches!(dialog, EditDialog::Delete(..)) {
+    } else if matches!(dialog, EditDialog::Delete { .. }) {
         st.delete_dont_ask = false;
     }
 }
@@ -466,10 +499,16 @@ fn share(
                     (Fate::NoCopy, aurora_i18n::tr!("ui-inventory-dialogs-no-copy"), String::new())
                 }
                 Ok(_) => (Fate::Given, "", String::new()),
-                Err(why) if item.is_some_and(|it| rules::held(inv, it) & rules::TRANSFER == 0) => {
-                    (Fate::Excluded, aurora_i18n::tr!("ui-inventory-dialogs-no-transfer"), why)
-                }
-                Err(why) => (Fate::Excluded, aurora_i18n::tr!("ui-inventory-dialogs-left-out"), why),
+                Err(why @ rules::OfferRefusal::NoTransfer) if item.is_some() => (
+                    Fate::Excluded,
+                    aurora_i18n::tr!("ui-inventory-dialogs-no-transfer"),
+                    why.text().to_owned(),
+                ),
+                Err(why) => (
+                    Fate::Excluded,
+                    aurora_i18n::tr!("ui-inventory-dialogs-left-out"),
+                    why.text().to_owned(),
+                ),
             };
             (icon, rules::name(inv, *id).to_string(), fate, tag, why)
         })
@@ -551,17 +590,15 @@ fn share(
         // icons line up
         if excluded > 0 {
             ui.add_space(4.0);
-            share_note(
-                ui,
-                "info-circle-filled",
-                p.muted,
-                None,
-                aurora_i18n::tr!(
+            let reason = match rows.as_slice() {
+                [(_, _, Fate::Excluded, _, why)] if !why.is_empty() => why.clone(),
+                _ => aurora_i18n::tr!(
                     "ui-inventory-dialogs-not-given",
                     count = excluded,
                     number = aurora_i18n::integer(excluded as i64)
                 ),
-            );
+            };
+            share_note(ui, "info-circle-filled", p.muted, None, reason);
         }
         if no_copy > 0 {
             ui.add_space(4.0);
@@ -579,13 +616,16 @@ fn share(
         }
         ui.add_space(14.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // nothing left to give: Give stays greyed, the line above says why
-            ui.add_enabled_ui(!given.is_empty(), |ui| {
-                let primary =
-                    crate::ui::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("ui-inventory-dialogs-give"), Vec2::new(96.0, 28.0));
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_share_give", ui_id)), primary.rect));
-                give = !given.is_empty() && (primary.clicked() || crate::ui::widgets::enter_pressed(ui));
-            });
+            let label = aurora_i18n::tr!("ui-inventory-dialogs-give");
+            let size = Vec2::new(96.0, 28.0);
+            let primary = if given.is_empty() {
+                widgets::action_button_if(ui, p, "", label, widgets::ActionKind::Flat, size, false)
+            } else {
+                let primary = widgets::primary_button_sized(ui, p, label, size);
+                give = primary.clicked() || widgets::enter_pressed(ui);
+                primary
+            };
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_share_give", ui_id)), primary.rect));
             cancel = crate::ui::widgets::flat_button_sized(ui, p, aurora_i18n::tr!("common-cancel"), Vec2::new(96.0, 28.0)).clicked();
         });
     });
@@ -2321,7 +2361,11 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], false)),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100)],
+                purge: false,
+                from_places: false,
+            }),
             delete_dont_ask: true,
             ..Default::default()
         };
@@ -2367,10 +2411,11 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(
-                vec![Uuid::from_u128(8100), Uuid::from_u128(8109), Uuid::from_u128(8110)],
-                false,
-            )),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100), Uuid::from_u128(8109), Uuid::from_u128(8110)],
+                purge: false,
+                from_places: false,
+            }),
             ..Default::default()
         };
         let mut output = None;
@@ -2521,7 +2566,11 @@ mod tests {
                 dialog: Some(if empty {
                     EditDialog::Empty(trash)
                 } else {
-                    EditDialog::Delete(vec![Uuid::from_u128(8100)], false)
+                    EditDialog::Delete {
+                        ids: vec![Uuid::from_u128(8100)],
+                        purge: false,
+                        from_places: false,
+                    }
                 }),
                 pending: Some(Uuid::from_u128(1)),
                 ..Default::default()
@@ -2579,7 +2628,11 @@ mod tests {
                 if empty {
                     EditDialog::Empty(trash)
                 } else {
-                    EditDialog::Delete(vec![Uuid::from_u128(8100), Uuid::from_u128(8109)], false)
+                    EditDialog::Delete {
+                        ids: vec![Uuid::from_u128(8100), Uuid::from_u128(8109)],
+                        purge: false,
+                        from_places: false,
+                    }
                 }
             };
             let name = if empty { "Empty Trash" } else { "Delete" };
@@ -2643,6 +2696,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn delete_origin_preserves_unrelated_selection_only_from_places() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let deleted = Uuid::from_u128(8100);
+        let selected = Uuid::from_u128(8109);
+
+        for from_places in [false, true] {
+            for confirm_delete in [false, true] {
+                let ctx = egui::Context::default();
+                let mut st = InventoryUi {
+                    selected: Some(selected),
+                    selection: HashSet::from([selected]),
+                    anchor: Some(selected),
+                    ..Default::default()
+                };
+                let prefs = InventoryPreferences {
+                    confirm_delete,
+                    ..Default::default()
+                };
+                let facts = Facts::default();
+                let mut actions = Vec::new();
+
+                if from_places {
+                    super::super::delete::confirm_or_run_from_places(&inv, &mut st, &prefs, &facts, &mut actions, vec![deleted]);
+                } else {
+                    super::super::delete::confirm_or_run(&inv, &mut st, &prefs, &facts, &mut actions, vec![deleted]);
+                }
+
+                if confirm_delete {
+                    assert!(actions.is_empty());
+                    assert!(
+                        matches!(&st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: origin })
+                        if ids == &[deleted] && *origin == from_places)
+                    );
+
+                    for _ in 0..3 {
+                        assert!(confirmation_pass(&ctx, &inv, &mut st, Vec::new()).is_empty());
+                    }
+
+                    actions.extend(confirmation_pass(&ctx, &inv, &mut st, vec![key(egui::Key::Enter)]));
+                    actions.extend(confirmation_pass(&ctx, &inv, &mut st, Vec::new()));
+                }
+
+                assert!(st.dialog.is_none());
+
+                let [InvAction::Delete(deletion)] = actions.as_slice() else {
+                    panic!("expected exactly one deletion");
+                };
+
+                st.begin_delete(Uuid::from_u128(90), deletion.selection.clone());
+                assert_eq!(st.pending_delete.is_some(), !from_places);
+                assert_eq!(st.selected, Some(selected));
+                assert_eq!(st.selection, HashSet::from([selected]));
+            }
+        }
+    }
+
     /// Tab reaches the buttons (`LLPanel::handleKeyHere`: a focused button
     /// clicks itself on Return). Focus starts on Delete, then Cancel, then
     /// the ignore choice when offered. Purge has no ignore choice.
@@ -2667,7 +2778,11 @@ mod tests {
             }
             let ctx = egui::Context::default();
             let mut st = InventoryUi {
-                dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], purge)),
+                dialog: Some(EditDialog::Delete {
+                    ids: vec![Uuid::from_u128(8100)],
+                    purge,
+                    from_places: false,
+                }),
                 ..Default::default()
             };
             for _ in 0..3 {
@@ -2694,7 +2809,11 @@ mod tests {
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let ctx = egui::Context::default();
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], false)),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100)],
+                purge: false,
+                from_places: false,
+            }),
             ..Default::default()
         };
         for _ in 0..3 {
@@ -2907,9 +3026,22 @@ mod tests {
             modifiers: Default::default(),
         };
         st.dialog = Some(EditDialog::Share(vec![no_transfer], vec![resident]));
+        let mut texts = Vec::new();
         for _ in 0..3 {
-            frame(&mut st, Vec::new());
+            texts = frame(&mut st, Vec::new()).0;
         }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == aurora_i18n::tr!("inventory-give-transfer-required"))
+        );
+        let disabled_give = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_share_give", st.ui_id))))
+            .expect("give button")
+            .center();
+        frame(&mut st, vec![egui::Event::PointerMoved(disabled_give), press(true, disabled_give)]);
+        let (_, actions) = frame(&mut st, vec![press(false, disabled_give)]);
+        assert!(actions.is_empty() && st.dialog.is_some(), "clicking cannot give the excluded item");
         let (_, actions) = frame(&mut st, vec![enter]);
         assert!(actions.is_empty() && st.dialog.is_some(), "nothing to give");
         // Escape

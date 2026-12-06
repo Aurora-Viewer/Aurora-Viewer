@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llworldmapview.cpp,
+//   newview/llworldmapview.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World map floater (LLFloaterWorldMap + LLWorldMapView): map server tiles
 //! by mip level with coarser levels shown while the current one loads,
 //! region names and access, people, hubs, land for sale and events,
@@ -20,7 +37,7 @@ use crate::settings::{MapSettings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::place_details::Source;
-use crate::world::worldmap::{Track, access_label, location_label, teleport_command};
+use crate::world::worldmap::{SIM_ACCESS_NONE, SimInfo, Track, access_label, location_label, teleport_command};
 use aurora_net::{NetCommand, map_item};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -45,6 +62,13 @@ const PAN_TAU: f32 = 0.75;
 const SIDE_W: f32 = 236.0;
 const SIDE_MAP_MIN: (f32, f32) = (120.0, 160.0);
 const PAN_TAU_CENTER: f32 = 0.1;
+/// A move of the camera's global position by more than this in one frame,
+/// during a teleport or just after it (`TELEPORT_SETTLE`), is the teleport's
+/// jump: with `world_keep_place_on_teleport` the map stays on its place.
+const JUMP_M: f64 = 32.0;
+/// Frames after a teleport finished during which the camera may still land
+/// on the arrival (a camera placed the frame after the agent).
+const TELEPORT_SETTLE: u32 = 30;
 /// Items clickable within this many points.
 const ITEM_PICK: f32 = 6.0;
 
@@ -65,6 +89,13 @@ pub struct WorldMapUi {
     pan: Vec2,
     target_pan: Vec2,
     pan_tau: f32,
+    /// The global position the pan is relative to (the camera's) last
+    /// frame, while the map is open (`keep_place`).
+    anchor: Option<(f64, f64)>,
+    /// `World::teleports_finished` last frame: a teleport finished since.
+    teleports_seen: u64,
+    /// Frames left of the last teleport's `TELEPORT_SETTLE`.
+    settling: u32,
     /// log2(pixels per region / 256), animated towards `target_zoom`.
     zoom: f32,
     target_zoom: f32,
@@ -87,6 +118,12 @@ pub struct WorldMapUi {
     pub want_folders: HashSet<Uuid>,
     /// AURORA_DEMO_MAP=legacy: the side panel without touching the setting.
     pub demo_style: Option<WorldMapStyle>,
+    /// AURORA_DEMO_MAP=keep-place: "Keep the place after a teleport" on
+    /// without touching the setting.
+    pub demo_keep_place: bool,
+    /// AURORA_DEMO_MAP=scale:<pixels per region>: the map's zoom for this
+    /// launch, never written to the setting (`maps.world_scale`).
+    pub demo_scale: Option<f32>,
     /// The teleport history's days in the drawer: the zone of Places
     /// (`tp_history_zone`), set by the app before each frame.
     pub history_zone: crate::settings::HistoryZone,
@@ -98,6 +135,9 @@ impl Default for WorldMapUi {
             pan: Vec2::ZERO,
             target_pan: Vec2::ZERO,
             pan_tau: PAN_TAU,
+            anchor: None,
+            teleports_seen: 0,
+            settling: 0,
             zoom: -1.0,
             target_zoom: -1.0,
             zoom_pivot: None,
@@ -113,6 +153,8 @@ impl Default for WorldMapUi {
             wanted_pics: HashSet::new(),
             want_folders: HashSet::new(),
             demo_style: None,
+            demo_keep_place: false,
+            demo_scale: None,
             history_zone: crate::settings::HistoryZone::default(),
         }
     }
@@ -193,6 +235,43 @@ impl WorldMapUi {
         self.ov.demo_drawer(tab);
     }
 
+    /// The pan is relative to the camera, as LLWorldMapView::draw centres
+    /// on getCameraPositionGlobal plus sPanX / sPanY: walking or flying,
+    /// the map follows the camera. When a teleport finishes, the map
+    /// centres on the agent again (LLFloaterWorldMap::onTeleportFinished,
+    /// setPan(0, 0, true)); a failed or cancelled one leaves it. With
+    /// `keep` (Aurora's own option, `world_keep_place_on_teleport`) a jump
+    /// of the camera's global position (`JUMP_M`) while `teleporting` or
+    /// just after a teleport moves the pan by the same distance the other
+    /// way instead, so the map keeps showing the place it showed; any other
+    /// move of the camera, a snap back from a far Alt view included, is
+    /// followed. "Me" still centres on the agent.
+    fn keep_place(&mut self, anchor: (f64, f64), keep: bool, teleporting: bool, teleport_done: bool) {
+        let last = self.anchor.replace(anchor);
+        self.settling = if teleport_done {
+            TELEPORT_SETTLE
+        } else {
+            self.settling.saturating_sub(1)
+        };
+        if !keep {
+            if teleport_done {
+                self.pan = Vec2::ZERO;
+                self.target_pan = Vec2::ZERO;
+            }
+            return;
+        }
+        let Some(last) = last.filter(|_| teleporting || self.settling > 0) else {
+            return;
+        };
+        let (dx, dy) = (anchor.0 - last.0, anchor.1 - last.1);
+        if dx.hypot(dy) > JUMP_M {
+            let s = f64::from(self.zoom.exp2());
+            let d = vec2((dx * s) as f32, -(dy * s) as f32);
+            self.pan += d;
+            self.target_pan += d;
+        }
+    }
+
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
         let (cx, cy) = to_global(world, cam.pos);
@@ -230,6 +309,8 @@ impl WorldMapUi {
         // show it while @showworldmap holds, whatever asked for it: no frame
         // is drawn and no map item is asked for.
         *open &= !world.rlva.has("showworldmap");
+        // a new World (a relog) counts from 0 again: no teleport there
+        let teleport_done = world.teleports_finished > std::mem::replace(&mut self.teleports_seen, world.teleports_finished);
         if !*open {
             self.was_open = false;
             self.focus_search = false;
@@ -248,23 +329,32 @@ impl WorldMapUi {
             self.focus_search = !by_script;
             self.pan = Vec2::ZERO;
             self.target_pan = Vec2::ZERO;
-            self.zoom = (opts.world_scale.max(1.0) / 256.0).log2().clamp(ZOOM_MIN, ZOOM_MAX);
+            let scale = self.demo_scale.unwrap_or(opts.world_scale);
+            self.zoom = (scale.max(1.0) / 256.0).log2().clamp(ZOOM_MIN, ZOOM_MAX);
             self.target_zoom = self.zoom;
+            self.anchor = None;
+            self.ov.reopen_card();
             world.map.reload_items(false);
         }
+        self.keep_place(
+            to_global(world, cam.pos),
+            opts.world_keep_place_on_teleport || self.demo_keep_place,
+            world.teleporting,
+            teleport_done,
+        );
         self.focus(world, cam);
         let screen = ctx.content_rect();
         if self.demo_style.unwrap_or(style) == WorldMapStyle::Aurora {
             // the mockup's window: a map twice the side panel layout's
             let size = vec2(1040.0, 640.0);
             let default_pos = pos2((screen.width() - size.x).max(0.0) * 0.5, 60.0);
-            Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, size)
-                .help(aurora_i18n::tr!(
-                    "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
-                ))
-                .show(ctx, p, open, |ui| {
-                    self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
-                });
+            let mut floater = Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, size).help(aurora_i18n::tr!(
+                "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
+            ));
+            floater.min_size = vec2(330.0, 300.0);
+            floater.show(ctx, p, open, |ui| {
+                self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
+            });
             return actions;
         }
         let default_pos = pos2((screen.width() - 700.0).max(0.0) * 0.5, 60.0);
@@ -367,7 +457,9 @@ impl WorldMapUi {
             self.pan = self.pan * kk + rel * (1.0 - kk);
             self.target_pan = self.target_pan * kk + rel * (1.0 - kk);
         }
-        opts.world_scale = scale;
+        if self.demo_scale.is_none() {
+            opts.world_scale = scale;
+        }
         if resp.dragged() {
             self.pan += resp.drag_delta();
             self.target_pan = self.pan;
@@ -635,7 +727,9 @@ impl WorldMapUi {
             }
         }
 
-        draw_directions(&painter, rect, 0.0);
+        if !aurora {
+            draw_directions(&painter, rect, 0.0);
+        }
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
 
         // --- ask the regions on screen (updateVisibleBlocks, level <= 3) ---
@@ -940,6 +1034,14 @@ impl WorldMapUi {
             );
         }
 
+        super::widgets::checkbox(
+            ui,
+            p,
+            &mut opts.world_keep_place_on_teleport,
+            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport"),
+        )
+        .on_hover_text(aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"));
+
         heading(ui, aurora_i18n::tr!("ui-worldmap-find-on-map"));
         // landmarks of the inventory, sorted
         let mut lms: Vec<(Uuid, Uuid, String)> = world
@@ -1117,21 +1219,11 @@ impl WorldMapUi {
                     c => world.map.push(c),
                 }
             }
-            let slurl = world.map.track.as_ref().and_then(|t| {
-                let ((sx, sy), s) = world.map.sim_at_global(t.x, t.y)?;
-                Some(crate::slurl::make(
-                    &s.name,
-                    glam::Vec3::new((t.x - sx as f64 * 256.0) as f32, (t.y - sy as f64 * 256.0) as f32, t.z),
-                ))
-            });
+            let slurl = self.current_slurl(world);
             if column_widget(ui, id("slurl"), |ui| {
-                ui.add_enabled(
-                    slurl.is_some() && !world.rlva.has("showloc"),
-                    egui::Button::new(aurora_i18n::tr!("common-copy-slurl")),
-                )
+                ui.add_enabled(slurl.is_some(), egui::Button::new(aurora_i18n::tr!("common-copy-slurl")))
             })
             .clicked()
-                && !world.rlva.has("showloc")
                 && let Some(u) = slurl
             {
                 ui.ctx().copy_text(u);
@@ -1191,6 +1283,74 @@ impl WorldMapUi {
         }
         self.center_on(world, cam, x, y);
     }
+
+    /// The SLURL of the map's current location: the tracked spot, or our own
+    /// position when nothing is tracked (LLFloaterWorldMap::updateLocation's
+    /// mSetToUserPosition, and the copy_slurl tool tip of
+    /// floater_world_map.xml). A landmark or a followed friend still being
+    /// resolved has no SLURL yet.
+    fn current_slurl(&self, world: &World) -> Option<String> {
+        if self.landmark.is_some() || world.map.avatar.is_some() {
+            world.map.track.as_ref().and_then(|t| map_slurl(world, Some(t)))
+        } else {
+            map_slurl(world, world.map.track.as_ref())
+        }
+    }
+}
+
+/// The SLURL of `track`, or of our own position when nothing is tracked.
+/// None under RLVa `@showloc`, or when no region is known yet.
+fn map_slurl(world: &World, track: Option<&Track>) -> Option<String> {
+    if world.rlva.has("showloc") {
+        return None;
+    }
+    let (x, y, z, region) = match track {
+        Some(t) => (t.x, t.y, t.z, world.map.sim_at_global(t.x, t.y).map(|(k, s)| (k, s.clone()))),
+        None => {
+            let (x, y, z, region) = own_place(world)?;
+            (x, y, z, Some(region))
+        }
+    };
+    // a tracked place is disabled until the map knows its region; our own
+    // position is already named from the connected region
+    let ((sx, sy), s) = region?;
+    let local = glam::Vec3::new((x - sx as f64 * 256.0) as f32, (y - sy as f64 * 256.0) as f32, z);
+    Some(crate::slurl::make(&s.name, local))
+}
+
+/// Our own position in global meters and the region it is in
+/// (LLFloaterWorldMap::updateLocation's mSetToUserPosition): the map's own
+/// region once it knows it, otherwise the connected region named from the
+/// world, so both layouts can show and copy it before the map metadata
+/// arrives. Difference from the Legacy Viewer, which takes the position once
+/// (mSetToUserPosition is cleared after the first updateLocation) and keeps
+/// that SLURL while we walk: here it follows our current position, like the
+/// copy_slurl tool tip ("Copies current location as SLurl").
+fn own_place(world: &World) -> Option<(f64, f64, f32, ((u32, u32), SimInfo))> {
+    let (ox, oy) = world.main_origin()?;
+    let p = world.agent.position;
+    let (x, y) = (ox as f64 + p.x as f64, oy as f64 + p.y as f64);
+    let region = match world.map.sim_at_global(x, y) {
+        Some((k, s)) => (k, s.clone()),
+        None => {
+            let name = world.region_name();
+            if name.is_empty() {
+                return None;
+            }
+            (
+                (ox / 256, oy / 256),
+                SimInfo {
+                    name,
+                    access: SIM_ACCESS_NONE,
+                    flags: 0,
+                    image: Uuid::nil(),
+                    size_x: 256,
+                    size_y: 256,
+                },
+            )
+        }
+    };
+    Some((x, y, p.z, region))
 }
 
 /// A region's label in the full-frame layout, at its bottom left: the
@@ -1648,6 +1808,29 @@ mod coordinate_tests {
         assert_eq!((t.x, t.y, t.z), (256600.0, 256700.0, 30.0));
         assert!(t.pending && !t.teleport);
     }
+
+    #[test]
+    fn the_slurl_without_a_beacon_is_our_own_position() {
+        let mut b = Bench::new();
+        let ours = b.map.current_slurl(&b.world).expect("our own SLURL");
+        assert!(ours.ends_with("Coordinate%20Region/32/48/70"), "{ours}");
+        b.world.map.track_location(256_100.0, 256_110.0, 90.0, false);
+        let tracked = b.map.current_slurl(&b.world).expect("the tracked place's SLURL");
+        assert!(tracked.ends_with("Coordinate%20Region/100/110/90"), "{tracked}");
+    }
+
+    #[test]
+    fn editing_only_the_height_of_our_own_position_sets_a_destination() {
+        let mut b = Bench::new();
+        // our own card: our position is the Bench's (32, 48, 70) in its
+        // region, and a height alone still commits all three fields
+        // (LLFloaterWorldMap::onCoordinatesCommit → trackURL)
+        b.map.commit_coordinates(&mut b.world, true, 256_032.0, 256_048.0, 90.0, false);
+        let t = b.world.map.track.as_ref().expect("the edited height becomes a destination");
+        assert_eq!((t.x, t.y, t.z), (256_032.0, 256_048.0, 90.0));
+        assert!(t.label.starts_with("Coordinate Region"), "{}", t.label);
+        assert!(b.world.map.take_commands().is_empty(), "editing coordinates does not teleport");
+    }
 }
 
 /// The side panel layout's region search.
@@ -1814,6 +1997,64 @@ mod size_tests {
     #[test]
     fn the_full_frame_layout_keeps_its_size() {
         assert_steady(WorldMapStyle::Aurora, aurora_i18n::tr!("common-copy-slurl"));
+    }
+
+    /// With no place selected, both layouts still offer the SLURL of our own
+    /// position (LLFloaterWorldMap's mSetToUserPosition): the side panel's
+    /// button and the full-frame layout's place card.
+    #[test]
+    fn the_copy_slurl_button_copies_our_position_with_nothing_selected() {
+        let library = Arc::new(AvatarLibrary::load());
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            let mut map = Map::new(&library);
+            map.world.map.clear_track();
+            map.world.agent.position = glam::Vec3::new(128.0, 128.0, 25.0);
+            map.world.map.apply_blocks(vec![aurora_net::MapBlock {
+                x: 1000,
+                y: 1000,
+                name: "Home Region".into(),
+                access: 13,
+                region_flags: 0,
+                water_height: 20,
+                agents: 0,
+                map_image_id: Uuid::nil(),
+                size_x: 256,
+                size_y: 256,
+            }]);
+            let mut frames = Frames::new();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&frames.ctx, 1.0);
+            crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+            let p = theme.palette();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frames.run(vec![], |ui| map.show(ui.ctx(), &p, style));
+            }
+            let label = aurora_i18n::tr!("common-copy-slurl");
+            let button = texts
+                .iter()
+                .find(|t| t.source == label)
+                .unwrap_or_else(|| panic!("{style:?}: {label:?} is drawn"));
+            let pos = button.rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let (_, out) = frames.run_with_output(vec![egui::Event::PointerMoved(pos), press(true), press(false)], |ui| {
+                map.show(ui.ctx(), &p, style)
+            });
+            let copied = out
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{style:?}: {label:?} copies"));
+            assert!(copied.ends_with("Home%20Region/128/128/25"), "{style:?}: {copied}");
+        }
     }
 
     /// The side panel layout in a window placed at (40, 40) with `size`,
@@ -2079,6 +2320,182 @@ mod focus_tests {
             bench.frame(true, vec![egui::Event::Text("ab".into())]);
             assert_eq!(bench.query(), "", "typed text must not reach {style:?} map search");
         }
+    }
+
+    /// The global place the map settles on (its target pan's centre).
+    fn place(bench: &Bench) -> (f64, f64) {
+        let (cx, cy) = to_global(&bench.world, bench.camera.pos);
+        let s = f64::from(bench.map.zoom.exp2());
+        let t = bench.map.target_pan;
+        (cx - f64::from(t.x) / s, cy + f64::from(t.y) / s)
+    }
+
+    fn assert_near(a: (f64, f64), b: (f64, f64), what: &str) {
+        assert!((a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1, "{what}: {a:?} then {b:?}");
+    }
+
+    /// The map open and panned away from the agent.
+    fn panned(style: WorldMapStyle, keep: bool) -> Bench {
+        let mut bench = Bench::new(style);
+        bench.settings.world_keep_place_on_teleport = keep;
+        bench.frame(true, vec![]);
+        bench.frame(true, vec![]);
+        bench.map.pan = vec2(120.0, -80.0);
+        bench.map.target_pan = bench.map.pan;
+        bench
+    }
+
+    /// A teleport to another region: TeleportFinish changes the main region
+    /// before the arrival places the camera, then the teleport ends.
+    fn teleport_away(bench: &mut Bench) {
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.main_region = Some(aurora_net::origin_to_handle(512000, 768000));
+        bench.frame(true, vec![]);
+        bench.camera.pos = glam::Vec3::new(30.0, 220.0, 25.0);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+    }
+
+    /// By default a teleport finished centres the map on the agent, in both
+    /// layouts (LLFloaterWorldMap::onTeleportFinished, setPan(0, 0, true)).
+    #[test]
+    fn a_teleport_centres_the_map_on_the_agent_by_default() {
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            let mut bench = panned(style, false);
+            teleport_away(&mut bench);
+            assert_eq!((bench.map.pan, bench.map.target_pan), (Vec2::ZERO, Vec2::ZERO), "{style:?}");
+        }
+    }
+
+    /// A failed teleport leaves the map where the resident put it.
+    #[test]
+    fn a_failed_teleport_leaves_the_map() {
+        let mut bench = panned(WorldMapStyle::Aurora, false);
+        let pan = bench.map.target_pan;
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.tp_failed = true;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan);
+    }
+
+    /// With the option on, a teleport to another region, then one inside
+    /// it, leave the map on the place it showed instead of moving it with
+    /// the camera.
+    #[test]
+    fn with_the_option_a_teleport_keeps_the_map_on_its_place_in_both_layouts() {
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            let mut bench = panned(style, true);
+            let before = place(&bench);
+            bench.world.teleporting = true;
+            bench.frame(true, vec![]);
+            bench.world.main_region = Some(aurora_net::origin_to_handle(512000, 768000));
+            bench.frame(true, vec![]);
+            assert_near(before, place(&bench), &format!("{style:?}, new region"));
+            bench.camera.pos = glam::Vec3::new(30.0, 220.0, 25.0);
+            bench.world.teleporting = false;
+            bench.world.teleports_finished += 1;
+            bench.frame(true, vec![]);
+            assert_near(before, place(&bench), &format!("{style:?}, arrival"));
+            // a local teleport (TeleportLocal) inside the region
+            bench.world.teleporting = true;
+            bench.camera.pos = glam::Vec3::new(200.0, 40.0, 25.0);
+            bench.frame(true, vec![]);
+            bench.world.teleporting = false;
+            bench.world.teleports_finished += 1;
+            bench.frame(true, vec![]);
+            assert_near(before, place(&bench), &format!("{style:?}, local teleport"));
+            assert_ne!(bench.map.target_pan, Vec2::ZERO);
+        }
+    }
+
+    /// With the option on, a jump of the camera that is no teleport (Esc
+    /// after a far Alt view) is followed like walking, and so is a jump long
+    /// after the last teleport.
+    #[test]
+    fn with_the_option_a_camera_snap_without_a_teleport_follows_the_camera() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        let pan = bench.map.target_pan;
+        bench.camera.pos.x += 60.0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan, "no teleport: the map follows");
+        // a teleport, then the settling frames, then another snap
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+        for _ in 0..TELEPORT_SETTLE {
+            bench.frame(true, vec![]);
+        }
+        bench.camera.pos.x -= 60.0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan, "long after the teleport: the map follows");
+    }
+
+    /// With the option on, a camera landing on the arrival the frame after
+    /// the teleport finished still keeps the place.
+    #[test]
+    fn with_the_option_a_camera_landing_late_keeps_the_place() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        let before = place(&bench);
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+        bench.camera.pos = glam::Vec3::new(10.0, 230.0, 25.0);
+        bench.frame(true, vec![]);
+        assert_near(before, place(&bench), "camera placed a frame late");
+    }
+
+    /// A relog makes a new World, whose count starts again: no teleport.
+    #[test]
+    fn a_relog_is_no_teleport() {
+        let mut bench = panned(WorldMapStyle::Aurora, false);
+        bench.world.teleports_finished = 3;
+        bench.frame(true, vec![]);
+        bench.map.target_pan = vec2(50.0, 20.0);
+        bench.world.teleports_finished = 0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, vec2(50.0, 20.0));
+    }
+
+    /// Walking or flying, the map follows the camera either way
+    /// (LLWorldMapView::draw centres on the camera every frame), and a
+    /// region crossing whose positions follow the new region in the same
+    /// frame moves nothing.
+    #[test]
+    fn walking_and_crossing_follow_the_camera() {
+        for keep in [false, true] {
+            let mut bench = panned(WorldMapStyle::Aurora, keep);
+            let (x, y) = place(&bench);
+            let pan = bench.map.target_pan;
+            bench.camera.pos.x += 3.0;
+            bench.frame(true, vec![]);
+            assert_eq!(bench.map.target_pan, pan, "the pan stays relative to the camera (keep {keep})");
+            assert_near((x + 3.0, y), place(&bench), "walked 3 m east");
+            // walking into the eastern neighbour: same global place
+            bench.world.main_region = Some(aurora_net::origin_to_handle(256256, 256000));
+            bench.camera.pos.x -= 256.0;
+            bench.frame(true, vec![]);
+            assert_eq!(bench.map.target_pan, pan, "a crossing is no jump (keep {keep})");
+        }
+    }
+
+    /// Closed during a teleport, the map opens on the agent again
+    /// (LLFloaterWorldMap::onOpen), with nothing left of the jump.
+    #[test]
+    fn a_teleport_while_closed_opens_on_the_agent() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        bench.frame(false, vec![]);
+        bench.world.main_region = Some(aurora_net::origin_to_handle(512000, 768000));
+        bench.camera.pos = glam::Vec3::new(30.0, 220.0, 25.0);
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, Vec2::ZERO);
     }
 
     #[test]

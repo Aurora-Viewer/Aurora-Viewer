@@ -15,9 +15,16 @@ impl App {
         let demo = if self.demo { notice::demo() } else { None };
         self.toolbar_ui.notice.previous = self.settings.toolbar_previous.is_some() || demo == Some(notice::Demo::Previous);
         let mut changed = false;
-        if std::mem::take(&mut self.toolbar_ui.notice.restore) && notice::restore(&mut self.settings) {
-            self.interface_replaced(ctx);
-            changed = true;
+        if std::mem::take(&mut self.toolbar_ui.notice.restore) && self.settings.toolbar_previous.is_some() {
+            // an interface loaded, for the editor's history: its undo puts
+            // back the bars' base, the selected interface and the kept bars
+            // with the bars
+            let was = self.settings.clone();
+            if notice::restore(&mut self.settings) {
+                self.toolbar_ui.interface_loaded(&was, &self.settings);
+                self.interface_replaced(ctx);
+                changed = true;
+            }
         }
         if !matches!(self.screen, Screen::World) || self.settings.toolbar.is_none() {
             return changed;
@@ -43,8 +50,11 @@ impl App {
         };
         self.toolbar_ui.notice.open = false;
         let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();
+        // the offer taken is an interface loaded too
+        let was = (answer == notice::Answer::Try).then(|| self.settings.clone());
         notice::answer(&mut self.settings, &layout, answer);
-        if answer == notice::Answer::Try {
+        if let Some(was) = was {
+            self.toolbar_ui.interface_loaded(&was, &self.settings);
             self.interface_replaced(ctx);
             return true;
         }
@@ -55,7 +65,6 @@ impl App {
     /// The bars were replaced as a whole, like a built-in interface chosen
     /// (`preset_request`).
     fn interface_replaced(&mut self, ctx: &egui::Context) {
-        self.toolbar_ui.notecards.selection_changed();
         self.toolbar_ui.selected = None;
         egui::Popup::close_all(ctx);
         self.settings.save();

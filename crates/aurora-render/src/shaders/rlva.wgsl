@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/rlvF.glsl
+//     Copyright (c) 2018-2020, Kitty Barnett
+//     originally LGPL 2.1 only
+//   newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Port of deferred/rlvF.glsl (LGPL 2.1): sphere blend, separable Gaussian
 // blur, variable Gaussian blur, chromatic aberration and pixelation.
 struct Params {

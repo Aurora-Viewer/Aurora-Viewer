@@ -1685,6 +1685,16 @@ pub(crate) fn gather(
     }
     out.posed.clear();
     out.groups.clear();
+    // the skeletons whose levels the render thread could not make or build
+    // (rt_levels.rs): posed again, as never built
+    let lost = crate::rt_levels::take_lost();
+    if lost.all || !lost.keys.is_empty() {
+        for (key, s) in tracker.skeletons.iter_mut() {
+            if lost.all || lost.keys.contains(key) {
+                s.built = false;
+            }
+        }
+    }
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, &mut tracker.skeletons, out);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -2197,6 +2207,7 @@ pub(crate) struct Targets {
     /// binding 31 (common.wgsl `sun_glass`).
     pub glass: wgpu::TextureView,
     pub reflect: Option<ReflectTargets>,
+    pub layer: LayerTargets,
     pub gi: Option<GiTargets>,
     pub lights: Option<LightTargets>,
 }
@@ -2223,10 +2234,9 @@ pub(crate) struct ReflectTargets {
     fed: wgpu::TextureView,
 }
 
-/// The traced point lights' choices and share (two of each: one read while
-/// the other is written), and the sun's mask before the share joins it.
+/// The traced point lights' share (two: one read while the other is
+/// written), and the sun's mask before the share joins it.
 pub(crate) struct LightTargets {
-    choice: [wgpu::TextureView; 2],
     share: [wgpu::TextureView; 2],
     /// The share's denoiser guide, beside it (rt_denoise.wgsl).
     guide: [wgpu::TextureView; 2],
@@ -2249,7 +2259,6 @@ pub(crate) struct LightTargets {
     glass: [wgpu::TextureView; 2],
 }
 
-const CHOICE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -2271,6 +2280,10 @@ struct LightsU {
     slices: [[u32; 4]; crate::light_tiles::SLICES / 2],
     /// x: the lamps' softness (rt_lights.wgsl `light_size`).
     tuning: [f32; 4],
+    /// x: the most frames the history averages, 0 for the shader's own
+    /// (`history_cap`)
+    sun: [f32; 4],
+    history: [f32; 4],
 }
 
 /// A light of the frame's list (must match `Light` in rt_lights.wgsl).
@@ -2298,6 +2311,8 @@ const LIGHTS_HISTORY: f32 = 12.0;
 struct Lights {
     /// The point lights' shadows are traced (`AURORA_RT_LIGHTS`).
     points: bool,
+    layer_layout: wgpu::BindGroupLayout,
+    layer: wgpu::ComputePipeline,
     trace_layout: wgpu::BindGroupLayout,
     reuse_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
@@ -2306,7 +2321,7 @@ struct Lights {
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     denoise: Denoise,
-    /// Last frame's lights: the same list keeps last frame's choices.
+    /// The lights listed this frame (the timer's log counts them).
     listed: Vec<TracedLightU>,
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
@@ -2321,6 +2336,14 @@ struct Lights {
     prev_clip_from_world: glam::Mat4,
     prev_camera: glam::Vec3,
     frame: u32,
+}
+
+/// The nearest fading receiver, independent of the opaque background.
+pub(crate) struct LayerTargets {
+    size: (u32, u32),
+    pub surface: wgpu::TextureView,
+    pub depth: wgpu::TextureView,
+    pub direct: wgpu::TextureView,
 }
 
 /// The traced indirect light's history, at half resolution (two of each:
@@ -2346,6 +2369,8 @@ pub(crate) struct GiTargets {
     /// `cs_gi_sky`), upsampled into the result's alpha; in g how open each
     /// place is, which the shading reads (common.wgsl `screen_open`).
     pub sky: wgpu::TextureView,
+    /// Layer distance, primary openness, layer sky visibility and openness.
+    pub shading_sky: wgpu::TextureView,
     /// How open the places the reflection passes are drawn from are, 2 x 1
     /// (rt_gi.wgsl `gi_points`), read by those passes (common.wgsl
     /// `reflection_open`).
@@ -2354,6 +2379,13 @@ pub(crate) struct GiTargets {
 }
 
 const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) struct GiReceivers<'a> {
+    pub depth: &'a wgpu::TextureView,
+    pub opaque_depth: &'a wgpu::TextureView,
+    pub motion: Option<&'a wgpu::TextureView>,
+    pub layer: Option<&'a wgpu::TextureView>,
+    pub black: &'a wgpu::TextureView,
+}
 /// A pick's hit (rt_gi.wgsl `Pick`): a place in the world, and a whole
 /// number (`pack_tail`), which 16 bits a channel would not hold.
 const GI_HIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -2394,8 +2426,13 @@ struct Denoise {
     /// The variance under which a pixel is left as it is.
     floor: f32,
     /// The à-trous passes `encode` runs, of [`ATROUS_PASSES`]: the lamps'
-    /// take fewer at a lower ray tracing quality ([`LampQuality`]).
+    /// take their ray tracing quality's ([`LampQuality`]), all of them at
+    /// every level today.
     passes: usize,
+    /// What says it still runs when Ray Reconstruction takes the traced
+    /// passes undenoised (`set_raw`): `KEEP_GI`, `KEEP_REFLECTIONS` or
+    /// `KEEP_LIGHTS`, `None` for one that steps aside.
+    kept_under_rr: Option<&'static std::sync::atomic::AtomicBool>,
 }
 /// How far an indirect ray goes (m): the light bounced from further off
 /// is faint, and shorter rays are quicker.
@@ -2739,6 +2776,9 @@ pub(crate) struct RtShadows {
     pipeline: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     bottoms: HashMap<Key, Bottom>,
+    /// The making of the levels, which a full video memory refuses
+    /// (rt_levels.rs).
+    making: crate::rt_levels::Making,
     /// The bottom levels nothing uses any more, with the frame each was
     /// retired on, the oldest first ([`RETIRE_FRAMES`]).
     retired: VecDeque<(u64, wgpu::Blas)>,
@@ -2953,7 +2993,7 @@ impl RtShadows {
         let cull = Override::from_env().cull;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
-            source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, include_str!("shaders/rt_shadows.wgsl")]).into()),
+            source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
         let scene_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..10).map(|b| storage_entry(b, true)).collect();
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3052,6 +3092,7 @@ impl RtShadows {
             pipeline,
             buffer,
             bottoms: HashMap::new(),
+            making: crate::rt_levels::Making::new(),
             retired: VecDeque::new(),
             arena: None,
             tlas: None,
@@ -3292,6 +3333,7 @@ impl Poser {
         encoder: &mut wgpu::CommandEncoder,
         faces: &Faces,
         movers: &[Mover<'_>],
+        making: &mut crate::rt_levels::Making,
     ) -> (usize, usize) {
         let frame = self.frame;
         // a level made for each skeleton built with faces its level was
@@ -3306,16 +3348,21 @@ impl Poser {
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
             let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
-            let blas = device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("rt shadows skeleton"),
-                    flags: posed_build_flags(),
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
+            let Some(blas) = making.blas(
+                device,
+                "rt shadows skeleton",
+                posed_build_flags(),
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
-            );
+            ) else {
+                // refused (rt_levels.rs): the skeleton is not traced, nor
+                // its level of other faces built from these, and it is
+                // posed again for a later try
+                self.levels.remove(&group.key);
+                crate::rt_levels::lose_skeleton(group.key);
+                continue;
+            };
             self.levels.insert(
                 group.key,
                 Level {
@@ -3346,12 +3393,22 @@ impl Poser {
         }
         let wanted = (placed.len() + movers.len()).max(1).next_power_of_two().max(64);
         if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
-            self.tlas = Some(device.create_tlas(&wgpu::CreateTlasDescriptor {
-                label: Some("rt shadows skeletons"),
-                max_instances: wanted as u32,
-                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-            }));
+            let Some(tlas) = making.tlas(device, "rt shadows skeletons", wanted as u32) else {
+                // refused (rt_levels.rs): nothing posed is traced until it
+                // is made, and the levels made for this frame's poses, now
+                // not built, are made again with the skeletons posed again
+                for &(g, _) in &self.offsets {
+                    let key = faces.groups[g].key;
+                    self.levels.remove(&key);
+                    crate::rt_levels::lose_skeleton(key);
+                }
+                self.tlas = None;
+                self.placed.clear();
+                self.movers = 0;
+                self.filled = 0;
+                return (0, 0);
+            };
+            self.tlas = Some(tlas);
             self.filled = 0;
         }
         // the faces' records, each skeleton's where its instance says,
@@ -3448,6 +3505,16 @@ impl Poser {
     fn traced(&self) -> Option<&wgpu::Tlas> {
         self.tlas.as_ref().filter(|_| !self.placed.is_empty() || self.movers > 0)
     }
+
+    /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
+    fn start_afresh(&mut self) {
+        self.levels.clear();
+        self.tlas = None;
+        self.placed.clear();
+        self.movers = 0;
+        self.filled = 0;
+        crate::rt_levels::lose_skeletons();
+    }
 }
 
 fn posed_records_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
@@ -3495,6 +3562,7 @@ pub(crate) fn source(parts: &[&str]) -> String {
     src
 }
 
+const RT_SUN: &str = include_str!("shaders/rt_sun_ray.wgsl");
 const RT_VIEW: &str = include_str!("shaders/rt_view.wgsl");
 pub(crate) const RT_LIGHT: &str = include_str!("shaders/rt_light.wgsl");
 const RT_HISTORY: &str = include_str!("shaders/rt_history.wgsl");
@@ -3581,9 +3649,42 @@ impl Targets {
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
             }
         });
+        let step = gi_grid_step(gi_step);
+        let half = (size.0.div_ceil(step), size.1.div_ceil(step));
+        let layer = LayerTargets {
+            size: half,
+            surface: crate::renderer::make_view(
+                device,
+                "rt alpha surface",
+                half.0,
+                half.1,
+                GI_FORMAT,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .1,
+            depth: crate::renderer::make_view(
+                device,
+                "rt alpha depth",
+                half.0,
+                half.1,
+                wgpu::TextureFormat::Depth32Float,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+            .1,
+            direct: crate::renderer::make_view(
+                device,
+                "rt alpha direct light",
+                half.0,
+                half.1,
+                MID_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            )
+            .1,
+        };
         let gi = options.indirect.then(|| {
-            let step = gi_grid_step(gi_step);
-            let half = (size.0.div_ceil(step), size.1.div_ceil(step));
             let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
             let view = |label: &'static str, (width, height): (u32, u32), format: wgpu::TextureFormat| {
                 device
@@ -3619,6 +3720,7 @@ impl Targets {
                 ],
                 pick_light: [view("rt gi pick light", half, GI_FORMAT), view("rt gi pick light", half, GI_FORMAT)],
                 sky: view("rt gi sky", half, GI_FORMAT),
+                shading_sky: view("rt gi surface lighting", (half.0, 2 * half.1), GI_FORMAT),
                 points: view("rt gi points", (2, 1), GI_FORMAT),
                 result: view("rt gi", size, GI_FORMAT),
             }
@@ -3647,7 +3749,6 @@ impl Targets {
             // (the passes bind a tint whether they keep one or not)
             let tint = |label: &'static str| sized(label, SHARE_FORMAT, if options.lights { size } else { (1, 1) });
             LightTargets {
-                choice: [view("rt light choices", CHOICE_FORMAT), view("rt light choices", CHOICE_FORMAT)],
                 share: [view("rt light share", SHARE_FORMAT), view("rt light share", SHARE_FORMAT)],
                 guide: [view("rt light guide", GUIDE_FORMAT), view("rt light guide", GUIDE_FORMAT)],
                 ping: [view("rt light denoise", DENOISE_FORMAT), view("rt light denoise", DENOISE_FORMAT)],
@@ -3670,6 +3771,7 @@ impl Targets {
             result,
             glass,
             reflect,
+            layer,
             gi,
             lights,
         })
@@ -3715,6 +3817,14 @@ impl Round {
     /// which is since the view's last frame, is not read.
     fn still(self) -> bool {
         matches!(self, Round::Still(_))
+    }
+
+    fn normal_mode(self, present: bool) -> f32 {
+        match (present, self.still()) {
+            (false, _) => 0.0,
+            (true, false) => 1.0,
+            (true, true) => 2.0,
+        }
     }
 }
 
@@ -3918,6 +4028,13 @@ impl RtShadows {
                 g.probes.rebase();
             }
         }
+        // the last frame's refusals, and a frame wgpu rejected for a level
+        // never built, which every frame after it would be too
+        // (rt_levels.rs)
+        self.making.settle();
+        if self.making.reset_due() {
+            self.start_afresh();
+        }
         let new_set = self.set != Some(faces.set);
         if new_set {
             self.still = faces.still.clone();
@@ -4074,67 +4191,80 @@ impl RtShadows {
             self.queue.pop();
         }
         // made within the frame's time for it, the first always
-        let making = std::time::Instant::now();
+        let making_since = std::time::Instant::now();
         let mut created: Vec<wgpu::Blas> = Vec::with_capacity(new.len());
         for (_, size, _) in &new {
-            if !created.is_empty() && making.elapsed() >= BUILD_TIME {
+            if !created.is_empty() && making_since.elapsed() >= BUILD_TIME {
                 break;
             }
-            created.push(device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("rt shadows face"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
+            // one the memory refuses ends the frame's making: it and those
+            // after it wait like those the frame had no time for
+            // (rt_levels.rs)
+            let Some(blas) = self.making.blas(
+                device,
+                "rt shadows face",
+                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: vec![size.clone()],
                 },
-            ));
+            ) else {
+                break;
+            };
+            created.push(blas);
         }
         let (late, moving) = unmade(&mut new, created.len(), &mut self.queue, &mut index);
         triangles -= late;
         waiting += moving + self.queue.len();
-        // the levels of the cells posed this frame
-        let baked: Vec<(usize, u32, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>, wgpu::Blas)> = bake
-            .iter()
-            .zip(&self.poser.baked)
-            .map(|(&n, &offset)| {
-                let sizes: Vec<_> = cell_geometries(&cells[n].faces)
-                    .map(|(vertices, opaque)| posed_size(vertices, opaque))
-                    .collect();
-                let blas = device.create_blas(
-                    &wgpu::CreateBlasDescriptor {
-                        label: Some("rt shadows cell"),
-                        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                    },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles {
-                        descriptors: sizes.clone(),
-                    },
-                );
-                (n, offset, sizes, blas)
-            })
-            .collect();
+        // the levels of the cells posed this frame; a cell whose level the
+        // memory refuses waits for a later frame, keeping the level an
+        // earlier set left it if any
+        let mut baked: Vec<(usize, u32, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>, wgpu::Blas)> = Vec::with_capacity(bake.len());
+        let mut refused_cells: Vec<usize> = Vec::new();
+        for (&n, &offset) in bake.iter().zip(&self.poser.baked) {
+            let sizes: Vec<_> = cell_geometries(&cells[n].faces)
+                .map(|(vertices, opaque)| posed_size(vertices, opaque))
+                .collect();
+            match self.making.blas(
+                device,
+                "rt shadows cell",
+                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: sizes.clone(),
+                },
+            ) {
+                Some(blas) => baked.push((n, offset, sizes, blas)),
+                None => refused_cells.push(n),
+            }
+        }
         part(1);
         // the scene's top level: built when its set changed, when a cell's
         // level is made, when the last bottom level it waited for is, and
         // now and then on the way
-        let rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
+        let mut rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
         if rebuild {
             // grown in powers of two
             let wanted = (self.still.len() + cells.len()).max(1).next_power_of_two().max(1024);
             if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
-                self.tlas = Some(device.create_tlas(&wgpu::CreateTlasDescriptor {
-                    label: Some("rt shadows scene"),
-                    max_instances: wanted as u32,
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                }));
+                match self.making.tlas(device, "rt shadows scene", wanted as u32) {
+                    Some(tlas) => self.tlas = Some(tlas),
+                    // refused (rt_levels.rs): the top level stands as it
+                    // was built, with levels that all were, and is built
+                    // again on a later frame; the levels made now are
+                    // built all the same
+                    None => {
+                        rebuild = false;
+                        self.stale = true;
+                    }
+                }
             }
         }
         let Some(tlas) = self.tlas.as_mut() else {
+            // no top level yet to build: the cells chosen wait (the faces
+            // are chosen again from the set, `fresh`)
+            self.cell_queue.extend(refused_cells.iter().chain(baked.iter().map(|b| &b.0)).rev());
             return;
         };
+        self.cell_queue.extend(refused_cells.iter().rev());
         if rebuild {
             let mut placed = 0usize;
             // every slot: one past this set's would keep an earlier set's
@@ -4287,7 +4417,7 @@ impl RtShadows {
                 })
             })
             .collect();
-        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers);
+        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
         let moving = movers.len();
         drop(movers);
         part(3);
@@ -4334,6 +4464,22 @@ impl RtShadows {
             self.cpu.sets += 1;
             self.cpu.set_us += us;
         }
+    }
+
+    /// Every level let go of, for the frames to make them again as the
+    /// budgets allow, as for a region that comes: a submit was rejected
+    /// for one never built, which the top levels would go on placing.
+    fn start_afresh(&mut self) {
+        let frame = self.frame;
+        self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
+        self.retired.extend(self.merged.drain().map(|(_, m)| (frame, m.blas)));
+        self.tlas = None;
+        // (a new set for the frame: the cells and the faces queued again)
+        self.set = None;
+        self.queue.clear();
+        self.cell_queue.clear();
+        self.stale = true;
+        self.poser.start_afresh();
     }
 
     /// The trace of the mask through the top level as it stands.
@@ -4544,7 +4690,10 @@ impl Reflect {
             gloss,
             filter,
             buffer,
-            denoise: Denoise::new(device, "rt reflections denoise", GLOSS_NOISE_FLOOR, false),
+            denoise: Denoise {
+                kept_under_rr: Some(&KEEP_REFLECTIONS),
+                ..Denoise::new(device, "rt reflections denoise", GLOSS_NOISE_FLOOR, false)
+            },
             timer: Timer::new(device, queue, 5),
             last: 0,
             history_for: None,
@@ -4614,6 +4763,107 @@ fn view(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
     }
 }
 
+/// The à-trous denoiser steps aside this frame (`set_raw`).
+static RAW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The temporal history steps aside too: each frame's samples alone
+/// (`set_raw`).
+static RAW_TEMPORAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// GI's à-trous filter runs all the same (`set_raw`).
+static KEEP_GI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The reflections' à-trous filter runs all the same (`set_raw`).
+static KEEP_REFLECTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The lights' à-trous filter, the sun's soft shadow's too, runs all the
+/// same (`set_raw`).
+static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the traced passes' denoising is skipped: when DLSS Ray
+/// Reconstruction denoises the frame, the à-trous filter;
+/// the temporal history stays, as RR alone left a static of single bright
+/// samples in dim interiors with many lights on the grid, though in
+/// demo it took away the history's blotches. Forced for a comparison by
+/// `AURORA_RT_RAW`: `1` both skipped, `spatial` the à-trous filter only,
+/// `0` neither, even under RR.
+///
+/// GI's à-trous filter stays under RR unless forced: its half-size rays,
+/// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
+/// flaring at each camera turn (on the grid: gone with GI off, not with
+/// the lights off). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
+/// reflections' stays too: RR is given no specular hit distance and no
+/// reflection motion (dlss.rs), so the camera's matrices alone would have
+/// to carry a moving reflection. The lights' stays too: their passes
+/// average and filter the sun's soft shadow as well ([`Lights`]), and
+/// handed to RR unfiltered it crawled as grain over shadowed skin and
+/// washed out a blended layer over it, with the point lights off too (on
+/// the grid, 2026-11-25: grainy at RR's default, clean with
+/// `AURORA_RT_RAW=0`, the same build and place). So under RR, unforced,
+/// every traced pass keeps its own denoiser.
+pub(crate) fn set_raw(rr_on: bool) {
+    static FORCED: OnceLock<Option<(bool, bool)>> = OnceLock::new();
+    let forced = *FORCED.get_or_init(|| match std::env::var("AURORA_RT_RAW").ok()?.trim() {
+        "1" => Some((true, true)),
+        "spatial" => Some((true, false)),
+        "0" => Some((false, false)),
+        _ => None,
+    });
+    static GI_RAW: OnceLock<bool> = OnceLock::new();
+    let gi_raw = *GI_RAW.get_or_init(|| std::env::var("AURORA_RT_GI_RAW").is_ok_and(|v| v.trim() == "1"));
+    let choice = RawChoice::new(rr_on, forced, gi_raw);
+    KEEP_GI.store(choice.keep_gi, std::sync::atomic::Ordering::Relaxed);
+    KEEP_REFLECTIONS.store(choice.keep_reflections, std::sync::atomic::Ordering::Relaxed);
+    KEEP_LIGHTS.store(choice.keep_lights, std::sync::atomic::Ordering::Relaxed);
+    RAW.store(choice.spatial, std::sync::atomic::Ordering::Relaxed);
+    RAW_TEMPORAL.store(choice.temporal, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What `set_raw` skips this frame: the à-trous filter (`spatial`) and the
+/// temporal history, and the passes whose à-trous filter runs all the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RawChoice {
+    spatial: bool,
+    temporal: bool,
+    keep_gi: bool,
+    keep_reflections: bool,
+    keep_lights: bool,
+}
+
+impl RawChoice {
+    /// `forced`: `AURORA_RT_RAW`'s (à-trous, history) skipped, for every
+    /// pass; `gi_raw`: `AURORA_RT_GI_RAW=1`.
+    fn new(rr_on: bool, forced: Option<(bool, bool)>, gi_raw: bool) -> Self {
+        let (spatial, temporal) = forced.unwrap_or((rr_on, false));
+        let kept = forced.is_none();
+        RawChoice {
+            spatial,
+            temporal,
+            keep_gi: kept && !gi_raw,
+            keep_reflections: kept,
+            keep_lights: kept,
+        }
+    }
+
+    /// Whether a pass kept by `keep` goes without its à-trous filter.
+    #[cfg(test)]
+    fn skips(self, keep: bool) -> bool {
+        filter_skipped(self.spatial, keep)
+    }
+}
+
+/// Whether a pass goes without its à-trous filter this frame: skipped
+/// (`RAW`) and not kept all the same (`Denoise::kept_under_rr`).
+fn filter_skipped(spatial: bool, kept: bool) -> bool {
+    spatial && !kept
+}
+
+/// The most frames a traced pass's history averages this frame, 0 for its
+/// shader's own (`set_raw`): 1 keeps each frame's samples alone.
+fn history_cap() -> f32 {
+    if RAW_TEMPORAL.load(std::sync::atomic::Ordering::Relaxed) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
@@ -4672,6 +4922,7 @@ impl Denoise {
             params_for: None,
             floor,
             passes: ATROUS_PASSES,
+            kept_under_rr: None,
         }
     }
 
@@ -4741,12 +4992,28 @@ impl Denoise {
         tint: Option<(&'a wgpu::TextureView, &'a [wgpu::TextureView; 2], bool)>,
     ) -> (&'a wgpu::TextureView, Option<&'a wgpu::TextureView>) {
         let mut input_tint = tint.map(|(history, _, _)| history);
+        // Ray Reconstruction denoises the traced passes itself (`set_raw`);
+        // an instance that keeps its first pass as next frame's history
+        // (`first`) runs that pass alone, or that history would never be
+        // written, and hands on its input unfiltered
+        let raw = filter_skipped(
+            RAW.load(std::sync::atomic::Ordering::Relaxed),
+            self.kept_under_rr
+                .is_some_and(|keep| keep.load(std::sync::atomic::Ordering::Relaxed)),
+        );
+        if raw && first.is_none() {
+            return (history, input_tint);
+        }
+        let raw_tint = input_tint;
         let Some(tiles) = &self.tiles else {
             return (history, input_tint);
         };
         let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
         let mut input = history;
         for (k, params) in self.params.iter().enumerate().take(self.passes.clamp(1, ATROUS_PASSES) + 1) {
+            if raw && k > 1 {
+                break;
+            }
             let output = first.filter(|_| k == 1).unwrap_or(&ping[k % 2]);
             let mut entries = vec![
                 wgpu::BindGroupEntry {
@@ -4777,6 +5044,9 @@ impl Denoise {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
             input = output;
+        }
+        if raw {
+            return (history, raw_tint);
         }
         (input, input_tint)
     }
@@ -4828,6 +5098,7 @@ impl Gi {
                 storage_texture_entry(17, GI_FORMAT),
                 storage_entry(20, true),
                 texture_entry(21, wgpu::TextureSampleType::Depth),
+                texture_entry(25, unfiltered),
             ]),
         });
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4846,6 +5117,7 @@ impl Gi {
                 texture_entry(18, unfiltered),
                 texture_entry(19, unfiltered),
                 storage_entry(20, true),
+                texture_entry(25, unfiltered),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4866,9 +5138,13 @@ impl Gi {
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 tlas_entry(4),
                 tlas_entry(5),
+                texture_entry(9, unfiltered),
                 texture_entry(10, unfiltered),
+                texture_entry(12, unfiltered),
                 storage_texture_entry(21, GI_FORMAT),
                 storage_texture_entry(23, GI_FORMAT),
+                texture_entry(25, unfiltered),
+                storage_texture_entry(26, GI_FORMAT),
             ]),
         });
         let pipeline = |label: &'static str, layouts: &[Option<&wgpu::BindGroupLayout>], entry: &'static str| {
@@ -4935,7 +5211,10 @@ impl Gi {
             filter,
             sky,
             buffer,
-            denoise: Denoise::new(device, "rt gi denoise", GI_NOISE_FLOOR, false),
+            denoise: Denoise {
+                kept_under_rr: Some(&KEEP_GI),
+                ..Denoise::new(device, "rt gi denoise", GI_NOISE_FLOOR, false)
+            },
             // the trace, the reuse, the denoiser, the sky, the upsample
             timer: Timer::new(device, queue, 6),
             last: 0,
@@ -4989,7 +5268,17 @@ impl Lights {
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
-            source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, include_str!("shaders/rt_lights.wgsl")]).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                source(&[
+                    RT_VIEW,
+                    RT_LIGHT,
+                    RT_HISTORY,
+                    RT_SUN,
+                    include_str!("shaders/ssao_kernel.wgsl"),
+                    include_str!("shaders/rt_lights.wgsl"),
+                ])
+                .into(),
+            ),
         });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let lights_entry = storage_entry(2, true);
@@ -4999,12 +5288,22 @@ impl Lights {
                 uniform_entry::<LightsU>(),
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 lights_entry,
-                texture_entry(3, unfiltered),
                 tlas_entry(5),
                 tlas_entry(6),
                 texture_entry(12, unfiltered),
-                texture_entry(13, unfiltered),
                 storage_texture_entry(15, MID_FORMAT),
+            ],
+        });
+        let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt translucent direct light"),
+            entries: &[
+                uniform_entry::<LightsU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                lights_entry,
+                tlas_entry(5),
+                tlas_entry(6),
+                texture_entry(27, unfiltered),
+                storage_texture_entry(28, MID_FORMAT),
             ],
         });
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5013,7 +5312,6 @@ impl Lights {
                 uniform_entry::<LightsU>(),
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 lights_entry,
-                storage_texture_entry(4, CHOICE_FORMAT),
                 texture_entry(7, unfiltered),
                 storage_texture_entry(8, SHARE_FORMAT),
                 texture_entry(10, unfiltered),
@@ -5064,6 +5362,11 @@ impl Lights {
             "cs_lights",
         );
         // (the reuse traces nothing: no scene, rt_lights.wgsl)
+        let layer = pipeline(
+            "rt translucent direct light",
+            &[Some(&layer_layout), Some(scene_layout), Some(textures)],
+            "cs_layer_direct",
+        );
         let reuse = pipeline("rt lights reuse", &[Some(&reuse_layout)], "cs_lights_reuse");
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -5074,6 +5377,8 @@ impl Lights {
         });
         Lights {
             points,
+            layer,
+            layer_layout,
             trace_layout,
             reuse_layout,
             filter_layout,
@@ -5081,7 +5386,10 @@ impl Lights {
             reuse,
             filter,
             buffer,
-            denoise: Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true),
+            denoise: Denoise {
+                kept_under_rr: Some(&KEEP_LIGHTS),
+                ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
+            },
             listed: Vec::new(),
             places: HashMap::new(),
             changes: crate::rt_light_changes::LightChanges::default(),
@@ -5104,16 +5412,14 @@ fn emitter_key(source_id: u32) -> f32 {
 
 /// The lamps' part of a ray tracing quality, which trades their shadows'
 /// noise for time (RtTuning's `lamps` and `lamp_*`): how many lights cast
-/// traced shadows ([`traced_count`]), the lights a pixel weighs to draw
-/// the one it traces (rt_lights.wgsl `candidates`), the neighbours whose
-/// samples it reuses (`neighbours`), and the denoiser's à-trous passes
+/// traced shadows ([`traced_count`]), the neighbours whose samples a pixel
+/// reuses (`neighbours`), and the denoiser's à-trous passes
 /// over their share ([`Denoise::passes`]). Each ray tracing quality keeps
 /// every lamp's shadow on: one ray a pixel, at its full resolution.
 /// [`LampQuality::HIGH`] is the pass as it was before the qualities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LampQuality {
     pub lamps: u32,
-    pub candidates: u32,
     pub reuse: u32,
     pub denoise: u32,
 }
@@ -5121,28 +5427,30 @@ pub struct LampQuality {
 impl LampQuality {
     pub const HIGH: Self = Self {
         lamps: 64,
-        candidates: 8,
         reuse: 4,
         denoise: 4,
     };
+    /// Medium and Low filter with High's passes: two reach 3 pixels each
+    /// way and three 7, and what the history leaves on a surface under
+    /// several lamps is wider, so it crawled from frame to frame on floors
+    /// and on avatars' skin, more so under DLSS Ray Reconstruction (grid
+    /// report, 2026-12-02). They save on the lamps traced and on the
+    /// neighbours reused.
     pub const MEDIUM: Self = Self {
         lamps: 16,
-        candidates: 4,
         reuse: 3,
-        denoise: 3,
+        denoise: 4,
     };
     pub const LOW: Self = Self {
         lamps: 8,
-        candidates: 2,
         reuse: 2,
-        denoise: 2,
+        denoise: 4,
     };
 
     /// What `tuning` asks for, within what the passes do.
     pub fn of(tuning: crate::RtTuning) -> Self {
         Self {
             lamps: traced_count(tuning) as u32,
-            candidates: tuning.lamp_candidates.clamp(1, Self::HIGH.candidates),
             reuse: tuning.lamp_reuse.min(Self::HIGH.reuse),
             denoise: tuning.lamp_denoise.clamp(1, ATROUS_PASSES as u32),
         }
@@ -5152,7 +5460,6 @@ impl LampQuality {
     pub fn apply(self, tuning: crate::RtTuning) -> crate::RtTuning {
         crate::RtTuning {
             lamps: self.lamps,
-            lamp_candidates: self.candidates,
             lamp_reuse: self.reuse,
             lamp_denoise: self.denoise,
             ..tuning
@@ -5312,6 +5619,8 @@ impl RtShadows {
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
         depth: &wgpu::TextureView,
+        layer_drawn: bool,
+        legacy_ao: u8,
         motion: Option<&wgpu::TextureView>,
         black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
@@ -5363,16 +5672,11 @@ impl RtShadows {
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
         let listed = if l.points { lamps } else { Vec::new() };
-        let same_lights = listed == l.listed;
         l.listed = listed;
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
-        let normals = match (mesh_normals, round.still()) {
-            (false, _) => 0.0,
-            (true, false) => 1.0,
-            (true, true) => 2.0,
-        };
+        let normals = round.normal_mode(mesh_normals);
         let tinted = l.points && lt.tinted;
         let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
         let changed = l
@@ -5389,11 +5693,7 @@ impl RtShadows {
                 l.listed.len() as f32,
                 if self.posed_live { 1.0 } else { 0.0 },
                 (l.frame % (1 << 20)) as f32,
-                match (valid, same_lights) {
-                    (false, _) => 0.0,
-                    (true, false) => 1.0,
-                    (true, true) => 3.0,
-                },
+                if valid { 1.0 } else { 0.0 },
             ],
             changed: changed.places,
             changes: [changed.count as f32, 0.0, changed.flags()[2], 0.0],
@@ -5407,9 +5707,11 @@ impl RtShadows {
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
             tuning: {
-                let q = LampQuality::of(tuning);
-                [tuning.lamp_softness.max(0.0), q.candidates as f32, q.reuse as f32, 0.0]
+                // (y: unused)
+                [tuning.lamp_softness.max(0.0), 0.0, LampQuality::of(tuning).reuse as f32, 0.0]
             },
+            sun: self.sun.light,
+            history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
         };
         put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
         let timer = l.timer.as_ref().filter(|_| round.first());
@@ -5417,6 +5719,39 @@ impl RtShadows {
             binding: 0,
             resource: l.buffer.as_entire_binding(),
         };
+        if layer_drawn && round.first() {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt translucent direct light"),
+                layout: &l.layer_layout,
+                entries: &[
+                    uniform.clone(),
+                    view(1, depth),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.lamps.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                    },
+                    view(27, &t.layer.surface),
+                    view(28, &t.layer.direct),
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt translucent direct light"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.layer);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), t.layer.size.1.div_ceil(8), 1);
+        }
         let trace_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt lights trace"),
             layout: &l.trace_layout,
@@ -5427,7 +5762,6 @@ impl RtShadows {
                     binding: 2,
                     resource: self.lamps.as_entire_binding(),
                 },
-                view(3, &lt.choice[read]),
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::AccelerationStructure(tlas),
@@ -5438,7 +5772,6 @@ impl RtShadows {
                     resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
                 },
                 view(12, motion),
-                view(13, &lt.guide[read]),
                 view(15, &lt.mid),
             ],
         });
@@ -5452,7 +5785,6 @@ impl RtShadows {
                     binding: 2,
                     resource: self.lamps.as_entire_binding(),
                 },
-                view(4, &lt.choice[write]),
                 view(7, &lt.share[read]),
                 view(8, &lt.share[write]),
                 view(10, &lt.sun),
@@ -5642,8 +5974,7 @@ impl RtShadows {
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
         intensity: f32,
-        depth: &wgpu::TextureView,
-        motion: &wgpu::TextureView,
+        receivers: GiReceivers<'_>,
         scene_copy: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
@@ -5651,6 +5982,9 @@ impl RtShadows {
     ) {
         let scene_group = self.scene_group(device, scene);
         let lamps_shadowed = self.traces_lights();
+        let receiver_depth = receivers.depth;
+        let opaque_depth = receivers.opaque_depth;
+        let motion = receivers.motion.unwrap_or(receivers.black);
         let (Some(g), Some(tlas), Some(gt)) = (self.gi.as_mut(), self.tlas.as_ref(), t.gi.as_ref()) else {
             return;
         };
@@ -5717,11 +6051,20 @@ impl RtShadows {
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
             // (2: the prepass's motion is not read, rt_history.wgsl)
-            camera: light.camera.extend(if round.still() { 2.0 } else { 1.0 }).to_array(),
+            camera: light.camera.extend(round.normal_mode(receivers.motion.is_some())).to_array(),
             prev_camera: g.prev_camera.extend(1.0).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
-            half: [gt.half.0 as f32, gt.half.1 as f32, intensity, history_frames],
+            half: [
+                gt.half.0 as f32,
+                gt.half.1 as f32,
+                intensity,
+                if history_cap() > 0.0 {
+                    history_frames.min(history_cap())
+                } else {
+                    history_frames
+                },
+            ],
             mode: [
                 GI_REACH,
                 if self.posed_live { 1.0 } else { 0.0 },
@@ -5734,7 +6077,7 @@ impl RtShadows {
                 self.lamps_count as f32,
                 if lamps_shadowed { 1.0 } else { 0.0 },
                 if self.lamps_moved { 1.0 } else { 0.0 },
-                0.0,
+                if receivers.layer.is_some() { 1.0 } else { 0.0 },
             ],
             scene_clip_from_world: screen_clip.to_cols_array_2d(),
             scene_world_from_clip: screen_clip.inverse().to_cols_array_2d(),
@@ -5791,12 +6134,13 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 view(3, &gt.guide[read]),
                 levels[0].clone(),
                 levels[1].clone(),
                 view(8, screen),
-                view(21, screen_depth.unwrap_or(depth)),
+                view(21, screen_depth.unwrap_or(opaque_depth)),
+                view(25, receivers.layer.unwrap_or(receivers.black)),
                 view(12, motion),
                 view(14, &gt.pick_hit[read]),
                 view(15, &gt.pick_light[read]),
@@ -5819,7 +6163,7 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 view(2, &gt.color[read]),
                 view(3, &gt.guide[read]),
                 levels[0].clone(),
@@ -5830,6 +6174,7 @@ impl RtShadows {
                 view(13, &gt.fed),
                 view(18, &gt.pick_hit[write]),
                 view(19, &gt.pick_light[write]),
+                view(25, receivers.layer.unwrap_or(receivers.black)),
                 wgpu::BindGroupEntry {
                     binding: 20,
                     resource: self.lamps.as_entire_binding(),
@@ -5886,7 +6231,7 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 view(9, denoised),
                 view(10, &gt.guide[write]),
                 view(11, &gt.result),
@@ -5901,12 +6246,16 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 levels[0].clone(),
                 levels[1].clone(),
+                view(9, denoised),
                 view(10, &gt.guide[write]),
+                view(12, motion),
                 view(21, &gt.sky),
                 view(23, &gt.points),
+                view(25, receivers.layer.unwrap_or(receivers.black)),
+                view(26, &gt.shading_sky),
             ]
             .into_iter()
             .chain(counters)
@@ -6056,7 +6405,9 @@ impl RtShadows {
                 if valid { 1.0 } else { 0.0 },
                 rays as f32,
                 if light.pbr_occlusion { 1.0 } else { 0.0 },
-                0.0,
+                // (applied after the shader's own floor: `half.w` alone
+                // would not hold it, rt_reflect.wgsl)
+                history_cap(),
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
@@ -6308,6 +6659,37 @@ fn row_major(m: &[[f32; 4]; 4]) -> [f32; 12] {
 mod tests {
     use super::*;
 
+    /// Ray Reconstruction, unforced, takes no traced pass without its own
+    /// à-trous filter: the lights' (the sun's soft shadow's) unfiltered
+    /// crawled as grain on shadowed skin (`set_raw`). The variables still
+    /// force it either way.
+    #[test]
+    fn ray_reconstruction_keeps_every_traced_passs_own_filter() {
+        let rr = RawChoice::new(true, None, false);
+        for (pass, keep) in [("gi", rr.keep_gi), ("reflections", rr.keep_reflections), ("lights", rr.keep_lights)] {
+            assert!(!rr.skips(keep), "{pass} filter skipped under RR");
+        }
+        assert!(!rr.temporal);
+        // AURORA_RT_GI_RAW=1 hands GI alone to RR unfiltered
+        let gi_raw = RawChoice::new(true, None, true);
+        assert!(gi_raw.skips(gi_raw.keep_gi));
+        assert!(!gi_raw.skips(gi_raw.keep_lights) && !gi_raw.skips(gi_raw.keep_reflections));
+        // AURORA_RT_RAW=1 and spatial skip every filter, with or without RR;
+        // 0 none, even under RR
+        for rr_on in [false, true] {
+            for (forced, temporal) in [((true, true), true), ((true, false), false)] {
+                let c = RawChoice::new(rr_on, Some(forced), false);
+                assert!(c.skips(c.keep_gi) && c.skips(c.keep_reflections) && c.skips(c.keep_lights));
+                assert_eq!(c.temporal, temporal);
+            }
+            let none = RawChoice::new(rr_on, Some((false, false)), false);
+            assert!(!none.skips(none.keep_gi) && !none.skips(none.keep_lights) && !none.temporal);
+        }
+        // without RR nothing is skipped
+        let off = RawChoice::new(false, None, true);
+        assert!(!off.skips(off.keep_gi) && !off.skips(off.keep_lights) && !off.temporal);
+    }
+
     /// A photo's first round reads no history, whatever the passes kept,
     /// and each of the others reads the round before; the view's frame
     /// reads what it kept. The first round alone does a frame's own work.
@@ -6477,11 +6859,18 @@ mod tests {
             shader_int8: false,
         };
         for (name, src) in [
-            ("rt_shadows", source(&[RT_VIEW, include_str!("shaders/rt_shadows.wgsl")])),
+            ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
             ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
             (
                 "rt_lights",
-                source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, include_str!("shaders/rt_lights.wgsl")]),
+                source(&[
+                    RT_VIEW,
+                    RT_LIGHT,
+                    RT_HISTORY,
+                    RT_SUN,
+                    include_str!("shaders/ssao_kernel.wgsl"),
+                    include_str!("shaders/rt_lights.wgsl"),
+                ]),
             ),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
@@ -6540,7 +6929,7 @@ mod tests {
     /// whole source.
     fn rt_sources() -> Vec<(&'static str, String)> {
         vec![
-            ("rt_shadows", source(&[RT_VIEW, include_str!("shaders/rt_shadows.wgsl")])),
+            ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
             ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
@@ -6551,7 +6940,14 @@ mod tests {
             ("rt_denoise", include_str!("shaders/rt_denoise.wgsl").to_owned()),
             (
                 "rt_lights",
-                source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, include_str!("shaders/rt_lights.wgsl")]),
+                source(&[
+                    RT_VIEW,
+                    RT_LIGHT,
+                    RT_HISTORY,
+                    RT_SUN,
+                    include_str!("shaders/ssao_kernel.wgsl"),
+                    include_str!("shaders/rt_lights.wgsl"),
+                ]),
             ),
         ]
     }
@@ -7993,21 +8389,23 @@ mod tests {
     }
 
     /// High is the lamps' pass as it was: the defaults, and the shader's
-    /// most; Medium and Low cost less at every knob and keep a ray a
-    /// pixel; what a setting asks is kept within what the passes do.
+    /// most; Medium and Low trace fewer lamps and reuse fewer neighbours,
+    /// filter with High's passes (fewer let the lamps' noise crawl), and
+    /// keep a ray a pixel; what a setting asks is kept within what the
+    /// passes do.
     #[test]
     fn rt_shadows_the_lamps_quality_tiers() {
         let default = crate::RtTuning::default();
         assert_eq!(LampQuality::of(default), LampQuality::HIGH);
         assert_eq!(LampQuality::HIGH.apply(default), default);
         let lights = include_str!("shaders/rt_lights.wgsl");
-        assert!(lights.contains(&format!("const CANDIDATES: u32 = {}u;", LampQuality::HIGH.candidates)));
         assert!(lights.contains(&format!("const NEIGHBOURS: u32 = {}u;", LampQuality::HIGH.reuse)));
         assert_eq!(LampQuality::HIGH.denoise as usize, ATROUS_PASSES);
         assert_eq!(LampQuality::HIGH.lamps as usize, MAX_TRACED_LIGHTS);
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
-            assert!(worse.lamps < better.lamps && worse.candidates < better.candidates, "{worse:?}");
-            assert!(worse.reuse < better.reuse && worse.denoise < better.denoise, "{worse:?}");
+            assert!(worse.lamps < better.lamps, "{worse:?}");
+            assert!(worse.reuse < better.reuse, "{worse:?}");
+            assert_eq!(worse.denoise, LampQuality::HIGH.denoise, "{worse:?}");
             assert_eq!(LampQuality::of(worse.apply(default)), worse);
         }
         // AURORA_RT_LAMPS's names
@@ -8018,13 +8416,12 @@ mod tests {
         assert_eq!(LampQuality::named("ultra"), None);
         let asked = crate::RtTuning {
             lamps: 0,
-            lamp_candidates: 0,
             lamp_reuse: 9,
             lamp_denoise: 0,
             ..default
         };
         let kept = LampQuality::of(asked);
-        assert_eq!((kept.lamps, kept.candidates, kept.reuse, kept.denoise), (1, 1, 4, 1));
+        assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
     }
 
     #[test]

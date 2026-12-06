@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentui.cpp,
+//   newview/llagentui.h, newview/llfloaterabout.cpp, newview/llfloaterabout.h,
+//   newview/llfloatergridstatus.cpp, newview/llfloatergridstatus.h,
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/lllocationinputctrl.cpp,
+//   newview/lllocationinputctrl.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, llui/lltoolbar.cpp, llui/lltoolbar.h,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, llui/llurlregistry.cpp,
+//   llui/llurlregistry.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm-like chrome: menu/status bar and navigation bar at the top,
 //! chat input + feature buttons at the bottom. Flat, skinnable via
 //! `skin::Layout` and the theme palette. Aurora's top bar, glass islands
@@ -54,6 +84,9 @@ pub enum BarAction {
     SaveToObjectContents,
     /// Build › Options: the switches as the menu left them.
     BuildOptions(crate::build::MenuOptions),
+    /// Build › Options › Default permissions (the Legacy Viewer's "Set
+    /// Default Permissions...", Floater.ToggleOrBringToFront perms_default).
+    DefaultPermissions,
     Portals,
     CheckUpdates,
     ReportBug,
@@ -166,6 +199,9 @@ pub enum BarAction {
     TeleportTo(String),
     /// A landmark chosen in the location field's suggestions, by its asset.
     TeleportLandmark(uuid::Uuid),
+    /// A click on an inventory item's button (`toolbar::items`): what the
+    /// item does, a landmark's teleport or an environment for the agent.
+    InventoryItem(String),
     /// A place of the teleport history chosen in the location field's
     /// suggestions (teleportViaLocation: the history does not move).
     TeleportPlace {
@@ -177,8 +213,8 @@ pub enum BarAction {
     TeleportSavedPlace(HistoryItem),
     /// Communicate > Online status changed.
     SetStatus(crate::world::status::StatusModes),
-    /// Open the chat preferences (automatic responses).
-    ChatPrefs,
+    /// Open Preferences on the auto-reply texts.
+    AutoReplyPrefs,
     /// Me > Profile.
     MyProfile,
     /// The toolbar's Profile: our profile, or closed when it is shown
@@ -301,6 +337,10 @@ pub struct StatusInfo<'a> {
     pub maturity: &'a str,
     pub position: glam::Vec3,
     pub fps: f32,
+    /// While DLSS frame generation shows frames: the frames shown and the
+    /// frames drawn a second (aurora_render::dlss_fg_status). The bars then
+    /// show the frames shown, marked FG, and their hover both.
+    pub fg_rates: Option<(f32, f32)>,
     pub flying: bool,
     pub seated: bool,
     /// The clouds are paused (Pause clouds) while the photo window is
@@ -440,6 +480,22 @@ pub struct StatusInfo<'a> {
     /// The conversations' thumbnails at the top right (#1134): how many,
     /// 0 for none (`thumbnails::reserve_top`).
     pub conversation_thumbnails: usize,
+    /// Preferences › Chat: they scroll with arrows (#3552), else a "+N"
+    /// slot lists those that do not fit.
+    pub conversation_thumbnails_scroll: bool,
+    /// The states behind the menu rows of toolbar commands.
+    pub toggles: MenuToggles,
+}
+
+/// What the toolbar buttons keep in `ToolbarUi` and the menus tick too.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MenuToggles {
+    pub picks: bool,
+    pub swimming: bool,
+    pub water_walk: bool,
+    pub chat_bar: bool,
+    pub gaming_mode: bool,
+    pub photo_roll_empty: bool,
 }
 
 /// Help › Knowledge base, the Legacy Viewer's "[CURRENT_GRID] Help": the
@@ -558,14 +614,24 @@ pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) 
     set
 }
 
+/// "Show the L$ balance" alone. The Legacy Viewer keeps it in the status
+/// bar's right click (menu_hide_navbar.xml), which is still there once the
+/// balance is hidden; here the online status block's right click carries it
+/// too (its left click a toggle of its own, `islands::account_part`), since
+/// a hidden balance block is not drawn and has no right click.
+pub(super) fn balance_switch(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let shown = st.show_balance;
+    if menu::check(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), shown, true) {
+        *action = BarAction::ShowBalance(!shown);
+    }
+}
+
 /// The balance's right click (the account island's in the islands): the
 /// Legacy Viewer's "Show Currency Balance" of its status bar menu
 /// (menu_hide_navbar.xml, FSShowCurrencyBalanceInStatusbar), then Buy L$.
 pub(super) fn balance_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
     let shown = st.show_balance;
-    if menu::check(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), shown, true) {
-        *action = BarAction::ShowBalance(!shown);
-    }
+    balance_switch(ui, p, st, action);
     // the L$ received and spent under it, each on its own: nowhere to show
     // them while it is hidden
     let rows = st.balance_rows;
@@ -616,8 +682,11 @@ pub(super) fn bug_menu(
         }
         // the menu island's: no block of a bar, no block settings
         let button = top::button("report_bug", "bug-filled");
-        super::toolbar::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-        toolbar.button_edit_option(ui, p, &button, locked);
+        // locked, its settings are gone (human request, 2026-11-29)
+        if !locked {
+            super::toolbar::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+            toolbar.button_edit_option(ui, p, &button, locked);
+        }
         super::toolbar::native_context::start_group(ui, p);
         toolbar.interface_edit_menu(ui, p, Some("report_bug"));
     });
@@ -862,7 +931,7 @@ fn status_menu(ui: &mut egui::Ui, p: &Palette, status: crate::world::status::Sta
     });
     menu::separator(ui, p);
     if menu::command(ui, p, "ui-bars-auto-reply-messages").item("settings-filled", aurora_i18n::tr!("ui-bars-auto-reply-messages")) {
-        *action = BarAction::ChatPrefs;
+        *action = BarAction::AutoReplyPrefs;
         return;
     }
     if c {
@@ -986,7 +1055,7 @@ fn status_menu_body(ui: &mut egui::Ui, p: &Palette, status: crate::world::status
         }
         menu::separator(ui, p);
         if menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ui-bars-auto-reply-messages")) {
-            sub = BarAction::ChatPrefs;
+            sub = BarAction::AutoReplyPrefs;
         }
         if !matches!(sub, BarAction::None) {
             *action = sub;
@@ -1017,6 +1086,49 @@ fn stand_up_enabled(seated: bool, sit_locked: bool) -> bool {
     seated && !sit_locked
 }
 
+/// A toolbar command as a menu row: the catalogue's icon and label, and the
+/// button's own handler (`run_command`). `checked`: a tick, set while on.
+fn command_entry(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mut BarAction, id: &'static str, checked: Option<bool>) {
+    let row = menu::command(ui, p, id);
+    let clicked = match checked {
+        Some(on) => row.toolbar_command_check(id, on),
+        None => row.toolbar_command(id),
+    };
+    if clicked {
+        *action = run_command(ui.ctx(), id, panels);
+    }
+}
+
+/// [`command_entry`] of a window, ticked while its toolbar button is lit.
+fn window_entry(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mut BarAction, id: &'static str) {
+    let open = command_active(id, panels, false, false, false);
+    command_entry(ui, p, panels, action, id, Some(open));
+}
+
+/// World > VR view: the choices of the toolbar button's own menu.
+fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
+    use crate::camera::VrView;
+    let Some(command) = super::toolbar::command("vr_view").filter(|command| command.ready) else {
+        return;
+    };
+    menu::command(ui, p, command.id).submenu(command.icon, command.label(), true, |ui| {
+        for (key, icon, mode, label) in [
+            (
+                "vr-first-person",
+                "eye-filled",
+                VrView::FirstPerson,
+                aurora_i18n::tr!("ui-options-camera-vr-view-first-person"),
+            ),
+            ("vr-avatar", "user-filled", VrView::Avatar, aurora_i18n::tr!("vr-mode-avatar")),
+            ("vr-flycam", "video-filled", VrView::Flycam, aurora_i18n::tr!("vr-mode-flycam")),
+        ] {
+            if menu::command(ui, p, key).item(icon, label) {
+                *action = BarAction::VrView(mode);
+            }
+        }
+    });
+}
+
 /// Viewer menus: the submenus of the wolf menu button of the navigation bar
 /// (without "Advanced" unless `advanced`). An entry carries the icon its
 /// function has in the bottom toolbar and in the world menus.
@@ -1036,6 +1148,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "ui-bars-profile").item("user-filled", aurora_i18n::tr!("ui-bars-profile")) {
             *action = BarAction::MyProfile;
         }
+        // menu_viewer.xml: Avatar > Picks
+        command_entry(ui, p, panels, action, "picks", Some(st.toggles.picks));
         // menu_viewer.xml: Marketplace listings, before Buy L$
         if st.marketplace
             && menu::command(ui, p, "marketplace-listings-menu").item("tag-filled", aurora_i18n::tr!("marketplace-listings-menu"))
@@ -1144,6 +1258,11 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "movement-title").toolbar_command("movement_enhancer") {
             *action = BarAction::MovementEnhancer;
         }
+        command_entry(ui, p, panels, action, "movement", Some(st.toggles.swimming));
+        command_entry(ui, p, panels, action, "water_walk", Some(st.toggles.water_walk));
+        let ao_open = panels.ao;
+        command_entry(ui, p, panels, action, "ao", Some(ao_open));
+        window_entry(ui, p, panels, action, "ao_mini");
         // Firestorm keeps its double-click teleport beside its movement
         // entries (Avatar › Movement): the four choices of the preference
         menu::command(ui, p, "ui-options-double-click-ground").submenu(
@@ -1195,6 +1314,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.chat,
             )
         });
+        command_entry(ui, p, panels, action, "defaultchatbar", Some(st.toggles.chat_bar));
         // menu_viewer.xml: Omnifilter, after Conversations (Floater.Toggle)
         menu::identified(ui, "toolbar-command-omnifilter", |ui| {
             flip_window(
@@ -1239,6 +1359,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 panels.people_tab = tab;
             }
         }
+        command_entry(ui, p, panels, action, "contact_sets", None);
+        window_entry(ui, p, panels, action, "group_titles");
+        window_entry(ui, p, panels, action, "voice");
         menu::separator(ui, p);
         // Firestorm "Online Status" menu
         menu::command(ui, p, "ui-bars-online-status").submenu("circle-filled", aurora_i18n::tr!("ui-bars-online-status"), true, |ui| {
@@ -1370,6 +1493,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.region_tracker,
             )
         });
+        let address = location_popup::is_open(ui.ctx());
+        command_entry(ui, p, panels, action, "location_bar", Some(address));
         // menu_viewer.xml: Stream Title (its window keeps the history of
         // the titles), then Landmark this Place, after the maps
         menu::identified(ui, "ui-bars-stream-title", |ui| {
@@ -1656,9 +1781,18 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
             *action = BarAction::ResetCamera;
         }
+        vr_view_menu(ui, p, action);
         let photo = crate::keybinds::chord_label("KeyS", true, false, true);
         if menu::command(ui, p, "photo-title").item_keys("photo-filled", aurora_i18n::tr!("photo-title"), &photo) {
             *action = BarAction::PhotoWindow;
+        }
+        command_entry(ui, p, panels, action, "snapshot_to_disk", None);
+        window_entry(ui, p, panels, action, "360capture");
+        // dimmed while the session has no photo, as its button
+        let empty = st.toggles.photo_roll_empty;
+        let tip = if empty { aurora_i18n::tr!("photo-reel-none") } else { "" };
+        if menu::command(ui, p, "photo_roll").toolbar_command_tip("photo_roll", !empty, tip) {
+            *action = BarAction::PhotoRoll;
         }
         // Phototools (menu_viewer.xml `phototools_item_call`, alt|P)
         let phototools = crate::keybinds::chord_label("KeyP", false, true, false);
@@ -1707,6 +1841,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             menu::identified(ui, "graphics", |ui| {
                 flip_window(ui, p, "settings-filled", graphics, super::options::WINDOW, &mut panels.settings)
             });
+            window_entry(ui, p, panels, action, "quickprefs");
+            command_entry(ui, p, panels, action, "gaming_mode", Some(st.toggles.gaming_mode));
             let toolbox = aurora_i18n::tr!("dev-toolbox-menu");
             menu::identified(ui, "toolbox", |ui| {
                 flip_window(
@@ -1991,9 +2127,23 @@ fn build_menu(
         *action = BarAction::Build(0);
     }
     // the shortcuts in the keys column, so that the toolbar buttons keep
-    // the short labels (menu_viewer.xml: Ctrl+3, Ctrl+4, Ctrl+5); the menu
+    // the short labels (menu_viewer.xml: Ctrl+1 to Ctrl+5); the menu
     // keys stay those saved interfaces already name
     for (mode, entry, id, label, key) in [
+        (
+            4,
+            "build_focus",
+            "build_focus",
+            aurora_i18n::tr!("toolbar-command-build-focus"),
+            "Digit1",
+        ),
+        (
+            5,
+            "build_grab",
+            "build_grab",
+            aurora_i18n::tr!("toolbar-command-build-grab"),
+            "Digit2",
+        ),
         (
             1,
             "entry-pencil-filled",
@@ -2159,6 +2309,12 @@ fn build_options_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction, op
         aurora_i18n::tr!("build-options-probe-volumes"),
         &mut o.probe_volumes,
     );
+    menu::separator(ui, p);
+    // the same window as the inventory's New › Default permissions
+    if menu::command(ui, p, "inventory-default-permissions").item("shield-lock-filled", aurora_i18n::tr!("inventory-default-permissions")) {
+        *action = BarAction::DefaultPermissions;
+        return;
+    }
     if o != options {
         *action = BarAction::BuildOptions(o);
     }
@@ -2190,6 +2346,8 @@ fn contents_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &m
             &mut panels.inventory,
         )
     });
+    window_entry(ui, p, panels, action, "inventory_dual");
+    window_entry(ui, p, panels, action, "texture_library");
     let gestures = crate::keybinds::chord_label("KeyG", true, false, false);
     if menu::command(ui, p, "gesture-title").item_keys("hand-move", aurora_i18n::tr!("gesture-title"), &gestures) {
         super::widgets::toggle_floater(ui.ctx(), "gestures", &mut panels.gestures);
@@ -2201,6 +2359,7 @@ fn contents_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &m
     if menu::command(ui, p, "ui-bars-script-library").item("code", aurora_i18n::tr!("ui-bars-script-library")) {
         request(ui.ctx(), CtxAction::OpenUrl(SCRIPT_LIBRARY.into()));
     }
+    window_entry(ui, p, panels, action, "webbrowser");
     menu::separator(ui, p);
     if menu::command(ui, p, "ui-bars-message-of-the-day").item_if("message-filled", aurora_i18n::tr!("ui-bars-message-of-the-day"), motd) {
         *action = BarAction::MessageOfTheDay;
@@ -2715,8 +2874,8 @@ pub fn top_bars(
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
                     let resp = super::notifications::bell(ui, p, icons, bell.unread, notif.open, bell.dnd, false);
-                    notif.anchor = Some(resp.rect.left_bottom());
-                    notif.bell = Some(resp.rect);
+                    notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(ui.ctx(), resp.rect.left_bottom()));
+                    notif.bell = Some(crate::ui::bar_scale::to_screen(ui.ctx(), resp.rect));
                     if resp.clicked() {
                         notif.open = !notif.open;
                     }
@@ -2775,8 +2934,8 @@ pub fn top_bars(
                         // room for the count at the window's edge
                         ui.add_space(4.0);
                         let resp = super::notification_center::bell(ui, p, icons, &notif.center, bell.unread, notif.open, bell.dnd, false);
-                        notif.anchor = Some(resp.rect.left_bottom());
-                        notif.bell = Some(resp.rect);
+                        notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(ui.ctx(), resp.rect.left_bottom()));
+                        notif.bell = Some(crate::ui::bar_scale::to_screen(ui.ctx(), resp.rect));
                         if resp.clicked() {
                             notif.open = !notif.open;
                         }
@@ -2784,15 +2943,20 @@ pub fn top_bars(
                             action = BarAction::SetStatus(super::notifications::bell_dnd_toggled(st.status));
                         }
                     }
-                    let fps_col = if st.fps >= 50.0 {
+                    let shown_fps = islands::shown_fps(st);
+                    let fps_col = if shown_fps >= 50.0 {
                         p.teal
-                    } else if st.fps >= 25.0 {
+                    } else if shown_fps >= 25.0 {
                         p.amber
                     } else {
                         p.danger
                     };
+                    // frame generation's tag follows the frames shown
+                    if st.fg_rates.is_some() {
+                        super::perf::fg_tag(ui, p, 12.0, fps_col);
+                    }
                     // a click opens (or closes) the performance window
-                    let fps = steady_label(ui, "fps", islands::fps_text(st.fps), fps_col, egui::Sense::click())
+                    let fps = steady_label(ui, "fps", islands::fps_readout(st), fps_col, egui::Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     graphics::hover(&fps, p, st, &mut action);
                     if fps.clicked() {
@@ -2841,10 +3005,16 @@ pub fn top_bars(
                     // the conversations' thumbnails, left of the balance as
                     // the Legacy Viewer's chiclets (#1134)
                     let size = super::chat::thumbnails::BAR_SIZE;
-                    let w = super::chat::thumbnails::top_width(st.conversation_thumbnails, size, 0.0, ui.available_width() / 3.0);
+                    let w = super::chat::thumbnails::top_room(
+                        st.conversation_thumbnails_scroll,
+                        st.conversation_thumbnails,
+                        size,
+                        0.0,
+                        ui.available_width() / 3.0,
+                    );
                     if w > 0.0 {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, size), egui::Sense::hover());
-                        super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false);
+                        super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false, Some(ui.layer_id()));
                     }
                     for (on, text) in [
                         (st.flying, aurora_i18n::tr!("ui-bars-flying")),
@@ -3987,7 +4157,7 @@ pub(crate) fn toolbar_row(
         } else {
             Vec2::new(islands::PAD, 0.0)
         };
-        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(ui.ctx().content_rect()));
+        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(crate::ui::bar_scale::screen(ui.ctx())));
         let slot = painter.add(egui::Shape::Noop);
         // (the chat island hung under the top bar's row has a clip of its own)
         let hung = painter.add(egui::Shape::Noop);
@@ -4140,6 +4310,10 @@ pub(crate) fn toolbar_row(
             && !(b.command == "edit_particles" && !toolbar.edit_particles)
             && !(b.command == "stand_up" && !row.seated)
             && (!b.command.starts_with(super::toolbar::commands::PREFIX) || super::toolbar::commands::available(ui.ctx(), &b.command));
+        // an inventory item's button whose item this account does not have
+        // at its place (`toolbar::items::place`)
+        let item_gone = super::toolbar::items::unavailable(ui.ctx(), &b.command);
+        let usable = usable && item_gone.is_none();
         let tip = if badge {
             aurora_i18n::tr!(
                 "ui-bars-unread",
@@ -4173,6 +4347,13 @@ pub(crate) fn toolbar_row(
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("avatar-welcome-unavailable"))
         } else if no_guide {
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("destinations-unavailable"))
+        } else if let Some(found) = item_gone {
+            let settings = super::toolbar::appearance::settings(ui.ctx());
+            format!(
+                "{}\n{}",
+                super::toolbar::label(b),
+                super::toolbar::items::reason(&settings, &b.command, found)
+            )
         } else if !usable {
             match b.command.as_str() {
                 "edit_particles" => format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("particle-editor-menu-tip")),
@@ -4197,7 +4378,8 @@ pub(crate) fn toolbar_row(
                 b.command.as_str(),
                 "build" | "build_focus" | "build_grab" | "build_edit" | "build_create" | "build_land"
             ) && build_locked
-            || b.command == "fly" && fly_locked;
+            || b.command == "fly" && fly_locked
+            || super::toolbar::items::locked(ui.ctx(), &b.command);
         let mut response = tool_button(
             ui,
             p,
@@ -4325,6 +4507,10 @@ pub(crate) fn toolbar_row(
         if response.clicked() && !rlva_locked {
             if b.command == "location_bar" {
                 location_popup::toggle(ui.ctx());
+                continue;
+            }
+            if super::toolbar::items::is_item(&b.command) {
+                *action = BarAction::InventoryItem(b.command.clone());
                 continue;
             }
             let a = run_command(ui.ctx(), &b.command, panels);
@@ -4541,7 +4727,7 @@ pub fn bottom_bar(
                 let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
                 if thumbs > 0.0 {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
-                    chat.thumbnails.reserve(rect, size, false);
+                    chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
                 }
 
                 // by default the buttons stretch over the whole remaining

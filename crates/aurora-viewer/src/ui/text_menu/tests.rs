@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use egui::RawInput;
 use egui::text::CCursor;
@@ -209,6 +220,23 @@ fn chosen_entries_run_in_the_field() {
     b.menu.pending = Some((Id::unique(FIELD), Pending::Entry(Entry::Delete)));
     b.frame(Vec::new());
     assert_eq!(b.text, "");
+}
+
+#[test]
+fn a_paste_chosen_from_another_menu_refocuses_the_field_and_reads_the_clipboard_next_frame() {
+    // #5040: the script editor's menus and toolbar choose Paste while the
+    // field has lost the keyboard to the click
+    let mut b = Bench::new("hello ", Kind::Editable);
+    b.click(Pos2::new(480.0, 380.0), PointerButton::Primary);
+    assert!(!b.ctx.memory(|m| m.has_focus(Id::unique(FIELD))));
+    b.clipboard = Some("world".into());
+    b.menu.paste_into(&b.ctx, Id::unique(FIELD));
+    b.frame(Vec::new());
+    assert!(b.text.ends_with("world"), "pasted: {:?}", b.text);
+    assert!(b.menu.pending.is_none());
+    // nothing pasted again on the next frame
+    b.frame(Vec::new());
+    assert_eq!(b.text.matches("world").count(), 1);
 }
 
 #[test]
