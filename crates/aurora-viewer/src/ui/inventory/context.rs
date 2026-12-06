@@ -339,9 +339,9 @@ pub(super) fn new_menu(
             ui,
             p,
             "file-upload-filled",
-            aurora_i18n::tr!("inventory-upload-images-here"),
+            aurora_i18n::tr!("inventory-upload-assets-here"),
             enabled,
-            InvAction::UploadImages(id),
+            InvAction::UploadAssets(id),
             actions,
         );
     }
