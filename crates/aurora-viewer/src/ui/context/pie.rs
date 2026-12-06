@@ -7,6 +7,13 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2011, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_pie_attachment_self.xml,
+//   newview/skins/default/xui/en/menu_pie_avatar_other.xml,
+//   newview/skins/default/xui/en/menu_pie_avatar_self.xml,
+//   newview/skins/default/xui/en/menu_pie_land.xml,
+//   newview/skins/default/xui/en/menu_pie_object.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -152,8 +159,9 @@ fn layout(target: &Target, entries: &[Entry]) -> Vec<Entry> {
         }
         Target::Attachment { .. } => {
             // menu_pie_attachment_self.xml: "Profile..." opens our own
-            // profile (ShowAgentProfile agent), not the attachment's; the
-            // Object profile goes with Aurora's other extras into More.
+            // profile (ShowAgentProfile agent), not the attachment's.
+            // Visible difference: Object profile and Community, Aurora
+            // additions Firestorm's pie does not have, go into More.
             let community = take_icon(&mut rest, "users-group");
             let mut community = match community.kind {
                 Kind::Submenu(e) => e,
