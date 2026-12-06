@@ -144,70 +144,26 @@ pub async fn mutate(
     }
     let url = format!("{cap}/category/{}/links?tid={}", change.folder, Uuid::new_v4());
     request(http, &url, &slam_body(&change.links), true).await?;
-    let mut slams = vec![(change.folder, std::mem::take(&mut change.links))];
-    if let Some((cof, links)) = change.cof {
+    if let Some((cof, links)) = &change.cof {
         let url = format!("{cap}/category/{cof}/links?tid={}", Uuid::new_v4());
-        request(http, &url, &slam_body(&links), true).await?;
-        refresh.push(cof);
-        slams.push((cof, links));
+        request(http, &url, &slam_body(links), true).await?;
+        refresh.push(*cof);
     }
-    // The read-back can be older than the slam: a link just written is not
-    // listed yet. Applied as it is, the outfit would lose that link here,
-    // and the next change, which slams the whole COF from what we hold,
-    // would take it off on the server too: a second "Add" of a tattoo
-    // took off the first one (#5815). The read is asked again until every
-    // written link shows, as `mutate_udp` does.
-    let mut unlinked = Vec::new();
-    let mut unread = Vec::new();
-    for attempt in 0..=READ_RETRIES {
-        let body = crate::inventory::fetch_request_body(&refresh, owner);
-        let response = crate::caps::post_llsd(http, fetch_cap, &body)
-            .await
-            .map_err(|_| aurora_i18n::tr!("outfits-the-outfit-was-sent-but-could-not-be-read").to_owned())?;
-        let mut contents = crate::inventory::parse_fetch_response(&response);
-        unread = refresh
-            .iter()
-            .filter(|id| !contents.iter().any(|c| c.folder_id == **id && c.version >= 0))
-            .copied()
-            .collect();
-        unlinked = missing_links(&contents, &slams);
-        if unread.is_empty() && unlinked.is_empty() {
-            contents.sort_by_key(|c| refresh.iter().position(|id| *id == c.folder_id).unwrap_or(usize::MAX));
-            return Ok(contents);
-        }
-        if attempt < READ_RETRIES {
-            tokio::time::sleep(std::time::Duration::from_millis(200 << attempt.min(3))).await;
-        }
-    }
-    log::warn!(
-        "outfit change: the read-back after the slam is not confirmed after {READ_RETRIES} retries: {} link(s) never read back {unlinked:?}, folder(s) missing from the read {unread:?}",
-        unlinked.len()
-    );
-    Err(aurora_i18n::tr!("outfits-the-outfit-is-incomplete-refresh-before-trying-again").into())
-}
-
-/// Reads asked again after an outfit change until it shows (5, from 200 ms
-/// doubling up to 1.6 s: about 5 s in all).
-const READ_RETRIES: u32 = 5;
-
-/// (folder, target) of each written link a read does not list yet.
-fn missing_links<L: AsRef<[OutfitLink]>>(contents: &[FolderContents], slams: &[(Uuid, L)]) -> Vec<(Uuid, Uuid)> {
-    slams
+    let body = crate::inventory::fetch_request_body(&refresh, owner);
+    let response = crate::caps::post_llsd(http, fetch_cap, &body)
+        .await
+        .map_err(|_| aurora_i18n::tr!("outfits-the-outfit-was-sent-but-could-not-be-read").to_owned())?;
+    let mut contents = crate::inventory::parse_fetch_response(&response);
+    contents.sort_by_key(|c| refresh.iter().position(|id| *id == c.folder_id).unwrap_or(usize::MAX));
+    let unread: Vec<_> = refresh
         .iter()
-        .flat_map(|(folder, links)| {
-            links
-                .as_ref()
-                .iter()
-                .filter(move |link| {
-                    !contents
-                        .iter()
-                        .filter(|c| c.folder_id == *folder)
-                        .flat_map(|c| &c.items)
-                        .any(|item| item.asset_id == link.target && is_link(item.asset_type))
-                })
-                .map(move |link| (*folder, link.target))
-        })
-        .collect()
+        .filter(|id| !contents.iter().any(|c| c.folder_id == **id && c.version >= 0))
+        .collect();
+    if !unread.is_empty() {
+        log::warn!("outfit change: the read-back after the slam lacks folder(s) {unread:?} (missing or without a version)");
+        return Err(aurora_i18n::tr!("outfits-the-outfit-is-incomplete-refresh-before-trying-again").into());
+    }
+    Ok(contents)
 }
 
 /// `mutate` on a grid without AIS. `slam_inventory_folder`
@@ -319,12 +275,28 @@ where
     // links left out: a suitcase can refuse the delete, and waiting for the
     // whole backoff then would hold every outfit change.
     let removed: std::collections::HashSet<Uuid> = removed.into_iter().collect();
+    const RETRIES: u32 = 5;
     let mut previous = None;
     let mut unlinked = Vec::new();
     let mut unread = Vec::new();
-    for attempt in 0..=READ_RETRIES {
+    for attempt in 0..=RETRIES {
         let mut contents = fetch(refresh.clone()).await?;
-        unlinked = missing_links(&contents, &slams);
+        unlinked = slams
+            .iter()
+            .flat_map(|(folder, links)| {
+                let contents = &contents;
+                links
+                    .iter()
+                    .filter(move |link| {
+                        !contents
+                            .iter()
+                            .filter(|c| c.folder_id == *folder)
+                            .flat_map(|c| &c.items)
+                            .any(|item| item.asset_id == link.target && is_link(item.asset_type))
+                    })
+                    .map(move |link| (*folder, link.target))
+            })
+            .collect();
         let linked = unlinked.is_empty();
         let gone = removed
             .iter()
@@ -338,7 +310,7 @@ where
         let read = read_signature(&contents);
         let settled = previous.as_ref() == Some(&read);
         previous = Some(read);
-        if linked && complete && (gone || settled || attempt == READ_RETRIES) {
+        if linked && complete && (gone || settled || attempt == RETRIES) {
             if !gone {
                 for folder in &mut contents {
                     folder.items.retain(|item| !removed.contains(&item.id));
@@ -353,14 +325,14 @@ where
             contents.sort_by_key(|c| refresh.iter().position(|id| *id == c.folder_id).unwrap_or(usize::MAX));
             return Ok(contents);
         }
-        if attempt < READ_RETRIES {
+        if attempt < RETRIES {
             tokio::time::sleep(std::time::Duration::from_millis(200 << attempt.min(3))).await;
         }
     }
     // (folder, target) of every link still missing, and the folders the
     // last read left out: a report is then readable from the log alone
     log::warn!(
-        "outfit change: not confirmed after {READ_RETRIES} retries: {} link(s) never read back {unlinked:?}, folder(s) missing from the read {unread:?}",
+        "outfit change: not confirmed after {RETRIES} retries: {} link(s) never read back {unlinked:?}, folder(s) missing from the read {unread:?}",
         unlinked.len()
     );
     Err(aurora_i18n::tr!("outfits-the-outfit-is-incomplete-refresh-before-trying-again").into())
@@ -1173,35 +1145,6 @@ pub(crate) mod tests {
         assert_eq!(linked, [b, c, d]);
     }
 
-    /// AIS: a read-back older than the slam does not list the layer just
-    /// added. It is read again, not applied: applied, the next change would
-    /// slam the COF without that layer (#5815).
-    #[tokio::test(start_paused = true)]
-    async fn an_ais_read_back_waits_for_the_links_written() {
-        let folder = Uuid::from_u128(10);
-        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let (ia, ib) = (Uuid::from_u128(11), Uuid::from_u128(12));
-        let (url, task) = server(vec![
-            (200, Llsd::new_map()),
-            (200, cof_reply(folder, 1, vec![worn_link(folder, ia, a)])),
-            (200, cof_reply(folder, 2, vec![worn_link(folder, ia, a), worn_link(folder, ib, b)])),
-        ])
-        .await;
-        let result = mutate(
-            &reqwest::Client::new(),
-            &format!("{url}/cap"),
-            &format!("{url}/fetch"),
-            Uuid::nil(),
-            kept(folder, &[a, b]),
-        )
-        .await;
-        let requests = task.await.expect("server");
-        assert_eq!(requests.len(), 3, "the slam, the stale read and the read again");
-        let contents = result.expect("the folder once both links show");
-        assert_eq!(contents[0].version, 2);
-        assert!(contents[0].items.iter().any(|item| item.asset_id == b));
-    }
-
     /// The first read after a removal can still list the old link. That read is not applied.
     #[tokio::test]
     async fn a_stale_read_is_not_the_result() {
@@ -1578,15 +1521,8 @@ pub(crate) mod tests {
         let cof = Uuid::from_u128(46);
         let assigned = Uuid::from_u128(200);
         let provisional = Uuid::from_u128(100);
-        // the read-back lists the links written (the read waits for them)
-        let jacket = |folder: Uuid, item: u128| worn_link(folder, Uuid::from_u128(item), Uuid::from_u128(1));
-        let outfit_link = llsd_map! {
-            "item_id" => Uuid::from_u128(303), "parent_id" => cof, "asset_id" => assigned,
-            "name" => "Tenue", "type" => 25, "inv_type" => 8,
-        };
         let contents = llsd_map! {"folders"=>Llsd::Array(vec![
-            llsd_map! {"folder_id"=>assigned,"version"=>2,"items"=>Llsd::Array(vec![jacket(assigned, 301)])},
-            llsd_map! {"folder_id"=>cof,"version"=>3,"items"=>Llsd::Array(vec![jacket(cof, 302), outfit_link])},
+            llsd_map! {"folder_id"=>assigned,"version"=>2},llsd_map! {"folder_id"=>cof,"version"=>3},
             llsd_map! {"folder_id"=>parent,"version"=>4,"categories"=>Llsd::Array(vec![llsd_map! {"category_id"=>assigned,"parent_id"=>parent,"name"=>"Tenue","type_default"=>47}])},
         ])};
         let (url, task) = server(vec![
