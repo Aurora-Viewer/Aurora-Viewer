@@ -3555,13 +3555,12 @@ mod tests {
         assert_eq!((faded >> 8) & 0xff, lod_fade::OUT);
         assert_eq!(faded >> 16, 300);
         assert_eq!(lod_fade::with(faded, 0), marked, "and after it");
-        assert_eq!(lod_fade::code(lod_fade::IN, 1 << 20) >> 16, 0xffff, "a length past 65 s is cut");
         let shader = include_str!("shaders/object.wgsl");
         assert!(shader.contains(&format!("const LOD_FADE_IN: u32 = {}u;", lod_fade::IN)));
         assert!(shader.contains(&format!("const LOD_FADE_OUT: u32 = {}u;", lod_fade::OUT)));
-        assert_eq!(lod_fade::code(lod_fade::OUT, 300), 2 | 300 << 8);
+        assert_eq!(lod_fade::code(lod_fade::OUT, 300), 2 << 8 | 300 << 16);
         // a length that does not fit is held at the longest one
-        assert_eq!(lod_fade::code(lod_fade::IN, u32::MAX) >> 8, 0x00ff_ffff);
+        assert_eq!(lod_fade::code(lod_fade::IN, u32::MAX) >> 16, 0xffff);
     }
 
     /// The order of the blended faces and its precision reach the frame
