@@ -5957,6 +5957,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
+| `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
@@ -6624,6 +6625,27 @@ both open states and the selection count. Capture at frame 620.
   candidates and carried over from last frame did that, the history could
   not average it out). A fine grain that changes every frame and is gone
   in the average stays, more where more lamps meet at a soft edge.
+- **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
+  11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
+  it), a pale matte plate level whatever the terrain, on it a slab of
+  polished metal (a mirror, 7 m by 4 m) and behind the slab a warm pillar
+  3 m high and a red cube. The camera is held until the capture
+  (`AURORA_DEMO_CAM` replaces it). With `AURORA_RT_SHADOWS=1
+  AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1`, on a classic sky
+  (`AURORA_DEMO_TOD=2`) and with the sun behind the camera
+  (`AURORA_DEMO_SUN=240,50`) or before it (`27,50`, the faces in shade):
+  - `1`: the whole pillar and its reflection. Captured again with
+    `AURORA_RT_REFLECT_OWN=1`, the mirror must show the pillar and the
+    cube in the same colours (a reflected face the view does not show is
+    shaded by the reflections, and must look as the screen shows it).
+  - `turn`: the view turns down to the mirror over frames 600 to 840,
+    until the pillar's foot alone is at the top of the screen
+    (`AURORA_CAPTURE_FRAMES=590,720,760,780,800,900`): the reflection
+    must keep its colour as the pillar leaves the screen, with no band
+    that crosses it. `edge` is the turn's last view, still.
+  - `up`: the view is level, the mirror under the screen. The pillar's own
+    colour must be the one of `1`: its indirect light comes from the
+    mirror and the plate, which the view shows in `1` and not here.
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
@@ -14578,6 +14600,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
 | `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
+| `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -14615,6 +14638,15 @@ What the inventory must show with these scenarios:
 
 ### Details
 
+- **`AURORA_RT_REFLECT_OWN=1`** (`rt_shadows.rs` `reflect_own`): a
+  diagnosis, never a setting. A reflected point the view shows takes the
+  screen's colour (rt_reflect.wgsl `seen`), one it does not show is shaded
+  by the reflections (`hit_sent`); with the variable every hit is shaded
+  by the reflections. Against the viewer's image of the same view, what a
+  mirror shows of the faces on screen must keep its colours: the
+  difference is what a reflection changes by when its object leaves the
+  screen (`AURORA_DEMO_REFLECT_EDGE`). The image costs more rays and has
+  none of the screen's detail in the reflections.
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
   the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
@@ -15273,11 +15305,15 @@ What the inventory must show with these scenarios:
   time (`rt lights:`). With `AURORA_RT_GI=1`, the indirect light's hits
   the view does not see take the light of a volume of probes around the
   camera (`gi.rs`, `rt_gi_probes.rs`, 2,048 of them traced a frame, about
-  48 MB), which have the light bounced more than once and the closed rooms'
-  dark, in the sky's hemisphere's place; the same probes say how much of
+  48 MB), which have the light the faces bounce, more than once, and the
+  closed rooms' dark; the same probes say how much of
   the sky each place on screen sees, and the sky's ambient is darkened
-  where a roof, a room's walls or a tree hide it (`screen_sky`), in the
-  traced reflections too (`hit_ambient`); the log
+  where a roof, a room's walls or a tree hide it (`screen_sky`), at the
+  hits of the traced reflections and of the indirect light too
+  (`hit_color`, `gi_hit_radiance`). Such a hit is lit by the sky's own
+  lighting model, as the view's pixels are (`rt_hit_light.rs`,
+  rt_light.wgsl `hit_diffuse`), and takes the probes' light at the
+  Indirect light intensity; the log
   says `global illumination probes ready` at the start. The user turns
   them off and on in Preferences › Graphics › Ray tracing, "Global
   illumination probes" (under the traced indirect light, on by default;
