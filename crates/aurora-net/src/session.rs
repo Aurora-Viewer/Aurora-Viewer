@@ -28,6 +28,7 @@ mod render_info_net;
 mod scripts;
 mod sim_requests;
 mod slm_net;
+mod task_move_pacing;
 mod task_notecard;
 mod terrain_raw;
 mod wearable_save;
@@ -647,6 +648,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     let mut buf = vec![0u8; 16384];
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut paced_moves = task_move_pacing::Pacer::new(task_move_pacing::SPACING, Instant::now());
     while !s.finished {
         // What woke the loop is handled before anything else is read: the
         // longest of these is how long the circuits went unserved
@@ -685,8 +687,38 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             c = cmd_rx.recv() => {
                 woke = Instant::now();
                 match c {
+                    Some(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                        handle, local_id, item_id, folder_id, progress: Some(progress),
+                    })) => {
+                        if !progress.cancelled()
+                            && s.logout_started.is_none()
+                            && let Some(addr) = s.sim_for_handle(handle)
+                            && let Some(sim) = s.sims.get(&addr)
+                        {
+                            let command = NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                                handle, local_id, item_id, folder_id, progress: None,
+                            });
+                            paced_moves.push((command, handle, addr, sim.ucc_sent_at, progress));
+                        } else {
+                            progress.cancel();
+                        }
+                    }
                     Some(c) => s.on_command(c),
                     None => break,
+                }
+            }
+            _ = tokio::time::sleep_until(paced_moves.deadline().into()), if !paced_moves.is_empty() => {
+                woke = Instant::now();
+                if let Some((command, handle, addr, circuit_started, progress)) = paced_moves.pop_due(woke) {
+                    // Never send a queued local object ID to a replacement circuit.
+                    if s.logout_started.is_none()
+                        && s.sim_for_handle(handle) == Some(addr)
+                        && s.sims.get(&addr).is_some_and(|sim| sim.ucc_sent_at == circuit_started)
+                    {
+                        progress.dispatch(|| s.on_command(command));
+                    } else {
+                        progress.cancel();
+                    }
                 }
             }
             Some(m) = eq_rx.recv() => {
@@ -717,7 +749,15 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
                 s.on_object_cache_loaded(file);
             }
         }
+        if s.logout_started.is_some() || s.finished {
+            for (_, _, _, _, progress) in paced_moves.drain() {
+                progress.cancel();
+            }
+        }
         sh.stats.loop_busy(woke);
+    }
+    for (_, _, _, _, progress) in paced_moves.drain() {
+        progress.cancel();
     }
     s.object_cache.save();
     // Close every circuit politely.

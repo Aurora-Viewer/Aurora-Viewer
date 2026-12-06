@@ -4093,17 +4093,25 @@ transfer and inventory-drop rules. `app/contents_copy.rs` rechecks mutations
 against the current object before dispatch and refreshes the contents after drops.
 Copies also observe the destination's received records, matching names/types
 with multiplicity despite the server assigning new IDs. Folder copies run one
-at a time, with at most 16 requested items awaiting confirmation. Entirely
-copyable transfers refill as destination records arrive; transfers containing
-no-copy items and Copy and wear wait for each full batch. Each dispatch rechecks
-the source and permissions. A stalled window requests a fresh folder snapshot
-every ten seconds; UDP acknowledgements do not release slots. Sixty seconds
-without progress ends the transfer with received and requested counts; ambiguous
-items are not resent. Confirmed no-copy moves are removed from both local
-contents lists at each completed batch, with a final simulator source readback.
-Unlike the Legacy Viewer's unbounded burst, these pacing and readback rules,
-the inactivity stop and the same-source duplicate refusal are Aurora-specific
-and require admin approval. Folder creation has its own bounded wait; late
+at a time. The network session's `task_move_pacing` FIFO spaces original
+MoveTaskInventory requests by at least four milliseconds without catch-up
+bursts or changes to reliable retransmission. Entirely copyable transfers
+stage at most 16 requests ahead of actual dispatch, refilling as requests
+leave the local queue rather than waiting for inventory arrivals. Mixed/no-copy
+transfers and Copy and wear retain full-batch arrival confirmation. Each
+refill rechecks source permissions and the send boundary still enforces RLVa.
+A shared local dispatch ticket counts attempted sends, not arrivals, and
+cancels undispatched requests on failure, timeout, logout or circuit loss.
+Single-item transfers retain their existing immediate request path.
+A stalled copy requests a fresh destination snapshot every ten seconds;
+sixty seconds without arrivals ends the transfer with received and dispatched
+counts. Ambiguous items are not resent. Confirmed no-copy moves are removed
+from both local contents lists at each completed batch, with a final
+simulator source readback. Firestorm's `move_task_inventory_callback`
+(indra/newview/llinventorybridge.cpp) sends an unbounded
+burst. The measured simulator load rejections and missing items justify
+Aurora's pacing, readback, inactivity stop and same-source duplicate refusal;
+these deliberate network differences require admin approval. Folder creation has its own bounded wait; late
 creation replies cannot start a timed-out transfer. Queued copies report that
 they are waiting. Inventory feedback changes from pending to success/error, then expires
 after five seconds; request IDs keep older copies from replacing newer feedback.

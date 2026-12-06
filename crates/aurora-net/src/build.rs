@@ -8,6 +8,7 @@
 use crate::types::RegionHandle;
 use aurora_prim::params::RawShape;
 use glam::{Quat, Vec3};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// MultipleObjectUpdate `Type` bits (llprimitive/llprimitive.h UPD_*).
@@ -123,6 +124,46 @@ pub struct NewPrim {
     pub scale: Vec3,
     pub rotation: Quat,
     pub state: u8,
+}
+
+/// Local dispatch progress for a paced folder copy, not an inventory receipt.
+/// Cancellation and dispatch share a lock so no queued request is started
+/// after the viewer has stopped the transfer.
+#[derive(Debug, Default)]
+pub struct TaskMoveProgress {
+    state: parking_lot::Mutex<TaskMoveState>,
+}
+
+#[derive(Debug, Default)]
+struct TaskMoveState {
+    dispatched: usize,
+    cancelled: bool,
+}
+
+impl TaskMoveProgress {
+    pub fn dispatched(&self) -> usize {
+        self.state.lock().dispatched
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.state.lock().cancelled
+    }
+
+    pub fn cancel(&self) {
+        self.state.lock().cancelled = true;
+    }
+
+    /// Record an original dispatch attempt, never a reliable retransmission.
+    /// The caller must still observe actual destination inventory records.
+    pub fn dispatch(&self, send: impl FnOnce()) -> bool {
+        let mut state = self.state.lock();
+        if state.cancelled {
+            return false;
+        }
+        send();
+        state.dispatched += 1;
+        true
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -391,6 +432,9 @@ pub enum BuildCmd {
         local_id: u32,
         item_id: Uuid,
         folder_id: Uuid,
+        /// Folder copies share a local pacing and cancellation ticket. Other
+        /// task-inventory operations retain their immediate dispatch path.
+        progress: Option<Arc<TaskMoveProgress>>,
     },
     /// UpdateTaskInventory (key 0 = inventory item): put / rename an item.
     UpdateTaskInventory {
