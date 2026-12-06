@@ -110,6 +110,9 @@ struct OfferCopy {
     from_id: Uuid,
     /// The card the offer shows as, for a resident's offer.
     card: Option<ChatKind>,
+    /// The actual system notice written for a received card, including
+    /// any filtering applied before logging, and its logging time.
+    logged_notice: Option<(String, u32)>,
 }
 
 impl Capture {
@@ -875,6 +878,10 @@ impl World {
                             ..row.clone()
                         };
                         record_live_message(&mut offer_row, &c.context, c.logged_at);
+                        if let Some((notice, logged_at)) = c.offer.as_ref().and_then(|o| o.logged_notice.as_ref()) {
+                            offer_row.legacy_copies.push((Uuid::nil(), notice.clone()));
+                            offer_row.log_timestamp = Some(*logged_at as i32);
+                        }
                         offer_row
                     })
                     .collect();
@@ -915,7 +922,11 @@ impl World {
             return;
         };
         let preview: Messages = if snapshot.service_presentation_allowed {
-            snapshot.head_preview.iter().map(stitch::service_message).collect()
+            snapshot
+                .head_preview
+                .iter()
+                .map(|row| stitch::service_message(row, self.agent_id, id))
+                .collect()
         } else {
             v.history.clear_service();
             Vec::new()
@@ -1128,8 +1139,31 @@ impl World {
         let offer = OfferCopy {
             from_id: from,
             card: Some(card),
+            logged_notice: None,
         };
         self.direct_offer_capture(from, line, context, timestamp, now, offer);
+    }
+
+    /// Capture the notice of a received card as it is written to the
+    /// transcript, separately from the original service body.
+    pub(super) fn direct_offer_logged(&mut self, from: Uuid, card: ChatKind, notice: &ChatLine) {
+        if !self.chat_log.cfg.log_im || self.chat_log.identity().is_none() || self.transcript_stem(&from).is_none() {
+            return;
+        }
+        let (_, text) = self.transcript_text(NameScope::Roster, notice);
+        let logged_notice = (
+            format::decode_mentions(&text).trim_end_matches('\n').to_owned(),
+            unix_secs(crate::ui::bars::clock::grid_time(notice.time)),
+        );
+        if let Some(offer) = self.chat_service.views.get_mut(&from).and_then(|v| {
+            v.captures
+                .iter_mut()
+                .rev()
+                .filter_map(|c| c.offer.as_mut())
+                .find(|o| o.card == Some(card))
+        }) {
+            offer.logged_notice = Some(logged_notice);
+        }
     }
 
     /// Our offer to `to` just went out as `raw`, the body the server keeps,
@@ -1162,6 +1196,7 @@ impl World {
         let offer = OfferCopy {
             from_id: self.agent_id,
             card: None,
+            logged_notice: None,
         };
         self.direct_offer_capture(to, line, context, timestamp, now, offer);
     }
