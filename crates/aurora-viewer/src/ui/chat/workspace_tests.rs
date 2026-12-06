@@ -3186,7 +3186,11 @@ fn the_latest_button_brings_the_end_back() {
             h.world
                 .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "during the return"));
             let texts = h.settle();
-            assert!((painted(&texts, "old 20").rect.top() - old_row).abs() <= 1.0);
+            let restored_row = painted(&texts, "old 20").rect.top();
+            assert!(
+                (restored_row - old_row).abs() <= 1.0,
+                "{style:?}, detached={detached}: old row was at {old_row}, now at {restored_row}"
+            );
             let view = &h.st.views[&Some(JANE)];
             assert!(
                 !view.visible_positions().iter().any(|&(seq, _)| seq + 1 == view.next()),
@@ -3291,6 +3295,38 @@ fn sending_our_own_line_returns_to_the_end() {
         );
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
+}
+
+#[test]
+fn the_return_button_disappears_when_the_saved_message_ages_out() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    for k in 0..60 {
+        h.world
+            .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+    }
+    h.st.selected = Some(JANE);
+    h.settle();
+    h.st.views.get_mut(&Some(JANE)).expect("conversation is drawn").scroll_to(0);
+    h.settle();
+    let saved = h.st.views[&Some(JANE)].visible_positions()[0].0;
+    h.world
+        .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "our reply"));
+    let texts = h.settle();
+    let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
+    assert!(texts.iter().any(|text| text.source == back));
+
+    // Simulate the transcript bound advancing through the saved line.
+    let session = h.world.social.ims.iter_mut().find(|s| s.other == JANE).expect("Jane's session");
+    while session.clock.first <= saved {
+        session.lines.pop_front().expect("old line to evict");
+        session.clock.popped_front();
+    }
+    h.world
+        .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "latest after eviction"));
+    let texts = (0..24).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
+    assert!(!texts.iter().any(|text| text.source == back));
+    assert!(texts.iter().any(|text| text.source == "latest after eviction"));
+    assert!(h.st.views[&Some(JANE)].below() <= 1.0);
 }
 
 /// The Aurora box grows with its text up to thirty rows, its buttons level

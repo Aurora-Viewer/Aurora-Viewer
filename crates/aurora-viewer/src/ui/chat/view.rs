@@ -916,7 +916,11 @@ impl View {
             })
             .unwrap_or(shift_above);
         let correction = restored.map_or(pause_correction, |(row, offset)| {
-            (self.rows[row].y + lift - offset).clamp(0.0, height - viewport.height()) - viewport.top()
+            let row = &self.rows[row];
+            // Rewrapping can make the saved clipped portion taller than the
+            // message now is. In that case return to the start of this row.
+            let offset = if -offset >= row.h { 0.0 } else { offset };
+            (row.y + lift - offset).clamp(0.0, height - viewport.height()) - viewport.top()
         });
         // (not a window's sizing pass: it scrolls an area of its own, at its
         // top)
@@ -1536,6 +1540,92 @@ mod tests {
             assert!(settled.is_some());
             assert!(tops[2..].iter().all(|t| *t == settled), "{scroll_to:?}: {tops:?}");
         }
+        measure_rows_per_frame(None);
+    }
+
+    #[test]
+    fn returning_after_rewrap_keeps_the_original_message_in_view() {
+        const NARROW: f32 = 200.0;
+        const WIDE: f32 = 650.0;
+        const HEIGHT: f32 = 240.0;
+        const ANCHOR: usize = 10;
+        let message = "A long message with enough words to wrap in the transcript. ".repeat(25);
+        let mut lines: VecDeque<_> = (0..80).map(|i| line("Jane", &format!("line {i}"), i)).collect();
+        lines[ANCHOR] = line("Jane", &message, ANCHOR as u64);
+        let clock = LineClock::default();
+        let seq = clock.first + ANCHOR as u64;
+        let mut view = View::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut frame = |view: &mut View, width, next_offset| {
+            frames.run(Vec::new(), |ui| {
+                ui.set_max_width(width);
+                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "rewrap-return")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(HEIGHT)
+                    .min_scrolled_height(HEIGHT)
+                    .show_viewport(ui, |ui, viewport| {
+                        view.sync(
+                            &Source {
+                                lines: &lines,
+                                clock,
+                                filter: "",
+                                find: "",
+                                layout: Layout::Classic,
+                                first_unread: None,
+                                blocked: Blocked::default(),
+                            },
+                            width,
+                        );
+                        view.show(ui, viewport, clock.first, &mut |ui, row, _| {
+                            ui.add(egui::Label::new(lines[row.line].text.as_str()).wrap());
+                        });
+                    });
+                if let Some(y) = next_offset {
+                    crate::ui::widgets::scroll_offset::set(ui.ctx(), out.id, egui::vec2(0.0, y));
+                }
+            });
+        };
+
+        measure_rows_per_frame(Some(usize::MAX));
+        frame(&mut view, NARROW, None);
+        view.scroll_to(1);
+        for _ in 0..3 {
+            frame(&mut view, NARROW, None);
+        }
+        let clipped = view.rows[ANCHOR].y + view.rows[ANCHOR].h * 0.75;
+        frame(&mut view, NARROW, Some(clipped));
+        for _ in 0..3 {
+            frame(&mut view, NARROW, None);
+        }
+        view.remember_reading_position();
+        let (saved, offset) = view.reading_position.expect("the partially visible message was saved");
+        assert_eq!(saved, seq);
+        assert!(offset < 0.0);
+
+        let bottom = view.total - HEIGHT;
+        frame(&mut view, NARROW, Some(bottom));
+        for _ in 0..3 {
+            frame(&mut view, NARROW, None);
+        }
+        assert!(view.can_return_to_reading(), "the jump reached the end");
+        for _ in 0..3 {
+            frame(&mut view, WIDE, None);
+        }
+        assert!(view.can_return_to_reading(), "the resized window is still at the end");
+        assert!(-offset >= view.rows[ANCHOR].h, "the old position is past the widened message");
+
+        view.return_to_reading();
+        for _ in 0..3 {
+            frame(&mut view, WIDE, None);
+        }
+        let (_, top) = view
+            .positions
+            .iter()
+            .find(|&&(id, _)| id == seq)
+            .expect("the same message is visible");
+        assert!(top.abs() <= 1.0, "the message starts at the visible top, got {top}");
         measure_rows_per_frame(None);
     }
 
