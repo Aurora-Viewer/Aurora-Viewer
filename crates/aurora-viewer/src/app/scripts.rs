@@ -760,11 +760,7 @@ impl App {
                     self.settings.save();
                 }
             }
-            Action::Paste(target) => {
-                if let Some(text) = self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()) {
-                    self.script_editors.paste(&self.egui_ctx, target, &text);
-                }
-            }
+            Action::Paste(field) => self.text_menu.paste_into(&self.egui_ctx, field),
             Action::Save {
                 request,
                 target,
