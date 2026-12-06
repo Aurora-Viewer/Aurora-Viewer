@@ -7951,7 +7951,6 @@ photo-section-resolution = Risoluzione
 photo-section-destination = Destinazione
 photo-section-in-image = Nell'immagine
 photo-section-camera = Camera
-photo-section-file = File e cartella
 photo-aspect-window = Finestra
 photo-resolution-window = Finestra
 photo-resolution-custom = Personalizzata

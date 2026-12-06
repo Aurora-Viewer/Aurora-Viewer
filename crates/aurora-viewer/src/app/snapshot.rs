@@ -230,6 +230,9 @@ pub(super) struct Snapshots {
     held: Option<Held>,
     held_view: Option<crossbeam_channel::Receiver<(u32, u32, Vec<u8>)>>,
     dialog: Option<crossbeam_channel::Receiver<(bool, Option<PathBuf>)>>,
+    /// The title of that dialog (Save as or the folder), to find it again
+    /// (`photo_dialog_busy`).
+    dialog_title: &'static str,
     /// The user's 3D tables for the photo's look, opened the first time
     /// they are needed (`luts`).
     luts: Option<LutLibrary>,
@@ -496,6 +499,7 @@ impl Default for Snapshots {
             held: None,
             held_view: None,
             dialog: None,
+            dialog_title: "",
             luts: None,
             lut_import: None,
             lut_import_director: false,
@@ -1529,6 +1533,36 @@ impl App {
     }
 
     /// A photo is being taken, saved or uploaded.
+    /// The title of the photo window's file dialog that is open, if one is:
+    /// Save as, the photos' folder, the 360° Save as or the LUT import.
+    fn photo_open_dialog(&self) -> Option<&'static str> {
+        if self.snapshots.dialog.is_some() {
+            Some(self.snapshots.dialog_title)
+        } else if self.capture_360.dialog_open() {
+            Some(aurora_i18n::tr!("capture-360-save-dialog"))
+        } else if self.snapshots.lut_import.is_some() {
+            Some(aurora_i18n::tr!("photo-lut-dialog"))
+        } else {
+            None
+        }
+    }
+
+    /// A file dialog asked while another of the photo window's is open
+    /// (#5871): one at a time, as Firestorm's pickers are modal, but the
+    /// click is not dropped in silence. The dialogs run on their own thread
+    /// with no parent, so the open one may sit behind the viewer: it comes
+    /// back to the front (Windows), and the photo window's line says why
+    /// nothing new opened. True: a dialog is open, do not open another.
+    pub(super) fn photo_dialog_busy(&mut self) -> bool {
+        let Some(title) = self.photo_open_dialog() else {
+            return false;
+        };
+        let raised = raise_dialog(title);
+        log::info!("photo: a file dialog is already open ({title}), raised: {raised}");
+        self.snapshots.message = Some((aurora_i18n::tr!("photo-dialog-already-open").to_owned(), false));
+        true
+    }
+
     pub(super) fn photo_busy(&self) -> bool {
         let s = &self.snapshots;
         s.saving.is_some()
@@ -2101,27 +2135,32 @@ impl App {
             }
             Action::SaveAs if self.snapshots.ui.pano => self.capture_360_ask_path(renderer),
             Action::SaveAs | Action::ChooseFolder => {
-                if self.snapshots.dialog.is_some() {
+                if self.photo_dialog_busy() {
                     return;
                 }
                 let save_as = action == Action::SaveAs;
+                self.snapshots.dialog_title = if save_as {
+                    aurora_i18n::tr!("photo-save-dialog")
+                } else {
+                    aurora_i18n::tr!("photo-folder-dialog")
+                };
                 let s = &self.settings.snapshot;
                 let folder = s.folder();
                 let _ = std::fs::create_dir_all(&folder);
                 let stamp = s.timestamp_names.then(snapshot::local_stamp);
                 let name = snapshot::free_path(&folder, &s.base_name, stamp.as_deref(), s.format);
                 let name = name.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let title = self.snapshots.dialog_title;
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 std::thread::spawn(move || {
-                    let dialog = rfd::FileDialog::new().set_directory(&folder);
+                    let dialog = rfd::FileDialog::new().set_directory(&folder).set_title(title);
                     let path = if save_as {
                         dialog
-                            .set_title(aurora_i18n::tr!("photo-save-dialog"))
                             .set_file_name(name)
                             .add_filter(aurora_i18n::tr!("photo-images"), &["png", "jpg", "jpeg", "bmp"])
                             .save_file()
                     } else {
-                        dialog.set_title(aurora_i18n::tr!("photo-folder-dialog")).pick_folder()
+                        dialog.pick_folder()
                     };
                     let _ = tx.send((save_as, path));
                 });
@@ -2158,7 +2197,7 @@ impl App {
     pub(super) fn photo_lut_action(&mut self, action: Action, director: bool) {
         match action {
             Action::ImportLut => {
-                if self.snapshots.lut_import.is_some() {
+                if self.photo_dialog_busy() {
                     return;
                 }
                 self.snapshots.lut_import_director = director;
@@ -3673,6 +3712,54 @@ impl AsRef<[u8]> for SharedRgba {
     fn as_ref(&self) -> &[u8] {
         &self.0
     }
+}
+
+/// Brings this process's open file dialog with that title to the front
+/// (`photo_dialog_busy`): the common item dialog rfd opens is a top-level
+/// "#32770" window with no owner. True when one was found.
+#[cfg(windows)]
+fn raise_dialog(title: &str) -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    let class: Vec<u16> = "#32770".encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: reads the id of the calling process.
+    let me = unsafe { GetCurrentProcessId() };
+    let mut after = std::ptr::null_mut();
+    loop {
+        // SAFETY: a search of the top-level windows with two NUL-terminated
+        // UTF-16 strings that outlive the call.
+        let hwnd = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), title.as_ptr()) };
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        // SAFETY: a read-only query on a window handle just returned, with a
+        // valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == me {
+            // SAFETY: window manager calls on this process's own dialog; the
+            // viewer is in front (the click that asked for it), so Windows
+            // lets it hand the foreground over.
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            return true;
+        }
+        after = hwnd;
+    }
+}
+
+/// Elsewhere the dialog is left where it is: the photo window's line says
+/// it is open.
+#[cfg(not(windows))]
+fn raise_dialog(_title: &str) -> bool {
+    false
 }
 
 #[cfg(test)]
