@@ -725,8 +725,6 @@ const NO_TELEPORT: &str = "plane-departure-filled";
 const NO_INVITE: &str = "users-plus";
 const NO_FRIENDSHIP: &str = "user-plus";
 const AD_HOC: &str = "messages-filled";
-/// "Invisible": the eye of the right to see someone online, barred.
-const INVISIBLE: &str = "eye-off";
 
 /// The shape of our own status dot, as the others' (`presence::Shape`):
 /// hollow invisible, a bar in do not disturb, a crescent away.
@@ -891,15 +889,43 @@ fn flip_window(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, id: &str
 fn status_menu(ui: &mut egui::Ui, p: &Palette, status: crate::world::status::StatusModes, action: &mut BarAction) {
     let mut m = status;
     let mut c = false;
-    c |= menu::identified(ui, "common-away", |ui| {
-        flip(ui, p, "hourglass-filled", aurora_i18n::tr!("common-away"), &mut m.away, true)
-    });
-    c |= menu::identified(ui, "common-do-not-disturb", |ui| {
-        flip(ui, p, "bell-off", aurora_i18n::tr!("common-do-not-disturb"), &mut m.dnd, true)
-    });
-    c |= menu::identified(ui, "ui-bars-invisible", |ui| {
-        flip(ui, p, INVISIBLE, aurora_i18n::tr!("ui-bars-invisible"), &mut m.invisible, true)
-    });
+    // availability: one of four, with the coloured dots of the account block
+    // (the same rows as its left click, status_menu_body)
+    let current = if m.invisible {
+        3
+    } else if m.dnd {
+        2
+    } else if m.away {
+        1
+    } else {
+        0
+    };
+    let keys = ["ui-bars-available", "common-away", "common-do-not-disturb", "ui-bars-invisible"];
+    for (i, label) in [
+        aurora_i18n::tr!("ui-bars-available"),
+        aurora_i18n::tr!("common-away"),
+        aurora_i18n::tr!("common-do-not-disturb"),
+        aurora_i18n::tr!("ui-bars-invisible"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let choice = crate::world::status::StatusModes {
+            away: i == 1,
+            dnd: i == 2,
+            invisible: i == 3,
+            ..Default::default()
+        };
+        let chosen = menu::identified(ui, keys[i], |ui| {
+            menu::status_toggle(ui, p, status_shape(&choice), status_color(p, &choice), label, current == i)
+        });
+        if chosen && current != i {
+            m.away = i == 1;
+            m.dnd = i == 2;
+            m.invisible = i == 3;
+            c = true;
+        }
+    }
     c |= menu::identified(ui, "ui-bars-auto-reply", |ui| {
         flip(ui, p, AUTO_REPLY, aurora_i18n::tr!("ui-bars-auto-reply"), &mut m.autorespond, true)
     });
