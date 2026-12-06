@@ -25944,10 +25944,16 @@ impl ApplicationHandler for App {
                     self.inventory_ui.show_original(&self.world.inventory, uuid::Uuid::from_u128(8100));
                     self.inventory_ui.expand_all = Some(true);
                 }
-                if matches!(view.as_str(), "outfit-menu" | "outfit-menu-loading") {
+                if matches!(view.as_str(), "outfit-menu" | "outfit-menu-loading" | "outfit-duplicate") {
                     crate::world::appearance::seed_demo(&mut self.world.inventory, self.world.agent_id);
                     if view == "outfit-menu-loading" {
                         self.world.inventory.items.remove(&uuid::Uuid::from_u128(723));
+                    }
+                    // a no-copy item, which the duplicate keeps linked
+                    if view == "outfit-duplicate"
+                        && let Some(item) = self.world.inventory.items.get_mut(&uuid::Uuid::from_u128(723))
+                    {
+                        item.owner_mask &= !crate::world::inventory::actions::COPY;
                     }
                 }
                 let configured_view = matches!(
@@ -26577,6 +26583,8 @@ impl ApplicationHandler for App {
                         }
                     } else if view == "rename" {
                         self.inventory_ui.begin_rename(&self.world.inventory, id);
+                    } else if view == "outfit-duplicate" {
+                        self.inventory_ui.dialog = Some(ui::inventory::EditDialog::DuplicateOutfit(id));
                     } else if matches!(view.as_str(), "multi-add" | "multi-detach" | "delete") {
                         let items: Vec<_> = [8100, 8109, 8110].into_iter().map(uuid::Uuid::from_u128).collect();
                         if view == "multi-detach" {

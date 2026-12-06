@@ -593,7 +593,7 @@ pub fn target(view: &str, inv: &Inventory) -> Option<Uuid> {
         );
     }
     Some(Uuid::from_u128(match view {
-        "outfit-menu" | "outfit-menu-loading" => 704,
+        "outfit-menu" | "outfit-menu-loading" | "outfit-duplicate" => 704,
         "folder"
         | "clothes"
         | "body"

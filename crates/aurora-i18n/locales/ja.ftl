@@ -15435,6 +15435,13 @@ scene-menu-baked-textures = アバターのベイク済みテクスチャ
 inventory-copy-name = 名前をコピー
 inventory-copy-folder-uuid = フォルダのＵＵＩＤをコピー
 inventory-new-outfit = 新しいアウトフィット
+inventory-duplicate-outfit = アウトフィットを複製
+inventory-duplicate-outfit-name = { $name } のコピー
+inventory-duplicate-outfit-confirm = アウトフィット内のすべてのアイテムを複製します。新しいアウトフィットのアイテムを編集しても、元のアイテムは変わりません。元のアウトフィットはそのまま残ります。
+inventory-duplicate-outfit-no-copy = { $count ->
+    [one] コピー不可のアイテム 1 個は複製できません。新しいアウトフィットはリンクで参照するため、共有されたままです。
+   *[other] コピー不可のアイテム { $count } 個は複製できません。新しいアウトフィットはリンクで参照するため、共有されたままです。
+}
 inventory-listing-refresh = 出品を更新
 inventory-recover-folder = 遺失物に移動
 inventory-show-main = メインパネルで表示
