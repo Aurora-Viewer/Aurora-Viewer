@@ -68,19 +68,15 @@ fn movement_defaults_stay_running_on_region_except_for_special_pose_owners() {
         State::Flying,
         State::FlyingSlow,
         State::Hovering,
+        State::TurningLeft,
+        State::TurningRight,
     ];
     let raw = [];
     let ordinary = frame(&raw);
     for state in movement {
         assert!(!runtime::stop_region_signal(state, &ordinary), "{state:?}");
     }
-    for state in [
-        State::Standing,
-        State::Sitting,
-        State::GroundSit,
-        State::Jumping,
-        State::TurningLeft,
-    ] {
+    for state in [State::Standing, State::Sitting, State::GroundSit, State::Jumping] {
         assert!(runtime::stop_region_signal(state, &ordinary), "{state:?}");
     }
 
@@ -1127,6 +1123,30 @@ fn ordinary_walk_and_run_overrides_leave_region_movement_running() {
             echo_simulator_commands(&mut raw, &commands, state, at);
         }
         assert!(!stopped_default);
+    }
+}
+
+#[test]
+fn a_turn_ends_with_the_regions_stock_turn_even_without_a_new_stand() {
+    // The stock turn stays on the region: when the region ends it, the AO
+    // turn ends too, with or without a STAND in the same list.
+    let (_, set) = fixture();
+    let now = Instant::now();
+    for state in [State::TurningLeft, State::TurningRight] {
+        let mut runtime = Runtime::default();
+        let raw = [signal(state, now)];
+        let (pose, commands) = runtime.update(Some(&set), frame(&raw), now, |_| true, |_| 0);
+        assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+        assert!(
+            !pose.iter().any(|animation| animation.id == state.motion()),
+            "the local AO masks the stock turn"
+        );
+        assert!(!commands.contains(&(state.motion(), false)), "{state:?} stays on the region");
+
+        let (pose, commands) = runtime.update(Some(&set), frame(&[]), now + Duration::from_millis(500), |_| true, |_| 0);
+        assert_ne!(runtime.current, Some(state));
+        assert!(!pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+        assert!(commands.contains(&(step(&set, state, 0), false)), "the AO turn stops");
     }
 }
 
