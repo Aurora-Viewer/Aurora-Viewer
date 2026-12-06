@@ -997,8 +997,8 @@ pub(super) fn system_parts(
 }
 
 /// Firestorm's traffic indicator (ShowNetStats, off by default): the
-/// network's last minute as the Performance window draws it
-/// (`perf::net_curve`, the same data), its icon in the colour of the
+/// last minute of simulator UDP and asset downloads (`perf::net_curve`),
+/// its icon in the colour of the
 /// packets lost at Firestorm's thresholds; a click opens Performance on its
 /// Network section. Firestorm draws two instant gauges (bandwidth, losses):
 /// the curve tells the same over a minute.
@@ -1019,7 +1019,7 @@ fn traffic(ui: &mut egui::Ui, p: &Palette, icons: &Icons, st: &StatusInfo, rect:
     if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp
+    resp.on_hover_text(aurora_i18n::tr!("ui-bars-tip-network-scope"))
 }
 
 /// The system island's right click (the mockup's): Firestorm's graphics
@@ -1298,7 +1298,7 @@ fn tip_body(
         fps_color(p, shown_fps(st)),
     );
 
-    // the network: its row and the Performance window's curve, one button
+    // UDP loss and UDP/asset throughput, with a shortcut to the Network section
     let (rate_in, _) = crate::ui::perf::last_rates(st.perf);
     let network = format!("{} · {}", loss_text(st.net_loss), rate_text(rate_in));
     let w = ui.available_width();
@@ -1327,6 +1327,7 @@ fn tip_body(
     );
     let curve = Rect::from_min_size(Pos2::new(rect.left(), row_rect.bottom() + 2.0), Vec2::new(w, TIP_CURVE));
     crate::ui::perf::net_curve(&ui.painter().with_clip_rect(curve.expand(1.0)), p, curve, 2.0, st.perf);
+    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-bars-tip-network-scope"));
     if resp.clicked() {
         crate::ui::perf::place_under(ui.ctx(), island);
         *action = BarAction::NetworkGraph;
@@ -1827,6 +1828,57 @@ pub(crate) mod tests {
     fn system_rect(ctx: &egui::Context) -> Rect {
         ctx.memory(|m| m.area_rect(Id::unique(("bars_island", "system"))))
             .expect("the system island")
+    }
+
+    #[test]
+    fn standalone_traffic_indicator_explains_its_scope_and_still_accepts_clicks() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let palette = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let status = status(true, true);
+        let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 32.0));
+        let pointer = rect.center();
+        let frame = |time, events| {
+            let mut clicked = false;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| clicked = traffic(ui, &palette, &icons, &status, rect).clicked(),
+            );
+            (clicked, out)
+        };
+        fn shows_scope(shape: &egui::Shape, scope: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text() == scope,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| shows_scope(shape, scope)),
+                _ => false,
+            }
+        }
+        frame(0.0, vec![]);
+        frame(0.2, vec![egui::Event::PointerMoved(pointer)]);
+        for i in 2..7 {
+            frame(f64::from(i) * 0.2, vec![]);
+        }
+        let (_, output) = frame(1.4, vec![]);
+        let scope = aurora_i18n::tr!("ui-bars-tip-network-scope");
+        assert!(output.shapes.iter().any(|shape| shows_scope(&shape.shape, &scope)));
+
+        let button = |pressed| egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(!frame(1.5, vec![button(true)]).0);
+        assert!(frame(1.6, vec![button(false)]).0);
     }
 
     /// The system island shows what its right click keeps, 2 px apart with
