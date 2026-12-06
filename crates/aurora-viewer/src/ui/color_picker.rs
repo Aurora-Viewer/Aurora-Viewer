@@ -23,8 +23,8 @@ mod tests;
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use model::{Draft, bytes, hex, hsl_to_rgb, lsl, parse_hex};
-pub use model::{Preferences, Rgb};
+use model::{Draft, hsl_to_rgb, lsl, parse_hex};
+pub use model::{Preferences, Rgb, bytes, hex};
 use std::collections::HashMap;
 use uuid::Uuid;
 
