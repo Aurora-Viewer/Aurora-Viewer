@@ -5303,6 +5303,11 @@ mod imp {
         /// asked: Streamline makes frame generation's at that present
         /// ([`Dlss::fg_presenting`])
         presented: Option<u32>,
+        /// the feature (viewport) of the last present without a DLSS
+        /// frame that was counted ([`Dlss::fg_presenting`]): such a
+        /// present (frame generation asked off, which failed) is counted
+        /// once, not each time while turning it off keeps failing
+        presented_bare: Option<u32>,
         status: Option<u32>,
         /// frames presented and frames drawn, running totals while it is
         /// asked on: each present's state adds the frames presented since
@@ -6821,7 +6826,9 @@ mod imp {
         /// `scene`: the present carries a frame drawn with DLSS. Only such
         /// a present spends the first present: one without (frame
         /// generation being turned off, which failed) is counted too but
-        /// leaves the next counted.
+        /// leaves the next with a frame counted. That one is counted once
+        /// per feature, so a run of them (video memory full, turning it
+        /// off failing each time) does not count every present.
         #[must_use = "the setup ends when this is dropped, after the present"]
         pub fn fg_presenting(&mut self, scene: bool) -> Option<crate::setup_work::Guard> {
             self.fg_mark(sl::pcl::PRESENT_START);
@@ -6830,6 +6837,10 @@ mod imp {
             }
             if scene {
                 self.fg_win.presented = Some(self.viewport);
+            } else if self.fg_win.presented_bare == Some(self.viewport) {
+                return None;
+            } else {
+                self.fg_win.presented_bare = Some(self.viewport);
             }
             Some(crate::setup_work::begin("DLSS frame generation's first present"))
         }

@@ -12593,8 +12593,9 @@ impl Backend {
                 let fg_setup = fg_dlss.as_mut().and_then(|dlss| {
                     dlss.fg_off();
                     dlss.fg_submitted();
-                    // (none once off: a guard only if turning it off failed;
-                    // no scene here, so the first present stays to come)
+                    // (none once off: a guard only if turning it off failed,
+                    // once per feature; no scene here, so the first present
+                    // stays to come)
                     dlss.fg_presenting(false)
                 });
                 self.queue.present(t);
