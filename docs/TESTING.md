@@ -7528,6 +7528,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_UPDATE_NOTICE=1\|ready` | The notice of a new version in the world, or of one downloaded |
 | `AURORA_DEMO_GPU_DRIVER=old\|old-linux\|aged` | Out of date graphics driver warning on the login screen |
 | `AURORA_DEMO_GPU_STALL=<frame>[:<seconds>]` | The render thread holds a frame as a graphics card that stopped answering would |
+| `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
 | `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
@@ -7546,7 +7547,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -8655,8 +8656,9 @@ failure. Grid validation and any paid upload are performed by the human.
   `Cl`, Tab, Enter, then `~/` alone (the top); a path whose last name is that of
   several folders side by side (make a second `Subfolder` in the right-click
   tests) shows their parent with the folder filter holding the name; a drag
-  from the empty space or a row's Type / Rights / Date columns (the band, Ctrl
-  adds, near the bottom it scrolls; from a name the item is dragged);
+  from the empty space or an unselected row's Type / Rights / Date columns
+  (the band, Ctrl adds, near the bottom it scrolls; from a name the item is
+  dragged, from anywhere on a selected row the selection);
   Home / End / Page keys, Ctrl+A, Ctrl+Shift+A, Esc, letters typed; Ctrl+↑ /
   ↓ then Ctrl+Space; F2 then Tab; Ctrl+Shift+N; Alt+Enter; Shift+F10; a
   drag with Ctrl (Copy badge), with Alt (Link badge), with the right button
@@ -8667,6 +8669,18 @@ failure. Grid validation and any paid upload are performed by the human.
   tooltip names F6; a key the list keeps (Enter, an arrow) is refused with a
   notice; Ctrl+Shift+A still opens People when the list does not have the
   keyboard, and unbinding Invert selection gives the chord back to People.
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-band|aurora-explorer-band-selected|aurora-explorer-band-empty`**:
+  the wide explorer in the right-click tests folder; at frame 650 the
+  pointer presses beside the Instructions notecard's name, moves 4 then 5
+  points (as a hand starts) and goes up to the Subfolder's row, let go at
+  frame 672. `-band`: a band selects the rows from Subfolder to the
+  notecard and nothing moves (before the fix the notecard went into
+  Subfolder). `-selected` first clicks there (frame 560) and Ctrl-clicks
+  beside the Demo object's name (frame 600): the drag carries both into
+  Subfolder, no band. `-empty` presses under the last row and bands up to
+  the notecard. The log's `demo inventory band` lines (frames 660 and 690)
+  give the notecard's and the object's folders, the selection, whether a
+  band is out and whether a menu is open.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-enter`**: the medium explorer in
   the right-click tests folder; at frame 640 its `Subfolder` is selected with
   the list holding the keyboard, at frame 680 Enter is pressed and the
@@ -10438,6 +10452,28 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `AURORA_FPS_LIMIT=60`, frame 600 comes about 10 s after the start.
   The window's close button during the stall closes at once (the exit
   prompt cannot be drawn).
+- **`AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: the
+  render thread holds that frame (30 s by default) inside its setup
+  (`setup_work.rs`), as NVIDIA's DLSS start does for about 13 s on the
+  first start after a driver update, while it rebuilds its cache. The log
+  says `AURORA_DEMO_GPU_SETUP: frame <n> held <s> in setup`, then after 2 s
+  `the render thread has held a frame for …, … of it in a demo setup
+  (AURORA_DEMO_GPU_SETUP): frames wait`; the image stays as it was, the
+  window keeps answering, and **no** "the graphics card is not responding"
+  box shows, nor any `notice shown` line. It is still a stall for the
+  records, as a setup may hang: after 6 s (`…: recorded, no notice in
+  setup`) the crash session holds `gpu-stall.txt`, its second line `In
+  setup: <s> s of it, a demo setup (AURORA_DEMO_GPU_SETUP) still running`,
+  so a viewer closed or ended from outside (`kill -9`) meanwhile offers the
+  safe graphics at the next start. When the frame ends, `the graphics card
+  finished its frame again: drawing resumes`, and the file goes. Setup past 60 s counts as a stall again
+  (`SETUP_CAP`): with `AURORA_DEMO_GPU_SETUP=300:70` the box shows about
+  66 s in. Compare `AURORA_DEMO_GPU_STALL=300:15`, which shows the box at
+  6 s. The real setups counted (`dlss.rs`) are DLSS's start and its
+  feature's creation; on Windows each feature's first evaluate, where
+  Streamline makes it, and frame generation's first present; on Linux
+  frame generation's presenter and each feature's first generated frame.
+  The log line `DLSS: start took … ms` gives the start's time.
 - **`AURORA_DEMO_GPU_RESTART_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#4508): after the simulated loss, the first start
   of the new renderer fails with the panic wgpu gives on a device lost
@@ -10952,7 +10988,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the `maps` part). `friend` follows Nova: the card shows "Loading…" then her
   region, the drawer's Friends tab lights her line; Orion, who does not share
   his position, is greyed. `legacy` shows the side panel layout without
-  touching the setting (Preferences › Aurora › World map). `show-on-map`
+  touching the setting (Preferences › Aurora › World map). `keep-place`
+  turns on "Keep the place after a teleport" without touching the setting;
+  `scale:<px>` opens the map at that many pixels per region (1 to 4096),
+  the setting (`maps.world_scale`) untouched and not saved.
+  With `show-on-map`, `scale:1024` and `AURORA_DEMO_TP="40,40,25"` it shows the map after
+  a teleport: without `keep-place` the map centres on the avatar once the
+  teleport ends, as Firestorm does; with it, it stays on the place
+  it showed. `show-on-map`
   shows a place in another region the way Places, the favorites bar and
   search do: the map opens on it, not on the avatar. `show-link` shows the
   same place from a place link, by region name (a chat link's Show on map, a
@@ -14772,6 +14815,10 @@ What the inventory must show with these scenarios:
   for <n> pipelines`, `… not used (<reason>)` or `none yet`, then
   `pipelines at start: <n> made in <ms>` with the three slowest. Its file
   is `<cache>/pipelines/<wgpu key>.bin` (`cache\demo\pipelines` in demo).
+  Intel's Windows driver (or an Intel driver that gives no name) never
+  gets this cache, whatever the variable: it crashed handing the cache back
+  to be saved (#4502), and the log says `pipeline cache: off on this
+  driver, which crashes saving it`.
 - **`AURORA_BANDWIDTH_KBPS=<n>`**: the "Maximum bandwidth" of Preferences ›
   Network and cache for this launch, without changing the saved setting,
   from 100 to 10,000. A session first asks its simulator for one and a
@@ -17868,7 +17915,9 @@ Human validation: enable the protection, exercise ordinary inventory/teleport of
 
 `fuzz/` feeds arbitrary bytes to the readers of data that any resident or
 simulator controls, the way the viewer calls them: JPEG2000 textures
-(`j2k`), mesh assets and their sections (`mesh`), animations (`anim`), LLSD
+(`j2k`), the same decoded by OpenJPEG alone behind the viewer's checks
+(`openjpeg`: `j2k` reaches OpenJPEG only with what `aurora-j2k` refuses),
+mesh assets and their sections (`mesh`), animations (`anim`), LLSD
 in its three encodings and XML-RPC replies (`llsd`), GLTF materials and
 their per-face overrides (`material`), UDP packets with the object and
 terrain messages (`packet`), compressed object updates and texture
@@ -17903,12 +17952,16 @@ replay the file. `--timeout` and `--max-alloc-mb` change the limits.
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) runs the coverage-guided
 version every night on Linux: libFuzzer through `cargo fuzz` on nightly
-Rust, with AddressSanitizer (OpenJPEG is C), 10 minutes per target
-(`workflow_dispatch` takes another duration). The corpus each target grows
-is kept from one run to the next; a failing input is uploaded as the job's
-artifact. Locally on Linux:
-`cargo +nightly fuzz run -O mesh --features libfuzzer`. Pull
-requests that change `fuzz/` only check that every target reads its seeds.
+Rust, with AddressSanitizer, 10 minutes per target (`workflow_dispatch`
+takes another duration). `cargo fuzz` instruments the Rust only: the
+workflow builds the C of the crates (OpenJPEG) with clang and
+`-fsanitize=address,fuzzer-no-link`, so that AddressSanitizer sees its
+memory errors and its branches guide the mutations. The corpus each target
+grows is kept from one run to the next; a failing input is uploaded as the
+job's artifact. Locally on Linux:
+`CC=clang CFLAGS=-fsanitize=address,fuzzer-no-link cargo +nightly fuzz run -O openjpeg --features libfuzzer`.
+Pull requests that change `fuzz/` only check that every target reads its
+seeds.
 
 ### Lost inventory recovery
 

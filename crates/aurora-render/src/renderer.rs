@@ -12616,12 +12616,17 @@ impl Backend {
                     self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
                 };
                 #[cfg(windows)]
-                if let Some(dlss) = &mut fg_dlss {
+                let fg_setup = fg_dlss.as_mut().and_then(|dlss| {
                     dlss.fg_off();
                     dlss.fg_submitted();
-                    dlss.fg_presenting();
-                }
+                    // (none once off: a guard only if turning it off failed,
+                    // once per feature; no scene here, so the first present
+                    // stays to come)
+                    dlss.fg_presenting(false)
+                });
                 self.queue.present(t);
+                #[cfg(windows)]
+                drop(fg_setup);
                 #[cfg(windows)]
                 if let Some(dlss) = fg_dlss {
                     dlss.fg_end();
@@ -18476,10 +18481,10 @@ impl Backend {
                 self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
             };
             #[cfg(windows)]
-            if let Some(dlss) = &mut fg_dlss {
-                dlss.fg_presenting();
-            }
+            let fg_setup = fg_dlss.as_mut().and_then(|dlss| dlss.fg_presenting(true));
             self.queue.present(t);
+            #[cfg(windows)]
+            drop(fg_setup);
             #[cfg(windows)]
             if let Some(dlss) = fg_dlss {
                 dlss.fg_end();
