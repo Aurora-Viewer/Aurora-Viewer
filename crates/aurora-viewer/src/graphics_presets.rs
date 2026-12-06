@@ -1398,7 +1398,7 @@ mod tests {
     }
 
     /// RenderLocalLightCount 8 in the Legacy Viewer's Low (featuretable.txt);
-    /// 256 to 8192 above, more than the 64 the renderer holds: all of them.
+    /// 256 to 8192 above, at least the 256 the renderer holds: all of them.
     #[test]
     fn potato_draws_eight_nearby_lights_like_the_legacy_viewer_low() {
         let lights = |p: Preset| p.values().local_light_count;
@@ -1456,7 +1456,7 @@ mod tests {
         assert_eq!(read.local_light_count, ALL_LIGHTS);
         // a saved profile edited by hand: no more than the renderer holds
         let mut odd = Preset::Medium.values();
-        odd.local_light_count = 256;
+        odd.local_light_count = 1024;
         odd.write(&mut s);
         assert_eq!(s.local_light_count, ALL_LIGHTS);
     }

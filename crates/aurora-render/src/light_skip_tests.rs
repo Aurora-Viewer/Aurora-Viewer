@@ -39,12 +39,25 @@ var<private> reflection_probe: bool = false;
 const PI: f32 = 3.14159265359;
 ",
     );
+    // the light sets' size, which `LightWalk` uses
+    let words = common
+        .lines()
+        .find(|l| l.starts_with("const LIGHT_WORDS"))
+        .expect("production LIGHT_WORDS");
+    source += &format!(
+        "{words}
+"
+    );
     for name in ["Light", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
         source += &shader_struct(common, name);
     }
     source += "
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    return LightWalk(vec2<u32>(1u, 0u), vec2<u32>(2u, 0u));
+    var walk: LightWalk;
+    walk.held[0] = 1u;
+    walk.projectors[0] = 2u;
+    walk.word = 0u;
+    return walk;
 }
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
