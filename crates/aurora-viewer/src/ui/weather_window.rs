@@ -89,6 +89,10 @@ pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherA
         .auto_shrink([false, false])
         .show(&mut list, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            // the presets set everything together (and turn the weather on):
+            // above the cards, never greyed
+            presets_card(ui, p, w);
+            ui.add_space(4.0);
             // the main switch off, every card is greyed, its settings kept
             ui.add_enabled_ui(w.enabled, |ui| cards(ui, p, w));
         });
@@ -107,6 +111,8 @@ enum Card {
     Ground,
     Fog,
     Wind,
+    Tint,
+    Debris,
     Thunder,
     NorthernLights,
 }
@@ -123,11 +129,17 @@ fn column_count(width: f32, gap: f32, column_min: f32) -> usize {
 fn layout(n: usize) -> &'static [&'static [Card]] {
     use Card::*;
     match n {
-        0 | 1 => &[&[Precipitation, Ground, Fog, Wind, Thunder, NorthernLights]],
-        2 => &[&[Precipitation, Ground, Fog], &[Wind, Thunder, NorthernLights]],
-        3 => &[&[Precipitation, Ground], &[Fog, Wind], &[Thunder, NorthernLights]],
-        4 => &[&[Precipitation], &[Ground, Fog], &[Wind, Thunder], &[NorthernLights]],
-        _ => &[&[Precipitation], &[Ground], &[Fog], &[Wind, Thunder], &[NorthernLights]],
+        0 | 1 => &[&[Precipitation, Tint, Ground, Fog, Wind, Debris, Thunder, NorthernLights]],
+        2 => &[&[Precipitation, Tint, Ground, Fog], &[Wind, Debris, Thunder, NorthernLights]],
+        3 => &[&[Precipitation, Tint, Ground], &[Fog, Wind], &[Debris, Thunder, NorthernLights]],
+        4 => &[&[Precipitation, Tint], &[Ground, Fog], &[Wind, Debris], &[Thunder, NorthernLights]],
+        _ => &[
+            &[Precipitation, Tint],
+            &[Ground],
+            &[Fog],
+            &[Wind, Debris],
+            &[Thunder, NorthernLights],
+        ],
     }
 }
 
@@ -180,6 +192,8 @@ fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card
         }
         Card::Fog => fog_card(ui, p, w),
         Card::Wind => wind_card(ui, p, w),
+        Card::Tint => tint_card(ui, p, w),
+        Card::Debris => debris_card(ui, p, w),
         Card::Thunder => thunder_card(ui, p, w),
         Card::NorthernLights => northern_lights_card(ui, p, w),
     }
@@ -1058,13 +1072,13 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     switch_row(
         ui,
         p,
-        "cloud",
+        "cloud-filled",
         aurora_i18n::tr!("ui-weather-fog-from-sky"),
         aurora_i18n::tr!("ui-weather-fog-from-sky-tip"),
         &mut w.fog_from_sky,
     );
     ui.horizontal(|ui| {
-        widgets::glyph(ui, "palette", p.muted, 15.0);
+        widgets::glyph(ui, "palette-filled", p.muted, 15.0);
         let gap = ui.spacing().item_spacing.x;
         let width = ui.available_width() - widgets::SWITCH_SIZE.x - ui.spacing().interact_size.x - 2.0 * gap;
         label(
@@ -1085,6 +1099,333 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
             }
         });
         widgets::switch(ui, p, &mut w.fog_follow_sky).on_hover_text(aurora_i18n::tr!("ui-weather-fog-follow-sky-tip"));
+    });
+}
+
+/// "Colour": the colour and opacity of what falls (the rain's thickness in
+/// rain; the snow's fall and melting in snow) and the fog following that
+/// colour; the presets above set them too.
+fn tint_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    card(ui, p, "palette-filled", aurora_i18n::tr!("ui-weather-tint"), None, |ui, _| {
+        let snowing = w.snowing();
+        let (tint, opacity) = if snowing {
+            (&mut w.snow_tint, &mut w.snow_opacity)
+        } else {
+            (&mut w.rain_tint, &mut w.rain_opacity)
+        };
+        colour_row(
+            ui,
+            p,
+            if snowing {
+                aurora_i18n::tr!("ui-weather-snow-colour")
+            } else {
+                aurora_i18n::tr!("ui-weather-rain-colour")
+            },
+            aurora_i18n::tr!("ui-weather-fall-colour-tip"),
+            tint,
+        );
+        let shown = format!("{:.0} %", *opacity * 100.0);
+        slider_row(
+            ui,
+            p,
+            (
+                aurora_i18n::tr!("ui-weather-fall-opacity"),
+                aurora_i18n::tr!("ui-weather-fall-opacity-tip"),
+            ),
+            &shown,
+            None,
+            egui::Slider::new(opacity, 0.0..=crate::weather::tint::OPACITY_MAX),
+        );
+        if snowing {
+            let speed = format!("{:.0} %", w.fall_speed * 100.0);
+            slider_row(
+                ui,
+                p,
+                (
+                    aurora_i18n::tr!("ui-weather-fall-speed"),
+                    aurora_i18n::tr!("ui-weather-fall-speed-tip"),
+                ),
+                &speed,
+                None,
+                egui::Slider::new(&mut w.fall_speed, crate::weather::tint::FALL_SPEED),
+            );
+            let flutter = format!("{:.0} %", w.flutter * 100.0);
+            slider_row(
+                ui,
+                p,
+                (aurora_i18n::tr!("ui-weather-flutter"), aurora_i18n::tr!("ui-weather-flutter-tip")),
+                &flutter,
+                None,
+                egui::Slider::new(&mut w.flutter, crate::weather::tint::FLUTTER),
+            );
+            switch_row(
+                ui,
+                p,
+                "sun-filled",
+                aurora_i18n::tr!("ui-weather-fall-melts"),
+                aurora_i18n::tr!("ui-weather-fall-melts-tip"),
+                &mut w.fall_melts,
+            );
+        } else {
+            let thick = format!("{:.0} %", w.liquid_thickness * 100.0);
+            slider_row(
+                ui,
+                p,
+                (
+                    aurora_i18n::tr!("ui-weather-thickness"),
+                    aurora_i18n::tr!("ui-weather-thickness-tip"),
+                ),
+                &thick,
+                Some((
+                    aurora_i18n::tr!("ui-weather-thickness-clear"),
+                    aurora_i18n::tr!("ui-weather-thickness-thick"),
+                )),
+                egui::Slider::new(&mut w.liquid_thickness, 0.0..=1.0),
+            );
+        }
+        switch_row(
+            ui,
+            p,
+            "mist",
+            aurora_i18n::tr!("ui-weather-fog-follows-fall"),
+            aurora_i18n::tr!("ui-weather-fog-follows-fall-tip"),
+            &mut w.fog_follows_fall,
+        );
+    });
+}
+
+/// "Debris": what the wind blows about (the user's choice: the viewer
+/// cannot know the place), how much, leaves coming on the wind where no
+/// foliage is near, and tumbleweeds.
+fn debris_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    let mut on = w.debris_on;
+    let head = Head {
+        on: &mut on,
+        tip: aurora_i18n::tr!("ui-weather-debris-on-tip"),
+    };
+    card(ui, p, "leaf-filled", aurora_i18n::tr!("ui-weather-debris"), Some(head), |ui, on| {
+        w.debris_on = on;
+        ui.add_enabled_ui(on, |ui| {
+            let options = [
+                (aurora_i18n::tr!("ui-weather-debris-leaves"), true),
+                (aurora_i18n::tr!("ui-weather-debris-sand"), true),
+                (aurora_i18n::tr!("ui-weather-debris-paper"), true),
+                (aurora_i18n::tr!("ui-weather-debris-embers"), true),
+                (aurora_i18n::tr!("ui-weather-debris-motes"), true),
+            ];
+            let mut i = crate::weather::DebrisChoice::ALL
+                .iter()
+                .position(|k| *k == w.debris_kind)
+                .unwrap_or(0);
+            if widgets::segmented(ui, p, &mut i, &options) {
+                w.debris_kind = crate::weather::DebrisChoice::ALL[i.min(crate::weather::DebrisChoice::ALL.len() - 1)];
+            }
+            let amount = format!("{:.0} %", w.debris_density * 100.0);
+            slider_row(
+                ui,
+                p,
+                (
+                    aurora_i18n::tr!("ui-weather-debris-density"),
+                    aurora_i18n::tr!("ui-weather-debris-density-tip"),
+                ),
+                &amount,
+                Some((
+                    aurora_i18n::tr!("ui-weather-debris-few"),
+                    aurora_i18n::tr!("ui-weather-debris-many"),
+                )),
+                egui::Slider::new(&mut w.debris_density, 0.0..=1.0),
+            );
+            match w.debris_kind {
+                crate::weather::DebrisChoice::Leaves => pictures_rows(ui, p, &mut w.debris_pictures_leaves, PictureSet::Leaves),
+                crate::weather::DebrisChoice::Paper => pictures_rows(ui, p, &mut w.debris_pictures_paper, PictureSet::Paper),
+                _ => {}
+            }
+            if w.debris_kind == crate::weather::DebrisChoice::Leaves {
+                switch_row(
+                    ui,
+                    p,
+                    "wind",
+                    aurora_i18n::tr!("ui-weather-debris-stream"),
+                    aurora_i18n::tr!("ui-weather-debris-stream-tip"),
+                    &mut w.debris_stream,
+                );
+            }
+        });
+        // tumbleweeds roll with any debris or none
+        switch_row(
+            ui,
+            p,
+            "circle-filled",
+            aurora_i18n::tr!("ui-weather-tumbleweeds"),
+            aurora_i18n::tr!("ui-weather-tumbleweeds-tip"),
+            &mut w.tumbleweeds,
+        );
+    });
+}
+
+/// "Presets": the whole weather at once (what falls and its colour, the
+/// fog, the wind's strength, the debris), full width above the cards: the
+/// built-in ones, then the user's own (what is drawn now marked, each with a
+/// button that deletes it), and the weather now saved under a name.
+fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    use crate::weather::{CurrentPreset, PRESET_NAME_MAX, WeatherPreset};
+    card(ui, p, "sparkles-filled", aurora_i18n::tr!("ui-weather-presets"), None, |ui, _| {
+        let drawn = w.drawn_presets();
+        let button = |ui: &mut egui::Ui, name: &str, on: bool, tip: &str| {
+            let text = RichText::new(name).size(LABEL_SIZE);
+            ui.add(egui::Button::new(text).selected(on)).on_hover_text(tip).clicked()
+        };
+        let mut pick = None;
+        let mut forget = None;
+        ui.horizontal_wrapped(|ui| {
+            for preset in WeatherPreset::ALL {
+                let on = drawn.contains(&CurrentPreset::BuiltIn(preset));
+                if button(ui, preset.label(), on, aurora_i18n::tr!("ui-weather-presets-tip")) {
+                    w.apply_preset(preset);
+                }
+            }
+            for (i, saved) in w.saved.iter().enumerate() {
+                let on = drawn.contains(&CurrentPreset::Saved(i));
+                if button(ui, &saved.name, on, aurora_i18n::tr!("ui-weather-preset-saved-tip")) {
+                    pick = Some(i);
+                }
+                // (its own button: deleting one must not take drawing it first)
+                if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("ui-weather-preset-forget-tip"), true) {
+                    forget = Some(i);
+                }
+            }
+        });
+        if let Some(i) = pick {
+            w.apply_saved(i);
+        }
+        if let Some(i) = forget {
+            w.saved.remove(i);
+        }
+        // the weather now, saved under a name (kept while it is typed)
+        let id = egui::Id::unique("weather_preset_name");
+        let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let tip = aurora_i18n::tr!("ui-weather-preset-save-tip");
+            let text = RichText::new(aurora_i18n::tr!("ui-weather-preset-save"))
+                .size(LABEL_SIZE)
+                .color(p.ink);
+            ui.label(text).on_hover_text(tip);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text(aurora_i18n::tr!("ui-weather-preset-save-hint"))
+                    .char_limit(PRESET_NAME_MAX)
+                    .desired_width((ui.available_width() - 24.0 - gap).clamp(0.0, 240.0)),
+            );
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let ok = !name.trim().is_empty();
+            if (widgets::icon_button(ui, p, "device-floppy-filled", tip, ok) || entered) && w.save_preset(&name) {
+                name.clear();
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, name));
+    });
+}
+
+/// Which pictures a file chooser adds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PictureSet {
+    Leaves,
+    Paper,
+}
+
+/// The files picked in the chooser (its own thread), for their list.
+static PICKED: std::sync::Mutex<Vec<(PictureSet, Vec<std::path::PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+/// A chooser is open: one at a time.
+static CHOOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The debris' own pictures (leaves or paper): their file names, each with
+/// a button to take it out, and one to add more (a file chooser, off the
+/// frame); none: the drawn shapes.
+fn pictures_rows(ui: &mut egui::Ui, p: &Palette, list: &mut Vec<std::path::PathBuf>, set: PictureSet) {
+    use crate::scene::debris_textures::MAX;
+    if let Ok(mut picked) = PICKED.lock() {
+        picked.retain(|(s, files)| {
+            if *s != set {
+                return true;
+            }
+            for f in files {
+                if list.len() < MAX && !list.contains(f) {
+                    list.push(f.clone());
+                }
+            }
+            false
+        });
+    }
+    ui.horizontal(|ui| {
+        widgets::glyph(ui, "photo-filled", p.muted, 15.0);
+        let gap = ui.spacing().item_spacing.x;
+        let width = ui.available_width() - ui.spacing().interact_size.x * 2.0 - gap;
+        label(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-weather-debris-pictures"),
+            aurora_i18n::tr!("ui-weather-debris-pictures-tip"),
+            width,
+        );
+        let choosing = CHOOSING.load(std::sync::atomic::Ordering::Relaxed);
+        let add = ui
+            .add_enabled(
+                list.len() < MAX && !choosing,
+                egui::Button::new(RichText::new(aurora_i18n::tr!("ui-weather-debris-pictures-add")).size(LABEL_SIZE)),
+            )
+            .on_hover_text(aurora_i18n::tr!("ui-weather-debris-pictures-tip"));
+        if add.clicked() && !CHOOSING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let ctx = ui.ctx().clone();
+            let spawned = std::thread::Builder::new().name("aurora-debris-pictures".into()).spawn(move || {
+                let files = rfd::FileDialog::new()
+                    .set_title(aurora_i18n::tr!("ui-weather-debris-pictures"))
+                    .add_filter(
+                        aurora_i18n::tr!("ui-weather-debris-pictures-type"),
+                        &["png", "jpg", "jpeg", "tga", "bmp", "webp"],
+                    )
+                    .pick_files();
+                if let (Some(files), Ok(mut picked)) = (files, PICKED.lock()) {
+                    picked.push((set, files));
+                }
+                CHOOSING.store(false, std::sync::atomic::Ordering::Relaxed);
+                ctx.request_repaint();
+            });
+            if spawned.is_err() {
+                CHOOSING.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    });
+    let mut gone = None;
+    for (i, path) in list.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let name = path
+                .file_name()
+                .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let width = ui.available_width() - ui.spacing().interact_size.y - ui.spacing().item_spacing.x;
+            label(ui, p, &name, &path.display().to_string(), width);
+            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("ui-weather-debris-pictures-remove"), true) {
+                gone = Some(i);
+            }
+        });
+    }
+    if let Some(i) = gone {
+        list.remove(i);
+    }
+}
+
+/// A colour setting (sRGB 0..1): its label, a colour button on the right.
+fn colour_row(ui: &mut egui::Ui, p: &Palette, text: &str, tip: &str, colour: &mut [f32; 3]) {
+    ui.horizontal(|ui| {
+        widgets::glyph(ui, "palette-filled", p.muted, 15.0);
+        let gap = ui.spacing().item_spacing.x;
+        let width = ui.available_width() - ui.spacing().interact_size.x - gap;
+        label(ui, p, text, tip, width);
+        let to_byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut rgba = [to_byte(colour[0]), to_byte(colour[1]), to_byte(colour[2]), 255];
+        if widgets::color_button(ui, p, text, &mut rgba, false).on_hover_text(tip).changed() {
+            *colour = [rgba[0], rgba[1], rgba[2]].map(|c| f32::from(c) / 255.0);
+        }
     });
 }
 
@@ -1422,6 +1763,31 @@ fn foot_buttons(ui: &mut egui::Ui, p: &Palette, w: &WeatherSettings, actions: &m
 mod tests {
     use super::*;
 
+    /// Every icon the window draws is embedded: a name that is not (an
+    /// outline name of a filled-only icon) draws nothing.
+    #[test]
+    fn every_icon_of_the_window_exists() {
+        let src = include_str!("weather_window.rs");
+        let mut checked = 0;
+        for marker in ["card(", "glyph(", "chip(", "icon_button(", "switch_row(", "tile("] {
+            let mut rest = src;
+            while let Some(at) = rest.find(marker) {
+                rest = &rest[at + marker.len()..];
+                let window = &rest[..rest.len().min(120)];
+                // the first string literal of the call is its icon
+                let Some(open) = window.find('"') else { continue };
+                let Some(len) = window[open + 1..].find('"') else { continue };
+                let name = &window[open + 1..open + 1 + len];
+                if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                    continue;
+                }
+                assert!(crate::ui::icons::embedded(name), "icon {name:?} ({marker}…) is not embedded");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "{checked} icons found");
+    }
+
     #[test]
     fn the_curtain_fades_out_at_both_sides_without_a_nan() {
         // the right side's sine is a hair below zero in f32
@@ -1461,9 +1827,11 @@ mod tests {
                 cards,
                 [
                     Card::Precipitation,
+                    Card::Tint,
                     Card::Ground,
                     Card::Fog,
                     Card::Wind,
+                    Card::Debris,
                     Card::Thunder,
                     Card::NorthernLights
                 ],
@@ -1482,6 +1850,10 @@ mod tests {
             aurora: true,
             ..WeatherSettings::default()
         };
+        // a dozen saved presets, their names as long as they can be
+        for i in 0..12 {
+            w.save_preset(&format!("{i}{}", "W".repeat(38)));
+        }
         let mut taken = 0.0;
         let mut output = ctx.run_ui(
             egui::RawInput {

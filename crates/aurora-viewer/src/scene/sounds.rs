@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub mod doppler;
+pub mod heard;
 pub mod history;
 
 #[cfg(test)]
@@ -313,6 +314,9 @@ pub struct SoundManager {
     /// The Doppler shift's factor and the listener's velocity, set by the
     /// app before each update.
     pub doppler: doppler::Doppler,
+    /// Where the muffled sounds are heard from, from the occlusion
+    /// (scene/sound_occlusion.rs).
+    pub heard: heard::Heard,
 }
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
@@ -361,6 +365,7 @@ impl SoundManager {
             radius: HashMap::new(),
             audible: Vec::new(),
             doppler: Default::default(),
+            heard: Default::default(),
         }
     }
 
@@ -578,6 +583,7 @@ impl SoundManager {
         self.triggered.clear();
         self.radius.clear();
         self.audible.clear();
+        self.heard = Default::default();
     }
 
     // ------------------------------------------------------------ assets
@@ -917,6 +923,7 @@ impl SoundManager {
         active.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut voices = 0usize;
         self.audible.clear();
+        let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
             let (sound, gain, looped, playing, emitter) = if kind == 0 {
                 let Some(s) = self.sources.get(&key) else {
@@ -940,8 +947,18 @@ impl SoundManager {
                 )
             };
             let audible = within_radius && voices < MAX_VOICES;
+            // (panned from where it is heard; its distance stays its own)
+            // (a new sound of an object heard from elsewhere starts there)
+            let heard_at = match playing {
+                Some(p) if audible && !at_listener => self.heard.apparent(p.voice, l.pos, pos, glide),
+                // (only when it starts now: the entry is the next voice's)
+                None if audible && !at_listener && self.clips.get(&sound).is_some_and(|c| c.clip.is_some()) => {
+                    self.heard.start(self.next_voice, emitter, l.pos, pos, now)
+                }
+                _ => pos,
+            };
             let place = if audible {
-                Self::placement(l, pos, gain, at_listener)
+                Self::placement(l, heard_at, gain, at_listener)
             } else {
                 Placement::Panned((0.0, 0.0))
             };

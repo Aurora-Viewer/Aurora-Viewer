@@ -1201,13 +1201,14 @@ fn text_area(
             .show(ui, |ui| {
                 // beside the scroll bar's strip once the text is longer
                 let width = ui.available_width();
-                ui.add_sized(
+                let field = ui.add_sized(
                     [width, size.y],
                     egui::TextEdit::multiline(&mut edit.text)
                         .desired_width(width)
                         .char_limit(max)
                         .font(egui::FontId::proportional(12.5)),
                 );
+                crate::ui::widgets::text_drag_autoscroll(ui, &field);
             });
         return;
     }
@@ -2249,10 +2250,11 @@ fn pick_detail(
             .show(ui, |ui| {
                 // beside the scroll bar's strip once the text is longer
                 let width = ui.available_width();
-                ui.add_sized(
+                let field = ui.add_sized(
                     [width, desc_h],
                     egui::TextEdit::multiline(&mut e.desc).desired_width(width).char_limit(1023),
                 );
+                crate::ui::widgets::text_drag_autoscroll(ui, &field);
             });
     } else {
         inset(ui, p, width, desc_h, |ui| {
@@ -2646,10 +2648,11 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
         .show(ui, |ui| {
             // beside the scroll bar's strip once the notes are longer
             let width = ui.available_width();
-            ui.add_sized(
+            let field = ui.add_sized(
                 [width, size.y],
                 egui::TextEdit::multiline(&mut w.notes.text).desired_width(width).char_limit(65_530),
             );
+            crate::ui::widgets::text_drag_autoscroll(ui, &field);
         });
     ui.add_space(4.0);
     ui.horizontal(|ui| {

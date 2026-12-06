@@ -38,6 +38,7 @@ mod manager_drag;
 pub(crate) mod motion;
 pub mod photo_quality_notice;
 pub mod safe_graphics_notice;
+pub(crate) mod software_notice;
 
 const REMEMBERED_PASSWORD_MASK: &str = "••••••••••••••••";
 
@@ -129,6 +130,9 @@ pub struct LoginForm {
     /// The graphics driver is out of date (`gpu_driver::check`), and the
     /// user has not dismissed the warning for this driver.
     pub driver_notice: Option<crate::gpu_driver::Notice>,
+    /// A software renderer draws in place of a graphics card
+    /// (`software_notice.rs`), until the user dismisses it this session.
+    pub software_notice: Option<aurora_render::adapter_choice::Software>,
     /// The safe graphics offered after the GPU stopped answering, or the
     /// way back from them (`app/safe_graphics.rs`).
     pub safe_graphics: Option<safe_graphics_notice::SafeGraphics>,
@@ -160,6 +164,8 @@ pub enum LoginAction {
     CopyVersion,
     /// "Ignore for this driver" on the out of date driver warning.
     DismissDriverNotice,
+    /// "Got it" on the software renderer card.
+    DismissSoftwareNotice,
     /// A button of the safe graphics card.
     SafeGraphics(safe_graphics_notice::Choice),
     /// A button of the photo quality card: turned back on (true) or read.

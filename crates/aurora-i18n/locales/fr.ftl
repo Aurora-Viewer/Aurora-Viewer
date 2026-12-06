@@ -2876,6 +2876,35 @@ app-gpu-stall =
     • au prochain démarrage, choisir les graphismes de secours qu'Aurora proposera.
 
     Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-title = Aurora Viewer : le processeur dessine très lentement
+app-gpu-stall-software =
+    Aucune image depuis { $seconds } secondes : aucune carte graphique ne dessine le viewer, c'est le processeur (CPU) qui le fait (un rendu logiciel), et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • au prochain démarrage, choisir les graphismes de secours qu'Aurora proposera ;
+    • pour dessiner de nouveau avec la carte graphique, voir pourquoi elle n'est pas utilisée : l'écran de connexion et Préférences › Graphismes › Carte graphique le disent.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-chosen =
+    Aucune image depuis { $seconds } secondes : un rendu logiciel est choisi, c'est donc le processeur (CPU) qui dessine le viewer, et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • pour dessiner avec la carte graphique dès le prochain démarrage, choisir Automatique dans Préférences › Graphismes › Carte graphique, et retirer AURORA_GPU s'il est défini.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-software-title = Le processeur dessine le viewer, pas une carte graphique
+app-gpu-software-failed = { $gpu } n'a pas pu être ouverte : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. La raison est ci-dessous : un pilote graphique plus récent peut aider, sauf si la carte est incompatible avec Aurora.
+app-gpu-software-cannot-present = { $gpu } ne peut pas dessiner la fenêtre du viewer : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Branchez l'écran sur les sorties de cette carte, pas sur celles de la carte mère.
+app-gpu-software-no-gpu = Vulkan ne voit aucune carte graphique : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Le pilote de la carte graphique manque peut-être ou n'est pas chargé : réinstallez-le, puis redémarrez l'ordinateur.
+app-gpu-software-asked-gone = { $gpu }, la carte choisie dans les Préférences ou avec AURORA_GPU, est introuvable et Vulkan ne voit aucune autre carte graphique : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Son pilote manque peut-être ou n'est pas chargé : réinstallez-le, puis redémarrez l'ordinateur.
+app-gpu-software-chosen = Un rendu logiciel est choisi (ici ou avec AURORA_GPU) : le processeur (CPU) dessine chaque image, le viewer est donc très lent. Pour dessiner avec la carte graphique dès le prochain démarrage, choisissez Automatique ici et retirez AURORA_GPU s'il est défini.
+app-gpu-software-reason = Raison : { $why }
+app-gpu-software-lacks-descriptor-indexing = son pilote graphique ne gère pas l'indexation des descripteurs (tableaux de textures), dont Aurora a besoin.
+app-gpu-software-lacks-first-instance = son pilote graphique ne sait pas commencer un dessin indirect à une instance choisie (indirect first instance), dont Aurora a besoin.
+app-gpu-software-lacks-storage-buffers = son pilote graphique permet { $found } tampons de stockage par étape de shader ; Aurora en demande { $needed }.
+app-gpu-software-dismiss = Compris
 app-gpu-recovered-title = La carte graphique a été réinitialisée
 app-gpu-recovered = Le pilote de la carte graphique a été réinitialisé (une image trop longue à dessiner, sa mémoire vidéo pleine, ou la carte prise par un autre programme). Aurora a rouvert sa fenêtre sur la carte : vous êtes resté connecté, et le monde se recharge dans un instant.
 app-gpu-recovered-safe = Le pilote de la carte graphique a de nouveau été réinitialisé en quelques minutes. Aurora a rouvert sa fenêtre avec les graphismes de secours (le niveau Potato) pour que cela ne se reproduise pas : vous êtes resté connecté. Vos réglages graphiques sont gardés : l'écran de connexion vous les propose à nouveau.
@@ -8125,6 +8154,7 @@ ui-options-my-look-at-is-private = Ce que les autres voient de votre regard : Pr
 ui-options-look-at-distance = Distance
 ui-options-typing = Frappe
 ui-options-feet = Pieds
+ui-options-ground-sit = Assise au sol
 ui-options-typing-and-voice = Frappe et voix
 ui-options-conversations = Conversations
 ui-options-recording = Enregistrement
@@ -8563,6 +8593,9 @@ hover-height-separate-crouching = Hauteur distincte accroupi
 hover-height-separate-crouching-tip = Envoyée à la région chaque fois que vous vous accroupissez ou vous relevez, sur place ou en marchant accroupi. Désactivée, la hauteur debout s'applique.
 hover-height-crouch-glide = Durée de transition (secondes)
 hover-height-crouch-glide-tip = Le temps que met votre avatar à passer de la hauteur debout à la hauteur accroupi dans ce viewer. À 0, il change d'un coup. Les autres résidents voient le changement tel que leur propre viewer le dessine.
+hover-height-ground-automatic = Hauteur automatique assis au sol
+hover-height-ground-automatic-tip = Propre à Aurora. Chaque fois que vous vous asseyez au sol, y compris sur une pente ou un sol en prim, ajuste la hauteur envoyée à la région pour que votre corps repose sur le sol au lieu de flotter ou de s'enfoncer. Tout le monde le voit, quel que soit son viewer. Limité par l'ajustement maximal (Préférences › Avatars › Animations › Assise au sol, 0,25 m par défaut). Activé, il garde le corps sur le sol : une modification de la hauteur assis au sol ci-dessus est reprise à l'assise ou à l'animation suivante.
+hover-height-ground-automatic-now = Ajustement automatique actuel : { $value } m
 hover-tips-bubble = Bulle
 hover-tips-card = Carte
 hover-tips-readout = Bandeau
@@ -9408,6 +9441,8 @@ ui-worldmap-layer-options = Options des calques
 ui-worldmap-moderate-events = Événements modérés
 ui-worldmap-adult-events = Événements adultes
 ui-worldmap-grid-coordinates = Coordonnées de la grille
+ui-worldmap-globe = Globe
+ui-worldmap-globe-hint = Afficher la carte en globe à tous les zooms
 ui-worldmap-double-click-teleport = Double-clic pour se téléporter
 ui-worldmap-keep-place-on-teleport = Garder le lieu après une téléportation
 ui-worldmap-keep-place-on-teleport-help = Après une téléportation, la carte reste sur le lieu affiché au lieu de se placer sur votre nouvelle position.
@@ -11670,6 +11705,12 @@ ui-options-aurora-ground-feet-height = Hauteur maximale de correction
 ui-options-aurora-ground-feet-avatars = Nombre maximal d’autres avatars
 ui-options-aurora-ground-feet-avatars-help = Corrige les jambes des avatars les plus proches dans le champ de la caméra. Votre avatar ne compte pas dans cette limite. 0 : votre avatar uniquement. Par défaut : 5.
 ui-options-aurora-ground-feet-height-help = Déplacement vertical maximal de chaque pied par rapport à l’animation. Une valeur plus élevée permet d’atteindre des appuis plus éloignés. Par défaut : 0,4 m ; maximum : 1 m.
+ui-options-aurora-ground-sit = Assise au sol dynamique
+ui-options-aurora-ground-sit-help = Propre à Aurora. Les animations d'assise au sol personnalisées sont faites pour une taille de corps et un sol plat : les avatars flottent au-dessus du sol ou s'y enfoncent. Descend le corps jusqu'à ce que son premier contact (assise, genou ou pied) touche le sol, à chaque phase de l'animation, puis plie jusqu'au sol une jambe qui flotte encore au-dessus d'une pente (ou s'y enfonce). Les accroupissements sur les pieds gardent le placement des pieds quand il est activé. S'applique à votre avatar et aux autres avatars les plus proches (Nombre maximal d’autres avatars, sous Pieds). Seuls les utilisateurs d'Aurora le voient ; la hauteur automatique assis au sol (fenêtre Hauteur de survol) envoie la hauteur de votre propre assise pour que tout le monde la voie. Désactivé par défaut.
+ui-options-aurora-ground-sit-experimental = Ajuster mains, genoux et dos (expérimental)
+ui-options-aurora-ground-sit-experimental-help = Propre à Aurora, expérimental. En plus de l'assise au sol dynamique : les mains posées au sol le rejoignent, un genou levé se déplie pour poser son pied, et un dos allongé se plie à la pente. Certaines poses restent incorrectes ; seules les poses droites et allongées sur le dos sont ajustées. Désactivé par défaut.
+ui-options-aurora-ground-sit-height = Ajustement maximal
+ui-options-aurora-ground-sit-height-help = Plus grande correction verticale d'une assise au sol, vers le haut ou le bas, pour l'assise au sol dynamique et la hauteur automatique assis au sol. Par défaut : 0,25 m ; maximum : 0,5 m.
 ui-options-aurora-ground-feet-help = Remplace le placement standard du Legacy Viewer par l’adaptation Aurora aux pentes et aux marches distinctes. Les pieds peuvent se lever et les poses de priorité élevée gardent le contrôle. Sinon, les animations natives debout, accroupies et de récupération utilisent le comportement standard. Les deux corrections ne se cumulent jamais.
 ui-options-aurora-animation-clock = Synchronisation temporelle
 ui-options-aurora-animation-clock-experimental = Expérimental : la lecture synchronisée est encore en cours de validation sur la grille pour les avatars et les animesh. Legacy reste le mode par défaut.
@@ -16402,6 +16443,57 @@ ui-weather-fog-from-sky-tip = La brume du ciel de la région module le brouillar
 ui-weather-fog-follow-sky = Couleur de la lumière du ciel
 ui-weather-fog-follow-sky-tip = Le brouillard prend la couleur de la lumière du ciel, comme la brume ; désactivé, il prend sa propre couleur
 ui-weather-fog-colour-tip = La couleur propre du brouillard
+ui-weather-tint = Couleur
+ui-weather-rain-colour = Couleur de la pluie
+ui-weather-snow-colour = Couleur de la neige
+ui-weather-fall-colour-tip = La couleur de ce qui tombe, et de ce qu’il laisse au sol et sur les avatars. Le blanc est la pluie ou la neige ordinaire
+ui-weather-presets = Préréglages
+ui-weather-presets-tip = Règle ensemble la couleur de ce qui tombe, sa chute, les flaques, le brouillard, la force du vent et les débris ; Ordinaire les remet tous comme au départ
+ui-weather-preset-saved-tip = Votre préréglage : règle toute la météo, avec la direction du vent et les images ; la distance et la qualité d’affichage ne changent pas
+ui-weather-preset-forget-tip = Supprimer ce préréglage enregistré
+ui-weather-preset-save = Enregistrer sous
+ui-weather-preset-save-tip = Enregistrer la météo telle qu’elle est comme préréglage (un préréglage du même nom est remplacé)
+ui-weather-preset-save-hint = Nom du préréglage
+ui-weather-fall-opacity = Opacité
+ui-weather-fall-opacity-tip = Combien on voit de ce qui tombe : 100 % comme avant, plus bas plus pâle, jusqu’au double
+ui-weather-thickness = Épaisseur
+ui-weather-thickness-tip = L’épaisseur de la pluie : l’eau claire laisse voir à travers et reflète le ciel ; un liquide épais (sang, peinture) ne laisse rien voir, et ses flaques montrent sa propre couleur, plus sombre et plus mate
+ui-weather-thickness-clear = Eau claire
+ui-weather-thickness-thick = Épais
+ui-weather-fall-speed = Vitesse de chute
+ui-weather-fall-speed-tip = La vitesse à laquelle tombent les flocons : la cendre descend plus lentement que la neige
+ui-weather-flutter = Voltige
+ui-weather-flutter-tip = L’amplitude du balancement des flocons pendant leur chute
+ui-weather-fall-melts = Fond
+ui-weather-fall-melts-tip = Ce qui couvre le sol fond une fois que cela cesse de tomber. Désactivé, cela reste (la cendre) ; la pluie l’emporte toujours
+ui-weather-fog-follows-fall = Le brouillard prend cette couleur
+ui-weather-fog-follows-fall-tip = Pendant la chute, le brouillard prend la couleur de la pluie ou de la neige (sauf si elle est blanche)
+ui-weather-debris = Débris
+ui-weather-debris-on-tip = Le vent emporte des feuilles, du sable, des papiers ou des braises : le vent de la carte Vent (le sable et les papiers ne bougent qu’avec du vent). Affiché pour votre vue seulement
+ui-weather-debris-leaves = Feuilles
+ui-weather-debris-sand = Sable
+ui-weather-debris-paper = Papiers
+ui-weather-debris-embers = Braises
+ui-weather-debris-motes = Poussière
+ui-weather-debris-pictures = Images
+ui-weather-debris-pictures-tip = Vos propres images (jusqu’à 8), chaque morceau en prenant une au hasard, découpée selon sa transparence ; pour les feuilles, la tige en bas de l’image. Aucune : les feuilles et papiers dessinés par la visionneuse. Les fichiers restent sur cet ordinateur
+ui-weather-debris-pictures-add = Ajouter…
+ui-weather-debris-pictures-type = Images
+ui-weather-debris-pictures-remove = Retirer cette image
+ui-weather-debris-density = Quantité
+ui-weather-debris-density-tip = Ce que le vent emporte ; davantage par vent fort et dans les rafales
+ui-weather-debris-few = Quelques-uns
+ui-weather-debris-many = Beaucoup
+ui-weather-debris-stream = Feuilles portées par le vent
+ui-weather-debris-stream-tip = Sans arbre à proximité, quelques feuilles arrivent quand même avec le vent. Désactivé, les feuilles ne tombent que des arbres proches
+ui-weather-tumbleweeds = Virevoltants
+ui-weather-tumbleweeds-tip = Des virevoltants roulent avec le vent sur le terrain dégagé et s’arrêtent contre les murs
+weather-preset-clear = Ordinaire
+weather-preset-blood-rain = Pluie de sang
+weather-preset-ash = Cendre
+weather-preset-acid-rain = Pluie acide
+weather-preset-dust-storm = Tempête de sable
+weather-preset-autumn = Automne
 ui-weather-northern-lights-faint = Faible lueur
 ui-weather-northern-lights-display = Grand spectacle
 ui-weather-northern-lights-night = Visible seulement après le coucher du soleil.

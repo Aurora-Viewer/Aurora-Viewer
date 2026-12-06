@@ -89,6 +89,9 @@ pub struct GpuInfo {
     /// Why the dedicated GPU may not be the one drawing (shown under that
     /// choice too).
     pub notice: Option<crate::adapter_choice::Notice>,
+    /// Why a software renderer draws, when one does (#3740): the login
+    /// screen, Preferences, the stall box and the crash report say it.
+    pub software: Option<crate::adapter_choice::Software>,
     /// The Vulkan driver's version and limits (Linden Lab's viewer
     /// statistics); None on another backend.
     pub vulkan: Option<VulkanLimits>,
@@ -595,6 +598,7 @@ impl Renderer {
             log::warn!("{w}");
         }
         let mut opened = None;
+        let mut failed: Vec<(usize, String)> = Vec::new();
         let mut failure = RenderError::NoAdapter("no native GPU adapter can present to the window".into());
         for (n, &i) in plan.order.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -614,11 +618,18 @@ impl Renderer {
                 }
                 Err(e) => {
                     log::warn!("GPU adapter {i} ({}) could not be opened: {e}", candidates[i].name);
+                    failed.push((i, e.to_string()));
                     failure = e;
                 }
             }
         }
         let (index, o) = opened.ok_or(failure)?;
+        let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
+        if let Some(s) = &software {
+            // a warning, so the crash report's GPU row skips it and its
+            // notice row finds it (aurora-viewer's crash/summary.rs)
+            log::warn!("GPU: {}", s.log_line());
+        }
         let adapter = adapters.swap_remove(index);
         let (dedicated_mb, shared_mb) = memories[index];
         let vram_mb = candidates[index].vram_mb;
@@ -704,6 +715,7 @@ impl Renderer {
             max_texture_size: alim.max_texture_dimension_2d,
             adapters,
             notice,
+            software,
             vulkan: vulkan_limits(&adapter),
             ray_tracing,
             // (of this device: one opened before it for DLSS says nothing of
@@ -2413,15 +2425,13 @@ fn open_device(
         wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
     if !bindless {
-        return Err(RenderError::Device(
-            "the GPU driver lacks descriptor indexing (texture binding arrays)".into(),
-        ));
+        return Err(RenderError::Device(crate::adapter_choice::Lack::DescriptorIndexing.message()));
     }
     let mut features = bindless_feats;
     if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
         features |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
     } else {
-        return Err(RenderError::Device("INDIRECT_FIRST_INSTANCE unsupported".into()));
+        return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
     // The fragment stage of the world passes reads five storage buffers
     // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
@@ -2430,10 +2440,13 @@ fn open_device(
     // rather than fail when the pipelines are made.
     const FRAGMENT_STORAGE_BUFFERS: u32 = 5;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
-        return Err(RenderError::Device(format!(
-            "the GPU driver allows {} storage buffers per shader stage, {FRAGMENT_STORAGE_BUFFERS} are needed",
-            alim.max_storage_buffers_per_shader_stage
-        )));
+        return Err(RenderError::Device(
+            crate::adapter_choice::Lack::StorageBuffers {
+                found: alim.max_storage_buffers_per_shader_stage,
+                needed: FRAGMENT_STORAGE_BUFFERS,
+            }
+            .message(),
+        ));
     }
     // ray tracing (rt_shadows.rs), not with VR: its ray queries from the
     // start, so that turning it on needs no other device
