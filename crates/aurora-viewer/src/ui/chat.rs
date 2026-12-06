@@ -3713,7 +3713,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             let Some(lines) = lines else {
                 return;
             };
-            follow_own = view.note_own_send(lines, clock, !ui.is_sizing_pass());
+            view.observe_own_send(lines, clock);
             let width = (ui.available_width() * 2.0).round() / 2.0;
             let clearing_filter = view.is_filtered() && filter.is_empty();
             view.set_group_emotes(st.group_emotes);
@@ -3736,6 +3736,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 },
                 width,
             );
+            follow_own = view.follow_own_send(!ui.is_sizing_pass());
             if changed && let Some(f) = search.find.as_mut() {
                 f.hits_changed(view);
             }
@@ -3844,9 +3845,24 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         })
     });
     let latest_id = ui.scope_id().with(("latest", st.selected));
-    if resume || follow_own || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
-        // past the end: the scroll area stops there and sticks to it again
-        offset.y = out.content_size.y;
+    let back = lines.is_some() && view.can_return_to_reading();
+    let arrived = if st.hide_latest { 0 } else { arrived };
+    // A send on the button's release frame must still let a return click through.
+    let clicked = !resume
+        && (!follow_own || back)
+        && !paused
+        && !ui.is_sizing_pass()
+        && latest::show(ui, p, latest_id, out.inner_rect, arrived, back);
+    if clicked && back {
+        view.return_to_reading();
+        ui.ctx().request_repaint();
+    } else if resume || follow_own || clicked {
+        if clicked {
+            view.remember_reading_position();
+        }
+        // Land at the end without starting a rubber-band motion. That
+        // motion would shift the viewport if the reader immediately goes back.
+        offset.y = (out.content_size.y - out.inner_rect.height()).max(0.0);
         store = true;
     }
     if store {

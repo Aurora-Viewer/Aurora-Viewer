@@ -3131,6 +3131,7 @@ fn the_latest_button_brings_the_end_back() {
     // which old lines are painted between the two visibility snapshots.
     crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
     let two = aurora_i18n::tr!("ui-chat-latest-new", count = 2usize);
+    let one = aurora_i18n::tr!("ui-chat-latest-new", count = 1usize);
     let count = |texts: &[crate::ui::widgets::elide_tests::Text], s: &str| texts.iter().filter(|t| t.source == s).count();
     for style in [ChatStyle::Aurora, ChatStyle::Compact, ChatStyle::Bubbles, ChatStyle::Legacy] {
         for detached in [false, true] {
@@ -3145,7 +3146,7 @@ fn the_latest_button_brings_the_end_back() {
             }
             h.settle();
             assert_no_latest_button(&mut h);
-            h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
+            h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(20);
             assert_no_latest_button(&mut h);
             assert!(
                 h.st.views[&Some(JANE)].below() > 300.0,
@@ -3171,15 +3172,36 @@ fn the_latest_button_brings_the_end_back() {
                 "{style:?}, detached={detached}: someone else's lines stay up"
             );
             let away = count(&texts, "new 2");
+            let old_row = painted(&texts, "old 20").rect.top();
             h.click(painted(&texts, &two).rect.center());
             let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
             assert_eq!(count(&texts, "new 2"), away + 1, "{style:?}, detached={detached}: the end in sight");
             assert_no_latest_button(&mut h);
             h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "after"));
             assert_eq!(count(&h.settle(), "after"), away + 1, "{style:?}, detached={detached}");
-            // Returning to old messages must not resurrect the cleared count.
-            h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
-            assert_no_latest_button(&mut h);
+            // The saved position survives new lines arriving at the end.
+            let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
+            let texts = h.settle();
+            h.click(painted(&texts, back).rect.center());
+            h.world
+                .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "during the return"));
+            let texts = h.settle();
+            let restored_row = painted(&texts, "old 20").rect.top();
+            assert!(
+                (restored_row - old_row).abs() <= 1.0,
+                "{style:?}, detached={detached}: old row was at {old_row}, now at {restored_row}"
+            );
+            let view = &h.st.views[&Some(JANE)];
+            assert!(
+                !view.visible_positions().iter().any(|&(seq, _)| seq + 1 == view.next()),
+                "{style:?}, detached={detached}: the new line is outside the transcript viewport"
+            );
+            assert_eq!(
+                count(&texts, &one),
+                1,
+                "{style:?}, detached={detached}: only the unseen line counts"
+            );
+            assert_eq!(count(&texts, &two), 0, "{style:?}, detached={detached}: seen lines stay cleared");
         }
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
@@ -3201,7 +3223,7 @@ fn sending_our_own_line_returns_to_the_end() {
         }
         h.st.selected = Some(JANE);
         h.settle();
-        h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
+        h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(23);
         h.settle();
         assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: scrolled up");
 
@@ -3213,7 +3235,12 @@ fn sending_our_own_line_returns_to_the_end() {
         let mut logged = line("You", h.world.agent_id, ChatKind::OWN, "from the log");
         logged.origin = Origin::Log;
         h.world.conversation_line(JANE, logged);
-        h.settle();
+        // Use transcript coordinates so window geometry cannot move the
+        // reading position's reference point between the two frames.
+        for _ in 0..12 {
+            h.frame(Vec::new());
+        }
+        let (seq, before) = h.st.views[&Some(JANE)].visible_positions()[0];
         assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: a logged line stays up");
 
         h.world
@@ -3225,10 +3252,81 @@ fn sending_our_own_line_returns_to_the_end() {
             h.st.views[&Some(JANE)].below()
         );
         assert!(has(&texts, "our line"), "{style:?}: our line is in sight");
-        // The count fades out. Once it is gone, nothing of the button remains.
+        let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
+        h.click(painted(&texts, back).rect.center());
+        let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
+        assert!(has(&texts, "old 23"), "{style:?}: the old messages are in sight again");
+        let positions = h.st.views[&Some(JANE)].visible_positions();
+        let after = positions.iter().find(|(id, _)| *id == seq).map(|(_, y)| *y);
+        assert!(
+            after.is_some_and(|y| (y - before).abs() <= 1.0),
+            "{style:?}: row {seq} was at {before}; after returning: {after:?}; visible: {positions:?}"
+        );
+        assert!(h.st.views[&Some(JANE)].below() > 300.0);
         assert_no_latest_button(&mut h);
+
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "another send"));
+        h.settle();
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "sent at the end"));
+        let texts = h.settle();
+        assert!(has(&texts, back), "{style:?}: sending again at the end keeps the return button");
+
+        // Race a live send with the mouse release that queues the return,
+        // then another with the next frame that applies it.
+        let mut click = click_frames(painted(&texts, back).rect.center());
+        let release = click.pop().expect("click has a release frame");
+        for events in click {
+            h.frame(events);
+        }
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "own line on release"));
+        h.frame(release);
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "delayed own line"));
+        let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
+        assert!(!has(&texts, "delayed own line"), "{style:?}: the return wins over the live send");
+        let positions = h.st.views[&Some(JANE)].visible_positions();
+        let after = positions.iter().find(|(id, _)| *id == seq).map(|(_, y)| *y);
+        assert!(
+            after.is_some_and(|y| (y - before).abs() <= 1.0),
+            "{style:?}: row {seq} was at {before}; after returning during a send: {after:?}"
+        );
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
+}
+
+#[test]
+fn the_return_button_disappears_when_the_saved_message_ages_out() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    for k in 0..60 {
+        h.world
+            .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+    }
+    h.st.selected = Some(JANE);
+    h.settle();
+    h.st.views.get_mut(&Some(JANE)).expect("conversation is drawn").scroll_to(0);
+    h.settle();
+    let saved = h.st.views[&Some(JANE)].visible_positions()[0].0;
+    h.world
+        .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "our reply"));
+    let texts = h.settle();
+    let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
+    assert!(texts.iter().any(|text| text.source == back));
+
+    // Simulate the transcript bound advancing through the saved line.
+    let session = h.world.social.ims.iter_mut().find(|s| s.other == JANE).expect("Jane's session");
+    while session.clock.first <= saved {
+        session.lines.pop_front().expect("old line to evict");
+        session.clock.popped_front();
+    }
+    h.world
+        .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "latest after eviction"));
+    let texts = (0..24).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
+    assert!(!texts.iter().any(|text| text.source == back));
+    assert!(texts.iter().any(|text| text.source == "latest after eviction"));
+    assert!(h.st.views[&Some(JANE)].below() <= 1.0);
 }
 
 /// The Aurora box grows with its text up to thirty rows, its buttons level

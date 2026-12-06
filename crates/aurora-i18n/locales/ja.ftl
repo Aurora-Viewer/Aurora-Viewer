@@ -6393,6 +6393,7 @@ ui-chat-today-at = 今日の{ $time }
 ui-chat-yesterday-at = 昨日の{ $time }
 ui-chat-date-at = { $date }の{ $time }
 ui-chat-new-messages = 新規
+ui-chat-back-to-reading-position = 前の閲覧位置に戻る
 ui-chat-latest-new = { $count ->
     [one] 新着メッセージ{ $count }件
    *[other] 新着メッセージ{ $count }件
