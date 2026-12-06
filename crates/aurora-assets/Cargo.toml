@@ -29,6 +29,10 @@ aurora-llsd = { path = "../aurora-llsd" }
 # and for encoding
 aurora-j2k = { path = "../aurora-j2k" }
 
+[dev-dependencies]
+# The trial of pnj2k's encoder (`examples/pnj2k_encode.rs`, TASKS.md)
+pnj2k = "0.3.0"
+
 [build-dependencies]
 cc = "1.6.0"
 
