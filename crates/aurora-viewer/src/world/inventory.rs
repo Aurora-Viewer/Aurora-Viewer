@@ -413,11 +413,26 @@ impl Inventory {
         }
     }
 
-    pub(super) fn foreground_superseded_403(&mut self, id: Uuid) {
-        let queued = self.queue.len() + self.held.as_ref().map_or(0, Vec::len);
-        self.retry(id);
-        self.foreground_403s
-            .note_superseded(id, self.queue.len() + self.held.as_ref().map_or(0, Vec::len) > queued);
+    /// Requeue an interrupted read without adding a second copy to either
+    /// foreground queue. A replay can arrive before the new read is sent.
+    pub(super) fn reroute_foreground_reads(&mut self, folders: Vec<Uuid>, refused: bool) {
+        let mut waiting: HashSet<_> = self
+            .queue
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(self.held.iter().flatten().copied())
+            .collect();
+        for id in folders {
+            let before = self.queue.len() + self.held.as_ref().map_or(0, Vec::len);
+            if waiting.insert(id) {
+                self.failed(&[id]);
+                self.retry(id);
+            }
+            if refused {
+                self.foreground_403s
+                    .note_superseded(id, self.queue.len() + self.held.as_ref().map_or(0, Vec::len) > before);
+            }
+        }
     }
 
     /// A shown folder keeps main's paced retry without bypassing background

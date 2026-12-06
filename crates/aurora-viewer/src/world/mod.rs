@@ -5386,10 +5386,7 @@ impl World {
                 None
             }
             NetEvent::InventoryFetchDeferred(folders) => {
-                self.inventory.failed(&folders);
-                for id in folders {
-                    self.inventory.retry(id);
-                }
+                self.inventory.reroute_foreground_reads(folders, false);
                 None
             }
             NetEvent::InventoryFetchFailed {
@@ -5398,15 +5395,15 @@ impl World {
                 status,
                 read_scope,
             } => {
-                self.inventory.failed(&folders);
-                let superseded = read_scope.as_ref().is_some_and(|scope| scope.strong_count() == 0);
+                let superseded = read_scope.is_some_and(|scope| scope.strong_count() == 0);
                 if too_big && superseded {
                     // The old capability's 403 tells us nothing about the size
                     // of this folder. Read it with the agent's current capability.
-                    for id in folders {
-                        self.inventory.foreground_superseded_403(id);
-                    }
-                } else if too_big {
+                    self.inventory.reroute_foreground_reads(folders, status == Some(403));
+                    return None;
+                }
+                self.inventory.failed(&folders);
+                if too_big {
                     if status == Some(403) {
                         self.inventory.foreground_403s.current.extend(folders.iter().copied());
                     }
@@ -11398,13 +11395,23 @@ mod motion_tests {
         world.inventory.request(cof);
         world.inventory.queue.clear();
         world.apply(NetEvent::MainRegionChanged { handle: there });
-        // sent on the capabilities of the region left: asked again once
+        // A revoked capability can answer 404. It uses the ordinary
+        // once-per-region path, without contributing to the 403 report.
+        let scope = std::sync::Arc::new(());
+        let read_scope = std::sync::Arc::downgrade(&scope);
+        drop(scope);
         world.apply(NetEvent::InventoryFetchFailed {
             folders: vec![cof],
             too_big: false,
-            status: None,
-            read_scope: None,
+            status: Some(404),
+            read_scope: Some(read_scope),
         });
+        assert!(world.inventory_retried.contains(&cof));
+        assert!(
+            world
+                .inventory_loading_report()
+                .contains("foreground: 0 superseded, 0 queued, 0 recovered, 0 current")
+        );
         assert_eq!(world.inventory.queue, vec![(cof, false)]);
         world.inventory.queue.clear();
         // the region entered has no capabilities yet: it waits for them
@@ -11477,6 +11484,11 @@ mod motion_tests {
         world.apply(refusal(old_ref.clone()));
         assert_eq!(world.inventory.queue, [(folder, false)]);
         world.apply(refusal(old_ref));
+        assert_eq!(
+            world.inventory.queue,
+            [(folder, false)],
+            "a replay must not enqueue another HTTP read"
+        );
         assert!(
             world
                 .inventory_loading_report()
@@ -11520,6 +11532,7 @@ mod motion_tests {
         world.inventory.folders.get_mut(&complete).unwrap().state = FetchState::Fetched;
         world.inventory.request(unsent);
         world.inventory.queue.clear();
+        world.apply(NetEvent::InventoryFetchDeferred(vec![unsent, complete]));
         world.apply(NetEvent::InventoryFetchDeferred(vec![unsent, complete]));
         assert_eq!(world.inventory.queue, [(unsent, false)]);
         assert_eq!(world.inventory.folders[&complete].state, FetchState::Fetched);

@@ -3824,7 +3824,14 @@ impl Session<'_> {
             // limit (InventoryLimitReachedAIS). A superseded capability's
             // refusal is handed back for retry on the current region.
             let mut batches: Vec<Vec<uuid::Uuid>> = folders.chunks(16).rev().map(<[uuid::Uuid]>::to_vec).collect();
-            while let Some(chunk) = batches.pop() {
+            while let Some(mut chunk) = batches.pop() {
+                if scope.strong_count() == 0 {
+                    // The stack visits the left half first when splitting.
+                    // Preserve that order when returning the unsent suffix.
+                    chunk.extend(batches.into_iter().rev().flatten());
+                    let _ = events.send(NetEvent::InventoryFetchDeferred(chunk));
+                    return;
+                }
                 let body = crate::inventory::fetch_request_body(&chunk, owner);
                 match caps::post_llsd_as(&http, &url, &body, crate::probe::HttpKind::Inventory).await {
                     Ok(v) => {
@@ -8174,6 +8181,149 @@ mod script_dialog_tests {
                 assert_eq!(scope.expect("source capability lifetime").strong_count(), 0);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_foreground_crossing_during_chunk() {
+        legacy_foreground_crossing(false).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_foreground_crossing_during_split() {
+        legacy_foreground_crossing(true).await;
+    }
+
+    async fn legacy_foreground_crossing(split: bool) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn receive(listener: &TcpListener) -> (TcpStream, String) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with("POST /inventory "));
+                let mut length = None;
+                loop {
+                    line.clear();
+                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; length.expect("request has content-length")];
+                stream.read_exact(&mut body).await.unwrap();
+                (stream.into_inner(), String::from_utf8(body).unwrap())
+            })
+            .await
+            .expect("legacy inventory request")
+        }
+
+        async fn reply(mut stream: TcpStream, folders: Option<&[Uuid]>) {
+            let (status, body) = if let Some(folders) = folders {
+                let entries = folders
+                    .iter()
+                    .map(|id| format!("<map><key>folder_id</key><uuid>{id}</uuid><key>version</key><integer>1</integer></map>"))
+                    .collect::<String>();
+                (
+                    "200 OK",
+                    format!("<llsd><map><key>folders</key><array>{entries}</array></map></llsd>"),
+                )
+            } else {
+                ("403 Forbidden", String::new())
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            crate::test_http::finish(stream);
+        }
+
+        fn assert_request(body: &str, sent: &[Uuid], unsent: &[Uuid]) {
+            for id in sent {
+                assert!(body.contains(&id.to_string()));
+            }
+            for id in unsent {
+                assert!(!body.contains(&id.to_string()));
+            }
+        }
+
+        let old = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_addr = old.local_addr().unwrap();
+        let new_addr = new.local_addr().unwrap();
+        let cap = |addr| Arc::new([("FetchInventoryDescendents2".into(), format!("http://{addr}/inventory"))].into());
+        let mut old_sim = Sim::new(old_addr, 10);
+        old_sim.caps = cap(old_addr);
+        let sims = [(old_addr, old_sim), (new_addr, Sim::new(new_addr, 20))].into();
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (events, rx) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let mut session = test_session(&sh, sock, sims, old_addr);
+        let count = if split { 3 } else { 17 };
+        let folders: Vec<_> = (10..10 + count).map(Uuid::from_u128).collect();
+        let owner = Uuid::from_u128(1);
+        session.fetch_inventory(folders.clone(), owner, false);
+
+        let (mut stream, body) = receive(&old).await;
+        let sent = if split {
+            assert_request(&body, &folders, &[]);
+            reply(stream, None).await;
+            let request = receive(&old).await;
+            stream = request.0;
+            assert_request(&request.1, &folders[..1], &folders[1..]);
+            1
+        } else {
+            assert_request(&body, &folders[..16], &folders[16..]);
+            16
+        };
+        session.set_main(new_addr, String::new());
+        reply(stream, Some(&folders[..sent])).await;
+        let check = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut delivered = None;
+            while let Ok((_, event)) = rx.recv_deadline(deadline) {
+                match event {
+                    NetEvent::InventoryContents(contents) => {
+                        delivered = Some(contents.into_iter().map(|c| c.folder_id).collect::<Vec<_>>());
+                    }
+                    NetEvent::InventoryFetchDeferred(deferred) => return (delivered.unwrap(), deferred, rx),
+                    _ => {}
+                }
+            }
+            panic!("missing deferred event")
+        });
+        let (delivered, deferred, rx) = tokio::select! {
+            biased;
+            _ = old.accept() => panic!("sent another legacy read to the expired capability"),
+            result = check => result.unwrap(),
+        };
+        assert_eq!(delivered, folders[..sent]);
+        assert_eq!(deferred, folders[sent..]);
+        session.sims.get_mut(&new_addr).unwrap().caps = cap(new_addr);
+        session.fetch_inventory(deferred.clone(), owner, false);
+        let (stream, body) = receive(&new).await;
+        assert_request(&body, &deferred, &delivered);
+        reply(stream, Some(&deferred)).await;
+        let recovered = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while let Ok((_, event)) = rx.recv_deadline(deadline) {
+                if let NetEvent::InventoryContents(contents) = event {
+                    return contents.into_iter().map(|c| c.folder_id).collect::<Vec<_>>();
+                }
+            }
+            panic!("missing contents from the new capability")
+        })
+        .await
+        .unwrap();
+        assert_eq!(recovered, deferred);
     }
 
     #[tokio::test]
