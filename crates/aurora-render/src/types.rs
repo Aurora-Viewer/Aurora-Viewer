@@ -2168,10 +2168,11 @@ pub struct RainLook {
     /// it (unit), z the sine of the glow's height in the sky, w how bright
     /// (0: none).
     pub lightning: [f32; 4],
-    /// The aurora in the night sky (env.wgsl `aurora_sky`): x how bright
-    /// (0: none, 1 a strong display), y the way it stands (rad, clockwise
-    /// from north), z the height of its foot (0 on the horizon, 1 overhead),
-    /// w its colours (0 green, 1 green under violet, 2 green under red).
+    /// The aurora in the night sky (aurora_map.rs, env.wgsl `aurora_sky`): x
+    /// how bright (0: none, 1 a strong display), y the way it stands (rad,
+    /// clockwise from north), z the height of its foot (0 on the horizon, 1
+    /// overhead), w its colours (0 green, 1 green under violet, 2 green under
+    /// red, 3 the brand's teal under violet).
     pub aurora: [f32; 4],
     /// Feet set down this frame: x, y (m), the foot's heading (rad), its half
     /// length (m); the first `snow_stamp_count`.
@@ -2741,6 +2742,12 @@ pub struct RenderStats {
     /// GPU time of the contact shadows alone (ms), part of
     /// [`GpuElement::Effects`].
     pub gpu_contact: Option<f32>,
+    /// GPU time of the ray-traced passes (ms), part of
+    /// [`GpuElement::Effects`]: their depth layer, the levels' builds, the
+    /// traced shadows and lights and the indirect light; None while nothing
+    /// is traced (ray tracing off, or the Shadows switch off). The traced
+    /// reflections are not in it (drawn later, with the scene copy).
+    pub gpu_traced: Option<f32>,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,

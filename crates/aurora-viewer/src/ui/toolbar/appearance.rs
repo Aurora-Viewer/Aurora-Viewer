@@ -450,6 +450,15 @@ impl ToolbarUi {
                         .color(p.muted),
                 );
             }
+            // a button that names no asset: where each account looks for
+            // its item (`items::place`)
+            if let Some(place) = settings.item_places.get(&button.command) {
+                ui.label(
+                    egui::RichText::new(aurora_i18n::tr!("toolbar-item-place", folder = super::items::place::folder(place)))
+                        .small()
+                        .color(p.muted),
+                );
+            }
             ui.add_space(8.0);
             ui.add_enabled_ui(!settings.locked, |ui| {
                 if named {

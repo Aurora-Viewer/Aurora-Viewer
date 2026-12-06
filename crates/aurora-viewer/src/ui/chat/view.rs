@@ -5,6 +5,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/fschathistory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -35,9 +38,9 @@
 //! - Rows are numbered by `LineClock`, so heights survive lines added at
 //!   either end and lines dropped by the bound.
 
-use crate::world::ChatLine;
 use crate::world::chat_log::format::Slt;
 use crate::world::transcripts::LineClock;
+use crate::world::{ChatLine, Origin};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -245,6 +248,9 @@ pub struct View {
     /// Closing a menu at the live end places rows there in the same frame;
     /// the scroll area receives the finite content height after layout.
     resume_following: bool,
+    /// A live line of ours was appended since the last sync. The end is
+    /// followed on the next real frame, once no menu holds the view (#5590).
+    own_send: bool,
     /// Visible row positions relative to the viewport's top, for holding
     /// the selected message when an older New marker moves away.
     positions: Vec<(u64, f32)>,
@@ -484,6 +490,50 @@ impl View {
             let resume = self.paused.take().is_some_and(|p| p.following);
             self.resume_following |= resume;
             self.resume_following
+        }
+    }
+
+    /// Remember a live line of ours appended since the last sync. On a real
+    /// frame, with no menu holding the conversation, follow the end again
+    /// (#5590), as Firestorm does at the end of
+    /// `FSChatHistory::appendMessage` (indra/newview/fschathistory.cpp):
+    /// "automatically scroll to end when receiving chat from myself"
+    /// (`if (from_me) setCursorAndScrollToEnd()`). Someone else's line, a
+    /// notice, and a line read from a log leave the reader where they
+    /// scrolled. True when this frame should put the scroll offset back on
+    /// the end.
+    pub(super) fn note_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock, apply: bool) -> bool {
+        self.observe_own_send(lines, clock);
+        if !apply || self.paused.is_some() {
+            return false;
+        }
+        if self.own_send {
+            self.own_send = false;
+            self.resume_following = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
+        // A new list, or a view that has not synced yet: the lines already
+        // there are not a send.
+        if self.token == 0 || self.token != clock.token {
+            self.own_send = false;
+            return;
+        }
+        let end = clock.first.saturating_add(lines.len() as u64);
+        if end <= self.next || self.next < clock.first {
+            return;
+        }
+        let start = (self.next - clock.first) as usize;
+        if lines
+            .iter()
+            .skip(start)
+            .any(|line| line.kind.is_own() && line.origin == Origin::Live)
+        {
+            self.own_send = true;
         }
     }
 
