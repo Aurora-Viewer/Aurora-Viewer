@@ -29,8 +29,10 @@
 // filtered at once, each by its own variance: rt_lights.wgsl's share of
 // the local light (r, its frames in a, its second moment in the guide) and
 // the sun's light
-// (g, its frames in b; a ray is stopped or is not, so its second moment is
-// its mean). Between the passes b and a are their variances. One pass's
+// (g, its frames in b as rt_lights.wgsl `sun_frames_kept` packs them,
+// below zero where its shadow is sharp; a ray is
+// stopped or is not, so its second moment is its mean). Between the passes
+// b and a are their variances. One pass's
 // reads serve both, and a shadow's sharp edge is not blurred by the noise
 // of the other light's penumbra across it. Beside the pair,
 // `cs_atrous_pair` filters the share by colour (rt_lights.wgsl's tint) with
@@ -252,7 +254,7 @@ fn cs_variance(
     }
     workgroupBarrier();
     let p = vec2<i32>(id.xy);
-    if (inside(p) && variance_at(p) > params.size.w) {
+    if (inside(p) && variance_at(p) > noise_floor()) {
         atomicOr(&tile_noisy, 1u);
     }
     workgroupBarrier();
@@ -308,7 +310,7 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
     }
     // no noise about it (lit through, or shadowed through, for long
     // enough): nothing to filter, which is most of the image
-    if (v <= params.size.w * v_w) {
+    if (v <= noise_floor() * v_w) {
         textureStore(output, p, c);
         return;
     }
@@ -369,8 +371,15 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
         textureStore(output, p, vec4<f32>(c.rg, 0.0, 0.0));
         return vec2<f32>(0.0);
     }
-    var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), c.g * (1.0 - c.g));
-    if (min(c.a, c.b) < SHORT_HISTORY) {
+    // A sharp shadow's sun (its frames below zero, rt_lights.wgsl
+    // `SHARP_PENUMBRA`) has no noise to filter: what it holds between lit
+    // and dark is how much of the pixel the shadow covers, and its
+    // neighbours' is another amount. Filtered as a penumbra's noise, the
+    // shadow of a part thinner than a pixel went into the light around it.
+    let sharp = c.b < 0.0;
+    let sun_frames = floor(abs(c.b));
+    var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), select(c.g * (1.0 - c.g), 0.0, sharp));
+    if (min(c.a, select(sun_frames, SHORT_HISTORY, sharp)) < SHORT_HISTORY) {
         let n = unpack_normal(g.xy);
         let slope = depth_slope(p, g.z);
         var m1 = vec2<f32>(0.0);
@@ -398,8 +407,8 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
             if (c.a < SHORT_HISTORY) {
                 variance.x = max(m2 - m1.x * m1.x, 0.0) * SHORT_HISTORY / max(c.a, 1.0);
             }
-            if (c.b < SHORT_HISTORY) {
-                variance.y = max(variance.y, m1.y * (1.0 - m1.y)) * SHORT_HISTORY / max(c.b, 1.0);
+            if (!sharp && sun_frames < SHORT_HISTORY) {
+                variance.y = max(variance.y, m1.y * (1.0 - m1.y)) * SHORT_HISTORY / max(sun_frames, 1.0);
             }
         }
     }
@@ -420,7 +429,7 @@ fn cs_variance_pair(
     let p = vec2<i32>(id.xy);
     if (inside(p)) {
         let v = variance_pair_at(p);
-        if (max(v.x, v.y) > params.size.w) {
+        if (v.x > noise_floor() || v.y > sun_floor(textureLoad(input, p, 0).g)) {
             atomicOr(&tile_noisy, 1u);
         }
     }
@@ -428,6 +437,22 @@ fn cs_variance_pair(
     if (local == 0u) {
         tiles[tile.x + tile.y * tiles_wide()] = atomicLoad(&tile_noisy);
     }
+}
+
+// The variance under which a pixel is left alone (rt_shadows.rs
+// `SHARE_NOISE_FLOOR`: half a percent of the whole light).
+fn noise_floor() -> f32 {
+    return params.size.w;
+}
+
+// The same for the sun's shadow, by what the pixel shows: a deviation of
+// 2 % of the light the pixel has (`sun`, the sun's share that arrives, over
+// a shade taken as 0.3 % of the sun), and never more than `noise_floor`.
+// Half a percent of the whole sun is nothing in full light and many times
+// the shade at the dark end of a penumbra, where it left the dots alone.
+fn sun_floor(sun: f32) -> f32 {
+    let shown = 0.02 * (clamp(sun, 0.0, 1.0) + 0.003);
+    return min(noise_floor(), shown * shown);
 }
 
 // A pixel of the pair's image, and of its tint's where there is one.
@@ -476,7 +501,7 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
             }
         }
     }
-    let noisy = v > vec2<f32>(params.size.w * v_w);
+    let noisy = v > vec2<f32>(noise_floor(), sun_floor(c.g)) * v_w;
     if (!any(noisy)) {
         store_pair(p, c, t);
         return;

@@ -25810,8 +25810,11 @@ impl ApplicationHandler for App {
                 self.demo_sky_view = Some((eye, target));
             }
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
-            // at the plate before its foot
+            // at the plate before its foot; AURORA_DEMO_THIN_SHADOWS: low
+            // over the slab, down along it
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
+                .or_else(crate::demo::thin_shadows::view)
+                .or_else(crate::demo::lamp_walk::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -28476,8 +28479,10 @@ impl App {
             self.demo_sky_view = None;
             return;
         }
-        // AURORA_DEMO_REFLECT_EDGE=turn: the held view turns, frame by frame
-        if let Some(turned) = crate::demo::reflect_edge::turning(self.frame_count)
+        // AURORA_DEMO_REFLECT_EDGE=turn, AURORA_DEMO_THIN_SHADOWS=turn: the
+        // held view turns, frame by frame
+        if let Some(turned) =
+            crate::demo::reflect_edge::turning(self.frame_count).or_else(|| crate::demo::thin_shadows::turning(self.frame_count))
             && turned != view
             && self.camera.initialized()
         {

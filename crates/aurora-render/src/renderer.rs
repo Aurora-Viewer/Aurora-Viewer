@@ -15383,6 +15383,9 @@ impl Backend {
                     );
                 }
             }
+            if !rt_still {
+                rt.encode_noise(&self.device, &self.queue, &mut encoder, t, &self.dummies.black);
+            }
         } else if let Some(faces) = &rt_faces {
             // a frame not traced (its shadows off, the pipelines compiling,
             // no targets): the skeletons its faces build again, `Faces::hand_back`

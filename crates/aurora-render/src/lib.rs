@@ -130,6 +130,7 @@ mod rt_gi_probes;
 mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
