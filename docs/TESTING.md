@@ -14610,7 +14610,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
-| `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 20 by default) |
+| `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
@@ -14665,13 +14665,13 @@ What the inventory must show with these scenarios:
 - **`AURORA_RT_POSE_BUDGET=<millions of vertices>`** (`rt_shadows.rs`
   `pose_budget`): the avatars the ray tracer poses and builds again in a
   frame fit in a budget of vertices, 4.2 million at the least and up to
-  16.8 million where the card is measured to pose and build them in a
-  fifth of a frame (`next_budget`, every 240 frames; a card without
+  16.8 million where the card is measured to pose and build them in
+  15 % of a frame (`next_budget`, every 240 frames; a card without
   timestamps keeps the least). The variable holds the budget at a count:
   `4` is the fixed count of before, `16.8` or more the most.
-  `AURORA_RT_POSE_SHARE=<percent>` changes the fifth of a frame instead
-  (`10`: a tenth), to compare frame rates in a crowd, the frame rate cap
-  off (`AURORA_FPS_LIMIT=0`). The budget stays at the least while the
+  `AURORA_RT_POSE_SHARE=<percent>` changes that share instead (`20`: a
+  fifth), to compare frame rates in a crowd, the frame rate cap off
+  (`AURORA_FPS_LIMIT=0`). The budget stays at the least while the
   video memory is short (`budget_memory`): from a reading that leaves
   nothing free past the margin of a growth ahead of need until one that
   leaves 384 MB, and the log says so once each way (`rt shadows: … MB of

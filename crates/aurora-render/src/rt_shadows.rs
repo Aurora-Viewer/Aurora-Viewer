@@ -299,8 +299,14 @@ const REBUILD_TRIANGLES: u64 = 1 << 19;
 /// The share of a frame's time the card may spend on the avatars' new
 /// poses (their pose pass and their levels' builds). Five detailed avatars
 /// dancing in a room took 2.7 ms of a 13.9 ms frame to be built whole at
-/// every frame (RTX 5090, 10.5 million vertices).
-const POSE_SHARE: f64 = 0.2;
+/// every frame (RTX 5090, 10.5 million vertices). A fifth of the frame
+/// cost a crowd of six heavy avatars 4.5 to 9 % of its frame rate, the cap
+/// off and everything traced, and 0.15 about 2.5 %, with three skeletons
+/// left waiting a frame or two against four or five for three or four at
+/// the fixed count. On the grid among 190 avatars at 52 frames a second
+/// (2026-12-06) it gave 10.3 million vertices a frame: the far ones waited
+/// 5 to 14 frames, and nothing of it was seen.
+const POSE_SHARE: f64 = 0.15;
 
 /// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
 /// compare (1 to 50).
@@ -7897,14 +7903,14 @@ mod tests {
         // within its share (3.2 million vertices in 1.06 ms of a 13.3 ms
         // frame): what fits in the share at that pace
         let fits = next_budget(least, 3.2e6, 1.06, 13.3, POSE_SHARE, ceiling);
-        assert!((7_900_000..8_100_000).contains(&fits), "{fits}");
+        assert!((5_900_000..6_100_000).contains(&fits), "{fits}");
         // ... four times as much at most, and no more than the device holds
         assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), least * 4);
         assert_eq!(next_budget(least * 2, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), ceiling);
         assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, least * 2), least * 2);
         // past its share: down to what fits, by half at most, never under
         // the least
-        let down = next_budget(ceiling, 10.5e6, 3.0, 13.3, POSE_SHARE, ceiling);
+        let down = next_budget(ceiling, 10.5e6, 2.25, 13.3, POSE_SHARE, ceiling);
         assert!((9_200_000..9_400_000).contains(&down), "{down}");
         assert_eq!(next_budget(ceiling, 10.5e6, 12.0, 13.3, POSE_SHARE, ceiling), ceiling / 2);
         assert_eq!(next_budget(least, 3.2e6, 12.0, 13.3, POSE_SHARE, ceiling), least);
@@ -7915,11 +7921,11 @@ mod tests {
         assert_eq!(next_budget(ceiling, 3000.0, 0.3, 13.3, POSE_SHARE, ceiling), ceiling);
         // a frame that stood still gives the share of POSE_FRAME_MS
         assert_eq!(next_budget(least, 4.0e6, 12.0, 5000.0, POSE_SHARE, ceiling), least);
-        let slow = next_budget(least, 4.0e6, 8.0, 5000.0, POSE_SHARE, ceiling);
+        let slow = next_budget(least, 4.0e6, 6.0, 5000.0, POSE_SHARE, ceiling);
         assert!((4_900_000..5_100_000).contains(&slow), "{slow}");
         // half the share of a frame twice as long: as much
-        let tenth = next_budget(least, 3.2e6, 1.06, 26.6, POSE_SHARE / 2.0, ceiling);
-        assert!((7_900_000..8_100_000).contains(&tenth), "{tenth}");
+        let half = next_budget(least, 3.2e6, 1.06, 26.6, POSE_SHARE / 2.0, ceiling);
+        assert!((5_900_000..6_100_000).contains(&half), "{half}");
         // nothing posed, or no measure: as it was
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
             assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
