@@ -3131,6 +3131,7 @@ fn the_latest_button_brings_the_end_back() {
     // which old lines are painted between the two visibility snapshots.
     crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
     let two = aurora_i18n::tr!("ui-chat-latest-new", count = 2usize);
+    let one = aurora_i18n::tr!("ui-chat-latest-new", count = 1usize);
     let count = |texts: &[crate::ui::widgets::elide_tests::Text], s: &str| texts.iter().filter(|t| t.source == s).count();
     for style in [ChatStyle::Aurora, ChatStyle::Compact, ChatStyle::Bubbles, ChatStyle::Legacy] {
         for detached in [false, true] {
@@ -3182,10 +3183,21 @@ fn the_latest_button_brings_the_end_back() {
             let back = aurora_i18n::tr!("ui-chat-back-to-reading-position");
             let texts = h.settle();
             h.click(painted(&texts, back).rect.center());
+            h.world
+                .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "during the return"));
             let texts = h.settle();
             assert!((painted(&texts, "old 20").rect.top() - old_row).abs() <= 1.0);
-            // Returning to old messages must not resurrect the cleared count.
-            assert_no_latest_button(&mut h);
+            let view = &h.st.views[&Some(JANE)];
+            assert!(
+                !view.visible_positions().iter().any(|&(seq, _)| seq + 1 == view.next()),
+                "{style:?}, detached={detached}: the new line is outside the transcript viewport"
+            );
+            assert_eq!(
+                count(&texts, &one),
+                1,
+                "{style:?}, detached={detached}: only the unseen line counts"
+            );
+            assert_eq!(count(&texts, &two), 0, "{style:?}, detached={detached}: seen lines stay cleared");
         }
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
@@ -3257,9 +3269,16 @@ fn sending_our_own_line_returns_to_the_end() {
         let texts = h.settle();
         assert!(has(&texts, back), "{style:?}: sending again at the end keeps the return button");
 
-        // A live send reaches the transcript on the same frame as the queued
-        // return. Once all frames have settled, the reader stays on the old row.
-        h.click(painted(&texts, back).rect.center());
+        // Race a live send with the mouse release that queues the return,
+        // then another with the next frame that applies it.
+        let mut click = click_frames(painted(&texts, back).rect.center());
+        let release = click.pop().expect("click has a release frame");
+        for events in click {
+            h.frame(events);
+        }
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "own line on release"));
+        h.frame(release);
         h.world
             .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "delayed own line"));
         let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();

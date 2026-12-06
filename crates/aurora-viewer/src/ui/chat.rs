@@ -3847,8 +3847,12 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let latest_id = ui.scope_id().with(("latest", st.selected));
     let back = lines.is_some() && view.can_return_to_reading();
     let arrived = if st.hide_latest { 0 } else { arrived };
-    let clicked =
-        !resume && !follow_own && !paused && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived, back);
+    // A send on the button's release frame must still let a return click through.
+    let clicked = !resume
+        && (!follow_own || back)
+        && !paused
+        && !ui.is_sizing_pass()
+        && latest::show(ui, p, latest_id, out.inner_rect, arrived, back);
     if clicked && back {
         view.return_to_reading();
         ui.ctx().request_repaint();

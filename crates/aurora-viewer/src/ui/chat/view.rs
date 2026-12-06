@@ -253,7 +253,8 @@ pub struct View {
     own_send: bool,
     /// The top visible row and its offset from the viewport before jumping to latest.
     reading_position: Option<(u64, f32)>,
-    return_to_reading: bool,
+    /// End of the transcript when the reader requested a return.
+    return_to_reading: Option<u64>,
     /// Visible row positions relative to the viewport's top, for holding
     /// the selected message when an older New marker moves away.
     positions: Vec<(u64, f32)>,
@@ -510,7 +511,7 @@ impl View {
         if !apply || self.paused.is_some() || !std::mem::take(&mut self.own_send) {
             return false;
         }
-        if self.return_to_reading && self.reading_position.is_some() {
+        if self.return_to_reading.is_some() {
             return false;
         }
         self.remember_reading_position();
@@ -540,7 +541,7 @@ impl View {
     }
 
     pub(super) fn return_to_reading(&mut self) {
-        self.return_to_reading = true;
+        self.return_to_reading = Some(self.next);
     }
 
     fn row_for_seq(&self, first: u64, seq: u64) -> Option<usize> {
@@ -612,7 +613,7 @@ impl View {
             if !same_lines {
                 self.positions.clear();
                 self.reading_position = None;
-                self.return_to_reading = false;
+                self.return_to_reading = None;
             }
             let old = std::mem::take(&mut self.heights);
             self.estimates = if same_lines {
@@ -698,6 +699,7 @@ impl View {
         self.total = y;
         if self.reading_position.is_some_and(|(seq, _)| self.row_for_seq(first, seq).is_none()) {
             self.reading_position = None;
+            self.return_to_reading = None;
         }
         // forget the lines the bound dropped
         if self.heights.len() > self.rows.len() * 2 + 64 {
@@ -784,10 +786,14 @@ impl View {
             || (self.paused.is_none()
                 && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| (viewport.top() - t).abs() < 0.5)));
         let target = self.scroll_to.take().filter(|&t| t < self.rows.len());
-        let restored = if !ui.is_sizing_pass() && self.paused.is_none() && std::mem::take(&mut self.return_to_reading) {
-            self.reading_position
-                .take()
-                .and_then(|(seq, offset)| self.row_for_seq(first, seq).map(|row| (row, offset)))
+        let restored = if !ui.is_sizing_pass() && self.paused.is_none() {
+            self.return_to_reading.take().and_then(|seen_until| {
+                let (seq, offset) = self.reading_position.take()?;
+                let row = self.row_for_seq(first, seq)?;
+                // Lines arriving before this frame were never shown at the end.
+                self.left_end = Some(seen_until);
+                Some((row, offset))
+            })
         } else {
             None
         };
@@ -1379,6 +1385,11 @@ mod tests {
         view.reflow(0);
         assert_eq!(view.unmeasured, 0);
         assert_eq!(view.total, 2000.0);
+        // The oldest row is the saved target. Even a queued return becomes
+        // unavailable if the row ages out before it can be drawn.
+        view.reading_position = Some((clock.first, 0.0));
+        assert!(view.can_return_to_reading());
+        view.return_to_reading();
         // a line arrives, one is dropped by the bound: the others keep
         // their measured heights
         lines.push_back(line("Jane", "new", 200));
@@ -1387,6 +1398,8 @@ mod tests {
         clock.popped_front();
         assert!(sync(&mut view, &lines, clock, "", ""));
         assert_eq!(view.rows.len(), 100);
+        assert!(!view.can_return_to_reading());
+        assert_eq!(view.return_to_reading, None);
         // the new first line gets a marker and a header it did not have, the
         // line before the new one is no longer the end of its group
         assert_eq!(view.unmeasured, 3);
