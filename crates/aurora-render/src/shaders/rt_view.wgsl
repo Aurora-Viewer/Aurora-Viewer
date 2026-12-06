@@ -14,7 +14,7 @@
 // Each shader that takes it declares `depth_tex` and a `params` uniform with
 // `world_from_clip` (this frame's projection inverted, with the prepass's
 // jitter), `camera` (xyz the eye) and `screen` (width, height and their
-// inverses).
+// inverses), and comes after rt_common.wgsl (`tex_clock`).
 
 fn unproject(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0)
@@ -190,13 +190,30 @@ fn direct_only_layer(code: f32) -> bool { return abs(code) > 1024.0; }
 // (`AURORA_DEMO_LAMP_WALK=crease`).
 const LIFT_LEAST: f32 = 0.0003;
 const LIFT_FAR: f32 = 0.0015;
+// The same where a skeleton's level is late: one that waits its turn to be
+// built again is traced in an older pose than it is drawn in (a group, on
+// a card with no time to pose it whole each frame), so its skin took the
+// shadow of its own level. From where the nearest such skeleton stands, a
+// ray starts where it did before, which hides a pose that late; what is
+// nearer the eye keeps its start, and all does again once every level is
+// in its pose (rt_shadows.rs `ray_late`, by rt_common.wgsl `tex_clock`).
+// `LATE_EDGE`: the distance the one start takes to become the other (m).
+const LIFT_LATE: f32 = 0.01;
+const LIFT_LATE_FAR: f32 = 0.002;
+const LATE_EDGE: f32 = 1.0;
 
 // Where a ray from the pixel at `world` starts: off the surface along its
 // normal bent towards the eye (the depth's normal is a face's, so on curved
 // meshes, avatars most of all, the eye's side is the one surely outside).
 fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let off = normalize(n + normalize(params.camera.xyz - world));
-    return world + off * (LIFT_LEAST + LIFT_FAR * dist);
+    var lift = LIFT_LEAST + LIFT_FAR * dist;
+    // (a float's bits: no level is late, as on most frames)
+    if (tex_clock.z != 0u) {
+        let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));
+        lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);
+    }
+    return world + off * lift;
 }
 
 // How far along a ray from a pixel the layers lying on its surface reach

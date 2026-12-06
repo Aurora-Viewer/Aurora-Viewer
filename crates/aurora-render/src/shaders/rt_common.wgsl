@@ -115,7 +115,10 @@ fn cull_face(record: u32) -> CullFace {
 @group(1) @binding(8) var<storage, read> merged_records: array<u32>;
 // The texture animations' clock, the shading's (renderer.rs `anim_now`
 // zw, object.wgsl `tex_anim_st`'s `clock`): milliseconds, then the bits of
-// their fraction (rt_shadows.rs `write_texture_clock`).
+// their fraction (rt_shadows.rs `write_texture_clock`). Then, as floats'
+// bits, how much further off its surface a ray starts where a skeleton's
+// level is late (0 to 1), and from how far from the eye (m; rt_shadows.rs
+// `ray_late`, rt_view.wgsl `ray_origin`).
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
