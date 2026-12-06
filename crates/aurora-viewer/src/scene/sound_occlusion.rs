@@ -513,12 +513,13 @@ impl SoundOcclusion {
                 let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
                 log::log!(
                     level,
-                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around; {:.1} m, {}) from {} at {:.1}, listener at {:.1}",
+                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around{}; {:.1} m, {}) from {} at {:.1}, listener at {:.1}",
                     a.voice,
                     a.amount,
                     a.layers,
                     a.direct,
                     a.heard.map_or(0.0, |h| h.1),
+                    a.heard.map_or(String::new(), |h| format!(" turning at {:.1}", h.0)),
                     a.distance,
                     a.search,
                     a.emitter,
@@ -1911,6 +1912,59 @@ mod tests {
             "{:?}",
             turns.bounces
         );
+    }
+
+    #[test]
+    fn a_sound_shut_in_a_closed_box_finds_no_way_out() {
+        let at = Vec3::new(11.0, 0.0, 0.0);
+        let shut = || {
+            let mut b = slab(at, Vec3::splat(1.6));
+            b.radius = 1.4;
+            b
+        };
+        let now = Instant::now();
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        for k in 0..12 {
+            let request = Request {
+                sounds: vec![SoundRays {
+                    voice: 1,
+                    emitter: Uuid::nil(),
+                    from: Vec3::ZERO,
+                    to: at,
+                    bends: bends(Vec3::ZERO, at),
+                    terrain: false,
+                    detour: Some(theirs.iter().map(|(p, _)| *p).collect()),
+                }],
+                blockers: {
+                    // (and the emitter's own cube inside it)
+                    let mut cube = slab(at, Vec3::splat(0.4));
+                    cube.own = 1;
+                    cube.sounds = 0;
+                    vec![shut(), cube]
+                },
+                openings: ours.iter().map(|(p, _)| *p).collect(),
+                probes: probe_dirs(k as f32 * GOLDEN),
+                ground: Arc::new(Ground::sample(Vec3::ZERO, POOL_RANGE, |p| Some(-1.0 + 0.05 * p.x))),
+                ..Default::default()
+            };
+            let mut m = measure(&request);
+            remember(&mut ours, m.openings, now);
+            let a = m.answers.remove(0);
+            remember(&mut theirs, a.openings.clone(), now);
+            assert_eq!(a.amount, 0.5, "measure {k}: {a:?}");
+        }
+    }
+
+    #[test]
+    fn a_leg_into_a_turned_box_is_not_clear() {
+        let c = Vec3::new(116.3, 149.1, 28.2);
+        let turn = Quat::from_rotation_z(0.4f32.atan2(0.8));
+        let mut b = slab(c, Vec3::splat(1.6));
+        b.surface.inv = (Mat4::from_translation(c) * Mat4::from_quat(turn) * Mat4::from_scale(Vec3::splat(1.6))).inverse();
+        b.radius = 1.39;
+        let (from, inside) = (Vec3::new(105.3, 148.7, 28.4), Vec3::new(115.78, 148.90, 28.46));
+        assert!(nearest_hit(&b.surface, from, inside - from, true).is_some());
+        assert!(!clear(&[b], 1, from, inside, (END_GAP, 0.0)));
     }
 
     #[test]

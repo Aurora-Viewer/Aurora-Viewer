@@ -5126,6 +5126,7 @@ What sets the frame rate at KB once the ray tracing is kept to Deluxe (RT) ([PR 
     - Where a probe meets the terrain is found to a few centimetres.
     - The crest is not looked for at either end; the terrain grid sits on fixed points and is kept while the listener stays within 2 m (2 s at most).
     - A turn left far away by a region crossing is not glided from.
+    - The demo's sound shut in a closed box leaked out by a way around: a leg into the box crossed its face exactly on the edge two of its triangles share, and rounding let the ray slip between both. The ray/triangle test (`media::pick::ray_triangle`, shared with picking) now counts hits a hair past a triangle's edges (1e-5, barycentric), so a closed surface has no crack.
   - ⬜ later: early reflections in the reverb (a quick echo from the nearest wall's side).
   - ⬜ later: the occlusion's gathering on the main thread costs 3 to 4 ms per measure (10 a second) in a dense build with about 30 sounds playing (about 1,100 to 1,400 objects near their rays, measured in a temple on 2026-12-06), most of it from before this task (`segment_candidates` and `blocker` for every sound's rays): move it off the main thread or gather less per measure.
 
