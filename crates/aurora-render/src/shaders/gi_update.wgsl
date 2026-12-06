@@ -258,10 +258,11 @@ fn gi_relocate(k: u32, offset: vec3<f32>, spacing: f32) -> vec4<f32> {
 // How open the place of the probe of update `k` is, from its fixed rays,
 // which go every way alike: twice the share of them that met nothing, at
 // most 1. Out in the open the sky is half of every way (1), in a closed
-// room none (0), under a porch's roof the ways under its eaves. The read
-// of the default reflection probe takes it (common.wgsl
-// `default_probe_outside`): unlike the sky's share along a normal, it does
-// not fall on a face turned to the ground out in the open.
+// room none (0), under a porch's roof the ways under its eaves. The
+// reflection passes take it for the place they are drawn from (rt_gi.wgsl
+// `gi_points`, common.wgsl `reflection_open`): unlike the sky's share along
+// a normal, it does not fall on a face turned to the ground out in the
+// open.
 fn gi_openness(k: u32) -> f32 {
     var misses = 0u;
     for (var r = 0u; r < GI_FIXED_RAYS; r++) {

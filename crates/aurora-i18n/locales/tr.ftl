@@ -3525,7 +3525,6 @@ ui-environment-blue-density = Mavi yoğunluk
 ui-environment-haze-density = Pus yoğunluğu
 build-ui-features-density-in-100-kg-m-3 = { "Yoğunluk\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Son oturum kapatmadan beri
-ui-login-latest = En son
 ui-land-covenant-last-modified = Son değişiklik: { $when }
 ui-login-last-location = Son konum
 ui-login-favorites = Sık kullanılanlar
@@ -4808,7 +4807,6 @@ inspect-creator-profile-tip = Vurgulanan nesnenin ilk oluşturanının profili
 inspect-totals-visible = Görünür yüzler
 inspect-totals-complexity = Karmaşıklık
 inspect-totals-textures = Dokular
-ui-login-installed = Yüklü
 world-inventory-demo-instructions = Talimatlar
 build-ui-features-intensity = Yoğunluk
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Gerçekçi parlak gökyüzü ve dinamik pozlama gibi aydınlatma efektlerinin yoğunluğu. Varsayılan 1,0'dır; 0 devre dışı bırakır; 0 ile 1 arasındaki değerler ortam ve HDR aydınlatmasını karıştırır.
@@ -7690,7 +7688,6 @@ build-ui-features-glass = Cam
 build-ui-object-locked = Kilitli
 ui-options-commands-to-an-avatar = Avatara
 ui-options-commands-to-a-region = Bir bölgeye
-ui-login-version = Sürüm
 ui-perf-compact-version = Kompakt sürüm
 ui-login-development-version = Geliştirme sürümü
 ui-minimap-green = Yeşil
@@ -9914,13 +9911,7 @@ update-title = Güncelleme var
 update-downloading-title = Güncelleme indiriliyor
 update-ready-title = Güncelleme hazır
 update-intro = Aurora’nın yeni sürümü hazır.
-update-current = GEÇERLİ SÜRÜM
-update-new = YENİ SÜRÜM
 update-release-notes = Yenilikler
-update-demo-notes =
-    • Daha kullanışlı İngilizce ve Fransızca arayüz.
-    • Kararlılık ve performans iyileştirmeleri.
-    • Doğrulanan kurulum ve açılış başarısız olursa önceki sürüme dönüş.
 update-downloading = İndiriliyor…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = İndirme tamamlandı.

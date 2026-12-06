@@ -1926,6 +1926,15 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
             if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
                 layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+                // A layer that lies on the solid surface of its pixel (a
+                // shell of fur, a layer of clothing) sees what that surface
+                // sees, as its own rays say. The probes' answer for the
+                // layer, metres apart, differs from it in a niche or under
+                // a roof, and the layer's fading patches showed on the skin.
+                let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
+                if (lies > 0.0) {
+                    layer_sky = mix(layer_sky, solid_sky(in.clip.xy), lies);
+                }
             }
         }
     }
