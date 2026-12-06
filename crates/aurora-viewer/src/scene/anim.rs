@@ -1004,8 +1004,10 @@ impl Controller {
     }
 
     /// Freeze the displayed pose for editing (LLCharacter::requestPause).
-    /// The synchronized mode catches up on release; Legacy suspends playback
-    /// like LLMotionController::pauseAllMotions.
+    /// A pause held only by a selection catches up on release (see
+    /// [`Self::set_pause_catches_up`]); any other pause suspends playback like
+    /// LLMotionController::pauseAllMotions in Legacy timing, and catches up
+    /// in the synchronized mode.
     /// An import preview drives its own clock and is never paused.
     pub fn set_paused(&mut self, paused: bool, now: Instant) {
         let paused = paused && self.preview_start.is_none();
@@ -1038,7 +1040,7 @@ impl Controller {
     /// Whether the current pause only holds a selected attachment or object
     /// still (build/anim_pause.rs), set before [`Self::set_paused`] each
     /// frame. Its release then catches up to where the animations would be,
-    /// as the Legacy Viewer shows on the grid (an avatar frozen by a right
+    /// as Firestorm shows on the grid (an avatar frozen by a right
     /// click or Inspect jumps back in step with its dance or AO stand: human
     /// video, 2026-11-21). LLMotionController's source as read stops
     /// `mAnimTime` while paused and does not explain the jump: the visible
@@ -2492,7 +2494,7 @@ mod tests {
 
     #[test]
     fn a_selection_pause_catches_up_on_release() {
-        // the Legacy Viewer on the grid: a resident frozen by a right click
+        // Firestorm on the grid: a resident frozen by a right click
         // or Inspect is back in step with the dance when released
         let rig = rig();
         let animation = swing(&rig);
