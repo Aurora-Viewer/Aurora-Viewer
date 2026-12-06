@@ -1005,8 +1005,8 @@ fn facing(dir: Vec3) -> Option<Quat> {
 
 impl Controller {
     /// The frame the scene's ground query casts in for this avatar: foot
-    /// placement's, or our ground sit's when only the automatic ground
-    /// hover needs the ground.
+    /// placement's, or its ground sit's when foot placement has none (the
+    /// automatic ground hover, Dynamic ground sit without Aurora feet).
     pub(super) fn support_frame(&self) -> Option<grounding::Frame> {
         self.ground.or(self.sit_frame)
     }

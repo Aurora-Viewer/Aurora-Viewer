@@ -1,11 +1,12 @@
 //! Ground-sit height: custom ground sits (AOs) bake one pelvis height for
-//! every shape, so smaller or larger avatars float or sink. One rigid
-//! vertical offset puts the posed body's lowest contact on its support.
+//! every shape and flat ground, so avatars float above the ground or sink
+//! into it. The body is rested on its first contact, and the limbs follow
+//! the slope.
 //!
-//! Aurora only: the Legacy Viewer has no such correction. Its stock
-//! sit_ground_constrained carries ground constraints
-//! (LLKeyframeMotion::applyConstraint, indra/llcharacter/llkeyframemotion.cpp),
-//! which a higher-priority AO sit overrides anyway. Off by default.
+//! Aurora only: Firestorm and the Second Life viewer have no such
+//! correction. Their stock sit_ground_constrained carries ground constraints
+//! (`LLKeyframeMotion::applyConstraint`), which a higher-priority AO sit
+//! overrides anyway. Off by default. Nothing here is ported.
 //!
 //! The scene is queried when an animation settles (after a short window),
 //! and its ground planes are held; nothing is cast every frame. The body
@@ -665,7 +666,9 @@ impl SitHeight {
             self.solve = Solve::Waiting;
         }
         // A region crossing moves every avatar's render origin by whole
-        // regions: carry the held planes along rather than starting over.
+        // regions: carry the held planes and the height along (no snap) and
+        // solve again, which also corrects a teleport that happened to land
+        // a whole number of regions away.
         if let Some(previous) = self.origin
             && let Some(shift) = region_shift(origin - previous)
         {
@@ -673,6 +676,7 @@ impl SitHeight {
                 plane.position += shift;
             }
             self.origin = Some(previous + shift);
+            self.solve = Solve::Waiting;
         }
         // Turning the automatic ground hover on or off re-solves: a solve
         // made for the other mode may not be measured against the ground.
@@ -704,6 +708,13 @@ impl SitHeight {
             self.solve = Solve::Waiting;
         }
         let max_height = input.max_height.max(0.0);
+        // The posed contacts of this frame, measured once for the watch, the
+        // height and the leg fit.
+        let floor = self
+            .setup
+            .as_ref()
+            .map(|setup| frame.to_world.transform_point3(Vec3::Z * setup.floor + input.reference_offset).z);
+        let current = lowest(rig, self.setup.as_ref(), input.world, frame.to_world, floor);
         if !input.settled {
             // Ease-ins and fades pass through mid-blend poses; keep the
             // previous offset until the new pose is the one being held.
@@ -713,18 +724,14 @@ impl SitHeight {
         } else {
             // Watch the pose (pose math only): the first window, then
             // whatever the held animation shows that the solve did not.
-            let floor = self
-                .setup
-                .as_ref()
-                .map(|setup| frame.to_world.transform_point3(Vec3::Z * setup.floor + input.reference_offset).z);
             if matches!(self.solve, Solve::Waiting) {
                 self.track = Some(Box::new(Track::new(origin)));
                 self.solve = Solve::Sampling { since: now };
             }
             let track = self.track.get_or_insert_with(|| Box::new(Track::new(origin)));
             track.shift(origin);
-            if let Some(sample) = lowest(rig, self.setup.as_ref(), input.world, frame.to_world, floor) {
-                track.add(&sample);
+            if let Some(sample) = &current {
+                track.add(sample);
             }
             let due = match self.solve {
                 Solve::Sampling { since } => now.saturating_duration_since(since).as_secs_f32() >= SAMPLE_SECONDS,
@@ -756,7 +763,7 @@ impl SitHeight {
         let phase = if planted {
             None
         } else {
-            lowest(rig, self.setup.as_ref(), input.world, frame.to_world, None).and_then(|now| {
+            current.as_ref().and_then(|now| {
                 let gaps: [Option<f32>; GROUPS] =
                     std::array::from_fn(|group| self.planes[group].and_then(|plane| plane_gap(&now.groups[group], plane)));
                 first_touch(&gaps, &self.lifts, now.stance).map(|(gap, _)| -gap)
@@ -843,6 +850,7 @@ impl SitHeight {
                 setup,
                 input.world,
                 frame.to_world,
+                current.as_ref(),
                 &self.planes,
                 &self.rests,
                 height.value,
@@ -942,6 +950,7 @@ fn fit_legs(
     setup: &Setup,
     world: &[Mat4],
     to_world: Mat4,
+    current: Option<&Lowest>,
     planes: &[Option<Surface>; GROUPS],
     rests: &[Option<f32>; GROUPS],
     lift: f32,
@@ -950,7 +959,7 @@ fn fit_legs(
     if weights.iter().all(|weight| *weight < 1e-4) {
         return [None; 2];
     }
-    let Some(lowest) = lowest(rig, Some(setup), world, to_world, None) else {
+    let Some(lowest) = current else {
         return [None; 2];
     };
     [0, 1].map(|side| {
@@ -2887,31 +2896,43 @@ mod tests {
     #[test]
     fn ground_sit_carries_its_correction_over_a_region_crossing() {
         // Crossing a border re-bases every position by whole regions: the
-        // corrected avatar keeps its height and planes, no snap, no new cast.
+        // corrected avatar keeps its height through it (no snap), then
+        // solves again against the ground found from its new place.
         let f = Fixture::new();
         let now = Instant::now();
         let frame = f.frame(Vec3::new(10.0, 20.0, 30.0));
         let world = f.world(&long_sit(&f), Vec3::ZERO);
         let floor = f.rest(&world, frame, Vec3::ZERO, &flat(0.0)).gap - 0.1;
-        let queries = std::cell::Cell::new(0u32);
-        let ground = |p: Vec3| {
-            queries.set(queries.get() + 1);
-            flat(floor)(p)
-        };
+        let ground = flat(floor);
         let mut sit = SitHeight::default();
         let before = f.settle(&mut sit, &world, frame, 1, true, 0.25, now, 2.0, &ground);
-        let cast = queries.get();
+        let solves = sit.solves;
         // the region to the east becomes the main one: everything is now
         // 256 m further west, the flat ground keeps its height
         let crossed = f.frame(Vec3::new(10.0 - 256.0, 20.0, 30.0));
-        let after = f.settle(&mut sit, &world, crossed, 1, true, 0.25, now + Duration::from_secs(2), 0.2, &ground);
-        assert!(
-            (after.pelvis - before.pelvis).length() < 0.002,
-            "{:?} → {:?}",
-            before.pelvis,
-            after.pelvis
-        );
-        assert_eq!(queries.get(), cast, "no new cast for a crossing");
+        let start = now + Duration::from_secs(2);
+        let mut previous = before.pelvis.z;
+        for step in 0..=90u32 {
+            let input = Input {
+                world: &world,
+                frame: crossed,
+                signature: 1,
+                settled: true,
+                feet_available: true,
+                legs_available: [true; 2],
+                limbs: true,
+                server: false,
+                experimental: true,
+                reference_offset: Vec3::ZERO,
+                max_height: 0.25,
+            };
+            let at = start + Duration::from_secs_f32(step as f32 / 60.0);
+            let z = sit.update(&f.rig, &f.base, Some(input), at, &ground).expect("sitting").pelvis.z;
+            assert!((z - previous).abs() < 0.002, "a snap of {:.4} at step {step}", z - previous);
+            previous = z;
+        }
+        assert!((previous - before.pelvis.z).abs() < 0.002);
+        assert_eq!(sit.solves, solves + 1, "solved again from the new place");
         assert!(region_shift(Vec3::new(-256.0, 0.0, 0.0)).is_some());
         assert!(region_shift(Vec3::new(3.0, 0.0, 0.0)).is_none(), "a teleport nearby is no crossing");
     }

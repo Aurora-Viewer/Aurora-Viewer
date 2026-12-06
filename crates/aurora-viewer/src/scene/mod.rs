@@ -1018,7 +1018,7 @@ pub struct Scene {
     pub ground_avatar_feet: bool,
     pub ground_feet_while_moving: bool,
     pub ground_feet_max_height: f32,
-    /// Ground-sit height correction (anim/ground_sit.rs), under Aurora feet.
+    /// Dynamic ground sit (anim/ground_sit.rs), with or without Aurora feet.
     pub ground_sit_height: bool,
     pub ground_sit_max_height: f32,
     /// Dynamic ground sit's experimental hand, knee and back fits.
@@ -6593,7 +6593,7 @@ impl Scene {
         self.stats.posed = work.len();
         let grounded: Vec<usize> = work
             .iter()
-            // our automatic ground hover casts from its own sit frame
+            // a ground sit without foot placement casts from its own sit frame
             .filter(|w| w.1.support_frame().is_some())
             .filter_map(|w| world.objects.index_of_uuid(&w.3))
             .collect();
@@ -6629,8 +6629,8 @@ impl Scene {
             for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
                 *m = Mat4::IDENTITY.to_cols_array_2d();
             }
-            // (the ground-sit frame serves the automatic ground hover when
-            // foot placement has none; foot placement still needs `ground`)
+            // (the ground-sit frame serves a ground sit when foot placement
+            // has no frame; foot placement still needs `ground`)
             let frame = motions.support_frame();
             let native_frame = motions.legacy_ground;
             motions.evaluate_with_support(

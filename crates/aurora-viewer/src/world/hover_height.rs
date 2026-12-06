@@ -42,6 +42,9 @@ pub const MAX_CROUCH_GLIDE: f32 = 1.0;
 /// nothing, and a crouch costs at most one write each way (other viewers
 /// write the hover only on a slider release). Drawing does not wait.
 pub const CROUCH_SETTLE: Duration = Duration::from_millis(250);
+/// An automatic ground-sit change glides this long on our own screen (the
+/// region gets the new height at once).
+const AUTO_GLIDE: Duration = Duration::from_millis(500);
 
 /// A saved glide time, in seconds: 0 (a jump) to 1.
 pub fn glide_seconds(value: f32) -> f32 {
@@ -232,6 +235,9 @@ pub struct HoverHeight {
     ground_auto: f32,
     /// The last ground-sit solve taken into `ground_auto`.
     ground_solve: Option<u64>,
+    /// Where the avatar was drawn when `ground_auto` last changed, and when:
+    /// the change glides over `AUTO_GLIDE` instead of popping.
+    auto_glide: Option<(f32, Instant)>,
     pub failed: bool,
     storage: Option<Storage>,
     loading: bool,
@@ -345,6 +351,8 @@ impl HoverHeight {
                 "automatic ground hover: solve {solve} asks {delta:+.3} m, offset {:+.3} → {next:+.3} m (limit {limit:.2})",
                 self.ground_auto
             );
+            let now = Instant::now();
+            self.auto_glide = Some((self.drawn_at(now), now));
             self.ground_auto = next;
         }
     }
@@ -359,8 +367,14 @@ impl HoverHeight {
     /// follows the pointer.
     pub fn drawn_at(&self, now: Instant) -> f32 {
         let target = self.effective();
-        let Some((from, since)) = self.glide else { return target };
-        let time = self.glide_time().as_secs_f32();
+        // a crouch glide first; otherwise an automatic ground-sit change
+        let (glide, time) = match (self.glide, self.auto_glide) {
+            (Some(glide), _) => (glide, self.glide_time()),
+            (None, Some(glide)) => (glide, AUTO_GLIDE),
+            (None, None) => return target,
+        };
+        let (from, since) = glide;
+        let time = time.as_secs_f32();
         if time <= 0.0 {
             return target;
         }
@@ -400,6 +414,13 @@ impl HoverHeight {
             // a new ground sit solves its own offset again
             self.ground_auto = 0.0;
             self.ground_solve = None;
+            self.auto_glide = None;
+        }
+        if self
+            .auto_glide
+            .is_some_and(|(_, since)| now.saturating_duration_since(since) >= AUTO_GLIDE)
+        {
+            self.auto_glide = None;
         }
         if posture != self.posture {
             let crouch = crouch_change(self.posture, posture);
@@ -570,8 +591,12 @@ mod tests {
         height.apply_ground_solve(1, -0.08, 0.25);
         assert_eq!(height.effective(), 0.1);
         height.set_ground_automatic(true);
+        let at = Instant::now();
         height.apply_ground_solve(2, -0.08, 0.25);
         assert!((height.effective() - 0.02).abs() < 1e-6);
+        // our avatar glides to it rather than popping
+        assert!(height.drawn_at(at) > 0.09, "{}", height.drawn_at(at));
+        assert!((height.drawn_at(at + AUTO_GLIDE) - 0.02).abs() < 1e-6);
         // the same solve is taken once; a later one adds to the offset
         height.apply_ground_solve(2, -0.08, 0.25);
         assert!((height.ground_auto() + 0.08).abs() < 1e-6);
