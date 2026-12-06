@@ -14496,6 +14496,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
+| `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
 | `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
@@ -15232,7 +15233,10 @@ What the inventory must show with these scenarios:
   and turned on again they start from nothing). **`AURORA_GI=0`** leaves
   the probes out whatever that setting says, to compare: the hits take
   the sky's hemisphere, and the sky's ambient reaches every place, as
-  before them. **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
+  before them. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
+  for the launch without writing the shared settings (types.rs
+  `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
+  wide soft shadows). **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
   traced indirect light's quality for the launch (types.rs
   `GI_QUALITIES`): `high` traces one pixel of each 2 x 2 and updates 2,048
   probes a frame; `medium` one of each 3 x 3 and 1,024 probes; `low` one

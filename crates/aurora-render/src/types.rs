@@ -1514,6 +1514,17 @@ impl RtTuning {
     pub fn gi_quality_from_env() -> Option<usize> {
         gi_quality_named(std::env::var("AURORA_RT_GI_QUALITY").ok()?.as_str())
     }
+
+    /// `AURORA_RT_SUN_SOFTNESS=<0 to 4>` (docs/TESTING.md): the traced
+    /// sun's softness for this launch, in place of Preferences', to see a
+    /// tester's setting without writing the shared settings.
+    pub fn sun_softness_from_env() -> Option<f32> {
+        softness_named(std::env::var("AURORA_RT_SUN_SOFTNESS").ok()?.as_str())
+    }
+}
+
+fn softness_named(value: &str) -> Option<f32> {
+    value.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn gi_quality_named(name: &str) -> Option<usize> {
@@ -2929,6 +2940,11 @@ mod tests {
         assert_eq!(super::gi_quality_named(" Medium "), Some(1));
         assert_eq!(super::gi_quality_named("low"), Some(0));
         assert_eq!(super::gi_quality_named("ultra"), None);
+        assert_eq!(super::softness_named(" 2.95 "), Some(2.95));
+        assert_eq!(super::softness_named("0"), Some(0.0));
+        assert_eq!(super::softness_named("-1"), None);
+        assert_eq!(super::softness_named("soft"), None);
+        assert_eq!(super::softness_named("NaN"), None);
     }
 
     use super::*;
