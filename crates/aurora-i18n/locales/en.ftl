@@ -1033,6 +1033,7 @@ login-accounts-first-title = Add your first account
 login-accounts-last-place = Last visited place
 login-accounts-place-after-visit = Available after your first visit
 login-news-all = All news
+login-news-read = Read the article
 login-accounts-count = { $count ->
     [0] No saved accounts
     [one] { $count } saved account
@@ -10657,10 +10658,6 @@ update-intro = A new version of Aurora is waiting for you.
 update-installed-version = You have { $version }
 update-released-installed = Released { $date } · you have { $version }
 update-release-notes = What’s new
-update-demo-notes =
-    • A more welcoming interface, in English and French.
-    • Stability and performance improvements.
-    • Verified installation with rollback if startup fails.
 update-downloading = Download in progress…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = The download is complete.
@@ -10693,6 +10690,13 @@ update-login-required = Sign-in blocked: install the required update to continue
 update-login-checking = Checking for updates before sign-in…
 update-login-test = Test installation: grid sign-in is disabled.
 update-no-notes = See the release page for what’s new.
+update-notes-breaking = Breaking changes
+update-notes-features = New features
+update-notes-fixes = Fixes
+update-notes-performance = Performance
+update-notes-maintenance = Maintenance
+update-notes-docs = Documentation
+update-notes-other = Other changes
 update-preparing = Verifying and preparing files…
 update-restart = Install and restart Aurora
 update-restarting = Preparing to restart…

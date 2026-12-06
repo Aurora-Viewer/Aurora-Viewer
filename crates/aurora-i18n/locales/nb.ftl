@@ -9898,10 +9898,6 @@ update-downloading-title = Laster ned oppdateringen
 update-ready-title = Klar til å oppdatere
 update-intro = En ny versjon av Aurora venter på deg.
 update-release-notes = Hva er nytt
-update-demo-notes =
-    • Et mer innbydende grensesnitt, på engelsk og fransk.
-    • Forbedringer av stabilitet og ytelse.
-    • Kontrollert installasjon med tilbakerulling hvis oppstarten mislykkes.
 update-downloading = Nedlasting pågår…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Nedlastingen er fullført.

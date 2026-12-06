@@ -9952,10 +9952,6 @@ update-downloading-title = Descargando la actualización
 update-ready-title = Todo listo para actualizar
 update-intro = Le espera una nueva versión de Aurora.
 update-release-notes = Novedades
-update-demo-notes =
-    • Una interfaz más fácil de usar, en inglés y francés.
-    • Mejoras de estabilidad y rendimiento.
-    • Instalación verificada con restauración de la versión anterior si el visor no arranca.
 update-downloading = Descarga en curso…
 update-transfer = { $downloaded } de { $total } MB
 update-ready = La descarga ha terminado.

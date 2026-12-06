@@ -10066,10 +10066,6 @@ update-downloading-title = Завантаження оновлення
 update-ready-title = Усе готово до оновлення
 update-intro = На вас чекає нова версія Aurora.
 update-release-notes = Що нового
-update-demo-notes =
-    • Привітніший інтерфейс англійською та французькою.
-    • Поліпшення стабільності й продуктивності.
-    • Перевірене встановлення з відкатом, якщо запуск не вдасться.
 update-downloading = Триває завантаження…
 update-transfer = { $downloaded } / { $total } МБ
 update-ready = Завантаження завершено.

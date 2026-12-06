@@ -825,67 +825,85 @@ fn news_feed(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, he
     response.clicked()
 }
 
-/// News card, `height` tall whatever the number of news (the list scrolls).
-fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, height: f32) {
-    const MARGIN: i8 = 16;
-    card(ui, p, MARGIN, false, |ui| {
-        ui.set_width(ui.available_width());
-        ui.set_height(height - 2.0 * f32::from(MARGIN));
-        widgets::section_header(ui, p, "article-filled", aurora_i18n::tr!("ui-login-news"));
-        let rest = ui.available_height();
+/// The news reader's widest, and the room it leaves around it.
+const READER_MAX_WIDTH: f32 = 680.0;
+const READER_MAX_HEIGHT: f32 = 640.0;
+const READER_MARGIN: f32 = 64.0;
+/// Under the news, in the reader's window: its frame (18 points and its
+/// line, above and below), the header and the Close button.
+const READER_CHROME: f32 = 2.0 * 19.0 + 40.0 + 48.0;
+
+/// The size of the news reader's text column on this screen: as wide and as
+/// tall as the screen leaves, at most `READER_MAX_WIDTH` by
+/// `READER_MAX_HEIGHT`.
+fn news_reader_size(ctx: &egui::Context) -> Vec2 {
+    let screen = ctx.content_rect().size();
+    Vec2::new(
+        (screen.x - READER_MARGIN).clamp(300.0, READER_MAX_WIDTH),
+        (screen.y - READER_MARGIN - READER_CHROME).clamp(160.0, READER_MAX_HEIGHT),
+    )
+}
+
+/// Every news, to read at ease (the human's request, 2026-12-06): the
+/// window "All news" opens, as wide and as tall as the screen leaves
+/// (`news_reader_size`), the date, a large title and the whole summary of
+/// each, then "Read the article" when it has a page; the list scrolls past
+/// `size.y`.
+fn news_reader(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, size: Vec2) {
+    ui.set_width(size.x);
+    widgets::section_header(ui, p, "article-filled", aurora_i18n::tr!("ui-login-news"));
+    // A scroll area is never taller than the room its `Ui` offers, and a
+    // modal offers the size it had the frame before: offered as is, the
+    // reader could never grow to its news.
+    let room = egui::Rect::from_min_size(ui.cursor().min, size);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         egui::ScrollArea::vertical()
-            .max_height(rest)
-            .min_scrolled_height(rest)
-            .auto_shrink([false, false])
+            .id_salt("login_news_reader")
+            .max_height(size.y)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = 6.0;
                 for (i, n) in info.news.iter().enumerate() {
                     if i > 0 {
-                        ui.add_space(4.0);
-                        let r = ui.available_rect_before_wrap();
-                        // lighter than in a window: the card is glass over the sky
-                        let mut line = widgets::divider_stroke(p);
-                        line.color = line.color.gamma_multiply(0.7);
-                        ui.painter().hline(r.x_range(), r.top(), line);
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
+                        widgets::divider(ui, p);
+                        ui.add_space(8.0);
                     }
-                    let has_url = !n.url.is_empty();
-                    let resp = ui
-                        .scope(|ui| {
-                            if !n.date.is_empty() {
-                                ui.label(RichText::new(&n.date).size(11.0).color(p.muted_dim));
-                            }
-                            // a title of several lines leaves the link mark its
-                            // place: it stood beyond the card, which grew wider
-                            let mark = if has_url { LINK_MARK + ui.spacing().item_spacing.x } else { 0.0 };
-                            let room = ui.available_width() - mark;
-                            ui.horizontal(|ui| {
-                                ui.scope(|ui| {
-                                    ui.set_max_width(room);
-                                    ui.add(egui::Label::new(RichText::new(&n.title).size(14.0).strong().color(p.ink)).wrap());
-                                });
-                                if has_url {
-                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(LINK_MARK), Sense::hover());
-                                    img(ui, icons, "external-link-filled", r, p.muted);
-                                }
-                            });
-                            if !n.summary.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(&n.summary).size(12.5).color(p.muted)).wrap());
-                            }
-                        })
-                        .response;
-                    if has_url {
-                        let r = ui.interact(resp.rect, ui.scope_id().with(("news", i)), Sense::click());
-                        if r.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if r.clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(&n.url));
-                        }
+                    if !n.date.is_empty() {
+                        ui.label(RichText::new(&n.date).size(12.5).color(p.muted_dim));
+                    }
+                    ui.add(egui::Label::new(RichText::new(&n.title).size(19.0).strong().color(p.ink)).wrap());
+                    if !n.summary.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(&n.summary).size(14.5).color(p.ink)).wrap());
+                    }
+                    if !n.url.is_empty() && read_link(ui, p, icons) {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&n.url));
                     }
                 }
             });
     });
+}
+
+/// "Read the article ↗" under a news of the reader. True when clicked.
+fn read_link(ui: &mut egui::Ui, p: &Palette, icons: &Icons) -> bool {
+    let label = aurora_i18n::tr!("login-news-read");
+    let font = widgets::control_font(ui, 13.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, p.violet_pale);
+    let text_width = galley.size().x;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(text_width + 5.0 + LINK_MARK, 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, label));
+    let color = if response.hovered() { p.ink } else { p.violet_pale };
+    let at = widgets::row_text_origin(ui.painter(), &galley, rect.left(), rect.center().y);
+    ui.painter().galley(at, galley, color);
+    let mark = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + text_width + 5.0 + LINK_MARK / 2.0, rect.center().y),
+        Vec2::splat(LINK_MARK),
+    );
+    img(ui, icons, "external-link-filled", mark, color);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1800,11 +1818,10 @@ mod tests {
         }
     }
 
-    /// A news with a link and a title of several lines made its card wider
-    /// than the version card above it: the link mark stood after a title
-    /// that already took the whole width.
+    /// The news reader keeps its width whatever its news (a long title, a
+    /// link), and its list stops at its height: it scrolls.
     #[test]
-    fn a_long_news_title_with_a_link_keeps_the_card_width() {
+    fn the_news_reader_keeps_its_size_whatever_its_news() {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let icons = Icons::default();
@@ -1814,25 +1831,50 @@ mod tests {
             0,
             super::super::news::NewsItem {
                 date: "2026-10-13".into(),
-                title: "A title long enough to run over several lines of the news card of the login screen".into(),
-                summary: "Text.".into(),
+                title: "A title long enough to run over several lines of the news reader of the login screen".into(),
+                summary: "Text. ".repeat(400),
                 url: "https://example.org/news".into(),
             },
         );
-        let width = |info: &LoginInfo| {
-            let mut used = 0.0;
+        let size = Vec2::new(330.0, 400.0);
+        let used = |info: &LoginInfo| {
+            let mut used = Vec2::ZERO;
             for _ in 0..2 {
                 let mut output = ctx.run_ui(Default::default(), |ui| {
-                    ui.set_width(330.0);
-                    used = ui.scope(|ui| news_panel(ui, &p, &icons, info, 400.0)).response.rect.width();
+                    used = ui.scope(|ui| news_reader(ui, &p, &icons, info, size)).response.rect.size();
                 });
                 output.textures_delta.clear();
             }
             used
         };
-        let with_link = width(&info);
+        let long = used(&info);
+        assert_eq!(long.x, size.x, "the reader keeps its width with a long title and a link");
+        assert!(
+            long.y <= size.y + 40.0,
+            "{long:?}: the list scrolls past its height (the header above it)"
+        );
         info.news = plain;
-        assert_eq!(with_link, width(&info), "the card is as wide with the link as without");
+        assert_eq!(used(&info).x, size.x, "the same width without them");
+    }
+
+    /// The reader takes the room the screen leaves, up to its largest.
+    #[test]
+    fn the_news_reader_grows_with_the_screen() {
+        let size = |w: f32, h: f32| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, h))),
+                    ..Default::default()
+                },
+                |_| {},
+            );
+            output.textures_delta.clear();
+            news_reader_size(&ctx)
+        };
+        assert_eq!(size(1920.0, 1080.0), Vec2::new(READER_MAX_WIDTH, READER_MAX_HEIGHT));
+        let small = size(800.0, 600.0);
+        assert!(small.x > 600.0 && small.y + READER_CHROME + READER_MARGIN <= 600.0, "{small:?}");
     }
 
     #[test]

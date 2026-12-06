@@ -9912,10 +9912,6 @@ update-downloading-title = Güncelleme indiriliyor
 update-ready-title = Güncelleme hazır
 update-intro = Aurora’nın yeni sürümü hazır.
 update-release-notes = Yenilikler
-update-demo-notes =
-    • Daha kullanışlı İngilizce ve Fransızca arayüz.
-    • Kararlılık ve performans iyileştirmeleri.
-    • Doğrulanan kurulum ve açılış başarısız olursa önceki sürüme dönüş.
 update-downloading = İndiriliyor…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = İndirme tamamlandı.

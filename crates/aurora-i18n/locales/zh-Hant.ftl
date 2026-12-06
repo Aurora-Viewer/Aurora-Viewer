@@ -9887,10 +9887,6 @@ update-downloading-title = 正在下載更新
 update-ready-title = 可以更新
 update-intro = Aurora 新版本已就緒。
 update-release-notes = 新功能
-update-demo-notes =
-    • 更友好的介面，支援英文與法文。
-    • 穩定性與效能改進。
-    • 經校驗的安裝，啟動失敗時自動回滾。
 update-downloading = 正在下載…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = 下載已完成。

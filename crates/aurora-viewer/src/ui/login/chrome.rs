@@ -225,12 +225,15 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
         });
     ctx.data_mut(|d| d.insert_temp(state_width_id, state.response.rect.width()));
     if form.show_info {
+        let size = super::news_reader_size(ctx);
         let response = widgets::Modal::new(Id::unique("accounts_news_dialog")).show(ctx, |ui| {
-            ui.set_width(340.0);
-            super::news_panel(ui, p, icons, info, 320.0);
-            if widgets::default_button(ui.button(aurora_i18n::tr!("common-close"))).clicked() {
-                form.show_info = false;
-            }
+            super::news_reader(ui, p, icons, info, size);
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::default_button(ui.button(aurora_i18n::tr!("common-close"))).clicked() {
+                    form.show_info = false;
+                }
+            });
         });
         if response.should_close() {
             form.show_info = false;

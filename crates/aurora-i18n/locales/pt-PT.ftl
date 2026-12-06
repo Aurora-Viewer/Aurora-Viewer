@@ -9944,10 +9944,6 @@ update-downloading-title = A transferir a atualização
 update-ready-title = Pronto para atualizar
 update-intro = Uma nova versão do Aurora está à sua espera.
 update-release-notes = Novidades
-update-demo-notes =
-    • Uma interface mais acolhedora, em inglês e francês.
-    • Melhorias de estabilidade e de desempenho.
-    • Instalação verificada, com reposição da versão anterior se o arranque falhar.
 update-downloading = Transferência em curso…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = A transferência está concluída.

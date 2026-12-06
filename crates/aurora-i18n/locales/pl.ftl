@@ -10072,10 +10072,6 @@ update-downloading-title = Pobieranie aktualizacji
 update-ready-title = Gotowe do aktualizacji
 update-intro = Czeka nowa wersja przeglądarki Aurora.
 update-release-notes = Co nowego
-update-demo-notes =
-    • Bardziej przyjazny interfejs, po angielsku i po francusku.
-    • Poprawki stabilności i wydajności.
-    • Weryfikowana instalacja z wycofaniem, jeśli uruchomienie się nie powiedzie.
 update-downloading = Pobieranie w toku…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Pobieranie zakończone.

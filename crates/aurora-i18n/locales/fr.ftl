@@ -1033,6 +1033,7 @@ login-accounts-first-title = Ajoutez votre premier compte
 login-accounts-last-place = Dernier lieu visité
 login-accounts-place-after-visit = Disponible après votre première visite
 login-news-all = Toutes les actualités
+login-news-read = Lire l’article
 login-accounts-count = { $count ->
     [0] Aucun compte enregistré
     [one] { $count } compte enregistré
@@ -10656,10 +10657,6 @@ update-intro = Une nouvelle version d’Aurora vous attend.
 update-installed-version = Vous avez la { $version }
 update-released-installed = Publiée le { $date } · vous avez la { $version }
 update-release-notes = Nouveautés
-update-demo-notes =
-    • Une interface plus agréable, en français et en anglais.
-    • Des améliorations de stabilité et de performances.
-    • Une installation vérifiée avec retour arrière en cas d’échec.
 update-downloading = Téléchargement en cours…
 update-transfer = { $downloaded } / { $total } Mo
 update-ready = Le téléchargement est terminé.
@@ -10692,6 +10689,13 @@ update-login-required = Connexion bloquée : installez la mise à jour obligatoi
 update-login-checking = Vérification des mises à jour avant la connexion…
 update-login-test = Installation de test : la connexion à une grille est désactivée.
 update-no-notes = Consultez la page de la release pour les nouveautés.
+update-notes-breaking = Changements incompatibles
+update-notes-features = Nouvelles fonctionnalités
+update-notes-fixes = Corrections
+update-notes-performance = Performances
+update-notes-maintenance = Maintenance
+update-notes-docs = Documentation
+update-notes-other = Autres changements
 update-preparing = Vérification et préparation des fichiers…
 update-restart = Installer et relancer Aurora
 update-restarting = Préparation de la relance…

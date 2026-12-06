@@ -22,6 +22,27 @@ use crate::theme::Palette;
 use egui::{Frame, Margin, Rect, RichText, Sense, Vec2};
 use std::time::Instant;
 
+mod notes;
+
+/// The notes of the demo's nightly, in the format GitHub writes (the
+/// window reads them as it reads a real release's): merged pull requests of
+/// this repository, under their real numbers.
+const DEMO_NOTES: &str = "\
+> This software is not provided or supported by Linden Lab, the makers of Second Life.
+
+<!-- Release notes generated using configuration in .github/release.yml -->
+
+## What's Changed
+### ✨ New features
+* feat(ui): separate scales for the windows and the bars by @contributor in https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5631
+* feat(ui): saved interfaces shared by the PC's accounts, with notecard import and export by @contributor in https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5624
+### 🐛 Fixes
+* fix(render): the second camera stays sharp in a large window by @contributor in https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5625
+* fix(render): no soft fade of particles near surfaces, as in Firestorm by @contributor in https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5629
+
+**Full Changelog**: https://github.com/Aurora-Viewer/Aurora-Viewer/compare/v0.7.6...v0.7.7
+";
+
 enum Phase {
     Available,
     Downloading(f32),
@@ -144,7 +165,7 @@ impl UpdateDemo {
                     match self.phase {
                         Phase::Available => {
                             if news.is_none() {
-                                notes_card(ui, p, width, aurora_i18n::tr!("update-demo-notes"));
+                                notes_card(ui, p, width, DEMO_NOTES);
                             }
                             if self.packaged {
                                 ui.label(RichText::new(aurora_i18n::tr!("update-packaged")).color(p.amber));
@@ -440,12 +461,58 @@ fn header(ui: &mut egui::Ui, p: &Palette, heading: &Heading) {
     }
 }
 
-/// The release notes, for a release with no news of its own.
+/// Text size of the notes card.
+const NOTES_SIZE: f32 = 12.5;
+
+/// The release notes, for a release with no news of its own: the Markdown
+/// GitHub writes, read by `notes::parse` (categories as headings, the pull
+/// requests' titles as a list, each with a link to its pull request), or
+/// "see the release page" when nothing is left of them.
 fn notes_card(ui: &mut egui::Ui, p: &Palette, width: f32, notes: &str) {
+    let blocks = notes::parse(notes);
     card(ui, p).show(ui, |ui| {
         ui.set_width(width - 28.0);
-        egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
-            ui.label(RichText::new(notes).size(12.5).color(p.muted));
+        egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if blocks.is_empty() {
+                ui.label(RichText::new(aurora_i18n::tr!("update-no-notes")).size(NOTES_SIZE).color(p.muted));
+            }
+            for (at, block) in blocks.iter().enumerate() {
+                match block {
+                    notes::Block::Heading(heading) => {
+                        if at > 0 {
+                            ui.add_space(4.0);
+                        }
+                        ui.label(RichText::new(heading.text()).size(NOTES_SIZE).strong().color(p.ink));
+                    }
+                    notes::Block::Item(item) => notes_item(ui, p, item),
+                    notes::Block::Text(text) => {
+                        ui.label(RichText::new(text).size(NOTES_SIZE).color(p.muted));
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// A line of the notes: a bullet, its text wrapped beside it, and the
+/// number of its pull request, a link to its page.
+fn notes_item(ui: &mut egui::Ui, p: &Palette, item: &notes::Item) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // rows as tall as the text, not as a button, from the wrapped row's
+        // creation on: the text stays on the bullet's line
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.label(RichText::new("•").size(NOTES_SIZE).color(p.muted));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.label(RichText::new(&item.text).size(NOTES_SIZE).color(p.muted));
+            if let Some((number, page)) = &item.pull {
+                let link = ui.link(RichText::new(format!("#{number}")).size(NOTES_SIZE).color(p.violet_pale));
+                if link.on_hover_text(page).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                }
+            }
         });
     });
 }
@@ -587,12 +654,7 @@ pub fn show_real(
                 match updater.state {
                     State::Offer => {
                         if own_news.is_none() {
-                            let notes = updater
-                                .release
-                                .as_ref()
-                                .map(|r| r.notes.as_str())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(aurora_i18n::tr!("update-no-notes"));
+                            let notes = updater.release.as_ref().map_or("", |r| r.notes.as_str());
                             notes_card(ui, p, width, notes);
                         }
                         // known before the click: no Update that can only fail (#4290)

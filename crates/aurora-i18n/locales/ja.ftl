@@ -1012,6 +1012,7 @@ login-accounts-first-title = 最初のアカウントを追加
 login-accounts-last-place = 最後に訪れた場所
 login-accounts-place-after-visit = 初回の訪問後に利用できます
 login-news-all = すべてのニュース
+login-news-read = 記事を読む
 login-accounts-count = { $count ->
     [0] 保存されたアカウントはありません
     [one] 保存されたアカウント{ $count }件
@@ -10540,10 +10541,6 @@ update-intro = Auroraの新しいバージョンがあります。
 update-installed-version = 現在のバージョン：{ $version }
 update-released-installed = { $date }公開・現在のバージョン：{ $version }
 update-release-notes = 新機能
-update-demo-notes =
-    • 英語とフランス語に対応した、より親しみやすいインターフェース。
-    • 安定性とパフォーマンスの向上。
-    • 起動に失敗した場合はロールバックする検証済みのインストール。
 update-downloading = ダウンロード中…
 update-transfer = { $downloaded }／{ $total }ＭＢ
 update-ready = ダウンロードが完了しました。
@@ -10576,6 +10573,13 @@ update-login-required = サインインがブロックされています：続�
 update-login-checking = サインインの前にアップデートを確認しています…
 update-login-test = テスト用のインストール：グリッドへのサインインは無効です。
 update-no-notes = 新機能についてはリリースページをご覧ください。
+update-notes-breaking = 互換性のない変更
+update-notes-features = 新機能
+update-notes-fixes = 修正
+update-notes-performance = パフォーマンス
+update-notes-maintenance = メンテナンス
+update-notes-docs = ドキュメント
+update-notes-other = その他の変更
 update-preparing = ファイルを検証して準備しています…
 update-restart = インストールしてAuroraを再起動
 update-restarting = 再起動の準備をしています…
