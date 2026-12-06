@@ -822,42 +822,47 @@ fn build_mode(
                 Command::BulkPermissions(ids.clone()),
             );
         }
-        // A folder's contents, or the chosen entries, open the window on
-        // their preview; nothing moves before Sort is pressed. Nothing in a
-        // hands-off place is offered (sorter::hands_off).
-        let (sort_enabled, sort_command) = if single && folder.is_some() {
-            (crate::world::inventory::sorter::source_allowed(inv, id), Command::AutoSort(id))
-        } else {
-            (
-                ids.iter()
-                    .all(|id| rules::relocatable(inv, *id, &prefs.protected) && !crate::world::inventory::sorter::hands_off(inv, *id)),
-                Command::SortEntries(ids.clone()),
-            )
-        };
-        c.add(
-            "auto-sort",
-            TEXT,
-            "wand",
-            if single && folder.is_some() {
-                aurora_i18n::tr!("inventory-sorter-menu")
+        // Auto-sort lives in the inventory's own windows: a list another
+        // window hosts (the Marketplace listings, the texture and material
+        // picker, which closes with its picker) never runs one.
+        if !super::hosted_panel(st.ui_id) || all {
+            // A folder's contents, or the chosen entries, open the window on
+            // their preview; nothing moves before Sort is pressed. Nothing in a
+            // hands-off place is offered (sorter::hands_off).
+            let (sort_enabled, sort_command) = if single && folder.is_some() {
+                (crate::world::inventory::sorter::source_allowed(inv, id), Command::AutoSort(id))
             } else {
-                aurora_i18n::tr!("inventory-sorter-menu-entries")
-            },
-            ready && !trash && sort_enabled,
-            sort_command,
-        );
-        // Auto-sort's creator hint: everything this entry's creator made
-        // goes to one store folder, whatever its name says. Only the
-        // creator's id (public, as in Properties) is kept.
-        if single {
+                (
+                    ids.iter()
+                        .all(|id| rules::relocatable(inv, *id, &prefs.protected) && !crate::world::inventory::sorter::hands_off(inv, *id)),
+                    Command::SortEntries(ids.clone()),
+                )
+            };
             c.add(
-                "auto-sort-creator",
+                "auto-sort",
                 TEXT,
-                "user-filled",
-                aurora_i18n::tr!("inventory-sorter-menu-creator"),
-                ready && !trash && crate::world::inventory::sorter::creator_of(inv, id).is_some(),
-                Command::CreatorHint(id),
+                "wand",
+                if single && folder.is_some() {
+                    aurora_i18n::tr!("inventory-sorter-menu")
+                } else {
+                    aurora_i18n::tr!("inventory-sorter-menu-entries")
+                },
+                ready && !trash && sort_enabled,
+                sort_command,
             );
+            // Auto-sort's creator hint: everything this entry's creator made
+            // goes to one store folder, whatever its name says. Only the
+            // creator's id (public, as in Properties) is kept.
+            if single {
+                c.add(
+                    "auto-sort-creator",
+                    TEXT,
+                    "user-filled",
+                    aurora_i18n::tr!("inventory-sorter-menu-creator"),
+                    ready && !trash && crate::world::inventory::sorter::creator_of(inv, id).is_some(),
+                    Command::CreatorHint(id),
+                );
+            }
         }
         c.add(
             "rename",

@@ -118,6 +118,18 @@ fn auto_sort_is_offered_on_one_folder_of_the_agent_and_one_item_sorts_alone() {
     );
     let library = inv.lib_root.as_u128();
     assert_eq!(offered(library, &inv), Some(false));
+    // the texture picker's and the Marketplace listings' lists never offer
+    // it: their window, and a run with it, goes when its host closes
+    for host in [super::super::picker_menu::PICKER, super::super::listings::PANEL] {
+        let hosted = InventoryUi {
+            ui_id: host,
+            ..Default::default()
+        };
+        for id in [8000, 8100] {
+            let catalog = super::super::context_catalog::build(&inv, Uuid::from_u128(id), &hosted, &prefs, &facts);
+            assert!(catalog.entries.iter().all(|e| !e.id.starts_with("auto-sort")), "{host} {id}");
+        }
+    }
 }
 
 /// A move of an item 9000 + `n` out of folder 1 into the sort folder.
