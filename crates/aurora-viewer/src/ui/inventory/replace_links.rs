@@ -321,7 +321,12 @@ pub(super) fn show(
         // field while it is ticked; here it sits above, so that it does not
         // move when the target, the filter and the list go.
         let mut delete_only = picker.delete_only;
-        let toggle = checkbox(ui, p, &mut delete_only, aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-only"));
+        let toggle = checkbox(
+            ui,
+            p,
+            &mut delete_only,
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-only"),
+        );
         #[cfg(test)]
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_delete_only", st.ui_id)), toggle.rect));
         if toggle.changed() {
