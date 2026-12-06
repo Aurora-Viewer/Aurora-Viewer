@@ -582,7 +582,12 @@ impl HttpPeriod {
 
     /// Whether this sample has anything to show in the by-kind table.
     pub fn has_activity(&self) -> bool {
-        self.started != 0 || self.done != 0 || self.bytes != 0 || self.in_flight != 0 || self.failed.iter().any(|&n| n != 0)
+        self.started != 0
+            || self.done != 0
+            || self.bytes != 0
+            || self.in_flight != 0
+            || self.failed.iter().any(|&n| n != 0)
+            || self.latency.count() != 0
     }
 }
 
@@ -827,6 +832,19 @@ mod tests {
         assert!(!period.has_activity());
         period.failed[0] = 1;
         assert!(period.has_activity());
+        assert_eq!(period.received_kbps(1.0), 0.0);
+    }
+
+    #[test]
+    fn an_http_latency_without_counters_still_has_activity() {
+        let latency = Hist::new();
+        latency.add(Duration::from_millis(50));
+        let period = HttpPeriod {
+            latency: latency.take(),
+            ..HttpPeriod::default()
+        };
+        assert!(period.has_activity());
+        assert!(period.latency.percentile(50.0) > 0.0);
         assert_eq!(period.received_kbps(1.0), 0.0);
     }
 

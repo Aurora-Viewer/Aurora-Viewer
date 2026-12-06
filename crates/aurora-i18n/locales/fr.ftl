@@ -10445,11 +10445,23 @@ monitor-palettes-sent = Palettes de squelettes écrites
 monitor-cull-sent = Tables de culling écrites
 monitor-journal = Journal du thread de rendu
 monitor-per-frame = { $value } par image
-monitor-network-circuits = { $circuits } circuits UDP
+monitor-network-circuits = { $circuits ->
+    [one] { $circuits } circuit UDP
+   *[other] { $circuits } circuits UDP
+    }
 monitor-network-scope = Le débit entrant inclut l’UDP des simulateurs et les corps des réponses HTTP mesurées à la fin des requêtes. Le débit sortant mesure l’UDP des simulateurs.
-monitor-asset-queue = { $count } téléchargements de ressources en attente
+monitor-asset-queue = { $count ->
+    [one] { $count } téléchargement de ressources en attente
+   *[other] { $count } téléchargements de ressources en attente
+    }
 monitor-asset-downloads = Ressources téléchargées
-monitor-network-sub = { $circuits } circuits UDP · { $active } requêtes HTTP actives
+monitor-network-sub = { $circuits ->
+    [one] { $circuits } circuit UDP
+   *[other] { $circuits } circuits UDP
+    } · { $active ->
+    [one] { $active } requête HTTP active
+   *[other] { $active } requêtes HTTP actives
+    }
 monitor-incoming-value = Entrant { $value }
 monitor-outgoing-value = Sortant { $value }
 monitor-scale-minute = échelle { $scale } · 60 s
