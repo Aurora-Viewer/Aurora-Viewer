@@ -1024,6 +1024,15 @@ pub struct Scene {
     pub(crate) ground_feet_own_moving: bool,
     /// Avatar rendering complexity by avatar id (complexity.rs).
     pub avatar_complexity: HashMap<Uuid, u32>,
+    /// While an avatar part's new morph is being built, the part keeps the
+    /// morph it had (on) instead of showing the unmorphed body for the
+    /// frames in between (off: the former behaviour, kept for the Shape
+    /// Studio's flicker measurement, `AURORA_DEMO_SHAPE_STUDIO=drag-old`).
+    pub keep_morphs_while_building: bool,
+    /// Avatar parts drawn unmorphed because their morph was still being
+    /// built, and parts that kept their former morph meanwhile (counters
+    /// the Shape Studio's drag demo logs).
+    pub morph_fallbacks: (u64, u64),
     /// Avatars over RenderAvatarMaxComplexity: grey silhouettes, no attachments.
     pub too_complex: std::collections::HashSet<usize>,
     parcel_visibility_version: u64,
@@ -1956,6 +1965,8 @@ impl Scene {
             ground_feet_native_stand: false,
             ground_feet_own_moving: false,
             avatar_complexity: HashMap::new(),
+            keep_morphs_while_building: true,
+            morph_fallbacks: (0, 0),
             too_complex: Default::default(),
             parcel_visibility_version: 0,
             photo_isolation_version: 0,
@@ -5177,8 +5188,25 @@ impl Scene {
                     if self.geom_ready(&morphed).is_some() {
                         key = morphed;
                     } else {
-                        // drawn as its file has it until the morph is built
                         g.morph_pending |= !self.geom_failed(&morphed);
+                        // until the new morph is built the part keeps the
+                        // one it had: drawn as its file has it (the
+                        // unmorphed body), a shape that changes every
+                        // frame (a slider dragged) flashes
+                        let previous = held
+                            .iter()
+                            .copied()
+                            .filter(|k| matches!(k, GeomKey::AvatarMorph { part, .. } if *part == pi as u8))
+                            .find(|k| self.geom_ready(k).is_some())
+                            .filter(|_| self.keep_morphs_while_building);
+                        if let Some(previous) = previous {
+                            self.geom_ref(previous);
+                            g.morph_geoms.push(previous);
+                            key = previous;
+                            self.morph_fallbacks.1 += 1;
+                        } else {
+                            self.morph_fallbacks.0 += 1;
+                        }
                     }
                 }
                 let Some(geom) = self.geom_ready(&key) else {

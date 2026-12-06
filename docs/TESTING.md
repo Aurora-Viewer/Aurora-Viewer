@@ -7639,14 +7639,15 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_FEED=<url>` | Profile "Feed" tab on this page |
 | `AURORA_DEMO_APPEARANCE=<mode>` | Appearance window and outfits |
 | `AURORA_DEMO_WEARABLE_FAVORITES=1\|evening\|recent\|custom\|create\|import\|import-done` | Favorite Wearables window on the Appearance demo's favorites |
-| `AURORA_DEMO_AVATAR_STUDIO=1|white|reveal|cycle|pedestal|t-pose|a-pose|grounding|hover-height|hover-menu|environment|pose-cycle|pose-menu|lighting-menu|animation-editor|animation-editor-hover|animation-jump` | Studio backdrop, transitions, grounded poses, display hover height, lighting, menu previews and the native animation editor |
+| `AURORA_DEMO_AVATAR_STUDIO=1|white|reveal|cycle|pedestal|t-pose|a-pose|grounding|hover-height|hover-menu|environment|pose-cycle|pose-menu|lighting-menu|backdrop-white|backdrop-green|backdrop-beach|backdrop-menu|view-side|view-menu|animation-editor|animation-editor-hover|animation-jump` | Studio backdrop, transitions, grounded poses, display hover height, lighting, backdrops and views, menu previews and the native animation editor |
 | `AURORA_DEMO_OUTFITS=<count>[,closed][,scroll][,locate][,newest][,oldest][,favorites][,images]` | A large wardrobe in the Appearance demo: generated outfits, the window closed, scrolled or located on the current outfit, sorted by date, favorites or images |
 | `AURORA_DEMO_APPEARANCE_SIZE=<width>,<height>` | Size of the Appearance window in the Appearance demo |
 | `AURORA_DEMO_OUTFIT_RESTORE=warm\|cold` | The outfit's attachments restored at login against a region that puts part of it back by itself |
 | `AURORA_DEMO_AVATAR_CACHE=1` | Avatars drawn from the cache until the region sends them: Violet Wolf's look and worn objects; ours with `AURORA_DEMO_OUTFIT_RESTORE` |
 | `AURORA_DEMO_WORN_COMPLETE=1\|<n>` | An avatar missing three listed objects, which come once everything is asked for |
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
-| `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor and permission scenarios |
+| `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
+| `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|turn-left\|locked\|zoom-out\|draft\|drafts-menu\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12560,6 +12561,13 @@ of `other` keep bouncing. Save stores the asset and applies it as the
 appearance, as a simulator bake would.
 
 **Avatar Studio.** `AURORA_DEMO_AVATAR_STUDIO=1` opens the studio at frame 640.
+`backdrop-white`, `backdrop-green` and `backdrop-beach` choose that backdrop
+(the Background menu: the aurora by default, plain white or chroma-key green
+for product photos, a sunny sea); `backdrop-menu` and `view-menu` open those
+menus at frame 800; `view-side` turns the camera to the avatar's left side
+(the View menu, which also remembers three cameras for before and after
+pictures). The backdrop and the View slots last until the viewer quits; they
+are not settings.
 Shared seating: on the grid, sit on furniture before entering Studio. Its whole
 linkset and other avatars seated on its root or child prims should appear,
 including their body attachments. Other furniture, standing bystanders and
@@ -12745,6 +12753,47 @@ scene before and after leaving, including SMAA and MSAA. Human grid checks:
 a worn mesh body/head, rigid and flexible attachments, creator HUD clicks,
 shape edits and outfit changes. The stage is local; no teleport, rezzed object,
 agent relocation or inspection-driven heading change should occur.
+
+**`AURORA_DEMO_SHAPE_STUDIO=<mode>`** opens the Shape Studio, the Aurora style
+of the shape editor (Preferences › Aurora › Shape editor; `AURORA_DEMO_SHAPE`
+alone keeps the Legacy window its scenarios were written for), on the same
+synthetic worn shape. `body` (the default) shows the Body category with the
+height ruler in m and ft/in; `nose`, `torso`, `head` and `legs` pick
+that category (`hips`: Legs with Butt Size and Hip Width), move two of its sliders (one undo step), and hold the pin and
+the glow on the first one, as MCD Next's appearance demo does; `compare`
+makes the nose edits and holds "Hold to compare" (the avatar shows the saved
+shape, the header still counts the changes); `search` searches "lips";
+`face` picks Face on the camera pill; `plain` turns Background off (no dimming,
+no blur); `turn` turns the camera 120° around the avatar; `locked` turns it
+60° on Body, presses the camera lock (top centre) and picks Head: the camera
+must stay on the turned whole body. Every mode shows the AO
+pose (the avatar's own animations; the Studio sends no customise
+animation), the eyes and eyelids left to the head; `pose-standard`, `pose-a` and `pose-t`
+pick MCD Next's calm stand with a breath, the A pose or the T pose on the
+pose bar for this run (drawn on this viewer only), and the log says
+`shape studio pose: …`. `turn-left` sets the turn slider (over the action bar) a quarter to the left: the avatar faces its left (the camera stays unlocked: only its button locks it). With `AURORA_DEMO_HUDS=1` the worn HUDs are hidden while the Studio is open (its HUDs switch off, World › Show HUDs left on); `huds` turns the switch on and draws them. `zoom-out` picks Head and zooms out as far as the wheel goes (the whole body); `draft` keeps a local draft of the shape from an hour ago and the Studio offers to continue it (the demo's drafts stay in memory); `drafts-menu` keeps two drafts, the older renamed "Beach look", and opens the Drafts menu (rename and delete on each row, the date greyed at its end). `drag` sweeps Body Fat
+and Height from 2 s to 8 s as a hand drags them (a new value every frame, one
+undo step at the end) and logs once a second
+`shape studio drag: … shape changes=… parts drawn unmorphed=… parts kept=…
+camera max step=… cm longest frame=… ms`: "parts drawn unmorphed" must stay 0
+while dragging (each was a flash of the unmorphed body); `drag-old` measures
+the same with the former behaviour (a part drawn unmorphed until its new morph
+is built). The permission
+modes of `AURORA_DEMO_SHAPE` work here too (`readonly`: no slider, no undo, no
+Save; `male`, `dirty`, `save-as`). What to check: the camera glides to each
+category without overshoot and keeps the avatar in the middle of the free area
+right of the panel; Auto / Face / Upper / Full on the pill, a drag in the 3D view
+turns, the wheel zooms; the world is dimmed with a soft avatar-shaped cut-out
+and blurred by the depth of field (a zone of half a metre around the avatar
+stays sharp); picking a category or grabbing a slider makes its region glow;
+hovering a row shows the pin with name, value and end label; the yellow mark
+shows the saved value, a double click goes back to it, the wheel moves a slider
+by one; B held compares, Ctrl+Z / Ctrl+Y undo and redo; Revert and Reset
+category are undo steps; Done (or Escape, asking first about unsaved changes)
+glides the camera back. Hints, Import / Export XML and Save As are the shape
+editor's own and follow the same rights. The log says
+`shape studio demo: <mode>, category <name>`. Captures from frame 700
+(`AURORA_CAPTURE_FRAMES=700`) are past the loading fade and the glide.
 
 **`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose`**
 opens the editor with a synthetic worn shape, without reading a real inventory or

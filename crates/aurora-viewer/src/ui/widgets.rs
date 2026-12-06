@@ -2737,8 +2737,11 @@ pub(crate) const OUTSIDE_SIZE: &str = "outside_size";
 const TEAROFF_RETURN_POS: &str = "tearoff_return_pos";
 /// The windows that never leave the viewer's. The Dev Toolbox: its tools
 /// read the world under the pointer of the viewer's window and draw over
-/// it.
-const STAYS_INSIDE: &[&str] = &[super::dev_toolbox::WINDOW];
+/// it. The Shape Studio's panel: it belongs to the Studio's view (its
+/// camera frames the avatar beside it), and torn off by a title-bar drag
+/// it went to a window of its own the author could not find again (grid
+/// test, 2026-12-04); a wish kept from before is ignored, so it comes back.
+const STAYS_INSIDE: &[&str] = &[super::dev_toolbox::WINDOW, super::shape_studio::PANEL_ID];
 
 /// The window `id` is drawn in its window outside the viewer's.
 pub(crate) fn floater_outside(ctx: &egui::Context, window_id: egui::Id) -> bool {
@@ -4358,6 +4361,12 @@ pub fn sort_by_name_toggle(ui: &mut egui::Ui, p: &Palette, by_name: &mut bool, t
 /// Flat icon toggle with a larger glyph and hit target, in logical points.
 pub fn icon_toggle_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, on: bool, side: f32) -> bool {
     sized_icon_button(ui, p, icon, tip, true, on, side)
+}
+
+/// `icon_button` with a larger glyph and hit target, greyed out when not
+/// `enabled` (undo / redo with nothing to undo).
+pub fn icon_button_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, side: f32) -> bool {
+    sized_icon_button(ui, p, icon, tip, enabled, false, side)
 }
 
 fn small_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, on: bool) -> bool {

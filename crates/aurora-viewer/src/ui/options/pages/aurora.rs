@@ -55,6 +55,7 @@ pub fn set_all(s: &mut Settings, look: Look) {
     s.classic_region_estate = !aurora;
     s.classic_inventory = !aurora;
     s.classic_outfit_gallery = !aurora;
+    s.classic_shape_editor = !aurora;
     s.build.legacy_window = !aurora;
     s.classic_places = !aurora;
     s.destinations_style = if aurora {
@@ -328,6 +329,14 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 tr!("ui-options-aurora-outfit-gallery-aurora"),
                 tr!("ui-options-aurora-outfit-gallery-classic"),
                 &field!(classic_outfit_gallery),
+            );
+            look(
+                cx,
+                tr!("ui-options-aurora-shape-editor"),
+                tr!("ui-options-aurora-shape-editor-help"),
+                tr!("ui-options-aurora-shape-editor-aurora"),
+                classic,
+                &field!(classic_shape_editor),
             );
             look(
                 cx,
@@ -634,6 +643,7 @@ mod tests {
         assert!(s.classic_region_estate);
         assert!(s.classic_inventory, "the Legacy Viewer's single inventory tree");
         assert!(s.classic_outfit_gallery, "the Legacy Viewer's small outfit tiles");
+        assert!(s.classic_shape_editor, "the Legacy Viewer's shape editor window");
         assert!(s.build.legacy_window, "the Legacy Viewer's build tools and tabs");
         assert!(s.classic_places, "Places opens the Legacy Viewer's three tabs");
         assert_eq!(s.destinations_style, DestinationsStyle::Legacy, "the guide's web page");
@@ -683,6 +693,10 @@ mod tests {
         assert!(
             !s.classic_outfit_gallery && !fresh.classic_outfit_gallery,
             "the showcase is the default"
+        );
+        assert!(
+            !s.classic_shape_editor && !fresh.classic_shape_editor,
+            "the Shape Studio is the default"
         );
         assert!(!s.build.legacy_window && !fresh.build.legacy_window);
         assert!(!s.classic_pay_window && !fresh.classic_pay_window);

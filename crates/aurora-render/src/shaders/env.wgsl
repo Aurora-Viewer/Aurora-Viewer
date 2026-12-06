@@ -482,7 +482,9 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let d = normalize(dir);
     if (frame.studio_aurora[0].w > 0.0) {
         let c = studio_sky_color(d);
-        return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z);
+        // stars over the aurora only
+        let stars = select(0.0, 1.0, frame.studio_aurora[0].w < 1.5);
+        return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z) * stars;
     }
     let a = atmos_eval(d, false);
     // skyF.glsl: added to the haze color before its x 2, under the clouds
