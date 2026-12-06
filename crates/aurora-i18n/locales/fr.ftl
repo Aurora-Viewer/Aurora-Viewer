@@ -6807,6 +6807,7 @@ ui-options-gifs-rating-hint = Le niveau de filtrage des GIF montrés par GIPHY e
 ui-options-gifs-rating-strict = Strict
 ui-options-gifs-rating-moderate = Modéré
 ui-options-gifs-rating-relaxed = Souple
+ui-options-gifs-rating-capped = Le classement de contenu de votre compte plafonne le filtre des GIF à « { $cap } ».
 ui-options-gifs-key = Clé { $service }
 ui-options-gifs-key-placeholder = Clé d’API
 build-ui-floaters-preview = Prévisualiser
