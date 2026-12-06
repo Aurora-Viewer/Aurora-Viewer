@@ -496,8 +496,9 @@ impl View {
         }
     }
 
-    /// Remember a live line of ours appended since the last sync. On a real
-    /// frame, with no menu holding the conversation, follow the end again
+    /// Follow a live line of ours found before syncing, unless an explicit
+    /// return to a still-visible reading position will be applied this frame.
+    /// With no menu holding the conversation, otherwise follow the end again
     /// (#5590), as Firestorm does at the end of
     /// `FSChatHistory::appendMessage` (indra/newview/fschathistory.cpp):
     /// "automatically scroll to end when receiving chat from myself"
@@ -505,19 +506,16 @@ impl View {
     /// notice, and a line read from a log leave the reader where they
     /// scrolled. True when this frame should put the scroll offset back on
     /// the end.
-    pub(super) fn note_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock, apply: bool) -> bool {
-        self.observe_own_send(lines, clock);
-        if !apply || self.paused.is_some() {
+    pub(super) fn follow_own_send(&mut self, apply: bool) -> bool {
+        if !apply || self.paused.is_some() || !std::mem::take(&mut self.own_send) {
             return false;
         }
-        if self.own_send {
-            self.own_send = false;
-            self.remember_reading_position();
-            self.resume_following = true;
-            true
-        } else {
-            false
+        if self.return_to_reading && self.reading_position.is_some() {
+            return false;
         }
+        self.remember_reading_position();
+        self.resume_following = true;
+        true
     }
 
     pub(super) fn remember_reading_position(&mut self) {
@@ -543,7 +541,8 @@ impl View {
         self.rows.binary_search_by_key(&seq, |r| first + r.line as u64).ok()
     }
 
-    fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
+    /// Observe appended lines before `sync` advances the transcript clock.
+    pub(super) fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
         // A new list, or a view that has not synced yet: the lines already
         // there are not a send.
         if self.token == 0 || self.token != clock.token {

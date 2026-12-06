@@ -3256,6 +3256,20 @@ fn sending_our_own_line_returns_to_the_end() {
             .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "sent at the end"));
         let texts = h.settle();
         assert!(has(&texts, back), "{style:?}: sending again at the end keeps the return button");
+
+        // A live send reaches the transcript on the same frame as the queued
+        // return. Once all frames have settled, the reader stays on the old row.
+        h.click(painted(&texts, back).rect.center());
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "delayed own line"));
+        let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
+        assert!(!has(&texts, "delayed own line"), "{style:?}: the return wins over the live send");
+        let positions = h.st.views[&Some(JANE)].visible_positions();
+        let after = positions.iter().find(|(id, _)| *id == seq).map(|(_, y)| *y);
+        assert!(
+            after.is_some_and(|y| (y - before).abs() <= 1.0),
+            "{style:?}: row {seq} was at {before}; after returning during a send: {after:?}"
+        );
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
 }

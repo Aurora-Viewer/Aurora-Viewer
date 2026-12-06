@@ -3713,7 +3713,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             let Some(lines) = lines else {
                 return;
             };
-            follow_own = view.note_own_send(lines, clock, !ui.is_sizing_pass());
+            view.observe_own_send(lines, clock);
             let width = (ui.available_width() * 2.0).round() / 2.0;
             let clearing_filter = view.is_filtered() && filter.is_empty();
             view.set_group_emotes(st.group_emotes);
@@ -3736,6 +3736,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 },
                 width,
             );
+            follow_own = view.follow_own_send(!ui.is_sizing_pass());
             if changed && let Some(f) = search.find.as_mut() {
                 f.hits_changed(view);
             }
