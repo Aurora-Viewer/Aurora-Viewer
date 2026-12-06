@@ -525,7 +525,12 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
             mapped_at_creation: false,
         })
     });
+    // (the layers' two images, then the rows of the see-through rigged
+    // layers' places, as the indirect light's pass lays them out)
+    let rows = crate::rt_shadows::FIBER_ROWS;
     let texture = texels.map(|pixels| {
+        let mut pixels = pixels.to_vec();
+        pixels.resize(pixels.len() + (2 * 4 * rows) as usize, 0);
         device
             .create_texture_with_data(
                 &queue,
@@ -533,7 +538,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                     label: Some("sky at two receiver depths"),
                     size: wgpu::Extent3d {
                         width: 2,
-                        height: 4,
+                        height: 4 + rows,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -544,7 +549,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                     view_formats: &[],
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
-                pixels,
+                &pixels,
             )
             .create_view(&Default::default())
     });
@@ -590,7 +595,7 @@ fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
     let source = String::from(
         "@group(0) @binding(2) var gi_open_tex:texture_2d<f32>;\nvar<private> layer_bounce:vec3<f32>;\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p;}\n",
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
-        + &shader_function(&common, "sky_at_layer", &[])
+        + &shader_function(&common, "sky_at_layer", &["FIBER_ROWS"])
         + "fn rule(v:vec4<f32>)->f32 {let sky=sky_at_layer(v.xy,v.z); if (v.w==2.0){return layer_bounce.r;} return select(sky.x,sky.y,v.w>0.0);}";
     // Two foreground samples, one bright background sample and an empty pixel.
     let pixels = [
