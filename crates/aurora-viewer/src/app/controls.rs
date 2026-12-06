@@ -136,10 +136,6 @@ impl App {
             }
             ControlAction::Preset(preset) => self.switch_camera_view(preset),
             ControlAction::ResetOrbit => self.reset_camera_view(),
-            ControlAction::ResetCamera => {
-                self.reset_camera_all();
-                self.settings.save();
-            }
             ControlAction::RollBy(delta) => {
                 if self.in_world() && !self.camera.mouselook() && self.camera.free().is_none() && self.camera.flycam.is_none() {
                     self.camera.roll += delta;
