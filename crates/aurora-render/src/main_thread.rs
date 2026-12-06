@@ -1292,37 +1292,6 @@ impl Renderer {
         self.stalled.then(|| owner.held_for()).flatten()
     }
 
-    /// [`Renderer::stalled_for`] less the render thread's setup during the
-    /// hold (`setup_work.rs`: NGX's start after a driver update held a frame
-    /// 13 s on a card that answered), once that is still past
-    /// [`STALL_AFTER`]: what the stall notice counts. The frames still wait
-    /// the whole hold, and the crash records count it all (closed during a
-    /// setup that hangs, the next start offers the safe graphics), naming
-    /// the setup ([`Renderer::stall_setup`]).
-    pub fn stalled_outside_setup(&self) -> Option<Duration> {
-        let Host::Thread { owner, .. } = &self.host else {
-            return None;
-        };
-        self.stalled
-            .then(|| owner.held_outside_setup())
-            .flatten()
-            .filter(|held| *held >= STALL_AFTER)
-    }
-
-    /// The setup inside the frame held now ([`Renderer::stalled_for`]):
-    /// how long (up to `SETUP_CAP`), and the setup running now if one is,
-    /// for the crash records. `None` without a stall or without setup in it.
-    pub fn stall_setup(&self) -> Option<(Duration, Option<&'static str>)> {
-        let Host::Thread { owner, .. } = &self.host else {
-            return None;
-        };
-        if !self.stalled {
-            return None;
-        }
-        let (_, setup) = owner.held_and_setup()?;
-        (!setup.is_zero()).then(|| (setup, owner.setup_running().map(|(what, _)| what)))
-    }
-
     /// Before a frame is built: wait for the render thread to be free, at
     /// most [`STALL_AFTER`] (then [`STALL_POLL`] while it stays stuck).
     /// False when it is still held: the stores keep their writes for the
@@ -1343,15 +1312,10 @@ impl Renderer {
             }
             Ok(false) => {
                 if !std::mem::replace(&mut self.stalled, true) {
-                    let held = owner.held_for().unwrap_or(STALL_AFTER);
-                    match owner.setup_running() {
-                        Some((what, running)) => log::warn!(
-                            "the render thread has held a frame for {held:?}, {running:?} of it in {what}: frames wait, the window keeps answering"
-                        ),
-                        None => {
-                            log::warn!("the graphics card has not finished a frame for {held:?}: frames wait, the window keeps answering")
-                        }
-                    }
+                    log::warn!(
+                        "the graphics card has not finished a frame for {:?}: frames wait, the window keeps answering",
+                        owner.held_for().unwrap_or(STALL_AFTER)
+                    );
                 }
                 false
             }
@@ -1899,11 +1863,6 @@ impl Renderer {
         // faces ask for are built by the one that draws it, and are not
         // asked for again while they stand.
         let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
-        // and on the frames that draw the sun shadows: not those of the
-        // loading screen, nor while Shadows is off, which the render thread
-        // would not trace. What changes meanwhile is still followed, and
-        // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -1913,11 +1872,6 @@ impl Renderer {
                 self.rt_poses = Default::default();
             }
             self.rt_written.clear();
-        }
-        if rt_on && !rt_gather {
-            self.rt_rebased = rt_shifted;
-            // (the palettes' writes, kept as few ranges)
-            crate::rt_shadows::merge(&mut self.rt_written);
         }
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
@@ -1954,7 +1908,7 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
-            rt: rt_gather.then(|| {
+            rt: rt_on.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
                 crate::rt_shadows::gather(
                     &mut self.records,

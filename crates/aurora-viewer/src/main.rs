@@ -127,11 +127,7 @@ mod report_abuse;
 mod save_retry;
 mod saves;
 mod scene;
-#[cfg(any(target_os = "linux", test))]
-mod screen_power;
 mod screen_rate;
-#[cfg(target_os = "linux")]
-mod session_lock;
 mod settings;
 mod shape_editor;
 mod slapp;
@@ -152,16 +148,12 @@ mod ui_sound;
 mod uninstall;
 mod updater;
 mod url_scheme;
-mod vehicle_hud;
 mod voice;
-#[cfg(target_os = "linux")]
-mod wayland_queue;
 mod wearable_editor;
 mod weather;
 #[cfg(any(windows, test))]
 mod wide_chars;
 mod window_display;
-mod window_hidden;
 mod window_hold;
 mod window_show;
 mod world;

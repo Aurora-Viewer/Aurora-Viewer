@@ -785,16 +785,12 @@ mod tests {
         assert!(!t.contains("region"));
         // mesh and animation ids follow the asset id rule: mesh 9 is held
         // with full permissions, the other assets are not
-        let mut inv = Inventory {
-            owner: Uuid::from_u128(98),
-            ..Default::default()
-        };
+        let mut inv = Inventory::default();
         inv.items.insert(
             Uuid::from_u128(99),
             aurora_net::inventory::InvItem {
                 id: Uuid::from_u128(99),
                 asset_id: Uuid::from_u128(9),
-                owner: inv.owner,
                 owner_mask: crate::world::inventory::actions::FULL,
                 ..Default::default()
             },

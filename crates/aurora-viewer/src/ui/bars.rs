@@ -74,8 +74,6 @@ pub enum AdminAction {
 
 #[derive(Default)]
 pub enum BarAction {
-    /// The wolf menu's Vehicles entry (`ui::vehicle_hud::submenu`).
-    VehicleHud(crate::vehicle_hud::Action),
     ToggleAddressBar,
     VrView(crate::camera::VrView),
     IkEdit,
@@ -366,8 +364,6 @@ pub struct StatusInfo<'a> {
     pub status: crate::world::status::StatusModes,
     /// ShowBanLines mode (World › Ban lines).
     pub ban_lines: u8,
-    /// The vehicle instruments' choices (wolf menu › Vehicles).
-    pub vehicle_hud: crate::vehicle_hud::Prefs,
     /// Abilities of the current parcel (right end of the location field).
     pub parcel_icons: Vec<super::parcel_icons::ParcelIcon>,
     /// A local environment is shown (selector, preset, personal lighting).
@@ -1822,9 +1818,6 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
         }
     });
-    if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
-        *action = BarAction::VehicleHud(chosen);
-    }
     menu::command(ui, p, "common-build").submenu("box", aurora_i18n::tr!("common-build"), true, |ui| {
         build_menu(
             ui,

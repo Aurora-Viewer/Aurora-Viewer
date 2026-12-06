@@ -1134,21 +1134,7 @@ struct Material {
     // the face's normal without its normal map, which offsets the shadow
     // lookup (shadow_normal)
     geo_n: vec3<f32>,
-    // the material's roughness without what the specular anti-aliasing
-    // adds to it: the G-buffer's (`shade_material`)
-    own_roughness: f32,
 };
-
-// The roughness a material's reflection of its surroundings is shaded with:
-// the one the lights' highlights take, widened by the specular
-// anti-aliasing, or the material's own where the traced reflections take
-// that reflection's place. They work it out again from the G-buffer, which
-// holds the material's own (`shade_material`), to take it out of the lit
-// colour: shaded with another roughness, part of the probes' reflection
-// stayed under the traced one, or more than it left with it.
-fn env_roughness(m: Material) -> f32 {
-    return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));
-}
 
 // The normal that moves a fragment's shadow lookup off its surface. The
 // Legacy Viewer moves it towards the light (sampleDirectionalShadow,
@@ -1225,7 +1211,6 @@ fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
     let cover = smoothstep(patches * 0.8, patches * 0.8 + 0.3, in.snow * up * 1.25);
     m.color = vec4<f32>(mix(m.color.rgb, vec3<f32>(0.86, 0.88, 0.9), cover), m.color.a);
     m.roughness = mix(m.roughness, 0.85, cover);
-    m.own_roughness = mix(m.own_roughness, 0.85, cover);
     m.metallic *= 1.0 - cover;
     m.legacy_spec *= 1.0 - cover;
     m.legacy_env *= 1.0 - cover;
@@ -1309,7 +1294,6 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
-    m.own_roughness = m.roughness;
     if ((frame.light_mode.z & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
@@ -1926,15 +1910,6 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
             if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
                 layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
-                // A layer that lies on the solid surface of its pixel (a
-                // shell of fur, a layer of clothing) sees what that surface
-                // sees, as its own rays say. The probes' answer for the
-                // layer, metres apart, differs from it in a niche or under
-                // a roof, and the layer's fading patches showed on the skin.
-                let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
-                if (lies > 0.0) {
-                    layer_sky = mix(layer_sky, solid_sky(in.clip.xy), lies);
-                }
             }
         }
     }
@@ -1981,7 +1956,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
+            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
@@ -2011,7 +1986,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = (rec.flags.x & FLAG_PBR) == 0u;
-        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
+        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
@@ -2067,14 +2042,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         }
     }
     s.n = m.n;
-    // The G-buffer keeps the material's own roughness: the reflections
-    // choose their rays by it (ssr.wgsl, rt_reflect.wgsl). The specular
-    // anti-aliasing widens the lights' highlights where the normal turns
-    // within a pixel, and on a polished rim its roughness took the pixel
-    // from the mirror ray, which sees the body the rim stands against, to
-    // the probes, which do not: a line of sky a pixel high along a chrome
-    // moulding, thinner than the anti-aliasing can hold still.
-    s.roughness = m.own_roughness;
+    s.roughness = m.roughness;
     s.metallic = m.metallic;
     if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
         s.roughness = 1.0;

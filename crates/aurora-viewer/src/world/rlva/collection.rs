@@ -333,7 +333,6 @@ mod tests {
                 parent,
                 name: name.into(),
                 asset_type: kind,
-                owner: inv.owner,
                 owner_mask: actions::MODIFY,
                 ..Default::default()
             },
@@ -343,10 +342,7 @@ mod tests {
     }
 
     fn fixture() -> (Inventory, Uuid) {
-        let mut inv = Inventory {
-            owner: Uuid::from_u128(9),
-            ..Default::default()
-        };
+        let mut inv = Inventory::default();
         inv.root = folder(&mut inv, 1, Uuid::nil(), "Inventory");
         let root = inv.root;
         let shared = folder(&mut inv, 2, root, "#RLV");

@@ -3873,19 +3873,7 @@ mod imp {
                 refusal_shown();
                 return None;
             }
-            // NGX's first start after a driver update rebuilds its cache,
-            // seconds on the render thread: setup, not a stuck card
-            let begun = std::time::Instant::now();
-            let setup = crate::setup_work::begin("DLSS's start");
-            let counted = setup.counted();
-            let started = self::start(lib, device);
-            drop(setup);
-            log::info!(
-                "DLSS: start took {:.1} ms{}",
-                begun.elapsed().as_secs_f64() * 1000.0,
-                if counted { ", counted as the render thread's setup" } else { "" }
-            );
-            match started {
+            match self::start(lib, device) {
                 Ok(()) => {
                     // (a refusal shown before, of this device before a
                     // retry, is over: DLSS runs, and Preferences no longer
@@ -4238,9 +4226,6 @@ mod imp {
             // the queue (family 0, index 1) is used by nothing else, the
             // device was opened with what `bits` says
             let made = with_started(lib, device, lost, false, |st| unsafe {
-                // counted from inside the lock: a wait on it (another
-                // renderer's DLSS work) is no setup of this thread's
-                let _setup = crate::setup_work::begin("DLSS frame generation's presenter");
                 let mut raw = std::ptr::null_mut();
                 let r = (fns.create)(&desc, &mut raw);
                 if r != vk::Result::SUCCESS || raw.is_null() {
@@ -5020,7 +5005,6 @@ mod imp {
             return None;
         }
         let begun = std::time::Instant::now();
-        let mut counted = false;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("DLSS feature"),
         });
@@ -5030,13 +5014,6 @@ mod imp {
         // once the library recorded into it; the viewport's feature is the
         // library's until freed
         let made = with_started(lib, device, lost, true, |st| unsafe {
-            // seconds the first time after a driver update (NGX's cache);
-            // counted from inside the lock, so a wait on it (another
-            // renderer's DLSS work) is no setup of this thread's, and
-            // ended with the library's work: a submit held in the driver
-            // below is a stall like a frame's
-            let setup = crate::setup_work::begin("DLSS's feature creation");
-            counted = setup.counted();
             let [_, mut lo, mut hi] = sizes(lib, display, mode, rr)?;
             if rr {
                 // one size, the one the frames are drawn at
@@ -5112,10 +5089,9 @@ mod imp {
                 crate::device_lost::submit_tracked(lost, queue, lost.last_frame(), [encoder.finish()]);
                 working(report);
                 log::info!(
-                    "DLSS: {}feature made in {:.1} ms{}",
+                    "DLSS: {}feature made in {:.1} ms",
                     if rr { "Ray Reconstruction " } else { "" },
-                    begun.elapsed().as_secs_f64() * 1000.0,
-                    if counted { ", counted as the render thread's setup" } else { "" }
+                    begun.elapsed().as_secs_f64() * 1000.0
                 );
                 Some(made)
             }
@@ -5265,14 +5241,6 @@ mod imp {
         /// this frame's token and constants, taken by frame generation
         /// ([`Dlss::generate`])
         fg_frame: Option<(usize, sl::Constants)>,
-        /// the feature (viewport) a frame was generated for
-        /// ([`Dlss::generate`]): NGX makes frame generation's at the first,
-        /// a second on a cold cache
-        fg_made: Option<u32>,
-        /// Windows: the feature (viewport) evaluated once, Streamline
-        /// making it at its first evaluate ([`create`])
-        #[cfg(windows)]
-        evaluated: Option<u32>,
         /// Windows' frame generation, made at the present ([`Dlss::fg_begin`])
         #[cfg(windows)]
         fg_win: FgWin,
@@ -5299,15 +5267,6 @@ mod imp {
         /// presents with frame generation asked, and the state's last
         /// status, for the log
         presents: u64,
-        /// the feature (viewport) presented once with frame generation
-        /// asked: Streamline makes frame generation's at that present
-        /// ([`Dlss::fg_presenting`])
-        presented: Option<u32>,
-        /// the feature (viewport) of the last present without a DLSS
-        /// frame that was counted ([`Dlss::fg_presenting`]): such a
-        /// present (frame generation asked off, which failed) is counted
-        /// once, not each time while turning it off keeps failing
-        presented_bare: Option<u32>,
         status: Option<u32>,
         /// frames presented and frames drawn, running totals while it is
         /// asked on: each present's state adds the frames presented since
@@ -5884,9 +5843,6 @@ mod imp {
                 lost: lost.clone(),
                 rr,
                 fg_frame: None,
-                fg_made: None,
-                #[cfg(windows)]
-                evaluated: None,
                 #[cfg(windows)]
                 fg_win: FgWin::default(),
                 #[cfg(target_os = "linux")]
@@ -6106,19 +6062,7 @@ mod imp {
             self.fg_frame = None;
             #[cfg(windows)]
             self.fg_copy_inputs(encoder);
-            // NVIDIA's Streamline (Windows) makes the feature at its first
-            // evaluate ([`create`]), each feature's (a new one after a
-            // model change or a failed evaluate, one per photo or film
-            // frame); on Linux `create` made it, and an evaluate is a
-            // frame's work
-            // (counted in `evaluate`, under the lock; a failed evaluate,
-            // which may have stopped before Streamline's, leaves the next
-            // counted)
             let commands = self.evaluate(encoder, f);
-            #[cfg(windows)]
-            if commands.is_ok() {
-                self.evaluated = Some(self.viewport);
-            }
             match commands {
                 Ok((commands, token, constants)) => {
                     self.fg_frame = Some((token, constants));
@@ -6313,11 +6257,6 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
-                // Windows: the feature's first evaluate, where Streamline
-                // makes it, counted from inside the lock (a wait on it is
-                // no setup of this thread's)
-                #[cfg(windows)]
-                let _setup = (self.evaluated != Some(self.viewport)).then(|| crate::setup_work::begin("DLSS's first frame"));
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
                     // Windows' frame generation: the frame's own token,
@@ -6818,31 +6757,8 @@ mod imp {
         /// Windows' frame generation: the window's image is about to be
         /// presented (its PCL marker).
         #[cfg(windows)]
-        /// The present's start marker. The first present with frame
-        /// generation asked on a feature is counted as the render thread's
-        /// setup until the guard returned drops after the present:
-        /// Streamline makes frame generation's feature in it, seconds on a
-        /// cold NGX cache (as its Linux counterpart, `Dlss::generate`).
-        /// `scene`: the present carries a frame drawn with DLSS. Only such
-        /// a present spends the first present: one without (frame
-        /// generation being turned off, which failed) is counted too but
-        /// leaves the next with a frame counted. That one is counted once
-        /// per feature, so a run of them (video memory full, turning it
-        /// off failing each time) does not count every present.
-        #[must_use = "the setup ends when this is dropped, after the present"]
-        pub fn fg_presenting(&mut self, scene: bool) -> Option<crate::setup_work::Guard> {
+        pub fn fg_presenting(&mut self) {
             self.fg_mark(sl::pcl::PRESENT_START);
-            if self.fg_win.asked == 0 || self.fg_win.presented == Some(self.viewport) {
-                return None;
-            }
-            if scene {
-                self.fg_win.presented = Some(self.viewport);
-            } else if self.fg_win.presented_bare == Some(self.viewport) {
-                return None;
-            } else {
-                self.fg_win.presented_bare = Some(self.viewport);
-            }
-            Some(crate::setup_work::begin("DLSS frame generation's first present"))
         }
 
         /// Windows' frame generation was asked on for the last present: a
@@ -6968,9 +6884,6 @@ mod imp {
             if !self.on() || self.lost.get() {
                 return Err(String::from("DLSS is off"));
             }
-            // the first frame is the one the library generated: one that
-            // stopped before it (a texture, the start) leaves the next to be
-            let first = self.fg_made != Some(self.viewport);
             let lost = "a texture is not Vulkan's";
             let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
             let mut out_r = resource(out, &self.adapter, true).ok_or(lost)?;
@@ -7021,9 +6934,6 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
-                // counted from inside the lock (a wait on it is no setup
-                // of this thread's)
-                let _setup = first.then(|| crate::setup_work::begin("DLSS frame generation's first frame"));
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
                     let token = token as sl::FrameToken;
@@ -7044,9 +6954,6 @@ mod imp {
             .flatten()
             .ok_or("DLSS is no longer started for this feature")?;
             r?;
-            if first {
-                self.fg_made = Some(self.viewport);
-            }
             Ok((own.finish(), !reset))
         }
 
@@ -7409,7 +7316,7 @@ mod imp {
         }
 
         #[cfg(windows)]
-        pub fn fg_presenting(&mut self, _scene: bool) -> Option<crate::setup_work::Guard> {
+        pub fn fg_presenting(&mut self) {
             match self.0 {}
         }
 

@@ -211,7 +211,6 @@ fn a_material_copies_from_an_object_with_every_right() {
     let object = w.objects.get(idx).expect("object").full_id;
     let held = aurora_net::build::TaskItem {
         asset_id: ASSET,
-        owner_id: w.agent_id,
         owner_mask: COPY_ONLY,
         ..Default::default()
     };
@@ -474,7 +473,6 @@ fn pbr_controls_edit_with_modify_on_the_object_and_its_material_item() {
         id: Uuid::from_u128(5),
         asset_id: ASSET,
         asset_type: AT_MATERIAL,
-        owner: w.agent_id,
         owner_mask: rules::COPY | rules::TRANSFER,
         ..Default::default()
     };

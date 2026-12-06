@@ -275,7 +275,6 @@ const BEFORE: &[&str] = &[
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
-    "windows_tear_off",
     "show_perf",
     "show_minimap",
     "show_bug_report",

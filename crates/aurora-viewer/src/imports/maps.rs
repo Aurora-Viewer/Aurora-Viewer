@@ -177,13 +177,9 @@ impl Imports {
             }
         }
     }
-    /// `name` is what the map is called on screen: the caller asks the shared
-    /// rule ([`crate::world::inventory::actions::asset_label`]), never the UUID
-    /// of a texture the agent may not see.
     pub fn request_remote_map(
         &mut self,
         asset: Uuid,
-        name: String,
         pixels: Arc<crate::scene::jobs::SculptMap>,
         jobs: &crate::scene::jobs::Jobs,
         ctx: &egui::Context,
@@ -204,7 +200,7 @@ impl Imports {
                 path: None,
                 empty_alpha: false,
                 key: asset,
-                name,
+                name: asset.to_string(),
                 asset: Some(asset),
                 pixels: Arc::new(DecodedImage {
                     width: pixels.width,

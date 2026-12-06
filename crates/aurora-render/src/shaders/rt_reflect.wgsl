@@ -301,16 +301,6 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     return Sent(lit + glow, mirror);
 }
 
-// The least a mirror's normal faces the eye. On a rim a smooth normal
-// turns away from it: the faces of a rounded edge still show where the
-// normal they share with the next ones has gone past the outline. Its
-// mirror ray left into the surface, `kept_above` sent it back out, and it
-// showed the sky in specks along the rim (the moulding of a vehicle where
-// it meets the body: a bright line a pixel high that sparkled). Such a
-// normal is brought round to face the eye by this much, and the ray goes
-// on past the rim to what stands behind it, as a mirror seen edge on shows.
-const FACING_MIN: f32 = 0.02;
-
 // The mirror ray `r` of the pixel, kept on its own side of its surface.
 // The G-buffer's normal has the normal map in it: seen at a slant, the far
 // slope of a bump sends the ray into the face it leaves. It went through
@@ -485,8 +475,7 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));
         return;
     }
-    let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
-    let r = kept_above(pixel, depth, reflect(-v, facing));
+    let r = kept_above(pixel, depth, reflect(-v, n));
     textureStore(out_tex, pixel, traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES));
 }
 
@@ -517,6 +506,31 @@ fn unpack_normal(e: vec2<f32>) -> vec3<f32> {
 fn gloss_capped(c: vec3<f32>) -> vec3<f32> {
     let bounded = min(c, vec3<f32>(1.0e4));
     return bounded * min(1.0, GLOSS_SAMPLE_MAX / max(luma(bounded), 1e-6));
+}
+
+// A facet's normal of a surface of GGX roughness `alpha` (the roughness
+// squared) facing `n`, drawn by the numbers `u` among those the eye sees
+// along `v`, each as likely as it shows (Heitz 2018, "Sampling the GGX
+// Distribution of Visible Normals"): the mirror rays about such facets are
+// spread as the surface spreads the light.
+fn ggx_facet(n: vec3<f32>, v: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
+    let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.z) < 0.999);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    // the eye in the surface's frame, the surface stretched to a roughness of 1
+    let vh = normalize(vec3<f32>(alpha * dot(v, t), alpha * dot(v, b), max(dot(v, n), 1e-4)));
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    let t1 = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(max(lensq, 1e-12)), lensq > 1e-8);
+    let t2 = cross(vh, t1);
+    // a point of the disc the eye sees the half sphere as
+    let r = sqrt(u.x);
+    let phi = 2.0 * PI * u.y;
+    let p1 = r * cos(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let p2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * r * sin(phi);
+    let nh = p1 * t1 + p2 * t2 + sqrt(max(1.0 - p1 * p1 - p2 * p2, 0.0)) * vh;
+    let h = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
+    return normalize(t * h.x + b * h.y + n * h.z);
 }
 
 // A surface's glossy reflection of last frame: rgb, the frames it averages

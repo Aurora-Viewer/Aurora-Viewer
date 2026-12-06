@@ -248,16 +248,9 @@ fn gi_sample_cascade(c: u32, pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift:
     return GiCascadeRead(sum / total, total, shut, open / total);
 }
 
-// What the last `gi_read` took its answer from, for the diagnosis that
-// paints it (`AURORA_RT_GI_DIAG=shares`, rt_gi.wgsl): the share the first
-// cascade gave, the share the coarser ones gave, and the share its hidden
-// probes shut away; what is left of 1 is the caller's own ambient.
-var<private> gi_shares: vec3<f32>;
-
 // The volume at `pos` (`GiRead`; weight 0 outside every cascade or before
 // its probes have light), `eye` and `lift` as `gi_sample_cascade`'s.
 fn gi_read(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiRead {
-    gi_shares = vec3<f32>(0.0);
     if (gi.frame.y == 0u) {
         return GiRead(vec4<f32>(0.0), 0.0, 0.0);
     }
@@ -277,14 +270,11 @@ fn gi_read(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiRead {
         light += s.light * take;
         open += s.open * take;
         left -= take;
-        gi_shares += select(vec3<f32>(0.0, take, 0.0), vec3<f32>(take, 0.0, 0.0), c == 0u);
         // what the seen probes leave untrusted, the hidden ones say is shut
         // away: no light and no sky, in the place of the next cascade's
         // (whose probes, further, are hidden the more) and of the caller's
         // open ambient
-        let shut = left * w * clamp(s.shut / GI_TRUSTED, 0.0, 1.0);
-        left -= shut;
-        gi_shares.z += shut;
+        left -= left * w * clamp(s.shut / GI_TRUSTED, 0.0, 1.0);
         if (left <= 1e-3) {
             break;
         }

@@ -1363,11 +1363,7 @@ pub(super) fn execute(
         Command::Delete(ids, purge) => {
             if purge {
                 // Permanent delete always asks (PurgeSelectedItems has no ignore).
-                st.dialog = Some(EditDialog::Delete {
-                    ids,
-                    purge: true,
-                    from_places: false,
-                });
+                st.dialog = Some(EditDialog::Delete(ids, true));
             } else {
                 super::delete::confirm_or_run(inv, st, prefs, facts, actions, ids);
             }
@@ -1472,8 +1468,7 @@ mod tests {
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {
         let mut inv = inventory();
         let facts = facts();
-        let agent = inv.owner;
-        crate::world::inventory::demo::seed_received(&mut inv, agent);
+        crate::world::inventory::demo::seed_received(&mut inv, facts.agent);
         let item = Uuid::from_u128(8_300_002);
         let st = InventoryUi::default();
         let prefs = InventoryPreferences::default();

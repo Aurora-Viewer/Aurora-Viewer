@@ -158,12 +158,6 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
     }
-    if !record.cpu.is_empty() {
-        rows.push(("CPU", cpu_label(&record.cpu)));
-    }
-    if record.pc_ram_mb > 0 {
-        rows.push(("PC memory total (MB)", record.pc_ram_mb.to_string()));
-    }
     let (head, tail) = log(&dir.join("session.log"));
     let gpu_error_ring = gpu_error_ring(&tail, stopped.or(tick));
     if !gpu_error_ring.is_empty() {
@@ -225,26 +219,15 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
-    let stall_text = text("gpu-stall.txt");
-    if let Some(seconds) = stall_text.lines().next().and_then(|line| {
+    if let Some(seconds) = text("gpu-stall.txt").lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
             .parse::<u64>()
             .ok()
     }) {
-        // the render thread's setup inside the hold (DLSS's start after a
-        // driver update), from the header's second line; plain words only,
-        // the session folder being local data and the summary published
-        let setup = stall_text
-            .lines()
-            .nth(1)
-            .and_then(|line| line.strip_prefix("In setup: "))
-            .filter(|setup| setup.len() <= 120 && setup.chars().all(|c| c.is_ascii_alphanumeric() || " ',()_.-".contains(c)))
-            .map(|setup| format!("; the render thread's setup: {setup}"))
-            .unwrap_or_default();
         rows.push((
             "GPU not responding",
-            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}"),
+            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering"),
         ));
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
@@ -1191,13 +1174,6 @@ fn label(value: &str, max: usize) -> String {
     value.trim().to_owned()
 }
 
-/// The CPU row: `label`'s characters, with the "@" of a brand such as
-/// "CPU @ 3.60GHz" turned into a space first (`label` drops it, which would
-/// glue "KX-U6780A@2.7GHz" together), and every run of spaces made one.
-fn cpu_label(cpu: &str) -> String {
-    label(&cpu.replace('@', " "), 120).split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// The overlay hooks that came into the process (`overlay-hooks.txt`, one
 /// file name per line), each checked again against the fixed list of
 /// overlay_hooks.rs: only its names are published.
@@ -1458,20 +1434,6 @@ fn log(path: &Path) -> (String, String) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_cpu_row_keeps_a_brand_readable_without_an_at_sign() {
-        assert_eq!(
-            cpu_label("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (8 threads)"),
-            "Intel(R) Core(TM) i7-9700K CPU 3.60GHz (8 threads)"
-        );
-        assert_eq!(cpu_label("KX-U6780A@2.7GHz (8 threads)"), "KX-U6780A 2.7GHz (8 threads)");
-        assert_eq!(
-            cpu_label("AMD Ryzen 9 9950X3D 16-Core Processor (32 threads)"),
-            "AMD Ryzen 9 9950X3D 16-Core Processor (32 threads)"
-        );
-        assert_eq!(cpu_label("Intel(R) Xeon(R) CPU      E5-2670 | x"), "Intel(R) Xeon(R) CPU E5-2670 x");
-    }
-
-    #[test]
     fn the_open_files_row_is_rebuilt_from_the_census_s_own_line() {
         const OPEN: &str = "1024 of 1024 (sockets 812, sync files 3, files 209)";
         let at =
@@ -1566,8 +1528,6 @@ mod tests {
             log_path: dir.join("PRIVATE_LOG_PATH.log"),
             demo: false,
             os: "Windows 11 Pro (26200, x86_64)".into(),
-            cpu: "Intel(R) Core(TM) i9-14900KF (32 threads)".into(),
-            pc_ram_mb: 65_441,
             crash_reports: Default::default(),
         };
         (dir, record)
@@ -1772,8 +1732,6 @@ mod tests {
             "| Commit | abcdef0123 |",
             "| Session duration | 42 s |",
             "| System | Windows 11 Pro (26200, x86_64) |",
-            "| CPU | Intel(R) Core(TM) i9-14900KF (32 threads) |",
-            "| PC memory total (MB) | 65441 |",
             "| GPU | NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57) |",
             "00 aurora_viewer+0x1b2c3d4\n01 ?\n02 nvoglv64+0x9abc\n",
             "aurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000",
@@ -1890,14 +1848,10 @@ mod tests {
         let (dir, mut record) = session();
         record.version = "| <b>".into();
         record.os.clear();
-        record.cpu.clear();
-        record.pc_ram_mb = 0;
         let summary = build(&record, &dir);
         assert_eq!(summary.title, "Crash: unexpected shutdown (b)");
         assert!(!summary.body.contains("### Stack"));
         assert!(!summary.body.contains("| System |"));
-        assert!(!summary.body.contains("| CPU |"));
-        assert!(!summary.body.contains("| PC memory total"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2025,26 +1979,6 @@ mod tests {
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_stall_names_the_render_threads_setup_in_it_in_plain_words_only() {
-        let (dir, record) = session();
-        let stall = |setup: Option<&str>| {
-            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup)).unwrap();
-            build_at(&record, &dir, None).body
-        };
-        let body = stall(Some("7 s of it, DLSS's start still running"));
-        assert!(
-            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering; the render thread's setup: 7 s of it, DLSS's start still running |"),
-            "{body}"
-        );
-        let body = stall(None);
-        assert!(body.contains("the window still answering |") && !body.contains("setup:"), "{body}");
-        // the session folder is local data: no markup reaches the summary
-        let body = stall(Some("[x](https://example.com) | `y`"));
-        assert!(body.contains("the window still answering |") && !body.contains("example"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

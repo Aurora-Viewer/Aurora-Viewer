@@ -256,20 +256,11 @@ mod tests {
             InvItem {
                 id: Uuid::from_u128(n),
                 asset_id: asset,
-                owner: inv.owner,
                 owner_mask: mask,
                 ..Default::default()
             },
         );
         inv.generation += 1;
-    }
-
-    /// An inventory of the agent's, which [`item`] fills with its items.
-    fn owned() -> Inventory {
-        Inventory {
-            owner: Uuid::from_u128(0xa6),
-            ..Default::default()
-        }
     }
 
     #[test]
@@ -324,7 +315,7 @@ mod tests {
 
     #[test]
     fn an_asset_id_is_written_for_full_permissions_local_built_in_or_demo() {
-        let mut inv = owned();
+        let mut inv = Inventory::default();
         let (asset, local) = (Uuid::from_u128(0x51), Uuid::from_u128(0x52));
         let ids = AssetIds::new(&inv, [local], false);
         assert!(!ids.shown(&asset), "not in the inventory");
@@ -344,7 +335,7 @@ mod tests {
 
     #[test]
     fn the_full_permission_assets_follow_the_inventory() {
-        let mut inv = owned();
+        let mut inv = Inventory::default();
         let asset = Uuid::from_u128(0x61);
         item(&mut inv, 1, asset, FULL);
         let before = inv.full_permission_assets();
@@ -356,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_window_drawn_every_frame_keeps_a_recent_set_while_the_inventory_changes() {
-        let mut inv = owned();
+        let mut inv = Inventory::default();
         let asset = Uuid::from_u128(0x65);
         item(&mut inv, 1, asset, FULL);
         assert!(
@@ -393,7 +384,7 @@ mod tests {
 
     #[test]
     fn the_texture_view_restriction_leaves_built_in_ids_only() {
-        let mut inv = owned();
+        let mut inv = Inventory::default();
         let asset = Uuid::from_u128(0x81);
         item(&mut inv, 1, asset, FULL);
         let ids = AssetIds {
@@ -411,7 +402,7 @@ mod tests {
     #[ignore = "timing, run by hand in release"]
     fn asset_id_rule_timings() {
         use std::hint::black_box;
-        let mut inv = owned();
+        let mut inv = Inventory::default();
         for n in 0..50_000u128 {
             let mask = if n % 3 == 0 { FULL } else { COPY | TRANSFER };
             inv.items.insert(
@@ -503,7 +494,7 @@ mod tests {
 
     #[test]
     fn free_text_keeps_only_the_ids_the_rule_shows() {
-        let mut inv = owned();
+        let mut inv = Inventory::default();
         let full = Uuid::from_u128(0xF0);
         let theirs = Uuid::from_u128(0xB0);
         item(&mut inv, 1, full, FULL);
