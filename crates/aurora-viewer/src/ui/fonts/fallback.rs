@@ -87,8 +87,8 @@ pub const CANDIDATES: &[Candidate] = &[
     // a Linux that has it, also draws Arabic, Hebrew, mathematical letters
     // and arrows for the lines below, so moving it would change their face.
     // The Noto file serves a Linux without DejaVu, which had squares.
-    candidate("Georgian, Armenian", 'ღ', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|DejaVuSans.ttf|NotoSansGeorgian-Regular.ttf|FreeSans.ttf"),
-    candidate("Armenian", 'Ա', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|NotoSansArmenian-Regular.ttf|DejaVuSans.ttf|FreeSans.ttf"),
+    candidate("Georgian, Armenian", 'ღ', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|DejaVuSans.ttf|NotoSansGeorgian-Regular.ttf|NotoSansGeorgian[wght].ttf|FreeSans.ttf"),
+    candidate("Armenian", 'Ա', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|NotoSansArmenian-Regular.ttf|NotoSansArmenian[wght].ttf|DejaVuSans.ttf|FreeSans.ttf"),
     candidate("Arabic", 'ب', "segoeui.ttf|tahoma.ttf|micross.ttf|arial.ttf|GeezaPro.ttc|NotoSansArabic-Regular.ttf|DejaVuSans.ttf"),
     candidate("Hebrew", 'א', "segoeui.ttf|tahoma.ttf|arial.ttf|ArialHB.ttc|NotoSansHebrew-Regular.ttf|DejaVuSans.ttf"),
     candidate("symbols, mathematical letters", '𝓐', "seguisym.ttf|cambria.ttc|STIXGeneral.otf|STIXTwoMath.otf|NotoSansMath-Regular.ttf|DejaVuSans.ttf"),
@@ -109,10 +109,10 @@ pub const CANDIDATES: &[Candidate] = &[
     // the upstream file Debian and Fedora ship too). Every face has every
     // character: without an index each line would find face 0 again, the
     // Japanese one, drop it as already taken and never reach the next file.
-    candidate("Japanese", 'あ', "meiryo.ttc#2|YuGothM.ttc#1|msgothic.ttc#1|meiryo.ttc|YuGothR.ttc|YuGothM.ttc|msgothic.ttc|ヒラギノ角ゴシック W3.ttc|NotoSansCJK-Regular.ttc#0|NotoSansCJKjp-Regular.otf"),
-    candidate("Korean", '한', "malgun.ttf|gulim.ttc|AppleSDGothicNeo.ttc|NotoSansCJK-Regular.ttc#1|NotoSansCJKkr-Regular.otf"),
-    candidate("Chinese (simplified)", '们', "msyh.ttc|simsun.ttc|simhei.ttf|PingFang.ttc|NotoSansCJK-Regular.ttc#2|NotoSansCJKsc-Regular.otf"),
-    candidate("Chinese (traditional)", '們', "msjh.ttc|mingliub.ttc|PingFang.ttc|NotoSansCJK-Regular.ttc#3|NotoSansCJKtc-Regular.otf"),
+    candidate("Japanese", 'あ', "meiryo.ttc#2|YuGothM.ttc#1|msgothic.ttc#1|meiryo.ttc|YuGothR.ttc|YuGothM.ttc|msgothic.ttc|ヒラギノ角ゴシック W3.ttc|NotoSansCJK-Regular.ttc#0|NotoSansCJK-VF.ttc#0|NotoSansCJKjp-Regular.otf"),
+    candidate("Korean", '한', "malgun.ttf|gulim.ttc|AppleSDGothicNeo.ttc|NotoSansCJK-Regular.ttc#1|NotoSansCJK-VF.ttc#1|NotoSansCJKkr-Regular.otf"),
+    candidate("Chinese (simplified)", '们', "msyh.ttc|simsun.ttc|simhei.ttf|PingFang.ttc|NotoSansCJK-Regular.ttc#2|NotoSansCJK-VF.ttc#2|NotoSansCJKsc-Regular.otf"),
+    candidate("Chinese (traditional)", '們', "msjh.ttc|mingliub.ttc|PingFang.ttc|NotoSansCJK-Regular.ttc#3|NotoSansCJK-VF.ttc#3|NotoSansCJKtc-Regular.otf"),
     candidate("Devanagari and other Indic scripts", 'ॐ', "Nirmala.ttc|Nirmala.ttf|mangal.ttf|Kohinoor.ttc|NotoSansDevanagari-Regular.ttf"),
     // One file per script. Nirmala is a collection: the face that draws the
     // probe is the one kept, and a face already taken (Devanagari) is not
@@ -506,7 +506,9 @@ mod tests {
         assert!(has("Telugu", "NotoSansTelugu-Regular.ttf"));
         assert!(has("Sinhala", "NotoSansSinhala-Regular.ttf"));
         assert!(has("Armenian", "NotoSansArmenian-Regular.ttf"));
+        assert!(has("Armenian", "NotoSansArmenian[wght].ttf"));
         assert!(has("Georgian, Armenian", "NotoSansGeorgian-Regular.ttf"));
+        assert!(has("Georgian, Armenian", "NotoSansGeorgian[wght].ttf"));
         assert!(has("crosses, dingbats", "NotoSansSymbols-Regular.ttf"));
         assert!(has("crosses, dingbats", "NotoSansSymbols[wght].ttf"));
         assert!(has("ballot marks", "NotoSansSymbols2-Regular.ttf"));
@@ -516,6 +518,11 @@ mod tests {
         assert!(has("box drawing, dingbats", "NotoSansMono[wght].ttf"));
         assert!(!has("box drawing, dingbats", "NotoSansSymbols2-Regular.ttf"));
         assert!(has("Chinese (traditional)", "NotoSansCJK-Regular.ttc"));
+        assert!(has("Japanese", "NotoSansCJK-VF.ttc"));
+        assert!(has("Korean", "NotoSansCJK-VF.ttc"));
+        assert!(has("Chinese (simplified)", "NotoSansCJK-VF.ttc"));
+        assert!(has("Chinese (traditional)", "NotoSansCJK-Regular.ttc"));
+        assert!(has("Chinese (traditional)", "NotoSansCJK-VF.ttc"));
         assert!(has("Vai", "NotoSansVai-Regular.ttf"));
         assert!(has("Egyptian hieroglyphs", "NotoSansEgyptianHieroglyphs-Regular.ttf"));
         assert!(has("Tai Le", "NotoSansTaiLe-Regular.ttf"));
