@@ -14484,7 +14484,7 @@ What the inventory must show with these scenarios:
   <distance> m, <search>) from <object>`, the search saying whether a way
   around was looked for, how many turns it could take (points along the
   probes from the listener and from the source) and whether a clear way was
-  found; 0 clear, 0.5 one layer, 1 two or more; `straight` is the
+  found; the sound's position and the listener's end the line; 0 clear, 0.5 one layer, 1 two or more; `straight` is the
   straight way's alone, the amount lower when a way around through a
   doorway or a window, or over an edge, was found; `heard` how far the
   sound's direction goes to that way's first turn, 0 from where it is, 1

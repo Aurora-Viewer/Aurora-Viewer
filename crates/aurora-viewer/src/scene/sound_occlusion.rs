@@ -40,7 +40,8 @@
 //! at alpha 0 gets no draw record), except those whose texture's holes are
 //! drawn (leaves, fences: [`see_through`]), of objects that are neither
 //! avatars, nor worn, nor rigged, nor trees or grass, nor of the linkset
-//! playing the sound. The reverb's reflectors are the same faces.
+//! playing the sound, nor a small object it plays inside ([`SHELL_RADIUS`]).
+//! The reverb's reflectors are the same faces.
 //!
 //! The main thread only gathers: one pass over the pick index's spheres for
 //! the objects near the rays (`PickIndex::segment_candidates`), and while a
@@ -84,6 +85,11 @@ const FULL_LAYERS: u32 = 2;
 /// objects (a wall and its trim, the prims a wall is built of).
 const LAYER_GAP: f32 = 2.5;
 const OBJECT_GAP: f32 = 0.6;
+/// An object at most this large (its bounding sphere's radius, m) with a
+/// sound playing inside it is that sound's own: a sound prim hidden in a
+/// decorative ball, a speaker's box. A larger one (a box one could stand
+/// in) shuts it in.
+const SHELL_RADIUS: f32 = 0.9;
 /// The most a sound in sight is muffled (about 6 dB at a grazing edge).
 const IN_SIGHT_MAX: f32 = 0.2;
 /// Spacing and margin of the terrain samples under a ray (m), and the most
@@ -244,6 +250,9 @@ struct Answer {
     /// (log).
     distance: f32,
     search: Search,
+    /// Where the sound is, and the listener (render space, log).
+    at: Vec3,
+    ear: Vec3,
 }
 
 /// What the search for a way around a sound did (log).
@@ -387,7 +396,7 @@ impl SoundOcclusion {
                 let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
                 log::log!(
                     level,
-                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around; {:.1} m, {}) from {}",
+                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around; {:.1} m, {}) from {} at {:.1}, heard at {:.1}",
                     a.voice,
                     a.amount,
                     a.layers,
@@ -395,7 +404,9 @@ impl SoundOcclusion {
                     a.heard.map_or(0.0, |h| h.1),
                     a.distance,
                     a.search,
-                    a.emitter
+                    a.emitter,
+                    a.at,
+                    a.ear
                 );
                 self.logged.insert(a.voice, (a.amount, a.search, now));
             }
@@ -595,10 +606,14 @@ impl Scene {
             .collect();
         let own = |idx: usize| {
             let root = linkset_root(world, idx);
+            // (and a small object the sound plays inside: the ball a sound
+            // prim is hidden in)
+            let shell = self.gpu.get(idx).filter(|g| g.radius <= SHELL_RADIUS);
             roots
                 .iter()
+                .zip(audible)
                 .enumerate()
-                .filter(|(_, r)| **r == Some(root))
+                .filter(|(_, (r, a))| **r == Some(root) || shell.is_some_and(|g| g.center.distance(a.pos) <= g.radius))
                 .fold(0u64, |m, (k, _)| m | (1 << k))
         };
         let mut blockers = Vec::new();
@@ -881,6 +896,8 @@ fn measure(request: &Request) -> Measured {
                 heard,
                 distance: s.from.distance(s.to),
                 search,
+                at: s.to,
+                ear: s.from,
             }
         })
         .collect();
@@ -1344,6 +1361,13 @@ mod tests {
         // the box's own sound is not muffled by itself
         let box_id = world.objects.get(back).unwrap().full_id;
         assert_eq!(amount(&world, &scene, inside, box_id), 0.0);
+        // a sound prim hidden in a small ball of another object: the ball
+        // is the sound's own, neither muffling it nor stopping its probes
+        world.objects.get_mut(back).unwrap().scale = Vec3::ONE;
+        scene.gpu[back].radius = 3f32.sqrt() * 0.5;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        let center = scene.gpu[back].center;
+        assert_eq!(amount(&world, &scene, center, Uuid::nil()), 0.0);
     }
 
     #[test]
