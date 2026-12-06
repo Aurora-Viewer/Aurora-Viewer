@@ -1722,6 +1722,18 @@ pub struct Settings {
     pub ground_feet_while_moving: bool,
     /// Maximum vertical terrain correction in metres, relative to animation.
     pub ground_feet_max_height: f32,
+    /// Aurora only, "Dynamic ground sit": rest ground sits on the ground,
+    /// ours and other avatars' (custom sits bake one pelvis height for every
+    /// shape), and fit the legs to a slope. Its own group (Preferences ›
+    /// Avatars › Ground sit), with or without Aurora foot placement; off by
+    /// default.
+    pub ground_sit_height: bool,
+    /// Maximum ground-sit correction in metres, up or down.
+    pub ground_sit_max_height: f32,
+    /// Under Dynamic ground sit, experimental: resting hands reach their
+    /// ground, a raised knee straightens to bring its foot down, a lying back
+    /// bends to the slope. Off by default.
+    pub ground_sit_experimental_limbs: bool,
     /// Other avatars receiving Aurora leg correction, nearest in the camera
     /// frustum. Our avatar is outside this budget; zero means self only.
     pub ground_feet_max_avatars: u32,
@@ -2352,6 +2364,17 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
         value.clamp(0.0, MAX_GROUND_FEET_HEIGHT)
     } else {
         DEFAULT_GROUND_FEET_HEIGHT
+    }
+}
+
+pub(crate) const DEFAULT_GROUND_SIT_HEIGHT: f32 = 0.25;
+pub(crate) const MAX_GROUND_SIT_HEIGHT: f32 = 0.5;
+
+pub(crate) fn ground_sit_limit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, MAX_GROUND_SIT_HEIGHT)
+    } else {
+        DEFAULT_GROUND_SIT_HEIGHT
     }
 }
 
@@ -3139,6 +3162,9 @@ impl Default for Settings {
             ground_avatar_feet: false,
             ground_feet_while_moving: false,
             ground_feet_max_height: DEFAULT_GROUND_FEET_HEIGHT,
+            ground_sit_height: false,
+            ground_sit_max_height: DEFAULT_GROUND_SIT_HEIGHT,
+            ground_sit_experimental_limbs: false,
             ground_feet_max_avatars: DEFAULT_GROUND_FEET_AVATARS,
             region_restart: Default::default(),
             collisions: Default::default(),
@@ -3806,6 +3832,7 @@ impl Settings {
         }
         self.group_snooze_minutes = self.group_snooze_minutes.min(GROUP_SNOOZE_MAX_MINUTES);
         self.ground_feet_max_height = foot_height_limit(self.ground_feet_max_height);
+        self.ground_sit_max_height = ground_sit_limit(self.ground_sit_max_height);
         self.ground_feet_max_avatars = self.ground_feet_max_avatars.min(MAX_GROUND_FEET_AVATARS);
         self.camera = std::mem::take(&mut self.camera).sanitized();
         crate::camera::presets::sanitize(&mut self.camera_shots);
@@ -6002,6 +6029,22 @@ mod tests {
             }
             .sanitized();
             assert_eq!(settings.ground_feet_max_height, expected);
+        }
+    }
+
+    #[test]
+    fn ground_sit_settings_default_off_and_sanitize_their_limit() {
+        let previous: Settings = serde_json::from_str(r#"{"ground_avatar_feet":true}"#).unwrap();
+        assert!(!previous.ground_sit_height, "existing preferences stay off");
+        assert!(!previous.ground_sit_experimental_limbs, "the experimental fits stay off");
+        assert_eq!(previous.ground_sit_max_height, 0.25);
+        for (value, expected) in [(-1.0, 0.0), (0.25, 0.25), (0.5, 0.5), (2.0, 0.5), (f32::NAN, 0.25)] {
+            let settings = Settings {
+                ground_sit_max_height: value,
+                ..Settings::default()
+            }
+            .sanitized();
+            assert_eq!(settings.ground_sit_max_height, expected);
         }
     }
 
