@@ -140,9 +140,21 @@ pub fn layered_object(world: &World) -> Option<aurora_net::objects::ObjectUpdate
 }
 
 pub fn object(world: &World) -> Option<aurora_net::objects::ObjectUpdate> {
+    let mut object = attachment(world, ITEM, ASSET)?;
+    let mut texture = aurora_prim::TextureEntry::default();
+    for face in &mut texture.faces {
+        face.texture = crate::scene::avatar::BAKES[0].2;
+        face.color = TINT;
+    }
+    object.texture_entry = Some(Arc::new(texture));
+    Some(object)
+}
+
+/// A mesh attachment of `asset` worn on the skull, offline.
+pub fn attachment(world: &World, item: Uuid, asset: Uuid) -> Option<aurora_net::objects::ObjectUpdate> {
     let avatar = world.objects.get(world.objects.index_of_uuid(&world.agent_id)?)?;
     let mut object = crate::demo::outfit_attachment(&aurora_net::AttachRequest {
-        item_id: ITEM,
+        item_id: item,
         owner_id: world.agent_id,
         point: 2,
         add: true,
@@ -161,16 +173,10 @@ pub fn object(world: &World) -> Option<aurora_net::objects::ObjectUpdate> {
     object.position = point.rotation.inverse() * (head_position - point.skel_position);
     object.rotation = point.rotation.inverse() * Quat::IDENTITY;
     let sculpt = aurora_prim::SculptParams {
-        texture: ASSET,
+        texture: asset,
         sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
     };
     object.volume.sculpt = Some(sculpt);
     object.extra.sculpt = Some(sculpt);
-    let mut texture = aurora_prim::TextureEntry::default();
-    for face in &mut texture.faces {
-        face.texture = crate::scene::avatar::BAKES[0].2;
-        face.color = TINT;
-    }
-    object.texture_entry = Some(Arc::new(texture));
     Some(object)
 }

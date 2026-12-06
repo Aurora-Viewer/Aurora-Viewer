@@ -21,6 +21,14 @@ use egui::{RichText, Vec2};
 pub enum Action {
     Save(Option<String>),
     Retry,
+    /// The Shape Studio's back button: the editor closes (asking about
+    /// unsaved changes) and Appearance opens.
+    Outfit,
+    /// The Shape Studio's Avatar Studio button: Aurora's Avatar Studio opens,
+    /// the shape's edits wait in the editor.
+    AvatarStudio,
+    /// Back from the Avatar Studio to the Shape Studio.
+    ShapeStudio,
     Appearance(AppearanceAction),
 }
 
@@ -594,14 +602,36 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         st.changed(world);
     }
     if !open || (!had_confirmation && !had_copy && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || close {
-        if st.draft.as_ref().is_some_and(|d| d.pending.is_some()) {
-            st.open = true;
-        } else if st.draft.as_ref().is_some_and(|d| d.dirty()) {
-            st.close_confirmation = true;
-        } else {
-            st.close(world);
-        }
+        request_close(world, st);
     }
+    dialogs(ctx, p, world, st, had_copy, had_confirmation, &mut actions);
+    (actions, visible)
+}
+
+/// Closing asked (the window's cross, Escape, Cancel, the Studio's Done): a
+/// save still running keeps it open, unsaved changes ask first. The same
+/// rule in both styles.
+pub(crate) fn request_close(world: &mut World, st: &mut State) {
+    if st.draft.as_ref().is_some_and(|d| d.pending.is_some()) || st.deform.saver.busy() {
+        st.open = true;
+    } else if st.draft.as_ref().is_some_and(|d| d.dirty()) || (st.deform.active && st.deform.dirty()) {
+        st.close_confirmation = true;
+    } else {
+        st.close(world);
+    }
+}
+
+/// The shape editor's dialogs, in both styles: the name of a copy (Save
+/// As) and the unsaved changes on closing.
+pub(super) fn dialogs(
+    ctx: &egui::Context,
+    p: &Palette,
+    world: &mut World,
+    st: &mut State,
+    had_copy: bool,
+    had_confirmation: bool,
+    actions: &mut Vec<Action>,
+) {
     if st.copy_name.is_some() {
         let mut confirmed = false;
         let mut cancel = false;
@@ -669,7 +699,6 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             actions.push(Action::Save(None));
         }
     }
-    (actions, visible)
 }
 
 #[cfg(test)]

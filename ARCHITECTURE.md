@@ -3207,6 +3207,60 @@ right-click Appearance › Export my appearance XML… runs the whole-avatar
 export of the Appearance window's gear menu (`world::appearance_xml`).
 `shape_editor/camera.rs` frames the posed skeleton by category (whole body,
 head, torso or legs), using the existing camera transition.
+The editor has two styles (`Settings::classic_shape_editor`, Preferences ›
+Aurora): the Legacy window above, and the Shape Studio (the default), ported
+from MCD Next. `shape_editor/studio.rs` holds its logic: Firestorm's nine categories with
+region pictograms (`studio::catalogue`, "System only" from
+`ShapeParams::moves_skeleton`), slider values 0..100, the search, the edit
+`History` (undo / redo, revert, reset category, hold to compare: `State::changed`
+previews the saved shape while comparing), MCD's camera framing per category
+(`frame_camera`, `CameraGlide`, a critically damped glide) and the glow timing;
+`studio::Session` keeps the Studio's state in `State::studio`. `shape_editor/drafts.rs` keeps local drafts of an
+unsaved edit per account (`<account>/shape_drafts.json`, never uploaded).
+`shape_editor/pose.rs` builds the Studio's poses (Standard, MCD Next's calm
+stand with a breath; A; T) as local animations: `World::editor_pose` draws
+them on our avatar instead of its AO and the grid's animations, on this viewer
+only (`App::update_shape_studio_pose`); a change of pose and the way back on
+closing blend through their ease in and out. AO, the default, draws our
+avatar's own animations. The Studio sends no customise animation
+(`avatar_health::appearance_editing`): the other residents keep seeing the AO.
+The eyes and eyelids are left to the head (look-at ahead while it is open).
+While a slider is dragged each value rebuilds our avatar's morphs: a part
+keeps its former morph until the new one is built
+(`Scene::keep_morphs_while_building`), so the body never flashes unmorphed. `ui/shape_studio.rs`
+draws the glass panel, action bar and camera pill; `ui/shape_studio/scene.rs`
+paints over the world (dimming with an avatar-shaped cut-out, glow, pin, height
+ruler, viewfinder) and `ui/shape_studio/pictogram.rs` MCD's region pictograms as
+vectors. `app/shape_editor.rs` drives the Studio's camera through the camera's
+track override (`Camera::set_track_view`, the camera underneath is given back on
+Done after a glide), its depth of field (`App::shape_studio_lens`, the blur
+behind the avatar) and its mouse (a drag turns, the wheel zooms). Both styles
+edit the same `Draft` and save through `State::save` under the same rights.
+The Studio's Advanced Deformation (`shape_editor/deform/`, designed by the
+author of MCD Next) adds an Advanced tab to each category: sliders that move
+joints beyond the shape's limits, saved as an invisible rigged mesh whose skin
+carries joint position overrides, which every viewer applies. `catalog.rs` maps
+each slider to joints, axes and amounts; `engine.rs` turns values into overrides
+on top of the saved shape (limits, the viewers' 0.1 mm threshold, a stable
+fingerprint, recovery of values from a worn deformer); `mesh.rs` builds the
+deformer (one tiny triangle per joint) with `import_mesh::encode`, reads its
+skin back with the mesh decoder for the preview and builds the regular mesh
+upload request; `save.rs` is the save's state machine (folders Aurora ›
+Appearance › Body Deformers, fee query, the user's yes, upload, wear with
+ATTACHMENT_ADD, then our previous deformer off, then the shape) and the
+shape's rights it asks (`shape_permission`: modify on the worn shape);
+`store.rs` the per-account record (`<account>/advanced_deformation.json`),
+never trusted alone (`Store::verified`: the item's creator must be the
+agent); `conflicts.rs` the joints other worn meshes override or are bound to
+(their identities only, never their offsets); `session.rs` the open Studio's
+state and undo (numbered from `studio::next_step`, like the shape's
+`History`: Revert and a loaded draft give both histories the same step, so
+one undo takes both back), the start of a save (`begin_save`, the rights
+asked first) and the fee's answer (`answer_fee`, asked again); `demo_body.rs`
+the demo's stand-in Fitted Mesh body with a Bento head. The preview goes through
+`World::preview_deformation` into `Scene::skeleton_of`, standing in for our
+worn Aurora deformers. `app/deform.rs` drives it and the demo
+(`AURORA_DEMO_ADVANCED_DEFORM`); `ui/shape_studio/advanced.rs` draws the tab and dialogs.
 
 The draft overrides only our avatar's visual parameter view in `World`; incoming
 appearances stay authoritative underneath and Cancel restores the newest one.
@@ -3503,7 +3557,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `demo_chat_range.rs` | `AURORA_DEMO_CHAT_RANGE` scenario: residents and objects talking from near and from beyond the say range around the agent, the far lines dimmed (`ChatLine::beyond_range`, `ui::colors::beyond_range_alpha`) |
 | `demo_compact_wrap.rs` | `AURORA_DEMO_COMPACT_WRAP` scenario (#3137): long nearby chat lines from a long name with a tag, an emote, a long link and an object, to see how the Compact style wraps them (`ui/chat/thread.rs::compact_row`, `ui::emoji::text_rows_continued`) |
 | `demo_chatlog.rs` | `AURORA_DEMO_CHATLOG` scenario: history files of the demo account (in its own folder), conversation with history, search, History window on a long file, IMs received offline, long conversation to measure the view |
-| `demo.rs`, `demo_land.rs`, `demo_region.rs`, `demo_place.rs`, `demo_eep.rs`, `demo_env.rs`, `demo_sky.rs`, `demo_stream.rs`, `demo_arrival.rs`, `demo_turn.rs`, `demo_asset_server.rs`, `demo_source.rs`, `demo_glyphs.rs`, `demo_tags.rs`, `demo_deform.rs`, `demo_link.rs`, `demo_tangents.rs`, `demo_rez.rs`, `demo_coplanar_layers.rs`, `demo_snow_roof.rs`, `demo_snow_spin.rs`, `demo_footprints.rs`, `demo_neon_room.rs` | Demo mode: a local scene that simulates a server (and its replies to "About Land", to the place profiles, landmarks and history of "Places" and to ExtEnvironment, a library of environments for the picker; `demo_sky.rs`: a rainbow or a 22° halo, with stand-in textures); `demo_stream.rs`: objects and textures that arrive in waves (test of the streaming hitches, AURORA_DEMO_STREAM), `demo_turn.rs`: fast camera turns, again and again (AURORA_DEMO_TURN), and `demo_asset_server.rs`, the local HTTP server its `net=` option downloads the textures from, at the round trip of a distant grid; `demo_arrival.rs`: an arrival in a busy region, objects, meshes and animated avatars all around, every asset downloaded from that server, with the times the loading shows what is in front (AURORA_DEMO_ARRIVAL); `demo_source.rs`: how these scenarios read the files of their folder (plain files in every build, files of the cache's format in development builds only); `demo_glyphs.rs`: residents whose title, name and message use the extended characters of display names (AURORA_DEMO_GLYPHS); `demo_deform.rs`: an avatar left deformed by a finished pose, to reset (AURORA_DEMO_DEFORM); `demo_link.rs`: our avatar moved by a stand-in simulator through a simulated link (AURORA_DEMO_LINK: ping, jitter, a vehicle to sit on, optional native flight speed/inertia); `demo_tangents.rs`: a low-poly ball with a normal map baked through its own MikkTSpace tangents (AURORA_DEMO_BUMP=sphere); `demo_rez.rs`: objects and an avatar appearing and leaving in front of the camera, for the rez effect (AURORA_DEMO_REZ_EFFECT); `demo_coplanar_layers.rs`: a worn layer lying exactly on a worn skin, in strips (AURORA_DEMO_COPLANAR_LAYERS); `demo_snow_roof.rs`: canopies in the snow, plain, open at the top, glass and leaves, for the rain's shelter map (AURORA_DEMO_SNOW_ROOF); `demo_snow_spin.rs`: boxes turning slowly, fast and by a script's steps in the lying snow, and "Snow settles" turned off in rain (AURORA_DEMO_SNOW_SPIN); `demo_footprints.rs`: a trail of footprints pressed in the lying snow, then Footprints turned off for that run only (AURORA_DEMO_FOOTPRINTS_OFF, #4019); `demo_neon_room.rs`: a room with a doorway, a red wall and two emissive neons for the traced global illumination, `closed` and `dark` walling the doorway up (AURORA_DEMO_NEON_ROOM) |
+| `demo.rs`, `demo_land.rs`, `demo_region.rs`, `demo_place.rs`, `demo_eep.rs`, `demo_env.rs`, `demo_sky.rs`, `demo_stream.rs`, `demo_arrival.rs`, `demo_turn.rs`, `demo_asset_server.rs`, `demo_source.rs`, `demo_glyphs.rs`, `demo_tags.rs`, `demo_deform.rs`, `demo_link.rs`, `demo_tangents.rs`, `demo_rez.rs`, `demo_coplanar_layers.rs`, `demo_snow_roof.rs`, `demo_snow_spin.rs`, `demo_footprints.rs`, `demo_neon_room.rs` | Demo mode: a local scene that simulates a server (and its replies to "About Land", to the place profiles, landmarks and history of "Places" and to ExtEnvironment, a library of environments for the picker; `demo_sky.rs`: a rainbow or a 22° halo, with stand-in textures); `demo_stream.rs`: objects and textures that arrive in waves (test of the streaming hitches, AURORA_DEMO_STREAM), `demo_turn.rs`: fast camera turns, again and again (AURORA_DEMO_TURN), and `demo_asset_server.rs`, the local HTTP server its `net=` option downloads the textures from, at the round trip of a distant grid; `demo_arrival.rs`: an arrival in a busy region, objects, meshes and animated avatars all around, every asset downloaded from that server, with the times the loading shows what is in front (AURORA_DEMO_ARRIVAL); `demo_source.rs`: how these scenarios read the files of their folder (plain files in every build, files of the cache's format in development builds only); `demo_glyphs.rs`: residents whose title, name and message use the extended characters of display names (AURORA_DEMO_GLYPHS); `demo_deform.rs`: an avatar left deformed by a finished pose, to reset (AURORA_DEMO_ADVANCED_DEFORM); `demo_link.rs`: our avatar moved by a stand-in simulator through a simulated link (AURORA_DEMO_LINK: ping, jitter, a vehicle to sit on, optional native flight speed/inertia); `demo_tangents.rs`: a low-poly ball with a normal map baked through its own MikkTSpace tangents (AURORA_DEMO_BUMP=sphere); `demo_rez.rs`: objects and an avatar appearing and leaving in front of the camera, for the rez effect (AURORA_DEMO_REZ_EFFECT); `demo_coplanar_layers.rs`: a worn layer lying exactly on a worn skin, in strips (AURORA_DEMO_COPLANAR_LAYERS); `demo_snow_roof.rs`: canopies in the snow, plain, open at the top, glass and leaves, for the rain's shelter map (AURORA_DEMO_SNOW_ROOF); `demo_snow_spin.rs`: boxes turning slowly, fast and by a script's steps in the lying snow, and "Snow settles" turned off in rain (AURORA_DEMO_SNOW_SPIN); `demo_footprints.rs`: a trail of footprints pressed in the lying snow, then Footprints turned off for that run only (AURORA_DEMO_FOOTPRINTS_OFF, #4019); `demo_neon_room.rs`: a room with a doorway, a red wall and two emissive neons for the traced global illumination, `closed` and `dark` walling the doorway up (AURORA_DEMO_NEON_ROOM) |
 | `settings.rs`, `keybinds.rs`, `keybinds/layout.rs`, `keybinds/layout/linux.rs`, `app/shortcuts.rs`, `theme.rs` | Saved settings (written off the frame thread by `saves.rs`), shortcuts, keyboard layout (Windows; on Linux the XKB keymap of the Wayland compositor or the X server, `layout/linux.rs`) and default movement keys, palette; one-shot viewer commands stay out of held controls, while `build/ui/keyboard.rs` shares the build accelerator table between native keyboard ownership and egui dispatch, including logical letters, per-event modifiers and text/web/media history priority; number-row build tools (Ctrl+1 to Ctrl+5) follow the physical key, as the Legacy Viewer's virtual-key map does, so a layout that types another character on that key still selects the tool; `app/shortcuts.rs` runs the Legacy Viewer's menu shortcuts that reach an existing feature (People on a tab, master mute, double-click teleport, selection outlines, Reset Camera Angles, Focus on / Zoom to Selection) |
 | `saves.rs` | The user's files written off the frame thread: each file with saves waiting has a thread of its own (`aurora-save`) that writes them in the order they were asked, a whole-file save (`replace`) dropping that file's saves not started yet, a read-modify-write one (`change`) running after every earlier one; `wait` before the viewer ends and `wait_for` before a file is read back, each with a bound. Used by the settings, the window layout, the inventory cache, the account list, the session marker, the asset blacklist, the tracked regions, the contact sets, the flying state, the omnifilter's last save and the exports and restores of the frame (#3466); a refused write still goes through `save_retry.rs` |
 | `tolerant.rs` | Forward-compatible reading of saved files (settings, account catalogue, HUD sizes, skin): a value this build does not understand costs that value only; a newer build's `settings.json` is written back with what this build does not know; `<name>.newer-backup.json` keeps a repaired file |

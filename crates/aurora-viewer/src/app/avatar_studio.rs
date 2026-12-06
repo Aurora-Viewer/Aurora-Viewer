@@ -13,13 +13,17 @@
 
 use super::App;
 use crate::{
-    avatar_studio::{Lighting, Pose, Studio, Transition, View},
+    avatar_studio::{Angle, Backdrop, Lighting, Pose, Studio, Transition, VIEW_SLOTS, View},
     scene::Scene,
 };
 use aurora_render::{FrameParams, PointLight, Renderer};
 use glam::{Quat, Vec3};
 use std::time::Instant;
 use winit::event::MouseButton;
+
+/// The plain backdrops' brightness in the studio's locked exposure, so that
+/// white photographs as white (measured on the demo's captures).
+const SOLID_GAIN: f32 = 1.0;
 
 impl App {
     fn studio_root(&self) -> Vec3 {
@@ -92,7 +96,7 @@ impl App {
                 }
             } else {
                 let close_animation_editor = self.avatar_studio.animation_editor;
-                self.avatar_studio = Studio::default();
+                self.avatar_studio.leave();
                 if close_animation_editor {
                     self.ik_editor.close_animation_editor_from_studio();
                 }
@@ -125,6 +129,10 @@ impl App {
                 "a-pose" => self.avatar_studio.pose = Pose::A,
                 "grounding" => self.avatar_studio.pose = Pose::A,
                 "environment" => self.avatar_studio.lighting = Lighting::Environment,
+                "backdrop-white" => self.avatar_studio.backdrop = Backdrop::White,
+                "backdrop-green" => self.avatar_studio.backdrop = Backdrop::Green,
+                "backdrop-beach" => self.avatar_studio.backdrop = Backdrop::Beach,
+                "view-side" if self.frame_count == 800 => self.avatar_studio.look_from(Angle::Left),
                 "pose-cycle" => {
                     self.avatar_studio.pose = match self.frame_count {
                         0..800 => Pose::T,
@@ -329,6 +337,11 @@ impl App {
         fp.shadows = false;
         fp.water_height = view.floor.z + crate::scene::avatar_studio::WATER_OFFSET;
         let effect_age = self.studio_effect_age();
+        let backdrop = if studio_lighting {
+            self.avatar_studio.backdrop
+        } else {
+            Backdrop::Aurora
+        };
         if studio_lighting {
             fp.water.fog_color = Vec3::new(0.025, 0.04, 0.075);
             fp.water.fog_density = 2.0;
@@ -344,6 +357,18 @@ impl App {
                 self.start.elapsed().as_secs_f32()
             };
             fp.sky.star_brightness = 250.0;
+            fp.sky.studio_aurora[0][3] = backdrop.sky_mode();
+            if let Some(color) = backdrop.solid() {
+                fp.sky.studio_aurora[0] = [color[0], color[1], color[2], backdrop.sky_mode()];
+                // a plain backdrop reads as that colour in the photo
+                fp.sky.studio_aurora[1][0] = SOLID_GAIN;
+                fp.sky.star_brightness = 0.0;
+            }
+            if backdrop == Backdrop::Beach {
+                fp.sky.star_brightness = 0.0;
+                fp.water.fog_color = Vec3::new(0.03, 0.30, 0.34);
+                fp.water.fog_density = 0.6;
+            }
             fp.fog_density = 0.0;
             if !self.viewfinder_on() {
                 fp.exposure = 1.0;
@@ -379,7 +404,9 @@ impl App {
             );
         }
         if !fp.cutout {
-            self.scene.studio_stage.append(renderer, lists, view.floor, self.avatar_studio.yaw);
+            self.scene
+                .studio_stage
+                .append(renderer, lists, view.floor, self.avatar_studio.yaw, backdrop);
         }
     }
 
@@ -482,6 +509,18 @@ impl App {
                             &self.palette,
                             &mut self.avatar_studio.lighting,
                             demo_menu.as_deref() == Some("lighting-menu") && self.frame_count == 800,
+                        );
+                        studio_backdrop_menu(
+                            ui,
+                            &self.palette,
+                            &mut self.avatar_studio,
+                            demo_menu.as_deref() == Some("backdrop-menu") && self.frame_count == 800,
+                        );
+                        studio_view_menu(
+                            ui,
+                            &self.palette,
+                            &mut self.avatar_studio,
+                            demo_menu.as_deref() == Some("view-menu") && self.frame_count == 800,
                         );
                         let animation_label = if self.avatar_studio.animation_editor {
                             aurora_i18n::tr!("avatar-studio-animation-editor-close-short")
@@ -846,6 +885,102 @@ fn studio_lighting_menu(ui: &mut egui::Ui, p: &crate::theme::Palette, lighting: 
                 *lighting = value;
             }
         }
+    });
+}
+
+/// Behind the avatar: the studio's aurora, white or green for product photos,
+/// or the beach. Under the current environment's light the region's own sky
+/// is shown instead, so the menu waits for studio lighting.
+fn studio_backdrop_menu(ui: &mut egui::Ui, p: &crate::theme::Palette, studio: &mut Studio, open: bool) {
+    use crate::ui::{menu, widgets};
+    let studio_lighting = studio.lighting == Lighting::Studio;
+    let response = ui
+        .add_enabled_ui(studio_lighting, |ui| {
+            widgets::action_button(
+                ui,
+                p,
+                "chevron-down",
+                aurora_i18n::tr!("avatar-studio-backdrop"),
+                widgets::ActionKind::Flat,
+                egui::vec2(0.0, crate::ui::bars::islands::SLOT),
+            )
+        })
+        .inner;
+    let response = if studio_lighting {
+        response
+    } else {
+        response.on_disabled_hover_text(aurora_i18n::tr!("avatar-studio-backdrop-needs-studio-light"))
+    };
+    if open {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+    }
+    menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        for value in Backdrop::ALL {
+            let (icon, label) = match value {
+                Backdrop::Aurora => ("sparkles-filled", aurora_i18n::tr!("avatar-studio-backdrop-aurora")),
+                Backdrop::White => ("sun-filled", aurora_i18n::tr!("avatar-studio-backdrop-white")),
+                Backdrop::Green => ("video-filled", aurora_i18n::tr!("avatar-studio-backdrop-green")),
+                Backdrop::Beach => ("umbrella-filled", aurora_i18n::tr!("avatar-studio-backdrop-beach")),
+            };
+            if menu::check(ui, p, icon, label, studio.backdrop == value, true) {
+                studio.backdrop = value;
+            }
+        }
+    });
+}
+
+/// Front, three-quarter, sides and back at a click, and three slots that
+/// remember a camera: the same picture before and after a change.
+fn studio_view_menu(ui: &mut egui::Ui, p: &crate::theme::Palette, studio: &mut Studio, open: bool) {
+    use crate::ui::{menu, widgets};
+    let response = widgets::action_button(
+        ui,
+        p,
+        "chevron-down",
+        aurora_i18n::tr!("avatar-studio-view"),
+        widgets::ActionKind::Flat,
+        egui::vec2(0.0, crate::ui::bars::islands::SLOT),
+    );
+    if open {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+    }
+    menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        for angle in Angle::ALL {
+            let (icon, label) = match angle {
+                Angle::Front => ("square-arrow-up-filled", aurora_i18n::tr!("avatar-studio-view-front")),
+                Angle::ThreeQuarter => ("rotate-360", aurora_i18n::tr!("avatar-studio-view-three-quarter")),
+                Angle::Left => ("square-arrow-left-filled", aurora_i18n::tr!("avatar-studio-view-left")),
+                Angle::Right => ("square-arrow-right-filled", aurora_i18n::tr!("avatar-studio-view-right")),
+                Angle::Back => ("square-arrow-down-filled", aurora_i18n::tr!("avatar-studio-view-back")),
+            };
+            if menu::item(ui, p, icon, label) {
+                studio.look_from(angle);
+            }
+        }
+        menu::separator(ui, p);
+        const NUMBERS: [&str; VIEW_SLOTS] = ["square-number-1-filled", "square-number-2-filled", "square-number-3-filled"];
+        for (slot, icon) in NUMBERS.into_iter().enumerate() {
+            let n = (slot + 1) as i64;
+            let label = aurora_i18n::tr!("avatar-studio-view-recall", n = n);
+            if menu::item_if(ui, p, icon, &label, studio.views[slot].is_some()) {
+                studio.recall_view(slot);
+            }
+        }
+        menu::submenu(
+            ui,
+            p,
+            "device-floppy-filled",
+            aurora_i18n::tr!("avatar-studio-view-save"),
+            true,
+            |ui| {
+                for (slot, icon) in NUMBERS.into_iter().enumerate() {
+                    let n = (slot + 1) as i64;
+                    if menu::item(ui, p, icon, &aurora_i18n::tr!("avatar-studio-view-slot", n = n)) {
+                        studio.save_view(slot);
+                    }
+                }
+            },
+        );
     });
 }
 

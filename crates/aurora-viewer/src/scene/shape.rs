@@ -20,6 +20,8 @@
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
+// `moves_skeleton` is ported from MCD Next (MCDSLCore/src/appearance.cpp),
+// Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under GPL-3.0-or-later.
 
 //! Avatar shape: the visual parameters of `avatar_lad.xml` applied to the
 //! skeleton, ported from LLVisualParam / LLDriverParam /
@@ -322,6 +324,27 @@ impl ShapeParams {
     /// Range and default weight of a parameter.
     pub fn range(&self, id: i32) -> Option<(f32, f32, f32)> {
         self.params.get(&id).map(|p| (p.min, p.max, p.default))
+    }
+
+    /// Whether a parameter moves a bone or a collision volume, itself or
+    /// through the parameters it drives: a mesh body follows it. The others
+    /// change only the system body's morphs (the Shape Studio's "System
+    /// only"; MCD Next `movesSkeleton`, MCDSLCore/src/appearance.cpp,
+    /// Copyright (C) 2026 novamcdowell, GPL-3.0-or-later).
+    pub fn moves_skeleton(&self, id: i32) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![id];
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match self.params.get(&id).map(|p| &p.kind) {
+                Some(Kind::Skeleton(deltas)) if !deltas.is_empty() => return true,
+                Some(Kind::Driver(driven)) => todo.extend(driven.iter().map(|d| d.id)),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether a parameter applies to (female, male) avatars.
