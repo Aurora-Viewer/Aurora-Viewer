@@ -14192,6 +14192,8 @@ What the inventory must show with these scenarios:
   goes through (a post, a chair) muffles little: the rays spread over a
   ring around the middle of the way, wider the farther the sound. A
   source in sight is muffled at most 0.2, whatever stands beside the way.
+  Leaves, fences and grates (faces drawn with the holes of their texture)
+  let the sound through; tinted glass does not.
   The sound also comes over the top or round the end of what is in the
   way (when that edge is within 8 m of where the straight way meets it,
   for a sound within 16 m; no way around under a hill): the middle one is a little less muffled than a wall

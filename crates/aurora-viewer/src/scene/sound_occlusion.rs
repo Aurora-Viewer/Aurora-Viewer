@@ -36,9 +36,10 @@
 //! sound takes the smallest of these.
 //!
 //! What blocks: the faces the scene draws (opaque, masked or blended; a face
-//! at alpha 0 gets no draw record) of objects that are neither avatars, nor
-//! worn, nor rigged, nor trees or grass, nor of the linkset playing the
-//! sound.
+//! at alpha 0 gets no draw record), except those whose texture's holes are
+//! drawn (leaves, fences: [`see_through`]), of objects that are neither
+//! avatars, nor worn, nor rigged, nor trees or grass, nor of the linkset
+//! playing the sound. The reverb's reflectors are the same faces.
 //!
 //! The main thread only gathers: one pass over the pick index's spheres for
 //! the objects near the rays (`PickIndex::segment_candidates`), and while a
@@ -601,10 +602,12 @@ impl Scene {
         {
             return None;
         }
+        let alpha = &self.textures.alpha_by_slot;
         let faces = g
             .faces
             .iter()
             .filter(|f| f.pass != Pass::Hidden && f.te_index < 64)
+            .filter(|f| !see_through(f.pass, alpha.get(f.base_slot as usize).copied().unwrap_or_default()))
             .fold(0u64, |m, f| m | (1 << f.te_index));
         if faces == 0 {
             return None;
@@ -620,6 +623,15 @@ impl Scene {
             hierarchy: !matches!(key, GeomKey::Prim { .. }),
         })
     }
+}
+
+/// A face drawn in `pass` with a texture of alpha `kind` lets sound
+/// through: it is drawn with its texture's transparency and that texture
+/// has transparent texels (leaves, a fence, a grate, a net), the holes the
+/// sound goes through. A face only tinted see-through over a solid texture
+/// (glass) still stops it, and one drawn opaque ignores its texture's alpha.
+fn see_through(pass: Pass, kind: super::jobs::AlphaKind) -> bool {
+    matches!(pass, Pass::Mask | Pass::MaskTwoSided | Pass::Blend) && kind != super::jobs::AlphaKind::Opaque
 }
 
 /// The root of the linkset of object `idx`.
@@ -1088,6 +1100,34 @@ mod tests {
         // by the edge of the near wall: some of the rays get past it
         let edge = amount(&world, &scene, Vec3::new(5.0, 20.0, 50.0), nobody);
         assert!(edge > 0.0 && edge < 0.5, "{edge}");
+    }
+
+    #[test]
+    fn leaves_and_fences_let_sound_through_and_glass_does_not() {
+        use super::super::jobs::AlphaKind;
+        // a texture with holes, drawn with them: the sound goes through
+        for pass in [Pass::Mask, Pass::MaskTwoSided, Pass::Blend] {
+            assert!(see_through(pass, AlphaKind::Mask));
+            assert!(see_through(pass, AlphaKind::Blend));
+        }
+        // tinted glass over a solid texture, or a face drawn opaque: not
+        assert!(!see_through(Pass::Blend, AlphaKind::Opaque));
+        assert!(!see_through(Pass::Opaque, AlphaKind::Mask));
+        assert!(!see_through(Pass::OpaqueTwoSided, AlphaKind::Blend));
+        // the near wall drawn as foliage: only the far one is left
+        let (world, mut scene, front, _) = indexed();
+        let slot = 7;
+        if scene.textures.alpha_by_slot.len() <= slot {
+            scene.textures.alpha_by_slot.resize(slot + 1, AlphaKind::Opaque);
+        }
+        scene.textures.alpha_by_slot[slot] = AlphaKind::Mask;
+        for f in &mut scene.gpu[front].faces {
+            f.pass = Pass::MaskTwoSided;
+            f.base_slot = slot as u32;
+        }
+        let nobody = Uuid::from_u128(0x5);
+        assert_eq!(amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody), 0.0);
+        assert_eq!(amount(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody), 0.5);
     }
 
     #[test]
