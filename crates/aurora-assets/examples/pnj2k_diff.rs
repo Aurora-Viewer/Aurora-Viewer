@@ -12,12 +12,14 @@
 //!   alpha the viewer would class otherwise (`scene::jobs::classify_alpha`,
 //!   copied below: opaque, mask or blend), then the textures that differ
 //!   most;
-//! - `show`: one texture as a picture: the S x S window (32 by default)
-//!   where the two differ most, OpenJPEG's, pnj2k's and their difference
-//!   side by side, each pixel drawn Z x Z (12 by default), then the
-//!   difference over the whole texture (black: the same; one value lighter
-//!   in pnj2k: green; one darker: magenta; more: white). Written to
-//!   `<out.png>`; nothing else is written.
+//! - `show`: where one texture's two decodes differ, as a picture: the
+//!   S x S window (32 by default) where they differ most, each pixel drawn
+//!   Z x Z (12 by default), then the difference over the whole texture
+//!   (black: the same; one value lighter in pnj2k: green; one darker:
+//!   magenta; more: white). The texture's own pixels are not drawn, and
+//!   textures are named by a tag, never their asset id (`tests/corpus`):
+//!   they are other residents' assets. Written to `<out.png>`; nothing else
+//!   is written.
 
 #[path = "../../aurora-j2k/tests/corpus/mod.rs"]
 mod corpus;
@@ -225,8 +227,8 @@ fn show(list: &[corpus::Texture], name: &str, out: &str, zoom: u32, crop: u32) {
     }
     let pad = 16u32;
     let panel = s * zoom;
-    // the whole-texture map below, scaled to the three panels' width
-    let map_w = panel * 3 + pad * 2;
+    // the whole-texture map below, scaled to the window's width
+    let map_w = panel;
     let map_scale = (map_w as f64 / w as f64).min(4.0);
     let (mw, mh) = ((w as f64 * map_scale) as u32, (h as f64 * map_scale) as u32);
     let mut img = image::RgbImage::from_pixel(map_w + pad * 2, panel + mh + pad * 3, image::Rgb([40, 40, 40]));
@@ -236,23 +238,14 @@ fn show(list: &[corpus::Texture], name: &str, out: &str, zoom: u32, crop: u32) {
         -1 => [230, 80, 200],
         _ => [255, 255, 255],
     };
-    // over a checkerboard where the texture is transparent
-    let shade = |px: &[u8], x: u32, y: u32| {
-        let al = f32::from(px[3]) / 255.0;
-        let bg = if ((x / 6) + (y / 6)).is_multiple_of(2) { 200.0 } else { 150.0 };
-        image::Rgb([0, 1, 2].map(|c| (f32::from(px[c]) * al + bg * (1.0 - al)).round() as u8))
-    };
+    // the differences only: the texture's own pixels are someone's asset,
+    // which a tool does not write out (AGENTS.md section 2, "No side route")
     for y in 0..s {
         for x in 0..s {
-            let i = ((by + y) * w + (bx + x)) as usize * 4;
-            let (pa, pb) = (&a[i..i + 4], &b[i..i + 4]);
             let pd = colour(diff_at(bx + x, by + y));
             for dy in 0..zoom {
                 for dx in 0..zoom {
-                    let (px, py) = (x * zoom + dx, y * zoom + dy);
-                    img.put_pixel(pad + px, pad + py, shade(pa, px, py));
-                    img.put_pixel(pad * 2 + panel + px, pad + py, shade(pb, px, py));
-                    img.put_pixel(pad * 3 + panel * 2 + px, pad + py, image::Rgb(pd));
+                    img.put_pixel(pad + x * zoom + dx, pad + y * zoom + dy, image::Rgb(pd));
                 }
             }
         }

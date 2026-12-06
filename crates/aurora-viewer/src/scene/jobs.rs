@@ -425,9 +425,13 @@ impl Jobs {
         let (tx, rx) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let in_flight = Arc::new(AtomicUsize::new(0));
-        // (the texture decoder shares a large texture with this pool's idle
-        // threads: each thread tells it where the pool counts its jobs)
+        // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
+        // with this pool's idle threads: each thread tells it where the pool
+        // counts its jobs)
         let counted = in_flight.clone();
+        // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
+        // frame as this one does
+        aurora_assets::j2k::set_pool_thread_start(below_normal_priority);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.saturating_sub(2).max(1))

@@ -1,13 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/), and from the Alchemy
-// viewer's (https://github.com/AlchemyViewer/Alchemy, indra/):
-//   llimagej2crs/alimagej2crs.cpp (Alchemy viewer)
+// Alchemy viewer's sources (https://github.com/AlchemyViewer/Alchemy, indra/):
+//   llimagej2crs/alimagej2crs.cpp
 //     Copyright (C) 2026, Rye
 //     originally LGPL 2.1 only
-// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
-// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
-// is distributed here under GPL-3.0-or-later.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// December 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! The threads every pnj2k decode and encode of the viewer spreads over:
@@ -15,9 +13,11 @@
 //! (`alimagej2crs.cpp`, `sharedPool`, `poolForCall` and `PoolShare`).
 //!
 //! - **One pool** ([`pool`], Alchemy's `sharedPool`): as many threads as
-//!   the machine runs at once, made by the first decode or encode that may
-//!   spread over it and never freed, asleep while no decode has work for
-//!   them. Without it (`AURORA_J2K_THREADS=1`, or a pool that could not be
+//!   the viewer's job pool has (the machine's cores but two, which the
+//!   frame keeps), made by the first decode or encode that may spread over
+//!   it and never freed, asleep while no decode has work for them. Its
+//!   threads start as the viewer says ([`set_thread_start`]): below normal
+//!   priority, as the job pool's, so that decodes give way to the frame. Without it (`AURORA_J2K_THREADS=1`, or a pool that could not be
 //!   made), every decode runs on its caller's thread alone, as Alchemy's
 //!   `poolForCall` gives none while `LLImageJ2C::getCodecThreads` is off.
 //! - **A share of it per decode** ([`Share`], Alchemy's `PoolShare` and
@@ -60,18 +60,35 @@ fn max_share() -> usize {
     })
 }
 
-/// The shared pool (Alchemy's `sharedPool`): as many threads as the machine
-/// runs at once, made on first use and never freed (a decode may still run
-/// on another thread as the process exits; the system ends the pool's
-/// threads with it). `None` when it could not be made: decodes then run on
-/// their callers' threads.
+/// What each thread of the shared pool runs as it starts, set by the
+/// viewer before its first decode (the job pool's `below_normal_priority`,
+/// scene/jobs.rs).
+static THREAD_START: OnceLock<fn()> = OnceLock::new();
+
+/// Says what each thread of the shared pool runs as it starts: to call
+/// before the first decode (the pool is made then). A second call is
+/// ignored.
+pub fn set_thread_start(start: fn()) {
+    let _ = THREAD_START.set(start);
+}
+
+/// The shared pool (Alchemy's `sharedPool`): as many threads as the
+/// viewer's job pool (the cores but two), made on first use and never freed
+/// (a decode may still run on another thread as the process exits; the
+/// system ends the pool's threads with it). `None` when it could not be
+/// made: decodes then run on their callers' threads.
 fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+            .num_threads(cores.saturating_sub(2).max(2))
             .thread_name(|i| format!("aurora-j2k-{i}"))
+            .start_handler(|_| {
+                if let Some(start) = THREAD_START.get() {
+                    start();
+                }
+            })
             .build()
             .inspect_err(|e| log::warn!(target: "aurora_assets::j2k", "JPEG 2000 thread pool: {e}; decoding on one thread each"))
             .ok()
@@ -243,11 +260,12 @@ impl pnj2k::decode::Executor for Share {
             state: Mutex::new(RunState::default()),
             finished: Condvar::new(),
         });
+        // (closed on every way out from here, a panic included)
+        let close = Close(&run);
         for _ in 1..count.min(self.threads) {
             let run = Arc::clone(&run);
             self.pool.spawn(move || run.help());
         }
-        let close = Close(&run);
         run.work();
         drop(close);
         if let Some(panic) = run.lock().panic.take() {

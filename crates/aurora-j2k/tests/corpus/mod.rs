@@ -34,7 +34,10 @@ const INFO_SIZE: usize = 44;
 /// `sizeof(Entry)`.
 const ENTRY_SIZE: usize = 28;
 
-/// One texture of the corpus, read on demand.
+/// One texture of the corpus, read on demand. Its name is a short tag, not
+/// its asset id: these are other residents' textures, whose ids the tools
+/// never print (AGENTS.md section 2, "No side route"), as the viewer writes
+/// an id it may not show (`hidden-` and a tag).
 pub struct Texture {
     pub name: String,
     source: Source,
@@ -83,6 +86,15 @@ fn le32(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// `hidden-` and eight hex digits of a hash of `id`: stable from run to
+/// run, so that a texture named by one tool is found by another.
+fn hidden(id: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    format!("hidden-{:08x}", h.finish() as u32)
+}
+
 fn uuid(b: &[u8]) -> String {
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
@@ -114,7 +126,7 @@ fn firestorm(dir: &Path) -> Vec<Texture> {
             continue;
         }
         out.push(Texture {
-            name: id,
+            name: hidden(&id),
             source: Source::Firestorm {
                 headers: Arc::clone(&headers),
                 index,
@@ -140,7 +152,7 @@ pub fn load(paths: &[PathBuf], firestorm_cache: Option<&Path>, sample: usize) ->
         };
         for path in files {
             if matches!(path.extension().and_then(|e| e.to_str()), Some("j2c" | "j2k")) {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = hidden(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                 out.push(Texture {
                     name,
                     source: Source::File(path),

@@ -3,7 +3,8 @@
 // viewer's (https://github.com/AlchemyViewer/Alchemy, indra/):
 //   newview/llfloatersimplesnapshot.cpp, newview/llfloatersimplesnapshot.h,
 //   llimagej2coj/llimagej2coj.cpp, llimagej2coj/llimagej2coj.h,
-//   llkdu/llimagej2ckdu.cpp
+//   llkdu/llimagej2ckdu.cpp; and the Alchemy viewer's llimage/llimagej2c.h,
+//   newview/llmaterialeditor.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   llimagej2crs/alimagej2crs.cpp (Alchemy viewer)
@@ -37,17 +38,52 @@
 //! (`PNJ2K_ENCODE_REVERSIBLE`), on an encoder a thread kept warm between
 //! encodes (`ThreadEncoder`, `threadEncoder`; [`ENCODER`] here, its
 //! parameters replaced for each encode, `Encoder::set_params`), and spread
-//! over the shared pool (`poolForCall`; `pool.rs`). Different from it:
-//! rows stay top to bottom (no `PNJ2K_ENCODE_FLIP_ROWS`), the content is
-//! colour (Alchemy passes `EJ2CContent`; no caller here says otherwise
-//! yet), an opaque alpha is kept and the levels are `LLImageJ2COJ`'s
-//! (above), no comment is written (Alchemy writes the one `LLImageJ2C`
-//! passes), and the encode takes a share of the pool as a decode does where
-//! Alchemy gives it every thread.
+//! over the shared pool (`poolForCall`; `pool.rs`). What an image holds
+//! ([`TextureContent`], Alchemy's `EJ2CContent`, `llimagej2c.h`) picks
+//! pnj2k's profile for it (`contentOf`): colour through the colour
+//! transform and the preset's perceptual weighting of luminance, chroma
+//! and alpha, data (metallic-roughness, masks, sculpt maps) and normal maps
+//! unweighted and without the colour transform, a reversible normal map
+//! with whichever colour transform codes it smaller. The material import
+//! passes each map's content as Alchemy's `LLMaterialEditor` does
+//! (`convertToUploadFile(img, EJ2CContent::Normal / Data)`). Different
+//! from Alchemy: rows stay top to bottom (no `PNJ2K_ENCODE_FLIP_ROWS`), an
+//! opaque alpha is kept and the levels are `LLImageJ2COJ`'s (above), no
+//! comment is written (Alchemy writes the one `LLImageJ2C` passes), and the
+//! encode takes a share of the pool as a decode does where Alchemy gives it
+//! every thread.
 
 use std::cell::RefCell;
 
 use super::AssetError;
+
+/// What a texture to encode holds (Alchemy's `EJ2CContent`,
+/// `indra/llimage/llimagej2c.h`): the encoder codes, weighs and resizes it
+/// by it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TextureContent {
+    /// Base colour, emissive, any ordinary image: the colour transform, the
+    /// preset's perceptual weighting, resized in linear light.
+    #[default]
+    Colour,
+    /// Channels of packed data (metallic-roughness, masks, sculpt maps):
+    /// no colour transform, every channel weighed alike, averaged as it is.
+    Data,
+    /// A normal map: coded as data, resized with its vectors renormalised,
+    /// and uploaded lossless (`LLMaterialEditor`'s `force_lossless`).
+    Normal,
+}
+
+impl TextureContent {
+    /// pnj2k's profile for it (Alchemy's `contentOf`).
+    pub(crate) fn pnj2k(self) -> pnj2k::encode::Content {
+        match self {
+            TextureContent::Colour => pnj2k::encode::Content::Colour,
+            TextureContent::Data => pnj2k::encode::Content::Data,
+            TextureContent::Normal => pnj2k::encode::Content::Normal,
+        }
+    }
+}
 
 thread_local! {
     /// The thread's pnj2k encoder, kept warm between encodes as
@@ -67,7 +103,7 @@ pub fn encode_thumbnail_j2k(width: u32, height: u32, components: u8, data: &[u8]
     {
         return Err(AssetError::invalid("invalid thumbnail dimensions or pixels"));
     }
-    encode(width, height, components, data, true, 2 * 1024 * 1024)
+    encode(width, height, components, data, true, TextureContent::Colour, 2 * 1024 * 1024)
 }
 
 /// A texture upload: reversible when `lossless` (small uploads, sculpt
@@ -76,7 +112,20 @@ pub fn encode_thumbnail_j2k(width: u32, height: u32, components: u8, data: &[u8]
 /// the decoder. Callers using DecodedImage must keep its row order when
 /// preparing an upload.
 pub fn encode_texture_j2k(width: u32, height: u32, components: u8, data: &[u8], lossless: bool) -> Result<Vec<u8>, AssetError> {
-    encode(width, height, components, data, lossless, 32 * 1024 * 1024)
+    encode_texture_j2k_as(width, height, components, data, lossless, TextureContent::Colour)
+}
+
+/// [`encode_texture_j2k`] for a texture holding `content` (a material's
+/// normal or metallic-roughness map), which the encoder codes it by.
+pub fn encode_texture_j2k_as(
+    width: u32,
+    height: u32,
+    components: u8,
+    data: &[u8],
+    lossless: bool,
+    content: TextureContent,
+) -> Result<Vec<u8>, AssetError> {
+    encode(width, height, components, data, lossless, content, 32 * 1024 * 1024)
 }
 
 /// The decomposition levels of an image: five, as `LLImageJ2COJ` sets
@@ -86,7 +135,15 @@ fn levels(width: u32, height: u32) -> u8 {
     5.min(width.min(height).ilog2()) as u8
 }
 
-fn encode(width: u32, height: u32, components: u8, data: &[u8], lossless: bool, maximum: usize) -> Result<Vec<u8>, AssetError> {
+fn encode(
+    width: u32,
+    height: u32,
+    components: u8,
+    data: &[u8],
+    lossless: bool,
+    content: TextureContent,
+    maximum: usize,
+) -> Result<Vec<u8>, AssetError> {
     if !(4..=2048).contains(&width)
         || !(4..=2048).contains(&height)
         || !width.is_power_of_two()
@@ -99,6 +156,7 @@ fn encode(width: u32, height: u32, components: u8, data: &[u8], lossless: bool, 
     let params = pnj2k::EncodeParams::second_life()
         .into_builder()
         .reversible(lossless)
+        .content(content.pnj2k())
         .levels(levels(width, height))
         .drop_opaque_alpha(false)
         .build()
@@ -167,6 +225,23 @@ mod tests {
         assert_eq!(levels(4, 4), 2);
         let encoded = encode_texture_j2k(4, 4, 3, &[7; 48], true).expect("encode");
         assert_eq!(super::super::j2k_info(&encoded).map(|i| i.levels), Some(2));
+    }
+
+    /// Each content round-trips losslessly, and a lossy one decodes to the
+    /// image's size and components: a normal map or data coded without the
+    /// colour transform.
+    #[test]
+    fn every_content_encodes() {
+        let pixels: Vec<u8> = (0..64 * 64 * 4).map(|i| ((i * 37) % 251) as u8).collect();
+        for content in [TextureContent::Colour, TextureContent::Data, TextureContent::Normal] {
+            let lossless = encode_texture_j2k_as(64, 64, 4, &pixels, true, content).expect("lossless");
+            assert_eq!(decode_j2k(&lossless, 0).expect("decode").data, pixels, "{content:?}");
+            let lossy = encode_texture_j2k_as(64, 64, 4, &pixels, false, content).expect("lossy");
+            let decoded = decode_j2k(&lossy, 0).expect("decode");
+            assert_eq!((decoded.width, decoded.height, decoded.components), (64, 64, 4), "{content:?}");
+            let cs = pnj2k::Codestream::parse(&lossy, pnj2k::Mode::Strict).expect("parse");
+            assert_eq!(cs.info().colour_transform, content == TextureContent::Colour, "{content:?}");
+        }
     }
 
     /// The layers of `LLImageJ2CKDU::encodeImpl`: 600 bytes, then 2,000 and

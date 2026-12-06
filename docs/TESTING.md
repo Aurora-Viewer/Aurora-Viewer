@@ -16410,7 +16410,8 @@ What the inventory must show with these scenarios:
   bytes end in. Offline, `cargo run -p aurora-j2k --example pnj2k_compare --
   [<folder>] [--firestorm <texturecache>] [--cuts N] [--bench]` compares
   the three (folders of `.j2c`, or a Firestorm texture cache read where it
-  is) and `aurora-assets`' `pnj2k_encode` the encoders; on a
+  is; textures named by a tag, never their asset id) and `aurora-assets`'
+  `pnj2k_diff` draws where pnj2k and OpenJPEG differ; on a
   folder of `.j2c` files (a demo cache's `tex`, never the sealed store):
   `cargo run --release -p aurora-j2k --example j2k_compare -- <folder>
   [--sample N] [--cuts N] [--bench]` decodes every file with both, whole at

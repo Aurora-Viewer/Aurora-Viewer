@@ -17,8 +17,9 @@
 //!   `j2k_compare` times it), `aurora-j2k` (the viewer's 8-bit pixels) and
 //!   pnj2k into a buffer of the same pixels, its `Decoder` kept between
 //!   decodes and each file parsed afresh, as the viewer would. With
-//!   `--threads T`, `aurora-j2k` is also lent T threads and pnj2k given a
-//!   rayon pool of T. Build with the default profile (dependencies at
+//!   `--threads T`, `aurora-j2k` is also lent T threads and pnj2k given T
+//!   scoped threads (the viewer shares one pool, `aurora-assets` j2k/pool.rs).
+//!   Build with the default profile (dependencies at
 //!   opt-level 3, like this crate) on a quiet machine;
 //! - `--bench-only`: the bench alone, without the comparisons (a run
 //!   held to one core);
@@ -118,7 +119,14 @@ fn pn_planes(dec: &mut pnj2k::Decoder, cs: &[u8], reduce: u8, fixed: bool) -> Op
 
 /// The pixels the viewer takes (four components at most, 8 bits), into a
 /// buffer kept between decodes.
-fn pn_pixels(dec: &mut pnj2k::Decoder, cs: &[u8], reduce: u8, fixed: bool, buf: &mut Vec<u8>, pool: Option<&rayon::ThreadPool>) -> bool {
+fn pn_pixels(
+    dec: &mut pnj2k::Decoder,
+    cs: &[u8],
+    reduce: u8,
+    fixed: bool,
+    buf: &mut Vec<u8>,
+    pool: Option<&pnj2k::decode::ScopedThreads>,
+) -> bool {
     let Ok(parsed) = pnj2k::Codestream::parse(cs, pnj2k::Mode::Lenient) else {
         return false;
     };
@@ -428,9 +436,7 @@ fn bench(list: &[corpus::Texture], rounds: usize, threads: usize) {
     const NAMES: [&str; 6] = ["OpenJPEG", "aurora-j2k", "pnj2k", "pnj2k-float", "aurora-j2k T", "pnj2k T"];
     // [class][reduce] -> (files, pixels, time of each decoder)
     let mut table = vec![[(0usize, 0u64, [Duration::ZERO; 6]); 6]; CLASSES.len() + 1];
-    let pool = (threads > 1)
-        .then(|| rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok())
-        .flatten();
+    let pool = (threads > 1).then(|| pnj2k::decode::ScopedThreads::new(threads));
     let mut dec = Decoder::new();
     let mut pn = pnj2k::Decoder::new();
     let mut pn_t = pnj2k::Decoder::new();

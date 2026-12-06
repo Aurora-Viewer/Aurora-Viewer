@@ -4762,7 +4762,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc16e48dee5b494f95212b50737bf7928a37e304ae444d1a3ee98362179d571"
 dependencies = [
  "fearless_simd 1.3.0",
- "rayon",
  "thiserror 2.0.21",
 ]
 
