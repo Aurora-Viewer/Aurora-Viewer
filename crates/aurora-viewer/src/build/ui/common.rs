@@ -161,6 +161,10 @@ pub(crate) fn note_spinner_keyboard(ui: &egui::Ui, r: &egui::Response) {
 
 /// A leftover click on a spinner is not LLLineEditor: Ctrl+Z / Ctrl+Y undo
 /// the object. Typing a number in it still keeps those keys in the field.
+/// Why this exists: after a one-axis linkset stretch the first Ctrl+Z must
+/// reach the object, but the Object tab's spinners keep the keyboard focus
+/// from the drag; without this check a click that typed nothing would
+/// swallow the keys and the press would do nothing.
 pub(crate) fn idle_spinner_history(ctx: &egui::Context) -> bool {
     let Some(focused) = ctx.memory(|m| m.focused()) else {
         return false;

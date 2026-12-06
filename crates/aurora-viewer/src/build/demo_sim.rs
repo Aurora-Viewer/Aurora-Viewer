@@ -26,12 +26,9 @@ pub struct DemoSim {
     late_echoes: VecDeque<(Instant, NetEvent)>,
     /// The simulator's undo history of the edited objects (Ctrl+Z /
     /// Ctrl+Y): their placements before each edit, and those undone.
+    /// Transform snapshots this rather than `world.objects`, which already
+    /// hold the viewer's local echo of the same edit.
     history: HashMap<Uuid, History>,
-    /// Last placement the demo region accepted for each object, as a real
-    /// simulator stores it. Transform snapshots this rather than
-    /// `world.objects`, which already hold the viewer's local echo of the
-    /// same edit.
-    placement: HashMap<Uuid, Placement>,
     /// The inventory folder each object rezzed from inventory came from,
     /// sent back in its ObjectProperties (FolderID) as a simulator does.
     rezzed_from: HashMap<Uuid, Uuid>,
@@ -345,14 +342,7 @@ impl DemoSim {
         }
     }
 
-    fn remember_placement(&mut self, id: Uuid, position: glam::Vec3, rotation: glam::Quat, scale: glam::Vec3) {
-        self.placement.insert(id, (position, rotation, scale));
-    }
-
     fn object_updates(&mut self, handle: u64, objects: Vec<aurora_net::objects::ObjectUpdate>) -> NetEvent {
-        for o in &objects {
-            self.remember_placement(o.full_id, o.position, o.rotation, o.scale);
-        }
         NetEvent::ObjectUpdates { handle, objects }
     }
 
@@ -553,7 +543,6 @@ impl DemoSim {
                     to.push(history.placed.unwrap_or((o.position, o.rotation, o.scale)));
                     history.placed = Some((position, rotation, scale));
                     history.last = None;
-                    self.remember_placement(*id, position, rotation, scale);
                     let mut o = super::replace::demo_update(o);
                     (o.position, o.rotation, o.scale) = (position, rotation, scale);
                     objects.push(o);
