@@ -27,7 +27,17 @@ impl App {
             self.far_regions_ui.listing.update(grid, &crate::settings::asset_cache_dir());
         }
         let mut open = true;
-        let forgot = ui::far_regions::show(ctx, p, &mut open, &mut self.far_regions_ui, &self.world.map.sims, place.as_deref());
+        let rlva = &self.world.rlva;
+        let restricted = rlva.has("showloc") || rlva.has("showworldmap") || rlva.has("showminimap");
+        let forgot = ui::far_regions::show(
+            ctx,
+            p,
+            &mut open,
+            &mut self.far_regions_ui,
+            &self.world.map.sims,
+            place.as_deref(),
+            restricted,
+        );
         self.panels.far_regions = open;
         for cell in forgot {
             if let Some(far) = &mut self.far_terrain {

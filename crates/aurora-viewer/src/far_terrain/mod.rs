@@ -228,6 +228,9 @@ pub struct FarTerrain {
     shown: HashMap<Cell, Shown>,
     models: Arc<Vec<FarModelDraw>>,
     models_for: Option<Instant>,
+    /// The agent region's place the models were placed from: another one
+    /// (a crossing, a teleport) places them again at once.
+    models_at: Option<(u32, u32)>,
     objects_made: (
         crossbeam_channel::Sender<(u64, Objects)>,
         crossbeam_channel::Receiver<(u64, Objects)>,
@@ -309,6 +312,7 @@ impl FarTerrain {
             shown: HashMap::new(),
             models: Arc::default(),
             models_for: None,
+            models_at: None,
             objects_made: crossbeam_channel::unbounded(),
             rounds: Rounds::default(),
             to_survey: None,
@@ -506,10 +510,11 @@ impl FarTerrain {
                 // (read now, for when it has been looked at)
                 .filter(|cell| self.objects.get(*cell).is_some() || self.looks.later(*cell));
         }
-        if self.models_for.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500)) {
+        if self.models_at == Some(origin) && self.models_for.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500)) {
             return;
         }
         self.models_for = Some(now);
+        self.models_at = Some(origin);
         // (no farther than the land itself goes)
         let reach = input.limits.reach.min(input.distance);
         let around = (reach / 256.0) as i64 + 1;
@@ -653,6 +658,9 @@ impl FarTerrain {
         self.store.forget(cell);
         self.surveys.forget(cell);
         self.objects.forget(cell);
+        // (kept again at the next look and the next land, even unchanged)
+        self.marks.remove(&cell);
+        self.seen.remove(&cell);
     }
 
     pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {

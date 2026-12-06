@@ -1668,7 +1668,8 @@ const MARK_SCENE_BEGIN: u32 = 6;
 const MARK_SKY_END: u32 = 7;
 const MARK_TERRAIN_END: u32 = 8;
 const MARK_OBJECTS_END: u32 = 9;
-/// After scene pass A (impostor cards).
+/// After scene pass A (impostor cards, then the far terrain from
+/// `MARK_FAR_BEGIN`).
 const MARK_SCENE_A_END: u32 = 10;
 /// After the scene copy (refraction / SSR source).
 const MARK_COPY_END: u32 = 11;
@@ -2334,7 +2335,7 @@ struct FrameGroups {
     blend: wgpu::BindGroup,
     /// Own uniforms: [0] water reflection, [1] mirror, [2] probe,
     /// [3]/[4] impostor pictures, [5] HUD, [6] drawn pick, [7] water exterior,
-    /// [8] probe irradiance capture.
+    /// [8] probe irradiance capture, [9] far survey.
     refl: [wgpu::BindGroup; 10],
 }
 

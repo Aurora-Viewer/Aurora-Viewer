@@ -44,7 +44,11 @@ pub struct FarRegionsUi {
 }
 
 /// `names`: the world map's regions, by their place on the grid; `place`:
-/// the grid's name, None when not logged in. Returns the regions forgotten.
+/// the grid's name, None when not logged in; `restricted`: RLVa hides the
+/// location or the maps (`@showloc`, `@showworldmap`, `@showminimap`), and
+/// the list, which names the places visited, the latest first, is not shown
+/// (stricter than the far terrain itself, which only the maps hide).
+/// Returns the regions forgotten.
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
@@ -52,6 +56,7 @@ pub fn show(
     state: &mut FarRegionsUi,
     names: &HashMap<(u32, u32), SimInfo>,
     place: Option<&str>,
+    restricted: bool,
 ) -> Vec<Cell> {
     let mut forgot = Vec::new();
     widgets::Floater::new(WINDOW, tr!("far-regions-title"), egui::pos2(480.0, 120.0), Vec2::new(520.0, 560.0))
@@ -61,6 +66,10 @@ pub fn show(
                 ui.label(RichText::new(tr!("far-regions-offline")).color(p.muted));
                 return;
             };
+            if restricted {
+                ui.label(RichText::new(tr!("rlva-blocked")).color(p.muted));
+                return;
+            }
             let listing = &state.listing;
             if listing.reading {
                 ui.label(RichText::new(tr!("far-regions-reading")).color(p.muted));
