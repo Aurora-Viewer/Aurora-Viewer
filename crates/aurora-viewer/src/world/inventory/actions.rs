@@ -869,7 +869,13 @@ pub fn paste(
     }
     Ok(change)
 }
-pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, worn: &HashSet<Uuid>) -> Result<Mutation, String> {
+/// Create folder from selection (`move_items_to_new_subfolder`,
+/// indra/newview/llinventoryfunctions.cpp, originally LGPL 2.1).
+/// `move_items_to_folder` changes each entry's parent and skips a protected
+/// folder type; it does not ask whether an item is worn. Worn blocks only a
+/// move into the Trash (`move_selection`). The worn set stays on the
+/// signature, beside the other moves, and is not consulted here.
+pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, _worn: &HashSet<Uuid>) -> Result<Mutation, String> {
     let ids = roots(inv, ids);
     let to = ids
         .first()
@@ -883,9 +889,8 @@ pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, worn: &Ha
         Operation::Folder { id, .. } => *id,
         _ => return Err(aurora_i18n::tr!("common-folder-not-found").into()),
     };
-    let holds_worn = worn_ancestors(inv, worn);
     for id in ids {
-        if !relocatable(inv, id, protected) || holds_worn.contains(&id) {
+        if !relocatable(inv, id, protected) {
             return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-or-worn-item").into());
         }
         push_move(inv, id, new, &mut change)?;
