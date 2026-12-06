@@ -948,8 +948,13 @@ impl SoundManager {
             };
             let audible = within_radius && voices < MAX_VOICES;
             // (panned from where it is heard; its distance stays its own)
+            // (a new sound of an object heard from elsewhere starts there)
             let heard_at = match playing {
                 Some(p) if audible && !at_listener => self.heard.apparent(p.voice, l.pos, pos, glide),
+                // (only when it starts now: the entry is the next voice's)
+                None if audible && !at_listener && self.clips.get(&sound).is_some_and(|c| c.clip.is_some()) => {
+                    self.heard.start(self.next_voice, emitter, l.pos, pos, now)
+                }
                 _ => pos,
             };
             let place = if audible {

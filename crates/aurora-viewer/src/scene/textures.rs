@@ -4830,7 +4830,8 @@ mod tests {
         rgba[4 * 4 + 3] = 255;
         let mask = PickMask::from_rgba(4, 4, &rgba).unwrap();
         // (its share of holes, as read back from the cache too)
-        assert!((0.0..=1.0).contains(&mask.open()));
+        let holes = rgba.chunks(4).filter(|p| p[3] <= PICK_ALPHA_CUTOFF).count() as f32 / 16.0;
+        assert!((mask.open() - holes).abs() < 1e-6, "{} {holes}", mask.open());
         let back = PickMask::from_parts((mask.width, mask.height, mask.bits.clone())).unwrap();
         assert_eq!(back.open(), mask.open());
         assert!(!mask.hits(glam::Vec2::new(0.2, 0.3)));

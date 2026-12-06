@@ -104,8 +104,10 @@ const IN_SIGHT_MAX: f32 = 0.2;
 const TERRAIN_STEP: f32 = 2.0;
 const TERRAIN_MARGIN: f32 = 0.3;
 const TERRAIN_SAMPLES: usize = 128;
-/// The spacing of the terrain's samples for the ways around (m).
+/// The spacing of the terrain's samples for the ways around (m); they are
+/// kept while the listener stays within half of it, at most this long.
 const GROUND_STEP: f32 = 4.0;
+const GROUND_EVERY: Duration = Duration::from_secs(2);
 /// Sounds measured at most (one bit each in the candidates' masks).
 const MAX_SOUNDS: usize = 64;
 /// A sound this muffled by the straight way (its last measure), within
@@ -119,13 +121,14 @@ const DETOUR_FADE: f32 = 3.0;
 const MAX_DETOURS: usize = 8;
 /// How far the probes look from the listener and from a source (m): every
 /// way around stays within [`POOL_RANGE`] of the listener, the objects
-/// gathered (at least [`POOL_MIN_RADIUS`] m, at most [`MAX_POOL`], the
-/// largest: walls before furniture).
+/// gathered (at least [`POOL_MIN_RADIUS`] m, at most [`MAX_POOL`]: all
+/// those within the probes' reach of the listener and of the sounds looking
+/// for a way first, then the largest).
 const PROBE_RANGE: f32 = 16.0;
 const SOURCE_PROBE_RANGE: f32 = 16.0;
 const POOL_RANGE: f32 = DETOUR_RANGE + SOURCE_PROBE_RANGE + 1.0;
 const POOL_MIN_RADIUS: f32 = 0.3;
-const MAX_POOL: usize = 200;
+const MAX_POOL: usize = 320;
 /// The probes: this many directions round the horizon, at these heights
 /// (the sine: a doorway, a window, the top of a wall), turned by a golden
 /// angle each measure.
@@ -249,7 +252,7 @@ struct Request {
     openings: Vec<Vec3>,
     probes: Vec<Vec3>,
     /// The terrain round the listener, for the ways around.
-    ground: Ground,
+    ground: Arc<Ground>,
 }
 
 /// The terrain's heights round the listener on a grid of [`GROUND_STEP`]
@@ -266,8 +269,9 @@ struct Ground {
 impl Ground {
     /// The heights `height` gives within `radius` of `center`.
     fn sample(center: Vec3, radius: f32, height: impl Fn(Vec3) -> Option<f32>) -> Ground {
-        let n = (2.0 * radius / GROUND_STEP).ceil() as usize + 1;
-        let origin = center.truncate() - Vec2::splat(radius);
+        // (on fixed points: the samples do not move with the listener)
+        let n = (2.0 * radius / GROUND_STEP).ceil() as usize + 2;
+        let origin = ((center.truncate() - Vec2::splat(radius)) / GROUND_STEP).floor() * GROUND_STEP;
         let heights = (0..n * n)
             .map(|k| {
                 let p = origin + Vec2::new((k % n) as f32, (k / n) as f32) * GROUND_STEP;
@@ -306,9 +310,19 @@ impl Ground {
             return None;
         }
         let step = GROUND_STEP * 0.5;
-        (1..=(range / step) as usize)
-            .map(|k| k as f32 * step)
-            .find(|t| self.at(from + dir * *t).is_some_and(|z| z > from.z + dir.z * *t))
+        let under = |t: f32| self.at(from + dir * t).is_some_and(|z| z > from.z + dir.z * t);
+        let t = (1..=(range / step) as usize).map(|k| k as f32 * step).find(|t| under(*t))?;
+        // (where it goes under, to a few centimetres)
+        let (mut above, mut below) = (t - step, t);
+        for _ in 0..6 {
+            let mid = 0.5 * (above + below);
+            if under(mid) {
+                below = mid;
+            } else {
+                above = mid;
+            }
+        }
+        Some(above)
     }
 
     /// The point of the segment `a`..`b` the terrain rises highest above,
@@ -317,9 +331,14 @@ impl Ground {
         if self.heights.is_empty() {
             return None;
         }
-        let steps = ((a.distance(b) / TERRAIN_STEP).ceil() as usize).clamp(1, TERRAIN_SAMPLES);
-        (1..steps)
-            .map(|i| a.lerp(b, i as f32 / steps as f32))
+        // (not at either end: the ground a source stands on)
+        let (len, edge) = (a.distance(b), 1.5);
+        if len <= 2.0 * edge {
+            return None;
+        }
+        let steps = ((len / TERRAIN_STEP).ceil() as usize).clamp(1, TERRAIN_SAMPLES);
+        (0..=steps)
+            .map(|i| a.lerp(b, (edge + (len - 2.0 * edge) * i as f32 / steps as f32) / len))
             .filter_map(|p| Some((self.at(p)? - p.z, p)))
             .filter(|(rise, _)| *rise > TERRAIN_MARGIN)
             .max_by(|x, y| x.0.total_cmp(&y.0))
@@ -337,7 +356,8 @@ struct Answer {
     direct: f32,
     /// Mean layers of the rays (log).
     layers: f32,
-    /// The openings found round the source.
+    /// The turn of the way found through a free point or a bounce, to
+    /// remember for this sound.
     openings: Vec<Vec3>,
     /// Where the sound is heard from: the first turn of its way around
     /// (render space), and how far its direction goes there (0..1).
@@ -361,8 +381,8 @@ enum Search {
     Clear,
     /// The terrain rises over the way.
     UnderHill,
-    /// Openings round the listener and round the source, and whether a
-    /// clear way was found (through them or over an edge).
+    /// The turns seen from the listener and from the source, and whether
+    /// a clear way was found (through them, by a bounce or over an edge).
     Looked { ours: u8, theirs: u8, found: bool },
 }
 
@@ -416,15 +436,15 @@ pub struct SoundOcclusion {
     /// source, and when.
     openings: Vec<(Vec3, Instant)>,
     source_openings: HashMap<u64, Vec<(Vec3, Instant)>>,
-    /// Where the sounds of the last answers are heard from, for the sound
-    /// manager (`sounds::heard`); and whether at once (a sound its object
-    /// starts again) or gliding there.
-    heard: Vec<(u64, Option<(Vec3, f32)>, bool)>,
+    /// Where the sounds of the last answers are heard from, with their
+    /// emitters, for the sound manager (`sounds::heard`).
+    heard: Vec<(u64, Uuid, Option<(Vec3, f32)>)>,
     /// How far the probes are turned.
     turn: f32,
-    /// The last amount of each emitting object, where it was heard from,
-    /// and when.
-    by_emitter: HashMap<Uuid, (f32, Option<(Vec3, f32)>, Instant)>,
+    /// The terrain last sampled: where, when.
+    ground: Option<(Vec3, Instant, Arc<Ground>)>,
+    /// The last amount of each emitting object, and when.
+    by_emitter: HashMap<Uuid, (f32, Instant)>,
     /// The amount and the search last logged per voice, and when.
     logged: HashMap<u64, (f32, Search, Instant)>,
     /// Log lines at info level (AURORA_DEMO_SOUND_OCCLUSION), else debug.
@@ -449,6 +469,7 @@ impl Default for SoundOcclusion {
             source_openings: HashMap::new(),
             heard: Vec::new(),
             turn: 0.0,
+            ground: None,
             by_emitter: HashMap::new(),
             logged: HashMap::new(),
             verbose: crate::demo::sound_occlusion::active(),
@@ -469,12 +490,12 @@ impl SoundOcclusion {
                 continue;
             }
             self.direct.insert(a.voice, a.direct);
-            self.heard.push((a.voice, a.heard, false));
+            self.heard.push((a.voice, a.emitter, a.heard));
             if !a.openings.is_empty() {
                 remember(self.source_openings.entry(a.voice).or_default(), a.openings, now);
             }
             if !a.emitter.is_nil() {
-                self.by_emitter.insert(a.emitter, (a.amount, a.heard, now));
+                self.by_emitter.insert(a.emitter, (a.amount, now));
             }
             let sent = self.sent.get(&a.voice).copied();
             let prev = sent.unwrap_or(0.0);
@@ -492,7 +513,7 @@ impl SoundOcclusion {
                 let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
                 log::log!(
                     level,
-                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around; {:.1} m, {}) from {} at {:.1}, heard at {:.1}",
+                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around; {:.1} m, {}) from {} at {:.1}, listener at {:.1}",
                     a.voice,
                     a.amount,
                     a.layers,
@@ -552,13 +573,15 @@ impl Scene {
         // where the muffled sounds are heard from (the last answers'),
         // or every sound from where it is
         if enabled {
-            for (voice, heard, at_once) in self.sound_occlusion.heard.drain(..) {
-                self.sounds.heard.set(voice, heard, at_once);
+            for (voice, emitter, heard) in self.sound_occlusion.heard.drain(..) {
+                self.sounds.heard.set(voice, emitter, heard, now);
             }
             // (the sounds that ended)
-            let sounds = &mut self.sounds;
-            let playing: Vec<u64> = sounds.audible().iter().map(|a| a.voice).collect();
-            sounds.heard.retain(|v| playing.contains(&v));
+            if !self.sounds.heard.is_empty() {
+                let sounds = &mut self.sounds;
+                let playing: Vec<u64> = sounds.audible().iter().map(|a| a.voice).collect();
+                sounds.heard.retain(|v| playing.contains(&v));
+            }
         } else {
             self.sound_occlusion.heard.clear();
             self.sounds.heard.clear();
@@ -584,24 +607,22 @@ impl Scene {
             occ.direct.clear();
             occ.openings.clear();
             occ.source_openings.clear();
+            occ.ground = None;
             return;
         }
-        // a sound an object starts again: muffled from its first sample,
-        // and heard from where it was; a sound never measured: measured at
-        // once
+        // a sound an object starts again: muffled from its first sample
+        // (and heard from where it was: `sounds::heard`); a sound never
+        // measured: measured at once
         for a in audible {
             if occ.sent.contains_key(&a.voice) {
                 continue;
             }
             match occ.by_emitter.get(&a.emitter) {
-                Some(&(amount, heard, _)) => {
+                Some(&(amount, _)) => {
                     if amount > 0.0 {
                         engine.world_occlusion(a.voice, amount);
                     }
                     occ.sent.insert(a.voice, amount);
-                    if heard.is_some() {
-                        occ.heard.push((a.voice, heard, true));
-                    }
                 }
                 None => occ.next = None,
             }
@@ -619,7 +640,7 @@ impl Scene {
             o.retain(|(_, at)| now.duration_since(*at) < OPENING_MEMORY);
         }
         occ.turn = (occ.turn + GOLDEN) % std::f32::consts::TAU;
-        occ.by_emitter.retain(|_, (_, _, at)| now.duration_since(*at) < EMITTER_MEMORY);
+        occ.by_emitter.retain(|_, (_, at)| now.duration_since(*at) < EMITTER_MEMORY);
         occ.summary(now);
         if audible.is_empty() {
             return;
@@ -630,6 +651,9 @@ impl Scene {
         let request = self.occlusion_request(world, listener, &audible, now, &mut candidates);
         let occ = &mut self.sound_occlusion;
         occ.candidates = candidates;
+        if !request.ground.heights.is_empty() && occ.ground.as_ref().is_none_or(|g| !Arc::ptr_eq(&g.2, &request.ground)) {
+            occ.ground = Some((listener, now, request.ground.clone()));
+        }
         let main = started.elapsed();
         occ.stats.measures += 1;
         occ.stats.sounds += request.sounds.len() as u32;
@@ -702,14 +726,10 @@ impl Scene {
             .collect();
         let own = |idx: usize| {
             let root = linkset_root(world, idx);
-            // (and a small object the sound plays inside: the ball a sound
-            // prim is hidden in)
-            let shell = self.gpu.get(idx).filter(|g| g.radius <= SHELL_RADIUS);
             roots
                 .iter()
-                .zip(audible)
                 .enumerate()
-                .filter(|(_, (r, a))| **r == Some(root) || shell.is_some_and(|g| g.center.distance(a.pos) <= g.radius))
+                .filter(|(_, r)| **r == Some(root))
                 .fold(0u64, |m, (k, _)| m | (1 << k))
         };
         let mut blockers = Vec::new();
@@ -720,29 +740,43 @@ impl Scene {
             if bits == 0 {
                 continue;
             }
-            if let Some(b) = self.blocker(world, idx, now, bits, own) {
+            if let Some(mut b) = self.blocker(world, idx, now, bits, own) {
+                let shell = shells(&b, audible);
+                b.own |= shell;
+                b.sounds &= !shell;
                 blockers.push(b);
                 taken.insert(idx);
             }
         }
-        let (mut openings, mut probes, mut ground) = (Vec::new(), Vec::new(), Ground::default());
+        let (mut openings, mut probes, mut ground) = (Vec::new(), Vec::new(), Arc::new(Ground::default()));
         if !near.is_empty() {
             // what stands round the listener, for the ways around
             let mut pool = Vec::new();
             self.pick.sphere_candidates(listener, POOL_RANGE, POOL_MIN_RADIUS, &mut pool);
             if pool.len() > MAX_POOL {
-                // (by size, not by how large they look: the walls of a
-                // source's room before the chairs round the listener)
+                // (first all those the probes reach, round the listener and
+                // round the sounds that look for a way: a door is small;
+                // then the largest farther away, walls before chairs)
+                let reach = |c: Vec3, r: f32| {
+                    c.distance(listener) - r <= PROBE_RANGE + 1.0
+                        || near
+                            .iter()
+                            .any(|(k, _)| c.distance(audible[*k].pos) - r <= SOURCE_PROBE_RANGE + 1.0)
+                };
                 for c in pool.iter_mut() {
-                    c.1 = self.gpu.get(c.0).map_or(0.0, |g| g.radius);
+                    c.1 = self
+                        .gpu
+                        .get(c.0)
+                        .map_or(0.0, |g| g.radius + if reach(g.center, g.radius) { POOL_RANGE } else { 0.0 });
                 }
                 pool.select_nth_unstable_by(MAX_POOL - 1, |a, b| b.1.total_cmp(&a.1));
                 pool.truncate(MAX_POOL);
             }
             for (idx, _) in pool {
                 if !taken.contains(&idx)
-                    && let Some(b) = self.blocker(world, idx, now, 0, own(idx))
+                    && let Some(mut b) = self.blocker(world, idx, now, 0, own(idx))
                 {
+                    b.own |= shells(&b, audible);
                     blockers.push(b);
                 }
             }
@@ -755,7 +789,16 @@ impl Scene {
                 .take(MAX_OPENINGS)
                 .collect();
             probes = probe_dirs(occ.turn);
-            ground = Ground::sample(listener, POOL_RANGE, |p| world.ground_height(p));
+            // (sampled again once the listener moved, or now and then: the
+            // terrain may change)
+            let fresh = occ
+                .ground
+                .as_ref()
+                .filter(|(at, when, _)| at.distance(listener) <= GROUND_STEP * 0.5 && now.saturating_duration_since(*when) < GROUND_EVERY);
+            ground = match fresh {
+                Some((_, _, g)) => g.clone(),
+                None => Arc::new(Ground::sample(listener, POOL_RANGE, |p| world.ground_height(p))),
+            };
         }
         Request {
             sounds,
@@ -832,6 +875,24 @@ fn see_through(pass: Pass, open: Option<f32>) -> bool {
 /// The share of holes from which a texture drawn with them lets sound
 /// through.
 const SEE_THROUGH_OPEN: f32 = 0.1;
+
+/// The sounds of `audible` playing inside `b`, when it is small
+/// ([`SHELL_RADIUS`]): inside its box, not only its bounding sphere (a wall
+/// block with a radio before it still muffles it).
+fn shells(b: &Blocker, audible: &[Audible]) -> u64 {
+    if b.radius > SHELL_RADIUS {
+        return 0;
+    }
+    let (min, max) = (b.surface.geom.min, b.surface.geom.max);
+    audible.iter().take(64).enumerate().fold(0u64, |m, (k, a)| {
+        let q = b.surface.inv.transform_point3(a.pos);
+        if q.cmpge(min).all() && q.cmple(max).all() {
+            m | (1 << k)
+        } else {
+            m
+        }
+    })
+}
 
 /// The root of the linkset of object `idx`.
 fn linkset_root(world: &World, mut idx: usize) -> usize {
@@ -1150,11 +1211,14 @@ fn first_hit(blockers: &[Blocker], bit: u64, from: Vec3, dir: Vec3, range: f32) 
 /// `dirs` ([`probe_dirs`]) within `range`.
 #[derive(Default)]
 struct Turns {
-    /// Points along the probes' free length, each seen from `origin`.
+    /// Points along the probes' free length, each seen from `origin` (not
+    /// at the face of what a probe met: that is a bounce).
     free: Vec<Vec3>,
     /// Points just before what a probe met (a wall, a cliff, a hillside):
     /// where the sound may bounce.
     bounces: Vec<Vec3>,
+    /// The free points by cell of [`SHARED`] m.
+    cells: HashMap<(i32, i32, i32), Vec<Vec3>>,
 }
 
 impl Turns {
@@ -1162,12 +1226,25 @@ impl Turns {
         self.free.len() + self.bounces.len()
     }
 
-    /// One of them lies within [`SHARED`] m of `p`.
+    fn cell(p: Vec3) -> (i32, i32, i32) {
+        let c = (p / SHARED).floor();
+        (c.x as i32, c.y as i32, c.z as i32)
+    }
+
+    /// One of the free points lies within [`SHARED`] m of `p`: `p` is in
+    /// the space both sides see (bounces left out: the two faces of a thin
+    /// wall are close and see nothing in common).
     fn near(&self, p: Vec3) -> bool {
-        self.free
-            .iter()
-            .chain(&self.bounces)
-            .any(|q| q.distance_squared(p) <= SHARED * SHARED)
+        let (x, y, z) = Self::cell(p);
+        (-1..=1).any(|i| {
+            (-1..=1).any(|j| {
+                (-1..=1).any(|k| {
+                    self.cells
+                        .get(&(x + i, y + j, z + k))
+                        .is_some_and(|v| v.iter().any(|q| q.distance_squared(p) <= SHARED * SHARED))
+                })
+            })
+        })
     }
 }
 
@@ -1177,6 +1254,7 @@ fn free_points(blockers: &[Blocker], ground: &Ground, bit: u64, origin: Vec3, di
     let mut out = Turns {
         free: Vec::with_capacity(dirs.len() * FREE_AT.len()),
         bounces: Vec::with_capacity(dirs.len()),
+        cells: HashMap::new(),
     };
     for d in dirs {
         let object = first_hit(blockers, bit, origin, *d, range);
@@ -1184,11 +1262,20 @@ fn free_points(blockers: &[Blocker], ground: &Ground, bit: u64, origin: Vec3, di
         let met = ground.hit(origin, *d, reach).or(object);
         let free = met.unwrap_or(reach) - FREE_SHORT;
         if free >= FREE_MIN {
-            out.free.extend(FREE_AT.iter().map(|share| origin + *d * (free * share)));
+            // (the last share at what it met is its bounce)
+            let shares = if met.is_some() {
+                &FREE_AT[..FREE_AT.len() - 1]
+            } else {
+                &FREE_AT[..]
+            };
+            out.free.extend(shares.iter().map(|share| origin + *d * (free * share)));
         }
         if met.is_some() && free > 0.0 {
             out.bounces.push(origin + *d * free);
         }
+    }
+    for p in &out.free {
+        out.cells.entry(Turns::cell(*p)).or_default().push(*p);
     }
     out
 }
@@ -1555,6 +1642,10 @@ mod tests {
         scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
         let center = scene.gpu[back].center;
         assert_eq!(amount(&world, &scene, center, Uuid::nil()), 0.0);
+        // a sound just past it, inside its bounding sphere but not its box
+        // (a radio before a wall block): it still muffles it
+        let past = center + Vec3::X * 0.7;
+        assert!(amount(&world, &scene, past, Uuid::nil()) > 0.0);
     }
 
     #[test]
@@ -1582,7 +1673,7 @@ mod tests {
             blockers: Vec::new(),
             openings: Vec::new(),
             probes: Vec::new(),
-            ground: Ground::default(),
+            ground: Default::default(),
         };
         assert_eq!(measure(&request).answers[0].amount, 0.5);
     }
@@ -1672,7 +1763,7 @@ mod tests {
             blockers,
             openings: Vec::new(),
             probes: Vec::new(),
-            ground: Ground::default(),
+            ground: Default::default(),
         };
         measure(&request).answers[0].amount
     }
@@ -1709,7 +1800,7 @@ mod tests {
             blockers,
             openings: Vec::new(),
             probes: Vec::new(),
-            ground: Ground::default(),
+            ground: Default::default(),
         };
         measure(&request).answers[0].amount
     }
@@ -1754,7 +1845,7 @@ mod tests {
             blockers: vec![fence],
             openings: Vec::new(),
             probes: Vec::new(),
-            ground: Ground::default(),
+            ground: Default::default(),
         };
         assert_eq!(measure(&request).answers[0].amount, 1.0);
     }
@@ -1774,6 +1865,7 @@ mod tests {
         let ours = Turns {
             free: Vec::new(),
             bounces: vec![wall],
+            ..Default::default()
         };
         let (c, turn) = detour(
             &[partition()],
@@ -1797,6 +1889,7 @@ mod tests {
         let only = Turns {
             free: Vec::new(),
             bounces: vec![hidden],
+            ..Default::default()
         };
         assert!(
             detour(
@@ -1821,18 +1914,37 @@ mod tests {
     }
 
     #[test]
+    fn the_terrain_grid_knows_only_what_it_sampled() {
+        // a region only where x >= 0, flat at 10 m
+        let ground = Ground::sample(Vec3::new(0.0, 0.0, 20.0), 20.0, |p| (p.x >= 0.0).then_some(10.0));
+        assert_eq!(ground.at(Vec3::new(5.0, 5.0, 0.0)), Some(10.0));
+        // no region, or past the grid: unknown, and nothing blocks there
+        assert_eq!(ground.at(Vec3::new(-6.0, 5.0, 0.0)), None);
+        assert_eq!(ground.at(Vec3::new(500.0, 5.0, 0.0)), None);
+        assert!(!ground.blocks(Vec3::new(-15.0, 0.0, 5.0), Vec3::new(-5.0, 0.0, 5.0)));
+        // the ground met along a ray, to a few centimetres
+        let t = ground.hit(Vec3::new(5.0, 0.0, 12.0), Vec3::new(0.0, 0.6, -0.8), 10.0).unwrap();
+        assert!((t - 2.5).abs() < 0.1, "{t}");
+        // the samples sit on fixed points: a listener a little elsewhere
+        // reads the same heights
+        let moved = Ground::sample(Vec3::new(0.7, 1.3, 20.0), 20.0, |p| (p.x >= 0.0).then_some(10.0 + 0.1 * p.y));
+        let again = Ground::sample(Vec3::new(0.2, 0.4, 20.0), 20.0, |p| (p.x >= 0.0).then_some(10.0 + 0.1 * p.y));
+        assert_eq!(moved.origin, again.origin);
+    }
+
+    #[test]
     fn a_sound_behind_a_hill_comes_over_its_crest() {
-        // a ridge 6 m high along y at x = 6, the listener and the source
-        // on either side of it
-        let ridge = |p: Vec3| Some(6.0 * (-(p.x - 6.0).powi(2) / 4.0).exp());
-        let (from, to) = (Vec3::new(0.0, 0.0, 1.7), Vec3::new(12.0, 0.0, 1.0));
+        // a ridge 6 m high along y at x = 8 (on a sample of the grid), the
+        // listener and the source on either side of it
+        let ridge = |p: Vec3| Some(6.0 * (-(p.x - 8.0).powi(2) / 16.0).exp());
+        let (from, to) = (Vec3::new(0.0, 0.0, 1.7), Vec3::new(16.0, 0.0, 1.0));
         let ground = Ground::sample(from, 30.0, ridge);
         assert!(ground.blocks(from, to));
         assert!(!ground.blocks(from, Vec3::new(0.0, 10.0, 1.7)));
         // the terrain's height between the samples
-        assert!((ground.at(Vec3::new(6.0, 0.0, 0.0)).unwrap() - 6.0).abs() < 0.1);
+        assert!((ground.at(Vec3::new(8.0, 0.0, 0.0)).unwrap() - 6.0).abs() < 0.1);
         let crest = ground.crest(from, to).unwrap();
-        assert!((crest.x - 6.0).abs() < 1.0, "{crest}");
+        assert!((crest.x - 8.0).abs() < 1.5, "{crest}");
         let request = Request {
             sounds: vec![SoundRays {
                 voice: 1,
@@ -1843,7 +1955,7 @@ mod tests {
                 terrain: true,
                 detour: Some(Vec::new()),
             }],
-            ground,
+            ground: Arc::new(ground),
             ..Default::default()
         };
         let a = measure(&request).answers.remove(0);
@@ -1851,7 +1963,8 @@ mod tests {
         assert_eq!(a.direct, 0.5);
         assert!(a.amount < 0.5, "{a:?}");
         let (turn, _) = a.heard.expect("heard from the crest");
-        assert!(turn.z > 6.0 && (turn.x - 6.0).abs() < 1.5, "{turn}");
+        let top = ridge(turn).unwrap();
+        assert!(turn.z >= top - 0.1 && top > 5.0 && (turn.x - 8.0).abs() < 2.0, "{turn} {top}");
         // the terrain unknown: no way around (it could go through the hill)
         let request = Request {
             sounds: vec![SoundRays {
@@ -1956,7 +2069,7 @@ mod tests {
                     blockers: room(open),
                     openings: ours.iter().map(|(p, _)| *p).collect(),
                     probes: probe_dirs(k as f32 * GOLDEN),
-                    ground: Ground::default(),
+                    ground: Default::default(),
                 };
                 let mut m = measure(&request);
                 remember(&mut ours, m.openings, now);
@@ -2014,7 +2127,7 @@ mod tests {
                 blockers: room(true),
                 openings: ours.iter().map(|(p, _)| *p).collect(),
                 probes: probe_dirs(k as f32 * GOLDEN),
-                ground: Ground::default(),
+                ground: Default::default(),
             };
             let mut m = measure(&request);
             remember(&mut ours, m.openings, now);
@@ -2042,7 +2155,7 @@ mod tests {
             blockers: room(false),
             openings: Vec::new(),
             probes: probe_dirs(0.0),
-            ground: Ground::default(),
+            ground: Default::default(),
         };
         assert_eq!(measure(&request).answers[0].heard, None);
     }
