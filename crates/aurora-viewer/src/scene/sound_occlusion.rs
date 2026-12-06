@@ -234,6 +234,39 @@ struct Answer {
     /// Where the sound is heard from: the first turn of its way around
     /// (render space), and how far its direction goes there (0..1).
     heard: Option<(Vec3, f32)>,
+    /// From the listener (m), and what the search for a way around did
+    /// (log).
+    distance: f32,
+    search: Search,
+}
+
+/// What the search for a way around a sound did (log).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Search {
+    /// Beyond [`DETOUR_RANGE`], or not among the [`MAX_DETOURS`] nearest.
+    NotNear,
+    /// Hardly muffled ([`DETOUR_FROM`]).
+    Clear,
+    /// The terrain rises over the way.
+    UnderHill,
+    /// Openings round the listener and round the source, and whether a
+    /// clear way was found (through them or over an edge).
+    Looked { ours: u8, theirs: u8, found: bool },
+}
+
+impl std::fmt::Display for Search {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Search::NotNear => write!(f, "not looked for: too far or not among the nearest"),
+            Search::Clear => write!(f, "not looked for: hardly muffled"),
+            Search::UnderHill => write!(f, "not looked for: under a hill"),
+            Search::Looked { ours, theirs, found } => write!(
+                f,
+                "{ours} openings near the listener, {theirs} near the source, {}",
+                if *found { "a way found" } else { "none clear" }
+            ),
+        }
+    }
 }
 
 /// What a measure found.
@@ -278,8 +311,8 @@ pub struct SoundOcclusion {
     turn: f32,
     /// The last amount of each emitting object, and when.
     by_emitter: HashMap<Uuid, (f32, Instant)>,
-    /// The amount last logged per voice, and when.
-    logged: HashMap<u64, (f32, Instant)>,
+    /// The amount and the search last logged per voice, and when.
+    logged: HashMap<u64, (f32, Search, Instant)>,
     /// Log lines at info level (AURORA_DEMO_SOUND_OCCLUSION), else debug.
     verbose: bool,
     /// A summary every ten seconds (AURORA_PROFILE).
@@ -338,23 +371,24 @@ impl SoundOcclusion {
             } else if sent.is_none() {
                 self.sent.insert(a.voice, prev);
             }
-            let due = self
-                .logged
-                .get(&a.voice)
-                .is_none_or(|(logged, at)| (a.amount - logged).abs() >= LOG_STEP && now.saturating_duration_since(*at) >= LOG_EVERY);
+            let due = self.logged.get(&a.voice).is_none_or(|(logged, search, at)| {
+                ((a.amount - logged).abs() >= LOG_STEP || *search != a.search) && now.saturating_duration_since(*at) >= LOG_EVERY
+            });
             if due {
                 let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
                 log::log!(
                     level,
-                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around) from {}",
+                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around; {:.1} m, {}) from {}",
                     a.voice,
                     a.amount,
                     a.layers,
                     a.direct,
                     a.heard.map_or(0.0, |h| h.1),
+                    a.distance,
+                    a.search,
                     a.emitter
                 );
-                self.logged.insert(a.voice, (a.amount, now));
+                self.logged.insert(a.voice, (a.amount, a.search, now));
             }
         }
     }
@@ -774,6 +808,16 @@ fn measure(request: &Request) -> Measured {
             let mut amount = direct;
             let mut heard = None;
             let mut theirs_found = Vec::new();
+            let mut search = match &s.detour {
+                None => Search::NotNear,
+                Some(_) if direct < DETOUR_FROM => Search::Clear,
+                Some(_) if s.terrain => Search::UnderHill,
+                Some(_) => Search::Looked {
+                    ours: 0,
+                    theirs: 0,
+                    found: false,
+                },
+            };
             // (not under a hill: the ways around do not see the terrain)
             if let Some(remembered) = &s.detour
                 && direct >= DETOUR_FROM
@@ -786,6 +830,11 @@ fn measure(request: &Request) -> Measured {
                 let through = detour(&request.blockers, bit, s.from, s.to, &ours, &theirs);
                 let limit = through.map_or(direct, |t| t.0.min(direct));
                 let over = over_the_edge(&request.blockers, bit, s.from, s.to, &straight, limit);
+                search = Search::Looked {
+                    ours: ours.len() as u8,
+                    theirs: theirs.len() as u8,
+                    found: over.or(through).is_some(),
+                };
                 if let Some((around, turn)) = over.or(through) {
                     let reach = ((DETOUR_RANGE - s.from.distance(s.to)) / DETOUR_FADE).clamp(0.0, 1.0);
                     let way = direct + (around - direct) * reach;
@@ -801,6 +850,8 @@ fn measure(request: &Request) -> Measured {
                 layers,
                 openings: theirs_found,
                 heard,
+                distance: s.from.distance(s.to),
+                search,
             }
         })
         .collect();

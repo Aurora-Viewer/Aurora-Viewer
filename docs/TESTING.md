@@ -14480,8 +14480,10 @@ What the inventory must show with these scenarios:
   heard from the street below over the roof's edge. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
   sound's amount when it changes (`sound occlusion: voice <n> <amount>
-  (<layers> layers, straight <amount>, heard <pull> from its way around)
-  from <object>`; 0 clear, 0.5 one layer, 1 two or more; `straight` is the
+  (<layers> layers, straight <amount>, heard <pull> from its way around;
+  <distance> m, <search>) from <object>`, the search saying whether a way
+  around was looked for and how many openings were found near the listener
+  and near the source; 0 clear, 0.5 one layer, 1 two or more; `straight` is the
   straight way's alone, the amount lower when a way around through a
   doorway or a window, or over an edge, was found; `heard` how far the
   sound's direction goes to that way's first turn, 0 from where it is, 1
