@@ -1735,8 +1735,19 @@ pub fn grid_of(s: &BuildSettings, bounds: Option<&Bounds>, reference: Option<&Bo
 
 impl BuildTool {
     pub fn send(&mut self, c: BuildCmd) {
+        self.send_inner(c, None);
+    }
+
+    /// `send` for a drag release: `stretch` says whether the drag was a
+    /// one-axis linkset stretch, so that Edit-linked stretches of several
+    /// prims do not record a stretch step of their own.
+    fn send_release(&mut self, c: BuildCmd, stretch: bool) {
+        self.send_inner(c, Some(stretch));
+    }
+
+    fn send_inner(&mut self, c: BuildCmd, stretch: Option<bool>) {
         if let BuildCmd::Transform { handle, updates } = &c {
-            self.note_stretch_transform(*handle, updates);
+            self.note_stretch_transform(*handle, updates, stretch);
         }
         self.out.push(NetCommand::Build(c));
     }
@@ -1751,11 +1762,13 @@ impl BuildTool {
     /// Restating the numbers the last step already sent (the Object tab as the
     /// drag ends) is not that later step. A later Transform after every stretch
     /// has been undone drops the batch: the simulator has cleared that redo.
-    fn note_stretch_transform(&mut self, handle: RegionHandle, updates: &[TransformUpdate]) {
+    fn note_stretch_transform(&mut self, handle: RegionHandle, updates: &[TransformUpdate], stretch: Option<bool>) {
         if self.restates_stretch(updates) {
             return;
         }
-        let stretch = updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked);
+        let stretch = stretch.unwrap_or_else(|| {
+            updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked)
+        });
         if stretch {
             let prims: Vec<ObjKey> = updates
                 .iter()
@@ -3376,10 +3389,11 @@ impl BuildTool {
             self.rect_space = None;
         }
         let mut cmds = Vec::new();
+        let stretch = self.manip.is_linkset_stretch();
         self.manip.release(world, s, self.selection_linked, &mut cmds);
         self.land.mouse_up();
         for c in cmds {
-            self.send(c);
+            self.send_release(c, stretch);
         }
         for idx in self.manip.take_te_dirty() {
             self.send_te(world, idx);
@@ -3985,9 +3999,21 @@ impl StretchSent {
     }
 
     fn matches(&self, u: &TransformUpdate) -> bool {
-        const EPS: f32 = 1e-4;
-        close_opt(self.position, u.position, EPS) && close_quat(self.rotation, u.rotation) && close_opt(self.scale, u.scale, EPS)
+        close_opt(self.position, u.position, POSE_POS_EPS)
+            && close_quat(self.rotation, u.rotation)
+            && close_opt(self.scale, u.scale, POSE_POS_EPS)
     }
+}
+
+/// Tolerance for "the same pose": restating the numbers of the last step
+/// (the Object tab as a drag ends) is not a new edit. The demo simulator
+/// counts on the same values (its `same_placement`).
+pub(crate) const POSE_POS_EPS: f32 = 1e-4;
+pub(crate) const POSE_ROT_EPS: f32 = 1e-3;
+
+/// Whether two placements match within the "same pose" tolerance above.
+pub(crate) fn same_pose(a: (Vec3, Quat, Vec3), b: (Vec3, Quat, Vec3)) -> bool {
+    a.0.abs_diff_eq(b.0, POSE_POS_EPS) && a.1.abs_diff_eq(b.1, POSE_ROT_EPS) && a.2.abs_diff_eq(b.2, POSE_POS_EPS)
 }
 
 fn close_opt(stored: Option<Vec3>, sent: Option<Vec3>, eps: f32) -> bool {
@@ -4000,6 +4026,6 @@ fn close_opt(stored: Option<Vec3>, sent: Option<Vec3>, eps: f32) -> bool {
 fn close_quat(stored: Option<Quat>, sent: Option<Quat>) -> bool {
     match sent {
         None => true,
-        Some(v) => stored.is_some_and(|s| s.abs_diff_eq(v, 0.001)),
+        Some(v) => stored.is_some_and(|s| s.abs_diff_eq(v, POSE_ROT_EPS)),
     }
 }

@@ -1727,6 +1727,16 @@ fn linkset_stretch(d: &Drag) -> bool {
         && d.movers.iter().any(|m| !m.children.is_empty())
 }
 
+impl Manip {
+    /// Whether the drag under way is a one-axis linkset stretch, so its
+    /// release names every prim it changed in the undo batch. Edit-linked
+    /// stretches of several prims are not: each prim already carries its
+    /// own simulator undo step, and undo names them all anyway.
+    pub(crate) fn is_linkset_stretch(&self) -> bool {
+        self.drag.as_ref().is_some_and(linkset_stretch)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn drag_update(
     d: &mut Drag,
@@ -4205,5 +4215,13 @@ mod tests {
         assert!(updates.iter().all(|u| !u.linked));
         let ids: std::collections::HashSet<u32> = updates.iter().map(|u| u.local_id).collect();
         assert_eq!(ids, std::collections::HashSet::from([950, 951]));
+        manip.drag = Some(drag);
+        tool.manip = manip;
+        tool.out.clear();
+        tool.mouse_up(&mut world, &settings, None, (0.0, 0.0), Mods::default());
+        assert!(
+            tool.stretch_prims().is_empty(),
+            "linked parts record no stretch batch of their own on release"
+        );
     }
 }

@@ -74,7 +74,7 @@ const EDIT_GAP: Duration = Duration::from_millis(400);
 /// Restating live numbers after a local echo is not a new edit: float noise
 /// from the Object tab must not push another undo step of the same pose.
 fn same_placement(a: Placement, b: Placement) -> bool {
-    a.0.abs_diff_eq(b.0, 1e-4) && a.1.abs_diff_eq(b.1, 0.001) && a.2.abs_diff_eq(b.2, 1e-4)
+    super::same_pose(a, b)
 }
 
 #[derive(Default)]
