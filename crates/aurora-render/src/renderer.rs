@@ -372,12 +372,25 @@ struct PostU {
     /// A cut-out photo (cutout.rs): 1 the snapshot, 2 the live view over
     /// its checkerboard, 3 the live view over `cutout_key`.
     cutout: f32,
-    _pad: f32,
+    /// One step of a color channel of the target ([`dither_step`]).
+    dither: f32,
     /// The part of the photo the frame draws ([`photo_part`]).
     photo_part: [f32; 4],
     /// The key color of a cut-out live view (`FrameParams::cutout_key`),
     /// linear RGB.
     cutout_key: [f32; 4],
+}
+
+/// One step of a color channel of `format`, for the noise the post pass
+/// adds before the target rounds its color (post.wgsl `dithered`): 0 for a
+/// format with no steps to hide (floats) or one this does not know.
+fn dither_step(format: wgpu::TextureFormat) -> f32 {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb => 1.0 / 255.0,
+        F::Rgb10a2Unorm => 1.0 / 1023.0,
+        _ => 0.0,
+    }
 }
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
@@ -12596,12 +12609,17 @@ impl Backend {
                     self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
                 };
                 #[cfg(windows)]
-                if let Some(dlss) = &mut fg_dlss {
+                let fg_setup = fg_dlss.as_mut().and_then(|dlss| {
                     dlss.fg_off();
                     dlss.fg_submitted();
-                    dlss.fg_presenting();
-                }
+                    // (none once off: a guard only if turning it off failed,
+                    // once per feature; no scene here, so the first present
+                    // stays to come)
+                    dlss.fg_presenting(false)
+                });
                 self.queue.present(t);
+                #[cfg(windows)]
+                drop(fg_setup);
                 #[cfg(windows)]
                 if let Some(dlss) = fg_dlss {
                     dlss.fg_end();
@@ -13280,6 +13298,18 @@ impl Backend {
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x1000;
         }
+        // the traced reflections take the place of the shading's reflection
+        // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
+        // `fs_ssr_rt`'s pass below)
+        if self.settings.ssr
+            && self.rt_now
+            && self.pipelines.ssr_rt.is_some()
+            && self.targets.rt.is_some()
+            && self.targets.gbuf.is_some()
+            && self.rt.as_ref().is_some_and(|rt| rt.reflects())
+        {
+            main.light_sets.mode[3] |= 0x4000;
+        }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
         // sky's reflection they do not show (#5563), as before, or five
@@ -13737,7 +13767,21 @@ impl Backend {
                 (true, false, None) => 2.0,
                 (true, false, Some(_)) => 3.0,
             },
-            _pad: 0.0,
+            dither: {
+                // AURORA_DITHER=0: the image as the target rounds it, to
+                // compare the bands
+                static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *OFF.get_or_init(|| std::env::var("AURORA_DITHER").is_ok_and(|v| v.trim() == "0")) {
+                    0.0
+                } else {
+                    // (SMAA's image is 8 bits whatever the surface's)
+                    dither_step(if self.smaa_targets.is_some() {
+                        Smaa::LDR
+                    } else {
+                        self.config.format
+                    })
+                }
+            },
             photo_part: photo_part(f.photo_tile),
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
         };
@@ -18419,10 +18463,10 @@ impl Backend {
                 self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
             };
             #[cfg(windows)]
-            if let Some(dlss) = &mut fg_dlss {
-                dlss.fg_presenting();
-            }
+            let fg_setup = fg_dlss.as_mut().and_then(|dlss| dlss.fg_presenting(true));
             self.queue.present(t);
+            #[cfg(windows)]
+            drop(fg_setup);
             #[cfg(windows)]
             if let Some(dlss) = fg_dlss {
                 dlss.fg_end();
@@ -18669,6 +18713,116 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// post.wgsl `post_noise`.
+    fn post_noise(x: f32, y: f32) -> f32 {
+        (52.982_918_f32 * (x * 0.067_110_56 + y * 0.005_837_15).fract()).fract()
+    }
+
+    /// post.wgsl `triangular`.
+    fn triangular(u: f32) -> f32 {
+        let r = 2.0 * u - 1.0;
+        r.signum() * (1.0 - (1.0 - r.abs()).max(0.0).sqrt())
+    }
+
+    /// post.wgsl `dithered`'s noise for the pixel at (x, y), a channel each.
+    fn dither_noise(x: f32, y: f32) -> [f32; 3] {
+        [
+            triangular(post_noise(x, y)),
+            triangular(post_noise(y, x)),
+            triangular(post_noise(x + y, x - y)),
+        ]
+    }
+
+    /// post.wgsl `dithered`, one channel.
+    fn dithered(c: f32, noise: f32, step: f32) -> f32 {
+        let room = (c.min(1.0 - c) / step).clamp(0.0, 1.0);
+        (c + noise * step * room).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn the_dither_keeps_a_level_between_two_steps_and_leaves_black_and_white_exact() {
+        let step = dither_step(wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(step, 1.0 / 255.0);
+        assert_eq!(dither_step(wgpu::TextureFormat::Rgb10a2Unorm), 1.0 / 1023.0);
+        // a float target has no steps to hide
+        assert_eq!(dither_step(wgpu::TextureFormat::Rgba16Float), 0.0);
+        // what an 8-bit target keeps of a level over a patch of 256 x 256
+        // pixels (pixel centres, as the shader's `clip.xy`), in a channel:
+        // its mean, its least and most, and how far from the level (rms)
+        let kept = |level: f32, channel: Option<usize>| -> (f32, f32, f32, f32) {
+            let (mut sum, mut square, mut least, mut most) = (0.0f64, 0.0f64, f32::MAX, f32::MIN);
+            for y in 0..256 {
+                for x in 0..256 {
+                    let noise = dither_noise(x as f32 + 0.5, y as f32 + 0.5);
+                    let c = channel.map_or(level, |ch| dithered(level, noise[ch], step));
+                    let q = (c * 255.0).round();
+                    sum += f64::from(q);
+                    square += f64::from(q - level * 255.0).powi(2);
+                    least = least.min(q);
+                    most = most.max(q);
+                }
+            }
+            ((sum / 65536.0) as f32, least, most, (square / 65536.0).sqrt() as f32)
+        };
+        // levels between two steps (the shade's floor of the report: about
+        // 46 of 255) come out as their own mean, where rounding alone gives
+        // the nearest step: the bands
+        for level in [46.0f32, 46.1, 46.25, 46.5, 46.75, 8.3, 200.6] {
+            for channel in 0..3 {
+                let (mean, least, most, rms) = kept(level / 255.0, Some(channel));
+                assert!((mean - level).abs() < 0.03, "level {level}, channel {channel}: mean {mean}");
+                // never further than the two steps around the noise's reach
+                assert!(
+                    least >= level.floor() - 1.0 && most <= level.ceil() + 1.0,
+                    "level {level}, channel {channel}: {least} to {most}"
+                );
+                // the same grain on a level the target holds as between
+                // two: half a step, a triangular noise's (an even one of
+                // half a step each way leaves 0.12 at 46 and 0.5 at 46.5:
+                // bands of grain along a gradient)
+                assert!((rms - 0.5).abs() < 0.02, "level {level}, channel {channel}: rms {rms}");
+            }
+        }
+        let (mean, ..) = kept(46.25 / 255.0, None);
+        assert_eq!(mean, 46.0);
+        // black and white stay exact, everywhere
+        for channel in 0..3 {
+            assert_eq!(kept(0.0, Some(channel)), (0.0, 0.0, 0.0, 0.0));
+            assert_eq!(kept(1.0, Some(channel)), (255.0, 255.0, 255.0, 0.0));
+        }
+        // the three channels' noises owe each other nothing: over the
+        // patch, no two go together (a pattern moved over itself, as the
+        // channels' were, gave -0.47)
+        const PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+        let mut products = [0.0f64; 3];
+        let mut squares = [0.0f64; 3];
+        for y in 0..256 {
+            for x in 0..256 {
+                let n = dither_noise(x as f32 + 0.5, y as f32 + 0.5).map(f64::from);
+                for channel in 0..3 {
+                    squares[channel] += n[channel] * n[channel];
+                }
+                for (pair, (a, b)) in PAIRS.into_iter().enumerate() {
+                    products[pair] += n[a] * n[b];
+                }
+            }
+        }
+        for (pair, (a, b)) in PAIRS.into_iter().enumerate() {
+            let together = products[pair] / (squares[a] * squares[b]).sqrt();
+            assert!(together.abs() < 0.03, "channels {a} and {b}: {together}");
+        }
+        // and the shader's noise is this one
+        let post = include_str!("shaders/post.wgsl");
+        for line in [
+            "triangular(post_noise(at)),",
+            "triangular(post_noise(at.yx)),",
+            "triangular(post_noise(vec2<f32>(at.x + at.y, at.x - at.y))),",
+            "return sign(r) * (1.0 - sqrt(max(1.0 - abs(r), 0.0)));",
+        ] {
+            assert!(post.contains(line), "{line}");
+        }
+    }
 
     #[test]
     fn reflex_alone_logs_once_at_the_first_real_frame_and_each_600th() {
@@ -20056,5 +20210,244 @@ mod tests {
         // (every kind of face is on screen: well over a tenth of the samples)
         assert!(drawn > SIZE * SIZE * SAMPLES / 10, "{drawn} samples drawn");
         assert_eq!(differ, 0, "samples whose scene depth is not the prepass depth, of {drawn} drawn");
+    }
+
+    /// The traced reflections take the shading's reflection out of the lit
+    /// colour by the G-buffer's roughness (ssr.wgsl `fs_ssr_rt`): while
+    /// they are on, the shading takes that roughness for it, not the one
+    /// the specular anti-aliasing widened.
+    #[test]
+    fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
+        let object = include_str!("shaders/object.wgsl");
+        let common = include_str!("shaders/common.wgsl");
+        assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
+        for line in [
+            "s.roughness = m.own_roughness;",
+            "return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));",
+            "col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao,",
+            "col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao,",
+        ] {
+            assert!(object.contains(line), "object.wgsl lacks `{line}`");
+        }
+        // (and each reads the environment through it alone)
+        for line in [
+            "ProbeLookup(r, env_rough * probe_max_lod(), false)",
+            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;",
+            "var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);",
+            "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
+        ] {
+            assert!(common.contains(line), "common.wgsl lacks `{line}`");
+        }
+    }
+
+    /// The temporal anti-aliasing's resolve on a still view, a dark half
+    /// beside a bright one, read at the dark pixel that borders the edge
+    /// (taa.wgsl `STILL_SIGMA`, `AREA_CHANGE`). A history brighter than the
+    /// pixels around at that pixel alone, a line thinner than a pixel that
+    /// this frame's samples missed, is kept past their range; a history
+    /// brighter everywhere, the image changed, is brought into it; and a
+    /// pixel without a history shows the frame's weighed colour, not its
+    /// own sample alone. Needs a GPU:
+    /// `cargo test --workspace taa_resolve -- --ignored`.
+    #[test]
+    #[ignore]
+    fn gpu_taa_resolve_keeps_a_thin_line_and_lets_a_changed_image_go() {
+        use wgpu::util::DeviceExt;
+        const SIZE: u32 = 16;
+        const EDGE: u32 = 8;
+        const DARK: f32 = 0.1;
+        const BRIGHT: f32 = 0.5;
+        const LINE: f32 = 1.5;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("taa"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/taa.wgsl").into()),
+        });
+        const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("taa"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_taa"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_taa"),
+                compilation_options: Default::default(),
+                targets: &[Some(OUT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // (the values of the test are positive and normal: the sign, the
+        // exponent and the mantissa's first ten bits)
+        let half = |v: f32| {
+            let bits = v.to_bits();
+            ((((bits >> 23) & 0xff) - 112) << 10 | (bits >> 13) & 0x3ff) as u16
+        };
+        let sampled = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let image = |label: &str, at: &dyn Fn(u32, u32) -> f32| {
+            let (texture, view) = make_view(&device, label, SIZE, SIZE, HDR_FORMAT, 1, sampled);
+            let mut texels = Vec::new();
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let v = half(at(x, y));
+                    texels.extend([v, v, v, half(1.0)]);
+                }
+            }
+            queue.write_texture(
+                texture.as_image_copy(),
+                bytemuck::cast_slice(&texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE * 8),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            view
+        };
+        let frame = |x: u32, _: u32| if x < EDGE { DARK } else { BRIGHT };
+        let (at_x, at_y) = (EDGE - 1, SIZE / 2);
+        let current = image("current", &frame);
+        // (all zeros: nothing moved, and the camera's path reads no depth
+        // through an identity)
+        let depth = make_view(
+            &device,
+            "depth",
+            SIZE,
+            SIZE,
+            wgpu::TextureFormat::Depth32Float,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .1;
+        let motion = make_view(&device, "motion", SIZE, SIZE, HDR_FORMAT, 1, wgpu::TextureUsages::TEXTURE_BINDING).1;
+        let lin = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let resolve = |history: &wgpu::TextureView, reset: bool| {
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("taa params"),
+                contents: bytemuck::bytes_of(&taa_uniform(Mat4::IDENTITY, reset, (SIZE, SIZE), false, glam::Vec2::ZERO)),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let texture = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    texture(0, &current),
+                    texture(1, &depth),
+                    texture(2, history),
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&lin),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    texture(5, &motion),
+                ],
+            });
+            let (result, target) = make_view(
+                &device,
+                "resolved",
+                SIZE,
+                SIZE,
+                OUT,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            );
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: crate::readback::readback_size((SIZE * SIZE * 16) as u64),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_buffer(
+                result.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIZE * 16),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            readback.map_async(wgpu::MapMode::Read, .., |_| {});
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let view = readback.get_mapped_range(..).expect("mapped");
+            let texels: &[[f32; 4]] = bytemuck::cast_slice(&view);
+            texels[(at_y * SIZE + at_x) as usize][0]
+        };
+        // what the 3x3 pixels' range alone leaves of a brighter history: it
+        // is brought to the bright half's level, then mixed with the frame
+        let brought_in = 0.452;
+        let line = resolve(
+            &image("a line", &|x, y| if (x, y) == (at_x, at_y) { LINE } else { frame(x, y) }),
+            false,
+        );
+        assert!(line > 0.85, "a thin line's history was not kept past the pixels' range: {line}");
+        let changed = resolve(&image("another image", &|x, y| frame(x, y) * 8.0), false);
+        assert!(
+            (changed - brought_in).abs() < 0.01,
+            "a changed image's history was kept past the pixels' range: {changed}"
+        );
+        // (the centre's sample and a tenth of each of the four beside it,
+        // one of them the bright half's)
+        let fresh = resolve(&current, true);
+        assert!((fresh - 0.125).abs() < 0.003, "a pixel without a history shows {fresh}");
     }
 }

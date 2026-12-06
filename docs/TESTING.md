@@ -1582,7 +1582,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1590,7 +1590,9 @@ when unfocused") is ignored during a screenshot.
   n frames (60 by default), then the camera no longer moves (close-up with a
   fixed camera, to compare consecutive screenshots); `drift`: the same
   close-up, then a very slow orbit (one fiftieth of a mouse pixel per frame)
-  until frame 1200; press on our own name plate then drag (steering);
+  until frame 1200, or `speed` mouse pixels per frame (30: about 3° a
+  frame; negative, the other way) until frame `last`, where the camera
+  stays; press on our own name plate then drag (steering);
   entering / leaving mouselook (frame 650 shows "Press Esc to return to
   world view" above the bottom bar); `ml-zoom`: the right button held in
   mouselook at 640 (the normal angle stays: no zoom was set with the wheel
@@ -5034,6 +5036,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
 | `AURORA_DEMO_PBR_METAL=1` | White PBR metal, polished to rough, and a cube with an occlusion map |
 | `AURORA_DEMO_GLOSSY_BUMPS=1` | An upright polished PBR panel with a bump normal map, seen along its face (ray-traced reflections) |
+| `AURORA_DEMO_CHROME_RIM=1` | A polished rod half sunk into a dark panel, a degree off the level: a mirror's rim against a dark body (TAA, reflections) |
 | `AURORA_DEMO_SATIN=1\|room` | Satin PBR metal from a roughness of 0.15 to 0.55 and a frame of thin dark bars (blurred ray-traced reflections); `room`: inside the closed room of `AURORA_DEMO_PROBE_ROOM` |
 | `AURORA_DEMO_PBR_EMISSIVE=1\|sided` | Emissive PBR spheres or transparent single-/double-sided faces |
 | `AURORA_DEMO_RT_WALK=1` | Our avatar, heavy and in a hat, walks: its ray-traced shadow follows it |
@@ -5420,6 +5423,25 @@ both open states and the selection count. Capture at frame 620.
   stands before the panel (the lilac panel, the lamps), never the holes of
   the panel behind it: the mirror ray of such a slope is kept on its own
   side of the face (rt_reflect.wgsl `kept_above`).
+- **`AURORA_DEMO_CHROME_RIM=1`**: 4 m ahead of `AURORA_DEMO_POS` (an open
+  place, `80,100`, away from the plaza) along the start view, a dark
+  upright panel facing it and a polished rod (PBR metal, roughness 0.05,
+  15 cm across) half sunk into it, a degree off the level so that its two
+  rims cross the pixels' rows: a level edge falls at one height inside
+  its pixels and gives a different flicker count at each run. With TAA
+  (`AURORA_AA=5`), `AURORA_DEMO_SUN=330,45` and
+  `AURORA_DEMO_CAMERA=close,800,398,58`, capture consecutive frames
+  (`AURORA_CAPTURE_FRAMES=1200,1201,…,1223`) and take each pixel's range
+  over them: the rims, where the mirror meets the panel, stay still, with
+  `AURORA_RT_REFLECTIONS=1` and without (screen-space reflections). Before
+  the fix a line of sky a pixel high came and went along them (taa.wgsl
+  `STILL_SIGMA`, rt_reflect.wgsl `FACING_MIN`, object.wgsl
+  `own_roughness`). Two neighbours to check with it:
+  `AURORA_DEMO_GLOSSY_BUMPS=1` with `AURORA_RT_REFLECTIONS=1`, where the
+  mirror images in the bumps are whole, not cut up by blotches (object.wgsl
+  `env_roughness`), and `AURORA_DEMO_TEXANIM=1` over consecutive frames,
+  where a cell of the flipbook is whole from the frame it changes
+  (taa.wgsl `AREA_CHANGE`).
 - **`AURORA_DEMO_SATIN=1`**: ahead of the start position, five strips of
   white PBR metal on the ground, from a roughness of 0.15 (the nearest) to
   0.55, the left half of each with the bump normal map, and to the right a
@@ -7334,6 +7356,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 |---|---|
 | `AURORA_DEMO_WINDOWS=<mode>` | Collapse, move and restore of the inventory title bar |
 | `AURORA_DEMO_WINDOW_EDGES=<l\|r\|b…>` | Screen edges the windows may cross for the run |
+| `AURORA_DEMO_WINDOW_TEAR_OFF=1\|0` | A title bar dragged past the viewer's edge sends its window outside (`1`) or slides it off the screen (`0`), for the run |
 | `AURORA_DEMO_MINIMIZED=<mode>` | Minimized Conversations: short bar, unread outline, expanded by its toolbar button |
 | `AURORA_DEMO_SNAP=<mode>` | Window snapping: Alt attachment, free move, detachment, grouped move, resize |
 | `AURORA_DEMO_RESIZE=<mode>[,<window>]` | Resize marks of a window: corner or edge hovered, corner or edge dragged or swept in and out |
@@ -7393,6 +7416,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_UPDATE_NOTICE=1\|ready` | The notice of a new version in the world, or of one downloaded |
 | `AURORA_DEMO_GPU_DRIVER=old\|old-linux\|aged` | Out of date graphics driver warning on the login screen |
 | `AURORA_DEMO_GPU_STALL=<frame>[:<seconds>]` | The render thread holds a frame as a graphics card that stopped answering would |
+| `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
 | `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
@@ -8039,6 +8063,16 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   paid flows (`texture`, `sound-confirm`…) still ask. The confirmation only
   shows for a free upload when it has destination folders to create, without
   a price line.
+- **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free|quick-texture-preview|quick-texture-preview-free`**
+  runs the toolbar's "Import textures" on two copies of the demo image, at
+  L$10 each or free (`-free`), with no import window. `quick-texture` asks
+  "Import 2 textures for L$20?" and `quick-texture-free` sends them at once,
+  as with the image preview setting off (its default). The `-preview` modes
+  turn that setting on for the launch, without saving it: the image preview
+  (Firestorm's LLFloaterImagePreview) opens, even when free, with "Image 1 of
+  2" and the arrows, the name and description, "Preview image as", the
+  picture, the upload size, then "Upload 2 images (L$20)" (L$0 when free) and
+  Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
 - **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-aurora|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed`**:
@@ -8668,20 +8702,33 @@ failure. Grid validation and any paid upload are performed by the human.
   Take screenshots at `620,740,900,1120` to check content, collapse, move and
   restored dimensions. The "−" button stays usable; the other
   title bar buttons and the content do not trigger the title bar double-click.
-  `reach-top`, `reach-bottom`, `reach-right`, `reach-left` and `reach-down`
-  instead drag the inventory by its title bar at frames 700–709 (no
-  collapse) into the widest gap between the top islands, between the bottom
-  ones, or far past the right, left or bottom edge, and release it there:
-  with the islands the windows move over the whole screen, a title left
-  under an island comes out below the top row (above the bottom one), and
-  by default every edge stops the window whole on the screen. Capture at
-  `690,760` with `AURORA_FPS_LIMIT=60`.
+  `reach-top`, `reach-bottom`, `reach-right`, `reach-left`, `reach-down` and
+  `reach-chat` instead drag the inventory by its title bar at frames
+  700–709 (no collapse) into the widest gap between the top islands,
+  between the bottom ones, far past the right, left or bottom edge, or far
+  past the bottom at the left of the screen, over the chat bar, and release
+  it there: with the islands the windows move over the whole screen, a
+  title left under an island comes out below the top row (above the bottom
+  one), a window dragged past the bottom over the chat bar stops with the
+  top 16 points of its title above it and stays there once let go, and an
+  edge whose stop is on keeps the window whole on the screen. Capture at
+  `690,760` with `AURORA_FPS_LIMIT=60`. The drags past an edge take
+  `AURORA_DEMO_WINDOW_TEAR_OFF=0`: with tear-off on (the default) the
+  inventory leaves the viewer's window instead.
 - **`AURORA_DEMO_WINDOW_EDGES=<l|r|b…>`**: the left (`l`), right (`r`) or
   bottom (`b`) edge lets the windows cross it for the run (Preferences ›
-  Interface, "Windows stop at the screen edges", not saved): past a side
-  `TITLE_GRIP` (96 points) of the title bar stays on screen, past the bottom
-  the whole title bar. With `AURORA_DEMO_WINDOWS=reach-right` (`r`),
-  `reach-left` (`l`) or `reach-down` (`b`).
+  Interface, "Windows stop at the screen edges", not saved): past the right
+  edge, the left one or the bottom `EDGE_GRIP` (16 points) of the window
+  stays on screen, as Firestorm keeps of a floater; past the bottom over the
+  chat bar, 16 points of its title above the bar. With
+  `AURORA_DEMO_WINDOWS=reach-right` (`r`), `reach-left` (`l`), `reach-down`
+  or `reach-chat` (`b`).
+- **`AURORA_DEMO_WINDOW_TEAR_OFF=1|0`**: as Preferences › Interface, "Drag
+  a window outside the viewer's window", for the run, not saved. `1` (the
+  default): a window whose title bar is dragged past the viewer's edge
+  becomes a window of its own outside the viewer's. `0`: the window slides
+  off the screen and stays inside, as in Firestorm. Unset, the setting
+  decides.
 - **`AURORA_DEMO_MINIMIZED=1|expand`**: double-clicks the real title bar of
   Conversations at frames 600–605; the window becomes a bar 200 points wide
   at most, outlined in the accent while messages are unread (the demo group
@@ -10316,6 +10363,28 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `AURORA_FPS_LIMIT=60`, frame 600 comes about 10 s after the start.
   The window's close button during the stall closes at once (the exit
   prompt cannot be drawn).
+- **`AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: the
+  render thread holds that frame (30 s by default) inside its setup
+  (`setup_work.rs`), as NVIDIA's DLSS start does for about 13 s on the
+  first start after a driver update, while it rebuilds its cache. The log
+  says `AURORA_DEMO_GPU_SETUP: frame <n> held <s> in setup`, then after 2 s
+  `the render thread has held a frame for …, … of it in a demo setup
+  (AURORA_DEMO_GPU_SETUP): frames wait`; the image stays as it was, the
+  window keeps answering, and **no** "the graphics card is not responding"
+  box shows, nor any `notice shown` line. It is still a stall for the
+  records, as a setup may hang: after 6 s (`…: recorded, no notice in
+  setup`) the crash session holds `gpu-stall.txt`, its second line `In
+  setup: <s> s of it, a demo setup (AURORA_DEMO_GPU_SETUP) still running`,
+  so a viewer closed or ended from outside (`kill -9`) meanwhile offers the
+  safe graphics at the next start. When the frame ends, `the graphics card
+  finished its frame again: drawing resumes`, and the file goes. Setup past 60 s counts as a stall again
+  (`SETUP_CAP`): with `AURORA_DEMO_GPU_SETUP=300:70` the box shows about
+  66 s in. Compare `AURORA_DEMO_GPU_STALL=300:15`, which shows the box at
+  6 s. The real setups counted (`dlss.rs`) are DLSS's start and its
+  feature's creation; on Windows each feature's first evaluate, where
+  Streamline makes it, and frame generation's first present; on Linux
+  frame generation's presenter and each feature's first generated frame.
+  The log line `DLSS: start took … ms` gives the start's time.
 - **`AURORA_DEMO_GPU_RESTART_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#4508): after the simulated loss, the first start
   of the new renderer fails with the panic wgpu gives on a device lost
@@ -14433,6 +14502,7 @@ What the inventory must show with these scenarios:
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
 | `AURORA_BLOOM=0`, `1` or `alt` | Bloom off, on or one second in two for this launch |
+| `AURORA_DITHER=0` | The final image without its dithering, to compare the bands of a slow gradient |
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
@@ -15200,6 +15270,14 @@ What the inventory must show with these scenarios:
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
   around the room.
+  The traced light's history after a turn of the view: with
+  `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`, `AURORA_FPS_LIMIT=60` and
+  `AURORA_DEMO_CAMERA=drift,956,1220,30,-30,660` in a 3200 x 1800 window
+  (a quarter turn round the ball in 30 frames), compare captures at frames
+  661 and 1000, the same view just stopped and settled: the ball at 661
+  has no pink band along the turn (before 2026-12-05 it had, for half a
+  second, and so had our avatar's arm and flank with
+  `AURORA_DEMO_CAMERA=drift,1600,1350,40,30,670`, frames 671 and 1000).
 - **`AURORA_SOFT_SHADOWS=0|1|alt`**: the soft sun shadows (Preferences ›
   Graphics › Soft shadows, experimental; `soft_shadows.rs`) for this
   launch, without changing the saved setting: `0` off, `1` on, `alt` off and
@@ -15229,6 +15307,21 @@ What the inventory must show with these scenarios:
   the branch with the soft shadows off, on and at softness 2, and the
   median of each run's medians of `gpu`, `g_objects`, `g_terrain_sky`,
   `g_transparent`, `g_contact` and `g_soft`.
+- **`AURORA_DITHER=0`** (`renderer.rs` `dither_step`, post.wgsl
+  `dithered`): the final pass writes its colors as the target rounds them,
+  without the still noise of one step each way that hides the steps of an
+  8-bit (or 10-bit) target. To look at: a slow, dark gradient (the ground
+  in the shade under a wide object, a sky at dusk), at the display's own
+  size and unscaled, with and without. Without, the gradient is a few flat
+  bands whose edges crawl when the light under them wavers; with, an even
+  grain one step deep, the same at each frame and at every level. Measured
+  on the demo's ground (`AURORA_AA=5`, frame 900, a dark patch of 200 x 200
+  pixels at 400,660 of a 1600 x 1000 window): the image averaged over
+  6 x 6 pixels sat within 0.08 of a whole level over 80 to 84 % of the
+  patch without and 14 % with. With `AURORA_RENDER_SCALE=50` the noise is
+  added at the world's size and upscaled with it: 14 to 18 %, no band
+  back, a grain two pixels wide. Black and white stay exact, and a float
+  target is left as it is.
 - **`AURORA_BLOOM=0|1|alt`**: Aurora's bloom (Preferences › Graphics ›
   Bloom, off by default) for this launch, without changing the saved
   setting: `0` off, `1` on (at the setting's strength, 0.5 when it is off),
@@ -17596,7 +17689,9 @@ Human validation: enable the protection, exercise ordinary inventory/teleport of
 
 `fuzz/` feeds arbitrary bytes to the readers of data that any resident or
 simulator controls, the way the viewer calls them: JPEG2000 textures
-(`j2k`), mesh assets and their sections (`mesh`), animations (`anim`), LLSD
+(`j2k`), the same decoded by OpenJPEG alone behind the viewer's checks
+(`openjpeg`: `j2k` reaches OpenJPEG only with what `aurora-j2k` refuses),
+mesh assets and their sections (`mesh`), animations (`anim`), LLSD
 in its three encodings and XML-RPC replies (`llsd`), GLTF materials and
 their per-face overrides (`material`), UDP packets with the object and
 terrain messages (`packet`), compressed object updates and texture
@@ -17631,12 +17726,16 @@ replay the file. `--timeout` and `--max-alloc-mb` change the limits.
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) runs the coverage-guided
 version every night on Linux: libFuzzer through `cargo fuzz` on nightly
-Rust, with AddressSanitizer (OpenJPEG is C), 10 minutes per target
-(`workflow_dispatch` takes another duration). The corpus each target grows
-is kept from one run to the next; a failing input is uploaded as the job's
-artifact. Locally on Linux:
-`cargo +nightly fuzz run -O mesh --features libfuzzer`. Pull
-requests that change `fuzz/` only check that every target reads its seeds.
+Rust, with AddressSanitizer, 10 minutes per target (`workflow_dispatch`
+takes another duration). `cargo fuzz` instruments the Rust only: the
+workflow builds the C of the crates (OpenJPEG) with clang and
+`-fsanitize=address,fuzzer-no-link`, so that AddressSanitizer sees its
+memory errors and its branches guide the mutations. The corpus each target
+grows is kept from one run to the next; a failing input is uploaded as the
+job's artifact. Locally on Linux:
+`CC=clang CFLAGS=-fsanitize=address,fuzzer-no-link cargo +nightly fuzz run -O openjpeg --features libfuzzer`.
+Pull requests that change `fuzz/` only check that every target reads its
+seeds.
 
 ### Lost inventory recovery
 

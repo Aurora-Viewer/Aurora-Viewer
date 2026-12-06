@@ -246,6 +246,7 @@ mod hover_pick;
 mod legacy_lists;
 mod texture_picker;
 mod typing_pointer;
+mod window_drag_cursor;
 use folders::bind_chat_log_folder;
 mod admin_status;
 mod avatar_studio;
@@ -816,6 +817,8 @@ pub struct App {
     alt_cursor: cursor_hold::AltCursor,
     /// The pointer hidden while a text field takes typing (#3211).
     typing_pointer: typing_pointer::TypingPointer,
+    /// The cursor confined to the window by a title drag (window_drag_cursor.rs).
+    window_drag_confined: bool,
     numeric_drag: ui::numeric_drag::NumericDrag,
     /// Right-click menu of the text fields (Cut, Copy, Paste…).
     text_menu: ui::text_menu::TextMenu,
@@ -2418,6 +2421,7 @@ impl App {
             cursor_hold: Default::default(),
             alt_cursor: Default::default(),
             typing_pointer: Default::default(),
+            window_drag_confined: false,
             numeric_drag: Default::default(),
             text_menu: Default::default(),
             alt: false,
@@ -8107,10 +8111,15 @@ impl App {
         self.instances.leave();
         // closed while the graphics card still holds a frame, from its
         // notice or not: reported, and the next start offers the safe
-        // graphics (app/gpu_stall.rs)
-        if let Some(stalled) = self.gfx.as_ref().and_then(|g| g.renderer.stalled_for()) {
+        // graphics (app/gpu_stall.rs); a frame held in the render thread's
+        // setup too (a setup that hangs), the setup named in the record
+        if let Some((stalled, setup)) = self
+            .gfx
+            .as_ref()
+            .and_then(|g| g.renderer.stalled_for().map(|s| (s, gpu_stall::setup_note(&g.renderer))))
+        {
             // the whole stall and where the render thread is now
-            crate::crash::gpu_stalled(stalled.as_secs());
+            crate::crash::gpu_stalled(stalled.as_secs(), setup.as_deref());
             crate::crash::gpu_closed();
         }
         self.sync_local_picker_bindings();
@@ -16096,6 +16105,7 @@ impl App {
             return;
         }
         self.release_postponed_cursor();
+        self.update_window_drag_cursor();
         // the clicks whose depth came back with this frame's hand-over
         self.resolve_clicks();
         self.demo_action_steps();
@@ -21206,6 +21216,16 @@ impl App {
                     edges.bottom &= !open.contains('b');
                 }
                 ui::layout::set_window_edges(ui.ctx(), edges);
+                // AURORA_DEMO_WINDOW_TEAR_OFF=1|0: a drag past the edge sends
+                // the window outside, or slides it off the screen, for the
+                // run, nothing saved
+                let demo_tear_off = std::env::var("AURORA_DEMO_WINDOW_TEAR_OFF").ok().filter(|_| self.demo);
+                let tear_off = match demo_tear_off.as_deref() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => self.settings.windows_tear_off,
+                };
+                ui::layout::set_window_tear_off(ui.ctx(), tear_off);
                 ui::layout::frame(ui.ctx(), &p, self.settings.snap_windows);
                 // A press the animation timeline acted on is its alone:
                 // egui holds the same event, and the interface editor's
@@ -27620,6 +27640,7 @@ impl ApplicationHandler for App {
                 self.down.clear();
                 // (the release of a button held when the focus goes never comes)
                 self.alt_cursor.left_button(false);
+                self.confine_window_drag_cursor(false);
                 self.alt = false;
                 self.alt_graph = false;
                 self.ctrl = false;

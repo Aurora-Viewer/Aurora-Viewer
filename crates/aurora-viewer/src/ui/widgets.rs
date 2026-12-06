@@ -1003,7 +1003,8 @@ impl<'a> Floater<'a> {
     /// The user may send this window to a window of the system, outside
     /// the viewer's, and bring it back (outside.rs): its title bar has the
     /// button for it, and dragging its title bar beyond the viewer's edge
-    /// tears it off. Not in the Legacy Viewer. Every window may, but those
+    /// tears it off when `Settings::windows_tear_off` is on. Not in
+    /// Firestorm. Every window may, but those
     /// of `STAYS_INSIDE` and one whose sizing the window outside does not
     /// follow (`show_outside`): a height the user sets at a held width. A
     /// window drawn over an overlay of the viewer's (`order`) is a window
@@ -1236,9 +1237,10 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
             });
-            if self.cascade.is_some() {
-                // it opens again as the first of its group
-                cascade::forget(ctx, egui::Id::unique(self.id));
+            if let Some(group) = self.cascade {
+                // it opens again as the first of its group, at its default
+                // place and size, not the rect its group remembers
+                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
             }
         }
         // persisted with the UI layout (ui_layout.ron)
@@ -1335,7 +1337,10 @@ impl<'a> Floater<'a> {
         let mut drag_outside = None;
         let mut reset_one = false;
         let mut out = None;
-        let tearoff_origin = if self.goes_outside() && !self.headless {
+        // a drag past the edge tears off only when the user asked for it
+        // (Preferences): otherwise the window slides off the screen, as a
+        // Firestorm floater does
+        let tearoff_origin = if self.goes_outside() && !self.headless && super::layout::window_tear_off(ctx) {
             Self::title_drag_origin(ctx, window_id)
         } else {
             None
@@ -1504,7 +1509,15 @@ impl<'a> Floater<'a> {
         w = if resized.is_some() || reset_size.is_some() {
             w.constrain(false)
         } else {
-            w.constrain_to(slot.limits.unwrap_or_else(|| super::layout::reach(room, size, edges)))
+            // over the islands at the bottom from where it stood last frame
+            // (`layout::reach_over_islands`)
+            let at = egui::AreaState::load(ctx, window_id).map(|s| s.left_top_pos());
+            w.constrain_to(slot.limits.unwrap_or_else(|| match at {
+                Some(at) => {
+                    super::layout::reach_over_islands(room, egui::Rect::from_min_size(at, size), edges, &super::layout::islands(ctx))
+                }
+                None => super::layout::reach(room, size, edges),
+            }))
         };
         let placed_pos = ctx
             .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
@@ -1871,14 +1884,13 @@ impl<'a> Floater<'a> {
         if let Some(response) = response {
             window_click_tolerance(&response.response);
             let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
+            let can_tear_off = tearoff_origin.is_some() && slot.limits.is_none();
+            // a drag that keeps the window inside keeps the cursor inside too
+            if !can_tear_off && ctx.dragged_id() == Some(window_id.with("move")) {
+                super::layout::window_dragged(ctx);
+            }
             // A snapped group moves inside the viewer as a block.
-            if Self::dragged_outside_viewport(
-                tearoff_origin.is_some() && slot.limits.is_none(),
-                ctx.dragged_id(),
-                window_id,
-                pointer,
-                viewport,
-            ) {
+            if Self::dragged_outside_viewport(can_tear_off, ctx.dragged_id(), window_id, pointer, viewport) {
                 drag_outside = pointer.zip(tearoff_origin);
             }
             if content_sized {
