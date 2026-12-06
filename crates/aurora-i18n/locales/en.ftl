@@ -2870,6 +2870,24 @@ app-gpu-stall =
     • at the next start, choose the safe graphics that Aurora will offer.
 
     Keep waiting? Yes keeps waiting; No closes Aurora (you are logged out properly).
+app-gpu-stall-software-title = Aurora Viewer: the processor is drawing very slowly
+app-gpu-stall-software =
+    No image for { $seconds } seconds: no graphics card draws the viewer, the processor (CPU) does (a software renderer), and a busy scene takes it this long. Aurora still works (the world, the sound, the chat go on).
+
+    What to try:
+    • wait a little: the image comes back, slowly;
+    • at the next start, choose the safe graphics that Aurora will offer;
+    • to draw with the graphics card again, see why it is not used: the login screen and Preferences › Graphics › Graphics card say it.
+
+    Keep waiting? Yes keeps waiting; No closes Aurora (you are logged out properly).
+app-gpu-software-title = The processor is drawing the viewer, not a graphics card
+app-gpu-software-failed = { $gpu } could not be opened, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. The card or its driver lacks something Aurora needs (the reason is below); a newer driver may help.
+app-gpu-software-cannot-present = { $gpu } cannot draw the viewer's window, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. Plug the monitor into that card's outputs, not the motherboard's.
+app-gpu-software-no-gpu = Vulkan shows no graphics card, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. The graphics card's driver may be missing or not loaded: install it again, then restart the computer.
+app-gpu-software-asked-gone = { $gpu }, chosen in Preferences, is not found, and Vulkan shows no graphics card, so the processor (CPU) draws every image instead: the viewer is very slow and may stop responding. Its driver may be missing or not loaded: install it again, then restart the computer.
+app-gpu-software-chosen = A software renderer is chosen (here or with AURORA_GPU): the processor (CPU) draws every image, so the viewer is very slow. Choose Automatic to draw with the graphics card from the next start.
+app-gpu-software-reason = Reason: { $why }
+app-gpu-software-dismiss = Got it
 app-gpu-recovered-title = The graphics card was reset
 app-gpu-recovered = The graphics card's driver was reset (an image took too long to draw, its video memory was full, or another program took the card). Aurora reopened its window on the card again: you stayed logged in, and the world reloads in a moment.
 app-gpu-recovered-safe = The graphics card's driver was reset again within a few minutes. Aurora reopened its window with the safe graphics (the Potato level) so that it does not happen again: you stayed logged in. Your graphics settings are kept: the login screen offers them back.

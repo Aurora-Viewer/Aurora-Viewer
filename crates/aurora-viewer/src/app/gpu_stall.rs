@@ -182,7 +182,7 @@ impl App {
                     crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref());
                 }
                 if box_due {
-                    let (title, body) = text(held.as_secs());
+                    let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.is_some());
                     stall.notice = show(title, body, true);
                 }
             }
@@ -228,8 +228,16 @@ impl App {
     }
 }
 
-/// The box's title and text.
-pub(super) fn text(seconds: u64) -> (String, String) {
+/// The box's title and text. On a software renderer (#3740) no graphics
+/// card hangs: the processor draws every image, and a busy scene takes it
+/// seconds, so the box says that rather than asking for a new driver.
+pub(super) fn text(seconds: u64, software: bool) -> (String, String) {
+    if software {
+        return (
+            aurora_i18n::tr!("app-gpu-stall-software-title").to_string(),
+            aurora_i18n::tr!("app-gpu-stall-software", seconds = seconds.to_string()).to_string(),
+        );
+    }
     (
         aurora_i18n::tr!("app-gpu-stall-title").to_string(),
         aurora_i18n::tr!("app-gpu-stall", seconds = seconds.to_string()).to_string(),
@@ -568,10 +576,15 @@ mod tests {
 
     #[test]
     fn the_text_says_how_long_and_what_to_try() {
-        let (title, body) = text(12);
+        let (title, body) = text(12, false);
         assert!(!title.is_empty());
         assert!(body.contains("12"));
         assert!(body.lines().count() >= 5, "{body}");
+        // a software renderer: its own words, not the driver advice
+        let (soft_title, soft) = text(12, true);
+        assert_ne!(soft_title, title);
+        assert!(soft.contains("12") && soft != body);
+        assert!(soft.lines().count() >= 5, "{soft}");
     }
 
     #[test]

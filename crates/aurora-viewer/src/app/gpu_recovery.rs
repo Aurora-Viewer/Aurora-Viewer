@@ -87,6 +87,7 @@ impl App {
         self.options_ui.gpus = renderer.info.adapters.clone();
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
+        self.options_ui.gpu_software.clone_from(&renderer.info.software);
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();

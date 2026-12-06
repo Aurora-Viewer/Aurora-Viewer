@@ -211,6 +211,71 @@ pub fn hint(candidates: &[Candidate]) -> Option<Notice> {
     }
 }
 
+/// The start of the startup warning when a software renderer draws: the
+/// crash report looks for it (aurora-viewer's crash/summary.rs).
+pub const SOFTWARE_LOG: &str = "drawing on the CPU (software renderer)";
+
+/// Why the adapter that opened is a software renderer (Mesa's llvmpipe,
+/// #3740): the viewer still runs, drawing every frame on the CPU, so a busy
+/// scene takes long enough for the "not responding" box, and the user was
+/// told nothing. The login screen, Preferences › Graphics › Graphics card,
+/// the stall box and the crash report say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Software {
+    /// Asked for (`AURORA_GPU` or Preferences › Graphics): not a fallback.
+    Chosen,
+    /// A GPU is listed but failed to open (the first tried, and why): a
+    /// driver without descriptor indexing, which Aurora needs (#3740's
+    /// Intel HD 5500).
+    Failed { gpu: String, why: String },
+    /// A GPU is listed but cannot present to the viewer's window.
+    CannotPresent(String),
+    /// Vulkan shows no GPU at all, only the software renderer: the GPU's
+    /// driver is missing or not loaded (#5899, after a driver update). The
+    /// card asked for, when one was.
+    NoGpu { asked: Option<String> },
+}
+
+impl Software {
+    pub fn log_line(&self) -> String {
+        match self {
+            Software::Chosen => format!("{SOFTWARE_LOG}, the one asked for (AURORA_GPU or Preferences › Graphics)"),
+            Software::Failed { gpu, why } => format!("{SOFTWARE_LOG}: {gpu} could not be opened: {why}"),
+            Software::CannotPresent(gpu) => format!("{SOFTWARE_LOG}: {gpu} cannot present to the viewer's window"),
+            Software::NoGpu { asked: Some(asked) } => format!(
+                "{SOFTWARE_LOG}: \"{asked}\" asked for, not found, and no GPU visible to Vulkan (its driver missing or not loaded?)"
+            ),
+            Software::NoGpu { asked: None } => {
+                format!("{SOFTWARE_LOG}: no GPU visible to Vulkan (its driver missing or not loaded?)")
+            }
+        }
+    }
+}
+
+/// Why the adapter `opened` draws, when it is a software renderer.
+/// `failed` holds the adapters tried before it and their errors, in the
+/// plan's order; `asked` the value of `AURORA_GPU` or the setting.
+pub fn software(candidates: &[Candidate], plan: &Plan, opened: usize, failed: &[(usize, String)], asked: &str) -> Option<Software> {
+    if candidates.get(opened)?.kind != Kind::Cpu {
+        return None;
+    }
+    if plan.reason == Reason::Wanted && plan.order.first() == Some(&opened) {
+        return Some(Software::Chosen);
+    }
+    let gpu = |i: usize| candidates.get(i).filter(|c| c.kind != Kind::Cpu);
+    if let Some((c, why)) = failed.iter().find_map(|(i, why)| gpu(*i).map(|c| (c, why))) {
+        return Some(Software::Failed {
+            gpu: c.name.clone(),
+            why: why.clone(),
+        });
+    }
+    if let Some(c) = candidates.iter().find(|c| c.kind != Kind::Cpu && !c.surface) {
+        return Some(Software::CannotPresent(c.name.clone()));
+    }
+    let asked = (plan.reason == Reason::WantedNotFound).then(|| asked.trim().to_owned());
+    Some(Software::NoGpu { asked })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +422,114 @@ mod tests {
         assert!(Notice::NoDiscrete.log_line().contains("NV_optimus"));
         let list = [c("NVIDIA GeForce RTX 4090", Kind::Discrete, Some(24138), true)];
         assert_eq!(hint(&list), None);
+    }
+
+    const LLVMPIPE: &str = "llvmpipe (LLVM 19.1.7, 256 bits)";
+
+    #[test]
+    fn a_gpu_that_opens_is_no_software_case() {
+        let list = [
+            c("Intel(R) HD Graphics 5500 (BDW GT2)", Kind::Integrated, Some(0), true),
+            c(LLVMPIPE, Kind::Cpu, Some(11854), true),
+        ];
+        let p = plan(&list, &Wanted::Auto);
+        assert_eq!(software(&list, &p, 0, &[], ""), None);
+    }
+
+    #[test]
+    fn software_after_a_gpu_that_failed_names_it_and_why() {
+        // #3740: the HD 5500's Mesa driver has no descriptor indexing
+        let list = [
+            c("Intel(R) HD Graphics 5500 (BDW GT2)", Kind::Integrated, Some(0), true),
+            c(LLVMPIPE, Kind::Cpu, Some(11854), true),
+        ];
+        let p = plan(&list, &Wanted::Auto);
+        let why = "device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)";
+        let s = software(&list, &p, 1, &[(0, why.into())], "").unwrap();
+        assert_eq!(
+            s,
+            Software::Failed {
+                gpu: "Intel(R) HD Graphics 5500 (BDW GT2)".into(),
+                why: why.into()
+            }
+        );
+        let line = s.log_line();
+        assert!(line.starts_with(SOFTWARE_LOG));
+        assert!(line.contains("HD Graphics 5500") && line.contains("descriptor indexing"));
+    }
+
+    #[test]
+    fn of_several_gpus_that_failed_the_first_tried_is_named() {
+        let list = [
+            c("Intel(R) UHD Graphics 620", Kind::Integrated, Some(0), true),
+            c("NVIDIA GeForce GTX 1050", Kind::Discrete, Some(4096), true),
+            c(LLVMPIPE, Kind::Cpu, None, true),
+        ];
+        let p = plan(&list, &Wanted::Auto);
+        assert_eq!(p.order, vec![1, 0, 2]);
+        let failed = [(1, "first".to_owned()), (0, "second".to_owned())];
+        let s = software(&list, &p, 2, &failed, "").unwrap();
+        assert_eq!(
+            s,
+            Software::Failed {
+                gpu: "NVIDIA GeForce GTX 1050".into(),
+                why: "first".into()
+            }
+        );
+    }
+
+    #[test]
+    fn software_beside_a_gpu_that_cannot_present_names_it() {
+        let list = [
+            c("NVIDIA GeForce RTX 3060", Kind::Discrete, Some(12288), false),
+            c(LLVMPIPE, Kind::Cpu, None, true),
+        ];
+        let p = plan(&list, &Wanted::Auto);
+        assert_eq!(
+            software(&list, &p, 1, &[], ""),
+            Some(Software::CannotPresent("NVIDIA GeForce RTX 3060".into()))
+        );
+    }
+
+    #[test]
+    fn software_alone_means_no_gpu_visible() {
+        // #5899: the GTX 1660 gone from Vulkan after a driver update
+        let list = [c(LLVMPIPE, Kind::Cpu, None, true)];
+        let p = plan(&list, &Wanted::Auto);
+        let s = software(&list, &p, 0, &[], "").unwrap();
+        assert_eq!(s, Software::NoGpu { asked: None });
+        assert!(s.log_line().contains("no GPU visible to Vulkan"));
+        // the card saved in Preferences is named
+        let p = plan(&list, &Wanted::parse("NVIDIA GeForce GTX 1660 SUPER"));
+        assert_eq!(p.reason, Reason::WantedNotFound);
+        let s = software(&list, &p, 0, &[], " NVIDIA GeForce GTX 1660 SUPER ").unwrap();
+        assert_eq!(
+            s,
+            Software::NoGpu {
+                asked: Some("NVIDIA GeForce GTX 1660 SUPER".into())
+            }
+        );
+        assert!(s.log_line().contains("\"NVIDIA GeForce GTX 1660 SUPER\" asked for"));
+    }
+
+    #[test]
+    fn software_asked_for_is_chosen_not_a_fallback() {
+        let list = [
+            c("NVIDIA GeForce RTX 4090", Kind::Discrete, Some(24138), true),
+            c(LLVMPIPE, Kind::Cpu, None, true),
+        ];
+        let p = plan(&list, &Wanted::parse("llvmpipe"));
+        assert_eq!(software(&list, &p, 1, &[], "llvmpipe"), Some(Software::Chosen));
+        // a GPU asked for that failed: the software renderer that took its
+        // place is a fallback, and the notice names the GPU
+        let p = plan(&list, &Wanted::parse("RTX 4090"));
+        let s = software(&list, &p, 1, &[(0, "lost".into())], "RTX 4090");
+        assert_eq!(
+            s,
+            Some(Software::Failed {
+                gpu: "NVIDIA GeForce RTX 4090".into(),
+                why: "lost".into()
+            })
+        );
     }
 }

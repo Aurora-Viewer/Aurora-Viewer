@@ -173,9 +173,12 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(gpu) = &gpu {
         rows.push(("GPU", gpu.clone()));
     }
-    if let Some(notice) = gpu_notice_in(&head) {
+    let notice = gpu_notice_in(&head);
+    if let Some(notice) = notice {
         rows.push(("GPU notice", label(notice, 160)));
     }
+    // no GPU drew: the CPU did, and a busy scene takes it seconds (#3740)
+    let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
     if let Some(descriptors) = logged(&head, "] GPU descriptors: ") {
         rows.push(("GPU descriptors", label(descriptors, 160)));
     }
@@ -244,7 +247,11 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             .unwrap_or_default();
         rows.push((
             "GPU not responding",
-            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}"),
+            if software {
+                format!("noticed after {seconds} s, the window still answering{setup}; the CPU draws the frames (software renderer), no GPU hung")
+            } else {
+                format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}")
+            },
         ));
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
@@ -1254,12 +1261,19 @@ fn gpu_in(log: &str) -> Option<&str> {
         .copied()
 }
 
-/// The warning about the cards, when there is one (adapter_choice.rs).
+/// The warning about the cards, when there is one (adapter_choice.rs). A
+/// software renderer drawing comes after the other warnings and says more
+/// (#3740): it is taken first.
 fn gpu_notice_in(log: &str) -> Option<&str> {
-    log.lines()
-        .filter(|line| line.contains(" WARN "))
-        .find_map(|line| line.split_once("] GPU: "))
-        .map(|(_, notice)| notice)
+    let notices = || {
+        log.lines()
+            .filter(|line| line.contains(" WARN "))
+            .filter_map(|line| line.split_once("] GPU: "))
+            .map(|(_, notice)| notice)
+    };
+    notices()
+        .find(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG))
+        .or_else(|| notices().next())
 }
 
 fn device_lost_in(tail: &str) -> bool {
@@ -1587,6 +1601,29 @@ mod tests {
             Some("Intel(R) Iris(R) Xe Graphics (Vulkan, driver Intel Corporation 101.7092)")
         );
         assert_eq!(gpu_notice_in(&log), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+    }
+
+    #[test]
+    fn a_software_renderer_drawing_is_the_notice_and_names_the_stall() {
+        // #3740: the HD 5500 failed to open, llvmpipe drew
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join("session.log"),
+            format!(
+                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: no descriptor indexing\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: no descriptor indexing\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
+            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened no descriptor indexing |",
+            "| GPU not responding | noticed after 9 s, the window still answering; the CPU draws the frames (software renderer), no GPU hung |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
