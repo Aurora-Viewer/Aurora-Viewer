@@ -8890,8 +8890,9 @@ failure. Grid validation and any paid upload are performed by the human.
   conversation at frame 780.
   Add `paging` to open Conversations at frame 780 with numbered lines in
   Nearby Chat, Nova's IM, Aurora Builders and Sunset Crew. Click the
-  transcript or message field and press Page Up, then Page Down. Click the
-  scene and check that the transcript stays put.
+  transcript or message field, then use Page Up and Page Down to move one
+  screen and Home and End to jump to the oldest and latest messages. Click the
+  scene or another input and check that these keys leave the transcript in place.
   `AURORA_DEMO_OPTIONS=chat:conversation-options` or `chat:history-fade`
   opens Preferences on the rows. Capture at `800` or later.
 - **`AURORA_DEMO_OIIA=<seconds>`**: the spinning cat (`crate::oiia`, an
