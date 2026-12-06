@@ -83,6 +83,19 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     " m",
                 );
                 cx.toggle(
+                    tr!("ui-options-tag-declutter"),
+                    tr!("ui-options-tag-declutter-help"),
+                    &field!(name_tag_declutter),
+                );
+                let off = !cx.s.name_tag_declutter;
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-tag-keep-on-screen"),
+                        tr!("ui-options-tag-keep-on-screen-help"),
+                        &field!(name_tag_keep_on_screen),
+                    );
+                });
+                cx.toggle(
                     tr!("ui-options-contact-markers"),
                     tr!("ui-options-contact-markers-help"),
                     &field!(contact_markers),

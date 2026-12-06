@@ -1597,6 +1597,12 @@ pub struct Settings {
     pub contact_markers: bool,
     pub contact_marker_anchor: MarkerAnchor,
     pub name_tag_show_seconds: f32,
+    /// Name tags that cover each other slide apart, on both styles
+    /// (LLHUDNameTag::updateAll; on, as Firestorm always does it).
+    /// Behind its cog: the tags kept inside the screen (on). How far a tag
+    /// slides and how fast are fixed (`nameplate::declutter::REACH`, `EASE`).
+    pub name_tag_declutter: bool,
+    pub name_tag_keep_on_screen: bool,
     /// Avatar name tags drawn as before the name plates (`ui::nameplate`):
     /// lines of text on a flat tag, in the tag colors of the preferences.
     pub classic_name_tags: bool,
@@ -3152,6 +3158,8 @@ impl Default for Settings {
             contact_markers: true,
             contact_marker_anchor: MarkerAnchor::AboveName,
             name_tag_show_seconds: 10.0,
+            name_tag_declutter: true,
+            name_tag_keep_on_screen: true,
             classic_name_tags: false,
             classic_profiles: false,
             profile_rights: true,
@@ -6135,6 +6143,12 @@ mod tests {
             .sanitized();
             assert_eq!(bounded.name_tag_show_seconds, expected);
         }
+    }
+
+    #[test]
+    fn name_tag_declutter_is_on_by_default() {
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert!(old.name_tag_declutter && old.name_tag_keep_on_screen);
     }
 
     /// The views that replace the image: the last one turned on stays.
