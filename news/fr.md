@@ -26,6 +26,30 @@ Une ligne vide commence un nouveau paragraphe.
 
 # Actualités d'Aurora Viewer
 
+## 2026-11-29 — Aurora 0.9.14 : votre interface, un nouvel explorateur d'inventaire et un nouvel Inspecter
+Composez l'interface à votre façon : des boutons sur quatre barres, des blocs, des tiroirs et des interfaces enregistrées, avec annulation. L'inventaire élargi se manie comme un gestionnaire de fichiers : onglets, vue partagée, annulation. Inspecter et la Recherche d'objets sont refaits, avec une vue 3D. Les versions avant la 0.9.14 doivent se mettre à jour, sous 48 heures. Le cache est vidé une fois au premier lancement ; vos réglages sont gardés.
+[En savoir plus](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.14)
+
+## 2026-11-29 — Création, avatars et voix
+LiveMesh fonctionne maintenant avec Maya 2022 et plus, et sa nouvelle Cabine d'essayage montre un vêtement sur plusieurs corps à la fois. La fenêtre AO est refaite, avec un aperçu 3D de votre avatar. Les clés d'animation enregistrent la rotation, la position ou les deux. La voix s'entend à travers les frontières des régions. Vous pouvez importer de Firestorm l'historique des téléportations, la liste noire, les filtres de médias et les groupes de contacts.
+
+## 2026-11-29 — Lumière, météo et crédits
+Les rayons du soleil et de la lune (expérimental) et le flou de mouvement sont de nouvelles options, désactivées par défaut, et la Météo Aurora gagne un brouillard qui s'amasse dans les rues. Il neige sur l'écran de connexion en décembre. Les fichiers portés affichent les mentions de copyright de leurs auteurs, et une nouvelle page web les cite tous. NVIDIA DLSS est facultatif : il n'est pas dans les téléchargements, seulement dans un viewer que vous compilez.
+[Attributions](https://aurora-viewer.org/attributions/?lang=fr)
+
+## 2026-11-29 — Merci
+Merci à 1615424277, anakima, anpage, baddawge, capkz, circuskid, ClifHofmann, dash-sl, Diviniity, dzmitryj, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, KuraiKitsune, Marakiinfinity, Memekiller, Nowalski, nybyl, Odessa-Draekavik, p1u3o, PumpkinSpicePanda, SmurfCat1234, t-noami, tasia-ai, taylb, zdub0is.
+
+## 2026-11-23 — Aurora 0.9.13 : le lancer de rayons, des fenêtres hors du viewer et des textures plus rapides
+Deluxe (RT) est un nouveau niveau graphique pour les cartes qui gèrent le lancer de rayons : les ombres du soleil, de la lune et des lampes sont tracées, exactes au contact, le verre coloré teinte la lumière et la lumière entre dans les pièces. Toute fenêtre peut sortir du viewer, sur un autre écran. Les textures se décodent plus vite avec aurora-j2k, le décodeur JPEG 2000 d'Aurora. Les versions avant la 0.9.13 doivent se mettre à jour, sous 12 heures. Le cache est vidé une fois au premier lancement ; vos réglages sont gardés.
+[En savoir plus](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.13)
+
+## 2026-11-23 — Construction, photos et avatars
+LiveMesh est refait, avec des miniatures en direct, l'Aperçu rapide, un test de pliage des poids et un bouton Annuler. Les filtres photo deviennent des cartes à glisser, avec un catalogue qui montre chaque effet, et Outils photo gagne ses onglets Lumière et Profondeur de champ et glow. Une fenêtre Mini AO reste ouverte et montre ce qui joue, la voix peut avoir sa propre sortie audio, et votre environnement peut rester sur une parcelle. Ombres douces et Courbure de la planète sont de nouvelles options expérimentales.
+
+## 2026-11-23 — Encore plus comme le Legacy Viewer
+Voir dans l'inventaire pour vos objets posés, Supprimer sur les objets portés, les groupes à côté des amis dans Contacts, Fonctionnalités de rendu › Interface, la petite fenêtre de caméra, la pose d'attente Bento et RLVa revu partout. Seules les mises à jour signées par le workflow Release s'installent. Merci à AiAiCaptainn, anakima, anne-skydancer, baddawge, circuskid, ClifHofmann, Diviniity, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, KuraiKitsune, Marakiinfinity, Memekiller, MrBollie, Nowalski, Odessa-Draekavik, p1u3o, PumpkinSpicePanda, Ramius1701, RheaMercury.
+
 ## 2026-11-21 — Aurora 0.9.12 : quinze langues, les Contrôles de jeu et un look pour le monde
 Aurora parle maintenant quinze langues : l'allemand, l'espagnol, l'italien, le polonais, le turc, le russe, l'ukrainien, le norvégien, le portugais et le chinois rejoignent l'anglais, le français et le japonais, grâce aux traductions de la communauté. Les Contrôles de jeu pilotent l'avatar, la caméra et les scripts avec une manette, comme le viewer LL 26.5. Les looks photo et les LUT peuvent rester sur le monde, avec 30 nouveaux looks de JuicyBomb. Les versions avant la 0.9.12 doivent se mettre à jour, sous 12 heures. Le cache est vidé une fois au premier lancement ; vos réglages sont gardés.
 [En savoir plus](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.12)

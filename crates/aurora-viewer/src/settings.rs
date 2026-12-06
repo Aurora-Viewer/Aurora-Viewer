@@ -1,3 +1,49 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcrashlogger/llcrashlogger.cpp, llwebrtc/llwebrtc.cpp,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/fspanellogin.cpp, newview/fspanellogin.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llmoveview.h, newview/llmutelist.h, newview/llnetmap.cpp,
+//   newview/llnetmap.h, newview/llpaneleditwearable.cpp,
+//   newview/llpanelvoicedevicesettings.cpp,
+//   newview/llpanelvoicedevicesettings.h, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llvieweraudio.cpp,
+//   newview/llviewerinput.cpp, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llweb.cpp, newview/llweb.h
+//     Copyright (C) 2001-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
+//   newview/fsnearbychatcontrol.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml, newview/skins/default/colors.xml,
+//   newview/skins/default/toolbars.xml,
+//   newview/skins/default/xui/en/floater_camera.xml,
+//   newview/skins/default/xui/en/floater_fs_money_tracker.xml,
+//   newview/skins/default/xui/en/floater_moveview.xml,
+//   newview/skins/default/xui/en/floater_pay.xml,
+//   newview/skins/default/xui/en/floater_preferences_proxy.xml,
+//   newview/skins/default/xui/en/floater_region_restarting.xml,
+//   newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/menu_conversation_log_view.xml,
+//   newview/skins/default/xui/en/menu_hide_navbar.xml,
+//   newview/skins/default/xui/en/panel_preferences_UI.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml,
+//   newview/skins/default/xui/en/panel_preferences_sound.xml,
+//   newview/skins/default/xui/en/panel_volume_pulldown.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Persistent user settings (JSON in the platform config directory).
 //! Passwords are never stored.
 
@@ -5,10 +51,13 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub mod area_search;
+pub mod autoresponse_account;
 pub mod autotune;
 pub mod backup;
+mod chat_log;
 pub mod draw_stepping;
 mod hover_height;
+pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
 
@@ -43,6 +92,21 @@ pub enum BlockedChat {
     Hidden,
     Collapsed,
     Greyed,
+}
+
+/// What shows and hides the recent emojis' row from the chat fields
+/// (Preferences › Chat; the human's request, 2026-12-01): a right click on
+/// the emoji button, with no arrow (the default, the human's choice of
+/// 2026-12-03); the small arrow before the emoji button, as the Legacy
+/// Viewer always draws its `emoji_recent_panel_toggle_btn`; or neither, the
+/// row left to the Preferences switches. The right click and neither are
+/// Aurora's, not in the Legacy Viewer.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RecentEmojisToggle {
+    #[default]
+    RightClick,
+    Arrow,
+    Off,
 }
 
 /// How the Conversations window looks (Preferences › Aurora): Aurora's
@@ -87,6 +151,35 @@ pub enum ChatThumbnails {
     #[default]
     ChatBar,
     TopRight,
+}
+
+/// How the Conversations list of the workspace styles marks a conversation with
+/// unread messages, wide or narrowed to its rail of pictures (Preferences ›
+/// Chat, `ui/chat/sidebar.rs`). Aurora's own list: Firestorm's tabs keep
+/// their flash colour until read (FSFloaterIMContainer::startFlashingTab).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum UnreadMark {
+    /// A short tick against the list's left edge.
+    #[default]
+    Tick,
+    /// A grey wash behind the whole entry, rising and falling as a message
+    /// arrives, then faint with no edge until read.
+    Pulse,
+    /// A grey glow round the entry's picture, the same way.
+    Glow,
+}
+
+/// Which way the nearby chat lines over the world stand from the chat bar
+/// they follow (Preferences › Chat, `ui::chat::LinesPlace`). Aurora's own:
+/// the Legacy Viewer's console stays at the bottom left, its chat bar too.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ChatLinesDirection {
+    /// Above the bar, or under it when there is more room there (a bar
+    /// moved to the top of the screen).
+    #[default]
+    Auto,
+    Up,
+    Down,
 }
 
 /// The nearby chat bar (Preferences › Chat, #2696): at the bottom always,
@@ -330,6 +423,38 @@ pub enum PlacesSort {
     Created,
 }
 
+/// A column of the Region Tracker (`ui/region_tracker.rs`), in the order
+/// shown.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RegionTrackerColumn {
+    #[default]
+    Label,
+    Maturity,
+    Region,
+    Avatars,
+}
+
+/// The Region Tracker's sort, kept between sessions as the Legacy Viewer's
+/// `region_list` keeps it (`persist_sort_order`, saved in
+/// `region_tracker_region_list_sortorder` by `LLScrollListCtrl`). Label
+/// from A to Z by default (its `sort_column="0"`); `column` None is the
+/// order the regions were saved in, which a third click on a header gives.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RegionTrackerSort {
+    pub column: Option<RegionTrackerColumn>,
+    pub descending: bool,
+}
+
+impl Default for RegionTrackerSort {
+    fn default() -> Self {
+        Self {
+            column: Some(RegionTrackerColumn::Label),
+            descending: false,
+        }
+    }
+}
+
 /// What a plain, Shift or Ctrl left click on another avatar's name plate
 /// does (Preferences › Avatars). Each gesture chooses an avatar-menu action
 /// independently; Nothing, the default, leaves the click to the world.
@@ -563,6 +688,11 @@ impl Default for ConversationLogView {
 /// sends what it allows of it (OpenSim's MaxDrawDistance, 512 by default).
 pub const DRAW_DISTANCE_MIN: f32 = 32.0;
 pub const DRAW_DISTANCE_MAX: f32 = 1024.0;
+/// The frame rate limit's range (images per second): the slider of
+/// Preferences › Graphics, and what the `fps` chat command keeps to. The
+/// settings file and `--fps-limit` go up to 500 (`Settings::sanitize`).
+pub const FPS_LIMIT_MIN: u32 = 10;
+pub const FPS_LIMIT_MAX: u32 = 360;
 /// The nearest reach of the automatic reflection probes (`probe_range`).
 pub const PROBE_RANGE_MIN: f32 = 32.0;
 
@@ -648,6 +778,8 @@ pub struct Settings {
     pub camera: crate::camera::CameraSettings,
     /// The crosshair in mouselook (ShowCrosshairs; #1166).
     pub crosshair: crate::ui::crosshair::Settings,
+    /// Size and appearance of the ordinary mouse pointer.
+    pub pointer: crate::cursors::Preferences,
     /// LLViewerJoystick: device, axis mapping and separate avatar/flycam tuning.
     pub joystick: crate::joystick::Settings,
     pub gamepad: crate::joystick::Settings,
@@ -663,6 +795,9 @@ pub struct Settings {
     pub second_camera_framing: crate::camera::second::Framing,
     /// Fixed adjustment added to each automatic grounding estimate (metres).
     pub auto_hover_offset: f32,
+    /// Seconds our avatar takes to glide between its standing and crouching
+    /// heights (Hover Height › Crouching; 0 jumps). Aurora's own.
+    pub crouch_hover_glide: f32,
     /// None keeps the former shared hover options until the first login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hover_height_accounts: Option<std::collections::HashMap<uuid::Uuid, hover_height::Preferences>>,
@@ -696,6 +831,8 @@ pub struct Settings {
     pub world_look: crate::snapshot::looks::WorldLook,
     /// Depth of field (Preferences › Graphics).
     pub dof: crate::dof::Settings,
+    /// Motion blur (Preferences › Graphics), Aurora's own.
+    pub motion_blur: crate::motion_blur::Settings,
     pub shape_show_hints: bool,
     pub shape_height_feet: bool,
     /// AppearanceCameraMovement (llpaneleditwearable.cpp): frame the edited
@@ -706,6 +843,12 @@ pub struct Settings {
     /// Viewer always does; Preferences › Avatars › Animations). Off, our
     /// avatar keeps its pose. Camera framing is controlled independently.
     pub customize_animation: bool,
+    /// FSPlayDefaultBentoAnimation: a priority 0 Bento pose plays under
+    /// every other animation, so hands, mouth, wings and tail fall back to
+    /// a natural pose instead of staying stuck where the last animation
+    /// left them (off, as in the Legacy Viewer; Preferences › Avatars ›
+    /// Animations).
+    pub bento_idle: bool,
     pub script_editor: crate::ui::scripts::settings::ScriptSettings,
     pub username: String,
     pub remember_username: bool,
@@ -723,6 +866,10 @@ pub struct Settings {
     pub custom_login_uri: String,
     /// Saved grid metadata, independent of the account catalogue.
     pub grids: Vec<crate::grids::Grid>,
+    /// The login servers (`aurora_net::login::unencrypted_server`) the user
+    /// agreed to log in to over plain http, asked once each. "Reset
+    /// everything" forgets them: the question comes back.
+    pub unencrypted_logins: Vec<String>,
     pub start_location: String,
     pub start_region: String,
     pub draw_distance: f32,
@@ -824,7 +971,16 @@ pub struct Settings {
     /// (the Legacy Viewer's RenderMaxTextureResolution: 512, 1024 or 2048,
     /// 2048 by default): `TextureStreamer::max_resolution`.
     pub max_texture_resolution: u32,
+    /// The windows' scale (Preferences › Interface › Windows): egui's zoom,
+    /// so everything that is not a bar follows it (windows, dialogs,
+    /// notifications, the overlays over the world). Firestorm has a single
+    /// UIScaleFactor for the whole interface.
     pub ui_scale: f32,
+    /// The bars' scale: the top bar, the toolbars, the dock, the chat bar and
+    /// the menus they open, drawn at `bar_scale / ui_scale` of the windows'
+    /// zoom (`ui::bar_scale`). Aurora's own: Firestorm scales its toolbars
+    /// with the rest. Version 49 gives it the scale a file had.
+    pub bar_scale: f32,
     /// Firestorm UsePieMenu. Keep Aurora's existing list menu by default.
     pub use_pie_menu: bool,
     /// Independent arrangements for land, objects, avatars, attachments and HUDs.
@@ -833,12 +989,28 @@ pub struct Settings {
     /// Windows snap to each other and to the edges while they are moved or
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
-    /// Windows stop at the left, right and bottom edges of the screen (on):
-    /// off, a window may cross that edge, its title bar kept within reach
-    /// (`ui::layout::Edges`). It never crosses the top edge.
+    /// Stops at the left, right and bottom edges of the viewer are off by
+    /// default, as in Firestorm (LLFloaterView::adjustToFitScreen lets a
+    /// floater dragged by the user go partly off screen). Windows may cross
+    /// those edges with their title bars within reach (`ui::layout::Edges`).
+    /// The top edge always stops them. A file keeps the stops it holds.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
+    /// Which buttons the windows' title bars show, for every window and for
+    /// one kind of window (Preferences › Layout › Window title bars, and the
+    /// title bar's right-click menu; `ui::widgets::title_buttons`). Empty:
+    /// every button shown, as in Firestorm, whose FSHideHelpButtons (off)
+    /// hides the help button alone. The close cross is never hidden.
+    pub title_buttons: crate::ui::widgets::title_buttons::TitleButtons,
+    /// A window whose title bar is dragged past the viewer's edge becomes a
+    /// window of its own, outside the viewer's (`outside.rs`); off, it
+    /// slides off the screen as in Firestorm, where a floater never leaves
+    /// the viewer. Aurora's own, on: what a drag past the edge always did
+    /// before the switch (human request of 2026-12-03, Firestorm's way is
+    /// the user's choice). The title bar's button sends a window outside
+    /// either way.
+    pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -856,8 +1028,12 @@ pub struct Settings {
     /// FSUseStandalonePlaceDetailsFloater: landmarks, place links and history
     /// entries open in their own window instead of the Places window.
     pub standalone_place_details: bool,
-    /// FSInspectColumnConfig: columns of the Inspect window (ui/inspect.rs).
+    /// FSInspectColumnConfig: columns of the Inspect window's Details table (ui/inspect).
     pub inspect_columns: u32,
+    /// The same for what an avatar wears.
+    pub inspect_avatar_columns: u32,
+    /// The 3D views have a light ground.
+    pub stage_light: bool,
     /// LandmarksSortedByDate: the Landmarks tab of Places sorted by date.
     pub landmarks_by_date: bool,
     /// FSTPHistoryTZ: the time zone of the teleport history's days, chosen
@@ -886,6 +1062,8 @@ pub struct Settings {
     pub confirm_return_to_owner: bool,
     pub confirm_attachment_drop: bool,
     pub confirm_script_modify: bool,
+    /// ConfirmCloseAll when an open IM has an active voice call.
+    pub confirm_close_all_ims: bool,
     /// The Marketplace listings ask before a move from the inventory
     /// (ConfirmMerchantMoveInventory), a change to an active listing
     /// (ConfirmMerchantActiveChange), a version folder leaving its place
@@ -980,6 +1158,13 @@ pub struct Settings {
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub window_maximized: bool,
+    /// Last monitor identity/geometry for restoring this PC's main window.
+    pub window_display: Option<crate::window_display::SavedDisplay>,
+    /// Last monitor/position for each detached interface window on this PC.
+    #[serde(deserialize_with = "crate::window_display::read_outside_placements")]
+    pub outside_window_placements: crate::window_display::OutsidePlacements,
+    /// Recover the viewer and detached-window placements when displays change.
+    pub window_display_recovery: bool,
     /// Start in a borderless window covering the current monitor.
     pub window_fullscreen: bool,
     /// Legacy single-account authorization, read once for migration only.
@@ -1013,10 +1198,11 @@ pub struct Settings {
     /// The same row with the Legacy chat style: off, as the Legacy Viewer's
     /// row starts closed behind its arrow (the human's choice, 2026-11-09).
     pub show_recent_emojis_legacy: bool,
-    /// Favourite emojis, kept by a right-click on an emoji: first in the
-    /// recent row and a star tab in the picker. Off (the human's choice,
-    /// 2026-11-09; an Aurora addition); Preferences > Chat.
-    pub favorite_emojis: bool,
+    /// What shows and hides that row from the chat bar and both
+    /// Conversations composers: a right click on their emoji button (the
+    /// default), their arrow, or neither (Preferences > Chat, both chat
+    /// styles; `RecentEmojisToggle`).
+    pub recent_emojis_toggle: RecentEmojisToggle,
     /// Our own objects' script errors in the nearby chat, with a red
     /// warning sign, instead of opening the Script debug window, which
     /// still keeps them (ShowScriptErrorsLocation 0; on, the human's choice
@@ -1035,6 +1221,17 @@ pub struct Settings {
     /// Preferences > Chat). An Aurora option; the Legacy Viewer always groups
     /// emotes.
     pub group_emotes: bool,
+    /// The username beside the sender's display name on the message lines
+    /// of the nearby chat and every conversation, in every chat style
+    /// (Preferences › Chat), and in the other names chat paints
+    /// (`World::chat_name`). Off, they show the display name alone;
+    /// the name tags and a conversation's top bar keep it, as Avatars ›
+    /// Names says. An Aurora option, off by default (the human's decision of
+    /// 2026-12-03: shorter headers): Firestorm has no such switch, its chat
+    /// header follows the name tags' NameTagShowUsernames alone, on by
+    /// default (FSChatHistoryHeader, fschathistory.cpp). A settings file
+    /// without the key takes the default, so an update hides them too.
+    pub chat_show_usernames: bool,
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
@@ -1045,10 +1242,11 @@ pub struct Settings {
     /// name)", so that its line cannot pass for a resident's (FSMarkObjects,
     /// off; Preferences > Chat).
     pub mark_unnamed_objects: bool,
-    /// The local chat bar keeps the keyboard after a message is sent; Enter
-    /// on the empty bar gives it back to the world (the Legacy Viewer's
-    /// CloseChatOnReturn off). On by default (human choice of 2026-10-16);
-    /// off, the bar lets go after sending.
+    /// The local chat bar keeps the keyboard after a message is sent, and
+    /// an empty Enter leaves it there (the Legacy Viewer's CloseChatOnReturn
+    /// off, FSNearbyChatControl::autohide). On by default (human choice of
+    /// 2026-10-16, empty Enter kept since #3349). Off, sending lets the
+    /// keyboard go and the next Enter takes the bar back.
     pub chat_keep_focus: bool,
     /// Aurora extension, Enter toggles typing: Enter on an empty field gives
     /// the keyboard back to the world in every conversation too (IMs and
@@ -1166,6 +1364,10 @@ pub struct Settings {
     /// (FSFloaterIMContainer::startFlashingTab, FlashCount / FlashPeriod;
     /// Preferences > Chat, on).
     pub flash_unread_conversations: bool,
+    /// How the Conversations list marks an unread conversation: a tick at
+    /// its left edge, a grey pulse behind it or a grey glow round its
+    /// picture (Tick).
+    pub conversation_unread_mark: UnreadMark,
     /// The button back to the latest messages over a conversation scrolled
     /// away from its end (`ui/chat/latest.rs`, #558; on). The Legacy Viewer
     /// has no such button.
@@ -1192,6 +1394,12 @@ pub struct Settings {
     /// A thumbnail flashes when its conversation receives a message, then
     /// keeps a mark until it is read (on).
     pub chat_thumbnails_flash: bool,
+    /// Arrows scroll the thumbnails that do not fit, beside the chat bar
+    /// and at the top right, and beside the chat bar they keep to the gap
+    /// before a screen-centred dock, so that it stays put (#3552); off, a
+    /// "+N" slot lists them, they take the room they need and the dock
+    /// moves right.
+    pub chat_thumbnails_scroll: bool,
     /// Flash the taskbar button when a message, an offer or a mention
     /// arrives while the window is not in front (FSFlashOnMessage; on here,
     /// off in the Legacy Viewer: the point of #680 is not to miss them).
@@ -1211,6 +1419,8 @@ pub struct Settings {
     pub chat_toast_seconds: f32,
     /// Wrapped text rows above the chat bar (ConsoleMaxLines, 40; 0 hides them).
     pub chat_console_max_lines: u32,
+    /// Which way those rows stand from the chat bar they follow.
+    pub chat_lines_direction: ChatLinesDirection,
     /// Toast when a friend comes online or goes offline (ChatOnlineNotification, on).
     pub toast_friends_online: bool,
     /// The same notices as a line of nearby chat (OnlineOfflinetoNearbyChat;
@@ -1245,6 +1455,10 @@ pub struct Settings {
     /// Points between two stacked toasts, in both notification styles
     /// (ToastGap, 7, its slider 0–30; LLScreenChannel::redrawToasts).
     pub toast_gap: f32,
+    /// Width of Aurora's notification center (px, 0 = its default: the
+    /// width of the system and bell islands, or 360 under the Legacy
+    /// bars), dragged on its left edge (`ui::notification_center`).
+    pub notification_width: f32,
     /// Write instant messages, group chats and conferences to text files in
     /// the account's folder (Firestorm KeepConversationLogTranscripts = 2).
     pub log_im: bool,
@@ -1272,9 +1486,12 @@ pub struct Settings {
     /// (an Aurora addition): moving between the two viewers keeps the
     /// history, and a notice says what came in.
     pub log_import_at_login: bool,
-    /// The transcripts in the Legacy Viewer's own layout under the chosen
-    /// folder (`<folder>/<first_last>`), so that both viewers share them. An
-    /// Aurora addition, off by default: Aurora then only appends lines there.
+    /// The user said yes to sharing the Legacy Viewer's folder chosen as the
+    /// transcripts' folder: the account's files are then in its own layout
+    /// (`<folder>/<first_last>`), so that both viewers read and add to the
+    /// same history (an Aurora addition, off until asked and answered when
+    /// such a folder is picked). Per account, like the folder
+    /// (`settings/chat_log.rs`).
     pub log_legacy_layout: bool,
     /// Ask before opening a web link outside the trusted domains (the box
     /// "Do not warn me again" of the warning turns it off).
@@ -1336,8 +1553,21 @@ pub struct Settings {
     /// The pose stand's lock and last pose (FSPoseStandLock,
     /// FSPoseStandLastSelectedPose).
     pub pose_stand: crate::pose_stand::Settings,
-    /// Automatic responses and the kept online status modes.
+    /// Automatic responses and the kept online status modes. While an
+    /// account is logged in, its own values (autoresponse_account.rs).
     pub autoresponse: crate::world::status::AutoResponse,
+    /// The values of `autoresponse` before per-account responses were given
+    /// to an account's first login (#5024): the next ones take the texts only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) autoresponse_imported: bool,
+    /// The account whose responses `autoresponse` holds, and its file.
+    #[serde(skip)]
+    pub(crate) autoresponse_account: Option<autoresponse_account::Binding>,
+    /// The account whose bars and selected interface `toolbar`,
+    /// `classic_bars` and `toolbar_selection` hold, and its file
+    /// (interface_account.rs).
+    #[serde(skip)]
+    pub(crate) interface_account: Option<interface_account::Binding>,
     /// The chat bar as a command line (FSCmdLine*, Preferences › Chat ›
     /// Commands).
     pub chat_commands: crate::cmdline::ChatCommandSettings,
@@ -1391,6 +1621,12 @@ pub struct Settings {
     pub profile_rights: bool,
     /// Firestorm's Pay window (floater_pay.xml) instead of `ui/pay.rs`.
     pub classic_pay_window: bool,
+    /// The Aurora Pay window pays with its contactless terminal: the click
+    /// held on a card until its four lights are on, or its Pay button that
+    /// holds it in our place (`ui/pay/terminal.rs`); off, the Pay button
+    /// pays at the click. Aurora's own, on by default (the human's choice,
+    /// 2026-11-28); the Legacy look never shows it.
+    pub pay_contactless: bool,
     /// The Legacy Viewer's money tracker (floater_fs_money_tracker.xml)
     /// instead of the Aurora look of `ui/money_tracker/aurora.rs`.
     pub legacy_money_tracker: bool,
@@ -1486,6 +1722,18 @@ pub struct Settings {
     pub ground_feet_while_moving: bool,
     /// Maximum vertical terrain correction in metres, relative to animation.
     pub ground_feet_max_height: f32,
+    /// Aurora only, "Dynamic ground sit": rest ground sits on the ground,
+    /// ours and other avatars' (custom sits bake one pelvis height for every
+    /// shape), and fit the legs to a slope. Its own group (Preferences ›
+    /// Avatars › Ground sit), with or without Aurora foot placement; off by
+    /// default.
+    pub ground_sit_height: bool,
+    /// Maximum ground-sit correction in metres, up or down.
+    pub ground_sit_max_height: f32,
+    /// Under Dynamic ground sit, experimental: resting hands reach their
+    /// ground, a raised knee straightens to bring its foot down, a lying back
+    /// bends to the slope. Off by default.
+    pub ground_sit_experimental_limbs: bool,
     /// Other avatars receiving Aurora leg correction, nearest in the camera
     /// frustum. Our avatar is outside this budget; zero means self only.
     pub ground_feet_max_avatars: u32,
@@ -1521,6 +1769,14 @@ pub struct Settings {
     /// Firestorm's camera and movement windows (floater_camera.xml,
     /// floater_moveview.xml) instead of `ui/controls.rs`.
     pub classic_controls: bool,
+    /// The Controls window opens compact on the camera: its joysticks, zoom
+    /// and roll (the title button's compact / full, kept: #3904). With
+    /// `classic_controls`, the camera opens in the Legacy Viewer's small
+    /// camera window instead (`FSUseSmallCameraFloater`).
+    pub compact_controls: bool,
+    /// The Controls window's Movement tab opens compact: the movement
+    /// buttons and walk / run / fly (its title button, kept: #3904).
+    pub compact_movement_controls: bool,
     /// Camera presets, saved from the Controls window (Firestorm's camera
     /// presets) or the viewfinder (`camera::presets`); kept apart from
     /// `camera`, which "Reset" sets back.
@@ -1581,6 +1837,8 @@ pub struct Settings {
     pub classic_places: bool,
     /// The order of Aurora's "Places" lists.
     pub places_sort: PlacesSort,
+    /// The Region Tracker's sort (`ui/region_tracker.rs`).
+    pub region_tracker_sort: RegionTrackerSort,
     /// The Destinations window's look.
     pub destinations_style: DestinationsStyle,
     /// Aurora's Destinations window in its wide view (rail, cards and
@@ -1619,6 +1877,12 @@ pub struct Settings {
     /// standing, 0 (the default lag) to 100 % (world/body.rs; Debug Settings
     /// only).
     pub avatar_turn_speed: f32,
+    /// AvatarRotateThresholdSlow: minimum body-facing difference at low
+    /// movement speeds, in degrees (Legacy Viewer; Debug Settings only).
+    pub avatar_rotate_threshold_slow: f32,
+    /// AvatarRotateThresholdFast: minimum body-facing difference at high
+    /// movement speeds, in degrees (Legacy Viewer; Debug Settings only).
+    pub avatar_rotate_threshold_fast: f32,
     /// Hold Up to start flying (agent_jump, indra/newview/llviewerinput.cpp).
     /// Aurora splits AutomaticFly into independent takeoff/landing choices;
     /// both default to on.
@@ -1648,6 +1912,9 @@ pub struct Settings {
     pub fly_override_warned: bool,
     /// The Compass opens in its compact layout (AvatarAlignMini, off).
     pub avatar_align_mini: bool,
+    /// The vehicle instruments (wolf menu › Vehicles): the mode shown, none
+    /// by default, and what each shows.
+    pub vehicle_hud: crate::vehicle_hud::Prefs,
     /// A left click on an object whose click action is Sit does not sit
     /// (FSBlockClickSit, off); the menu's Sit still does.
     pub block_click_sit: bool,
@@ -1743,6 +2010,39 @@ pub struct Settings {
     pub fsr_quality: u8,
     /// With FSR, its sharpening (RCAS) in percent; 0 turns it off.
     pub fsr_sharpness: u32,
+    /// With FSR, NVIDIA DLSS draws in its place, from files the user adds
+    /// (a build with the `dlss` feature; docs/DLSS.md).
+    /// Preferences shows it as its own anti-aliasing choice; the file keeps
+    /// FSR so a build without DLSS reads FSR. A choice of this computer's,
+    /// not a graphics preset's.
+    pub dlss: bool,
+    /// The model DLSS draws with: 0 NVIDIA's choice per mode, 1 K, 2 L,
+    /// 3 M (`aurora_render::DlssModel`). Like `dlss`, this computer's.
+    pub dlss_model: u8,
+    /// With DLSS, its Ray Reconstruction denoises the ray-traced light on
+    /// top of Aurora's own filters (experimental, off by default; `AURORA_DLSS_RR`
+    /// overrides it for a run). Like `dlss`, this computer's.
+    pub dlss_rr: bool,
+    /// With DLSS, its frame generation shows a frame made between each two
+    /// drawn (experimental, off by default; Linux, and Windows from the
+    /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
+    /// this computer's.
+    pub dlss_fg: bool,
+    /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
+    /// (`aurora_render::DlssReflex`; off by default; frame generation runs
+    /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
+    /// `dlss`, this computer's.
+    pub dlss_reflex: u8,
+    /// The model Ray Reconstruction draws with: 0 NVIDIA's choice, 1 D,
+    /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
+    /// computer's.
+    pub dlss_rr_model: u8,
+    /// Frame generation (aurora-render frame_gen.rs, AMD FidelityFX Frame
+    /// Interpolation): a frame made from each pair of drawn frames, shown
+    /// between them. An Aurora addition (the Legacy Viewer has none),
+    /// experimental and off by default; it follows the motion vectors TAA
+    /// and FSR write, and needs Vulkan.
+    pub fsr_fg: bool,
     /// World resolution as a percentage of the window; HUDs and UI stay native.
     pub render_scale_percent: u32,
     /// "Match the display": the world follows the display's logical
@@ -1771,6 +2071,13 @@ pub struct Settings {
     /// default until tried on modest GPUs, and left alone by the two buttons
     /// of Preferences › Aurora, as the water effects once were.
     pub volumetric_clouds: bool,
+    /// The sun's and the moon's shafts (aurora-render sun_shafts.rs): the
+    /// sky's light around them streaked across the image, cut by what stands
+    /// in front, with no visible mist. An Aurora feature (the Legacy Viewer
+    /// has none), off by default.
+    pub sun_rays: bool,
+    /// Their strength, 0.05..1.
+    pub sun_rays_strength: f32,
     /// 0 Khronos PBR Neutral, 1 ACES (RenderTonemapType: ACES by default,
     /// like the Legacy Viewer)
     pub tonemapper: u8,
@@ -1905,6 +2212,35 @@ pub struct Settings {
     pub display_name_notices: bool,
     /// Screen-space reflections.
     pub ssr: bool,
+    /// The precision of the normals the reflections read: 0 Automatic (High
+    /// with the ray-traced reflections, Standard otherwise), 1 Standard,
+    /// 2 High (aurora-render `NormalPrecision`). Apart from the graphics
+    /// levels, like the ray tracing quality.
+    pub normal_precision: u8,
+    /// Preferences › Graphics › Ray tracing.
+    pub ray_tracing: RayTracingSettings,
+    /// The warning of Deluxe (RT) was shown and accepted once
+    /// (ui/options.rs `deluxe_rt_warning`): choosing the level again
+    /// applies it at once.
+    pub deluxe_rt_warned: bool,
+    /// The traced sun's shadows' softness: 1 the real sun's, 0 sharp
+    /// (aurora-render `RtTuning`). Apart from `ray_tracing`, which the
+    /// graphics levels set.
+    pub rt_sun_softness: f32,
+    /// The traced lamps' shadows' softness: 1 as measured, 0 sharp.
+    pub rt_lamp_softness: f32,
+    /// How many of the nearest lamps cast traced shadows.
+    pub rt_shadow_lamps: u8,
+    /// The traced indirect light's global illumination probes (aurora-render
+    /// `RtTuning::probes`): more bounces, and no sky's light in a closed
+    /// room. On by default; read only with the traced indirect light.
+    pub rt_gi_probes: bool,
+    /// The ray tracing quality, 0 Low, 1 Medium, 2 High (`RT_QUALITY_HIGH`,
+    /// the default and Deluxe (RT)'s image): every traced effect stays on,
+    /// traced with fewer samples, at a coarser grid for the indirect light
+    /// (aurora-render `LampQuality` and `RtTuning::with_gi_quality`). Apart
+    /// from the graphics levels, like the softness.
+    pub rt_quality: u8,
     /// Anisotropic filtering: 1 (off), 2, 4, 8, 16.
     pub anisotropy: u16,
     /// Disk cache size (MB) for textures, meshes, animations, objects and inventory.
@@ -1915,6 +2251,19 @@ pub struct Settings {
     /// The folder holding the conversation transcripts, one folder per
     /// account inside, "" for the default one (InstantMessageLogPath).
     pub chat_log_location: String,
+    /// Each account's transcripts folder and yes to sharing, per grid
+    /// (`chat_log::account_key`, `<grid>/<agent id>`); None keeps the former
+    /// shared transcript folder & layout until the first login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) chat_log_accounts: Option<std::collections::BTreeMap<String, chat_log::Preferences>>,
+    /// Former pre-split global folder & layout preserved so every account that
+    /// upgrades without an entry inherits them instead of losing the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chat_log_legacy_default: Option<chat_log::Preferences>,
+    /// Runtime transcript folder & layout belong to this account after login
+    /// (its key in `chat_log_accounts`).
+    #[serde(skip)]
+    pub(crate) chat_log_account: Option<String>,
     /// The most the simulators may send, all channels together, in kb/s
     /// (Firestorm's ThrottleBandwidthKBPS; the default and the top of the
     /// range are Aurora's, `aurora_net::throttle::DEFAULT_KBPS`).
@@ -1926,7 +2275,8 @@ pub struct Settings {
     pub download_connections: DownloadConnections,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
-    /// shown, and crossings on foot or in vehicles are less reliable.
+    /// shown nor their nearby voice heard (`voice.rs`), and crossings on
+    /// foot or in vehicles are less reliable.
     pub no_neighbour_regions: bool,
     /// Preferences › Network and cache › Proxy (the Legacy Viewer's
     /// floater_preferences_proxy.xml): read at startup (`proxy.rs`), applied
@@ -1939,10 +2289,26 @@ pub struct Settings {
     /// Width of the chat island of the bottom islands (px, 0 = the default
     /// of the screen's width, `ui::bars::dock::default_chat_width`).
     pub chat_island_width: f32,
-    /// Shared toolbar, like the window layout and graphics preferences.
+    /// The bars. While an account is logged in, its own
+    /// (interface_account.rs); the file keeps the ones last used, which an
+    /// account with none of its own starts from.
     /// None delays migration until the first account enters the world.
     #[serde(rename = "toolbar_common", default)]
     pub toolbar: Option<crate::ui::toolbar::ToolbarSettings>,
+    /// Preset identity and its last confirmed snapshot; never exported in a notecard.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ui::toolbar::selection::or_none"
+    )]
+    pub(crate) toolbar_selection: Option<crate::ui::toolbar::selection::Selection>,
+    /// The one-time notice of the modular interface (`ui::toolbar::notice`)
+    /// was answered, or has nothing to announce to this profile.
+    pub(crate) interface_notice_seen: bool,
+    /// The bars the notice's "Try the Aurora interface" replaced, for the
+    /// editor's "Previous interface"; never exported in a notecard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) toolbar_previous: Option<crate::ui::toolbar::profile::Profile>,
     /// Keep the earlier per-account layouts through saves made before login.
     #[serde(rename = "toolbar", default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub(crate) legacy_toolbars: std::collections::HashMap<uuid::Uuid, crate::ui::toolbar::ToolbarSettings>,
@@ -2001,6 +2367,17 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
     }
 }
 
+pub(crate) const DEFAULT_GROUND_SIT_HEIGHT: f32 = 0.25;
+pub(crate) const MAX_GROUND_SIT_HEIGHT: f32 = 0.5;
+
+pub(crate) fn ground_sit_limit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, MAX_GROUND_SIT_HEIGHT)
+    } else {
+        DEFAULT_GROUND_SIT_HEIGHT
+    }
+}
+
 /// Limits of Preferences › Appearance › Text size, a multiplier of every
 /// interface font. The Legacy Viewer stops at +2 points (FSFontSizeAdjustment,
 /// panel_preferences_UI.xml, about 1.2×); Aurora goes up to twice the size for
@@ -2014,6 +2391,10 @@ pub(crate) const BLOOM_STRENGTH: f32 = 0.5;
 pub(crate) const PLANET_RADIUS_KM: f32 = aurora_render::curvature::EARTH_RADIUS / 1000.0;
 pub(crate) const PLANET_RADIUS_KM_RANGE: std::ops::RangeInclusive<f32> =
     aurora_render::curvature::RADIUS_MIN / 1000.0..=aurora_render::curvature::RADIUS_MAX / 1000.0;
+
+/// The sun's and the moon's rays' strength (`Settings::sun_rays_strength`).
+pub(crate) const SUN_RAYS_STRENGTH_DEFAULT: f32 = 0.5;
+pub(crate) const SUN_RAYS_STRENGTH: std::ops::RangeInclusive<f32> = 0.05..=1.0;
 
 /// RenderTonemapMix's default (settings.xml).
 pub(crate) const TONEMAP_MIX: f32 = 0.7;
@@ -2038,7 +2419,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 44;
+const SETTINGS_VERSION: u32 = 49;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2446,6 +2827,7 @@ impl Default for Settings {
             build: Default::default(),
             camera: Default::default(),
             crosshair: Default::default(),
+            pointer: Default::default(),
             joystick: Default::default(),
             gamepad: crate::joystick::Settings::gamepad_defaults(),
             game_control: Default::default(),
@@ -2453,6 +2835,7 @@ impl Default for Settings {
             auto_hover_height: false,
             second_camera_framing: Default::default(),
             auto_hover_offset: 0.0,
+            crouch_hover_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
             hover_height_accounts: None,
             hover_height_account: None,
             contacts: Default::default(),
@@ -2465,6 +2848,7 @@ impl Default for Settings {
             shape_height_feet: false,
             customize_animation: true,
             appearance_camera_movement: true,
+            bento_idle: false,
             imports: Default::default(),
             script_editor: Default::default(),
             username: String::new(),
@@ -2476,6 +2860,7 @@ impl Default for Settings {
             grid: GridChoice::SecondLife,
             custom_login_uri: "http://127.0.0.1:9000/".into(),
             grids: Vec::new(),
+            unencrypted_logins: Vec::new(),
             start_location: "last".into(),
             start_region: String::new(),
             draw_distance: 96.0,
@@ -2516,13 +2901,16 @@ impl Default for Settings {
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
             ui_scale: 1.0,
+            bar_scale: 1.0,
             use_pie_menu: false,
             world_context_menus: Default::default(),
             particle_filters: Default::default(),
             snap_windows: true,
-            windows_stop_left: true,
-            windows_stop_right: true,
-            windows_stop_bottom: true,
+            windows_stop_left: false,
+            windows_stop_right: false,
+            windows_stop_bottom: false,
+            title_buttons: Default::default(),
+            windows_tear_off: true,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -2536,6 +2924,8 @@ impl Default for Settings {
             show_movement_controls: false,
             standalone_place_details: false,
             inspect_columns: crate::ui::inspect::ALL_COLUMNS,
+            inspect_avatar_columns: crate::ui::inspect::AVATAR_COLUMNS,
+            stage_light: false,
             landmarks_by_date: true,
             tp_history_zone: HistoryZone::Slt,
             confirm_teleports: true,
@@ -2545,6 +2935,7 @@ impl Default for Settings {
             confirm_return_to_owner: true,
             confirm_attachment_drop: true,
             confirm_script_modify: true,
+            confirm_close_all_ims: true,
             confirm_merchant_move: true,
             confirm_merchant_active_change: true,
             confirm_merchant_clear_version: true,
@@ -2586,6 +2977,7 @@ impl Default for Settings {
             snapshot: Default::default(),
             world_look: Default::default(),
             dof: Default::default(),
+            motion_blur: Default::default(),
             loading_backdrop: true,
             mouse_sensitivity: 1.0,
             window_width: 1600,
@@ -2593,6 +2985,9 @@ impl Default for Settings {
             window_x: None,
             window_y: None,
             window_maximized: false,
+            window_display: None,
+            outside_window_placements: Default::default(),
+            window_display_recovery: true,
             window_fullscreen: false,
             mfa_hash: String::new(),
             font: crate::ui::fonts::DEFAULT.into(),
@@ -2604,12 +2999,13 @@ impl Default for Settings {
             show_chat_channel: false,
             show_recent_emojis: false,
             show_recent_emojis_legacy: false,
-            favorite_emojis: false,
+            recent_emojis_toggle: RecentEmojisToggle::RightClick,
             script_errors_in_chat: true,
             script_errors_to_channel: false,
             script_errors_channel: 1,
             compact_automated_chat: false,
             group_emotes: false,
+            chat_show_usernames: false,
             compact_im_system_lines: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
@@ -2651,6 +3047,7 @@ impl Default for Settings {
             pie_opacity_override: false,
             pie_opacity: crate::ui::surface_opacity::PIE,
             flash_unread_conversations: true,
+            conversation_unread_mark: UnreadMark::Tick,
             chat_latest_button: true,
             flash_conversations_button: true,
             flash_conversations_nearby: true,
@@ -2658,6 +3055,7 @@ impl Default for Settings {
             unread_ims_in_window_title: false,
             chat_thumbnails: ChatThumbnails::ChatBar,
             chat_thumbnails_flash: true,
+            chat_thumbnails_scroll: false,
             flash_on_message: true,
             flash_on_object_im: true,
             flash_on_script_dialog: false,
@@ -2666,6 +3064,7 @@ impl Default for Settings {
             system_notifications_when_active: false,
             chat_toast_seconds: 20.0,
             chat_console_max_lines: 40,
+            chat_lines_direction: ChatLinesDirection::Auto,
             toast_friends_online: true,
             friends_online_in_chat: false,
             presence_position: PresencePosition::TopRight,
@@ -2677,6 +3076,7 @@ impl Default for Settings {
             im_toast_seconds: 30.0,
             tip_toast_seconds: 10.0,
             toast_gap: TOAST_GAP,
+            notification_width: 0.0,
             log_im: true,
             log_nearby: false,
             log_conversations: true,
@@ -2710,6 +3110,9 @@ impl Default for Settings {
             poser: Default::default(),
             pose_stand: Default::default(),
             autoresponse: Default::default(),
+            autoresponse_imported: false,
+            autoresponse_account: None,
+            interface_account: None,
             chat_commands: Default::default(),
             keywords: Default::default(),
             spelling: Default::default(),
@@ -2726,6 +3129,7 @@ impl Default for Settings {
             classic_profiles: false,
             profile_rights: true,
             classic_pay_window: false,
+            pay_contactless: true,
             legacy_money_tracker: false,
             classic_bars: false,
             place_bar_stretch: true,
@@ -2758,6 +3162,9 @@ impl Default for Settings {
             ground_avatar_feet: false,
             ground_feet_while_moving: false,
             ground_feet_max_height: DEFAULT_GROUND_FEET_HEIGHT,
+            ground_sit_height: false,
+            ground_sit_max_height: DEFAULT_GROUND_SIT_HEIGHT,
+            ground_sit_experimental_limbs: false,
             ground_feet_max_avatars: DEFAULT_GROUND_FEET_AVATARS,
             region_restart: Default::default(),
             collisions: Default::default(),
@@ -2768,6 +3175,8 @@ impl Default for Settings {
             disable_glass: false,
             interface_colors: Default::default(),
             classic_controls: false,
+            compact_controls: false,
+            compact_movement_controls: false,
             camera_shots: Vec::new(),
             camera_views: Default::default(),
             plates_friends_only_full: false,
@@ -2795,6 +3204,7 @@ impl Default for Settings {
             outfit_portrait: Default::default(),
             classic_places: false,
             places_sort: PlacesSort::Visit,
+            region_tracker_sort: RegionTrackerSort::default(),
             destinations_style: DestinationsStyle::Aurora,
             destinations_wide: true,
             invert_mouse: false,
@@ -2806,6 +3216,8 @@ impl Default for Settings {
             walk_backwards_without_turning: false,
             turn_to_selected: true,
             avatar_turn_speed: 0.0,
+            avatar_rotate_threshold_slow: 60.0,
+            avatar_rotate_threshold_fast: 2.0,
             automatic_fly: true,
             automatic_land: true,
             fly_after_teleport: false,
@@ -2815,6 +3227,7 @@ impl Default for Settings {
             quickjump: false,
             fly_override_warned: false,
             avatar_align_mini: false,
+            vehicle_hud: Default::default(),
             block_click_sit: false,
             rigged_click_animesh: true,
             rigged_click_own: false,
@@ -2844,11 +3257,20 @@ impl Default for Settings {
             blend_order: crate::graphics_presets::BLEND_ORDER_FULL,
             fsr_quality: 1,
             fsr_sharpness: 80,
+            dlss: false,
+            dlss_model: 0,
+            dlss_rr: false,
+            dlss_fg: false,
+            dlss_reflex: 0,
+            dlss_rr_model: 0,
+            fsr_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
             specular_aa: true,
             colored_sky_ambient: false,
             volumetric_clouds: false,
+            sun_rays: false,
+            sun_rays_strength: SUN_RAYS_STRENGTH_DEFAULT,
             tonemapper: 1,
             tonemap_mix: TONEMAP_MIX,
             hdr_emissive: true,
@@ -2898,12 +3320,23 @@ impl Default for Settings {
             display_name_notices: true,
             mirrors: 1,
             ssr: false,
+            normal_precision: NORMAL_PRECISION_AUTO,
+            ray_tracing: RayTracingSettings::OFF,
+            deluxe_rt_warned: false,
+            rt_sun_softness: RT_SOFTNESS,
+            rt_gi_probes: true,
+            rt_lamp_softness: RT_SOFTNESS,
+            rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
+            rt_quality: RT_QUALITY_HIGH,
             // an opt-in: the Legacy Viewer sorts its blended faces, and the
             // method's targets take video memory while it is on
             anisotropy: 8,
             cache_size_mb: 20480,
             cache_location: String::new(),
             chat_log_location: String::new(),
+            chat_log_accounts: None,
+            chat_log_legacy_default: None,
+            chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
             download_connections: DownloadConnections::Automatic,
             no_neighbour_regions: false,
@@ -2912,6 +3345,9 @@ impl Default for Settings {
             chat_bar_width: 0.0,
             chat_island_width: 0.0,
             toolbar: Default::default(),
+            toolbar_selection: None,
+            interface_notice_seen: false,
+            toolbar_previous: None,
             legacy_toolbars: Default::default(),
             audio: AudioSettings::default(),
             media: Default::default(),
@@ -3208,6 +3644,12 @@ impl Settings {
                 read.value.finish_legacy_gamepad_migration(None);
             }
         }
+        if version < 45 && value.get("ray_tracing").is_none() {
+            // a file written before ray tracing traced nothing: the earlier
+            // levels' migrations compare it so, before the version 45 one
+            // turns the shadows on (`sanitized`)
+            read.value.ray_tracing = RayTracingSettings::OFF;
+        }
         let mut newer = None;
         if version > SETTINGS_VERSION as u64 {
             // No migration runs backwards: `sanitized` only migrates older
@@ -3390,6 +3832,7 @@ impl Settings {
         }
         self.group_snooze_minutes = self.group_snooze_minutes.min(GROUP_SNOOZE_MAX_MINUTES);
         self.ground_feet_max_height = foot_height_limit(self.ground_feet_max_height);
+        self.ground_sit_max_height = ground_sit_limit(self.ground_sit_max_height);
         self.ground_feet_max_avatars = self.ground_feet_max_avatars.min(MAX_GROUND_FEET_AVATARS);
         self.camera = std::mem::take(&mut self.camera).sanitized();
         crate::camera::presets::sanitize(&mut self.camera_shots);
@@ -3610,6 +4053,7 @@ impl Settings {
                 by_date: true,
                 folders_by_name: false,
                 system_first: true,
+                ..Default::default()
             };
             if self.inventory.recent_sort == former {
                 self.inventory.recent_sort.system_first = false;
@@ -3636,12 +4080,47 @@ impl Settings {
             // regions set the weather)
             self.weather.upgrade_to_switches();
         }
+        // (a migration of the weather that changes what a saved one means
+        // must also run on `weather.saved`)
+        self.weather.tidy_saved();
         // only the migration above reads the former region switch
         self.weather.former_region_weather = None;
         if self.settings_version < 44 {
             // the wind's defaults, a breeze: a wind off and left still
             // takes them, so that switching it on blows
             self.weather.upgrade_wind_defaults();
+        }
+        if self.settings_version < 46 {
+            // ray tracing is Deluxe (RT)'s alone (graphics_presets.rs):
+            // an earlier file, which traced the shadows by default since
+            // version 45, goes back to the shadow maps once, and a profile
+            // still exactly on the former Deluxe moves to High
+            self.ray_tracing = RayTracingSettings::OFF;
+            crate::graphics_presets::upgrade_deluxe_to_high(&mut self);
+        }
+        if self.settings_version < 47 {
+            // the traced shadows' softness moved from 1 to `RT_SOFTNESS`:
+            // a file still on the former default takes the new one once, a
+            // softness chosen by hand stays
+            if self.rt_sun_softness == 1.0 {
+                self.rt_sun_softness = RT_SOFTNESS;
+            }
+            if self.rt_lamp_softness == 1.0 {
+                self.rt_lamp_softness = RT_SOFTNESS;
+            }
+        }
+        if self.settings_version < 48 {
+            // Aurora's water and the colored sky ambient are experimental,
+            // and the Aurora look turned them on with the rest: every earlier
+            // file turns both off once, their own rows keep them as choices
+            // (the water's own sub-choices stay)
+            self.water_effects.enabled = false;
+            self.colored_sky_ambient = false;
+        }
+        if self.settings_version < 49 {
+            // the one interface scale became two: the bars start where the
+            // windows are, so nothing moves until one of them is changed
+            self.bar_scale = self.ui_scale;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -3690,6 +4169,9 @@ impl Settings {
         self.ssao = self.ssao.min(2);
         self.ao_method = self.ao_method.min(1);
         self.gtao_quality = self.gtao_quality.min(3);
+        if self.normal_precision > NORMAL_PRECISION_HIGH {
+            self.normal_precision = NORMAL_PRECISION_AUTO;
+        }
         self.water_reflections = self.water_reflections.min(4);
         self.mirrors = self.mirrors.min(4);
         self.anisotropy = match self.anisotropy {
@@ -3718,7 +4200,13 @@ impl Settings {
             toolbar.sanitize();
         }
         self.snapshot.sanitize();
+        // the world filters keep the photo stack's rules (8 looks at most,
+        // strengths up to 100): a longer or edited file would otherwise
+        // show "10 of 8", and a card opened would clamp its strength and
+        // switch the world filters on with no edit
+        crate::snapshot::looks::sanitize(&mut self.world_look.looks);
         self.dof.sanitize();
+        self.motion_blur.sanitize();
         self.game_control.sanitize();
         self.exposure = self.exposure.clamp(0.25, 4.0);
         self.screen_indirect_intensity = if self.screen_indirect_intensity.is_finite() {
@@ -3763,6 +4251,16 @@ impl Settings {
         } else {
             0.0
         };
+        self.avatar_rotate_threshold_slow = if self.avatar_rotate_threshold_slow.is_finite() {
+            self.avatar_rotate_threshold_slow.clamp(0.0, 180.0)
+        } else {
+            60.0
+        };
+        self.avatar_rotate_threshold_fast = if self.avatar_rotate_threshold_fast.is_finite() {
+            self.avatar_rotate_threshold_fast.clamp(0.0, 180.0)
+        } else {
+            2.0
+        };
         // the ranges of the Legacy Viewer's Build preferences
         let b = &mut self.build;
         b.new_prim_transparency = if b.new_prim_transparency.is_finite() {
@@ -3782,7 +4280,18 @@ impl Settings {
         } else {
             0.5
         };
-        self.ui_scale = self.ui_scale.clamp(0.75, 2.0);
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        };
+        self.bar_scale = if self.bar_scale.is_finite() {
+            self.bar_scale.clamp(0.75, 2.0)
+        } else {
+            self.ui_scale
+        };
+        self.pointer.size = self.pointer.size.clamp(16, 64);
+        self.pointer.touch_size = self.pointer.touch_size.clamp(16, 64);
         self.mouse_sensitivity = self.mouse_sensitivity.clamp(0.1, 5.0);
         self.texture_budget_mb = self.texture_budget_mb.clamp(256, 32768);
         self.font_scale = self.font_scale.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX);
@@ -3806,6 +4315,15 @@ impl Settings {
         }
         self.fsr_quality = self.fsr_quality.min(4);
         self.fsr_sharpness = self.fsr_sharpness.min(100);
+        if self.dlss_model > 3 {
+            self.dlss_model = 0;
+        }
+        if self.dlss_rr_model > 3 {
+            self.dlss_rr_model = 0;
+        }
+        if self.dlss_reflex > 2 {
+            self.dlss_reflex = 0;
+        }
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.reflection_probes = self.reflection_probes.min(3);
         self.probe_count = self.probe_count.clamp(8, 256);
@@ -3856,6 +4374,9 @@ impl Settings {
             10.0
         };
         self.toast_gap = toast_gap(self.toast_gap);
+        if !self.notification_width.is_finite() || self.notification_width < 0.0 {
+            self.notification_width = 0.0;
+        }
         self.name_tag_distance = self.name_tag_distance.clamp(0.0, 128.0);
         self.name_tag_show_seconds = if self.name_tag_show_seconds.is_finite() {
             self.name_tag_show_seconds.clamp(1.0, 60.0)
@@ -3865,18 +4386,24 @@ impl Settings {
         self
     }
 
-    /// Deliberate difference from Firestorm's per-account toolbars.xml, at the
-    /// human's request: every account uses the same toolbar. Resolve the old
-    /// layout only once, after login, to retain the account being tested.
+    /// Resolves the bars of a profile that has none yet, once, after login:
+    /// the layout the account had in the earlier per-account form, or the
+    /// default one. Each account then keeps its own (interface_account.rs,
+    /// human request, 2026-12-03), starting from the ones in place.
     pub fn migrate_toolbar(&mut self, account: uuid::Uuid) -> bool {
         let mut changed = false;
         if self.toolbar.is_none() {
-            self.toolbar = Some(self.legacy_toolbars.remove(&account).unwrap_or_default());
+            let earlier = self.legacy_toolbars.remove(&account);
+            // a profile with no bars of its own starts on the modular
+            // interface: its notice has nothing to announce
+            self.interface_notice_seen |= earlier.is_none();
+            self.toolbar = Some(earlier.unwrap_or_default());
             changed = true;
         }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
             changed |= toolbar.migrate_director_button();
+            changed |= toolbar.migrate_build_icons();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();
@@ -3888,7 +4415,10 @@ impl Settings {
     /// Back to the defaults ("Reset everything"), keeping the account and
     /// grid used to log in, the start location and the window size.
     pub fn reset_keeping_account(&mut self) {
-        let old = std::mem::take(self);
+        let responses = self.autoresponse_binding();
+        let mut old = std::mem::take(self);
+        // the account logged in keeps its file, which takes the default bars
+        let interface = old.interface_account.take();
         *self = Settings {
             username: old.username,
             remember_username: old.remember_username,
@@ -3908,17 +4438,39 @@ impl Settings {
             newer_file: old.newer_file,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
-            // Reset this avatar's hover options while keeping other accounts.
+            // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             hover_height_account: old.hover_height_account,
+            autoresponse_imported: old.autoresponse_imported,
+            chat_log_accounts: old.chat_log_accounts,
+            chat_log_account: old.chat_log_account,
+            chat_log_legacy_default: old.chat_log_legacy_default,
             ..Settings::default()
         };
+        // the account logged in keeps its file, its responses and the shared
+        // ones back to the defaults; the other accounts keep theirs
+        if let Some((file, _)) = responses {
+            self.bind_autoresponse(file, Default::default(), Default::default());
+        }
+        self.interface_account = interface;
+    }
+
+    /// "Show recent emojis" of the chat style in use (Preferences > Chat
+    /// shows that one alone): the Legacy style keeps its own.
+    pub fn recent_emojis_switch(&mut self) -> &mut bool {
+        if self.chat_style == ChatStyle::Legacy {
+            &mut self.show_recent_emojis_legacy
+        } else {
+            &mut self.show_recent_emojis
+        }
     }
 
     /// The settings as they are now, written by a save thread (saves.rs):
     /// the frame thread does not wait for the disk, and a save not started
     /// yet is replaced by the newer one.
     pub fn save(&self) {
+        self.save_autoresponse_account();
+        self.save_interface_account();
         let copy = self.to_saved();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
@@ -3952,6 +4504,8 @@ impl Settings {
     pub(crate) fn to_saved(&self) -> Settings {
         let mut copy = self.clone();
         copy.remember_hover_account();
+        copy.shared_autoresponse();
+        copy.remember_chat_log_account();
         if let Some(mut held) = copy.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(&copy);
@@ -4075,6 +4629,55 @@ impl Settings {
         }
     }
 
+    /// The ray tracing quality's lamps (aurora-render `LampQuality`), Low,
+    /// Medium then High.
+    pub fn rt_lamp_quality(level: u8) -> aurora_render::LampQuality {
+        use aurora_render::LampQuality;
+        [LampQuality::LOW, LampQuality::MEDIUM, LampQuality::HIGH][usize::from(level.min(RT_QUALITY_HIGH))]
+    }
+
+    /// What the traced effects are asked for: the softness and the lamps of
+    /// Preferences, and the ray tracing quality's samples (its lamps' count
+    /// is the slider's, which choosing a quality moves:
+    /// ui/options/pages/graphics.rs `ray_tracing`). AURORA_RT_GI_QUALITY
+    /// sets the indirect light's alone for a launch, AURORA_RT_SUN_SOFTNESS
+    /// the sun's softness (docs/TESTING.md).
+    fn rt_tuning(&self) -> aurora_render::RtTuning {
+        let level = self.rt_quality.min(RT_QUALITY_HIGH);
+        let base = aurora_render::RtTuning {
+            sun_softness: aurora_render::RtTuning::sun_softness_from_env()
+                .unwrap_or(self.rt_sun_softness)
+                .clamp(0.0, RT_SOFTNESS_MAX),
+            lamp_softness: self.rt_lamp_softness.clamp(0.0, RT_SOFTNESS_MAX),
+            projectors: self.projector_shadows,
+            probes: self.rt_gi_probes,
+            ..aurora_render::RtTuning::default()
+        };
+        let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
+        aurora_render::RtTuning {
+            lamps: u32::from(self.rt_shadow_lamps.clamp(1, RT_SHADOW_LAMPS_MAX)),
+            ..Self::rt_lamp_quality(level).apply(base).with_gi_quality(gi)
+        }
+    }
+
+    /// "Reflection precision" as the renderer takes it.
+    fn normal_precision(&self) -> aurora_render::NormalPrecision {
+        match self.normal_precision {
+            NORMAL_PRECISION_STANDARD => aurora_render::NormalPrecision::Standard,
+            NORMAL_PRECISION_HIGH => aurora_render::NormalPrecision::High,
+            _ => aurora_render::NormalPrecision::Auto,
+        }
+    }
+
+    /// Whether the reflections, once on, keep their normals in 16 bits
+    /// (aurora-render `NormalPrecision::high`), for the photo quality's
+    /// memory estimate: Automatic counts the ray-traced reflections where
+    /// they are asked, whatever the graphics card traces.
+    pub fn normals_high(&self) -> bool {
+        let traced = self.shadow_quality > 0 && self.ray_tracing.enabled && self.ray_tracing.reflections;
+        self.normal_precision().high(true, traced)
+    }
+
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
         use aurora_render::{AntiAliasing, AoMethod, FsrQuality, Tonemapper};
         let mut water_effects = self.water_effects.render();
@@ -4102,6 +4705,23 @@ impl Settings {
                 _ => AntiAliasing::Smaa,
             },
             fsr_sharpness: (self.fsr_sharpness > 0).then(|| self.fsr_sharpness.min(100) as f32 / 100.0),
+            dlss: self.dlss,
+            dlss_rr: self.dlss_rr,
+            dlss_fg: self.dlss_fg,
+            dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
+            dlss_model: match self.dlss_model {
+                1 => aurora_render::DlssModel::K,
+                2 => aurora_render::DlssModel::L,
+                3 => aurora_render::DlssModel::M,
+                _ => aurora_render::DlssModel::Default,
+            },
+            dlss_rr_model: match self.dlss_rr_model {
+                1 => aurora_render::DlssRrModel::D,
+                2 => aurora_render::DlssRrModel::E,
+                3 => aurora_render::DlssRrModel::F,
+                _ => aurora_render::DlssRrModel::Default,
+            },
+            fsr_fg: self.fsr_fg,
             tonemapper: if self.tonemapper == 1 {
                 Tonemapper::Aces
             } else {
@@ -4127,6 +4747,9 @@ impl Settings {
             mirror_scale: Self::reflection_scale(self.mirrors),
             probe_slots: self.probe_count.clamp(8, 256),
             ssr: self.ssr,
+            normal_precision: self.normal_precision(),
+            ray_tracing: self.ray_tracing.render(),
+            rt_tuning: self.rt_tuning(),
             // set each frame by the app while it rains
             rain_surfaces: false,
             anisotropy: self.anisotropy,
@@ -4206,6 +4829,13 @@ pub struct MapSettings {
     pub world_grid_coords: bool,
     /// FSWorldMapDoubleclickTeleport.
     pub world_double_click_tp: bool,
+    /// After a teleport the world map keeps showing the place it showed,
+    /// instead of centring on the agent as LLFloaterWorldMap::
+    /// onTeleportFinished does (the default). Not in Firestorm.
+    pub world_keep_place_on_teleport: bool,
+    /// The world map as a globe at every zoom (its Globe switch; not in
+    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    pub world_globe: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -4238,7 +4868,84 @@ impl Default for MapSettings {
             world_landmarks: true,
             world_grid_coords: false,
             world_double_click_tp: true,
+            world_keep_place_on_teleport: false,
+            world_globe: false,
             ban_lines: 1,
+        }
+    }
+}
+
+/// The most the traced shadows' softness goes to (Preferences' sliders).
+pub const RT_SOFTNESS_MAX: f32 = 4.0;
+/// The traced shadows' default softness, the sun's and the lamps' (decided
+/// by the human on 2026-11-22 after the grid tests: crisper and prettier
+/// than 1, the size measured, which version 47 moves to it once).
+pub const RT_SOFTNESS: f32 = 0.2;
+/// The ray tracing quality's levels (`Settings::rt_quality`): Low, Medium,
+/// High, the default.
+pub const RT_QUALITY_HIGH: u8 = 2;
+/// The reflections' normal precision (`Settings::normal_precision`):
+/// Automatic, the default, Standard and High.
+pub const NORMAL_PRECISION_AUTO: u8 = 0;
+pub const NORMAL_PRECISION_STANDARD: u8 = 1;
+pub const NORMAL_PRECISION_HIGH: u8 = 2;
+/// The most lamps that cast traced shadows (aurora-render's
+/// `MAX_TRACED_LIGHTS`).
+pub const RT_SHADOW_LAMPS_MAX: u8 = 64;
+
+/// Preferences › Graphics › Ray tracing (aurora-render's rt_shadows.rs):
+/// only on a graphics card with ray queries
+/// (`aurora_render::RayTracingSupport`); elsewhere the shadow maps stay. Off
+/// by default: the Deluxe (RT) level turns on the sun's and the local
+/// lights' shadows and the indirect light (`RayTracingSettings::DELUXE`),
+/// in the shadow maps' and the screen-space light's place; the reflections,
+/// experimental, stay off. The renderer adds what each needs:
+/// the sun's shadows only with the shadows, the reflections only with the
+/// screen-space ones. (`Default` is all off: what a saved graphics profile
+/// written before ray tracing reads.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RayTracingSettings {
+    /// The sun's and the moon's shadows traced, in the shadow maps' place.
+    /// The others trace the scene it builds: none without it.
+    pub enabled: bool,
+    /// The local lights' shadows.
+    pub lights: bool,
+    /// The indirect light, in the screen-space one's place.
+    pub indirect: bool,
+    /// The reflections, in the screen-space ones' place.
+    pub reflections: bool,
+}
+
+impl RayTracingSettings {
+    pub const OFF: RayTracingSettings = RayTracingSettings {
+        enabled: false,
+        lights: false,
+        indirect: false,
+        reflections: false,
+    };
+
+    /// The shadows traced, the sun's and the local lights', in the shadow
+    /// maps' place.
+    pub const SHADOWS: RayTracingSettings = RayTracingSettings {
+        enabled: true,
+        lights: true,
+        indirect: false,
+        reflections: false,
+    };
+
+    /// Deluxe (RT)'s: the shadows and the indirect light traced.
+    pub const DELUXE: RayTracingSettings = RayTracingSettings {
+        indirect: true,
+        ..RayTracingSettings::SHADOWS
+    };
+
+    pub fn render(self) -> aurora_render::RayTracing {
+        aurora_render::RayTracing {
+            shadows: self.enabled,
+            lights: self.lights,
+            indirect: self.indirect,
+            reflections: self.reflections,
         }
     }
 }
@@ -4303,6 +5010,32 @@ impl WaterEffectsSettings {
 
 #[cfg(test)]
 mod tests {
+    /// A settings file whose world filters break the stack's rules (more
+    /// than 8 looks, a strength past 100) is brought back to them on load,
+    /// as the photo stack is, and stays off.
+    #[test]
+    fn loaded_world_filters_keep_to_the_stacks_rules() {
+        use crate::snapshot::looks::{Layer, MAX_LAYERS, WorldLook};
+        let settings = super::Settings {
+            world_look: WorldLook {
+                on: false,
+                looks: (0..12)
+                    .map(|_| Layer {
+                        id: "Sepia".into(),
+                        strength: 250,
+                        on: true,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(settings.world_look.looks.len(), MAX_LAYERS);
+        assert!(settings.world_look.looks.iter().all(|l| l.strength == 100));
+        assert!(!settings.world_look.on);
+    }
+
     #[test]
     fn voice_output_device_defaults_to_audio_output_and_survives_settings_round_trip() {
         use super::Settings;
@@ -4323,6 +5056,16 @@ mod tests {
     }
 
     #[test]
+    fn the_world_map_recentres_after_a_teleport_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        assert!(!MapSettings::default().world_keep_place_on_teleport);
+        let old: MapSettings = serde_json::from_str(r#"{"world_grid_coords":true}"#).expect("older map preferences");
+        assert!(!old.world_keep_place_on_teleport);
+        let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
+        assert!(kept.world_keep_place_on_teleport);
+    }
+
+    #[test]
     fn avatar_only_hover_tips_are_off_by_default_and_for_older_preferences() {
         use super::HoverTips;
         assert!(!HoverTips::default().avatars);
@@ -4331,6 +5074,76 @@ mod tests {
         assert!(!old.avatars);
         assert!(old.enabled);
         assert!(!old.all_objects);
+    }
+
+    #[test]
+    fn avatar_rotation_thresholds_default_persist_and_sanitize() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.avatar_rotate_threshold_slow, 60.0);
+        assert_eq!(defaults.avatar_rotate_threshold_fast, 2.0);
+
+        let mut old = serde_json::to_value(&defaults).expect("serialize defaults");
+        old.as_object_mut().expect("settings object").remove("avatar_rotate_threshold_slow");
+        old.as_object_mut().expect("settings object").remove("avatar_rotate_threshold_fast");
+
+        let migrated: Settings = serde_json::from_value(old).expect("load older settings");
+        assert_eq!(migrated.avatar_rotate_threshold_slow, 60.0);
+        assert_eq!(migrated.avatar_rotate_threshold_fast, 2.0);
+
+        let mut changed = Settings {
+            avatar_rotate_threshold_slow: 13.5,
+            avatar_rotate_threshold_fast: 37.25,
+            ..Settings::default()
+        };
+
+        let saved = serde_json::to_value(&changed).expect("save custom thresholds");
+        let loaded: Settings = serde_json::from_value(saved).expect("reload custom thresholds");
+        assert_eq!(loaded.avatar_rotate_threshold_slow, 13.5);
+        assert_eq!(loaded.avatar_rotate_threshold_fast, 37.25);
+
+        changed.avatar_rotate_threshold_slow = -10.0;
+        changed.avatar_rotate_threshold_fast = 200.0;
+        let clamped = changed.sanitized();
+        assert_eq!(clamped.avatar_rotate_threshold_slow, 0.0);
+        assert_eq!(clamped.avatar_rotate_threshold_fast, 180.0);
+
+        let invalid = Settings {
+            avatar_rotate_threshold_slow: f32::NAN,
+            avatar_rotate_threshold_fast: f32::INFINITY,
+            ..Settings::default()
+        };
+        let repaired = invalid.sanitized();
+        assert_eq!(repaired.avatar_rotate_threshold_slow, 60.0);
+        assert_eq!(repaired.avatar_rotate_threshold_fast, 2.0);
+    }
+
+    #[test]
+    fn selection_detail_and_occlusion_persist_independently() {
+        let load = |build| {
+            let document = serde_json::json!({ "build": build });
+            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+        };
+        for build in [
+            serde_json::json!({}),
+            serde_json::json!({"selection_mesh_linkset_limit": 0}),
+            serde_json::json!({"selection_mesh_linkset_limit": 20}),
+        ] {
+            let settings = load(build);
+            assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        }
+        let mut settings = Settings::default();
+        assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        for detailed in [false, true] {
+            for occluded in [false, true] {
+                settings.build.show_detailed_selection = detailed;
+                settings.build.occlude_selection = occluded;
+                let saved = serde_json::to_value(settings.to_saved()).unwrap();
+                assert!(saved["build"].get("selection_mesh_linkset_limit").is_none());
+                let restored = load(saved["build"].clone());
+                assert_eq!(restored.build.show_detailed_selection, detailed);
+                assert_eq!(restored.build.occlude_selection, occluded);
+            }
+        }
     }
 
     #[test]
@@ -4398,6 +5211,65 @@ mod tests {
                 let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
                 assert_eq!((restored.appearance_camera_movement, restored.customize_animation), (camera, pose));
             }
+        }
+    }
+
+    /// The Region Tracker opens sorted by Label from A to Z, as the Legacy
+    /// Viewer's region_list (`sort_column="0"`), also for older
+    /// preferences; a chosen sort, the saved order included, comes back.
+    #[test]
+    fn the_region_tracker_sorts_by_label_by_default_and_keeps_its_sort() {
+        use super::{RegionTrackerColumn, RegionTrackerSort, Settings};
+        let label = RegionTrackerSort {
+            column: Some(RegionTrackerColumn::Label),
+            descending: false,
+        };
+        assert_eq!(Settings::default().region_tracker_sort, label);
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.region_tracker_sort, label);
+        let partial: Settings = serde_json::from_str(r#"{"region_tracker_sort":{"descending":true}}"#).expect("partial sort");
+        assert_eq!(partial.region_tracker_sort.column, Some(RegionTrackerColumn::Label));
+        for sort in [
+            RegionTrackerSort {
+                column: Some(RegionTrackerColumn::Avatars),
+                descending: true,
+            },
+            RegionTrackerSort {
+                column: None,
+                descending: false,
+            },
+        ] {
+            let settings = Settings {
+                region_tracker_sort: sort,
+                ..Settings::default()
+            };
+            let bytes = serde_json::to_vec(&settings.to_saved()).expect("save preferences");
+            let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
+            assert_eq!(restored.region_tracker_sort, sort);
+        }
+    }
+
+    #[test]
+    fn cursor_preferences_keep_defaults_and_clamp_both_saved_sizes() {
+        use super::Settings;
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.pointer.size, 32);
+        assert_eq!(old.pointer.touch_size, 32);
+        assert_eq!(old.pointer.look, crate::cursors::PointerLook::System);
+        assert_eq!(old.pointer.touch_look, crate::cursors::TouchLook::Finger);
+
+        for (size, touch_size, expected_size, expected_touch_size) in [(0, 90, 16, 64), (48, 24, 48, 24), (90, 0, 64, 16)] {
+            let settings = Settings {
+                pointer: crate::cursors::Preferences {
+                    size,
+                    touch_size,
+                    ..Default::default()
+                },
+                ..Settings::default()
+            }
+            .sanitized();
+            assert_eq!(settings.pointer.size, expected_size);
+            assert_eq!(settings.pointer.touch_size, expected_touch_size);
         }
     }
 
@@ -4518,6 +5390,130 @@ mod tests {
         assert!(old.log_import_at_login);
         let off: Settings = serde_json::from_str(r#"{"log_import_at_login":false}"#).expect("preferences");
         assert!(!off.log_import_at_login);
+    }
+
+    #[test]
+    fn gi_probes_default_on_keep_a_saved_off_and_reach_the_renderer() {
+        use super::Settings;
+        assert!(Settings::default().rt_gi_probes);
+        assert!(Settings::default().render_settings().rt_tuning.probes);
+        // preferences saved before the setting existed
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert!(old.rt_gi_probes);
+        let off: Settings = serde_json::from_str(r#"{"rt_gi_probes":false}"#).expect("preferences");
+        assert!(!off.render_settings().rt_tuning.probes);
+    }
+
+    #[test]
+    fn the_normal_precision_defaults_to_automatic_and_reaches_the_renderer() {
+        use super::{NORMAL_PRECISION_AUTO, NORMAL_PRECISION_HIGH, NORMAL_PRECISION_STANDARD, Settings};
+        use aurora_render::NormalPrecision;
+        assert_eq!(Settings::default().normal_precision, NORMAL_PRECISION_AUTO);
+        // preferences saved before the setting existed
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.normal_precision, NORMAL_PRECISION_AUTO);
+        assert_eq!(old.render_settings().normal_precision, NormalPrecision::Auto);
+        // (a value no level has is read as Automatic)
+        for (saved, drawn) in [
+            (NORMAL_PRECISION_AUTO, NormalPrecision::Auto),
+            (NORMAL_PRECISION_STANDARD, NormalPrecision::Standard),
+            (NORMAL_PRECISION_HIGH, NormalPrecision::High),
+            (9, NormalPrecision::Auto),
+        ] {
+            let s = Settings {
+                normal_precision: saved,
+                ..Settings::default()
+            };
+            assert_eq!(s.render_settings().normal_precision, drawn, "{saved}");
+        }
+        let unknown = Settings {
+            normal_precision: 9,
+            ..Settings::default()
+        };
+        assert_eq!(unknown.sanitized().normal_precision, NORMAL_PRECISION_AUTO);
+        // what the photo quality's memory estimate counts
+        let traced = Settings {
+            shadow_quality: 2,
+            ray_tracing: super::RayTracingSettings {
+                enabled: true,
+                reflections: true,
+                ..Settings::default().ray_tracing
+            },
+            ..Settings::default()
+        };
+        assert!(traced.normals_high());
+        assert!(
+            !Settings {
+                shadow_quality: 0,
+                ..traced.clone()
+            }
+            .normals_high()
+        );
+        assert!(!Settings::default().normals_high());
+        assert!(
+            Settings {
+                normal_precision: NORMAL_PRECISION_HIGH,
+                ..Settings::default()
+            }
+            .normals_high()
+        );
+        assert!(
+            !Settings {
+                normal_precision: NORMAL_PRECISION_STANDARD,
+                ..traced
+            }
+            .normals_high()
+        );
+        // the graphics levels leave it alone
+        for level in crate::graphics_presets::Preset::ALL {
+            let mut s = Settings {
+                normal_precision: NORMAL_PRECISION_HIGH,
+                ..Settings::default()
+            };
+            level.apply(&mut s);
+            assert_eq!(s.normal_precision, NORMAL_PRECISION_HIGH, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn the_ray_tracing_quality_defaults_to_high_and_lowers_the_samples_only() {
+        use super::{RT_QUALITY_HIGH, Settings};
+        use aurora_render::LampQuality;
+        let high = Settings::default();
+        assert_eq!(high.rt_quality, RT_QUALITY_HIGH);
+        // preferences saved before the setting existed keep today's image
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.rt_quality, RT_QUALITY_HIGH);
+        let t = high.render_settings().rt_tuning;
+        assert_eq!(LampQuality::of(t), LampQuality::HIGH);
+        if aurora_render::RtTuning::gi_quality_from_env().is_none() {
+            let full = aurora_render::RtTuning::default().with_gi_quality(2);
+            assert_eq!(
+                (t.gi_step, t.gi_probe_updates, t.gi_neighbours),
+                (full.gi_step, full.gi_probe_updates, full.gi_neighbours)
+            );
+        }
+        for level in 0..=RT_QUALITY_HIGH + 3 {
+            let s = Settings {
+                rt_quality: level,
+                rt_shadow_lamps: 5,
+                ..Settings::default()
+            };
+            let t = s.render_settings().rt_tuning;
+            let q = Settings::rt_lamp_quality(level);
+            assert_eq!((t.lamp_reuse, t.lamp_denoise), (q.reuse, q.denoise), "{level}");
+            // the lamps' count stays the slider's; the other effects stay on
+            assert_eq!(t.lamps, 5, "{level}");
+            assert_eq!((t.probes, t.projectors), (s.rt_gi_probes, s.projector_shadows), "{level}");
+            assert_eq!(
+                (t.sun_softness, t.lamp_softness),
+                (s.rt_sun_softness, s.rt_lamp_softness),
+                "{level}"
+            );
+        }
+        assert_eq!(Settings::rt_lamp_quality(0), LampQuality::LOW);
+        assert_eq!(Settings::rt_lamp_quality(1), LampQuality::MEDIUM);
+        assert_eq!(Settings::rt_lamp_quality(9), LampQuality::HIGH);
     }
 
     #[test]
@@ -5047,6 +6043,22 @@ mod tests {
     }
 
     #[test]
+    fn ground_sit_settings_default_off_and_sanitize_their_limit() {
+        let previous: Settings = serde_json::from_str(r#"{"ground_avatar_feet":true}"#).unwrap();
+        assert!(!previous.ground_sit_height, "existing preferences stay off");
+        assert!(!previous.ground_sit_experimental_limbs, "the experimental fits stay off");
+        assert_eq!(previous.ground_sit_max_height, 0.25);
+        for (value, expected) in [(-1.0, 0.0), (0.25, 0.25), (0.5, 0.5), (2.0, 0.5), (f32::NAN, 0.25)] {
+            let settings = Settings {
+                ground_sit_max_height: value,
+                ..Settings::default()
+            }
+            .sanitized();
+            assert_eq!(settings.ground_sit_max_height, expected);
+        }
+    }
+
+    #[test]
     fn name_tag_preferences_preserve_old_defaults_and_saved_choices() {
         let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
         assert!(old.show_own_name_tag && old.show_friend_name_tags && old.show_other_name_tags);
@@ -5146,8 +6158,6 @@ mod tests {
         let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
         assert!(!old.show_recent_emojis);
         assert!(!old.show_recent_emojis_legacy);
-        assert!(!Settings::default().favorite_emojis, "favourites off by default");
-        assert!(!old.favorite_emojis);
         let original = Settings {
             show_recent_emojis: true,
             ..Settings::default()
@@ -5155,6 +6165,52 @@ mod tests {
         let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
         let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
         assert!(loaded.sanitized().show_recent_emojis);
+        // a profile that kept the favourites' switch of 0.9.x, removed since
+        // (favourites are always there): it loads, the switch is dropped
+        let kept: Settings = serde_json::from_str(r#"{"favorite_emojis":true}"#).expect("a profile with the removed switch");
+        assert!(!serde_json::to_string(&kept).expect("serialize").contains("favorite_emojis"));
+    }
+
+    /// The recent emojis' row is turned by a right click on the emoji
+    /// button by default, for a profile saved before the choice too, and
+    /// each choice survives a reload.
+    #[test]
+    fn the_right_click_is_the_default_toggle_of_recent_emojis_and_each_choice_survives_reload() {
+        assert_eq!(
+            Settings::default().recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "the right click by default"
+        );
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert_eq!(
+            old.recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "a profile from before the choice too"
+        );
+        for toggle in [RecentEmojisToggle::Arrow, RecentEmojisToggle::Off, RecentEmojisToggle::RightClick] {
+            let original = Settings {
+                recent_emojis_toggle: toggle,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
+            let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
+            assert_eq!(loaded.sanitized().recent_emojis_toggle, toggle);
+        }
+    }
+
+    /// The arrow beside the emoji buttons turns the switch of the chat style
+    /// in use, as Preferences › Chat shows that one alone.
+    #[test]
+    fn the_recent_emojis_switch_is_the_one_of_the_chat_style_in_use() {
+        let mut settings = Settings::default();
+        assert_ne!(settings.chat_style, ChatStyle::Legacy);
+        *settings.recent_emojis_switch() = true;
+        assert!(settings.show_recent_emojis && !settings.show_recent_emojis_legacy);
+        settings.chat_style = ChatStyle::Legacy;
+        assert!(!*settings.recent_emojis_switch());
+        *settings.recent_emojis_switch() = true;
+        settings.show_recent_emojis = false;
+        assert!(*settings.recent_emojis_switch(), "the Legacy style keeps its own");
     }
 
     #[test]
@@ -5186,9 +6242,10 @@ mod tests {
         deluxe_v18().write(&mut old);
         old.ao_method = 0;
         let now = old.sanitized();
-        // straight to the Deluxe of now
-        assert_eq!(Preset::matching(&now), Some(Preset::Deluxe));
-        assert_eq!((now.ao_method, now.gtao_quality), (1, 3));
+        // to the Deluxe of then (GTAO at Ultra), then to High once Deluxe
+        // became Deluxe (RT) (version 46)
+        assert_eq!(Preset::matching(&now), Some(Preset::High));
+        assert_eq!((now.ao_method, now.gtao_quality), (1, 2));
         // chosen after the change: kept
         let mut chosen = Settings::default();
         Preset::Deluxe.apply(&mut chosen);
@@ -5205,10 +6262,10 @@ mod tests {
         };
         deluxe_v18().write(&mut old);
         let now = old.sanitized();
-        // through version 19 to the Deluxe of now: the contact shadows and
-        // the indirect light, the experimental bloom off
-        assert!(now.contact_shadows && !now.bloom && now.screen_indirect_light);
-        assert_eq!(Preset::matching(&now), Some(Preset::Deluxe));
+        // through version 19 to the Deluxe of then, then to High (version
+        // 46): the contact shadows, the experimental bloom off
+        assert!(now.contact_shadows && !now.bloom && !now.screen_indirect_light);
+        assert_eq!(Preset::matching(&now), Some(Preset::High));
         // turned off after the change: kept off
         let mut chosen = Settings::default();
         Preset::Deluxe.apply(&mut chosen);
@@ -5225,9 +6282,9 @@ mod tests {
         };
         deluxe_v19().write(&mut old);
         let now = old.sanitized();
-        // to the Deluxe of now: the bloom off, the indirect light on again
-        assert!(now.contact_shadows && !now.bloom && now.screen_indirect_light);
-        assert_eq!(Preset::matching(&now), Some(Preset::Deluxe));
+        // to the Deluxe of then (the bloom off), then to High (version 46)
+        assert!(now.contact_shadows && !now.bloom && !now.screen_indirect_light);
+        assert_eq!(Preset::matching(&now), Some(Preset::High));
         // turned on again after the change: kept on
         let mut chosen = Settings::default();
         Preset::Deluxe.apply(&mut chosen);
@@ -5263,7 +6320,8 @@ mod tests {
         for (former, preset) in [
             (medium_v20(), Preset::Medium),
             (high_v20(), Preset::High),
-            (deluxe_v20(), Preset::Deluxe),
+            // (the Deluxe of then, then High since Deluxe became Deluxe (RT))
+            (deluxe_v20(), Preset::High),
         ] {
             let mut old = Settings {
                 settings_version: 20,
@@ -5290,6 +6348,98 @@ mod tests {
             let kept = custom.sanitized();
             assert_eq!((kept.ssao, kept.gtao_quality, kept.draw_distance), before);
         }
+    }
+
+    #[test]
+    fn earlier_files_go_back_to_the_shadow_maps_once_and_the_former_deluxe_to_high() {
+        use crate::graphics_presets::{Preset, deluxe_v45, high_v20};
+        let path = scratch_settings_file();
+        // a file written before ray tracing holds none: it reads as off, so
+        // the earlier levels' migrations still find their level
+        let without = |version: u32, level: &dyn Fn(&mut Settings)| {
+            let mut s = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            level(&mut s);
+            let mut file = serde_json::to_value(s).expect("synthetic saved settings");
+            file.as_object_mut().expect("settings object").remove("ray_tracing");
+            let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+            s.finished(newer)
+        };
+        let now = without(44, &|s| Preset::High.apply(s));
+        assert_eq!(now.ray_tracing, RayTracingSettings::OFF);
+        assert_eq!(Preset::matching(&now), Some(Preset::High));
+        // the former Deluxe moves to High, nothing traced
+        let now = without(44, &|s| deluxe_v45().write(s));
+        assert_eq!(now.ray_tracing, RayTracingSettings::OFF);
+        assert_eq!(Preset::matching(&now), Some(Preset::High));
+        let now = without(20, &|s| high_v20().write(s));
+        assert_eq!(Preset::matching(&now), Some(Preset::High));
+        let now = without(44, &|s| Preset::Low.apply(s));
+        assert_eq!(Preset::matching(&now), Some(Preset::Low));
+        // a file of version 45, which traced the shadows by default: back to
+        // the shadow maps once, its High and its Deluxe both to High
+        for level in [Preset::High.values(), deluxe_v45()] {
+            let mut old = Settings {
+                settings_version: 45,
+                ..Settings::default()
+            };
+            level.write(&mut old);
+            old.ray_tracing = RayTracingSettings::SHADOWS;
+            let now = old.sanitized();
+            assert_eq!(now.ray_tracing, RayTracingSettings::OFF);
+            assert_eq!(Preset::matching(&now), Some(Preset::High));
+        }
+        // chosen after the migration, Deluxe (RT) and ray tracing by hand: kept
+        let mut deluxe = Settings::default();
+        Preset::Deluxe.apply(&mut deluxe);
+        let kept = deluxe.sanitized();
+        assert_eq!(kept.ray_tracing, RayTracingSettings::DELUXE);
+        assert_eq!(Preset::matching(&kept), Some(Preset::Deluxe));
+        let by_hand = Settings {
+            ray_tracing: RayTracingSettings::SHADOWS,
+            ..Settings::default()
+        };
+        assert_eq!(by_hand.sanitized().ray_tracing, RayTracingSettings::SHADOWS);
+        // nothing traced by default, and the warning of Deluxe (RT) not seen
+        let d = Settings::default();
+        assert_eq!(d.ray_tracing, RayTracingSettings::OFF);
+        assert!(!d.deluxe_rt_warned);
+    }
+
+    #[test]
+    fn the_traced_shadows_softness_moves_from_the_former_default_once() {
+        assert_eq!(
+            (Settings::default().rt_sun_softness, Settings::default().rt_lamp_softness),
+            (RT_SOFTNESS, RT_SOFTNESS)
+        );
+        // a file of version 46 still on the former default, 1: the new one
+        let old = Settings {
+            settings_version: 46,
+            rt_sun_softness: 1.0,
+            rt_lamp_softness: 1.0,
+            ..Settings::default()
+        };
+        let now = old.sanitized();
+        assert_eq!((now.rt_sun_softness, now.rt_lamp_softness), (RT_SOFTNESS, RT_SOFTNESS));
+        // a softness chosen by hand stays, the other follows
+        let mine = Settings {
+            settings_version: 46,
+            rt_sun_softness: 0.5,
+            rt_lamp_softness: 1.0,
+            ..Settings::default()
+        };
+        let now = mine.sanitized();
+        assert_eq!((now.rt_sun_softness, now.rt_lamp_softness), (0.5, RT_SOFTNESS));
+        // once migrated, 1 chosen again stays
+        let again = Settings {
+            rt_sun_softness: 1.0,
+            rt_lamp_softness: 1.0,
+            ..Settings::default()
+        };
+        let now = again.sanitized();
+        assert_eq!((now.rt_sun_softness, now.rt_lamp_softness), (1.0, 1.0));
     }
 
     #[test]
@@ -5327,6 +6477,33 @@ mod tests {
         assert!(reloaded.predict_own_motion, "a choice made after the update stays");
     }
 
+    /// Aurora's water and the colored sky ambient are turned off once on
+    /// every earlier file; chosen again afterwards, they stay.
+    #[test]
+    fn experimental_rendering_is_turned_off_once() {
+        for version in [9, 47] {
+            let file = serde_json::json!({
+                "settings_version": version,
+                "water_effects": { "enabled": true, "bubbles": false },
+                "colored_sky_ambient": true,
+            });
+            let migrated = serde_json::from_value::<Settings>(file).expect("load settings").sanitized();
+            assert!(!migrated.water_effects.enabled, "version {version}");
+            assert!(!migrated.water_effects.bubbles, "the water's own choices stay");
+            assert!(!migrated.colored_sky_ambient, "version {version}");
+            assert_eq!(migrated.settings_version, SETTINGS_VERSION);
+        }
+        let mut chosen = Settings {
+            colored_sky_ambient: true,
+            ..Settings::default()
+        };
+        chosen.water_effects.enabled = true;
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.water_effects.enabled, "a choice made after the update stays");
+        assert!(reloaded.colored_sky_ambient, "a choice made after the update stays");
+    }
+
     #[test]
     fn recent_sort_migration_changes_only_the_former_default_and_only_once() {
         use crate::ui::inventory::view::Sort;
@@ -5334,6 +6511,7 @@ mod tests {
             by_date: true,
             folders_by_name: false,
             system_first: true,
+            ..Default::default()
         };
         for version in [39, 40] {
             for by_date in [false, true] {
@@ -5343,6 +6521,7 @@ mod tests {
                             by_date,
                             folders_by_name,
                             system_first,
+                            ..Default::default()
                         };
                         let mut saved = Settings {
                             settings_version: version,
@@ -5420,6 +6599,55 @@ mod tests {
         since["enabled"] = serde_json::json!(true);
         let kept = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "weather": since }));
         assert!(kept.weather.enabled && kept.weather.former_region_weather.is_none());
+    }
+
+    /// The one interface scale became two (version 49): the bars start at
+    /// the scale the file had, so nothing moves; a bar scale saved since is
+    /// kept, and neither leaves the Preferences' range.
+    #[test]
+    fn bar_scale_starts_at_the_former_interface_scale() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let fresh = Settings::default().sanitized();
+        assert_eq!((fresh.ui_scale, fresh.bar_scale), (1.0, 1.0));
+        for version in [0, 40, 48] {
+            let former = read(serde_json::json!({ "settings_version": version, "ui_scale": 1.4 }));
+            assert_eq!((former.ui_scale, former.bar_scale), (1.4, 1.4), "version {version}");
+            assert_eq!(former.settings_version, SETTINGS_VERSION);
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "ui_scale": 1.4, "bar_scale": 0.9 }));
+        assert_eq!((chosen.ui_scale, chosen.bar_scale), (1.4, 0.9));
+        let wild = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "ui_scale": 9.0, "bar_scale": 0.1 }));
+        assert_eq!((wild.ui_scale, wild.bar_scale), (2.0, 0.75));
+        let mut lost = Settings {
+            ui_scale: f32::NAN,
+            bar_scale: f32::NAN,
+            ..Settings::default()
+        };
+        lost = lost.sanitized();
+        assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
+    }
+
+    /// The window drag keeps what Aurora did before its switches: a file
+    /// keeps its edge stops, and a drag past the edge still sends a window
+    /// outside, in a file written before the switch too.
+    #[test]
+    fn window_drag_options_keep_the_former_behaviour() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
+        assert!(Settings::default().windows_tear_off);
+        let all = serde_json::json!({
+            "settings_version": 49,
+            "windows_stop_left": true,
+            "windows_stop_right": true,
+            "windows_stop_bottom": true,
+        });
+        let kept = read(all);
+        assert_eq!(stops(&kept), (true, true, true));
+        assert!(kept.windows_tear_off);
+        let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
+        assert_eq!(stops(&read(one)), (false, true, false));
+        let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
+        assert!(!read(off).windows_tear_off);
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice
@@ -6174,7 +7402,11 @@ mod tests {
             old.blend_order = Settings::default().blend_order;
             let read = old.sanitized();
             assert_eq!(read.blend_order, order, "{level:?}");
-            assert_eq!(Preset::matching(&read), Some(level));
+            // (Deluxe (RT)'s values in a file of then: its ray tracing goes
+            // off once with version 46, which leaves High's with the
+            // projectors' shadows, a custom profile)
+            let shown = if level == Preset::Deluxe { None } else { Some(level) };
+            assert_eq!(Preset::matching(&read), shown, "{level:?}");
             // and the level itself, chosen now
             let mut new = Settings::default();
             level.apply(&mut new);

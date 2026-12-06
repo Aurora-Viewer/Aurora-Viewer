@@ -1,8 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llselectmgr.cpp, newview/llfloaterinspect.cpp,
-//   newview/lltoolpie.cpp, newview/lltoolselect.cpp,
-//   newview/llviewerobject.cpp
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/llfloaterinspect.cpp, newview/lltoolpie.cpp,
+//   newview/lltoolselect.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

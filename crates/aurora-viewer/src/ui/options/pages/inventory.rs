@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Inventory: the settings of the Inventory window's own
 //! preferences (`ui::inventory::controls::preferences`), the order of its
 //! main tabs, what follows a kept offer, and Aurora's filing of the items
@@ -10,7 +21,9 @@ pub fn page(cx: &mut Cx) {
     cx.track(&field!(inventory.filter_defaults));
     cx.track(&field!(inventory.tab_filter_defaults));
     cx.group(tr!("ui-options-sorting"), |cx| {
-        cx.choice(
+        // as the window's own menu (`Sort::set_by_date`): the order chosen
+        // here replaces an explorer column's
+        if cx.choice(
             tr!("ui-inventory-controls-display-order"),
             "",
             &field!(inventory.sort.by_date),
@@ -18,7 +31,10 @@ pub fn page(cx: &mut Cx) {
                 (true, tr!("ui-inventory-controls-newest-first"), false),
                 (false, tr!("common-by-name"), false),
             ],
-        );
+        ) {
+            let by_date = cx.s.inventory.sort.by_date;
+            cx.s.inventory.sort.set_by_date(by_date);
+        }
         cx.toggle(
             tr!("ui-inventory-controls-folders-always-by-name"),
             "",
@@ -144,13 +160,5 @@ pub fn page(cx: &mut Cx) {
             cx.s.received_items_since = crate::ui::inventory::view::now();
         }
         cx.track(&field!(received_items_since));
-    });
-    cx.group(tr!("import-window-title"), |cx| {
-        cx.choice(
-            tr!("import-entry-point"),
-            tr!("import-entry-point-help"),
-            &field!(imports.icon_bar),
-            &[(false, tr!("import-entry-window"), false), (true, tr!("import-icon-bar"), false)],
-        );
     });
 }

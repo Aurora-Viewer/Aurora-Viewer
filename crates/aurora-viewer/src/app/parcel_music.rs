@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llaudio/llaudioengine.cpp, llaudio/llaudioengine.h,
+//   newview/llvieweraudio.cpp, newview/llvieweraudio.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Radio intent is independent of parcel discovery and of the audio connection.
 //!
 //! LLViewerParcelMgr::optionallyStartMusic and LLViewerAudio::onTeleportStarted
@@ -82,7 +95,8 @@ impl Radio {
 }
 
 /// Port of LLViewerAudio's stream fading (indra/newview/llvieweraudio.cpp,
-/// FSFadeAudioStream, FSAudioMusicFadeIn / FSAudioMusicFadeOut): a station
+/// originally LGPL 2.1; FSFadeAudioStream, FSAudioMusicFadeIn /
+/// FSAudioMusicFadeOut): a station
 /// that changes fades out, then the next one fades in. Stopping by hand,
 /// turning the Music channel off or logging out cuts at once
 /// (stopInternetStreamWithAutoFade); starting a station, by hand or with

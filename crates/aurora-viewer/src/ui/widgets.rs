@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llui/llbutton.cpp,
+//   llui/llbutton.h, llui/lldraghandle.cpp, llui/lldraghandle.h,
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   llrender/llfontgl.cpp, llrender/llfontgl.h, llui/llresizebar.cpp,
+//   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
+//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
+//   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm-style building blocks: floaters with a slim title bar
 //! (title, ?, —, ✕), flat tabs, column headers and status dots.
 
@@ -17,12 +36,19 @@ mod collapse_tests;
 mod field_centering_tests;
 #[cfg(test)]
 mod movement_tests;
+#[cfg(test)]
+mod outside_tests;
+#[cfg(test)]
+mod title_buttons_tests;
 pub(crate) use cascade::Group as CascadeGroup;
 #[cfg(test)]
 mod auto_height_tests;
 pub mod color;
 mod copy_on_click;
 pub mod demo;
+mod drag_autoscroll;
+#[cfg(test)]
+mod drag_autoscroll_tests;
 #[cfg(test)]
 pub(crate) mod elide_tests;
 pub(crate) mod hero;
@@ -37,6 +63,7 @@ mod restricted_text;
 mod restricted_text_tests;
 #[cfg(test)]
 mod solid_background_tests;
+pub(crate) mod title_buttons;
 pub use crate::text_validation::Policy as TextPolicy;
 pub use restricted_text::field as restricted_text_field;
 pub use restricted_text::number as restricted_number;
@@ -51,12 +78,13 @@ mod unread;
 mod volume;
 mod workspace;
 pub use color::color_button;
-pub use copy_on_click::copy_on_click;
+pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
+pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
     chip_row, clearable_search_box, dot_pill, dot_pill_width, filter_field, filter_pill, filter_pill_at, filter_pill_width, pill_tab,
     pill_tab_wide, reveal_search_selection, search_box, search_cleared, search_list_item, search_scroll_to_column, search_scroll_to_row,
-    search_text_edit, search_text_edit_with_margin,
+    search_text_edit, search_text_edit_with_margin, select_on_focus,
 };
 pub use text_field::text_field;
 pub use tracks::{
@@ -65,14 +93,15 @@ pub use tracks::{
 };
 pub use unread::{CountSize, UnreadCount, unread_count};
 pub use volume::{VolumeScale, perceptual_override, set_perceptual_volume, volume_slider, volume_slider_with};
+pub use workspace::{
+    FORM_LABEL_W, FORM_SLIDER_W, Modal, ModalGround, NoticeKind, caret_room, collapsing, collapsing_forced, disclosure_caret,
+    experimental_mark, form_row, glyph, navigation, navigation_beside, navigation_wrapped, notice, paint_glyph, section_header, sort_caret,
+    stat, surface,
+};
 pub(crate) use workspace::{
     INVENTORY_LABEL_PADDING, finish_bar_glass, inventory_item_label, inventory_item_label_tagged, inventory_spacing, island, island_shape,
     organization_drag_preview, organization_drop_target, organization_header, organization_section, organization_source,
-    organization_typography, overlay, overlay_frame, paint_world_label,
-};
-pub use workspace::{
-    Modal, ModalGround, caret_room, collapsing, collapsing_forced, disclosure_caret, experimental_mark, glyph, navigation,
-    navigation_beside, navigation_wrapped, paint_glyph, section_header, sort_caret, stat, surface,
+    organization_typography, overlay, overlay_disc, overlay_frame, paint_world_label,
 };
 
 /// Whether UI owns a world-pointer event at `pos` (logical points). Resize
@@ -124,6 +153,11 @@ fn solid_background_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     };
     layer.order == egui::Order::Background
         && ctx.data_mut(|d| d.get_temp_mut_or_default::<SolidAreas>(solid_areas_id()).0.contains(&layer.id))
+}
+
+/// A floater edge or corner grip contains `pos` (LLResizeBar / LLResizeHandle).
+pub(crate) fn pointer_on_floater_edge(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    resize::contains_pointer(ctx, pos)
 }
 
 /// Any floater/bare window is moving or resizing, independently of drawing
@@ -291,6 +325,36 @@ fn fit_in(area: egui::Rect, pos: egui::Pos2, size: Vec2) -> egui::Pos2 {
     pos.clamp(area.min, max)
 }
 
+/// Anchor a popup on the roomier side when it cannot fit below its control.
+/// The returned y belongs to the top pivot, or the bottom pivot when `above`.
+pub fn popup_vertical(screen: egui::Rect, control: egui::Rect, wanted: f32, gap: f32) -> (f32, bool, f32) {
+    let below = (screen.bottom() - control.bottom() - gap).max(0.0);
+    let above = (control.top() - screen.top() - gap).max(0.0);
+    let opens_above = below < wanted && above > below;
+    if opens_above {
+        (control.top() - gap, true, above)
+    } else {
+        (control.bottom() + gap, false, below)
+    }
+}
+
+#[test]
+fn moved_controls_open_popups_towards_available_space() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+    for (y, above) in [(8.0, false), (650.0, true), (330.0, false)] {
+        let control = egui::Rect::from_min_size(egui::pos2(8.0, y), egui::vec2(220.0, 36.0));
+        let (anchor, actual, room) = popup_vertical(screen, control, 280.0, 8.0);
+        assert_eq!(actual, above);
+        let height = room.min(280.0);
+        assert!(anchor >= screen.top() && anchor <= screen.bottom());
+        assert!(if above {
+            anchor - height >= screen.top()
+        } else {
+            anchor + height <= screen.bottom()
+        });
+    }
+}
+
 /// Width of a minimized floater: its icon, a title cut short and its
 /// buttons. Firestorm's is fixed (UIMinimizedWidth, 160) for a smaller
 /// title font; a narrower window keeps its own width.
@@ -372,11 +436,17 @@ pub(crate) struct WheelSteps {
     /// The same notches, each rounded to an integer. Ctrl and Shift become
     /// no step on an integer field.
     pub integer: i32,
+    /// Whole notches, without the modifiers' scale (LLSlider has none).
+    pub notches: f32,
 }
 
 impl WheelSteps {
     fn none() -> Self {
-        Self { scaled: 0.0, integer: 0 }
+        Self {
+            scaled: 0.0,
+            integer: 0,
+            notches: 0.0,
+        }
     }
 }
 
@@ -410,6 +480,7 @@ pub(crate) fn spin_wheel(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, take
     let mut remainder = ui.data(|d| d.get_temp::<WheelRemainder>(key)).map(|kept| kept.0).unwrap_or(0.0);
     let mut scaled = 0.0f32;
     let mut integer = 0i32;
+    let mut notches_total = 0.0f32;
     ui.input(|input| {
         for event in &input.events {
             let egui::Event::MouseWheel {
@@ -433,6 +504,7 @@ pub(crate) fn spin_wheel(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, take
             let whole = remainder.trunc().clamp(-100.0, 100.0);
             remainder -= whole;
             if whole != 0.0 {
+                notches_total += whole;
                 let scale = spin_key_scale(*modifiers);
                 scaled += whole * scale;
                 integer = integer.saturating_add((whole as i32).saturating_mul(scale.round() as i32));
@@ -444,7 +516,11 @@ pub(crate) fn spin_wheel(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, take
     } else {
         ui.data_mut(|d| d.insert_temp(key, WheelRemainder(remainder)));
     }
-    WheelSteps { scaled, integer }
+    WheelSteps {
+        scaled,
+        integer,
+        notches: notches_total,
+    }
 }
 
 /// LLButton held_down_delay (widgets/button.xml), in seconds.
@@ -572,16 +648,149 @@ pub(crate) fn step_buttons(ui: &mut egui::Ui, height: f32) -> i32 {
     step
 }
 
+/// Draft for an optional in-title document name editor. Other floaters do not use it.
+#[derive(Clone, Default)]
+struct FloaterTitleDraft {
+    text: String,
+    focus: bool,
+}
+
+fn clean_floater_title_name(input: &str) -> Option<String> {
+    crate::world::inventory::actions::clean_name(input).ok()
+}
+
+/// Label (or inline input) occupying only the visible document-name glyphs.
+/// The rest of the header remains the ordinary minimize double-click target.
+/// Decide title-edit completion without conflating a click in the field
+/// with an actual click away. Escape has priority over focus loss or Enter.
+fn floater_title_finish(focused: bool, escape: bool, enter: bool, lost_focus: bool) -> Option<bool> {
+    if (focused || lost_focus) && escape {
+        Some(false)
+    } else if focused && enter || lost_focus {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn floater_title_name(
+    ui: &mut egui::Ui,
+    title: RichText,
+    displayed: &str,
+    truncate: bool,
+    draft: &mut Option<FloaterTitleDraft>,
+    finished: &mut Option<bool>,
+    field: egui::Id,
+) -> egui::Rect {
+    if let Some(edit) = draft.as_mut() {
+        // Capture shortcuts before the TextEdit can use Escape to release focus.
+        // That focus loss must never be mistaken for an accepted rename.
+        let focused = ui.memory(|m| m.has_focus(field));
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let response = restricted_text_field(ui, true, &mut edit.text, TextPolicy::PrintableNoPipe, |buffer, _| {
+            egui::TextEdit::singleline(buffer).id(field).char_limit(63).desired_width(225.0)
+        });
+        if edit.focus {
+            response.request_focus();
+            edit.focus = false;
+        }
+        let click_outside = ui.input(|i| {
+            i.pointer.button_pressed(egui::PointerButton::Primary)
+                && i.pointer.interact_pos().is_some_and(|pos| !response.rect.contains(pos))
+        });
+        if let Some(result) = floater_title_finish(focused, escape, enter, response.lost_focus() || focused && click_outside) {
+            *finished = Some(result);
+        }
+        response.rect
+    } else {
+        let label = egui::Label::new(title);
+        let response = ui.add(if truncate { label.truncate() } else { label });
+        // A truncating label may occupy a whole row; target only visible glyphs.
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(
+                displayed.to_owned(),
+                egui::FontId::proportional(TITLE_SIZE),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+            + 8.0;
+        egui::Rect::from_min_size(
+            response.rect.min,
+            Vec2::new(text_width.min(response.rect.width()), response.rect.height()),
+        )
+    }
+}
+/// The name being typed in the title of the window `window`, while its
+/// rename is allowed: in the viewer's window and in its window outside.
+fn title_draft_of(ctx: &egui::Context, window: egui::Id, rename: Option<&(String, bool)>) -> Option<FloaterTitleDraft> {
+    let allowed = rename.is_some_and(|(_, allowed)| *allowed);
+    ctx.data_mut(|d| d.get_temp::<FloaterTitleDraft>(window.with("title_rename_draft")))
+        .filter(|_| allowed)
+}
+
+/// Ends the pass of a title that can be renamed: a finished edit (`Some`,
+/// true to keep it) leaves its cleaned name for [`take_title_rename`] when
+/// it changed, and the draft still open is kept for the next pass.
+fn title_draft_end(
+    ctx: &egui::Context,
+    window: egui::Id,
+    rename: Option<&(String, bool)>,
+    mut draft: Option<FloaterTitleDraft>,
+    finished: Option<bool>,
+) {
+    if let Some(save) = finished {
+        if save
+            && let Some(edit) = draft.as_ref()
+            && let Some((original, true)) = rename
+            && let Some(name) = clean_floater_title_name(&edit.text)
+            && name != original.as_str()
+        {
+            ctx.data_mut(|d| d.insert_temp(window.with("title_rename_result"), name));
+        }
+        draft = None;
+    }
+    ctx.data_mut(|d| {
+        if let Some(draft) = draft {
+            d.insert_temp(window.with("title_rename_draft"), draft);
+        } else {
+            d.remove_temp::<FloaterTitleDraft>(window.with("title_rename_draft"));
+        }
+    });
+}
+
+/// A completed title rename, requested by the document editor's own floater.
+/// Only the caller performs permission checks and sends a metadata update.
+pub fn take_title_rename(ctx: &egui::Context, window: &str) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique(window).with("title_rename_result")))
+}
+
 pub struct Floater<'a> {
     pub id: &'a str,
     pub title: String,
+    /// Document name and permission gate for title double-click rename. Other
+    /// floaters leave this unset and retain ordinary double-click minimizing.
+    title_rename: Option<(String, bool)>,
     /// Optional compact state row within the title bar: glyph, label, theme role.
     pub header_status: Vec<(&'static str, String, Color32)>,
-    /// A text action at the right end of the secondary header row.
-    pub header_status_action: Option<(&'a str, &'a str, &'a str, &'a mut bool)>,
+    /// A text action at the right end of the secondary header row; a click
+    /// writes the action's rect, for feedback drawn beside it.
+    pub header_status_action: Option<(&'a str, &'a str, &'a str, &'a mut Option<egui::Rect>)>,
     /// A single-line detail row inside the expanded title section.
     pub header_summary: Option<egui::WidgetText>,
     pub header_summary_action: Option<&'a mut bool>,
+    /// An icon button at the right end of the detail row, under the status
+    /// action: its glyph, tooltip, and whether it was clicked.
+    pub header_summary_icon: Option<(&'a str, &'a str, &'a mut bool)>,
+    /// The width of a panel that sits beside the window in the viewer's
+    /// (the build window's settings), 0 for none. Outside the viewer's
+    /// nothing is beside a window: its window there is that much wider,
+    /// and the panel is drawn in that room (`side_room_outside`), in the
+    /// window's own pass; over the window's right end where the system
+    /// gives no room.
+    pub side_outside: f32,
     /// A short muted text right after the title (a count of what the
     /// window holds).
     pub title_note: Option<String>,
@@ -589,13 +798,18 @@ pub struct Floater<'a> {
     /// A state at the right end of the title bar, before its buttons: a
     /// dot of its colour and its text in muted.
     pub title_state: Option<(Color32, String)>,
+    /// A switch at the right end of the title bar, before its buttons, with
+    /// its label (the AO window's AO on / off).
+    pub title_switch: Option<(&'a str, &'a mut bool)>,
     pub default_pos: egui::Pos2,
     pub default_size: Vec2,
     pub min_size: Vec2,
     pub resizable: bool,
     pub help: Option<&'a str>,
     /// Extra title bar buttons: (Tabler icon, tooltip, set when clicked),
-    /// the first one nearest "Collapse".
+    /// the first one nearest "Collapse". Always shown (only the standard
+    /// buttons can be hidden, `title_buttons`), and in the title bar's
+    /// right-click menu too.
     pub actions: Vec<(&'a str, &'a str, &'a mut bool)>,
     /// No open / close sounds (sound_flags="0", e.g. floater_tools).
     pub silent: bool,
@@ -606,6 +820,9 @@ pub struct Floater<'a> {
     /// Resized in height only: its width is the one it opens with
     /// (Performance's full view, lined up under the system island).
     pub height_only: bool,
+    /// Resized in width only, its height following its content (see
+    /// `width_only`).
+    pub width_only: bool,
     /// Put a toolbar directly beneath the title, without a separator layout row.
     pub compact_header: bool,
     /// Something new waits inside (unread messages): the minimized bar shows
@@ -633,6 +850,14 @@ pub struct Floater<'a> {
     /// No title bar: its close cross in a small box against its right edge
     /// (see `headless`).
     pub headless: bool,
+    /// Its glass tinted as the toolbars' (`Palette::bar`) instead of the
+    /// windows' (the mini AO strip, laid over the world like a bar).
+    pub bar_glass: bool,
+    /// Its body's margins in place of the floater's own (`margin`).
+    pub margin: Option<egui::Margin>,
+    /// A window without a title bar shows no close cross, and Ctrl+W passes
+    /// over it (`without_close`).
+    pub closable: bool,
     cascade: Option<CascadeGroup>,
     partial_outside: bool,
     /// A chat window: it stays in immersive mode (`hide_windows`).
@@ -644,18 +869,23 @@ impl<'a> Floater<'a> {
         Floater {
             id,
             title: title.into(),
+            title_rename: None,
             header_status: Vec::new(),
             header_status_action: None,
             header_summary: None,
             header_summary_action: None,
+            header_summary_icon: None,
+            side_outside: 0.0,
             title_note: None,
             title_note_tooltip: None,
             title_state: None,
+            title_switch: None,
             default_pos: pos,
             default_size: size,
             min_size: Vec2::new(220.0, 120.0),
             resizable: true,
             height_only: false,
+            width_only: false,
             help: None,
             actions: Vec::new(),
             silent: false,
@@ -670,10 +900,20 @@ impl<'a> Floater<'a> {
             aspect: None,
             order: egui::Order::Middle,
             headless: false,
+            bar_glass: false,
+            margin: None,
+            closable: true,
             cascade: None,
             partial_outside: false,
             chat: false,
         }
+    }
+
+    /// Only document editors opt in. A read-only document still reserves its
+    /// name as a non-minimizing double-click target, but cannot rename.
+    pub fn rename_title(mut self, name: impl Into<String>, can_rename: bool) -> Self {
+        self.title_rename = Some((name.into(), can_rename));
+        self
     }
 
     pub fn fixed(mut self) -> Self {
@@ -711,6 +951,12 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// A switch with its label before the title buttons (see `title_switch`).
+    pub fn title_switch(mut self, label: &'a str, on: &'a mut bool) -> Self {
+        self.title_switch = Some((label, on));
+        self
+    }
+
     /// A state before the title buttons (see `title_state`).
     pub fn title_state(mut self, dot: Color32, text: impl Into<String>) -> Self {
         self.title_state = Some((dot, text.into()));
@@ -724,6 +970,29 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// The title bar's right-click menu's view of this window (`at_outside`:
+    /// drawn in its own window outside the viewer's).
+    fn menu_window(&self, minimized: bool, compact: bool, at_outside: bool) -> title_buttons::MenuWindow<'_> {
+        let compact_view = self.compact_minimized.is_some();
+        let collapse = (!at_outside || compact_view).then(|| {
+            let label = match (compact_view, minimized || compact) {
+                (true, true) => aurora_i18n::tr!("common-full-view"),
+                (true, false) => aurora_i18n::tr!("common-compact-view"),
+                (false, true) => aurora_i18n::tr!("common-expand"),
+                (false, false) => aurora_i18n::tr!("common-collapse"),
+            };
+            (minimize_title_icon(compact_view, minimized || compact), label)
+        });
+        title_buttons::MenuWindow {
+            id: self.id,
+            collapse,
+            outside: (at_outside || self.goes_outside()).then_some(at_outside),
+            actions: self.actions.iter().map(|(icon, tip, _)| (*icon, *tip)).collect(),
+            help: self.help,
+            closable: self.closable,
+        }
+    }
+
     pub fn silent(mut self) -> Self {
         self.silent = true;
         self
@@ -735,6 +1004,78 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// The user may send this window to a window of the system, outside
+    /// the viewer's, and bring it back (outside.rs): its title bar has the
+    /// button for it, and dragging its title bar beyond the viewer's edge
+    /// tears it off when `Settings::windows_tear_off` is on. Not in
+    /// Firestorm. Every window may, but those
+    /// of `STAYS_INSIDE` and one whose sizing the window outside does not
+    /// follow (`show_outside`): a height the user sets at a held width. A
+    /// window drawn over an overlay of the viewer's (`order`) is a window
+    /// of its own outside, over nothing.
+    fn goes_outside(&self) -> bool {
+        !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
+    }
+
+    /// Save the floater's position before egui moves it. A press on the
+    /// previous pass's visible title hit target is required for tear-off.
+    fn title_drag_origin(ctx: &egui::Context, window: egui::Id) -> Option<egui::Pos2> {
+        let (down, press) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten(),
+            )
+        });
+        if !down {
+            return None;
+        }
+        let press_id = window.with("tearoff_title_press");
+        if let Some(press) = press {
+            let in_title = [
+                "title_double_click",
+                "title_double_click_before_rename",
+                "title_double_click_after_rename",
+            ]
+            .into_iter()
+            .any(|part| {
+                ctx.read_response(window.with(part))
+                    .is_some_and(|r| r.interact_rect.contains(press))
+            });
+            let origin = if in_title {
+                ctx.memory(|memory| memory.area_rect(window)).map(|rect| rect.min)
+            } else {
+                None
+            };
+            ctx.data_mut(|d| d.insert_temp(press_id, origin));
+        }
+        ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(press_id)).flatten()
+    }
+
+    /// Whether the floater's armed move drag crossed the viewer viewport edge.
+    fn dragged_outside_viewport(
+        can_go_outside: bool,
+        dragged: Option<egui::Id>,
+        window: egui::Id,
+        pointer: Option<egui::Pos2>,
+        viewport: egui::Rect,
+    ) -> bool {
+        can_go_outside && dragged == Some(window.with("move")) && pointer.is_some_and(|position| !viewport.contains(position))
+    }
+
+    /// Position a newly detached window so the held pointer is over it and
+    /// the native window can continue the operating-system move drag.
+    fn tearoff_position(min: egui::Pos2, size: Vec2, pointer: egui::Pos2) -> egui::Pos2 {
+        let offset = |delta: f32, span: f32| {
+            let inset = (span * 0.05).clamp(0.0, 8.0);
+            delta.clamp(inset, (span - inset).max(inset))
+        };
+        pointer
+            - Vec2::new(
+                offset(pointer.x - min.x, size.x),
+                offset(pointer.y - min.y, size.y.min(super::layout::TITLE_BAR_H)),
+            )
+    }
+
     pub fn framed_header(mut self, icon: &'a str) -> Self {
         self.framed_header = Some(icon);
         self
@@ -743,6 +1084,16 @@ impl<'a> Floater<'a> {
     pub fn auto_height(mut self) -> Self {
         self.auto_height = true;
         self.resizable = false;
+        self
+    }
+
+    /// As tall as its content, with no scroll bar while the room holds it,
+    /// and resized in width by its left and right edges (the Aurora build
+    /// tools' Create window: its shape grid wraps to the width chosen).
+    pub fn width_only(mut self) -> Self {
+        self.auto_height = true;
+        self.resizable = true;
+        self.width_only = true;
         self
     }
 
@@ -791,6 +1142,33 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// The toolbars' glass (`bar_glass`).
+    pub fn bar_glass(mut self) -> Self {
+        self.bar_glass = true;
+        self
+    }
+
+    /// Its body's margins, in place of the floater's own: a small window
+    /// without a title bar laid out to the pixel (the Classic style's small
+    /// camera window).
+    pub fn margin(mut self, margin: egui::Margin) -> Self {
+        self.margin = Some(margin);
+        self
+    }
+
+    /// Without a title bar, and without the close cross beside it either:
+    /// the window closes by what opened it (its toolbar button, its menu
+    /// entry), as the Legacy Viewer's small camera window
+    /// (floater_fs_camera_small.xml, `can_close="false"`). Ctrl+W passes
+    /// over it to the window behind, and Ctrl+Shift+W still closes it
+    /// (LLFloaterView::getFrontmostClosableFloater skips a floater that is
+    /// not closeable; closeAllChildren does not).
+    pub fn without_close(mut self) -> Self {
+        self.headless = true;
+        self.closable = false;
+        self
+    }
+
     /// Mark the minimized bar while `waiting` (unread messages inside).
     pub fn attention(mut self, waiting: bool) -> Self {
         self.attention = waiting;
@@ -806,9 +1184,18 @@ impl<'a> Floater<'a> {
 
     /// Show the floater; `open` is cleared by the close button.
     pub fn show<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        super::layout::set_partial_outside(ctx, egui::Id::unique(self.id), self.partial_outside);
+        let window_id = egui::Id::unique(self.id);
+        super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
-        if window_hidden(ctx, egui::Id::unique(self.id), *open, role) {
+        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role);
+        // A window outside the viewer's stays up while the interface is
+        // hidden (mouselook, immersive mode, "Hide the interface"): it
+        // covers nothing of the world. It is still counted with the hidden
+        // ones (`window_hidden`, above): brought back inside meanwhile, it
+        // is hidden with them and comes back with the interface.
+        let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
+        if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,
             // as it does the windows it toggles itself
             if close_asked(ctx, self.id) {
@@ -824,23 +1211,40 @@ impl<'a> Floater<'a> {
             return None;
         }
         if !*open {
+            crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
             return None;
         }
+        if outside {
+            if !super::layout::reset_pending(ctx, window_id) {
+                return self.show_outside(ctx, p, open, body);
+            }
+            // "Reset window positions and sizes": back inside the viewer's,
+            // where it takes its default place and size below
+            crate::outside::want(ctx, window_id, false);
+            ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
+        }
         let min_id = egui::Id::unique((self.id, "minimized"));
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
-        let reset = super::layout::take_reset(ctx, egui::Id::unique(self.id));
+        let reset = super::layout::take_reset(ctx, window_id);
+        let return_pos = ctx.data_mut(|d| {
+            let id = window_id.with(TEAROFF_RETURN_POS);
+            let pos = d.get_persisted::<egui::Pos2>(id)?;
+            d.remove::<egui::Pos2>(id);
+            (!reset).then_some(pos)
+        });
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
                 d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
             });
-            if self.cascade.is_some() {
-                // it opens again as the first of its group
-                cascade::forget(ctx, egui::Id::unique(self.id));
+            if let Some(group) = self.cascade {
+                // it opens again as the first of its group, at its default
+                // place and size, not the rect its group remembers
+                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
             }
         }
         // persisted with the UI layout (ui_layout.ron)
@@ -851,22 +1255,45 @@ impl<'a> Floater<'a> {
         if !self.silent {
             super::sound_cues::floater_shown(ctx, egui::Id::unique(self.id));
         }
-        let opacity = super::surface_opacity::window(ctx, self.id, self.chat);
+        // (one dressed as a bar fades as the bars do, not as a window)
+        let opacity = if self.bar_glass {
+            super::surface_opacity::bars()
+        } else {
+            super::surface_opacity::window(ctx, self.id, self.chat)
+        };
         let shadow = ctx.global_style().visuals.window_shadow;
+        // (the toolbar islands' glass for one laid over the world like a bar)
+        let glass_palette = if self.bar_glass {
+            Palette {
+                panel: p.bar,
+                panel_alpha: workspace::island_alpha(p),
+                ..*p
+            }
+        } else {
+            *p
+        };
+        let tint = glass_palette.panel;
         let fill = super::surface_opacity::frame_fill(
-            p,
-            Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), p.panel_alpha),
+            &glass_palette,
+            Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), glass_palette.panel_alpha),
             opacity,
         );
+        let border = if self.bar_glass {
+            workspace::island_border(p)
+        } else {
+            border_stroke(p, Stroke::new(FLOATER_STROKE, p.muted_dim.gamma_multiply(0.6)))
+        };
         let frame = egui::Frame::new()
             .fill(fill)
-            .stroke(border_stroke(p, Stroke::new(FLOATER_STROKE, p.muted_dim.gamma_multiply(0.6))))
+            .stroke(border)
             .corner_radius(ctx.global_style().visuals.window_corner_radius)
             .shadow(egui::Shadow {
                 color: shadow.color.gamma_multiply(opacity),
                 ..shadow
             })
-            .inner_margin(if self.framed_header.is_some() {
+            .inner_margin(if let Some(margin) = self.margin {
+                margin
+            } else if self.framed_header.is_some() {
                 egui::Margin::ZERO
             } else if self.headless {
                 egui::Margin {
@@ -891,14 +1318,40 @@ impl<'a> Floater<'a> {
                 FLOATER_MARGIN
             });
         // Ctrl+W closes it as its cross does, when it is the frontmost.
-        // Ctrl+Shift+W closes every window.
+        // Ctrl+Shift+W closes every window, one without a close cross too,
+        // which Ctrl+W passes over (`without_close`).
         let mut close = super::close_key::take(ctx, egui::Id::unique(self.id)) || close_asked(ctx, self.id);
-        super::close_key::shown(ctx, egui::Id::unique(self.id));
+        if self.closable {
+            super::close_key::shown(ctx, egui::Id::unique(self.id));
+        } else {
+            super::close_key::shown_extra(ctx, egui::Id::unique(self.id));
+        }
         // the toolbar button, a menu entry or a shortcut asked to expand it
         let expand_asked = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(EXPAND)));
+        // asked to the front from the body of a window outside, whose
+        // `move_to_top` orders that window's own layers (`bring_floater_front`)
+        if ctx
+            .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(FRONT)))
+            .unwrap_or(false)
+        {
+            ctx.move_to_top(egui::LayerId::new(self.order, egui::Id::unique(self.id)));
+        }
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
+        let mut go_outside = false;
+        let mut drag_outside = None;
+        let mut reset_one = false;
         let mut out = None;
-        let window_id = egui::Id::unique(self.id);
+        // a drag past the edge tears off only when the user asked for it
+        // (Preferences): otherwise the window slides off the screen, as a
+        // Firestorm floater does
+        let tearoff_origin = if self.goes_outside() && !self.headless && super::layout::window_tear_off(ctx) {
+            Self::title_drag_origin(ctx, window_id)
+        } else {
+            None
+        };
+        let title_field_id = window_id.with("title_rename_field");
+        let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
+        let mut title_finished: Option<bool> = None;
         let expanded_id = window_id.with("expanded_size");
         let restore_id = window_id.with("restore_size");
         let expanded = ctx.data_mut(|d| d.get_persisted::<Vec2>(expanded_id)).unwrap_or(self.default_size);
@@ -916,11 +1369,21 @@ impl<'a> Floater<'a> {
         }
         let opening = self
             .cascade
-            .and_then(|group| cascade::prepare(ctx, window_id, group, egui::Rect::from_min_size(self.default_pos, expanded), work));
+            .and_then(|group| {
+                cascade::prepare(
+                    ctx,
+                    window_id,
+                    group,
+                    egui::Rect::from_min_size(self.default_pos, expanded),
+                    work,
+                    self.min_size,
+                )
+            })
+            .filter(|_| return_pos.is_none());
         // A window as tall as its content (fixed, or of automatic height)
         // whose content is taller than the room scrolls it, from the frame
         // after the one that showed it too tall, and for as long as it is.
-        let content_sized = !self.resizable && !minimized;
+        let content_sized = (!self.resizable || self.width_only) && !minimized;
         let scroll_id = window_id.with("body_scrolls");
         let scrolls = content_sized && ctx.data(|d| d.get_temp::<bool>(scroll_id)).unwrap_or(false);
         let mut still_too_tall = false;
@@ -930,8 +1393,10 @@ impl<'a> Floater<'a> {
         // are (LLFloaterView::adjustToFitScreen).
         let shrink = egui::AreaState::load(ctx, window_id)
             .and_then(|s| s.size)
-            .filter(|s| resizable && resize_drag.is_none() && (s.x > work.width() + 0.5 || s.y > work.height() + 0.5))
+            .filter(|s| resizable && !self.width_only && resize_drag.is_none() && (s.x > work.width() + 0.5 || s.y > work.height() + 0.5))
             .map(|s| s.min(work.size()));
+        // a window is never the bars' (`bar_scale`), whatever they paint on it
+        crate::ui::bar_scale::window_layer(ctx, egui::LayerId::new(self.order, window_id));
         // Our handles clamp both geometry and position at the minimum, while
         // Window retains its normal movement and persisted layout.
         let mut w = egui::Window::new(&self.title)
@@ -951,11 +1416,19 @@ impl<'a> Floater<'a> {
         // reports of 2026-11-17 and 2026-11-21). It gets at least the room
         // egui gives a window it opens, which changes nothing until a squeeze.
         if self.auto_height && !minimized {
-            w = w
-                .auto_sized()
-                .min_width(self.default_size.x)
-                .max_width(self.default_size.x)
-                .min_height(work.height());
+            // `width_only`: the width the user left it at, or the one it is
+            // restored to
+            let width = if !self.width_only {
+                self.default_size.x
+            } else if restore {
+                expanded.x
+            } else {
+                egui::AreaState::load(ctx, window_id)
+                    .and_then(|s| s.size)
+                    .map_or(self.default_size.x, |size| size.x)
+            }
+            .clamp(self.min_size.x, work.width());
+            w = w.auto_sized().min_width(width).max_width(width).min_height(work.height());
         } else if self.resizable && !minimized {
             w = w.default_size(self.default_size).min_size(self.min_size);
         } else if !minimized {
@@ -976,7 +1449,9 @@ impl<'a> Floater<'a> {
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
         } else if let Some(size) = opening.as_ref().and_then(|o| o.size).filter(|_| !self.auto_height) {
-            w = w.fixed_size(size);
+            // a stacked window made smaller to keep its step
+            // (`cascade::Group::keeps_step`) stops at its least size
+            w = w.fixed_size(size.max(self.min_size));
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
         } else if let Some(size) = shrink {
@@ -992,7 +1467,7 @@ impl<'a> Floater<'a> {
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
         let slot = super::layout::slot(ctx, window_id);
-        if opening.is_some() {
+        if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
         }
         let mut asked = opening.as_ref().map(|o| o.pos).or(slot.pos);
@@ -1014,8 +1489,19 @@ impl<'a> Floater<'a> {
                 None => rect,
             }
         });
-        let size = egui::AreaState::load(ctx, window_id)
-            .and_then(|s| s.size)
+        // A reset window is kept in reach with the size it takes this frame,
+        // not the one it had: egui constrains with the last frame's size, and
+        // a window left larger than its default was pushed off its default
+        // place by that excess, a second reset needed to bring it there.
+        let reset_size = reset.then(|| {
+            if restore && !self.auto_height {
+                expanded.min(work.size())
+            } else {
+                self.default_size
+            }
+        });
+        let size = reset_size
+            .or_else(|| egui::AreaState::load(ctx, window_id).and_then(|s| s.size))
             .unwrap_or(self.default_size);
         let edges = super::layout::edges_for(ctx, window_id);
         // While an edge is dragged the drag keeps the window in its bounds
@@ -1024,29 +1510,45 @@ impl<'a> Floater<'a> {
         // quick drag of the left or top edge pushed the whole window back
         // by what that size exceeded, its opposite edge moving for a frame
         // (the human's report of 2026-10-16).
-        w = if resized.is_some() {
+        w = if resized.is_some() || reset_size.is_some() {
             w.constrain(false)
         } else {
-            w.constrain_to(slot.limits.unwrap_or_else(|| super::layout::reach(room, size, edges)))
+            // over the islands at the bottom from where it stood last frame
+            // (`layout::reach_over_islands`)
+            let at = egui::AreaState::load(ctx, window_id).map(|s| s.left_top_pos());
+            w.constrain_to(slot.limits.unwrap_or_else(|| match at {
+                Some(at) => {
+                    super::layout::reach_over_islands(room, egui::Rect::from_min_size(at, size), edges, &super::layout::islands(ctx))
+                }
+                None => super::layout::reach(room, size, edges),
+            }))
         };
-        if let Some(pos) = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS))) {
+        let placed_pos = ctx
+            .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
+            .or(return_pos);
+        if let Some(pos) = placed_pos {
             asked = Some(pos);
             if self.cascade.is_some() {
                 cascade::placed(ctx, window_id);
             }
         }
         if let Some(rect) = resized {
-            w = w.fixed_size(rect.size());
+            w = if self.width_only {
+                w.min_width(rect.width()).max_width(rect.width())
+            } else {
+                w.fixed_size(rect.size())
+            };
             asked = Some(rect.min);
         }
         // Whatever places the window, its title bar stays in reach: egui
         // lets a window larger than its limits slide out of them by what it
         // has in excess, title first.
-        if let Some(pos) = title_in_reach(ctx, window_id, room, asked, resized.map(|r| r.size())) {
+        if let Some(pos) = title_in_reach(ctx, window_id, room, asked, resized.map(|r| r.size()).or(reset_size)) {
             w = w.current_pos(pos);
         }
         // `steady_size`: once shown, the body in the window's exact rect
-        let held = self.steady_size && resizable && egui::AreaState::load(ctx, window_id).is_some_and(|s| s.size.is_some());
+        let held =
+            self.steady_size && resizable && !self.width_only && egui::AreaState::load(ctx, window_id).is_some_and(|s| s.size.is_some());
         let mut glass_slot = None;
         let response = w.show(ctx, |outer| {
             glass_slot = Some((outer.painter().clone(), outer.painter().add(egui::Shape::Noop)));
@@ -1064,7 +1566,7 @@ impl<'a> Floater<'a> {
             // Reserve the requested content area as a resizable Window would:
             // height-filling scroll areas otherwise shave a few pixels off
             // each restoration even though Resize remembered the right size.
-            if resizable || (restore && !self.auto_height) {
+            if resizable && !self.width_only || (restore && !self.auto_height) {
                 ui.set_min_size(ui.available_size());
             }
             if self.headless {
@@ -1078,11 +1580,15 @@ impl<'a> Floater<'a> {
             // title bar
             let mut buttons_left = f32::INFINITY;
             let mut note_rect = None;
+            let mut title_name_rect = None;
             let mut primary_title_rect = None;
             let framed_header = self.framed_header;
             if framed_header.is_some() {
                 ui.spacing_mut().item_spacing.y = 0.0;
             }
+            let goes_outside = self.goes_outside();
+            // (its title for Preferences' list of windows)
+            title_buttons::saw(self.id, &self.title);
             let mut header_content = |ui: &mut egui::Ui| {
                 if framed_header.is_some() {
                     ui.spacing_mut().interact_size.y = 20.0;
@@ -1096,10 +1602,23 @@ impl<'a> Floater<'a> {
                     let truncate = self.resizable || (minimized && !compact) || self.auto_height;
                     if !truncate {
                         glyph(ui, workspace::window_icon(self.id), p.violet_light, 18.0);
-                        ui.label(title.clone());
+                        title_name_rect = Some(floater_title_name(
+                            ui,
+                            title.clone(),
+                            &self.title,
+                            false,
+                            &mut title_draft,
+                            &mut title_finished,
+                            title_field_id,
+                        ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        // the close cross and the window's own buttons
+                        // always; the standard ones as chosen (Preferences ›
+                        // Layout, the bar's right-click menu)
+                        let kind = title_buttons::window_kind(self.id);
+                        let shows = |key: &str| title_buttons::shown_in(kind, key);
                         if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
                             close = true;
                         }
@@ -1113,8 +1632,27 @@ impl<'a> Floater<'a> {
                             (false, true) => aurora_i18n::tr!("common-expand"),
                             (false, false) => aurora_i18n::tr!("common-collapse"),
                         };
-                        if title_button(ui, p, icon).on_hover_text(tip).clicked() {
-                            toggle_min = true;
+                        // collapse and expand each with its own choice
+                        if shows(if minimized {
+                            title_buttons::EXPAND
+                        } else {
+                            title_buttons::COLLAPSE
+                        }) {
+                            let response = title_button(ui, p, icon).on_hover_text(tip);
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_minimize", self.id)), response.rect));
+                            if response.clicked() {
+                                toggle_min = true;
+                            }
+                        }
+                        if goes_outside
+                            && shows(title_buttons::OUTSIDE)
+                            && title_button(ui, p, OUTSIDE_ICON)
+                                .on_hover_text(aurora_i18n::tr!("common-window-outside"))
+                                .clicked()
+                        {
+                            go_outside = true;
                         }
                         for (icon, tip, clicked) in &mut self.actions {
                             let response = title_button(ui, p, icon).on_hover_text(*tip);
@@ -1125,8 +1663,35 @@ impl<'a> Floater<'a> {
                                 **clicked = true;
                             }
                         }
-                        if let Some(h) = self.help {
-                            title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                        // The minimized bar leaves help and reset out, so
+                        // the name keeps room (#4756): LLFloater::
+                        // updateTitleButtons (indra/llui/llfloater.cpp)
+                        // hides help on a minimized floater. A compact
+                        // view is no bar and keeps them.
+                        let bar = minimized && !compact;
+                        if let Some(h) = self.help.filter(|_| !bar && shows(title_buttons::HELP)) {
+                            let response = title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_help", self.id)), response.rect));
+                            let _ = response;
+                        }
+                        // the window alone back to its default place and
+                        // size (#4756): the last button from close, out of
+                        // a quick click's way
+                        if !bar && shows(title_buttons::RESET) {
+                            let response = title_button(ui, p, RESET_ICON).on_hover_text(aurora_i18n::tr!("common-window-reset"));
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_reset", self.id)), response.rect));
+                            if response.clicked() {
+                                reset_one = true;
+                            }
+                        }
+                        if let Some((label, on)) = &mut self.title_switch {
+                            ui.add_space(4.0);
+                            switch(ui, p, on).on_hover_text(*label);
+                            ui.label(RichText::new(*label).size(12.0).color(p.ink));
                         }
                         if let Some((dot, text)) = &self.title_state {
                             ui.add_space(4.0);
@@ -1150,7 +1715,15 @@ impl<'a> Floater<'a> {
                                         );
                                     }
                                 }
-                                ui.add(egui::Label::new(title).truncate());
+                                title_name_rect = Some(floater_title_name(
+                                    ui,
+                                    title,
+                                    &self.title,
+                                    true,
+                                    &mut title_draft,
+                                    &mut title_finished,
+                                    title_field_id,
+                                ));
                                 if let Some(note) = &self.title_note {
                                     let response = ui.add(egui::Label::new(RichText::new(note).size(12.0).color(p.muted)).truncate());
                                     note_rect = Some(response.rect);
@@ -1160,55 +1733,17 @@ impl<'a> Floater<'a> {
                     });
                 });
                 primary_title_rect = Some(title_row.response.rect);
-                if (!minimized || compact) && (!self.header_status.is_empty() || self.header_status_action.is_some()) {
-                    let status = |ui: &mut egui::Ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(7.0, 2.0);
-                            for (name, label, color) in &self.header_status {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                    glyph(ui, name, *color, 11.0);
-                                    ui.label(RichText::new(label).size(11.0).color(*color));
-                                });
-                            }
-                        });
-                    };
-                    if let Some((icon, label, tip, clicked)) = &mut self.header_status_action {
-                        ui.horizontal(|ui| {
-                            let width = (ui.available_width() - 65.0).max(1.0);
-                            ui.allocate_ui_with_layout(Vec2::new(width, 18.0), egui::Layout::top_down(egui::Align::Min), status);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .add(egui::Label::new(RichText::new(*label).size(12.0).color(p.violet_light)).sense(Sense::click()))
-                                    .on_hover_text(*tip)
-                                    .clicked()
-                                {
-                                    **clicked = true;
-                                }
-                                glyph(ui, icon, p.violet_light, 13.0);
-                            });
-                        });
-                    } else {
-                        status(ui);
-                    }
-                }
-                if (!minimized || compact)
-                    && let Some(summary) = &self.header_summary
-                {
-                    let full_text = summary.text().to_owned();
-                    let sense = if self.header_summary_action.is_some() {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    };
-                    if ui
-                        .add(egui::Label::new(summary.clone()).truncate().sense(sense))
-                        .on_hover_text(full_text)
-                        .clicked()
-                        && let Some(clicked) = &mut self.header_summary_action
-                    {
-                        **clicked = true;
-                    }
+                if !minimized || compact {
+                    header_rows(
+                        ui,
+                        p,
+                        &self.header_status,
+                        &mut self.header_status_action,
+                        self.header_summary.as_ref(),
+                        &mut self.header_summary_action,
+                        &mut self.header_summary_icon,
+                        None,
+                    );
                 }
                 title_row
             };
@@ -1233,6 +1768,9 @@ impl<'a> Floater<'a> {
             } else {
                 header_content(ui).response
             };
+            // The header layout closure is no longer used; release its
+            // mutable borrow of the inline name editor before hit-testing.
+            drop(header_content);
             // Secondary header controls own their clicks; only the title row
             // is the window's double-click target.
             let mut title_rect = primary_title_rect.unwrap_or(header.rect);
@@ -1242,17 +1780,74 @@ impl<'a> Floater<'a> {
             title_rect.max.x = buttons_left;
             // Keep the title buttons outside the double-click target; Window
             // still owns dragging the bar, including when it is minimized.
-            let title_response = ui.interact(title_rect, window_id.with("title_double_click"), Sense::click());
-            if title_response.double_clicked() {
-                toggle_min = true;
-            }
-            // The double-click target owns title-bar hover. Keep its interaction
-            // and restrict the note's tooltip to the note's own rectangle.
-            if let Some(rect) = note_rect
-                && let Some(tooltip) = &self.title_note_tooltip
-                && ui.input(|input| input.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
-            {
-                title_response.with_new_rect(rect).on_hover_text(tooltip);
+            // While renaming, do not place the title-bar's invisible click
+            // surface over the TextEdit: it steals caret-placement clicks.
+            // Both remaining bar segments keep double-click minimize/restore.
+            if let Some(field_rect) = title_name_rect.filter(|_| title_draft.is_some()) {
+                let before = egui::Rect::from_min_max(
+                    title_rect.min,
+                    egui::pos2(field_rect.left().clamp(title_rect.left(), title_rect.right()), title_rect.bottom()),
+                );
+                let after = egui::Rect::from_min_max(
+                    egui::pos2(field_rect.right().clamp(title_rect.left(), title_rect.right()), title_rect.top()),
+                    title_rect.max,
+                );
+                for (part, rect) in [
+                    ("title_double_click_before_rename", before),
+                    ("title_double_click_after_rename", after),
+                ] {
+                    if rect.width() > 1.0 && ui.interact(rect, window_id.with(part), Sense::click()).double_clicked() {
+                        toggle_min = true;
+                    }
+                }
+            } else {
+                let title_response = ui.interact(title_rect, window_id.with("title_double_click"), Sense::click());
+                // its right-click menu: every action, a hidden button's
+                // included, and the choice of the buttons
+                let mut pick = None;
+                crate::ui::menu::context_menu(&title_response, p, |ui| {
+                    pick = title_buttons::menu(ui, p, &self.menu_window(minimized, compact, false));
+                });
+                match pick {
+                    Some(title_buttons::Pick::Collapse) => toggle_min = true,
+                    Some(title_buttons::Pick::Outside) => go_outside = true,
+                    Some(title_buttons::Pick::Action(i)) => {
+                        if let Some((_, _, clicked)) = self.actions.get_mut(i) {
+                            **clicked = true;
+                        }
+                    }
+                    Some(title_buttons::Pick::Reset) => reset_one = true,
+                    Some(title_buttons::Pick::Close) => close = true,
+                    Some(title_buttons::Pick::Inside) | None => {}
+                }
+                if title_response.double_clicked() {
+                    let on_name = title_response
+                        .interact_pointer_pos()
+                        .is_some_and(|pos| title_name_rect.is_some_and(|rect: egui::Rect| rect.contains(pos)));
+                    if on_name && self.title_rename.is_some() {
+                        // A minimized document restores on double-click,
+                        // whether or not the item has Modify permission.
+                        if minimized || self.title_rename.as_ref().is_some_and(|(_, allowed)| !*allowed) {
+                            toggle_min = true;
+                        } else if title_draft.is_none()
+                            && let Some((name, true)) = &self.title_rename
+                        {
+                            title_draft = Some(FloaterTitleDraft {
+                                text: name.clone(),
+                                focus: true,
+                            });
+                            ctx.request_repaint();
+                        }
+                    } else {
+                        toggle_min = true;
+                    }
+                }
+                if let Some(rect) = note_rect
+                    && let Some(tooltip) = &self.title_note_tooltip
+                    && ui.input(|input| input.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
+                {
+                    title_response.with_new_rect(rect).on_hover_text(tooltip);
+                }
             }
             if compact {
                 divider(ui, p);
@@ -1292,6 +1887,16 @@ impl<'a> Floater<'a> {
         });
         if let Some(response) = response {
             window_click_tolerance(&response.response);
+            let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
+            let can_tear_off = tearoff_origin.is_some() && slot.limits.is_none();
+            // a drag that keeps the window inside keeps the cursor inside too
+            if !can_tear_off && ctx.dragged_id() == Some(window_id.with("move")) {
+                super::layout::window_dragged(ctx);
+            }
+            // A snapped group moves inside the viewer as a block.
+            if Self::dragged_outside_viewport(can_tear_off, ctx.dragged_id(), window_id, pointer, viewport) {
+                drag_outside = pointer.zip(tearoff_origin);
+            }
             if content_sized {
                 let too_tall = if scrolls {
                     still_too_tall
@@ -1301,7 +1906,7 @@ impl<'a> Floater<'a> {
                 ctx.data_mut(|d| d.insert_temp(scroll_id, too_tall));
             }
             slot.shown(ctx, response.response.rect, minimized);
-            if self.headless && headless_close(ctx, p, window_id, &response.response, fill, opacity, self.order) {
+            if self.headless && self.closable && headless_close(ctx, p, window_id, &response.response, fill, opacity, self.order) {
                 close = true;
             }
             if self.cascade.is_some() {
@@ -1314,7 +1919,7 @@ impl<'a> Floater<'a> {
                     &painter.with_clip_rect(response.response.rect),
                     slot,
                     response.response.rect,
-                    p,
+                    &glass_palette,
                     radius,
                     opacity,
                 );
@@ -1334,12 +1939,31 @@ impl<'a> Floater<'a> {
                 attention_mark(&painter, p, response.response.rect, radius, wash);
             }
             if let (Some(drag), Some(requested)) = (resize_drag, resized) {
-                drag.finish(ctx, window_id, requested, response.response.rect);
+                // `width_only`: its content reflows to the width asked, a
+                // frame late at most, so a frame wider than asked is no
+                // minimum to keep (it stopped the window from narrowing)
+                let actual = if self.width_only {
+                    egui::Rect::from_min_size(
+                        response.response.rect.min,
+                        egui::vec2(requested.width(), response.response.rect.height()),
+                    )
+                } else {
+                    response.response.rect
+                };
+                drag.finish(ctx, window_id, requested, actual);
             }
             if resizable {
-                resize::handles_of(ctx, p, &response.response, self.height_only);
+                let axes = if self.height_only {
+                    resize::Axes::Height
+                } else if self.width_only {
+                    resize::Axes::Width
+                } else {
+                    resize::Axes::Both
+                };
+                resize::handles_of(ctx, p, &response.response, axes);
             }
         }
+        title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
         if close {
             *open = false;
             // LLFloater::closeFloater: "Always unminimize before trying to
@@ -1348,6 +1972,21 @@ impl<'a> Floater<'a> {
             if self.cascade.is_some() {
                 cascade::hidden(ctx, window_id);
             }
+        } else if go_outside || drag_outside.is_some() {
+            // (it comes back expanded, where and as large as it was; a
+            // compact view stays the view it has, outside too)
+            if self.compact_minimized.is_none() {
+                unminimize_quietly(ctx, self.id);
+            }
+            crate::outside::want(ctx, window_id, true);
+            if let Some((pointer, origin)) = drag_outside {
+                ctx.data_mut(|d| d.insert_persisted(window_id.with(TEAROFF_RETURN_POS), origin));
+                crate::outside::start_drag(ctx, window_id, pointer);
+            }
+        } else if reset_one {
+            // taken at the next frame (`layout::take_reset`), as after
+            // Preferences' "Reset windows…"
+            reset_window(ctx, self.id);
         } else if toggle_min {
             ctx.data_mut(|d| d.insert_persisted(min_id, !minimized));
             if self.cascade.is_some() {
@@ -1363,6 +2002,772 @@ impl<'a> Floater<'a> {
         }
         out
     }
+
+    /// The window in a window of the system, outside the viewer's
+    /// (outside.rs): the same body on the palette's solid panel, under one
+    /// row of the title bar's buttons. The system's title bar names it,
+    /// moves it and closes it; the first button brings it back inside.
+    fn show_outside<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+        let window_id = egui::Id::unique(self.id);
+        if !self.silent {
+            super::sound_cues::floater_shown(ctx, window_id);
+        }
+        // Ctrl+Shift+W closes it with the windows inside. Ctrl+W in the
+        // viewer's window goes to the front window there, never to this
+        // one; pressed in this one, it closes it (`pressed_outside`, below)
+        let close_key = super::close_key::take(ctx, window_id);
+        super::close_key::shown_extra(ctx, window_id);
+        if close_key || close_asked(ctx, self.id) {
+            crate::outside::clear_start_drag(ctx, window_id);
+            *open = false;
+            return None;
+        }
+        // (no longer at its place among the windows inside)
+        if self.cascade.is_some() {
+            cascade::hidden(ctx, window_id);
+        }
+        let asked_id = window_id.with("outside content size");
+        if !crate::outside::native(ctx, window_id) {
+            // (a new window outside: no size was asked of it yet)
+            ctx.data_mut(|d| {
+                d.remove::<(Vec2, f32)>(asked_id);
+                d.remove::<SideRoom>(window_id.with(SIDE_ROOM));
+                d.remove::<egui::Rect>(window_id.with(SIDE_RECT));
+            });
+            // asked at this pass, opened before the next: as large as it
+            // was outside last, or as it is inside
+            let inside = egui::AreaState::load(ctx, window_id);
+            let size = ctx
+                .data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)))
+                .or_else(|| inside.and_then(|s| s.size))
+                .unwrap_or(self.default_size);
+            let mut min = inside.map_or(self.default_pos, |s| s.left_top_pos());
+            let tearoff = crate::outside::take_start_drag(ctx, window_id);
+            if let Some(pointer) = tearoff {
+                let pointer = ctx
+                    .input(|input| input.pointer.primary_down().then(|| input.pointer.interact_pos()).flatten())
+                    .unwrap_or(pointer);
+                min = Self::tearoff_position(min, size, pointer);
+            }
+            crate::outside::ask(
+                ctx,
+                crate::outside::Ask {
+                    window: window_id,
+                    title: self.title.clone(),
+                    tearoff,
+                    rect: egui::Rect::from_min_size(min, size),
+                    min_size: self.min_size,
+                    content_sized: !self.resizable,
+                },
+            );
+            return None;
+        }
+        crate::outside::seen(ctx, window_id);
+        // An expand asked for (`expand_floater`: its toolbar button, a tab
+        // that shows in its full form) is taken here as inside: the compact
+        // view gives way to the full one, and nothing is left pending
+        // (`floater_expand_pending`).
+        if ctx.data_mut(|d| d.remove_temp::<bool>(window_id.with(EXPAND))).unwrap_or(false) && floater_minimized(ctx, self.id) {
+            ctx.data_mut(|d| d.insert_persisted(egui::Id::unique((self.id, "minimized")), false));
+        }
+        // its own window is in front of the viewer's layers: an ask to the
+        // front among them (`to_front`) is not kept for its return inside
+        ctx.data_mut(|d| d.remove_temp::<bool>(window_id.with(FRONT)));
+        let flush = self.flush_body;
+        let framed = self.framed_header.is_some();
+        // as tall as its content (fixed, or of automatic height), and for a
+        // fixed one as wide when the content is wider than its width
+        let content_sized = !self.resizable;
+        // its compact view (`compact_minimized`), which its body draws from
+        // the same state as inside, as wide as inside
+        let compact = self.compact_minimized.filter(|_| floater_minimized(ctx, self.id));
+        let (width, auto_height) = (compact.unwrap_or(self.default_size.x), self.auto_height);
+        let mut toggle_compact = false;
+        let mut content = None;
+        // a picture of a kept shape (`keep_aspect`): its ratio, and once
+        // drawn the height of the window's head and the window's width
+        let ratio = self.aspect.map(|(ratio, _)| ratio);
+        let mut shape = None;
+        let mut body = Some(body);
+        let mut back = false;
+        let mut reset_one = false;
+        // the click area of the right-click menu (`title_buttons::menu`)
+        let mut title_bg: Option<egui::Response> = None;
+        let mut outside_pick: Option<title_buttons::Pick> = None;
+        // (its title for Preferences' list of windows)
+        title_buttons::saw(self.id, &self.title);
+        // a document's name, renamed by a double click on it as in the
+        // title inside: the title of this window is the system's
+        let title_field_id = window_id.with("title_rename_field");
+        let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
+        let mut title_finished: Option<bool> = None;
+        let builder = egui::ViewportBuilder::default().with_title(self.title.clone());
+        let out = ctx.show_viewport_immediate(crate::outside::viewport(window_id), builder, |ui, _| {
+            super::close_key::pressed_outside(ui.ctx(), window_id);
+            // the window's own width, and the room at its right for what
+            // sits beside it inside (`side_outside`)
+            let whole = ui.max_rect();
+            let wanted = if self.side_outside > 0.0 {
+                self.side_outside + 2.0 * SIDE_GAP
+            } else {
+                0.0
+            };
+            let was = ui.ctx().data(|d| d.get_temp::<SideRoom>(window_id.with(SIDE_ROOM)));
+            // (the viewer's clock: a window outside has its own input)
+            let now = ui.ctx().input_for(egui::ViewportId::ROOT, |i| i.time);
+            let (side, ask) = side_room(was, whole.width(), wanted, self.min_size.x, ui.ctx().zoom_factor(), now);
+            if let Some(width) = ask {
+                crate::outside::resize(ui.ctx(), window_id, Vec2::new(width, whole.height()), content_sized);
+            }
+            let own = side.map_or(whole.width(), |side| side.own.min(whole.width()));
+            let room = side.and_then(|side| side_rect(whole, side));
+            ui.ctx().data_mut(|d| {
+                d.remove::<SideRoom>(window_id.with(SIDE_ROOM));
+                d.remove::<egui::Rect>(window_id.with(SIDE_RECT));
+                if let Some(side) = side {
+                    d.insert_temp(window_id.with(SIDE_ROOM), side);
+                }
+                if let Some(room) = room {
+                    d.insert_temp(window_id.with(SIDE_RECT), room);
+                }
+            });
+            let size = Vec2::new(own, whole.height());
+            ui.ctx().data_mut(|d| d.insert_persisted(window_id.with(OUTSIDE_SIZE), size));
+            // what follows the pointer during a drag, as the viewer's pass
+            // draws it in its own window (`App::inventory_drag_input`)
+            super::inventory::drag::badge(ui.ctx(), p);
+            super::places::drag::ghost(ui.ctx(), p);
+            crate::outside::carry::hint(ui.ctx(), p);
+            let margin = if framed {
+                egui::Margin::ZERO
+            } else if flush {
+                egui::Margin {
+                    left: 0,
+                    right: 0,
+                    top: 5,
+                    bottom: 0,
+                }
+            } else {
+                FLOATER_MARGIN
+            };
+            // (the window keeps its own width, at the left of the room: the
+            // same region narrowed, not one inside it, whose scroll places
+            // and focus would be other ones while the room is there)
+            if own < whole.width() {
+                ui.set_max_width(own);
+                ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_size(whole.min, size)));
+            }
+            egui::Frame::new()
+                .inner_margin(margin)
+                .show(ui, |ui| {
+                    if !content_sized {
+                        ui.set_min_size(ui.available_size());
+                    }
+                    // An inspector's header (`framed_header`) has a row of
+                    // states under its title inside. Outside the title is
+                    // the system's: its buttons end the row of the states,
+                    // where a row of their own is a dark band that holds
+                    // nothing else.
+                    let on_states_row = framed
+                        && (!self.header_status.is_empty() || self.header_status_action.is_some())
+                        && self.title_state.is_none()
+                        && self.title_rename.is_none()
+                        && self.title_note.is_none();
+                    // (from the right, in a row laid out that way)
+                    let kind = title_buttons::window_kind(self.id);
+                    let shows = |key: &str| title_buttons::shown_in(kind, key);
+                    let mut buttons = |ui: &mut egui::Ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if shows(title_buttons::INSIDE)
+                            && title_button(ui, p, INSIDE_ICON)
+                                .on_hover_text(aurora_i18n::tr!("common-window-inside"))
+                                .clicked()
+                        {
+                            back = true;
+                        }
+                        if self.compact_minimized.is_some()
+                            && shows(if compact.is_some() {
+                                title_buttons::EXPAND
+                            } else {
+                                title_buttons::COLLAPSE
+                            })
+                        {
+                            let tip = if compact.is_some() {
+                                aurora_i18n::tr!("common-full-view")
+                            } else {
+                                aurora_i18n::tr!("common-compact-view")
+                            };
+                            if title_button(ui, p, minimize_title_icon(true, compact.is_some()))
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                toggle_compact = true;
+                            }
+                        }
+                        for (icon, tip, clicked) in &mut self.actions {
+                            if title_button(ui, p, icon).on_hover_text(*tip).clicked() {
+                                **clicked = true;
+                            }
+                        }
+                        if let Some(h) = self.help.filter(|_| shows(title_buttons::HELP)) {
+                            title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                        }
+                        // as inside (#4756): back inside the viewer's
+                        // window, at its default place and size
+                        if shows(title_buttons::RESET)
+                            && title_button(ui, p, RESET_ICON)
+                                .on_hover_text(aurora_i18n::tr!("common-window-reset"))
+                                .clicked()
+                        {
+                            reset_one = true;
+                        }
+                        if let Some((label, on)) = &mut self.title_switch {
+                            ui.add_space(4.0);
+                            switch(ui, p, on).on_hover_text(*label);
+                            ui.label(RichText::new(*label).size(12.0).color(p.ink));
+                        }
+                        if let Some((dot, text)) = &self.title_state {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(text).size(12.0).color(p.muted));
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            status_dot(ui, *dot);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                        }
+                        if self.title_rename.is_none() && self.title_note.is_none() {
+                            return;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if let Some((name, allowed)) = &self.title_rename {
+                                let rect = floater_title_name(
+                                    ui,
+                                    RichText::new(name).size(TITLE_SIZE).strong().color(p.ink),
+                                    name,
+                                    true,
+                                    &mut title_draft,
+                                    &mut title_finished,
+                                    title_field_id,
+                                );
+                                if *allowed
+                                    && title_draft.is_none()
+                                    && ui
+                                        .interact(rect, window_id.with("title_double_click"), Sense::click())
+                                        // (the title bar above holds the name too, and is the system's)
+                                        .on_hover_text(aurora_i18n::tr!("common-window-rename-name"))
+                                        .double_clicked()
+                                {
+                                    title_draft = Some(FloaterTitleDraft {
+                                        text: name.clone(),
+                                        focus: true,
+                                    });
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                            if let Some(note) = &self.title_note {
+                                ui.add(egui::Label::new(RichText::new(note).size(12.0).color(p.muted)).truncate());
+                            }
+                        });
+                    };
+                    let mut header = |ui: &mut egui::Ui| {
+                        // under the row of buttons, given first so that they
+                        // keep their clicks: the right-click menu's place
+                        // (the title above is the system's)
+                        let row = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), TITLE_ROW_MIN));
+                        title_bg = Some(ui.interact(row, window_id.with("title_menu"), Sense::click()));
+                        if !on_states_row {
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(if framed { 20.0 } else { TITLE_ROW_MIN });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut buttons);
+                            });
+                        }
+                        header_rows(
+                            ui,
+                            p,
+                            &self.header_status,
+                            &mut self.header_status_action,
+                            self.header_summary.as_ref(),
+                            &mut self.header_summary_action,
+                            &mut self.header_summary_icon,
+                            on_states_row.then_some(&mut buttons as &mut dyn FnMut(&mut egui::Ui)),
+                        );
+                    };
+                    if framed {
+                        // an inspector's dark bar, from edge to edge as inside
+                        let bar = egui::Frame::new()
+                            .fill(p.bar)
+                            .inner_margin(egui::Margin {
+                                left: 12,
+                                right: 12,
+                                top: 10,
+                                bottom: 10,
+                            })
+                            .show(ui, header)
+                            .response;
+                        ui.painter().hline(bar.rect.x_range(), bar.rect.bottom(), divider_stroke(p));
+                    } else if flush {
+                        // the row keeps the margins the body gives up
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, header);
+                        ui.add_space(5.0);
+                    } else {
+                        header(ui);
+                        divider(ui, p);
+                        ui.add_space(UNDER_DIVIDER);
+                    }
+                    // in this window's own pass: its pointer, and the menu
+                    // drawn in it rather than in the viewer's window
+                    if let Some(bg) = &title_bg {
+                        crate::ui::menu::context_menu(bg, p, |ui| {
+                            outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
+                        });
+                    }
+                    if let Some(ratio) = ratio {
+                        // the system sizes the window as the user likes,
+                        // to the whole screen too, and no system holds a
+                        // window to a ratio the same way: the picture
+                        // keeps its shape in the room it has, as in any
+                        // player, where the edges held it inside
+                        let room = ui.available_rect_before_wrap();
+                        shape = Some((room.top(), ui.ctx().content_rect().width()));
+                        ui.allocate_rect(room, Sense::hover());
+                        let picture = egui::Rect::from_center_size(room.center(), letterboxed(room.size(), ratio));
+                        return ui
+                            .scope_builder(egui::UiBuilder::new().max_rect(picture), |ui| body.take().map(|body| body(ui)))
+                            .inner;
+                    }
+                    if !content_sized {
+                        return body.take().map(|body| body(ui));
+                    }
+                    // its window takes the size of what it shows, and it
+                    // scrolls where the screen is too small for that
+                    // (`outside::fitting`), as inside a small viewer
+                    let above = ui.cursor().top();
+                    let shown = sized_body(ui, |ui| body.take().map(|body| body(ui)));
+                    let sides = f32::from(margin.left) + f32::from(margin.right);
+                    content = Some(Vec2::new(
+                        if auto_height {
+                            width
+                        } else {
+                            width.max(shown.content_size.x + sides)
+                        },
+                        above + shown.content_size.y + f32::from(margin.bottom),
+                    ));
+                    shown.inner
+                })
+                .inner
+        });
+        {
+            match outside_pick {
+                Some(title_buttons::Pick::Collapse) => toggle_compact = true,
+                Some(title_buttons::Pick::Inside) => back = true,
+                Some(title_buttons::Pick::Action(i)) => {
+                    if let Some((_, _, clicked)) = self.actions.get_mut(i) {
+                        **clicked = true;
+                    }
+                }
+                Some(title_buttons::Pick::Reset) => reset_one = true,
+                Some(title_buttons::Pick::Close) => close_floater(ctx, self.id),
+                Some(title_buttons::Pick::Outside) | None => {}
+            }
+        }
+        title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
+        if toggle_compact {
+            ctx.data_mut(|d| d.insert_persisted(egui::Id::unique((self.id, "minimized")), compact.is_none()));
+        }
+        if back {
+            crate::outside::want(ctx, window_id, false);
+        }
+        if reset_one {
+            // the next frame brings it inside and takes the reset there
+            // (`show`, `layout::reset_pending`)
+            reset_window(ctx, self.id);
+        }
+        if let (Some(ratio), Some((head, width))) = (ratio, shape) {
+            // the window takes the picture's shape once, at its width,
+            // when the picture changes shape (another video): the user
+            // sizes it freely after that
+            let ratio_id = window_id.with("outside ratio");
+            if ctx.data(|d| d.get_temp::<f32>(ratio_id)) != Some(ratio) {
+                crate::outside::resize(ctx, window_id, Vec2::new(width, head + width / ratio), false);
+                ctx.data_mut(|d| d.insert_temp(ratio_id, ratio));
+            }
+        }
+        if let Some(content) = content {
+            let size = ctx
+                .data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)))
+                .unwrap_or(content);
+            // (asked in points: at another zoom the same points are
+            // another size of the window, to ask again)
+            let zoom = ctx.zoom_factor();
+            let asked = asked_at(ctx.data(|d| d.get_temp::<(Vec2, f32)>(asked_id)), zoom);
+            if follows_content(size, content, asked) {
+                crate::outside::resize(ctx, window_id, content + Vec2::new(side_extra(ctx, window_id), 0.0), true);
+                ctx.data_mut(|d| d.insert_temp(asked_id, (content, zoom)));
+            }
+        }
+        out
+    }
+}
+
+/// The largest size of the ratio `ratio` (width over height) in `room`: a
+/// picture of a kept shape in a window outside of any shape.
+fn letterboxed(room: Vec2, ratio: f32) -> Vec2 {
+    if room.x > room.y * ratio {
+        Vec2::new(room.y * ratio, room.y)
+    } else {
+        Vec2::new(room.x, room.x / ratio)
+    }
+}
+
+/// The size last asked of a window outside, in points, when it was asked
+/// at the zoom `zoom`: at another the same points are another size.
+fn asked_at(asked: Option<(Vec2, f32)>, zoom: f32) -> Option<Vec2> {
+    asked.and_then(|(size, at)| (at == zoom).then_some(size))
+}
+
+/// How much taller than its room the content of a window outside may be
+/// before it scrolls, in points.
+const OUTSIDE_SLACK: f32 = 1.0;
+
+/// The body of a window outside sized by its content: it scrolls where the
+/// screen is too small for it, and only there. The system gives a window
+/// whole pixels, a fraction of a point under or over the size asked: a
+/// content that fraction taller than its room does not scroll, since the
+/// scroll bar would take its strip from the content's width, a content
+/// that wraps would be taller for it, and its window would follow it up
+/// and down at every frame.
+fn sized_body<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    // (more room below, what is above staying where it is)
+    ui.expand_to_include_y(ui.max_rect().bottom() + OUTSIDE_SLACK);
+    egui::ScrollArea::vertical()
+        .id_salt("floater_body")
+        .auto_shrink([false, true])
+        .show(ui, body)
+}
+
+/// Whether a window outside of the size `size` is asked to take the size
+/// `content` of what it shows: when they differ, and once per size, since
+/// the system may give less (a small screen) or nothing.
+fn follows_content(size: Vec2, content: Vec2, asked: Option<Vec2>) -> bool {
+    ((size.x - content.x).abs() > 1.0 || (size.y - content.y).abs() > 1.0) && asked != Some(content)
+}
+
+/// The room a window outside keeps at its right (`Floater::side_outside`):
+/// the system's window is that much wider than the window, which keeps a
+/// width of its own. The system sizes its window when it likes, some
+/// frames after it is asked, less than asked (a small screen) or not at
+/// all (a tiled or maximized window): the window's own width is the rest
+/// of the system's only once that one has answered, and where the rest is
+/// too narrow for the window, the window keeps the whole width and the
+/// panel is drawn over its right end, as it is inside a viewer too small
+/// for both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SideRoom {
+    /// The window's own width at this pass.
+    own: f32,
+    /// The window's own width without the room: what the system is asked
+    /// for when the room goes.
+    back: f32,
+    /// The room's width in the size last asked, its gaps included.
+    room: f32,
+    /// The width asked of the system, until it has given it or the wait
+    /// is over.
+    asked: Option<SideAsk>,
+    /// The system's width at the last pass.
+    seen: f32,
+    /// The zoom the widths are in: at another, the same points are
+    /// another size.
+    zoom: f32,
+}
+
+/// A width asked of the system for a window outside and its room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SideAsk {
+    width: f32,
+    /// The system's width when it was asked: while it is still that one,
+    /// the system has not answered.
+    from: f32,
+    since: f64,
+}
+
+impl SideRoom {
+    /// The system has not answered the width asked: the window keeps the
+    /// width it had, and its content does not jump to the width of both
+    /// and back.
+    fn waits(&self) -> bool {
+        self.asked.is_some_and(|ask| (self.seen - ask.from).abs() <= 1.0)
+    }
+}
+
+const SIDE_ROOM: &str = "outside side room";
+const SIDE_RECT: &str = "outside side rect";
+/// The gap between the window and its side panel, and around that one.
+const SIDE_GAP: f32 = 8.0;
+/// How long the system has to answer a width asked, in seconds: past it,
+/// the window makes do with the width it has.
+const SIDE_WAIT: f64 = 0.5;
+
+/// One pass of a window outside that the system shows `native` wide and
+/// that wants `room` at its right (0 for none), `min` being its own least
+/// width: what to keep for the next pass, and the width to ask of the
+/// system, once, when the room or the zoom changes.
+fn side_room(was: Option<SideRoom>, native: f32, room: f32, min: f32, zoom: f32, now: f64) -> (Option<SideRoom>, Option<f32>) {
+    let mut side = match was {
+        Some(side) => side,
+        None if room <= 0.0 => return (None, None),
+        None => SideRoom {
+            own: native,
+            back: native,
+            room: 0.0,
+            asked: None,
+            seen: native,
+            zoom,
+        },
+    };
+    let mut again = false;
+    if side.zoom != zoom {
+        // the same window, counted in other points: the room, as wide in
+        // points as before, is asked again
+        let scale = side.zoom / zoom;
+        side.own *= scale;
+        side.back *= scale;
+        side.seen *= scale;
+        side.asked = side.asked.map(|ask| SideAsk {
+            width: ask.width * scale,
+            from: ask.from * scale,
+            since: ask.since,
+        });
+        side.zoom = zoom;
+        again = side.room > 0.0;
+    }
+    let mut ask = None;
+    if side.room != room || again {
+        side.room = room;
+        let width = if room > 0.0 { side.back.max(min) + room } else { side.back };
+        side.asked = Some(SideAsk {
+            width,
+            from: native,
+            since: now,
+        });
+        ask = Some(width);
+    }
+    let moved = (native - side.seen).abs() > 1.0;
+    side.seen = native;
+    // (a width that changes while one is asked is the system's answer,
+    // in one step or several; otherwise the user's hand on the edge)
+    let answer = side.asked.is_some_and(|ask| now - ask.since <= SIDE_WAIT);
+    if side
+        .asked
+        .is_some_and(|ask| (native - ask.width).abs() <= 1.0 || now - ask.since > SIDE_WAIT)
+    {
+        side.asked = None;
+    }
+    if side.waits() {
+        return (Some(side), ask);
+    }
+    if side.room <= 0.0 {
+        return (None, ask);
+    }
+    side.own = if native - side.room >= min { native - side.room } else { native };
+    if moved && !answer {
+        side.back = side.own;
+    }
+    (Some(side), ask)
+}
+
+/// Where the side panel of a window outside is drawn in `whole`, the
+/// system's window: beside the window where the room is there, over its
+/// right end where it is not. None while the system has not answered.
+fn side_rect(whole: egui::Rect, side: SideRoom) -> Option<egui::Rect> {
+    if side.room <= 0.0 || side.waits() {
+        return None;
+    }
+    let width = (side.room - 2.0 * SIDE_GAP).min(whole.width() - 2.0 * SIDE_GAP);
+    (width > 0.0).then(|| {
+        egui::Rect::from_min_max(
+            egui::pos2(whole.right() - SIDE_GAP - width, whole.top() + SIDE_GAP),
+            egui::pos2(whole.right() - SIDE_GAP, whole.bottom() - SIDE_GAP),
+        )
+    })
+}
+
+/// What the system's window of `window_id` has, or is asked to have,
+/// beside the window's own width: a size asked of the window by its own
+/// measure (`size_floater`, its content's) is asked of the system with it.
+fn side_extra(ctx: &egui::Context, window_id: egui::Id) -> f32 {
+    ctx.data(|d| d.get_temp::<SideRoom>(window_id.with(SIDE_ROOM)))
+        .filter(|side| side.waits() || side.own < side.seen - 0.5)
+        .map_or(0.0, |side| side.room)
+}
+
+/// The room the window `id` has at its right in its window outside
+/// (`Floater::side_outside`), during its own pass there. None in the
+/// viewer's window, where a panel sits beside the window itself, and
+/// until the system has made the room.
+pub(crate) fn side_room_outside(ctx: &egui::Context, id: &str) -> Option<egui::Rect> {
+    let window_id = egui::Id::unique(id);
+    floater_outside(ctx, window_id)
+        .then(|| ctx.data(|d| d.get_temp::<egui::Rect>(window_id.with(SIDE_RECT))))
+        .flatten()
+}
+
+/// The rows under a window's title: its states, with the text action at
+/// their right end, then its one-line summary, with the icon button at its
+/// right end. In the viewer's window and in the window outside alike.
+#[allow(clippy::too_many_arguments)]
+fn header_rows<'a>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    states: &[(&'static str, String, Color32)],
+    action: &mut Option<(&'a str, &'a str, &'a str, &'a mut Option<egui::Rect>)>,
+    summary: Option<&egui::WidgetText>,
+    summary_action: &mut Option<&'a mut bool>,
+    summary_icon: &mut Option<(&'a str, &'a str, &'a mut bool)>,
+    buttons: Option<&mut dyn FnMut(&mut egui::Ui)>,
+) {
+    let act = |ui: &mut egui::Ui, (icon, label, tip, clicked): &mut (&str, &str, &str, &mut Option<egui::Rect>)| {
+        let action = ui
+            .add(egui::Label::new(RichText::new(*label).size(12.0).color(p.violet_light)).sense(Sense::click()))
+            .on_hover_text(*tip);
+        if action.clicked() {
+            **clicked = Some(action.rect);
+        }
+        glyph(ui, icon, p.violet_light, 13.0);
+    };
+    if !states.is_empty() || action.is_some() || buttons.is_some() {
+        let status = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(7.0, 2.0);
+                for (name, label, color) in states {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        glyph(ui, name, *color, 11.0);
+                        ui.label(RichText::new(label).size(11.0).color(*color));
+                    });
+                }
+            });
+        };
+        if let Some(buttons) = buttons {
+            // a window outside the viewer's (`Floater::show_outside`): its
+            // title bar's buttons end the row, then the action, and the
+            // states take the room left
+            const ROW: f32 = 20.0;
+            ui.horizontal(|ui| {
+                ui.set_min_height(ROW);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // (the buttons set their own spacing)
+                    let spacing = ui.spacing().item_spacing;
+                    buttons(ui);
+                    ui.spacing_mut().item_spacing = spacing;
+                    if let Some(action) = action {
+                        ui.add_space(4.0);
+                        act(ui, action);
+                    }
+                    // (as tall as the row: centred in it at a lesser height,
+                    // a line of states taller than asked would grow under it)
+                    let size = Vec2::new(ui.available_width().max(1.0), ROW);
+                    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), status);
+                });
+            });
+        } else if let Some(action) = action {
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 65.0).max(1.0);
+                ui.allocate_ui_with_layout(Vec2::new(width, 18.0), egui::Layout::top_down(egui::Align::Min), status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| act(ui, action));
+            });
+        } else {
+            status(ui);
+        }
+    }
+    if let Some(summary) = summary {
+        let full_text = summary.text().to_owned();
+        let sense = if summary_action.is_some() { Sense::click() } else { Sense::hover() };
+        let mut summary_row = |ui: &mut egui::Ui| {
+            if ui
+                .add(egui::Label::new(summary.clone()).truncate().sense(sense))
+                .on_hover_text(&full_text)
+                .clicked()
+                && let Some(clicked) = summary_action
+            {
+                **clicked = true;
+            }
+        };
+        if let Some((icon, tip, clicked)) = summary_icon {
+            ui.horizontal(|ui| {
+                let size = Vec2::splat(18.0);
+                let width = (ui.available_width() - size.x - ui.spacing().item_spacing.x).max(1.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width, size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    &mut summary_row,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    if response.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.raised);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let glyph_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+                    #[cfg(test)]
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::unique(("header_summary_icon", *icon)), glyph_rect));
+                    if let Some(texture) = crate::ui::icons::global(icon) {
+                        ui.painter().image(
+                            texture.id(),
+                            glyph_rect,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            p.violet_light,
+                        );
+                    }
+                    let response = response.on_hover_text(*tip);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *tip));
+                    if response.clicked() {
+                        **clicked = true;
+                    }
+                });
+            });
+        } else {
+            summary_row(ui);
+        }
+    }
+}
+
+/// The title bar's button that sends a window outside the viewer's, and
+/// the one that brings it back.
+const OUTSIDE_ICON: &str = "app-window-filled";
+const INSIDE_ICON: &str = "picture-in-picture-filled";
+/// The size a window had outside the viewer's, kept with the layout.
+pub(crate) const OUTSIDE_SIZE: &str = "outside_size";
+/// The floater's position before the tear-off, kept until it returns inside.
+const TEAROFF_RETURN_POS: &str = "tearoff_return_pos";
+/// The windows that never leave the viewer's. The Dev Toolbox: its tools
+/// read the world under the pointer of the viewer's window and draw over
+/// it.
+const STAYS_INSIDE: &[&str] = &[super::dev_toolbox::WINDOW];
+
+/// The window `id` is drawn in its window outside the viewer's.
+pub(crate) fn floater_outside(ctx: &egui::Context, window_id: egui::Id) -> bool {
+    crate::outside::wanted(ctx, window_id) && crate::outside::native(ctx, window_id)
+}
+
+/// The size the window `id` was last drawn at, in the viewer's window or
+/// in its own outside.
+pub fn floater_size(ctx: &egui::Context, id: &str) -> Option<Vec2> {
+    let window_id = egui::Id::unique(id);
+    if floater_outside(ctx, window_id) {
+        return ctx.data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)));
+    }
+    egui::AreaState::load(ctx, window_id).and_then(|state| state.size)
+}
+
+/// The size of the floater `id` expanded: while it is minimized, the size
+/// it comes back to (LLFloater::setMinimized keeps the expanded geometry),
+/// not its title bar's.
+pub fn floater_expanded_size(ctx: &egui::Context, id: &str) -> Option<Vec2> {
+    let window_id = egui::Id::unique(id);
+    if !floater_outside(ctx, window_id) && floater_minimized(ctx, id) {
+        return ctx.data_mut(|d| d.get_persisted::<Vec2>(window_id.with("expanded_size")));
+    }
+    floater_size(ctx, id)
 }
 
 /// A window without a title bar, dragged by its whole surface (the
@@ -1502,7 +2907,7 @@ pub fn interface_hidden(ctx: &egui::Context) -> bool {
 /// Called between two frames.
 pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
     let state = HiddenWindows {
-        capture: hide.then(|| ctx.cumulative_frame_nr()),
+        capture: hide.then(|| ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)),
         ids: Default::default(),
         keep,
     };
@@ -1517,7 +2922,7 @@ pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
 
 /// The window `id` (`open` or not, with its `role`) is kept hidden this frame.
 fn window_hidden(ctx: &egui::Context, id: egui::Id, open: bool, role: HideKeep) -> bool {
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
         let Some(mut state) = d.get_temp::<HiddenWindows>(hidden_windows_id()) else {
             return false;
@@ -1624,6 +3029,20 @@ pub fn reset_windows(ctx: &egui::Context) {
     super::perf::forget_monitor_rect(ctx);
 }
 
+/// The reset button of a floater's title bar (#4756): `reset_windows` for
+/// the window `id` alone (`layout::reset_window`). The Performance window
+/// forgets the rect of its full view too.
+pub fn reset_window(ctx: &egui::Context, id: &str) {
+    super::layout::reset_window(ctx, egui::Id::unique(id));
+    if id == super::perf::WINDOW {
+        super::perf::forget_monitor_rect(ctx);
+    }
+}
+
+/// The title bar's reset button (`reset_window`): the icon of Preferences'
+/// "Reset windows…".
+const RESET_ICON: &str = "restore";
+
 /// Split what is left of `ui` between a list and the footer under it (its
 /// buttons, a note): the list gets a child exactly as tall as the room the
 /// footer leaves, and `Footer::show` lays the footer out under it. A list
@@ -1686,6 +3105,11 @@ impl Footer {
 /// Set an expanded window's size once, preserving its independent position.
 pub fn size_floater(ctx: &egui::Context, id: &str, size: Vec2) {
     let window_id = egui::Id::unique(id);
+    if floater_outside(ctx, window_id) {
+        // (its own size: the room its window keeps at its right stays)
+        crate::outside::resize(ctx, window_id, size + Vec2::new(side_extra(ctx, window_id), 0.0), false);
+        return;
+    }
     ctx.data_mut(|d| {
         d.insert_persisted(window_id.with("expanded_size"), size);
         d.insert_temp(window_id.with("restore_size"), true);
@@ -1703,6 +3127,13 @@ pub fn take_floater_resize(ctx: &egui::Context, id: &str) -> Option<Vec2> {
 pub fn minimize_floater(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|d| d.insert_persisted(egui::Id::unique((id, "minimized")), true));
     cascade::minimized(ctx, egui::Id::unique(id), true);
+}
+
+/// Undoes `minimize_floater` at once, for a window without a title bar that
+/// an older layout left minimized (the mini AO strip).
+pub fn unminimize_floater(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.insert_persisted(egui::Id::unique((id, "minimized")), false));
+    cascade::minimized(ctx, egui::Id::unique(id), false);
 }
 
 /// The accent that says something waits behind `rect`: a violet wash of
@@ -1736,6 +3167,10 @@ pub fn floater_above(ctx: &egui::Context, id: &str, other: &str) -> bool {
 /// visible layer that is not the background.
 pub fn floater_is_front(ctx: &egui::Context, id: &str) -> bool {
     let want = egui::Id::unique(id);
+    // in its window outside the viewer's: in front with the system's focus
+    if crate::outside::native(ctx, want) {
+        return crate::outside::in_focus(ctx, want);
+    }
     ctx.memory(|m| {
         m.layer_ids()
             .filter(|layer| layer.order != egui::Order::Background && m.areas().is_visible(layer))
@@ -1747,6 +3182,10 @@ pub fn floater_is_front(ctx: &egui::Context, id: &str) -> bool {
 /// The keyboard is inside the floater `id` (LLFloater::hasFocus).
 pub fn floater_holds_keyboard(ctx: &egui::Context, id: &str) -> bool {
     let want = egui::Id::unique(id);
+    // (the keys of a window outside with the focus are its own)
+    if crate::outside::native(ctx, want) {
+        return crate::outside::in_focus(ctx, want);
+    }
     let Some(focus) = ctx.memory(|m| m.focused()) else {
         return false;
     };
@@ -1756,11 +3195,21 @@ pub fn floater_holds_keyboard(ctx: &egui::Context, id: &str) -> bool {
 /// Bring the floater `id` to the front, expanding it when it is minimized
 /// (LLFloater::setVisibleAndFrontmost).
 pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
-    if floater_minimized(ctx, id) {
+    if crate::outside::native(ctx, egui::Id::unique(id)) {
+        crate::outside::raise(ctx, egui::Id::unique(id));
+    } else if floater_minimized(ctx, id) {
         expand_floater(ctx, id);
     } else {
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+        to_front(ctx, id);
     }
+}
+
+/// The floater `id` inside comes to the front: now, and again when it is
+/// drawn. A button in a window outside the viewer's runs in that window's
+/// pass, where `move_to_top` orders that window's layers, not the viewer's.
+fn to_front(ctx: &egui::Context, id: &str) {
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(FRONT), true));
 }
 
 /// Is the floater `id` reduced to its title bar?
@@ -1773,21 +3222,67 @@ pub fn floater_minimized(ctx: &egui::Context, id: &str) -> bool {
 /// front, as its title button does (LLFloater::openFloater on a minimized
 /// floater: setMinimized(false), setVisibleAndFrontmost).
 pub fn expand_floater(ctx: &egui::Context, id: &str) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(EXPAND), true));
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(id).with(EXPAND), true);
+        d.remove_temp::<bool>(egui::Id::unique(id).with(QUIET));
+    });
+    to_front(ctx, id);
+}
+
+/// Will the floater `id` change its minimized state at its next frame for a
+/// reason other than its title button: an expand asked for
+/// (`expand_floater`) or a "Reset window positions and sizes" not yet
+/// applied to it.
+pub fn floater_expand_pending(ctx: &egui::Context, id: &str) -> bool {
+    floater_expand_asked(ctx, id) || super::layout::reset_pending(ctx, egui::Id::unique(id))
+}
+
+/// A button, link or shortcut asked the floater `id` to expand
+/// (`expand_floater`) and it has not drawn since: not its title button, not
+/// a window reset.
+pub fn floater_expand_asked(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with(EXPAND))).unwrap_or(false)
+}
+
+/// Drops an expand asked for by `expand_floater` that the floater `id` has
+/// not shown yet (a window reset's is left).
+pub fn cancel_expand(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(EXPAND)));
+}
+
+/// The floater `id` is in its window outside the viewer's and not in front
+/// there: another program's window may cover it, which no window inside
+/// the viewer's can be. Its toolbar button, menu entry or shortcut then
+/// brings it in front instead of closing it unseen, and closes it at the
+/// next press: the rule of LLFloaterReg::toggleInstanceOrBringToFront
+/// (indra/llui/llfloaterreg.cpp) for a floater without the focus. Not in
+/// the Legacy Viewer, which has no window outside; a window inside keeps
+/// its toggle.
+fn outside_behind(ctx: &egui::Context, id: &str) -> bool {
+    let window = egui::Id::unique(id);
+    crate::outside::native(ctx, window) && !crate::outside::shows_in_front(ctx, window)
 }
 
 /// The toolbar button, menu entry or shortcut of the floater `id`
 /// (LLFloaterReg::toggleInstance): a floater shown closes, a minimized one
 /// expands, a closed one opens expanded. LLFloater::openFloater and
 /// closeFloater both unminimize, so a window closed while minimized does not
-/// come back as a bar.
+/// come back as a bar. In its window outside and behind, it comes in front
+/// ([`outside_behind`]).
 pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
+    shown_with_keyboard(ctx, id);
+    if *open && outside_behind(ctx, id) {
+        bring_floater_front(ctx, id);
+        return;
+    }
     if *open && floater_minimized(ctx, id) {
         expand_floater(ctx, id);
         return;
     }
     *open = !*open;
+    if !*open {
+        forget_keyboard(ctx, id);
+    }
     unminimize_quietly(ctx, id);
 }
 
@@ -1797,10 +3292,14 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
 /// true asks the caller to open a closed one.
 #[must_use]
 pub fn toggle_floater_closing(ctx: &egui::Context, id: &str, open: bool) -> bool {
-    if open && floater_minimized(ctx, id) {
+    shown_with_keyboard(ctx, id);
+    if open && outside_behind(ctx, id) {
+        bring_floater_front(ctx, id);
+    } else if open && floater_minimized(ctx, id) {
         expand_floater(ctx, id);
     } else if open {
         close_floater(ctx, id);
+        forget_keyboard(ctx, id);
     }
     !open
 }
@@ -1809,13 +3308,36 @@ pub fn toggle_floater_closing(ctx: &egui::Context, id: &str, open: bool) -> bool
 /// runs (its questions, its cleanup): on its next frame drawn, this one or
 /// the next. A request for a window not drawn by then is dropped.
 pub fn close_floater(ctx: &egui::Context, id: &str) {
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(CLOSE), frame));
+}
+
+/// The window `window` (a floater's `egui::Id`) is asked to close, as
+/// [`close_floater`] asks by name: the cross of its window outside the
+/// viewer's.
+pub(crate) fn close_window(ctx: &egui::Context, window: egui::Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(window.with(CLOSE), frame));
+}
+
+/// A close asked of the window `window` still waits when its window is
+/// drawn again: for one whose code does not run for a while
+/// (`outside::keep`), where a request is otherwise dropped after a frame.
+/// True while one waits.
+pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let waits = d.get_temp::<u64>(window.with(CLOSE)).is_some();
+        if waits {
+            d.insert_temp(window.with(CLOSE), frame);
+        }
+        waits
+    })
 }
 
 /// The floater `id` was asked to close ([`close_floater`]), once.
 fn close_asked(ctx: &egui::Context, id: &str) -> bool {
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
         .is_some_and(|at| at + 1 >= frame)
 }
@@ -1823,6 +3345,12 @@ fn close_asked(ctx: &egui::Context, id: &str) -> bool {
 /// Open the floater `id` (LLFloaterReg::showInstance): expanded, whether it
 /// was closed or minimized.
 pub fn open_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
+    shown_with_keyboard(ctx, id);
+    open_expanded(ctx, id, open);
+}
+
+/// [`open_floater`] without a word on the keyboard.
+fn open_expanded(ctx: &egui::Context, id: &str, open: &mut bool) {
     if *open {
         if floater_minimized(ctx, id) {
             expand_floater(ctx, id);
@@ -1832,6 +3360,86 @@ pub fn open_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         *open = true;
         unminimize_quietly(ctx, id);
     }
+}
+
+/// Show the floater `id` from a button or a link, as
+/// LLFloaterReg::showInstance → LLFloater::openFloater does: a closed one
+/// opens, an open one comes to the front, expanded when it is minimized
+/// (setMinimized(false), setVisibleAndFrontmost). Its own code learns that
+/// it was shown ([`take_floater_shown`]): LLFloater::onOpen runs on every
+/// show, the floater open or not.
+pub fn show_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
+    let was_open = *open;
+    open_floater(ctx, id, open);
+    if was_open {
+        bring_floater_front(ctx, id);
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(SHOWN), true));
+}
+
+/// Show the floater `id` for something that must not take the keyboard
+/// (llMapDestination without BEACON_FOCUS_MAP: process_script_teleport_request
+/// sets the floater's auto-focus off before LLFloater::openFloater, whose
+/// setVisibleAndFrontmost then leaves the focus where it is): as
+/// [`show_floater`], but a window outside the viewer's is not raised, the
+/// system giving the focus to the window it raises; it only expands when
+/// minimized. Its own code learns it ([`take_floater_quiet`]) until a show,
+/// open, toggle or expand that is not quiet replaces it.
+pub fn show_floater_quietly(ctx: &egui::Context, id: &str, open: &mut bool) {
+    let was_open = *open;
+    open_expanded(ctx, id, open);
+    // (`open_expanded` has expanded it when minimized)
+    if was_open && !crate::outside::native(ctx, egui::Id::unique(id)) {
+        bring_floater_front(ctx, id);
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(id).with(SHOWN), true);
+        d.insert_temp(egui::Id::unique(id).with(QUIET), true);
+    });
+}
+
+/// The last show of the floater `id` was quiet ([`show_floater_quietly`]):
+/// true once.
+pub fn take_floater_quiet(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(QUIET)))
+        .unwrap_or(false)
+}
+
+/// The last show of the floater `id` was quiet, and it stays known: for an
+/// expand that waits.
+pub fn floater_shown_quietly(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with(QUIET))).unwrap_or(false)
+}
+
+/// A show, open or toggle that may take the keyboard replaces a quiet one,
+/// and its own code learns of it ([`take_floater_keyboard`]).
+fn shown_with_keyboard(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<bool>(egui::Id::unique(id).with(QUIET));
+        d.insert_temp(egui::Id::unique(id).with(KEYBOARD), true);
+    });
+}
+
+/// A toggle that closes the floater gives it no keyboard: a quiet show
+/// after it stays quiet.
+fn forget_keyboard(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(KEYBOARD)));
+}
+
+/// A show, open or toggle of the floater `id` that may take the keyboard
+/// came since the last call, a quiet show after it or not: true once. Its
+/// keyboard is given at once (LLFloater::openFloater, onOpen), and a quiet
+/// show after it takes nothing back.
+pub fn take_floater_keyboard(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(KEYBOARD)))
+        .unwrap_or(false)
+}
+
+/// The floater `id` was shown by [`show_floater`] or
+/// [`show_floater_quietly`] since the last call: true once.
+pub fn take_floater_shown(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(SHOWN)))
+        .unwrap_or(false)
 }
 
 /// Forget that a floater not on screen was minimized: it opens expanded, at
@@ -1851,6 +3459,20 @@ pub(crate) const EXPAND: &str = "expand";
 
 /// Temporary frame of a floater asked to close (`close_floater`).
 const CLOSE: &str = "close";
+
+/// Temporary flag of a floater shown by a button or a link (`show_floater`).
+const SHOWN: &str = "shown";
+
+/// Temporary flag of a floater shown without the keyboard
+/// (`show_floater_quietly`).
+const QUIET: &str = "quiet";
+
+/// Temporary flag of a floater shown, opened or toggled by the user
+/// (`shown_with_keyboard`).
+const KEYBOARD: &str = "keyboard";
+
+/// Temporary flag of a floater asked to the front (`bring_floater_front`).
+const FRONT: &str = "front";
 
 /// Title-bar minimize / expand icon (#3084). Ordinary floaters: minus while
 /// expanded, square while minimized. Compact bodies (Performance) keep the
@@ -1905,6 +3527,41 @@ fn headless_close(
         });
     ctx.set_sublayer(shown.layer_id, area.response.layer_id);
     area.inner
+}
+
+/// A title bar as every window shows it with `choices` (Preferences ›
+/// Layout › Window title bars): an icon, a name and the standard buttons
+/// shown, in the bar's order, drawn as the windows draw them, for show
+/// only.
+pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_buttons::TitleButtons) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(TITLE_ROW_MIN);
+        glyph(ui, "app-window-filled", p.violet_light, 18.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-title-buttons-sample-title"))
+                .size(TITLE_SIZE)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(24.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // from the left: reset, help, outside, collapse, then the cross
+        // (an open window: no expand)
+        for key in [
+            title_buttons::RESET,
+            title_buttons::HELP,
+            title_buttons::OUTSIDE,
+            title_buttons::COLLAPSE,
+        ] {
+            let Some(known) = title_buttons::KNOWN.iter().find(|k| k.key == key) else {
+                continue;
+            };
+            if choices.shown_all(key) {
+                title_button(ui, p, known.icon).on_hover_text((known.label)());
+            }
+        }
+        title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
+    });
 }
 
 fn title_button(ui: &mut egui::Ui, p: &Palette, icon: &str) -> egui::Response {
@@ -2109,24 +3766,7 @@ pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
     resp
 }
 
-/// Compact padding for values adjoining construction controls.
-const READOUT_PADDING: Vec2 = Vec2::new(4.0, 1.0);
 pub const TEXT_BUTTON_HEIGHT: f32 = 18.0;
-
-/// A non-interactive value with the same neutral face as the adjoining buttons.
-pub fn readout_sized(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, size: Vec2) -> egui::Response {
-    let label = label.into();
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = READOUT_PADDING;
-            let face = ui.visuals().widgets.inactive;
-            ui.visuals_mut().widgets.noninteractive = face;
-            ui.add_sized(size, egui::Button::new(label.clone()).sense(egui::Sense::hover()).truncate())
-        })
-        .inner;
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), label.text()));
-    response
-}
 
 /// Check box of the interface, with the contract of `ui.checkbox`: the
 /// response is `changed()` when a click flipped `on`. A flat square with the
@@ -2322,9 +3962,42 @@ pub(crate) fn control_font(ui: &egui::Ui, default_size: f32) -> egui::FontId {
         .unwrap_or_else(|| egui::FontId::proportional(default_size))
 }
 
+/// How far the label of a disabled tab fades from `muted_dim` toward the
+/// panel. An opaque blend, not a lower alpha: a translucent label showed
+/// near white in the viewer's text pass.
+const DISABLED_TAB_LABEL: f32 = 0.55;
+
 /// Flat tab strip. Returns true when the selection changed.
 pub fn tabs(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, labels: &[(&str, bool)]) -> bool {
     tabs_row(ui, p, selected, labels, false, false).0
+}
+
+/// Keep tab labels whole by starting another row when their measured
+/// widths do not fit. Selection still uses the original tab index.
+pub fn wrapping_tabs(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, labels: &[(&str, bool)]) -> bool {
+    let widths = tab_widths(ui, labels, &control_font(ui, 12.0));
+    let available = ui.available_width();
+    let mut changed = false;
+    let mut start = 0;
+    while start < labels.len() {
+        let mut end = start + 1;
+        let mut width = widths[start];
+        while end < labels.len() && width + TAB_GAP + widths[end] <= available {
+            width += TAB_GAP + widths[end];
+            end += 1;
+        }
+        let mut index = if (start..end).contains(selected) {
+            *selected - start
+        } else {
+            usize::MAX
+        };
+        if tabs(ui, p, &mut index, &labels[start..end]) {
+            *selected = start + index;
+            changed = true;
+        }
+        start = end;
+    }
+    changed
 }
 
 /// The flat tab strip, with the rect of each tab (a tab that opens when
@@ -2348,6 +4021,15 @@ pub fn stretched_tabs(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, labe
     tabs_row(ui, p, selected, labels, true, false).0
 }
 
+const TAB_GAP: f32 = 4.0;
+
+fn tab_widths(ui: &egui::Ui, labels: &[(&str, bool)], font: &egui::FontId) -> Vec<f32> {
+    labels
+        .iter()
+        .map(|(label, _)| ui.fonts_mut(|f| f.layout_no_wrap((*label).to_owned(), font.clone(), Color32::PLACEHOLDER).size().x) + 18.0)
+        .collect()
+}
+
 fn tabs_row(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -2359,7 +4041,7 @@ fn tabs_row(
     let mut changed = false;
     let mut rects = Vec::with_capacity(labels.len());
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = TAB_GAP;
         let n = labels.len().max(1) as f32;
         let font = control_font(ui, 12.0);
         let minimum_height = if compact { 22.0 } else { 30.0 };
@@ -2368,10 +4050,7 @@ fn tabs_row(
         } else {
             minimum_height
         };
-        let text_w: Vec<f32> = labels
-            .iter()
-            .map(|(l, _)| ui.fonts_mut(|f| f.layout_no_wrap((*l).to_owned(), font.clone(), Color32::PLACEHOLDER).size().x) + 18.0)
-            .collect();
+        let text_w = tab_widths(ui, labels, &font);
         let gaps = (n - 1.0) * ui.spacing().item_spacing.x;
         let total: f32 = text_w.iter().sum::<f32>() + gaps;
         let compact = ((ui.available_width() - gaps) / (total - gaps)).clamp(0.0, 1.0);
@@ -2394,9 +4073,17 @@ fn tabs_row(
                 };
                 ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, fill);
             }
-            underline(ui, p, &resp, sel, *enabled);
+            // A disabled tab (@showinv's "Outfits", for one) must not pass
+            // for an enabled one: no rule under it, and its label fades into
+            // the surface, well below the muted label of a tab that can be
+            // chosen. A selected one keeps its violet rule, so the current
+            // tab still shows (the Day Cycle tracks during playback), as a
+            // disabled toggled LLButton keeps its selected look.
+            if *enabled || sel {
+                underline(ui, p, &resp, sel, *enabled);
+            }
             let col = if !*enabled {
-                p.muted_dim
+                p.muted_dim.lerp_to_gamma(p.panel, DISABLED_TAB_LABEL)
             } else if sel {
                 p.ink
             } else {
@@ -2409,7 +4096,15 @@ fn tabs_row(
                 font.clone(),
             );
             let left = rect.center().x - galley.size().x / 2.0;
-            paint_row_text(ui.painter(), galley, left, rect.center().y, col);
+            if *enabled {
+                paint_row_text(ui.painter(), galley, left, rect.center().y, col);
+            } else {
+                // The theme's `override_text_color` gives a galley its own
+                // colour, which a fallback colour does not replace: the
+                // faded label is imposed on the shape.
+                let pos = row_text_origin(ui.painter(), &galley, left, rect.center().y);
+                ui.painter().galley_with_override_text_color(pos, galley, col);
+            }
             let resp = resp.on_hover_text(*label);
             if resp.clicked() && !sel {
                 *selected = i;
@@ -3002,6 +4697,78 @@ pub fn action_button_if(
     action_button_keyed(ui, p, icon, label, kind, size, enabled, None)
 }
 
+/// One button of an `index_buttons` row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexState {
+    /// Greyed: nothing to pick there.
+    Disabled,
+    Off,
+    /// Picked for part of what it stands for: a wash of the accent.
+    Mixed,
+    On,
+}
+
+/// A row of numbered buttons 0, 1, 2… sharing `size`, each with its state,
+/// as tight as the row: the flat face of `action_button`, the accent when
+/// on. Returns the index clicked; `tip` gives each one's tooltip.
+pub fn index_buttons(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    size: Vec2,
+    states: &[IndexState],
+    tip: impl Fn(usize) -> String,
+) -> (Option<usize>, Vec<egui::Rect>) {
+    let base = ui.next_auto_id();
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let count = states.len().max(1) as f32;
+    let gap = if row.width() / count >= 12.0 { 2.0 } else { 1.0 };
+    let cell = ((row.width() - gap * (count - 1.0)) / count).max(1.0);
+    let font = control_font(ui, (cell * 1.45).clamp(7.0, 12.5).min(row.height() * 0.7));
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let enabled_ui = ui.is_enabled();
+    let mut clicked = None;
+    let mut rects = Vec::with_capacity(states.len());
+    for (index, state) in states.iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(row.left() + index as f32 * (cell + gap), row.top()),
+            Vec2::new(cell, row.height()),
+        );
+        rects.push(rect);
+        let enabled = enabled_ui && *state != IndexState::Disabled;
+        let resp = ui.interact(
+            rect,
+            base.with(("index-button", index)),
+            if enabled { Sense::click() } else { Sense::hover() },
+        );
+        let hot = enabled && resp.hovered();
+        let (fill, ink) = match state {
+            IndexState::On => (if hot { p.violet_light } else { p.violet }, p.on_accent),
+            IndexState::Mixed => (p.violet.gamma_multiply(if hot { 0.5 } else { 0.32 }), p.ink),
+            IndexState::Off | IndexState::Disabled => (if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised }, p.ink),
+        };
+        let fade = if enabled { 1.0 } else { 0.45 };
+        ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
+        if p.high_contrast && matches!(state, IndexState::Off | IndexState::Disabled) {
+            let edge = if hot { p.ink } else { p.muted_dim };
+            ui.painter()
+                .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);
+        }
+        let label = index.to_string();
+        let galley = ui.painter().layout_no_wrap(label.clone(), font.clone(), ink.gamma_multiply(fade));
+        let origin = row_text_origin(ui.painter(), &galley, rect.center().x - galley.size().x / 2.0, rect.center().y);
+        ui.painter().galley(origin, galley, ink.gamma_multiply(fade));
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let on = *state == IndexState::On;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, &label));
+        if resp.on_hover_text(tip(index)).clicked() {
+            clicked = Some(index);
+        }
+    }
+    (clicked, rects)
+}
+
 /// An inactive action face with a live spinner and readable work status.
 pub fn busy_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     const SPINNER: f32 = 14.0;
@@ -3064,11 +4831,47 @@ pub fn action_button_keyed(
     enabled: bool,
     key: Option<&crate::keybinds::Binding>,
 ) -> egui::Response {
+    action_button_inner(ui, p, icon, label, kind, size, enabled, key, 0.0)
+}
+
+/// `action_button` of a fixed `size` whose right `trailing` points hold a
+/// control of the caller's (an eye): its content is centred in the rest,
+/// and a label too long for it ends with "…", the whole label on hover.
+pub fn action_button_trailing(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    label: &str,
+    kind: ActionKind,
+    size: Vec2,
+    trailing: f32,
+) -> egui::Response {
+    action_button_inner(ui, p, icon, label, kind, size, true, None, trailing)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn action_button_inner(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    label: &str,
+    kind: ActionKind,
+    size: Vec2,
+    enabled: bool,
+    key: Option<&crate::keybinds::Binding>,
+    trailing: f32,
+) -> egui::Response {
     const ICON: f32 = KEYED_ICON;
     const GAP: f32 = KEYED_GAP;
     let enabled = enabled && ui.is_enabled();
     let font = control_font(ui, 12.5);
-    let (lead, text_w, caps_w) = keyed_parts(ui, icon, label, key);
+    let (lead, mut text_w, caps_w) = keyed_parts(ui, icon, label, key);
+    // the room the label has beside the caller's control
+    let room = (trailing > 0.0 && size.x > 0.0).then(|| (size.x - trailing - KEYED_PAD / 2.0 - lead - caps_w).max(0.0));
+    let elided = room.is_some_and(|room| text_w > room);
+    if let Some(room) = room {
+        text_w = text_w.min(room);
+    }
     let icon = if key.is_some() && size.x > 0.0 && lead + text_w + caps_w + 2.0 * GAP > size.x {
         ""
     } else {
@@ -3104,8 +4907,12 @@ pub fn action_button_keyed(
             .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);
     }
     let ink = ink.gamma_multiply(fade);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
-    let left = rect.center().x - content / 2.0;
+    let galley = if elided {
+        elided_galley(ui, RichText::new(label).font(font).color(ink), text_w)
+    } else {
+        ui.painter().layout_no_wrap(label.to_owned(), font, ink)
+    };
+    let left = rect.center().x - trailing / 2.0 - content / 2.0;
     if let Some(texture) = super::icons::global(icon) {
         ui.painter().image(
             texture.id(),
@@ -3126,6 +4933,9 @@ pub fn action_button_keyed(
     }
     if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if elided {
+        resp = resp.on_hover_text(label);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
@@ -3218,6 +5028,16 @@ pub fn action_button_fit(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
         (false, false) => 22.0,
     };
     lead + text + 24.0
+}
+
+/// The message of a dialog, which selects and copies (#5416) where the
+/// theme keeps labels unselectable (`theme.rs`). Only the message: a
+/// selectable label takes the clicks and drags of a row drawn under it, so
+/// the names and values of a dialog's lists stay as they are. A deliberate
+/// difference: Firestorm's alerts (LLToastAlertPanel) do not select their
+/// text, only its notification panels do.
+pub fn dialog_text(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(true))
 }
 
 /// The buttons that end a dialog, against the right edge in the order
@@ -3503,6 +5323,34 @@ pub fn ink_rect(galley: &egui::Galley) -> egui::Rect {
     if ink.is_positive() { ink } else { galley.rect }
 }
 
+/// A dashed outline in `rect`: a place to drop something or a card that
+/// adds one (the profile's Give zone, the photo filters' drop zones).
+pub fn dashed_outline(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let r = rect.shrink(0.75);
+    let path = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    painter.extend(egui::Shape::dashed_line(&path, egui::Stroke::new(1.5, color), 5.0, 4.0));
+}
+
+/// A place number that turns over in `rect` (the contact sets' tiles and
+/// the photo filters' cards while one is held): `before` slides up and
+/// fades as `now` rises in, `turn` going from 0 to 1, eased out with a
+/// touch of overshoot as it lands.
+pub fn turning_number(ui: &egui::Ui, rect: egui::Rect, now: usize, before: Option<usize>, turn: f32, color: Color32) {
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let font = crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), rect.height() * 0.5, color).font_id;
+    let k = turn.clamp(0.0, 1.0);
+    let e = 1.0 - (1.0 - k).powi(3);
+    let travel = rect.height() * 0.6;
+    if let Some(before) = before.filter(|_| k < 1.0) {
+        let g = painter.layout_no_wrap(aurora_i18n::integer(before as i64), font.clone(), color);
+        let at = rect.center() - Vec2::new(0.0, travel * e);
+        paint_ink_centered(&painter, g, at, color.gamma_multiply(1.0 - e));
+    }
+    let g = painter.layout_no_wrap(aurora_i18n::integer(now as i64), font, color);
+    let at = rect.center() + Vec2::new(0.0, travel * (1.0 - e));
+    paint_ink_centered(&painter, g, at, color.gamma_multiply(e.max(0.15)));
+}
+
 /// Paint a galley so that its visible ink (not egui's text row, which
 /// includes ascender / descender room) is centered on `center`: digits in
 /// round badges then sit exactly in the middle.
@@ -3714,9 +5562,13 @@ pub fn rail_tree_row(
         ui.painter().layout_job(job)
     };
     let num = count.map(|n| one_line(&n.to_string(), 11.5, p.muted, 40.0));
-    let num_w = num.as_ref().map_or(0.0, |g| g.size().x + 10.0);
+    // the count's right margin, and a gap so that an elided name stops short of it
+    let num_w = num.as_ref().map_or(0.0, |g| g.size().x + 18.0);
     let ink = if tint == p.violet_light { tint } else { p.ink };
     let g = one_line(label, 13.0, ink, rect.right() - num_w - x - 25.0);
+    if g.elided {
+        resp = resp.on_hover_text(label);
+    }
     paint_row_text(ui.painter(), g, x + 25.0, rect.center().y, ink);
     if let Some(g) = num {
         let w = g.size().x;
@@ -3959,6 +5811,40 @@ pub fn icon_menu(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, content:
 }
 
 #[cfg(test)]
+mod floater_title_rename_tests {
+    use super::{clean_floater_title_name, floater_title_finish};
+
+    #[test]
+    fn title_rename_rejects_blank_pipes_controls_and_limits_name_length() {
+        assert_eq!(clean_floater_title_name("  "), None);
+        assert_eq!(clean_floater_title_name("  Hello|World  "), None);
+        assert_eq!(clean_floater_title_name("Bad\nName"), None);
+        assert_eq!(clean_floater_title_name("  Hello  ").as_deref(), Some("Hello"));
+        assert_eq!(clean_floater_title_name(&"x".repeat(70)).unwrap().len(), 63);
+    }
+
+    #[test]
+    fn title_escape_cancels_only_when_the_field_was_focused() {
+        assert_eq!(floater_title_finish(true, true, false, false), Some(false));
+        assert_eq!(floater_title_finish(true, true, true, true), Some(false));
+        assert_eq!(
+            floater_title_finish(false, true, false, true),
+            Some(false),
+            "Escape cancels even when TextEdit has already surrendered focus"
+        );
+        assert_eq!(floater_title_finish(false, true, false, false), None);
+    }
+
+    #[test]
+    fn title_rename_commits_on_focused_enter_or_lost_focus() {
+        assert_eq!(floater_title_finish(true, false, false, false), None);
+        assert_eq!(floater_title_finish(true, false, true, false), Some(true));
+        assert_eq!(floater_title_finish(false, false, true, false), None);
+        assert_eq!(floater_title_finish(true, false, false, true), Some(true));
+    }
+}
+
+#[cfg(test)]
 mod spin_arrow_tests {
     use super::arrow_hold_repeats;
 
@@ -4044,5 +5930,197 @@ mod segmented_disabled_tests {
             chosen.push((selected, clicks_work));
         }
         assert_eq!(chosen, vec![(0, false), (1, true)]);
+    }
+}
+
+#[cfg(test)]
+mod wrapping_tabs_tests {
+    use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+
+    #[test]
+    fn wrapped_tab_labels_stay_whole_and_clicks_keep_their_index() {
+        let labels = ["Track", "Camera", "Look", "Output", "Filters", "Library"].map(|label| (label, true));
+        let p = crate::theme::Theme::default().palette();
+        for width in [220.0, 340.0] {
+            for font_size in [12.0, 24.0] {
+                let mut frames = Frames::new();
+                let mut selected = 0;
+                let draw = |frames: &mut Frames, events, selected: &mut usize| {
+                    frames.run(events, |ui| {
+                        ui.set_width(width);
+                        ui.style_mut().override_font_id = Some(egui::FontId::proportional(font_size));
+                        wrapping_tabs(ui, &p, selected, &labels);
+                    })
+                };
+                draw(&mut frames, Vec::new(), &mut selected);
+                let texts = draw(&mut frames, Vec::new(), &mut selected);
+                for (label, _) in &labels {
+                    assert!(!painted(&texts, label).cut, "{label} at width {width}, font {font_size}");
+                }
+                let last = painted(&texts, "Library").rect.center();
+                if width == 220.0 || font_size == 24.0 {
+                    assert!(last.y > painted(&texts, "Track").rect.center().y);
+                }
+                draw(&mut frames, vec![egui::Event::PointerMoved(last)], &mut selected);
+                for pressed in [true, false] {
+                    draw(
+                        &mut frames,
+                        vec![egui::Event::PointerButton {
+                            pos: last,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        }],
+                        &mut selected,
+                    );
+                }
+                assert_eq!(selected, 5);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tabs_disabled_tests {
+    use super::*;
+    use crate::ui::widgets::elide_tests::Frames;
+
+    /// The colour a label is painted in: an override on the shape, else the
+    /// colour its galley carries (the theme's `override_text_color`), else
+    /// the fallback of the painter call.
+    fn label_color(shapes: &[egui::Shape], label: &str) -> Color32 {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.override_text_color.unwrap_or_else(|| {
+                    let own = t.galley.job.sections[0].format.color;
+                    if own == Color32::PLACEHOLDER { t.fallback_color } else { own }
+                })),
+                _ => None,
+            })
+            .expect("the label is drawn")
+    }
+
+    /// A disabled tab reads as disabled once the theme is applied, as in the
+    /// viewer (its global `override_text_color` once made every label the
+    /// same): its label is opaque, darker than the palette's dim colour and
+    /// than an enabled tab's.
+    #[test]
+    fn a_disabled_tab_label_is_darker_than_an_enabled_one() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut selected = 2usize;
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            shapes = frames.shapes(Vec::new(), |ui| {
+                tabs(ui, &p, &mut selected, &[("Aaaa", true), ("Bbbb", false), ("Cccc", true)]);
+            });
+        }
+        let light = |c: Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+        let enabled = label_color(&shapes, "Aaaa");
+        let disabled = label_color(&shapes, "Bbbb");
+        assert_eq!(disabled.a(), 255, "an opaque label: {disabled:?}");
+        assert!(light(disabled) < light(p.muted_dim), "the disabled label fades: {disabled:?}");
+        assert!(
+            light(disabled) < light(enabled),
+            "darker than an enabled tab: {disabled:?} / {enabled:?}"
+        );
+    }
+
+    /// Where a label's letters are, on screen.
+    fn label_rect(shapes: &[egui::Shape], label: &str) -> egui::Rect {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+            .expect("the label is drawn")
+    }
+
+    /// The rules under the tabs (the 1 or 2 px bars of `underline`) below
+    /// the label `label`, with their colour.
+    fn rules_under(shapes: &[egui::Shape], label: &str) -> Vec<Color32> {
+        let text = label_rect(shapes, label);
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.rect.height() <= 2.0
+                        && r.rect.min.y >= text.max.y
+                        && r.rect.min.x <= text.center().x
+                        && r.rect.max.x >= text.center().x =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A disabled tab has no rule, unless it is the selected one: that one
+    /// keeps its violet rule, so the current tab still shows when every tab
+    /// is disabled (the Day Cycle tracks during playback), as a disabled
+    /// toggled LLButton keeps its selected look (`mImageDisabledSelected`,
+    /// indra/llui/llbutton.cpp).
+    #[test]
+    fn a_disabled_tab_has_no_rule_unless_it_is_selected() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let labels = [("Aaaa", true), ("Bbbb", false), ("Cccc", true)];
+        for (selected, disabled_rules) in [(0usize, vec![]), (1, vec![p.violet])] {
+            let mut frames = Frames::new();
+            theme.apply(&frames.ctx, 1.0);
+            let mut sel = selected;
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                shapes = frames.shapes(Vec::new(), |ui| {
+                    tabs(ui, &p, &mut sel, &labels);
+                });
+            }
+            assert_eq!(rules_under(&shapes, "Bbbb"), disabled_rules, "selected {selected}");
+            assert_eq!(rules_under(&shapes, "Cccc").len(), 1, "an enabled tab keeps its rule");
+        }
+    }
+
+    /// A click on a disabled tab changes nothing; the same click on an
+    /// enabled one selects it.
+    #[test]
+    fn a_disabled_tab_refuses_a_click() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let labels = [("Aaaa", true), ("Bbbb", false), ("Cccc", true)];
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut sel = 0usize;
+        let shapes = frames.shapes(Vec::new(), |ui| {
+            tabs(ui, &p, &mut sel, &labels);
+        });
+        let click = |frames: &mut Frames, sel: &mut usize, label: &str| {
+            let pos = label_rect(&shapes, label).center();
+            let mut changed = false;
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                frames.shapes(events, |ui| {
+                    changed |= tabs(ui, &p, sel, &labels);
+                });
+            }
+            changed
+        };
+        assert!(!click(&mut frames, &mut sel, "Bbbb"), "the disabled tab refuses the click");
+        assert_eq!(sel, 0);
+        assert!(click(&mut frames, &mut sel, "Cccc"), "an enabled tab takes it");
+        assert_eq!(sel, 2);
     }
 }

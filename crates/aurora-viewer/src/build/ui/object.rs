@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelobject.cpp, newview/llpanelobject.h,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object tab (LLPanelObject, indra/newview/llpanelobject.cpp, Firestorm,
 //! originally LGPL 2.1): lock / physical / temporary / phantom, position,
 //! size and rotation with copy / paste actions, the prim shape (22
@@ -936,7 +948,9 @@ pub fn show_shape(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
             }
         });
     });
-    shape_column(ui, p, tool, world, idx, &volume, chosen_type, editable && single, flexible, env);
+    ui.push_id(key, |ui| {
+        shape_column(ui, p, tool, world, idx, &volume, chosen_type, editable && single, flexible, env);
+    });
 }
 
 /// Show a dash only on axes whose selected objects have different values.
@@ -1263,7 +1277,9 @@ fn shape_column(
             ));
         });
     }
-    if e.changed && u != ui_now {
+    // During a drag the shape has already been previewed on the prim. On
+    // release it still needs its one ObjectShape even if that preview matches.
+    if e.changed && (e.commit || u != ui_now) {
         let v = volume_from_ui(&u, ui_now.ty, flexible);
         // Sculptie: the sculpt parameter goes on (LLPanelObject::onCommitParametric)
         let was_sculpt = volume.sculpt.is_some();
@@ -1409,6 +1425,7 @@ mod tests {
     #[test]
     fn a_sculpt_map_the_agent_cannot_copy_is_copied_as_the_default_one() {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = uuid::Uuid::from_u128(0x5c00);
         let map = uuid::Uuid::from_u128(0x5c01);
         let sculpt = Some(SculptParams {
             texture: map,

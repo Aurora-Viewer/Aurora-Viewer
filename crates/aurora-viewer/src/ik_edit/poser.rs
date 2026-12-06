@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photo posing over the current shaped Bento rig, independent of simulator motions.
 //! Reference: fsfloaterposer.cpp / fsposeranimator.cpp, local joint frames and consent.
 use super::*;
@@ -83,6 +99,8 @@ pub struct Config {
     pub confirm_overwrite: bool,
     /// Ask before a close that stops the pose and loses its edited joints.
     pub confirm_close: bool,
+    /// Move a position-edited joint directly instead of solving its chain.
+    pub move_joint_only: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -101,18 +119,22 @@ impl Default for Config {
             unlock_pelvis: false,
             confirm_overwrite: false,
             confirm_close: true,
+            move_joint_only: false,
         }
     }
 }
-/// What the poser window asks of the app, which owns the consent state
-/// and the bridge: the subject menu lists the nearby avatars with their
-/// consent action.
+/// What the poser window asks of the app, which owns the consent state,
+/// the bridge and the simulator object-property requests: the subject menu
+/// lists the nearby avatars with their consent action, and asks for the
+/// names of your animesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Ask(Uuid),
     Cancel(Uuid),
     /// The bridge's Repair, offered when its query service is silent or failed.
     RepairBridge,
+    /// Fetch the simulator name for an owned animesh shown in the subject picker.
+    ObjectName(Uuid),
 }
 /// Which side of the paired joints the window edits: the Côté selector. In
 /// `Mirror` the left joint is edited and its counterpart follows (the
@@ -131,6 +153,9 @@ pub(super) struct State {
     settings_loaded: bool,
     subject: Uuid,
     sessions: HashMap<Uuid, data::Session>,
+    subject_names: HashMap<Uuid, String>,
+    subject_name_requested: HashMap<Uuid, Instant>,
+    subject_skip_logged: HashMap<Uuid, Instant>,
     pub(super) transform: usize,
     delta: bool,
     settings_open: bool,
@@ -290,8 +315,8 @@ pub(super) fn inner_bone(name: &str) -> bool {
 pub(super) fn optional_bone(name: &str) -> bool {
     ["Wing", "Tail", "HindLimb"].iter().any(|part| name.contains(part))
 }
-pub(super) const FULL_WINDOW: &str = "poser";
-pub(super) const COMPACT_WINDOW: &str = "poser-compact";
+pub(crate) const FULL_WINDOW: &str = "poser";
+pub(crate) const COMPACT_WINDOW: &str = "poser-compact";
 pub(super) fn window_id(compact: bool) -> &'static str {
     if compact { COMPACT_WINDOW } else { FULL_WINDOW }
 }
@@ -301,6 +326,20 @@ impl State {
     }
 }
 impl Editor {
+    /// Keeps the names the poser asked for (`Request::ObjectName`), and
+    /// refreshes a name it already keeps from any properties of that object
+    /// (a rename in the build window); the properties of every other object
+    /// (hover tips, area search, the build selection) are not the poser's.
+    pub(crate) fn update_poser_subject_names(&mut self, props: &[aurora_net::build::ObjectProps]) {
+        for prop in props.iter().filter(|p| !p.name.trim().is_empty()) {
+            let asked = self.poser.subject_name_requested.remove(&prop.object_id).is_some();
+            if let Some(name) = self.poser.subject_names.get_mut(&prop.object_id) {
+                name.clone_from(&prop.name);
+            } else if asked {
+                self.poser.subject_names.insert(prop.object_id, prop.name.clone());
+            }
+        }
+    }
     pub fn take_poser_focus_request(&mut self) -> Option<(usize, crate::camera::PoserFraming)> {
         self.poser.focus_requested.take()
     }
@@ -586,6 +625,21 @@ impl Editor {
         self.drag = None;
         self.gizmo.cancel();
         self.poser.scale_gizmo.cancel();
+    }
+    /// The IK Edit toolbar button and Build › IK Edit
+    /// (LLFloaterReg::toggleInstance): a minimized window expands, a shown
+    /// one closes, a closed one opens expanded.
+    pub fn toggle_ik(&mut self, ctx: &egui::Context) {
+        let window = self.window_id();
+        if self.open && !self.poser.active && crate::ui::widgets::floater_minimized(ctx, window) {
+            crate::ui::widgets::expand_floater(ctx, window);
+            return;
+        }
+        self.toggle();
+        if self.open {
+            let window = self.window_id();
+            crate::ui::widgets::open_floater(ctx, window, &mut self.open);
+        }
     }
     pub fn open_ik(&mut self) {
         if self.poser.active || !self.open {

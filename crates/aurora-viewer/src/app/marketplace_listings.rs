@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application bridge for the Marketplace listings window: the SLM requests
 //! on the session (never on this thread), their answers, the alerts in the
 //! notifications, and the demo's simulated SLM server.
@@ -49,17 +62,15 @@ impl App {
         let Some(root) = mp::root(&self.world.inventory) else { return };
         let worn = self.worn_items();
         let mut actions = Vec::new();
-        self.listings_ui.open = true;
+        // shown again, a minimized window expands (LLFloaterReg::showInstance)
+        ui::widgets::open_floater(&self.egui_ctx, ui::marketplace_listings::WINDOW, &mut self.listings_ui.open);
         self.listings_ui
             .inventory_command(&self.world.inventory, &worn, root, item, command, &mut actions);
         for action in actions {
             match action {
                 Action::Edit(change) => self.apply_inventory_action(InvAction::Edit(change)),
                 Action::Delete(deletion) => self.submit_inventory_delete(*deletion),
-                Action::Paste { change, cut } => {
-                    self.inventory_ui.consume_clipboard = cut;
-                    self.submit_inventory_change(change);
-                }
+                Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
                 Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceWindow)),
                 Action::OpenExternal(url) => self.on_ctx_action(ui::context::CtxAction::OpenUrlExternal(url)),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
@@ -69,7 +80,7 @@ impl App {
     }
     /// Me › Marketplace listings (LLFloaterMarketplaceListings::onOpen).
     pub(super) fn open_marketplace_listings(&mut self) {
-        if self.listings_ui.open() {
+        if self.listings_ui.open(&self.egui_ctx) {
             self.send(NetCommand::RequestMerchantStatus);
         }
     }
@@ -160,6 +171,7 @@ impl App {
 
     pub(super) fn show_marketplace_listings(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         if !self.listings_ui.open {
+            self.inventory_ui.forget_listings_reveal();
             return;
         }
         let worn = self.worn_items();
@@ -206,10 +218,7 @@ impl App {
                 }
                 Action::Edit(change) => self.submit_inventory_change(change),
                 Action::Delete(deletion) => self.submit_inventory_delete(*deletion),
-                Action::Paste { change, cut } => {
-                    self.inventory_ui.consume_clipboard = cut;
-                    self.submit_inventory_change(change);
-                }
+                Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
                 Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceWindow)),
                 Action::OpenExternal(url) => self.on_ctx_action(ui::context::CtxAction::OpenUrlExternal(url)),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
@@ -235,10 +244,7 @@ impl App {
         );
         for action in actions {
             match action {
-                Action::Paste { change, cut } => {
-                    self.inventory_ui.consume_clipboard = cut;
-                    self.submit_inventory_change(change);
-                }
+                Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
                 _ => {}
             }

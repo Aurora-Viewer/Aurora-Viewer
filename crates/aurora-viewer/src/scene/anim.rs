@@ -1,7 +1,37 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llavatarjoint.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, llcharacter/llheadrotmotion.cpp,
+//   llcharacter/llheadrotmotion.h, llcharacter/llkeyframemotion.cpp,
+//   llcharacter/llkeyframemotion.h, llcharacter/llmotion.cpp,
+//   llcharacter/llmotion.h, llcharacter/llmotioncontroller.cpp,
+//   llcharacter/llmotioncontroller.h, llcharacter/llpose.cpp,
+//   llcharacter/llpose.h, llcommon/llcriticaldamp.cpp, llmath/llmath.h,
+//   llmath/llquaternion.cpp, llmath/xform.h, newview/llcontrolavatar.cpp,
+//   newview/llcontrolavatar.h, newview/llemote.cpp, newview/llemote.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Skeletal animation: rig built from `avatar_skeleton.xml` (base + Bento
 //! bones), animation asset streaming and per-avatar pose evaluation into
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
 
+mod ground_sit;
+pub(crate) use ground_sit::lowest_contact;
 pub(super) mod grounding;
 mod legacy_grounding;
 mod pointing;
@@ -24,10 +54,10 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 /// Palette entries reserved per skeleton instance: its joints, the anchors
 /// of the objects it wears (anchors.rs), the weights of its live morphs
 /// (live_morphs.rs), then the snow on it (avatar_snow.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_SNOW + 1;
+pub const PALETTE_JOINTS: usize = AVATAR_SNOW + super::avatar_snow::ENTRIES;
 
-/// The palette entry holding how much snow is on the avatar (x of its
-/// first column): after the live morphs' weights.
+/// The first palette entry of the snow on the avatar (a block of
+/// `avatar_snow::ENTRIES` matrices): after the live morphs' weights.
 pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
 
 // the shaders find them as these (common.wgsl)
@@ -138,6 +168,18 @@ impl Rig {
 
     pub fn len(&self) -> usize {
         self.parent.len()
+    }
+
+    /// Origin of a native translation key in the rig's local coordinates.
+    /// mPelvis and Avatar Center hang from the omitted mRoot, whose rest
+    /// translation is folded into their joints. Every other key is
+    /// already relative to its joint's parent.
+    pub(crate) fn key_origin(&self, bone: usize) -> Vec3 {
+        if bone == self.pelvis || self.parent[bone].is_none() && self.names.get("Avatar Center") == Some(&bone) {
+            self.local_pos[self.pelvis]
+        } else {
+            Vec3::ZERO
+        }
     }
 
     /// LLVOAvatar::initAttachmentPoints (indra/newview/llvoavatar.cpp,
@@ -543,6 +585,55 @@ impl Motion {
     }
 }
 
+/// LiveMesh's elbow and knee bend (Avatar tab): our avatar's elbows and
+/// knees turned on top of what it plays, or of its rest pose when `hold`,
+/// to check how a rigged mesh in progress deforms. Drawn here only: nothing
+/// is sent, animations and uploads are unchanged. The axes are those of the
+/// mesh importer's test bend (`imports/mesh/preview.rs`). Aurora's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewBend {
+    /// Degrees, 0..=150.
+    pub elbows: f32,
+    /// Degrees, 0..=150.
+    pub knees: f32,
+    /// The rest pose instead of the animations.
+    pub hold: bool,
+}
+
+impl PreviewBend {
+    /// The largest bend the sliders give, degrees.
+    pub const MAX: f32 = 150.0;
+
+    pub fn active(&self) -> bool {
+        self.hold || self.elbows > 0.0 || self.knees > 0.0
+    }
+
+    /// The local rotations bent, or `None` when there is nothing to bend.
+    pub fn apply(&self, rig: &Rig, rotations: &[Quat]) -> Option<Vec<Quat>> {
+        if !self.active() {
+            return None;
+        }
+        let mut out = if self.hold && rig.local_rot.len() == rotations.len() {
+            rig.local_rot.clone()
+        } else {
+            rotations.to_vec()
+        };
+        let elbows = self.elbows.clamp(0.0, Self::MAX).to_radians();
+        let knees = self.knees.clamp(0.0, Self::MAX).to_radians();
+        for (name, turn) in [
+            ("mElbowLeft", Quat::from_rotation_z(-elbows)),
+            ("mElbowRight", Quat::from_rotation_z(elbows)),
+            ("mKneeLeft", Quat::from_rotation_y(knees)),
+            ("mKneeRight", Quat::from_rotation_y(knees)),
+        ] {
+            if let Some(rotation) = rig.names.get(name).and_then(|&joint| out.get_mut(joint)) {
+                *rotation *= turn;
+            }
+        }
+        Some(out)
+    }
+}
+
 /// Motions and held pose of one avatar (or animesh).
 #[derive(Default)]
 pub struct Controller {
@@ -555,6 +646,22 @@ pub struct Controller {
     /// Ownership is the saved option, never the availability of a support hit.
     pub(super) aurora_feet: bool,
     placement: grounding::Placement,
+    /// Ground-sit height limit when its correction is on (ground_sit.rs):
+    /// Dynamic ground sit, or our automatic ground hover.
+    pub(super) sit_height: Option<f32>,
+    /// Dynamic ground sit: the limbs fit the ground, and without
+    /// `sit_server` the body height is drawn here too.
+    pub(super) sit_limbs: bool,
+    /// Our automatic ground hover: the height goes to the simulator.
+    pub(super) sit_server: bool,
+    /// Dynamic ground sit's experimental fits: hands, a raised knee, a
+    /// lying back.
+    pub(super) sit_experimental: bool,
+    /// A ground sit's support frame when Aurora feet are off (`ground` is
+    /// then None): for our automatic ground hover, and for Dynamic ground
+    /// sit, which does not need foot placement.
+    pub(super) sit_frame: Option<grounding::Frame>,
+    sit: ground_sit::SitHeight,
     legacy_rot: Vec<Quat>,
     legacy_held: bool,
     ground_handoff: legacy_grounding::Handoff,
@@ -572,6 +679,10 @@ pub struct Controller {
     /// Animated joint positions as offsets from the rest skeleton, held
     /// like the rotations (a shape change still moves them).
     pos_delta: Vec<Vec3>,
+    /// The joints (and the pelvis) a playing motion set the position of in
+    /// the last evaluation: the others hold what stopped motions left.
+    pos_driven: Vec<bool>,
+    pelvis_driven: bool,
     pelvis_offset: Option<Vec3>,
     /// The same held translations, using whole-track upper bounds for a
     /// stable upright height. Rotations and sampled bobbing never enter it.
@@ -605,6 +716,8 @@ pub struct Controller {
     /// keeps the animation's and only the eyes look, a side glance; ½ a
     /// three-quarter turn. The photo window's "Look intensity" (1 − it).
     pub look_glance: f32,
+    /// LiveMesh's elbow and knee bend, on our avatar only.
+    pub preview_bend: PreviewBend,
     /// `look_over_animations` as last logged, with the head's strongest
     /// animation priority.
     look_over_logged: bool,
@@ -894,6 +1007,19 @@ fn facing(dir: Vec3) -> Option<Quat> {
 }
 
 impl Controller {
+    /// The frame the scene's ground query casts in for this avatar: foot
+    /// placement's, or its ground sit's when foot placement has none (the
+    /// automatic ground hover, Dynamic ground sit without Aurora feet).
+    pub(super) fn support_frame(&self) -> Option<grounding::Frame> {
+        self.ground.or(self.sit_frame)
+    }
+
+    /// The last completed ground-sit solve: its count and the height change
+    /// it asks, for the automatic ground hover.
+    pub(crate) fn ground_sit_solution(&self) -> Option<(u64, f32)> {
+        self.sit.solution()
+    }
+
     /// Dev Toolbox J9: the motions playing, newest first, with their local
     /// time (s) and blend weight.
     pub(crate) fn playing(&self, now: Instant) -> Vec<(Uuid, Arc<BoundAnim>, f64, f32)> {
@@ -978,6 +1104,40 @@ impl Controller {
         self.last_eval = None;
     }
 
+    /// The joint positions held from motions that stopped (a deformer keeps
+    /// the avatar deformed), as offsets from the rest skeleton, and the
+    /// pelvis's: None where a playing motion sets the position now (a sit,
+    /// a walk's bob), which is that motion's and not a held one.
+    pub(crate) fn held_positions(&self) -> (Vec<Option<Vec3>>, Option<Vec3>) {
+        let positions = self
+            .pos_delta
+            .iter()
+            .enumerate()
+            .map(|(j, p)| (!self.pos_driven.get(j).copied().unwrap_or(false)).then_some(*p))
+            .collect();
+        (positions, self.pelvis_offset.filter(|_| !self.pelvis_driven))
+    }
+
+    /// Take another avatar's held joint positions (the AO window's preview
+    /// copy takes ours: our deformers shape it too); the joints `positions`
+    /// leaves None keep their own. A joint one of this controller's motions
+    /// drives gets its own position at the next frame. Nothing is taken
+    /// until both have posed the same skeleton (the poses are indexed by
+    /// joint).
+    pub(crate) fn hold_positions(&mut self, (positions, pelvis): (&[Option<Vec3>], Option<Vec3>)) {
+        if positions.len() != self.pos_delta.len() {
+            return;
+        }
+        for (held, taken) in self.pos_delta.iter_mut().zip(positions) {
+            if let Some(taken) = taken {
+                *held = *taken;
+            }
+        }
+        if pelvis.is_some() {
+            self.pelvis_offset = pelvis;
+        }
+    }
+
     /// Forget the held pose (LLVOAvatar::resetSkeleton): a joint no motion
     /// drives keeps the rotation and position the last motion gave it, which
     /// is how an avatar stays deformed after a pose or a mesh animation
@@ -989,11 +1149,14 @@ impl Controller {
         self.rot.clear();
         self.pos_delta.clear();
         self.tag_pos_delta.clear();
+        self.pos_driven.clear();
+        self.pelvis_driven = false;
         self.pelvis_offset = None;
         self.tag_pelvis_offset = 0.0;
         self.constraint_pelvis = Vec3::ZERO;
         self.last_eval = None;
         self.placement = grounding::Placement::default();
+        self.sit = ground_sit::SitHeight::default();
         self.legacy_rot.clear();
         self.legacy_held = false;
         self.ground_handoff = legacy_grounding::Handoff::default();
@@ -1062,6 +1225,7 @@ impl Controller {
         pr.noise_start = pr.noise_start.map(|t| t + d);
         self.last_eval = self.last_eval.map(|t| t + d);
         self.placement.resume(d);
+        self.sit.resume(d);
         self.ground_handoff.resume(d);
         self.pointing.resume(d);
     }
@@ -1536,6 +1700,11 @@ impl Controller {
             self.pos_delta = vec![Vec3::ZERO; rig.len()];
             self.tag_pos_delta = vec![0.0; rig.len()];
         }
+        if !hold_pose {
+            self.pos_driven.clear();
+            self.pos_driven.resize(rig.len(), false);
+            self.pelvis_driven = false;
+        }
         let rest_pos: &[Vec3] = match base {
             Some(b) => &b.local_pos,
             None => &rig.local_pos,
@@ -1788,9 +1957,14 @@ impl Controller {
                     // the pelvis is animated relative to the avatar root
                     self.pelvis_offset = Some(pos);
                     self.tag_pelvis_offset = top;
+                    self.pelvis_driven = true;
                 } else if let Some(rest) = rest_pos.get(j) {
-                    self.pos_delta[j] = pos - *rest;
-                    self.tag_pos_delta[j] = top - rest.z;
+                    if let Some(driven) = self.pos_driven.get_mut(j) {
+                        *driven = true;
+                    }
+                    let origin = rig.key_origin(j);
+                    self.pos_delta[j] = origin + pos - *rest;
+                    self.tag_pos_delta[j] = origin.z + top - rest.z;
                 }
             }
             if j != rig.pelvis
@@ -1838,18 +2012,6 @@ impl Controller {
         if editing || !self.aurora_feet {
             self.placement = grounding::Placement::default();
         }
-        let frame = self.ground.filter(|frame| {
-            self.aurora_feet
-                && !self.control
-                && !self.ik.edit.active
-                && self.poser.is_none()
-                && self.preview_start.is_none()
-                && (frame.standing_anchor || frame.velocity_z.abs() < 0.5)
-                && !self
-                    .motions
-                    .iter()
-                    .any(|motion| motion.stop.is_none() && grounding::unplanted(motion.id, frame.standing_anchor))
-        });
         let fallback;
         let skeleton = match base {
             Some(base) => base,
@@ -1861,6 +2023,99 @@ impl Controller {
                 &fallback
             }
         };
+        // A ground sit, not the stand drawn over an owned anchor sit.
+        let ground_sit = self.ground.or(self.sit_frame).zip(self.sit_height).filter(|(frame, _)| {
+            !frame.standing_anchor
+                && self
+                    .motions
+                    .iter()
+                    .any(|motion| motion.stop.is_none() && motion.id == crate::ao::State::GroundSit.motion())
+        });
+        let sit = if editing {
+            self.sit = ground_sit::SitHeight::default();
+            None
+        } else {
+            let source = ground_sit.map(|_| rig.world_with(source_rotations, pelvis_offset, &local_pos, &skeleton.scale));
+            let input = ground_sit.zip(source.as_deref()).map(|((frame, max_height), world)| {
+                // Only motions that can move a contact: mesh heads and hands
+                // play short face/hand one-shots all the time, and each would
+                // otherwise restart the solve before it completes.
+                let arms: &[&str] = if self.sit_limbs && self.sit_experimental {
+                    &ground_sit::ARM_JOINTS
+                } else {
+                    &[]
+                };
+                let contact: Vec<usize> = ground_sit::CONTACT_JOINTS
+                    .iter()
+                    .chain(arms)
+                    .filter_map(|name| rig.names.get(*name).copied())
+                    .collect();
+                let mut signature = std::hash::DefaultHasher::new();
+                let mut settled = true;
+                for motion in &self.motions {
+                    if !motion.anim.signature.iter().any(|(joint, _)| contact.contains(joint)) {
+                        continue;
+                    }
+                    if motion.stop.is_none() {
+                        std::hash::Hash::hash(&motion.id, &mut signature);
+                        settled &= motion.weight >= 0.999;
+                    } else {
+                        settled &= motion.weight <= 0.001;
+                    }
+                }
+                ground_sit::Input {
+                    world,
+                    frame,
+                    signature: std::hash::Hasher::finish(&signature),
+                    settled,
+                    feet_available: self.aurora_feet && allowed.iter().all(|allowed| *allowed),
+                    legs_available: allowed,
+                    limbs: self.sit_limbs,
+                    server: self.sit_server,
+                    experimental: self.sit_limbs && self.sit_experimental,
+                    reference_offset: self.pelvis_offset.map_or(Vec3::ZERO, |_| -pelvis_rest),
+                    max_height,
+                }
+            });
+            self.sit.update(rig, skeleton, input, now, &ground)
+        };
+        // A sit standing on its soles (a squat) is foot placement's, like a
+        // stand: its sole offset joins the source pose before placement.
+        let planted_sit = ground_sit.is_some() && sit.is_some_and(|sit| sit.planted);
+        // A rigid sit's floating legs and resting hands, brought to their own
+        // ground (a slope's downhill knee or foot, a hand on the slope), on
+        // top of the animated pose.
+        let fitted_legs;
+        let source_rotations = match sit {
+            Some(sit) if sit.fitted().next().is_some() => {
+                let mut rotations = source_rotations.to_vec();
+                for (joint, swing) in sit.fitted() {
+                    if let Some(rotation) = rotations.get_mut(joint) {
+                        *rotation = (swing * *rotation).normalize();
+                    }
+                }
+                fitted_legs = rotations;
+                fitted_legs.as_slice()
+            }
+            _ => source_rotations,
+        };
+        let (pelvis_offset, sit_pelvis) = match sit {
+            Some(sit) if planted_sit => (pelvis_offset + sit.pelvis, Vec3::ZERO),
+            sit => (pelvis_offset, sit.map_or(Vec3::ZERO, |sit| sit.pelvis)),
+        };
+        let frame = self.ground.filter(|frame| {
+            let standing = frame.standing_anchor || planted_sit;
+            self.aurora_feet
+                && !self.control
+                && !self.ik.edit.active
+                && self.poser.is_none()
+                && self.preview_start.is_none()
+                && (standing || frame.velocity_z.abs() < 0.5)
+                && !self
+                    .motions
+                    .iter()
+                    .any(|motion| motion.stop.is_none() && grounding::unplanted(motion.id, standing))
+        });
         let corrected = self
             .aurora_feet
             .then(|| {
@@ -1910,6 +2165,7 @@ impl Controller {
         let (rotations, pelvis) = transitioned.as_ref().map_or((selected, selected_pelvis), |pose| {
             (pose.rotations.as_slice(), pelvis_offset + pose.pelvis)
         });
+        let pelvis = pelvis + sit_pelvis;
         // Explicit contacts and authored poses take precedence over automatic
         // foot placement; keep all corrections out of the animation blend state.
         if self.ik.edit.active {
@@ -1919,6 +2175,8 @@ impl Controller {
         let (rotations, positions) = edited.as_ref().map_or((rotations, local_pos.as_slice()), |p| {
             (p.rotations.as_slice(), p.positions.as_slice())
         });
+        let bent = self.preview_bend.apply(rig, rotations);
+        let rotations = bent.as_deref().unwrap_or(rotations);
         let world = self.poser.as_ref().map_or_else(
             || rig.world_with(rotations, pelvis, positions, scale),
             |(pose, model)| pose.matrices(rig, *model),
@@ -2198,7 +2456,7 @@ impl AnimStreamer {
                 let path = crate::cache::path(&self.cache_dir, "anim", &id, "anim");
                 let tx = self.tx.clone();
                 let rig = rig.clone();
-                jobs.spawn(move || {
+                jobs.kept().spawn(move || {
                     // (a failed parse counts as a failure: retried later)
                     let a = super::jobs::caught(|| {
                         let a = aurora_assets::anim::parse_animation_with_constraints(&d).ok();
@@ -2300,6 +2558,37 @@ mod tests {
                 assert!(!manager.is_playing(item));
             }
         }
+    }
+
+    #[test]
+    fn avatar_center_keys_use_the_root_even_with_a_pelvis_override() {
+        let mut rig = rig();
+        rig.add_attachment_points(&[("Avatar Center".to_owned(), None, Vec3::ZERO, Quat::IDENTITY)]);
+        let center = rig.names["Avatar Center"];
+        let mut base = SkeletonBase {
+            local_pos: rig.local_pos.clone(),
+            scale: rig.scale.clone(),
+        };
+        base.local_pos[rig.pelvis].z += 0.35;
+        let offset = Vec3::new(0.5, -0.1, 0.22);
+        let mut animation = swing(&rig).anim.clone();
+        animation.joints = vec![aurora_assets::JointMotion {
+            joint_name: "Avatar Center".into(),
+            priority: 4,
+            rot_keys: Vec::new(),
+            pos_keys: vec![aurora_assets::anim::PosKey {
+                time: 0.0,
+                position: offset,
+            }],
+        }];
+        let motion = Arc::new(BoundAnim::bind(animation, &rig));
+        let start = Instant::now();
+        let mut controller = Controller::default();
+        controller.sync(&[signal(Uuid::from_u128(42), 1, start)], start, |_| Some(motion.clone()));
+        let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        controller.evaluate(&rig, start + Duration::from_millis(500), Some(&base), &mut out);
+        let center_world = Mat4::from_cols_array_2d(&out[center]).w_axis.truncate();
+        assert!(center_world.abs_diff_eq(rig.local_pos[rig.pelvis] + offset, 1e-5));
     }
 
     #[test]
@@ -3421,6 +3710,50 @@ mod tests {
     /// "Look intensity": the share of the turn the head takes, the eyes
     /// doing the rest; a glance leaves the head straight on the neck while
     /// the eyes still turn to the target.
+    /// LiveMesh's bend turns the elbows and knees about the importer's test
+    /// bend axes, over the pose played or the rest pose, and nothing else.
+    #[test]
+    fn the_preview_bend_turns_only_the_elbows_and_knees() {
+        let rig = rig();
+        let played: Vec<Quat> = (0..rig.len()).map(|i| Quat::from_rotation_x(i as f32 * 0.01)).collect();
+        assert!(PreviewBend::default().apply(&rig, &played).is_none(), "nothing to bend");
+        let bend = PreviewBend {
+            elbows: 90.0,
+            knees: 40.0,
+            hold: false,
+        };
+        let bent = bend.apply(&rig, &played).expect("bent");
+        let joint = |name: &str| rig.names[name];
+        for (name, turn) in [
+            ("mElbowLeft", Quat::from_rotation_z(-90f32.to_radians())),
+            ("mElbowRight", Quat::from_rotation_z(90f32.to_radians())),
+            ("mKneeLeft", Quat::from_rotation_y(40f32.to_radians())),
+            ("mKneeRight", Quat::from_rotation_y(40f32.to_radians())),
+        ] {
+            assert!(bent[joint(name)].angle_between(played[joint(name)] * turn) < 1e-3, "{name}");
+        }
+        let untouched = ["mElbowLeft", "mElbowRight", "mKneeLeft", "mKneeRight"].map(joint);
+        for (index, (a, b)) in bent.iter().zip(&played).enumerate() {
+            if !untouched.contains(&index) {
+                assert_eq!(a, b, "joint {index} keeps the pose played");
+            }
+        }
+        // held: the rest pose, bent
+        let held = PreviewBend { hold: true, ..bend }.apply(&rig, &played).expect("held");
+        assert_eq!(held[joint("mTorso")], rig.local_rot[joint("mTorso")]);
+        let knee = joint("mKneeLeft");
+        assert!(held[knee].angle_between(rig.local_rot[knee] * Quat::from_rotation_y(40f32.to_radians())) < 1e-3);
+        // the sliders' range
+        let far = PreviewBend {
+            elbows: 400.0,
+            ..Default::default()
+        }
+        .apply(&rig, &played)
+        .expect("bent");
+        let elbow = joint("mElbowRight");
+        assert!(far[elbow].angle_between(played[elbow] * Quat::from_rotation_z(PreviewBend::MAX.to_radians())) < 1e-3);
+    }
+
     #[test]
     fn the_look_glance_leaves_the_turn_to_the_eyes() {
         let rig = rig();
@@ -3491,9 +3824,84 @@ mod tests {
         );
     }
 
+    /// The AO preview's copy takes the joint positions our avatar holds:
+    /// a deformer that stopped long ago shapes the copy too, and a motion of
+    /// the copy's own still sets the joints it drives.
+    #[test]
+    fn held_positions_carry_a_stopped_deformer_to_another_controller() {
+        let rig = rig();
+        let mut deformer = crate::demo::tags::height_animation(&rig);
+        deformer.ease_in = 0.0;
+        deformer.ease_out = 0.0;
+        let deformer = Arc::new(BoundAnim::bind(deformer, &rig));
+        let torso = rig.names["mTorso"];
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let torso_z = |c: &mut Controller, t: Instant, pose: &mut Vec<[[f32; 4]; 4]>| {
+            c.evaluate(&rig, t, None, pose);
+            Mat4::from_cols_array_2d(&pose[torso]).w_axis.z
+        };
+        // ours: the deformer played, then stopped
+        let mut ours = synchronized_controller();
+        let id = Uuid::from_u128(0xDEF0);
+        ours.sync(&[signal(id, 1, epoch)], at(0.0), |_| Some(deformer.clone()));
+        torso_z(&mut ours, at(0.5), &mut pose);
+        ours.sync(&[], at(1.0), |_| None);
+        ours.sync(&[], at(2.0), |_| None);
+        let deformed = torso_z(&mut ours, at(2.0), &mut pose);
+        // the copy, playing nothing of its own: the rest skeleton
+        let mut copy = synchronized_controller();
+        let rest = torso_z(&mut copy, at(2.0), &mut pose);
+        assert!(deformed > rest + 0.7, "our avatar stays deformed");
+        // a pose of another size (not posed yet) is not taken
+        let mut fresh = synchronized_controller();
+        let (held, pelvis) = ours.held_positions();
+        fresh.hold_positions((&held, pelvis));
+        assert!(fresh.held_positions().0.is_empty());
+        copy.hold_positions((&held, pelvis));
+        let shared = torso_z(&mut copy, at(2.1), &mut pose);
+        assert!(
+            (shared - deformed).abs() < 1e-3,
+            "the copy takes the deformation: {shared} vs {deformed}"
+        );
+    }
+
+    /// What a motion still playing on our avatar sets (a sit's lowered hip,
+    /// a walk's bob) is that motion's, not a held pose: the copy keeps its
+    /// own there.
+    #[test]
+    fn held_positions_leave_out_what_a_playing_motion_sets() {
+        let rig = rig();
+        let mut lift = crate::demo::tags::height_animation(&rig);
+        lift.ease_in = 0.0;
+        lift.ease_out = 0.0;
+        lift.looping = true;
+        let lift = Arc::new(BoundAnim::bind(lift, &rig));
+        let torso = rig.names["mTorso"];
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let torso_z = |c: &mut Controller, t: Instant, pose: &mut Vec<[[f32; 4]; 4]>| {
+            c.evaluate(&rig, t, None, pose);
+            Mat4::from_cols_array_2d(&pose[torso]).w_axis.z
+        };
+        let mut ours = synchronized_controller();
+        ours.sync(&[signal(Uuid::from_u128(0x1F7), 1, epoch)], at(0.0), |_| Some(lift.clone()));
+        let lifted = torso_z(&mut ours, at(0.5), &mut pose);
+        let mut copy = synchronized_controller();
+        let rest = torso_z(&mut copy, at(0.5), &mut pose);
+        assert!(lifted > rest + 0.7, "ours plays it");
+        let (held, pelvis) = ours.held_positions();
+        copy.hold_positions((&held, pelvis));
+        let shown = torso_z(&mut copy, at(0.6), &mut pose);
+        assert!((shown - rest).abs() < 1e-3, "the copy keeps its own: {shown} vs {rest}");
+    }
+
     /// A stopped animation leaves its joint positions held (the deformed
     /// avatar of #272); "Reset skeleton" brings the rest skeleton back,
     /// "and animations" also drops the motions still easing out.
+
     #[test]
     fn reset_skeleton_drops_the_pose_a_stopped_animation_left() {
         let rig = rig();

@@ -16,6 +16,8 @@ pub enum Kind {
     Live,
     /// Opens a window (or a short menu of actions).
     Window,
+    /// Does one thing at once (T2 reloads the shaders).
+    Action,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +115,7 @@ const TOOLS: &[Tool] = &[
     t("O10", K::Toggle, "dimensions", G::Objects),
     t("N1", K::Window, "chart-line", G::Network),
     t("N2", K::Copy, "world-filled", G::Network),
+    t("N4", K::Copy, "briefcase-filled", G::Network),
     t("P1", K::Window, "gauge-filled", G::Network),
     t("P2", K::Window, "heart-rate-monitor", G::Network),
     t("P3", K::Toggle, "hourglass-filled", G::Network),
@@ -125,7 +128,10 @@ const TOOLS: &[Tool] = &[
 /// The tools of development builds only (`dev`, `ci`, `debugging`): a
 /// published build neither lists them nor finds them, and drops them from a
 /// saved layout.
-const DEV_TOOLS: &[Tool] = &[t("T1", K::Window, "flask-filled", G::Reports)];
+const DEV_TOOLS: &[Tool] = &[
+    t("T1", K::Window, "flask-filled", G::Reports),
+    t("T2", K::Action, "refresh", G::Rendering),
+];
 
 /// Every tool of this build, in catalogue order.
 pub fn all() -> impl Iterator<Item = &'static Tool> {
@@ -185,6 +191,7 @@ pub fn label(id: &str) -> &'static str {
         "O10" => tr!("dev-toolbox-o10"),
         "N1" => tr!("dev-toolbox-n1"),
         "N2" => tr!("dev-toolbox-n2"),
+        "N4" => tr!("dev-toolbox-n4"),
         "P1" => tr!("dev-toolbox-p1"),
         "P2" => tr!("dev-toolbox-p2"),
         "P3" => tr!("dev-toolbox-p3"),
@@ -193,6 +200,7 @@ pub fn label(id: &str) -> &'static str {
         "P6" => tr!("dev-toolbox-p6"),
         "M1" => tr!("dev-toolbox-m1"),
         "T1" => tr!("dev-toolbox-t1"),
+        "T2" => tr!("dev-toolbox-t2"),
         _ => "?",
     }
 }
@@ -205,6 +213,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Copy => tr!("dev-toolbox-kind-copy"),
         Kind::Live => tr!("dev-toolbox-kind-live"),
         Kind::Window => tr!("dev-toolbox-kind-window"),
+        Kind::Action => tr!("dev-toolbox-kind-action"),
     }
 }
 
@@ -567,8 +576,10 @@ mod tests {
 
     #[test]
     fn development_tools_are_absent_from_a_published_build() {
-        assert!(all_in(true).any(|t| t.id == "T1"));
-        assert!(all_in(false).all(|t| t.id != "T1"));
+        for id in ["T1", "T2"] {
+            assert!(all_in(true).any(|t| t.id == id));
+            assert!(all_in(false).all(|t| t.id != id));
+        }
         assert_eq!(all_in(false).count(), TOOLS.len());
     }
 

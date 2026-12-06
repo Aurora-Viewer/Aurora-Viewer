@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llaisapi.cpp,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::{actions::*, *};
 
 fn fixture() -> Inventory {
@@ -48,6 +62,105 @@ fn an_open_folder_whose_read_failed_waits_before_it_is_asked_again() {
     inv.folders.get_mut(&root).expect("root").state = FetchState::Fetched;
     assert!(!inv.shown_needs_fetch(root, now + SHOWN_RETRY));
     assert!(!inv.shown_needs_fetch(id(999_999), now));
+}
+
+#[test]
+fn shown_folder_retries_keep_the_background_owner_and_the_open_view_pause() {
+    let mut inv = fixture();
+    let root = inv.root;
+    let now = std::time::Instant::now();
+    inv.folders.get_mut(&root).expect("root").state = FetchState::Fetching;
+    inv.failed_at_time(&[root], now);
+    assert_eq!(inv.folders[&root].state, FetchState::Failed);
+    inv.request_shown(root, now + SHOWN_RETRY / 2);
+    assert!(inv.queue.is_empty(), "no retry each frame before the pause");
+    inv.request_shown(root, now + SHOWN_RETRY);
+    inv.request_shown(root, now + SHOWN_RETRY);
+    assert_eq!(inv.queue, [(root, false)], "one read after the pause");
+    assert_eq!(inv.folders[&root].state, FetchState::Fetching);
+    inv.queue.clear();
+
+    inv.failed_at_time(&[root], now);
+    inv.retrying_folders.insert(root);
+    assert!(!inv.shown_needs_fetch(root, now + SHOWN_RETRY * 100));
+    inv.request_shown(root, now + SHOWN_RETRY * 100);
+    inv.retry(root);
+    assert!(inv.queue.is_empty(), "neither open views nor clicks steal a background retry");
+    assert_eq!(inv.folders[&root].state, FetchState::Failed);
+    inv.retrying_folders.remove(&root);
+    inv.too_big.insert(root);
+    assert!(!inv.shown_needs_fetch(root, now + SHOWN_RETRY * 100));
+    inv.request_shown(root, now + SHOWN_RETRY * 100);
+    assert!(inv.queue.is_empty(), "an over-limit folder is not polled");
+
+    inv.too_big.remove(&root);
+    inv.request_shown(root, now + SHOWN_RETRY * 100);
+    assert_eq!(inv.queue, [(root, false)], "the view resumes once recovery releases ownership");
+}
+
+#[test]
+fn explicit_folder_open_retries_without_waiting_for_the_view_poll() {
+    let mut inv = fixture();
+    let root = inv.root;
+    inv.folders.get_mut(&root).expect("root").state = FetchState::Fetching;
+    inv.failed_at_time(&[root], std::time::Instant::now());
+    assert_eq!(inv.folders[&root].state, FetchState::Failed);
+    inv.request(root);
+    assert!(inv.queue.is_empty(), "ordinary automatic demand does not restart failures");
+    inv.retrying_folders.insert(root);
+    inv.open_folder(root);
+    inv.open_folder(root);
+    assert_eq!(inv.queue, [(root, false)], "an explicit open keeps main's immediate retry");
+    assert!(inv.retrying_folders.contains(&root), "the walker reconciles the interactive read");
+}
+
+#[test]
+fn only_an_accepted_snapshot_can_acknowledge_a_previously_unknown_item() {
+    let mut inv = fixture();
+    let root = inv.root;
+    let known = id(987_654);
+    let unknown = id(987_655);
+    inv.add_items(vec![InvItem {
+        id: known,
+        parent: root,
+        ..Default::default()
+    }]);
+    let version = inv.folders[&root].info.version;
+    let snapshot = |version| FolderContents {
+        folder_id: root,
+        owner_id: Uuid::nil(),
+        version,
+        folders: vec![],
+        items: [known, unknown]
+            .into_iter()
+            .map(|id| InvItem {
+                id,
+                parent: root,
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let refetches = |inv: &Inventory| inv.queue.iter().filter(|(id, _)| *id == root).count();
+    assert_eq!(inv.apply_snapshots(vec![snapshot(version - 1)], true), vec![root]);
+    assert!(
+        inv.take_accepted_snapshot_items().is_empty(),
+        "a rejected snapshot acknowledges nothing"
+    );
+    assert!(inv.items.contains_key(&known));
+    assert_eq!(inv.folders[&root].state, FetchState::Fetching);
+    assert_eq!(refetches(&inv), 1, "the stale folder is read again");
+    // The refetch's answer carries the server's version, even below the
+    // local one (AISUpdate::parseCategory): taken, and not read again, or a
+    // folder whose local version ran ahead would be read forever.
+    assert!(inv.apply_snapshots(vec![snapshot(version - 1)], true).is_empty());
+    assert_eq!(inv.folders[&root].state, FetchState::Fetched);
+    assert_eq!(inv.folders[&root].info.version, version - 1);
+    assert_eq!(refetches(&inv), 1, "no second refetch");
+    assert_eq!(
+        inv.take_accepted_snapshot_items(),
+        vec![unknown],
+        "an accepted snapshot cannot cancel an explicit refresh"
+    );
 }
 
 #[test]
@@ -405,6 +518,76 @@ fn protected_folder_cannot_move_but_its_contents_can_move_in_and_out() {
 }
 
 #[test]
+fn moving_or_pasting_into_received_items_explains_the_folder_restriction() {
+    let mut inv = fixture();
+    super::demo::seed_received(&mut inv, id(2));
+    let outside = id(8100);
+    let inbox = system(&inv, 50).expect("inbox");
+    let purchase = id(8_300_001);
+    let none = HashSet::new();
+    let message = aurora_i18n::tr!("received-inbox-destination-blocked");
+
+    for to in [inbox, purchase] {
+        assert_eq!(move_selection(&inv, &[outside], to, &none, &none).err().as_deref(), Some(message));
+        for (cut, links) in [(true, false), (false, false), (false, true)] {
+            assert_eq!(
+                paste(&inv, &[outside], to, cut, links, &none, &none).err().as_deref(),
+                Some(message)
+            );
+        }
+    }
+    assert!(move_selection(&inv, &[id(8_300_002)], inv.root, &none, &none).is_ok());
+}
+
+#[test]
+fn explicit_copy_paste_into_a_loaded_purchase_keeps_the_original() {
+    let mut inv = fixture();
+    super::demo::seed_received(&mut inv, id(2));
+    let inbox = system(&inv, 50).expect("inbox");
+    let purchase = id(8_300_001);
+    let copyable = id(8100);
+    let original_parent = inv.items[&copyable].parent;
+    let change = copy_into_received_purchase(&inv, &[copyable], purchase).expect("clipboard copy");
+    assert_eq!(change.copies.len(), 1);
+    assert_eq!(change.copies[0].item, copyable);
+    assert_eq!(change.copies[0].parent, purchase);
+    assert_eq!(inv.items[&copyable].parent, original_parent);
+    assert!(change.operations.is_empty());
+    assert!(!received_purchase_copy_allowed(&inv, &[copyable], inbox));
+    assert!(!received_purchase_copy_allowed(&inv, &[id(8109)], purchase));
+    assert!(!received_purchase_copy_allowed(&inv, &[id(8000)], purchase));
+    assert!(!received_purchase_copy_allowed(&inv, &[copyable, id(8_300_002)], purchase));
+    inv.folders.get_mut(&purchase).unwrap().state = FetchState::Unknown;
+    assert!(!received_purchase_copy_allowed(&inv, &[copyable], purchase));
+}
+
+#[test]
+fn a_received_purchase_offer_reaches_acknowledgement_without_consuming_a_copyable_item() {
+    use super::outgoing::Effect;
+    use aurora_net::{InventoryOfferStatus, NetCommand};
+
+    let mut inv = fixture();
+    super::demo::seed_received(&mut inv, id(2));
+    let item = id(8_300_002);
+    let recipient = id(77);
+    let session = Some(id(78));
+    let bucket = offer_for_residents(&inv, item, &HashSet::new(), 1).expect("eligible item");
+    let NetCommand::OfferInventory {
+        to, receipt, ref bucket, ..
+    } = inv.begin_offer(session, recipient, item, bucket, None).unwrap()
+    else {
+        panic!("expected an outgoing offer");
+    };
+    assert_eq!(to, recipient);
+    assert_eq!(bucket.as_slice(), [&[6][..], item.as_bytes()].concat());
+    receipt.send(InventoryOfferStatus::Transmitted).unwrap();
+    assert!(inv.poll_offers(session).is_empty());
+    receipt.send(InventoryOfferStatus::Acknowledged).unwrap();
+    assert!(matches!(inv.poll_offers(session).as_slice(), [Effect::Sent { recipient: to, folder: false, .. }] if *to == recipient));
+    assert_eq!(inv.items[&item].parent, id(8_300_001));
+}
+
+#[test]
 fn a_folder_holding_a_locked_folder_goes_to_the_trash_with_it() {
     let inv = fixture();
     let (outer, locked) = (id(8000), id(8001));
@@ -426,6 +609,7 @@ fn cut_and_paste_move_a_locked_folders_contents_out_and_in() {
     let none = HashSet::new();
     let outside = id(8900);
     inv.add_items(vec![InvItem {
+        owner: inv.owner,
         id: outside,
         parent: inv.root,
         asset_type: 6,
@@ -683,6 +867,59 @@ fn offers_are_bounded_and_include_the_folder_as_the_first_tuple() {
 }
 
 #[test]
+fn giving_uses_current_transfer_rights_and_reports_a_worn_object_separately() {
+    let mut inv = fixture();
+    let item = id(8100);
+    let object = inv.items.get_mut(&item).expect("demo object");
+    object.next_owner_mask &= !TRANSFER;
+    assert_ne!(object.owner_mask & TRANSFER, 0);
+    assert!(offer(&inv, item, &HashSet::new()).is_ok());
+    assert_eq!(offer(&inv, item, &HashSet::from([item])).unwrap_err(), OfferRefusal::Worn);
+    assert_eq!(offer(&inv, id(8113), &HashSet::new()).unwrap_err(), OfferRefusal::Link);
+    inv.items.get_mut(&item).expect("demo object").owner_mask &= !TRANSFER;
+    assert_eq!(offer(&inv, item, &HashSet::new()), Err(OfferRefusal::NoTransfer));
+}
+
+#[test]
+fn an_unworn_transferable_object_can_be_given_after_take_returns_it_to_received_items() {
+    let mut inv = fixture();
+    demo::seed_received(&mut inv, id(2));
+    let inbox = id(8_300_000);
+    let purchase = id(8_300_001);
+    let template = id(8_300_002);
+    let trash = system(&inv, 14).unwrap_or_default();
+    let folder = crate::build::take_folder(&inv, [purchase], trash).expect("Take returns to the purchase folder");
+    let mut taken = inv.items[&template].clone();
+    taken.id = id(8_300_004);
+    taken.parent = folder;
+    taken.next_owner_mask = COPY | MODIFY;
+    let item = taken.id;
+    inv.add_items(vec![taken]);
+
+    let unworn = HashSet::new();
+    assert!(!renameable(&inv, item));
+    assert!(!destination(&inv, purchase));
+    assert!(!mutable(&inv, item), "the receipt stays read-only for edits");
+    assert!(relocatable(&inv, item, &HashSet::new()), "the item can be moved out");
+    assert!(offer(&inv, inbox, &unworn).is_err(), "the system inbox is not offered");
+    assert!(offer(&inv, purchase, &unworn).is_ok(), "an eligible purchase folder can be offered");
+
+    let expected = offer_for_residents(&inv, item, &unworn, 1).expect("can give from the inbox");
+    assert_eq!(expected[0], 6);
+    assert_eq!(&expected[1..], item.as_bytes());
+    assert!(offer_for_residents(&inv, item, &HashSet::from([item]), 1).is_err());
+
+    let record = inv.items.get_mut(&item).expect("taken item");
+    record.owner_mask &= !TRANSFER;
+    assert!(offer_for_residents(&inv, item, &unworn, 1).is_err());
+    assert!(offer(&inv, purchase, &unworn).is_err(), "a folder cannot hide a no-transfer item");
+    let record = inv.items.get_mut(&item).expect("taken item");
+    record.owner_mask |= TRANSFER;
+    record.parent = inv.root;
+    assert_eq!(offer_for_residents(&inv, item, &unworn, 1).unwrap(), expected);
+}
+
+#[test]
 fn a_multi_resident_gift_rechecks_permissions_when_it_is_sent() {
     let mut inv = fixture();
     let worn = HashSet::new();
@@ -804,7 +1041,10 @@ fn a_link_can_be_pasted_into_an_outfit_folder_but_a_copy_cannot() {
 
 #[test]
 fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
-    let mut inv = Inventory::default();
+    let mut inv = Inventory {
+        owner: id(9800),
+        ..Default::default()
+    };
     let asset = id(9801);
     assert!(!asset_uuid_shown(&inv, asset), "not in the inventory");
     assert!(asset_uuid_shown_to(&inv, asset, true), "a god may see any asset UUID");
@@ -814,6 +1054,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
         inv.items.insert(
             id(9802),
             InvItem {
+                owner: inv.owner,
                 id: id(9802),
                 asset_id: asset,
                 owner_mask: FULL & !missing,
@@ -825,6 +1066,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
     inv.items.insert(
         id(9803),
         InvItem {
+            owner: inv.owner,
             id: id(9803),
             asset_id: asset,
             owner_mask: FULL,
@@ -832,6 +1074,48 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
         },
     );
     assert!(asset_uuid_shown(&inv, asset), "a second item gives full permissions");
+}
+
+#[test]
+fn an_asset_label_names_the_item_and_shows_a_uuid_only_where_the_rule_allows() {
+    let (agent, someone, library) = (id(9811), id(9812), id(9813));
+    let asset = id(9814);
+    let empty = Inventory::default();
+    assert_eq!(asset_label(&empty, asset, false), None, "not in the inventory: protected");
+    assert_eq!(asset_label(&empty, asset, true), Some(asset.to_string()), "a god sees the UUID");
+    let blank = aurora_prim::te::BLANK_TEXTURE;
+    assert_eq!(asset_label(&empty, blank, false), Some(blank.to_string()), "a built-in texture");
+    // the eight cases of AGENTS.md: the label is the item's name, never the UUID
+    let cases: [(&str, Uuid, bool, u32, u32); 8] = [
+        ("own item", agent, false, FULL, 0),
+        ("group-owned", agent, true, FULL, COPY),
+        ("someone else's", someone, false, FULL, COPY | TRANSFER),
+        ("Library", library, false, FULL, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0),
+        ("no transfer", agent, false, COPY | MODIFY, 0),
+        ("no modify", agent, false, COPY | TRANSFER, 0),
+        ("full permissions", agent, false, FULL, FULL),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+        let mut inv = Inventory {
+            owner: agent,
+            ..Default::default()
+        };
+        inv.items.insert(
+            id(9815),
+            InvItem {
+                id: id(9815),
+                name: "Brick wall".into(),
+                asset_id: asset,
+                owner,
+                group_owned,
+                owner_mask,
+                everyone_mask,
+                ..Default::default()
+            },
+        );
+        assert_eq!(asset_label(&inv, asset, false).as_deref(), Some("Brick wall"), "{case}");
+    }
 }
 
 #[test]
@@ -847,8 +1131,13 @@ fn the_agent_holds_the_owner_mask_of_its_items_and_the_everyone_mask_of_others()
     assert_eq!(agent_mask(&item(agent, false), agent), FULL, "its own item");
     assert_eq!(agent_mask(&item(library, false), agent), COPY, "a Library item");
     assert_eq!(agent_mask(&item(agent, true), agent), COPY, "group owned");
-    assert_eq!(agent_mask(&item(Uuid::nil(), false), agent), FULL, "built here, no owner yet");
-    assert_eq!(agent_mask(&item(library, false), Uuid::nil()), FULL, "before the login");
+    assert_eq!(agent_mask(&item(Uuid::nil(), false), agent), COPY, "no owner");
+    assert_eq!(agent_mask(&item(library, false), Uuid::nil()), COPY, "before the login");
+    assert_eq!(
+        agent_mask(&item(Uuid::nil(), false), Uuid::nil()),
+        COPY,
+        "no owner, before the login"
+    );
     let inv = Inventory {
         owner: agent,
         ..Default::default()
@@ -976,6 +1265,50 @@ fn the_agent_holds_the_everyone_mask_of_contents_in_someone_elses_object() {
     assert_eq!(task_agent_mask(&item(agent, false), agent), FULL, "its own object's contents");
     assert_eq!(task_agent_mask(&item(friend, false), agent), COPY, "an object it may only modify");
     assert_eq!(task_agent_mask(&item(agent, true), agent), COPY, "group owned");
+    assert_eq!(task_agent_mask(&item(Uuid::nil(), false), agent), COPY, "no owner");
+    assert_eq!(task_agent_mask(&item(friend, false), Uuid::nil()), COPY, "before the login");
+}
+
+/// The cases of AGENTS.md's permission rules, and an item with no owner,
+/// on both readings: LLPermissions::allowOperationBy
+/// (indra/llinventory/llpermissions.cpp) gives the owner mask to the owner
+/// only, and the everyone mask to anyone else, a missing owner included.
+#[test]
+fn the_rights_rule_follows_allow_operation_by_for_every_kind_of_item() {
+    let (agent, other, library, group) = (id(9931), id(9932), id(9933), id(9934));
+    // (case, owner, group owned, owner mask, everyone mask, expected)
+    let cases = [
+        ("the agent's own item", agent, false, FULL, 0, FULL),
+        ("a group-owned item", group, true, FULL, COPY, COPY),
+        ("someone else's item", other, false, FULL, TRANSFER, TRANSFER),
+        ("a Library item", library, false, FULL, COPY | TRANSFER, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0, MODIFY | TRANSFER),
+        ("no transfer", agent, false, COPY | MODIFY, 0, COPY | MODIFY),
+        ("no modify", agent, false, COPY | TRANSFER, 0, COPY | TRANSFER),
+        ("full permissions", agent, false, FULL, FULL, FULL),
+        ("no owner", Uuid::nil(), false, FULL, COPY, COPY),
+        ("no owner, nothing for everyone", Uuid::nil(), false, FULL, 0, 0),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask, expected) in cases {
+        let inv_item = InvItem {
+            owner,
+            group_id: if group_owned { group } else { Uuid::nil() },
+            group_owned,
+            owner_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        assert_eq!(agent_mask(&inv_item, agent), expected, "{case}");
+        let task_item = aurora_net::build::TaskItem {
+            owner_id: owner,
+            group_id: inv_item.group_id,
+            group_owned,
+            owner_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        assert_eq!(task_agent_mask(&task_item, agent), expected, "{case}, in an object's contents");
+    }
 }
 
 #[test]
@@ -1361,7 +1694,7 @@ mod outgoing_offers {
 
     fn start(inv: &mut Inventory, item: Uuid) -> Result<NetCommand, Feedback> {
         let bucket = offer(inv, item, &HashSet::new()).expect("transferable synthetic original");
-        inv.begin_offer(Some(id(41)), id(42), item, bucket)
+        inv.begin_offer(Some(id(41)), id(42), item, bucket, None)
     }
 
     fn prepare() -> (Inventory, Uuid, crossbeam_channel::Sender<InventoryOfferStatus>) {
@@ -1500,8 +1833,9 @@ mod outgoing_offers {
         let mut receipts = Vec::new();
         for recipient in [id(42), id(43)] {
             let bucket = offer(&inv, item, &HashSet::new()).expect("copyable object");
-            let NetCommand::OfferInventory { receipt, .. } =
-                inv.begin_offer(Some(id(41)), recipient, item, bucket).expect("independent offer")
+            let NetCommand::OfferInventory { receipt, .. } = inv
+                .begin_offer(Some(id(41)), recipient, item, bucket, None)
+                .expect("independent offer")
             else {
                 panic!("expected an offer");
             };
@@ -1715,4 +2049,245 @@ mod outgoing_offers {
         assert!(inv.poll_offers(Some(id(43))).is_empty());
         assert!(inv.items.contains_key(&item));
     }
+}
+
+/// A link's original found unreadable after its attempts is never read
+/// again: on a huge inventory, dead links read over and over took requests
+/// from the folder walk.
+#[test]
+fn a_broken_links_original_is_never_read_again() {
+    let mut inv = Inventory::default();
+    let dead = Uuid::from_u128(77);
+    let other = Uuid::from_u128(78);
+    for _ in 0..ITEM_FETCH_ATTEMPTS {
+        inv.items_failed(&[dead]);
+    }
+    let mut asked = vec![dead, other];
+    inv.drop_broken(&mut asked);
+    assert_eq!(asked, vec![other]);
+}
+
+/// An item already on its way is never asked twice: copies of the same
+/// read counted their failures as attempts, twenty at once. Its answer, its
+/// failure or the deadline frees it.
+#[test]
+fn an_item_on_its_way_is_never_read_twice() {
+    let mut inv = Inventory::default();
+    let (a, b) = (Uuid::from_u128(77), Uuid::from_u128(78));
+    let now = std::time::Instant::now();
+    let mut first = vec![a, b, a];
+    inv.claim_item_reads(&mut first, false, now);
+    assert_eq!(first, vec![a, b], "once each");
+    let mut again = vec![a, b];
+    inv.claim_item_reads(&mut again, false, now);
+    assert!(again.is_empty(), "both still on their way");
+    // (a worn attachment's read is filed differently: it still goes)
+    let mut worn = vec![a];
+    inv.claim_item_reads(&mut worn, true, now);
+    assert_eq!(worn, vec![a]);
+    assert!(inv.item_reading(a, true, now));
+    // a failure counts once, then the item may be asked again
+    inv.items_answered(&[a], false);
+    inv.items_failed(&[a]);
+    assert_eq!(inv.item_failures[&a], 1);
+    let mut retry = vec![a, b];
+    inv.claim_item_reads(&mut retry, false, now);
+    assert_eq!(retry, vec![a]);
+    // a read never answered frees its item after the deadline
+    let mut late = vec![b];
+    inv.claim_item_reads(&mut late, false, now + ITEM_READ_DEADLINE);
+    assert_eq!(late, vec![b]);
+    // a late copy of a broken link's read counts nothing more
+    for _ in 0..ITEM_FETCH_ATTEMPTS {
+        inv.items_failed(&[a]);
+    }
+    let attempts = inv.item_failures[&a];
+    inv.items_failed(&[a]);
+    assert_eq!(inv.item_failures[&a], attempts);
+    let mut dead = vec![a];
+    inv.claim_item_reads(&mut dead, false, now + ITEM_READ_DEADLINE);
+    assert!(dead.is_empty(), "a broken link is never read again");
+}
+
+/// A refresh of an item already in the inventory (a script saved twice, a
+/// gesture or an AO item changed) is always sent, as on the Legacy Viewer:
+/// the newest read writes last.
+#[test]
+fn a_refresh_of_a_known_item_is_never_swallowed() {
+    let mut inv = Inventory::default();
+    let script = Uuid::from_u128(77);
+    inv.items.insert(
+        script,
+        InvItem {
+            id: script,
+            ..Default::default()
+        },
+    );
+    let now = std::time::Instant::now();
+    for _ in 0..2 {
+        let mut refresh = vec![script];
+        inv.claim_item_reads(&mut refresh, false, now);
+        assert_eq!(refresh, vec![script], "each save's refresh is sent");
+    }
+    assert!(!inv.item_reading(script, false, now), "no claim on a known item");
+}
+
+/// An answer releases only its own kind's claim: an ordinary read's
+/// failure never lets a second attachment read of the same item go while
+/// the first is still on its way.
+#[test]
+fn an_answer_frees_only_its_own_kind_of_read() {
+    let mut inv = Inventory::default();
+    let a = Uuid::from_u128(77);
+    let now = std::time::Instant::now();
+    let (mut plain, mut worn) = (vec![a], vec![a]);
+    inv.claim_item_reads(&mut plain, false, now);
+    inv.claim_item_reads(&mut worn, true, now);
+    inv.items_answered(&[a], false);
+    inv.items_failed(&[a]);
+    assert!(inv.item_reading(a, true, now), "the attachment read is still on its way");
+    let mut again = vec![a];
+    inv.claim_item_reads(&mut again, true, now);
+    assert!(again.is_empty());
+}
+
+#[test]
+fn a_coalesced_failure_releases_both_claims_and_spends_one_attempt() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let id = Uuid::from_u128(77);
+    let now = std::time::Instant::now();
+    for attachment in [false, true] {
+        world.inventory.claim_item_reads(&mut vec![id], attachment, now);
+    }
+    world.apply(aurora_net::NetEvent::InventoryItemsFailed {
+        items: vec![id],
+        attachment: false,
+        coalesced: true,
+    });
+    assert!(!world.inventory.item_reading(id, false, now));
+    assert!(!world.inventory.item_reading(id, true, now));
+    assert_eq!(world.inventory.item_failures[&id], 1);
+}
+
+/// The later chunks of a large item read are claimed for as long as the
+/// chunks before them can take: never asked again while still queued.
+#[test]
+fn a_large_item_reads_later_chunks_keep_their_claim() {
+    let mut inv = Inventory::default();
+    let chunk = aurora_net::inventory::ais::ITEM_CHUNK;
+    let ids: Vec<Uuid> = (0..chunk as u128 * 3).map(|n| Uuid::from_u128(1000 + n)).collect();
+    let now = std::time::Instant::now();
+    let mut read = ids.clone();
+    inv.claim_item_reads(&mut read, false, now);
+    let after_one = now + ITEM_READ_DEADLINE;
+    assert!(!inv.item_reading(ids[0], false, after_one), "the first chunk's deadline passed");
+    assert!(
+        inv.item_reading(ids[chunk * 2], false, after_one),
+        "the third chunk may still be queued"
+    );
+    assert!(!inv.item_reading(ids[chunk * 2], false, now + ITEM_READ_DEADLINE * 3));
+}
+
+/// An unreadable item is given up and read again a few rounds a session,
+/// then stays unreadable without being marked broken.
+#[test]
+fn an_unreadable_item_is_read_again_only_a_few_rounds() {
+    let mut inv = Inventory::default();
+    let busy = Uuid::from_u128(77);
+    for round in 0..=ITEM_GIVE_UP_ROUNDS {
+        for _ in 0..ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[busy]);
+        }
+        assert!(inv.read_exhausted(&busy));
+        assert!(!inv.broken(&busy));
+        if round == ITEM_GIVE_UP_ROUNDS {
+            assert!(!inv.gave_up_at.contains_key(&busy), "the last round stays exhausted");
+            break;
+        }
+        *inv.gave_up_at.get_mut(&busy).expect("given up") -= ITEM_GIVE_UP;
+        inv.expire_given_up(std::time::Instant::now());
+        assert!(!inv.read_exhausted(&busy), "round {round}: read again");
+    }
+    inv.expire_given_up(std::time::Instant::now() + ITEM_GIVE_UP * 2);
+    assert!(inv.read_exhausted(&busy));
+    assert!(!inv.broken(&busy));
+    assert_eq!(inv.unreadable_items(), 1);
+}
+
+/// A server busy for a while never marks a real item broken for the
+/// session: one only unreadable is read again after the pause; one the
+/// server answered missing never.
+#[test]
+fn an_unreadable_item_is_read_again_after_a_pause() {
+    let mut inv = Inventory::default();
+    let (busy, gone) = (Uuid::from_u128(77), Uuid::from_u128(78));
+    for _ in 0..ITEM_FETCH_ATTEMPTS {
+        inv.items_failed(&[busy]);
+    }
+    inv.items_missing(vec![gone]);
+    let mut asked = vec![busy, gone];
+    inv.drop_broken(&mut asked);
+    assert!(asked.is_empty(), "both left out for now");
+    // past the pause
+    *inv.gave_up_at.get_mut(&busy).expect("given up") -= ITEM_GIVE_UP;
+    let mut asked = vec![busy, gone];
+    inv.drop_broken(&mut asked);
+    assert_eq!(asked, vec![busy], "only the unreadable one is read again");
+}
+
+/// A folder read the user starts changes the generation: the background
+/// walk's idle sweep looks again and times it, even when the walk's pump
+/// did not run before the app took the queue (no capabilities yet).
+#[test]
+fn a_users_folder_read_changes_the_generation() {
+    let mut inv = fixture();
+    let folder = Uuid::from_u128(500);
+    inv.folders.insert(
+        folder,
+        Folder {
+            info: InvFolder {
+                id: folder,
+                parent: inv.root,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Unknown,
+            library: false,
+        },
+    );
+    let before = inv.generation;
+    inv.request(folder);
+    assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+    assert!(inv.generation > before);
+    let after = inv.generation;
+    inv.request(folder);
+    assert_eq!(inv.generation, after, "already on its way: nothing changes");
+}
+
+#[test]
+fn folders_set_back_to_unread_change_the_generation() {
+    let mut inv = fixture();
+    let folder = Uuid::from_u128(600);
+    inv.folders.insert(
+        folder,
+        Folder {
+            info: InvFolder {
+                id: folder,
+                parent: inv.root,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        },
+    );
+    let before = inv.generation;
+    inv.mark_unread([folder]);
+    assert_eq!(inv.folders[&folder].state, FetchState::Unknown);
+    assert!(inv.generation > before, "the background walk's sweep looks again");
+    let after = inv.generation;
+    inv.mark_unread([folder, Uuid::from_u128(601)]);
+    assert_eq!(inv.generation, after, "nothing changed: no new generation");
 }

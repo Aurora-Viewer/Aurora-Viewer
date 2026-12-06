@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h,
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llinventorybridge.cpp,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, llui/llnotifications.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_marketplace_listings.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Marketplace listings" window: LLFloaterMarketplaceListings and
 //! LLPanelMarketplaceListings (Firestorm indra/newview/
 //! llfloatermarketplacelistings.cpp), the marketplace entries of the folder
@@ -55,6 +74,7 @@ pub enum Action {
     Paste {
         change: Mutation,
         cut: bool,
+        editor: Uuid,
     },
     /// A Marketplace page, in the Marketplace window.
     OpenMarketplace(String),
@@ -116,6 +136,7 @@ enum Confirm {
         cut: bool,
         prompt: Prompt,
         // Dialog redraws clone Confirm; share the potentially large row order.
+        editor: Uuid,
         after_delete: Option<std::sync::Arc<super::inventory::DeleteSelection>>,
     },
     Paste {
@@ -138,6 +159,9 @@ impl Confirm {
 #[derive(Default)]
 pub struct ListingsUi {
     pub open: bool,
+    /// A question or a window of an inventory command shown in it: it
+    /// expands when minimized, at its next frame (`widgets::open_floater`).
+    shown: bool,
     pub data: MarketplaceData,
     tab: usize,
     filter: String,
@@ -288,9 +312,10 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 impl ListingsUi {
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
-    pub fn open(&mut self) -> bool {
+    pub fn open(&mut self, ctx: &egui::Context) -> bool {
         log::info!("marketplace listings window opened");
-        self.open = true;
+        // shown again, a minimized window expands (LLFloaterReg::showInstance)
+        super::widgets::open_floater(ctx, WINDOW, &mut self.open);
         self.data.initialize()
     }
 
@@ -321,8 +346,11 @@ impl ListingsUi {
         if !self.open {
             return actions;
         }
+        if std::mem::take(&mut self.shown) {
+            super::widgets::open_floater(ctx, WINDOW, &mut self.open);
+        }
         panel.begin();
-        self.expanded.extend(panel.reveal());
+        self.expanded.extend(panel.take_reveal());
         let work = super::layout::work_area(ctx);
         let size = DEFAULT_SIZE.min(work.size() - Vec2::splat(2.0 * super::layout::GAP)).max(MIN_SIZE);
         let default = Rect::from_min_size((work.center() - size * 0.5).round(), size);
@@ -383,7 +411,9 @@ impl ListingsUi {
         }
         if let (true, Some(root)) = (merchant, root) {
             self.data.fetch_contents(root);
-            if inv.folders.get(&root).is_some_and(|f| f.state != FetchState::Fetched) || ui.ctx().cumulative_pass_nr().is_multiple_of(30) {
+            if inv.folders.get(&root).is_some_and(|f| f.state != FetchState::Fetched)
+                || ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT).is_multiple_of(30)
+            {
                 // LLInventoryModelBackgroundFetch::start(mRootFolderId)
                 request_tree(inv, root);
             }
@@ -420,6 +450,7 @@ impl ListingsUi {
             widgets::tabs(ui, p, &mut self.tab, &labels);
             ui.add_space(6.0);
             let count = self.listings_tree(ui, p, icons, inv, worn, root, panel, actions);
+            panel.drop_hidden_reveal();
             self.footer(ui, p, inv, worn, root, home, panel, count, actions);
             return;
         }
@@ -490,7 +521,13 @@ impl ListingsUi {
             l.into_iter().map(|(_, id)| id).collect()
         };
         let count = listings.len();
-        let list_h = tree::height(ui);
+        // the drop strip takes its height from the list, like the tab
+        // container's reshape when marketplace_drop_zone shows
+        let strip = root_drop.then(|| drop_strip_text(ui));
+        let strip_h = strip
+            .as_ref()
+            .map_or(0.0, |text| drop_strip_height(text) + ui.spacing().item_spacing.y);
+        let list_h = (tree::height(ui) - strip_h).max(40.0);
         let zone = tree::frame(ui, p, |ui| {
             panel.focus(ui, list_h);
             tree::scroll(ui, list_h).show(ui, |ui| {
@@ -514,14 +551,6 @@ impl ListingsUi {
                 for id in listings {
                     self.folder_tree(ui, p, icons, inv, worn, root, id, 1, &filter, panel, actions);
                 }
-                if root_drop && any {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("marketplace-listings-drop"))
-                            .size(11.0)
-                            .color(p.muted_dim),
-                    );
-                }
             });
         });
         panel.shortcuts(ui, inv, root);
@@ -530,6 +559,14 @@ impl ListingsUi {
         } else if zone.response.contains_pointer() && carried(&zone.response).is_some() && released(&zone.response) {
             // TooltipOutboxCannotDropOnRoot
             self.message = aurora_i18n::tr!("marketplace-reason-cannot-drop-on-root").into();
+        }
+        if let Some(text) = strip {
+            // LLPanelMarketplaceListings::handleDragAndDrop: a drop on
+            // marketplace_drop_zone goes to the root folder, even when the
+            // listings fill the list and leave no empty room to drop on (#4827)
+            let carrying = super::inventory::drag::carried_ids(ui.ctx()).is_some();
+            let strip = drop_strip(ui, p, text, carrying);
+            self.drop_target(ui, p, &strip, inv, worn, root, root, actions);
         }
         count
     }
@@ -566,6 +603,10 @@ impl ListingsUi {
                 panel.state.selected = Some(id);
                 panel.state.selection.clear();
                 panel.state.selection.insert(id);
+                // its name opens for editing once it exists, as Firestorm's
+                // setNeedsAutoRename after createNewCategory here; a paste or
+                // a drop into the listings never does (#5375)
+                panel.state.new_folders.insert(id);
             }
             // onAuditButtonClicked: the whole listings, nothing changed
             if widgets::icon_button(ui, p, "clipboard-text-filled", aurora_i18n::tr!("marketplace-listings-audit"), true) {
@@ -641,6 +682,7 @@ impl ListingsUi {
             })
             .inner;
         if !renaming {
+            panel.scroll_revealed(ui, id, &response);
             panel.drag_source(ui, id, true, &response);
             panel.interact(ui, inv, id, &response);
             if response.double_clicked() {
@@ -900,7 +942,7 @@ impl ListingsUi {
                         .color(p.ink),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new(text).color(p.ink));
+                crate::ui::widgets::dialog_text(ui, RichText::new(text).color(p.ink));
                 ui.add_space(8.0);
                 widgets::checkbox(
                     ui,
@@ -957,7 +999,11 @@ impl ListingsUi {
                             self.data.associate_listing(inv, folder, source, id);
                         }
                         Confirm::Inventory {
-                            change, cut, after_delete, ..
+                            change,
+                            cut,
+                            editor,
+                            after_delete,
+                            ..
                         } => {
                             if let Some(selection) = after_delete {
                                 actions.push(Action::Delete(Box::new(super::inventory::DeleteRequest {
@@ -965,7 +1011,7 @@ impl ListingsUi {
                                     selection: std::sync::Arc::unwrap_or_clone(selection),
                                 })));
                             } else {
-                                actions.push(Action::Paste { change, cut });
+                                actions.push(Action::Paste { change, cut, editor });
                             }
                         }
                         Confirm::Paste { to, ids, copy, .. } => self.paste_inventory(inv, worn, protected, to, &ids, copy, true, actions),
@@ -985,7 +1031,7 @@ impl ListingsUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            ui.label(RichText::new(aurora_i18n::tr!("marketplace-associate-prompt")).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("marketplace-associate-prompt")).color(p.ink));
             let edit = widgets::restricted_text_field(ui, true, &mut text, widgets::TextPolicy::Digits, |b, _| {
                 egui::TextEdit::singleline(b).desired_width(200.0)
             });
@@ -1115,6 +1161,46 @@ fn matches(inv: &Inventory, id: Uuid, filter: &str, guard: usize) -> bool {
             || f.children.iter().any(|c| matches(inv, *c, filter, guard + 1)))
 }
 
+/// The text of the drop strip, wrapped to the window's width. Laid out in
+/// PLACEHOLDER so that `drop_strip` gives it its colour (muted at rest, ink
+/// while inventory is carried): `Painter::galley` only colours that part.
+fn drop_strip_text(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout(
+        aurora_i18n::tr!("marketplace-listings-drop").to_owned(),
+        egui::FontId::proportional(11.5),
+        egui::Color32::PLACEHOLDER,
+        (ui.available_width() - 24.0).max(10.0),
+    )
+}
+
+fn drop_strip_height(text: &egui::Galley) -> f32 {
+    // marketplace_drop_zone is 40 px high
+    (text.size().y + 16.0).max(40.0)
+}
+
+/// marketplace_drop_zone (panel_marketplace_listings.xml): the strip below
+/// the list that makes a new listing of what is dropped on it. Only the
+/// tabs that allow a drop on the root show it, as
+/// LLPanelMarketplaceListings::onTabChange does; it lights up while
+/// inventory is carried, like the looks editor's drop zone.
+fn drop_strip(ui: &mut egui::Ui, p: &Palette, text: std::sync::Arc<egui::Galley>, carrying: bool) -> egui::Response {
+    let size = Vec2::new(ui.available_width(), drop_strip_height(&text));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (fill, edge, ink) = if carrying {
+        (p.violet.gamma_multiply(0.14), p.violet, p.ink)
+    } else {
+        (egui::Color32::TRANSPARENT, p.muted.gamma_multiply(0.35), p.muted)
+    };
+    ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, fill);
+    // held over the strip, drop_target draws the drop outline in its place
+    if !(carrying && response.contains_pointer()) {
+        widgets::dashed_outline(ui.painter(), rect, edge);
+    }
+    let at = rect.center() - text.size() / 2.0;
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, text, ink);
+    response
+}
+
 fn placeholder(ui: &mut egui::Ui, p: &Palette, title: &str, text: &str) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
@@ -1156,9 +1242,22 @@ mod tests {
         inv
     }
 
+    /// Me › Marketplace listings expands the minimized window
+    /// (LLFloaterReg::showInstance → LLFloater::openFloater).
+    #[test]
+    fn the_listings_shown_again_expand() {
+        let ctx = egui::Context::default();
+        let mut ui = ListingsUi::default();
+        ui.open(&ctx);
+        assert!(ui.open);
+        crate::ui::widgets::minimize_floater(&ctx, WINDOW);
+        ui.open(&ctx);
+        assert!(crate::ui::widgets::floater_expand_asked(&ctx, WINDOW));
+    }
+
     fn merchant(inv: &Inventory) -> ListingsUi {
         let mut ui = ListingsUi::default();
-        assert!(ui.open());
+        assert!(ui.open(&egui::Context::default()));
         let mut slm = demo::DemoSlm::new(demo::Mode::Merchant);
         ui.data.set_status(slm.merchant());
         let root = mp::root(inv).unwrap();
@@ -1168,6 +1267,52 @@ mod tests {
             ui.data.apply(inv, root, &request, reply, std::time::Instant::now());
         }
         ui
+    }
+
+    /// A listing revealed (pasted) waits for a frame that draws the tree:
+    /// kept while the listings load, dropped once the tree is drawn without
+    /// its row (another tab), so the list does not jump to it later.
+    #[test]
+    fn a_revealed_listing_waits_for_the_tree_and_is_dropped_off_its_tab() {
+        let mut inv = demo_inventory();
+        let mut loading = ListingsUi::default();
+        let ctx = egui::Context::default();
+        loading.open(&ctx);
+        let mut listed_tab = merchant(&inv);
+        listed_tab.tab = TABS.iter().position(|t| *t == Tab::Listed).expect("Listed tab");
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::load(&ctx, None);
+        let mut prefs = super::super::inventory::InventoryPreferences::default();
+        let facts = super::super::inventory::Facts::default();
+        let mut state = super::super::inventory::InventoryUi::default();
+        state.show_created(&inv, demo::LANTERN);
+        let mut frame = |listings: &mut ListingsUi, state: &mut super::super::inventory::InventoryUi| {
+            let mut panel = Panel {
+                state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                listings.show(ui.ctx(), &p, &icons, &mut inv, &HashSet::new(), None, &mut panel);
+            }));
+            // the reveal left, and whether the lantern's row was drawn
+            (panel.revealed(), panel.drew(demo::LANTERN))
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                frame(&mut loading, &mut state),
+                (Some(demo::LANTERN), false),
+                "kept while the listings load"
+            );
+        }
+        // the lantern was never associated: not on the Listed tab, so not
+        // drawn (not scrolled to), and its reveal dropped
+        assert_eq!(frame(&mut listed_tab, &mut state), (None, false), "dropped off its tab");
     }
 
     #[test]
@@ -1224,30 +1369,33 @@ mod tests {
         // doToSelected asks before "rename" and "properties" too
         let change =
             crate::world::inventory::actions::patch(&inv, item, aurora_llsd::llsd_map! { "name" => "Renamed" }).expect("name edit");
-        assert!(ui.guard_inventory_change(&inv, change, false, false).is_none());
+        let origin = Uuid::from_u128(102);
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_none());
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Inventory {
                 prompt: Prompt::ActiveChange,
+                editor,
                 ..
-            })
+            }) if editor == origin
         ));
         assert!(ui.open);
         ui.confirm = None;
         let change = crate::world::inventory::actions::patch(&inv, item, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
-        assert!(ui.guard_inventory_change(&inv, change, false, false).is_none());
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_none());
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Inventory {
                 prompt: Prompt::ActiveChange,
+                editor,
                 ..
-            })
+            }) if editor == origin
         ));
         // the same edits outside an active listing go through
         let idle = Uuid::from_u128(8_400_101);
         let change =
             crate::world::inventory::actions::patch(&inv, idle, aurora_llsd::llsd_map! { "name" => "Renamed" }).expect("name edit");
-        assert!(ui.guard_inventory_change(&inv, change, false, false).is_some());
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_some());
     }
 
     #[test]
@@ -1411,7 +1559,7 @@ mod tests {
                 Way::Paste => (true, false),
                 Way::Menu => (false, false),
             };
-            let passed = ui.guard_inventory_change(&inv, change, cut, drag).is_some();
+            let passed = ui.guard_inventory_change(&inv, change, cut, drag, Uuid::nil()).is_some();
             match &ui.confirm {
                 Some(Confirm::Inventory { prompt, .. }) => Some(*prompt),
                 _ => {
@@ -1587,5 +1735,109 @@ mod tests {
             dashboard("https://marketplace.secondlife.com/"),
             "https://marketplace.secondlife.com/merchants/store/dashboard"
         );
+    }
+
+    /// marketplace_drop_zone (#4827): on the All tab an item dropped on the
+    /// strip becomes a listing folder holding a version folder; the Listed
+    /// tab shows no strip and its list still refuses a drop on the root
+    /// (LLPanelMarketplaceListings::onTabChange, allow_drop_on_root="false").
+    #[test]
+    fn the_drop_strip_makes_a_listing_and_the_listed_tab_still_refuses() {
+        fn text_at(shape: &egui::epaint::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_at(shape, text)),
+                _ => None,
+            }
+        }
+        let mut inv = demo_inventory();
+        let root = mp::root(&inv).expect("listings root");
+        let chair = Uuid::from_u128(8_400_110);
+        let mut all = merchant(&inv);
+        all.silenced.insert(Prompt::MoveInventory);
+        let mut listed = merchant(&inv);
+        listed.silenced.insert(Prompt::MoveInventory);
+        listed.tab = TABS.iter().position(|t| *t == Tab::Listed).expect("Listed tab");
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::load(&ctx, None);
+        let mut prefs = super::super::inventory::InventoryPreferences::default();
+        let facts = super::super::inventory::Facts::default();
+        let mut state = super::super::inventory::InventoryUi::default();
+        let mut time = 0.0;
+        let mut frame = |listings: &mut ListingsUi, events: Vec<egui::Event>| {
+            let mut panel = Panel {
+                state: &mut state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 700.0))),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                actions = listings.show(ui.ctx(), &p, &icons, &mut inv, &HashSet::new(), None, &mut panel);
+            }));
+            (actions, output.shapes)
+        };
+        let find = |shapes: &[egui::epaint::ClippedShape], text: &str| shapes.iter().find_map(|s| text_at(&s.shape, text));
+        let up = |pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        };
+        let strip_text = aurora_i18n::tr!("marketplace-listings-drop");
+
+        // the All tab: the strip takes the chair to the root
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame(&mut all, Vec::new()).1;
+        }
+        let strip = find(&shapes, strip_text).expect("the All tab shows the drop strip");
+        frame(&mut all, vec![egui::Event::PointerMoved(strip)]);
+        egui::DragAndDrop::set_payload(&ctx, crate::ui::inventory::InvDrag(chair));
+        frame(&mut all, vec![egui::Event::PointerMoved(strip)]);
+        let (actions, _) = frame(&mut all, vec![up(strip)]);
+        let change = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Edit(change) => Some(change),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the drop on the strip edits the inventory: {actions:?}"));
+        let folders: Vec<(Uuid, Uuid)> = change
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                Operation::Folder { id, parent, .. } => Some((*id, *parent)),
+                _ => None,
+            })
+            .collect();
+        let [(listing, listing_parent), (_, version_parent)] = folders[..] else {
+            panic!("a listing folder and a version folder: {folders:?}");
+        };
+        assert_eq!(listing_parent, root, "the listing goes to the root");
+        assert_eq!(version_parent, listing, "the version folder goes in the listing");
+
+        // the Listed tab: no strip, and a drop on the list is refused
+        for _ in 0..3 {
+            shapes = frame(&mut listed, Vec::new()).1;
+        }
+        assert!(find(&shapes, strip_text).is_none(), "the Listed tab has no drop strip");
+        let count = aurora_i18n::tr!("marketplace-listings-count", count = 1usize);
+        // the empty room at the bottom of the list, above the footer
+        let below = find(&shapes, &count).expect("the footer's count") - Vec2::new(0.0, 40.0);
+        frame(&mut listed, vec![egui::Event::PointerMoved(below)]);
+        egui::DragAndDrop::set_payload(&ctx, crate::ui::inventory::InvDrag(chair));
+        frame(&mut listed, vec![egui::Event::PointerMoved(below)]);
+        let (actions, _) = frame(&mut listed, vec![up(below)]);
+        assert!(!actions.iter().any(|a| matches!(a, Action::Edit(_))), "{actions:?}");
+        assert_eq!(listed.message, aurora_i18n::tr!("marketplace-reason-cannot-drop-on-root"));
     }
 }

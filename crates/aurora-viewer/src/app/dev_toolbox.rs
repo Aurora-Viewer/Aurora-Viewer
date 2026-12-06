@@ -240,7 +240,39 @@ impl App {
             Kind::Toggle => self.flip_toggle(id),
             Kind::Copy | Kind::Live => self.build_result(id, renderer),
             Kind::Window => self.open_tool_window(id),
+            Kind::Action => self.run_tool_action(id),
         }
+    }
+
+    fn run_tool_action(&mut self, id: &'static str) {
+        if id == "T2" && aurora_render::shader_reload::request() {
+            self.world.system_message(tr!("dev-toolbox-shader-reload-started"));
+        }
+    }
+
+    /// The end of a shader reload (T2, AURORA_SHADER_RELOAD=watch), said once.
+    pub(super) fn shader_reload_notice(&mut self) {
+        use aurora_render::shader_reload::Outcome;
+        // AURORA_DEMO_SHADER_RELOAD=<frame>: T2 pressed at that frame
+        if self.demo
+            && std::env::var("AURORA_DEMO_SHADER_RELOAD")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                == Some(self.frame_count)
+        {
+            self.run_tool_action("T2");
+        }
+        let Some(outcome) = aurora_render::shader_reload::take_outcome() else {
+            return;
+        };
+        let text = match outcome {
+            Outcome::Reloaded { changed, ms } => {
+                let files = if changed.is_empty() { "-".to_string() } else { changed.join(", ") };
+                tr!("dev-toolbox-shader-reload-done", files = files, ms = ms)
+            }
+            Outcome::Failed(failure) => tr!("dev-toolbox-shader-reload-failed", error = failure.to_string()),
+        };
+        self.world.system_message(text);
     }
 
     /// Whether a toggle is on.
@@ -441,6 +473,7 @@ impl App {
             }),
             "N2" => Some(self.region_text()),
             "J10" => Some(self.contacts_text()),
+            "N4" => Some(self.world.inventory_loading_report()),
             "L1" => Some(self.cursor_text(renderer)),
             "L2" => Some(self.worn_text()),
             "L3" => Some(warnings_text(20, &AssetIds::diagnostics(&self.world))),
@@ -698,10 +731,7 @@ impl App {
         );
         let (w, h) = renderer.size();
         let _ = writeln!(out, "Screen: {w}×{h} at {:.0} Hz", self.screen_rate.hz());
-        let aa = ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
-            .get(self.settings.antialiasing as usize)
-            .copied()
-            .unwrap_or("?");
+        let aa = super::about::aa_name(self.settings.antialiasing, renderer.dlss_drawing());
         let _ = writeln!(
             out,
             "Graphics: shadows {}, AA {aa}, draw distance {:.0} m, texture budget {} MB",

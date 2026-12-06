@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The photo window, anchored on the right of the world (Firestorm's
 //! snapshot floater, floater_snapshot.xml / panel_snapshot_local.xml, laid
 //! out for photographers: preview with its guide, proportions and sizes in
@@ -54,6 +67,8 @@ pub struct SnapshotUi {
     pub looks: super::looks_editor::LooksUi,
     /// The user's 3D tables, by file name (`snapshot::luts`).
     pub lut_names: Vec<String>,
+    /// The slot of each look's catalogue picture (`snapshot::look_thumbs`).
+    pub thumbs: std::collections::HashMap<String, usize>,
     /// The 360° format: the shutter takes a panorama. Not kept between
     /// sessions, like the destination: Ctrl+` and the reel keep taking
     /// ordinary photos.
@@ -602,12 +617,14 @@ impl SnapshotUi {
             );
         }
         ui.label(RichText::new(aurora_i18n::tr!("photo-email-message")).color(p.ink));
-        let mut message = egui::TextEdit::multiline(&mut form.message)
-            .hint_text(aurora_i18n::tr!("photo-email-default-message"))
-            .char_limit(POSTCARD_MESSAGE_MAX)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .show(ui);
+        let mut message = crate::ui::widgets::text_edit_output(
+            ui,
+            egui::TextEdit::multiline(&mut form.message)
+                .hint_text(aurora_i18n::tr!("photo-email-default-message"))
+                .char_limit(POSTCARD_MESSAGE_MAX)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
         // spell checked, as panel_postcard_message.xml
         crate::ui::spelling::field(ui, p, &mut message, &mut form.message, false);
         row(ui, p, aurora_i18n::tr!("photo-jpeg-quality"), None, |ui| {
@@ -759,12 +776,14 @@ impl SnapshotUi {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-profile-not-ready")).color(p.muted));
                 }
                 ui.label(RichText::new(aurora_i18n::tr!("photo-profile-caption")).color(p.ink));
-                let mut caption = egui::TextEdit::multiline(&mut self.caption)
-                    .hint_text(aurora_i18n::tr!("photo-profile-caption-hint"))
-                    .char_limit(crate::snapshot::profile::MAX_CAPTION)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
+                let mut caption = crate::ui::widgets::text_edit_output(
+                    ui,
+                    egui::TextEdit::multiline(&mut self.caption)
+                        .hint_text(aurora_i18n::tr!("photo-profile-caption-hint"))
+                        .char_limit(crate::snapshot::profile::MAX_CAPTION)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
                 // spell checked, as panel_snapshot_profile.xml
                 crate::ui::spelling::field(ui, p, &mut caption, &mut self.caption, false);
                 row(ui, p, aurora_i18n::tr!("photo-profile-location"), None, |ui| {
@@ -948,11 +967,14 @@ impl SnapshotUi {
 
         let filter = ui.cursor();
         section(ui, p, "color-filter", aurora_i18n::tr!("photo-looks"));
+        let thumb = |id: &str| self.thumbs.get(id).copied();
         let opts = super::looks_editor::Options {
             list_height: 220.0,
+            height: None,
             compare: false,
             luts: &self.lut_names,
             pano: self.pano,
+            thumb: &thumb,
         };
         self.looks.show(ui, p, super::looks_editor::Stack::photo(s), opts, out);
         if std::mem::take(&mut self.looks.reveal) {
@@ -1002,7 +1024,7 @@ impl SnapshotUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            ui.label(aurora_i18n::tr!("photo-quality-warning-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = aurora_i18n::tr!("photo-quality-warning-ok");
@@ -1033,7 +1055,7 @@ impl SnapshotUi {
                 ui.set_width(350.0);
                 ui.label(RichText::new(aurora_i18n::tr!("photo-confirm-title")).size(17.0).color(p.ink));
                 ui.add_space(8.0);
-                ui.label(aurora_i18n::tr!("photo-confirm-text", cost = cost));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-confirm-text", cost = cost));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = aurora_i18n::tr!("photo-confirm-ok", cost = cost);

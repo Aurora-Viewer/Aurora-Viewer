@@ -60,6 +60,13 @@ impl App {
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
         // never again in a run whose runtime closed (`reopen_without_vr`)
         self.vr_set_up = !self.vr_runtime_gone && (crate::cli::get().vr || self.settings.camera.vr_at_start);
+        // DLSS frame generation and Reflex as the settings are now: on
+        // Windows, Streamline loads them with the instance or not at all
+        aurora_render::dlss_fg_at_start(self.settings.dlss_fg);
+        aurora_render::dlss_reflex_at_start(aurora_render::DlssReflex::from_index(self.settings.dlss_reflex));
+        // (the device takes a second queue for frame generation's presents
+        // only while it is on)
+        aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
         let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
@@ -80,6 +87,17 @@ impl App {
         self.options_ui.gpus = renderer.info.adapters.clone();
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
+        // a reset that reopened the renderer on another kind of adapter
+        // changes the login card too (#3740)
+        self.login_form.software_notice = crate::ui::login::software_notice::after_reset(
+            &self.options_ui.gpu_software,
+            &renderer.info.software,
+            self.login_form.software_notice.take(),
+        );
+        self.options_ui.gpu_software.clone_from(&renderer.info.software);
+        self.options_ui.ray_tracing = renderer.info.ray_tracing;
+        self.options_ui.dlss = renderer.info.dlss;
+        self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -97,6 +115,12 @@ impl App {
 
 /// Losses closer than this count together.
 const LOSS_SPAN: Duration = Duration::from_secs(5 * 60);
+
+/// Starts of the renderer after a loss whose device is lost again while it
+/// starts, and the wait between them: time for the driver to finish
+/// resetting the card (#4508).
+const RESTART_ATTEMPTS: u32 = 2;
+const RESTART_WAIT: Duration = Duration::from_secs(2);
 
 /// What a device loss leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +184,8 @@ impl App {
     /// Before the lost renderer goes: what the scene and the app hold on it.
     fn forget_gpu_scene(&mut self, old: &mut Renderer) {
         self.scene.forget_gpu(old);
+        self.blender_live.forget_gpu();
+        self.director_cards_forget_gpu();
         self.probes.reset();
         self.forget_gpu_requests();
     }
@@ -188,10 +214,13 @@ impl App {
             region.terrain_surface.gpu_reset();
         }
         self.media.gpu_reset();
-        // the local images of the imports, the wearable editor and Blender Live
+        self.lost_textures.clear();
+        // Blender Live's images first, while the new pool is empty: they are
+        // staged here, and no chunk comes back before the next frame
+        self.blender_live.gpu_reset(self.scene.textures.staging.clone());
+        // the local images of the imports and the wearable editor
         self.republish_local_imports();
         self.wearable_ui.preview.gpu_reset();
-        self.blender_live.gpu_reset(self.scene.textures.staging.as_deref());
         // AURORA_DEMO_STREAM's textures arrive decoded, with no data the
         // streamer could load them again from
         if let Some(demo) = &mut self.stream_demo {
@@ -256,6 +285,63 @@ impl App {
         true
     }
 
+    /// The renderer after a loss. The card may still be resetting, and its
+    /// new device lost again while the renderer starts (#4508: "loss 2:
+    /// nothing submitted yet"): wgpu answers that with a panic in the first
+    /// buffer made (`aurora_render::start_guarded`), or the renderer finds
+    /// the device lost once its objects are made (`RenderError::DeviceLost`).
+    /// Either start is made again once, after `RESTART_WAIT`, on a window of
+    /// its own: the failed start may have left its configured surface to the
+    /// process (`lost_at_start` in aurora-render renderer.rs, #1650), and a
+    /// window keeps one swapchain (the reason the recovery opens a new
+    /// window at all). The failed window was never shown, except on macOS.
+    /// None when no renderer could be made: the caller closes as before, and
+    /// reports the loss (`crash::gpu_lost`; for the VR reopen, when the new
+    /// device was lost).
+    ///
+    /// The wait holds the event loop, as the whole recovery does (it made
+    /// the new renderer in up to 11 s in the crash reports): on this path
+    /// the viewer used to end. Making the recovery wait in the event loop
+    /// instead is noted in TASKS.md.
+    fn open_renderer_after_loss(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Option<(Arc<Window>, Renderer)> {
+        // AURORA_DEMO_GPU_RESTART_FAIL=1: the first start fails as on a
+        // device lost while it starts, with wgpu's panic (docs/TESTING.md)
+        let demo_fail = self.demo && std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").is_some();
+        for attempt in 1..=RESTART_ATTEMPTS {
+            let window = match self.open_window(event_loop, plan) {
+                Ok(w) => w,
+                Err(e) => {
+                    log::error!("GPU recovery: cannot create a window: {e}");
+                    return None;
+                }
+            };
+            match aurora_render::start_guarded(|| {
+                if demo_fail && attempt == 1 {
+                    panic!(
+                        "Failed to get mapped range for buffer created with mapped_at_creation: Buffer with '' label is invalid (AURORA_DEMO_GPU_RESTART_FAIL)"
+                    );
+                }
+                self.open_renderer(&window)
+            }) {
+                Ok(Ok(renderer)) => return Some((window, renderer)),
+                Ok(Err(aurora_render::RenderError::DeviceLost)) => {
+                    log::error!("GPU recovery: the new device was lost while the renderer started (attempt {attempt})");
+                }
+                Ok(Err(e)) => {
+                    log::error!("GPU recovery: no new renderer: {e}");
+                    return None;
+                }
+                Err(panic) => {
+                    log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
+                }
+            }
+            if attempt < RESTART_ATTEMPTS {
+                std::thread::sleep(RESTART_WAIT);
+            }
+        }
+        None
+    }
+
     /// A new window and renderer in place of the current ones, the session
     /// and the world kept, the scene reloaded on the new device; with the
     /// safe graphics level when `safe`. When it began, or None when no new
@@ -267,8 +353,26 @@ impl App {
             size: old.window.inner_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
-            fullscreen: old.window.fullscreen(),
+            // (borderless again only on a screen the system still
+            // describes, screen_info.rs: winit would panic sizing it; a
+            // kept screen it no longer describes gives way to the one the
+            // window is on now)
+            fullscreen: match old.window.fullscreen() {
+                Some(winit::window::Fullscreen::Borderless(monitor)) => crate::screen_info::borderless(
+                    monitor
+                        .filter(|monitor| crate::screen_info::size(monitor).is_some())
+                        .or_else(|| old.window.current_monitor()),
+                ),
+                other => other,
+            },
         };
+        // a full screen the new window could not take is not applied: the
+        // setting asks for it again once the window is there
+        // (apply_fullscreen_setting, which leaves the window windowed while
+        // no screen under it is described)
+        if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
+            self.fullscreen_applied = false;
+        }
         let maximized = old.window.is_maximized();
         let Gfx { mut renderer, window, .. } = old;
         let released = Instant::now();
@@ -278,6 +382,10 @@ impl App {
             "GPU recovery: the scene let go of the lost device in {} ms",
             released.elapsed().as_millis()
         );
+        // a job started before the loss may still hold its staging memory
+        // (App::exiting)
+        self.retired_staging.retain(|pool| pool.strong_count() > 0);
+        self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
         // handles (Renderer::new's contract)
         drop(renderer);
@@ -285,25 +393,13 @@ impl App {
         if safe {
             self.safe_graphics_after_losses();
         }
-        let window = match self.open_window(event_loop, &plan) {
-            Ok(w) => w,
-            Err(e) => {
-                log::error!("GPU recovery: cannot create a window: {e}");
-                return None;
-            }
-        };
-        let mut renderer = match self.open_renderer(&window) {
-            Ok(r) => r,
-            Err(e) => {
-                log::error!("GPU recovery: no new renderer: {e}");
-                return None;
-            }
-        };
+        let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
         self.screen_rate.poll(&window, Instant::now());
         let egui_state = self.egui_state_for(&window, &renderer);
+        self.cursor_shown.forget();
         self.gfx = Some(Gfx {
             renderer,
             egui_state,
@@ -319,6 +415,9 @@ impl App {
         self.crash_recent = Default::default();
         // the new egui renderer has none of egui's textures
         self.egui_replay = true;
+        // nor a surface for a window outside the viewer's
+        self.outside
+            .renderer_replaced(&self.egui_ctx, &mut self.settings.outside_window_placements);
         Some(started)
     }
 }

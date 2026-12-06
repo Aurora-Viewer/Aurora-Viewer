@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h,
+//   newview/llfloatergroups.cpp, newview/llfloatergroups.h,
+//   newview/llfloatermediasettings.cpp, newview/llfloatermediasettings.h,
+//   newview/llfloaterobjectweights.cpp, newview/llfloaterobjectweights.h,
+//   llinventory/llinventory.cpp, llinventory/llinventory.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h,
+//   newview/llpanelmediasettingsgeneral.cpp,
+//   newview/llpanelmediasettingsgeneral.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_build_options.xml,
+//   newview/skins/default/xui/en/floater_whitelist_entry.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Secondary floaters of the build floater: grid options
 //! (floater_build_options.xml), "Advanced" weights (LLFloaterObjectWeights),
 //! media settings (LLFloaterMediaSettings and its three panels, the
@@ -44,7 +74,7 @@ impl MediaSettingsState {
     }
 }
 
-pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, _s: &mut BuildSettings, env: &mut Env) {
+pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     weights(ctx, p, tool, world);
     media_settings(ctx, p, tool, world, env);
     group_picker(ctx, p, tool, world, "group_picker");
@@ -53,7 +83,12 @@ pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
     confirm(ctx, p, tool, world, env);
     save_material(ctx, p, tool, world);
     contents_filters(ctx, p, tool);
+    // LLPanelFace's pickers warn when a choice cannot be previewed
+    tool.ui.picker.warn_live_preview = tool.ui.pick_target.is_some() && s.warn_live_preview;
     super::texture_preview::show(ctx, p, tool, world, env);
+    if std::mem::take(&mut tool.ui.picker.stop_warning_live_preview) {
+        s.warn_live_preview = false;
+    }
     // the picker's previews are wanted images too
     let w: Vec<uuid::Uuid> = tool.ui.picker.wanted_images.drain().collect();
     tool.ui.wanted_images.extend(w);
@@ -98,7 +133,7 @@ pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettin
         label(ui, p, aurora_i18n::tr!("build-ui-floaters-opacity"));
         ui.add(
             egui::Slider::new(&mut s.grid_opacity, 0.0..=1.0)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(super::common::parse_expression)
                 .step_by(0.05),
         );
     });
@@ -115,7 +150,7 @@ pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSetti
         if ui
             .add(
                 egui::Slider::new(&mut percent, range.start() * 100.0..=range.end() * 100.0)
-                    .custom_parser(aurora_i18n::parse_number)
+                    .custom_parser(super::common::parse_expression)
                     .step_by(10.0),
             )
             .changed()
@@ -123,6 +158,78 @@ pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSetti
             s.gizmo_scale = percent / 100.0;
         }
     });
+}
+
+/// What Shift+click and Ctrl+click on an object do with the Edit tool
+/// (BuildSettings::shift_click / ctrl_click, face_buttons.rs): add or take
+/// out the object, the Legacy Viewer's only behaviour, or select the
+/// clicked face; and Ctrl+right click, with the tools open or not
+/// (BuildSettings::ctrl_right_click): the menu or its "Edit".
+pub(super) fn click_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
+    use crate::build::face_buttons::ModifierClick;
+    let items = [
+        (aurora_i18n::tr!("build-ui-floaters-click-object"), ModifierClick::Object),
+        (aurora_i18n::tr!("build-ui-floaters-click-face"), ModifierClick::Face),
+    ];
+    let label_width = 112.0_f32.min(ui.available_width() * 0.45);
+    for (id, setting, text) in [
+        (
+            "build_shift_click",
+            &mut s.shift_click,
+            aurora_i18n::tr!("build-ui-floaters-shift-click"),
+        ),
+        (
+            "build_ctrl_click",
+            &mut s.ctrl_click,
+            aurora_i18n::tr!("build-ui-floaters-ctrl-click"),
+        ),
+    ] {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_width, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(label_width);
+                    label(ui, p, text)
+                },
+            );
+            let width = (ui.available_width() - 4.0).max(60.0);
+            if let Some(choice) = super::common::combo(ui, id, Some(*setting), &items, width, true) {
+                *setting = choice;
+            }
+        });
+    }
+    small(ui, p, aurora_i18n::tr!("build-ui-floaters-clicks-hint"));
+    let items = [
+        (
+            aurora_i18n::tr!("build-ui-floaters-right-click-menu"),
+            crate::build::CtrlRightClick::Menu,
+        ),
+        (
+            aurora_i18n::tr!("build-ui-floaters-right-click-edit"),
+            crate::build::CtrlRightClick::Edit,
+        ),
+    ];
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(label_width, 20.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(label_width);
+                label(ui, p, aurora_i18n::tr!("build-ui-floaters-ctrl-right-click"))
+            },
+        );
+        let width = (ui.available_width() - 4.0).max(60.0);
+        if let Some(choice) = super::common::combo(ui, "build_ctrl_right_click", Some(s.ctrl_right_click), &items, width, true) {
+            s.ctrl_right_click = choice;
+        }
+    });
+    crate::ui::widgets::checkbox(
+        ui,
+        p,
+        &mut s.double_click_linked,
+        RichText::new(aurora_i18n::tr!("build-ui-floaters-double-click-linked")).size(super::common::BODY),
+    );
 }
 
 /// The Build 1 preferences' "Limit select distance" and "Limit drag

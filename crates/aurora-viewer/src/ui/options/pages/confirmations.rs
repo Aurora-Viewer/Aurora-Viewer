@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llnotifications.cpp, llui/llnotifications.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Confirmations: what Aurora asks before acting (the
 //! "ignore" boxes of the Legacy Viewer's alerts: TeleportFromLandmark,
 //! DeleteItems, ReturnToOwner, AttachmentDrop, ConfirmScriptModify,
@@ -76,6 +87,11 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-confirm-teleports"),
             tr!("ui-options-ask-before-teleporting-to-a-landmark-a-history-entry"),
             &field!(confirm_teleports),
+        );
+        cx.toggle(
+            tr!("ui-chat-confirm-close-all-ims"),
+            tr!("ui-chat-confirm-close-all-ims-help"),
+            &field!(confirm_close_all_ims),
         );
         cx.toggle(
             tr!("ui-options-confirm-inventory-delete"),
@@ -292,6 +308,11 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-skipped-update-help"),
             &field!(ignored_update),
             |ui, s| show_again(ui, &p, &mut s.ignored_update),
+        );
+        cx.toggle(
+            tr!("ui-options-warn-live-preview"),
+            tr!("ui-options-warn-live-preview-help"),
+            &field!(build.warn_live_preview),
         );
     });
     // the rest of these two, as the former Interface page reset them whole

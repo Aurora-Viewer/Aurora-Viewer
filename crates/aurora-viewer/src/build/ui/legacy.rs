@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Reference construction geometry from LLFloaterTools / floater_tools.xml.
 //! The top block follows the 295-point reference canvas. Object keeps flags
 //! and vertical XYZ vectors on the left, shape parameters on the right.
@@ -205,14 +220,30 @@ fn edit_options(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mu
     });
 }
 
-fn selection(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &World, s: &BuildSettings, mods: Mods) {
+fn selection(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &BuildSettings, mods: Mods) {
     if tool.selection.is_empty() {
         common::small(ui, p, aurora_i18n::tr!("build-compact-select-hint"));
         return;
     }
-    // The row stays when it is empty: the counts do not move with the mode.
-    let part = tool.legacy_part_line(world, s, mods).unwrap_or_else(|| " ".into());
-    ui.add(egui::Label::new(RichText::new(part).size(11.0).color(p.ink)).truncate());
+    if tool.face_picking() {
+        // the face buttons 0 to 8 replace the "Faces:" line, Invert and All
+        // after them; the link number follows in the other edit modes
+        let link = (!tool.face_mode()).then(|| tool.legacy_part_line(world, s, mods)).flatten();
+        ui.horizontal(|ui| {
+            let height = 18.0 * common::font_scale(ui);
+            let actions = 2.0 * (height + ui.spacing().item_spacing.x);
+            let size = vec2((ui.available_width() - actions).clamp(1.0, 9.0 * 22.0), height);
+            super::layout::face_buttons(ui, p, tool, world, mods, size);
+            super::layout::face_actions(ui, p, tool, world, egui::Vec2::splat(height));
+        });
+        if let Some(link) = link {
+            ui.add(egui::Label::new(RichText::new(link).size(11.0).color(p.ink)).truncate());
+        }
+    } else {
+        // The row stays when it is empty: the counts do not move with the mode.
+        let part = tool.legacy_part_line(world, s, mods).unwrap_or_else(|| " ".into());
+        ui.add(egui::Label::new(RichText::new(part).size(11.0).color(p.ink)).truncate());
+    }
     let impact = tool
         .land_impact(world)
         .map(|v| aurora_i18n::integer(v.round() as i64))
