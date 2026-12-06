@@ -1493,6 +1493,7 @@ inventory-redo-step = { $what }をやり直す
 inventory-history-move = { $count }個のアイテムの移動
 inventory-history-delete = { $count }個のアイテムの削除
 inventory-history-rename = 名前の変更
+inventory-history-renames = { $count }個のアイテムの名前の変更
 inventory-history-new-folder = フォルダの作成
 inventory-history-copy = { $count }個のアイテムのコピー
 inventory-history-link = { $count }個のアイテムへのリンク

@@ -550,7 +550,7 @@ fn explorer(
 ) {
     let window = ui.max_rect();
     history::input(ui, inv, st, prefs, actions, window);
-    if clipboard::list_has_focus(ui, st) && !ui.ctx().text_edit_focused() {
+    if clipboard::list_has_focus(ui, st) && !ui.ctx().text_edit_focused() && st.multi_rename.is_none() {
         tabs::input(ui, st, prefs);
     }
     tabs::strip(ui, p, inv, st, prefs, facts, actions);

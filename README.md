@@ -1150,6 +1150,12 @@ The inventory's right-click menu offers "Move to…" for a folder, an item or a
 multiple selection. Type a name in the window's filter, choose the
 destination folder then confirm with Move.
 
+Select several items and press **F2** to rename them all at once: each name
+gets its own caret, and what you type, delete or move (arrows, Ctrl+arrows,
+Home, End) happens in every name, to add a prefix or a suffix in one go.
+Enter renames them, Escape leaves them unchanged, and one Ctrl+Z takes every
+name back.
+
 ### Reporting a bug during the alpha
 
 The bug icon in the top bar, the Help menu, the login screen and the "Send a
