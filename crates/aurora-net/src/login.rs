@@ -322,7 +322,9 @@ fn refusal(v: &Llsd) -> LoginError {
     }
 }
 
-fn split_username(username: &str) -> (String, String) {
+/// The login's first and last names: "first last", "first.last" or a single
+/// username (last name "Resident").
+pub fn split_username(username: &str) -> (String, String) {
     let t = username.trim();
     let mut parts = t.split([' ', '.']).filter(|s| !s.is_empty());
     let first = parts.next().unwrap_or("").to_owned();
