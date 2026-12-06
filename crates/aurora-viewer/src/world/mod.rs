@@ -639,6 +639,17 @@ pub enum LocalAssetRequest {
     Upload(Uuid),
 }
 
+/// The shown sky's sun and moon: their textures, scales and the moon's
+/// brightness (the sky frame's), for the world map's globe.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SkyBodies {
+    pub sun: uuid::Uuid,
+    pub moon: uuid::Uuid,
+    pub sun_scale: f32,
+    pub moon_scale: f32,
+    pub moon_brightness: f32,
+}
+
 pub struct World {
     /// mScreen's Y scale (LLVOAvatarSelf::updateCharacter).
     pub hud_aspect: f32,
@@ -988,6 +999,8 @@ pub struct World {
     /// Directions of the shown sun and moon (the sky frame's), for their
     /// beacons.
     pub sky_directions: (glam::Vec3, glam::Vec3),
+    /// Their textures and scales, for the world map's globe.
+    pub sky_bodies: SkyBodies,
     /// Name of the parcel the agent stands on.
     pub parcel_name: String,
     /// Full description of that parcel (navigation bar icons, media, voice).
@@ -1443,6 +1456,7 @@ impl World {
             env_clock: Instant::now(),
             cloud_scroll: glam::Vec2::ZERO,
             sky_directions: (glam::Vec3::Z, glam::Vec3::NEG_Z),
+            sky_bodies: SkyBodies::default(),
             parcel_name: String::new(),
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),

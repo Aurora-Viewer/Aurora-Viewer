@@ -663,7 +663,9 @@ pub fn target(view: &str, inv: &Inventory) -> Option<Uuid> {
         "note" | "note-open" | "note-edit" | "note-save" | "note-close" | "note-error" | "note-readonly" | "note-embedded" | "note-new"
         | "note-task" | "note-task-save" | "note-task-error" | "note-task-readonly" | "note-drop" | "note-image" | "note-landmark"
         | "note-copy" | "note-task-embedded" | "note-menu-right" | "note-markdown" | "note-source" | "note-classic" | "note-format"
-        | "note-remember" | "note-lsl" | "note-lsl-markdown" | "note-rez" | "note-find" | "note-replace" | "task-preview" => 8103,
+        | "note-remember" | "note-lsl" | "note-lsl-markdown" | "note-rez" | "note-find" | "note-replace" | "note-long" | "task-preview" => {
+            8103
+        }
         "nocopy" | "offer-unsent" | "offer-sent" | "offer-uncertain" => 8109,
         "notransfer" => 8110,
         "link" => 8113,
@@ -742,7 +744,15 @@ pub fn note_asset(embedded: bool) -> Vec<u8> {
     // the find scenarios: a pose notecard, the kind creators clean with
     // Replace all (#4153), with items to show that they stay
     let poses = std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| matches!(mode.as_str(), "note-find" | "note-replace"));
-    let text = if poses {
+    // a note several views long, to select across with the mouse (#4913)
+    let long = std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode == "note-long");
+    let long_text: String;
+    let text = if long {
+        long_text = (1..=300)
+            .map(|line| format!("{line}. {}\n", aurora_i18n::tr!("notecard-demo-text")))
+            .collect();
+        long_text.as_str()
+    } else if poses {
         POSE_NOTE
     } else if lsl {
         aurora_i18n::tr!("notecard-lsl-demo")
