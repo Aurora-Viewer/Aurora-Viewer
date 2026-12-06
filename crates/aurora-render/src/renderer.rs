@@ -168,7 +168,7 @@ pub fn rr_untraced() -> bool {
     RR_UNTRACED.load(std::sync::atomic::Ordering::Relaxed)
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -224,6 +224,9 @@ struct FrameU {
     water_air_vp: [[f32; 4]; 4],
     water_air_inv_vp: [[f32; 4]; 4],
     water_air: [f32; 4],
+    /// The connected regions' water (min x, min y, max x, max y): past it
+    /// the water lies at `water_air[2]` (`FrameParams::void_water`).
+    water_void: [f32; 4],
     mirror_plane: [f32; 4],
     mirror_box: [[f32; 4]; 4],
     mirror_view_proj: [[f32; 4]; 4],
@@ -1550,6 +1553,8 @@ struct GpuTimer {
     last_traced: Option<f32>,
     /// Last time of the volumetric clouds' compute (ms).
     last_clouds: Option<f32>,
+    /// Last time of the far terrain's draws (ms).
+    last_far: Option<f32>,
     /// Last time of the soft sun shadows (ms).
     last_soft: Option<f32>,
     /// Last time of the bloom levels (ms).
@@ -1644,7 +1649,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 44;
+const GPU_MARKS: u32 = 45;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1663,7 +1668,8 @@ const MARK_SCENE_BEGIN: u32 = 6;
 const MARK_SKY_END: u32 = 7;
 const MARK_TERRAIN_END: u32 = 8;
 const MARK_OBJECTS_END: u32 = 9;
-/// After scene pass A (impostor cards).
+/// After scene pass A (impostor cards, then the far terrain from
+/// `MARK_FAR_BEGIN`).
 const MARK_SCENE_A_END: u32 = 10;
 /// After the scene copy (refraction / SSR source).
 const MARK_COPY_END: u32 = 11;
@@ -1756,6 +1762,8 @@ const MARK_TRACE_BEGIN: u32 = 44;
 /// after the clouds and before the fog (`MARK_FOG_BEGIN` ends it); written
 /// every frame.
 const MARK_DEBRIS_BEGIN: u32 = 45;
+/// Before the far terrain, the last of scene pass A (far_terrain.rs).
+const MARK_FAR_BEGIN: u32 = 46;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1891,6 +1899,7 @@ impl GpuTimer {
             last_contact: None,
             last_traced: None,
             last_clouds: None,
+            last_far: None,
             last_soft: None,
             last_bloom: None,
             st_sum: [0.0; 4],
@@ -1944,6 +1953,7 @@ impl GpuTimer {
                             self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
                             self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
                             self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
+                            self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
                             self.last_st = None;
@@ -2325,8 +2335,8 @@ struct FrameGroups {
     blend: wgpu::BindGroup,
     /// Own uniforms: [0] water reflection, [1] mirror, [2] probe,
     /// [3]/[4] impostor pictures, [5] HUD, [6] drawn pick, [7] water exterior,
-    /// [8] probe irradiance capture.
-    refl: [wgpu::BindGroup; 9],
+    /// [8] probe irradiance capture, [9] far survey.
+    refl: [wgpu::BindGroup; 10],
 }
 
 /// What a frame draws into: the swapchain image, presented, or a photo's
@@ -2528,6 +2538,10 @@ pub(crate) struct Backend {
     clouds: Option<crate::clouds::Clouds>,
     /// This frame draws the volumetric clouds over the sky.
     clouds_now: bool,
+    /// The far terrain, made when it is first drawn and let go once off.
+    far_terrain: Option<crate::far_terrain::FarTerrain>,
+    /// Its surveys of the land around (far_survey.rs), with it.
+    far_survey: Option<crate::far_survey::Surveyor>,
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
@@ -2579,7 +2593,7 @@ pub(crate) struct Backend {
     /// The glow was drawn last frame: its image is there for the exposure.
     glow_drawn: bool,
     frame_buffer: wgpu::Buffer,
-    refl_buffers: [wgpu::Buffer; 9],
+    refl_buffers: [wgpu::Buffer; 10],
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
     /// Faces (bit per face) of the probe being captured that have their
@@ -3053,7 +3067,7 @@ pub(crate) struct BackendInit {
     pub small_mappable: bool,
 }
 
-fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 2] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Uint8x4,
@@ -3073,7 +3087,7 @@ fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 3] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x3,
@@ -5777,6 +5791,7 @@ impl Backend {
             mk_frame_buffer("drawn pick uniforms"),
             mk_frame_buffer("water exterior uniforms"),
             mk_frame_buffer("probe irradiance capture uniforms"),
+            mk_frame_buffer("far survey uniforms"),
         ];
         let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots);
 
@@ -6227,6 +6242,8 @@ impl Backend {
             contact,
             clouds: None,
             clouds_now: false,
+            far_terrain: None,
+            far_survey: None,
             rt,
             rt_build: None,
             rt_failed: false,
@@ -8525,7 +8542,7 @@ impl Backend {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         frame_buffer: &wgpu::Buffer,
-        refl_buffers: &[wgpu::Buffer; 9],
+        refl_buffers: &[wgpu::Buffer; 10],
         shadow_view: &wgpu::TextureView,
         probe_shadow_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
@@ -9006,6 +9023,23 @@ impl Backend {
                     &dummies.white,
                     &dummies.black,
                     points,
+                    false,
+                    false,
+                    None,
+                ),
+                mk(
+                    "frame far survey",
+                    &refl_buffers[9],
+                    &dummies.white,
+                    &dummies.black,
+                    &dummies.black,
+                    &dummies.black,
+                    &dummies.depth,
+                    &dummies.depth,
+                    &dummies.black,
+                    &dummies.white,
+                    &dummies.black,
+                    &dummies.white,
                     false,
                     false,
                     None,
@@ -11423,6 +11457,9 @@ impl Backend {
         // SL uses the clamped light norm's GL z component (world x) here
         let ks = 1.0 / f.sky.light_norm.x.max(0.3);
         u.water_air[1] = f32::from(u8::from(f.hide_water));
+        let (area, void) = f.void_water.unwrap_or(([f32::MIN, f32::MIN, f32::MAX, f32::MAX], f.water_height));
+        u.water_air[2] = void;
+        u.water_void = area;
         u.water_fog = lin(w.fog_color.max(Vec3::ZERO)).extend(kd.max(0.0)).to_array();
         u.water_params = [ks, w.fresnel_scale, w.fresnel_offset, w.blur_multiplier];
         u.water_waves = [w.wave1.x, w.wave1.y, w.wave2.x, w.wave2.y];
@@ -13941,6 +13978,36 @@ impl Backend {
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
+        // the far terrain's survey: straight down, without light nor haze
+        let survey_now = f
+            .far_terrain
+            .as_ref()
+            .and_then(|far| far.survey.clone())
+            .filter(|_| !f.photo_job)
+            .filter(|survey| {
+                self.far_survey
+                    .as_mut()
+                    .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
+            });
+        if let Some(survey) = &survey_now {
+            let half = survey.size * 0.5;
+            let top = survey.range[1] + 2.0;
+            let eye = Vec3::new(survey.corner[0] + half, survey.corner[1] + half, top);
+            let mut cf = f.clone();
+            cf.shadows = false;
+            cf.camera_pos = eye;
+            cf.proj = ortho_reverse_z(half, 0.05, (top - survey.range[0] + 2.0).max(1.0));
+            let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::NEG_Z, Vec3::Y);
+            let mut u = self.frame_uniforms(&cf, view, None, &cascades, &splits);
+            u.misc = [0.0, 0.0, 0.0, 1.0];
+            u.clip_plane = [0.0; 4];
+            u.sky_ll[1] = 0.0;
+            u.fog[3] = 0.0;
+            u.curvature = [0.0; 4];
+            let r = crate::far_survey::PIXELS as f32;
+            u.screen = [r, r, 1.0 / r, 1.0 / r];
+            self.queue.write_buffer(&self.refl_buffers[9], 0, bytemuck::bytes_of(&u));
+        }
         let old_impostor_atlas = self.impostors.prepare(&self.device, lists);
         let n_sprites = lists.impostor_sprites.len();
         if n_sprites > 0 {
@@ -16198,6 +16265,73 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_FOG_END);
+        // ---- the far terrain's patches (before the pass that draws them)
+        // (nor on a cut-out photo, whose background is empty)
+        match f.far_terrain.as_ref().filter(|_| !f.cutout) {
+            Some(wanted) => {
+                // (the anti-aliasing over time averages a dither that moves)
+                let jitter = if self.taa_jitter == glam::Vec2::ZERO {
+                    0.0
+                } else {
+                    (self.frame_index % 64) as f32 * 0.618_034 % 1.0
+                };
+                self.far_terrain
+                    .get_or_insert_with(|| crate::far_terrain::FarTerrain::new(&self.device, &self.queue))
+                    .prepare(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        [&self.frame_layout, &self.records_layout, &self.tex_layout],
+                        crate::far_terrain::Key {
+                            samples: scene_samples,
+                            gbuf: scene_gbuf,
+                            albedo: scene_albedo,
+                            paths: self.shader_paths,
+                        },
+                        crate::far_terrain::Formats {
+                            color: HDR_FORMAT,
+                            depth: DEPTH_FORMAT,
+                        },
+                        wanted,
+                        crate::far_terrain::View {
+                            view_proj: main_vp,
+                            eye: f.camera_pos,
+                            pixels_per_radian: world_size.1 as f32 / f.fov_y.max(0.01),
+                            curvature: Curvature::new(f.camera_pos, f.curvature).inv_2r,
+                            jitter,
+                        },
+                        f.photo_job,
+                    );
+            }
+            None => {
+                self.far_terrain = None;
+                self.far_survey = None;
+            }
+        }
+        // ---- a square of the land around, from above (not on a photo)
+        if f.far_terrain.is_some() && !f.photo_job {
+            let surveyor = self
+                .far_survey
+                .get_or_insert_with(|| crate::far_survey::Surveyor::new(&self.device));
+            surveyor.deliver();
+            if let Some(survey) = &survey_now {
+                surveyor.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    survey,
+                    &crate::far_survey::Scene {
+                        frame: &self.groups.refl[9],
+                        records: &self.records_bind_group,
+                        textures: &scene.textures,
+                        vertices: &scene.vertices,
+                        skin: &scene.skin,
+                        indices: &scene.indices,
+                        index_limit,
+                    },
+                );
+            }
+        }
         // ---- scene pass A: sky, terrain, opaque, masked
         {
             let (view, resolve) = match &self.targets.color_msaa {
@@ -16335,6 +16469,11 @@ impl Backend {
                 pass.set_bind_group(3, &self.impostors.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                 pass.draw(0..6, 0..n_sprites as u32);
+            }
+            // the far terrain last: what stands before it is drawn
+            pass_mark(&mut pass, MARK_FAR_BEGIN);
+            if let Some(far) = &self.far_terrain {
+                far.draw(&mut pass);
             }
         }
 
@@ -18788,6 +18927,9 @@ impl Backend {
         self.exposure.after_submit();
         self.histogram.after_submit();
         self.thumbnails.after_submit();
+        if let Some(surveyor) = &mut self.far_survey {
+            surveyor.after_submit();
+        }
         if let Some(fg) = &mut self.frame_gen {
             fg.after_submit();
         }
@@ -18927,6 +19069,8 @@ impl Backend {
         stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
         stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
+        stats.gpu_far = self.timer.as_ref().and_then(|t| t.last_far).filter(|_| self.far_terrain.is_some());
+        stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
@@ -19726,6 +19870,7 @@ mod tests {
         MARK_SKY_END,
         MARK_TERRAIN_END,
         MARK_OBJECTS_END,
+        MARK_FAR_BEGIN,
         MARK_SCENE_A_END,
         MARK_WEATHER_MEMORY_BEGIN,
         MARK_WEATHER_MEMORY_END,

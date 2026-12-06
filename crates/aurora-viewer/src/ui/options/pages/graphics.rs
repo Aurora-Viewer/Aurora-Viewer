@@ -134,6 +134,50 @@ fn environment(cx: &mut Cx) {
                 },
             );
         });
+        // an Aurora difference: the land past the draw distance
+        cx.experimental().toggle(
+            tr!("ui-options-far-terrain"),
+            tr!("ui-options-far-terrain-help"),
+            &field!(far_terrain),
+        );
+        let near = !cx.s.far_terrain;
+        cx.subs(near, |cx| {
+            cx.slider_step(
+                tr!("ui-options-far-terrain-distance"),
+                tr!("ui-options-far-terrain-distance-help"),
+                &field!(far_terrain_km),
+                crate::settings::FAR_TERRAIN_KM,
+                crate::settings::FAR_TERRAIN_KM_STEP,
+                " km",
+            );
+            cx.experimental().toggle(
+                tr!("ui-options-far-objects"),
+                tr!("ui-options-far-objects-help"),
+                &field!(far_objects),
+            );
+        });
+        let p = cx.p;
+        cx.row_with(
+            tr!("ui-options-far-regions"),
+            tr!("ui-options-far-regions-help"),
+            &Nothing,
+            |ui, _, _, r| {
+                use crate::ui::widgets::{ActionKind, action_button};
+                if action_button(
+                    ui,
+                    &p,
+                    "map",
+                    tr!("ui-options-far-regions-open"),
+                    ActionKind::Flat,
+                    egui::Vec2::new(0.0, 24.0),
+                )
+                .clicked()
+                {
+                    r.open_far_regions = true;
+                }
+                false
+            },
+        );
         cx.toggle(
             tr!("ui-options-keep-environment"),
             tr!("ui-options-restore-the-local-environment-selected-sky-water-and-day"),

@@ -953,6 +953,14 @@ pub struct Settings {
     pub planet_curvature: bool,
     /// The planet's radius (km), the Earth's by default.
     pub planet_radius_km: f32,
+    /// Far terrain (far_terrain/, Aurora's own): the land past the draw
+    /// distance, where Firestorm shows fog. Off by default, experimental.
+    pub far_terrain: bool,
+    /// How far it goes (km).
+    pub far_terrain_km: f32,
+    /// Light copies of the objects of the regions seen, on the far terrain
+    /// (far_terrain/objects.rs). Off by default, experimental.
+    pub far_objects: bool,
     /// GPU occlusion culling: objects hidden behind others are not drawn
     /// (Firestorm UseOcclusion, on by default). Renamed from `gpu_occlusion`
     /// (off while it cost more than it saved) so that saved settings take
@@ -2392,6 +2400,13 @@ pub(crate) const PLANET_RADIUS_KM: f32 = aurora_render::curvature::EARTH_RADIUS 
 pub(crate) const PLANET_RADIUS_KM_RANGE: std::ops::RangeInclusive<f32> =
     aurora_render::curvature::RADIUS_MIN / 1000.0..=aurora_render::curvature::RADIUS_MAX / 1000.0;
 
+/// Far terrain's distance (km) and its slider's range: down to a region's
+/// width, for the land of one region (an island) past a short draw distance.
+pub(crate) const FAR_TERRAIN_KM_DEFAULT: f32 = 8.0;
+pub(crate) const FAR_TERRAIN_KM: std::ops::RangeInclusive<f32> = 0.25..=16.0;
+/// Its slider's step (km).
+pub(crate) const FAR_TERRAIN_KM_STEP: f64 = 0.25;
+
 /// The sun's and the moon's rays' strength (`Settings::sun_rays_strength`).
 pub(crate) const SUN_RAYS_STRENGTH_DEFAULT: f32 = 0.5;
 pub(crate) const SUN_RAYS_STRENGTH: std::ops::RangeInclusive<f32> = 0.05..=1.0;
@@ -2894,6 +2909,9 @@ impl Default for Settings {
             bloom_strength: BLOOM_STRENGTH,
             planet_curvature: false,
             planet_radius_km: PLANET_RADIUS_KM,
+            far_terrain: false,
+            far_terrain_km: FAR_TERRAIN_KM_DEFAULT,
+            far_objects: false,
             occlusion_culling: true,
             lod_factor: 2.0,
             tree_lod_factor: 0.5,
@@ -4240,6 +4258,11 @@ impl Settings {
         } else {
             PLANET_RADIUS_KM
         };
+        self.far_terrain_km = if self.far_terrain_km.is_finite() {
+            self.far_terrain_km.clamp(*FAR_TERRAIN_KM.start(), *FAR_TERRAIN_KM.end())
+        } else {
+            FAR_TERRAIN_KM_DEFAULT
+        };
         self.lod_factor = self.lod_factor.clamp(0.5, 4.0);
         let area = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { default };
         self.large_surface_prim_threshold = area(self.large_surface_prim_threshold, 75.0);
@@ -5343,6 +5366,19 @@ mod tests {
             }
             .sanitized();
             assert_eq!(s.probe_range, kept, "{asked} m");
+        }
+    }
+
+    #[test]
+    fn far_terrain_is_off_by_default_and_kept_on_its_slider() {
+        let s = super::Settings::default();
+        assert!(!s.far_terrain && !s.far_objects);
+        for (asked, kept) in [(0.1, 0.25), (0.5, 0.5), (8.0, 8.0), (1.0e6, 16.0), (f32::NAN, 8.0)] {
+            let s = super::Settings {
+                far_terrain_km: asked,
+                ..Default::default()
+            };
+            assert_eq!(s.sanitized().far_terrain_km, kept, "{asked} km");
         }
     }
 
