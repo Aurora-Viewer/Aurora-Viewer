@@ -27,6 +27,29 @@ fn shown(ctx: &Context) -> Shown {
 }
 
 #[test]
+fn disabling_adult_previews_closes_open_adult_images() {
+    let ctx = Context::default();
+    let p = crate::ui::skin::Skin::load(&ctx, "aurora", 1.0).theme.palette();
+    let mut previews = Previews::default();
+    let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+    for (url, remains_open) in [
+        ("https://media.redgifs.com/missing-test-image.jpg", false),
+        ("https://i.imgur.com/missing-test-image.jpg", true),
+    ] {
+        previews.settings.adult_previews = true;
+        previews.lightbox = Some(Lightbox::new(&ctx, url.to_owned(), shown(&ctx)));
+        previews.image_window = Some(Lightbox::new(&ctx, url.to_owned(), shown(&ctx)));
+        previews.settings.adult_previews = false;
+        let _ = run_ui(&ctx, input(vec![]), |ui| {
+            previews.lightbox(ui.ctx(), &p, Some(area));
+            previews.player_window(ui.ctx(), &p);
+        });
+        assert_eq!(previews.enlarged(), remains_open);
+        assert_eq!(previews.image_window_open(), remains_open);
+    }
+}
+
+#[test]
 fn fitted_picture_keeps_its_ratio_on_resize_and_zoom_keeps_the_anchor() {
     let canvas = Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(600.0, 300.0));
     let source = Vec2::new(640.0, 480.0);

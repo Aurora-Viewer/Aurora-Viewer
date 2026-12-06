@@ -446,6 +446,10 @@ impl Previews {
 
     /// Keep the image within its owning conversation, including when resized.
     pub(super) fn lightbox(&mut self, ctx: &egui::Context, p: &Palette, bounds: Option<egui::Rect>) {
+        if !self.settings.adult_previews && self.lightbox.as_ref().is_some_and(|view| lp::adult_link(&view.url)) {
+            self.close_lightbox(ctx);
+            return;
+        }
         let Some(bounds) = bounds else {
             self.close_lightbox(ctx);
             return;
@@ -726,7 +730,11 @@ impl Previews {
     /// longer drawn (conversation closed or changed, scrolled away) stops.
     /// Every frame, from the app.
     pub fn player_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        if self.image_window.as_mut().is_some_and(|view| view.window(ctx, p)) {
+        if self
+            .image_window
+            .as_mut()
+            .is_some_and(|view| (!self.settings.adult_previews && lp::adult_link(&view.url)) || view.window(ctx, p))
+        {
             self.image_window = None;
         }
         let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
