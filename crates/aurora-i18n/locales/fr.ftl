@@ -7036,6 +7036,11 @@ ui-inventory-dialogs-replace-links-drop = Glissez ici un élément depuis une fe
 ui-inventory-dialogs-replace-links-filter = Filtrer les éléments par nom…
 ui-inventory-dialogs-replace-links-none = Aucun élément de ce type ne correspond au filtre.
 ui-inventory-dialogs-replace-links-refused = Cet élément ne peut pas remplacer ces liens : choisissez un élément du même type, hors de la Corbeille et de la Bibliothèque.
+ui-inventory-dialogs-replace-links-delete-only = Supprimer les liens uniquement
+ui-inventory-dialogs-replace-links-delete-to = { "Supprimer les liens vers « " }{ $value0 }{ " »" }
+ui-inventory-dialogs-replace-links-delete-help = Chaque lien vers cet élément est supprimé, sans rien à sa place. L’élément lui-même reste.
+ui-inventory-dialogs-replace-links-delete = Supprimer les liens
+ui-inventory-dialogs-replace-links-delete-body-part = Ce sont des liens vers une partie du corps. Cliquez à nouveau sur Supprimer les liens pour les supprimer.
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number } lien à remplacer
    *[other] { $number } liens à remplacer

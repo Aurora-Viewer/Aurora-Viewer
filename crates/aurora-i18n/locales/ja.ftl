@@ -6933,6 +6933,11 @@ ui-inventory-dialogs-replace-links-drop = インベントリウィンドウか�
 ui-inventory-dialogs-replace-links-filter = アイテム名でフィルタ…
 ui-inventory-dialogs-replace-links-none = フィルター条件に一致するこの種類のアイテムはありません。
 ui-inventory-dialogs-replace-links-refused = このアイテムはこれらのリンクを置き換えることはできません。ゴミ箱とライブラリ以外の、同じ種類のアイテムを選択してください。
+ui-inventory-dialogs-replace-links-delete-only = リンクの削除のみ
+ui-inventory-dialogs-replace-links-delete-to = 「{ $value0 }」へのリンクを削除
+ui-inventory-dialogs-replace-links-delete-help = このアイテムへのリンクをすべて削除し、代わりのリンクは作成しません。アイテム自体は残ります。
+ui-inventory-dialogs-replace-links-delete = リンクを削除
+ui-inventory-dialogs-replace-links-delete-body-part = これらは身体部位へのリンクです。削除するには、もう一度「リンクを削除」をクリックしてください。
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number }件のリンクの置き換え
    *[other] { $number }件のリンクの置き換え

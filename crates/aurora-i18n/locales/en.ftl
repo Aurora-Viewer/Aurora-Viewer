@@ -7025,6 +7025,11 @@ ui-inventory-dialogs-replace-links-drop = Drag an item here from an inventory wi
 ui-inventory-dialogs-replace-links-filter = Filter items by name…
 ui-inventory-dialogs-replace-links-none = No item of this kind matches the filter.
 ui-inventory-dialogs-replace-links-refused = This item cannot replace these links: choose an item of the same kind, outside the Trash and the Library.
+ui-inventory-dialogs-replace-links-delete-only = Delete links only
+ui-inventory-dialogs-replace-links-delete-to = Delete the links to "{ $value0 }"
+ui-inventory-dialogs-replace-links-delete-help = Every link to this item is deleted, with nothing in its place. The item itself stays.
+ui-inventory-dialogs-replace-links-delete = Delete links
+ui-inventory-dialogs-replace-links-delete-body-part = These are links to a body part. Click Delete links again to delete them.
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number } link to replace
    *[other] { $number } links to replace
