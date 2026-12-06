@@ -13,9 +13,27 @@ use aurora_i18n::tr;
 use egui::{RichText, Vec2};
 use std::collections::HashMap;
 
-pub const WINDOW: &str = "far_regions";
+/// (not "far_regions": a first build let that window grow wider than the
+/// screen, and the size it kept stays with its name)
+pub const WINDOW: &str = "far_saved_regions";
 
 const ROW: f32 = 28.0;
+/// The widths of the columns right of the name.
+const KEPT: f32 = 120.0;
+const DAY: f32 = 90.0;
+const SIZE: f32 = 60.0;
+
+/// A cell of `width`, its text from the left, cut short when it is longer.
+fn column(ui: &mut egui::Ui, width: f32, label: egui::Label) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width.max(0.0), ROW),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width.max(0.0));
+            ui.add(label.truncate());
+        },
+    );
+}
 
 #[derive(Default)]
 pub struct FarRegionsUi {
@@ -79,38 +97,40 @@ pub fn show(
                 .show_rows(ui, ROW, shown.len(), |ui, range| {
                     for &i in &shown[range] {
                         let region = &listing.regions[i];
-                        ui.horizontal(|ui| {
-                            ui.set_height(ROW);
-                            let kept = if region.objects {
-                                tr!("far-regions-land-objects")
+                        // (from the right: the columns and Forget, then the
+                        // name in what is left, so that a row never asks for
+                        // more than the window's width)
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
+                        let mut row = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        let ui = &mut row;
+                        let sure = state.confirm == Some(region.cell);
+                        let (label, kind) = if sure {
+                            (tr!("far-regions-forget-sure"), widgets::ActionKind::Danger)
+                        } else {
+                            (tr!("far-regions-forget"), widgets::ActionKind::FlatDanger)
+                        };
+                        if widgets::action_button(ui, p, "trash-filled", label, kind, Vec2::new(0.0, 22.0)).clicked() {
+                            if sure {
+                                forget = Some(region.cell);
                             } else {
-                                tr!("far-regions-land")
-                            };
-                            let width = (ui.available_width() - 330.0).max(80.0);
-                            ui.add_sized([width, ROW], egui::Label::new(name(region.cell)).truncate());
-                            ui.add_sized([110.0, ROW], egui::Label::new(RichText::new(kept).color(p.muted)).truncate());
-                            ui.add_sized(
-                                [90.0, ROW],
-                                egui::Label::new(super::notification_center::day_label(region.seen, now)).truncate(),
-                            );
-                            ui.add_sized(
-                                [56.0, ROW],
-                                egui::Label::new(RichText::new(super::monitor::fmt::bytes(region.bytes as f64)).color(p.muted)),
-                            );
-                            let sure = state.confirm == Some(region.cell);
-                            let (label, kind) = if sure {
-                                (tr!("far-regions-forget-sure"), widgets::ActionKind::Danger)
-                            } else {
-                                (tr!("far-regions-forget"), widgets::ActionKind::FlatDanger)
-                            };
-                            if widgets::action_button(ui, p, "trash-filled", label, kind, Vec2::new(0.0, 22.0)).clicked() {
-                                if sure {
-                                    forget = Some(region.cell);
-                                } else {
-                                    state.confirm = Some(region.cell);
-                                }
+                                state.confirm = Some(region.cell);
                             }
-                        });
+                        }
+                        let kept = if region.objects {
+                            tr!("far-regions-land-objects")
+                        } else {
+                            tr!("far-regions-land")
+                        };
+                        let size = RichText::new(super::monitor::fmt::bytes(region.bytes as f64)).color(p.muted);
+                        column(ui, SIZE, egui::Label::new(size));
+                        column(ui, DAY, egui::Label::new(super::notification_center::day_label(region.seen, now)));
+                        column(ui, KEPT, egui::Label::new(RichText::new(kept).color(p.muted)));
+                        let rest = ui.available_width();
+                        column(ui, rest, egui::Label::new(name(region.cell)));
                     }
                 });
             if let Some(cell) = forget {
