@@ -170,6 +170,7 @@ pub fn encode(width: u32, height: u32, rgba: &[u8], texture: (u32, u32)) -> Resu
         max_height: MAX_TEXTURE_SIDE,
         lossless_small: false,
         strip_alpha: true,
+        ..Default::default()
     };
     import_texture::encode(&image, options).map_err(|e| e.to_string())
 }
