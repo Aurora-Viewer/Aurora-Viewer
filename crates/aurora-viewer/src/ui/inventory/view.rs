@@ -439,6 +439,10 @@ pub struct InventoryPreferences {
     pub notecard_view: super::markdown::View,
     pub protected: HashSet<Uuid>,
     pub upload_folders: [Uuid; 5],
+    /// Aurora's default folder for in-world purchases (Use as default
+    /// folder for › Purchases); nil: Firestorm's folders
+    /// (`world::purchases`).
+    pub purchase_folder: Uuid,
     pub sort: Sort,
     pub received_sort: Sort,
     pub recent_sort: Sort,
@@ -508,6 +512,7 @@ impl Default for InventoryPreferences {
             notecard_view: Default::default(),
             protected: HashSet::new(),
             upload_folders: [Uuid::nil(); 5],
+            purchase_folder: Uuid::nil(),
             sort: Sort::default(),
             // RecentItemsSortOrder = SO_DATE only (indra/newview/app_settings/settings.xml,
             // indra/newview/llinventoryfilter.h): system folders compete by date too.

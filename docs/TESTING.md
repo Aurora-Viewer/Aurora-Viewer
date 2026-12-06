@@ -3272,6 +3272,14 @@ No real L$ and no connection to a grid.
   `ignore-alt-switch-off` focuses 981 and `ignore-alt-switch-on` focuses 971. `ignore-build` selects this screen in
   build mode.
 - `open` shows three simulated content items.
+- Purchase folder (`world::purchases`): with `1`, right-click a folder you
+  made, at the top or inside Objects (the entry is not shown on system
+  folders, Objects included, on #Aurora, #Firestorm and #RLV, nor on the
+  folders inside them) in Inventory › Use as default folder for ›
+  Purchases. Buying the Buy cube puts a lantern in that folder; paying the
+  Pay cube makes its owner's "vendor" offer a box, which Keep puts in that
+  folder. Without a folder
+  chosen, or once it is in the Trash, both go to Objects as in Firestorm.
 - `open-multi` (#1410): the Open window receives Ctrl+A at frame 420;
   every contents row is selected together. Ctrl/Shift clicks, a selected-row
   drag or its Copy/Move menu act on the selection; Delete removes selected

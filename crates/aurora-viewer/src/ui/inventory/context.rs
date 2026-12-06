@@ -201,12 +201,14 @@ pub(super) fn submit_named(st: &mut InventoryUi, actions: &mut Vec<InvAction>, p
 
 /// The "+" menu: what it creates goes in `id`. `in_all`: its new folder is
 /// shown on the All tab, search cleared (`InventoryUi::show_created`).
+/// `purchases`: `id` may be the purchase folder (`world::purchases::holds`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn new_menu(
     ui: &mut egui::Ui,
     p: &Palette,
     id: Uuid,
     enabled: bool,
+    purchases: bool,
     in_all: bool,
     st: &mut InventoryUi,
     prefs: &mut InventoryPreferences,
@@ -354,6 +356,20 @@ pub(super) fn new_menu(
                 if menu::check(ui, p, "file-upload-filled", name, prefs.upload_folders[slot] == id, enabled) {
                     prefs.upload_folders[slot] = id;
                 }
+            }
+            // only on the folders that can hold purchases
+            let chosen = prefs.purchase_folder == id;
+            if purchases
+                && menu::check(
+                    ui,
+                    p,
+                    "shopping-cart-filled",
+                    aurora_i18n::tr!("ui-inventory-context-purchases"),
+                    chosen,
+                    enabled,
+                )
+            {
+                prefs.purchase_folder = if chosen { Uuid::nil() } else { id };
             }
         },
     );
