@@ -48,6 +48,38 @@ fn superseded_403_retries_the_same_read_without_spending_its_backoff() {
 }
 
 #[test]
+fn handoff_403_counts_batch_targets_and_only_accepted_recovery() {
+    let mut inv = skeleton(&[(10, 1, -1), (11, 1, -1)]);
+    let mut fetch = BackgroundFetch::default();
+    let mut sent = Vec::new();
+    let targets = vec![id(10), id(11)];
+    fetch.send(&mut inv, AGENT, Kind::Recursive, id(10), targets, 0, &mut sent, 0);
+    let refusal = FetchError::new(FetchFailure::SupersededCapability, Some(403));
+    assert!(fetch.on_reply(&mut inv, 0, Err(refusal)));
+    assert!(!fetch.on_reply(&mut inv, 0, Err(refusal)));
+    assert_eq!(inv.background_403s.summary(), "2 superseded, 2 queued, 0 recovered, 0 current");
+    let reads = fetch.pump_at(&mut inv, AGENT, Instant::now());
+    let [NetCommand::FetchInventoryTree { request, children, .. }] = reads.as_slice() else {
+        panic!("expected the original batch retry");
+    };
+    assert_eq!(children, &[id(10), id(11)]);
+    let reply = || {
+        Ok(vec![FolderContents {
+            folder_id: id(10),
+            owner_id: AGENT,
+            version: 1,
+            folders: Vec::new(),
+            items: Vec::new(),
+        }])
+    };
+    assert!(!fetch.on_reply(&mut inv, 0, reply()));
+    assert_eq!(inv.background_403s.summary(), "2 superseded, 2 queued, 0 recovered, 0 current");
+    assert!(fetch.on_reply(&mut inv, *request, reply()));
+    assert!(!fetch.on_reply(&mut inv, *request, reply()));
+    assert_eq!(inv.background_403s.summary(), "2 superseded, 2 queued, 1 recovered, 0 current");
+}
+
+#[test]
 fn recovery_automatic_folder_reads_cannot_bypass_background_cooldown() {
     let mut inv = skeleton(&[(10, 1, -1)]);
     let now = Instant::now();

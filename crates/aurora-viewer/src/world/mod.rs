@@ -2221,7 +2221,12 @@ impl World {
 
     /// The background inventory walk's state (Dev Toolbox N4).
     pub fn inventory_loading_report(&self) -> String {
-        self.inventory_background.report(&self.inventory, std::time::Instant::now())
+        format!(
+            "{}\nHTTP 403 (unique target folders this login)\nforeground: {}\nbackground: {}",
+            self.inventory_background.report(&self.inventory, std::time::Instant::now()),
+            self.inventory.foreground_403s.summary(),
+            self.inventory.background_403s.summary(),
+        )
     }
 
     /// Persist the fetched inventory (next login skips unchanged folders).
@@ -5380,6 +5385,13 @@ impl World {
                 }
                 None
             }
+            NetEvent::InventoryFetchDeferred(folders) => {
+                self.inventory.failed(&folders);
+                for id in folders {
+                    self.inventory.retry(id);
+                }
+                None
+            }
             NetEvent::InventoryFetchFailed {
                 folders,
                 too_big,
@@ -5387,14 +5399,17 @@ impl World {
                 read_scope,
             } => {
                 self.inventory.failed(&folders);
-                if too_big && read_scope.is_some_and(|scope| scope.strong_count() == 0) {
+                let superseded = read_scope.as_ref().is_some_and(|scope| scope.strong_count() == 0);
+                if too_big && superseded {
                     // The old capability's 403 tells us nothing about the size
                     // of this folder. Read it with the agent's current capability.
-                    log::debug!(target: "inventory_region_handoff", "inventory folder refusal from a superseded capability: {} folders", folders.len());
                     for id in folders {
-                        self.inventory.retry(id);
+                        self.inventory.foreground_superseded_403(id);
                     }
                 } else if too_big {
+                    if status == Some(403) {
+                        self.inventory.foreground_403s.current.extend(folders.iter().copied());
+                    }
                     // A folder the server refuses even alone: record it and
                     // stop asking for it (search and refresh skip it too).
                     self.inventory_background.note_too_big(&mut self.inventory, &folders, status);
@@ -11443,16 +11458,77 @@ mod motion_tests {
             status: Some(403),
             read_scope: Some(scope),
         };
-        world.apply(refusal(old_ref));
-        assert!(!world.inventory.too_big.contains(&folder));
+        let snapshot = || {
+            NetEvent::InventoryContents(vec![aurora_net::inventory::FolderContents {
+                folder_id: folder,
+                owner_id: Uuid::nil(),
+                version: 1,
+                folders: Vec::new(),
+                items: Vec::new(),
+            }])
+        };
+        world.apply(snapshot());
+        assert!(
+            world
+                .inventory_loading_report()
+                .contains("foreground: 0 superseded, 0 queued, 0 recovered, 0 current")
+        );
+        world.inventory.mark_unread([folder]);
+        world.apply(refusal(old_ref.clone()));
         assert_eq!(world.inventory.queue, [(folder, false)]);
+        world.apply(refusal(old_ref));
+        assert!(
+            world
+                .inventory_loading_report()
+                .contains("foreground: 1 superseded, 1 queued, 0 recovered, 0 current")
+        );
+        assert!(!world.inventory.too_big.contains(&folder));
         world.inventory.queue.clear();
 
         let current = std::sync::Arc::new(());
         world.apply(refusal(std::sync::Arc::downgrade(&current)));
+        world.apply(refusal(std::sync::Arc::downgrade(&current)));
         assert!(world.inventory.too_big.contains(&folder));
         world.inventory.retry_failed();
         assert!(world.inventory.queue.is_empty());
+        assert!(
+            world
+                .inventory_loading_report()
+                .contains("foreground: 1 superseded, 1 queued, 0 recovered, 1 current")
+        );
+        world.apply(snapshot());
+        world.apply(snapshot());
+        assert!(
+            world
+                .inventory_loading_report()
+                .contains("foreground: 1 superseded, 1 queued, 1 recovered, 1 current")
+        );
+    }
+
+    #[test]
+    fn handoff_deferred_reads_do_not_count_as_403s_or_spend_the_foreground_retry() {
+        use inventory::FetchState;
+        let (mut world, _) = teleport_fixture();
+        let [unsent, complete] = [Uuid::from_u128(46), Uuid::from_u128(47)];
+        world.inventory.add_folders(
+            [unsent, complete]
+                .into_iter()
+                .map(|id| aurora_net::inventory::InvFolder { id, ..Default::default() })
+                .collect(),
+            false,
+        );
+        world.inventory.folders.get_mut(&complete).unwrap().state = FetchState::Fetched;
+        world.inventory.request(unsent);
+        world.inventory.queue.clear();
+        world.apply(NetEvent::InventoryFetchDeferred(vec![unsent, complete]));
+        assert_eq!(world.inventory.queue, [(unsent, false)]);
+        assert_eq!(world.inventory.folders[&complete].state, FetchState::Fetched);
+        assert!(!world.inventory_retried.contains(&unsent));
+        assert!(
+            world
+                .inventory_loading_report()
+                .contains("foreground: 0 superseded, 0 queued, 0 recovered, 0 current")
+        );
     }
 
     #[test]

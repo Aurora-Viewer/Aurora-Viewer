@@ -2323,6 +2323,8 @@ What comes before the rest (requested by the human).
 
 ### Inventory recovery
 
+- 🟡 Inventory capability handoff diagnostics (task `inventory-handoff-403`, follows #5174). Dev Toolbox N4 counts unique target folders affected by superseded and current HTTP 403s, queued retries and accepted recoveries, for both loaders. Foreground AIS defers unsent chunks and split reads after handoff. Controlled Windows loopback tests reduced old-endpoint reads from 17 to 16 and from 6 to 5, with the remaining folders read on the new endpoint.
+  - ⬜ Confirm on the grid that N4 records a late 403 and follows it through recovery.
 - 🟡 Folder reads refused by a superseded region are retried ([PR #5174](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5174)). A late inventory 403 from an expired capability does not mark the folder over the server limit. Retry using current capabilities and preserve the background backoff budget. A legacy batch refused after the handoff skips splitting on the expired endpoint.
   - ⬜ Live check: cross while an uncached folder read is pending. If the old request returns 403, verify that the folder can still load in the new region.
 
