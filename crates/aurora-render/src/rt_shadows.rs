@@ -2567,6 +2567,9 @@ struct Lights {
     reuse: wgpu::ComputePipeline,
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
+    /// How many pixels asked for further rays to the sun, this frame and
+    /// last (rt_lights.wgsl `sun_asks`).
+    sun_asks: wgpu::Buffer,
     denoise: Denoise,
     /// The lights listed this frame (the timer's log counts them).
     listed: Vec<TracedLightU>,
@@ -5364,6 +5367,31 @@ fn history_cap() -> f32 {
     }
 }
 
+/// A pixel's further rays to the sun at a sharp shadow's edge, at most
+/// (rt_lights.wgsl `SHARP_RAYS`, `sun_more`).
+const SHARP_RAYS: u32 = 3;
+/// The shares the view's pixels that ask for those rays are counted in
+/// (rt_lights.wgsl `SUN_ASK_SLOTS`, `sun_more_count`).
+const SUN_ASK_SLOTS: u32 = 64;
+/// The most `RtTuning::sun_more` asks for: every pixel its `SHARP_RAYS`.
+const SUN_MORE_MOST: u32 = SHARP_RAYS * 1024;
+
+/// The further rays to the sun that the pixels of one share of a view of
+/// `size` may send a frame (rt_lights.wgsl `params.tuning.y`): `more` for
+/// each 1024 of the view's pixels (`RtTuning::sun_more`), over the
+/// shader's shares. What the frame spends on them then follows the view's
+/// size, as the sun's own ray a pixel does, and not what the view shows.
+fn sun_more_budget(size: (u32, u32), more: u32) -> f32 {
+    size.0 as f32 * size.1 as f32 * more.min(SUN_MORE_MOST) as f32 / (1024.0 * SUN_ASK_SLOTS as f32)
+}
+
+/// `AURORA_RT_SUN_MORE=<count>` (docs/TESTING.md): the further rays to the
+/// sun for each 1024 pixels this launch, whatever the ray tracing quality:
+/// 0 for none, 3072 for every pixel that asks.
+fn sun_more_named(value: Option<&str>) -> Option<u32> {
+    value?.trim().parse::<u32>().ok().map(|more| more.min(SUN_MORE_MOST))
+}
+
 impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
@@ -5884,6 +5912,7 @@ impl Lights {
                 texture_entry(20, unfiltered),
                 texture_entry(21, unfiltered),
                 storage_texture_entry(22, SHARE_FORMAT),
+                storage_entry(25, false),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5927,7 +5956,8 @@ impl Lights {
             "cs_layer_direct",
         );
         // the reuse traces the sun's further rays at a sharp shadow's edge
-        // (rt_lights.wgsl `sun_more`)
+        // (rt_lights.wgsl `sun_more`), and counts the pixels that ask for
+        // them in `sun_asks`: this frame's and last frame's, by share
         let reuse = pipeline(
             "rt lights reuse",
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
@@ -5938,6 +5968,12 @@ impl Lights {
             label: Some("rt lights"),
             size: std::mem::size_of::<LightsU>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sun_asks = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt lights sun asks"),
+            size: 2 * u64::from(SUN_ASK_SLOTS) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Lights {
@@ -5951,6 +5987,7 @@ impl Lights {
             reuse,
             filter,
             buffer,
+            sun_asks,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_LIGHTS),
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
@@ -5987,6 +6024,9 @@ pub struct LampQuality {
     pub lamps: u32,
     pub reuse: u32,
     pub denoise: u32,
+    /// The further rays the lamps' reuse sends to the sun at sharp
+    /// shadows' edges, for each 1024 pixels (`RtTuning::sun_more`).
+    pub sun_more: u32,
 }
 
 impl LampQuality {
@@ -5994,6 +6034,7 @@ impl LampQuality {
         lamps: 64,
         reuse: 4,
         denoise: 4,
+        sun_more: 64,
     };
     /// Medium and Low filter with High's passes: two reach 3 pixels each
     /// way and three 7, and what the history leaves on a surface under
@@ -6005,11 +6046,13 @@ impl LampQuality {
         lamps: 16,
         reuse: 3,
         denoise: 4,
+        sun_more: 32,
     };
     pub const LOW: Self = Self {
         lamps: 8,
         reuse: 2,
         denoise: 4,
+        sun_more: 16,
     };
 
     /// What `tuning` asks for, within what the passes do.
@@ -6018,6 +6061,7 @@ impl LampQuality {
             lamps: traced_count(tuning) as u32,
             reuse: tuning.lamp_reuse.min(Self::HIGH.reuse),
             denoise: tuning.lamp_denoise.clamp(1, ATROUS_PASSES as u32),
+            sun_more: tuning.sun_more.min(SUN_MORE_MOST),
         }
     }
 
@@ -6027,6 +6071,7 @@ impl LampQuality {
             lamps: self.lamps,
             lamp_reuse: self.reuse,
             lamp_denoise: self.denoise,
+            sun_more: self.sun_more,
             ..tuning
         }
     }
@@ -6044,11 +6089,21 @@ impl LampQuality {
 
 /// `tuning` with the lamps' quality `AURORA_RT_LAMPS` forces for a launch
 /// (a measurement of each quality, whatever the settings and without
-/// changing them); as it is when the variable is unset or names none.
+/// changing them), then with the sun's further rays `AURORA_RT_SUN_MORE`
+/// sets (`sun_more_named`); as it is when a variable is unset or names none.
 pub(crate) fn forced_tuning(tuning: crate::RtTuning) -> crate::RtTuning {
-    static FORCED: OnceLock<Option<LampQuality>> = OnceLock::new();
-    let forced = FORCED.get_or_init(|| std::env::var("AURORA_RT_LAMPS").ok().as_deref().and_then(LampQuality::named));
-    forced.map_or(tuning, |q| q.apply(tuning))
+    static FORCED: OnceLock<(Option<LampQuality>, Option<u32>)> = OnceLock::new();
+    let (quality, more) = *FORCED.get_or_init(|| {
+        (
+            std::env::var("AURORA_RT_LAMPS").ok().as_deref().and_then(LampQuality::named),
+            sun_more_named(std::env::var("AURORA_RT_SUN_MORE").ok().as_deref()),
+        )
+    });
+    let tuning = quality.map_or(tuning, |q| q.apply(tuning));
+    crate::RtTuning {
+        sun_more: more.unwrap_or(tuning.sun_more),
+        ..tuning
+    }
 }
 
 /// The build flags of the skeletons' bottom levels: `PREFER_FAST_BUILD`, as
@@ -6294,14 +6349,21 @@ impl RtShadows {
             columns: light.light_sets.columns,
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
-            tuning: {
-                // (y: unused)
-                [tuning.lamp_softness.max(0.0), 0.0, LampQuality::of(tuning).reuse as f32, 0.0]
-            },
+            tuning: [
+                tuning.lamp_softness.max(0.0),
+                sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
+                LampQuality::of(tuning).reuse as f32,
+                0.0,
+            ],
             sun: self.sun.light,
             history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
         };
         put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
+        // this frame's half of the pixels that ask for further rays to the
+        // sun, by its parity as the shader takes it from `mode.z`
+        // (rt_lights.wgsl `sun_more_count`): the other half is last frame's
+        let half = u64::from(SUN_ASK_SLOTS) * 4;
+        encoder.clear_buffer(&l.sun_asks, u64::from(l.frame & 1) * half, Some(half));
         let timer = l.timer.as_ref().filter(|_| round.first());
         let uniform = wgpu::BindGroupEntry {
             binding: 0,
@@ -6393,6 +6455,10 @@ impl RtShadows {
                 view(20, &lt.sun_glass),
                 view(21, &lt.glass[read]),
                 view(22, &lt.glass[write]),
+                wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: l.sun_asks.as_entire_binding(),
+                },
             ],
         });
         let groups = (t.size.0.div_ceil(8), t.size.1.div_ceil(8));
@@ -9884,8 +9950,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     /// High is the lamps' pass as it was: the defaults, and the shader's
     /// most; Medium and Low trace fewer lamps and reuse fewer neighbours,
     /// filter with High's passes (fewer let the lamps' noise crawl), and
-    /// keep a ray a pixel; what a setting asks is kept within what the
-    /// passes do.
+    /// keep a ray a pixel; each sends the sun fewer further rays; what a
+    /// setting asks is kept within what the passes do.
     #[test]
     fn rt_shadows_the_lamps_quality_tiers() {
         let default = crate::RtTuning::default();
@@ -9898,6 +9964,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
             assert!(worse.lamps < better.lamps, "{worse:?}");
             assert!(worse.reuse < better.reuse, "{worse:?}");
+            assert!(worse.sun_more < better.sun_more && worse.sun_more > 0, "{worse:?}");
             assert_eq!(worse.denoise, LampQuality::HIGH.denoise, "{worse:?}");
             assert_eq!(LampQuality::of(worse.apply(default)), worse);
         }
@@ -9911,10 +9978,74 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             lamps: 0,
             lamp_reuse: 9,
             lamp_denoise: 0,
+            sun_more: 1 << 20,
             ..default
         };
         let kept = LampQuality::of(asked);
-        assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
+        assert_eq!((kept.lamps, kept.reuse, kept.denoise, kept.sun_more), (1, 4, 1, SUN_MORE_MOST));
+    }
+
+    /// The sun's further rays at sharp shadows' edges keep to the frame's
+    /// (rt_lights.wgsl `sun_more_count`): every pixel that asks has its
+    /// three where few ask, they share the frame's where many do, and a
+    /// view that suddenly asks everywhere spends twice the frame's at most.
+    #[test]
+    fn rt_shadows_the_suns_further_rays_keep_to_the_frames() {
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        // the shader's own numbers and arithmetic, mirrored below
+        assert!(lights.contains(&format!("const SHARP_RAYS: u32 = {SHARP_RAYS}u;")));
+        assert!(lights.contains(&format!("const SUN_ASK_SLOTS: u32 = {SUN_ASK_SLOTS}u;")));
+        assert!(lights.contains(&format!("const SUN_ASK_WORDS: u32 = {}u;", 2 * SUN_ASK_SLOTS)));
+        assert!(lights.contains("let rays = params.tuning.y;"));
+        assert!(lights.contains("if (rays <= 0.0) {"));
+        // the half `encode_lights` empties is the one the frame adds to
+        assert!(lights.contains("let frame = u32(params.mode.z);"));
+        assert!(lights.contains("let half = (frame & 1u) * SUN_ASK_SLOTS;"));
+        assert!(lights.contains("let asked = f32(atomicLoad(&sun_asks[SUN_ASK_SLOTS - half + slot]));"));
+        assert!(lights.contains("let nth = f32(atomicAdd(&sun_asks[half + slot], 1u));"));
+        assert!(lights.contains("if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {"));
+        assert!(lights.contains("let each = min(rays / max(asked, 1.0), f32(SHARP_RAYS));"));
+        assert!(lights.contains("return u32(each + turn);"));
+        // what a share's pixels send over many frames, `asked` of them
+        // having asked last frame and `now` asking this one
+        let sent = |rays: f32, asked: u32, now: u32| {
+            let most = SHARP_RAYS as f32;
+            let served = (now as f32).min((2.0 * (asked as f32).max(rays / most)).ceil());
+            served * (rays / (asked as f32).max(1.0)).min(most)
+        };
+        // a 1600 x 1000 view at High: a ray for each 16 pixels, over the shares
+        let rays = sun_more_budget((1600, 1000), LampQuality::HIGH.sun_more);
+        assert_eq!(rays, 1_600_000.0 / 16.0 / SUN_ASK_SLOTS as f32);
+        // few ask: their three each
+        assert_eq!(sent(rays, 100, 100), 300.0);
+        assert_eq!(sent(rays, 520, 520), 1560.0);
+        // as many as the frame has rays for, then four times as many: the
+        // frame's rays, shared
+        assert!((sent(rays, 1562, 1562) - rays).abs() < 1.0);
+        assert!((sent(rays, 6250, 6250) - rays).abs() < 1.0);
+        // none asked last frame and the whole share asks now: twice the
+        // frame's (to a pixel's rays, where the bound falls between two),
+        // and never more whatever asked and asks
+        let slack = SHARP_RAYS as f32;
+        assert!((sent(rays, 0, 25_000) - 2.0 * rays).abs() <= slack);
+        for asked in [0, 1, 7, 300, 521, 1562, 6250, 25_000] {
+            for now in [0, 1, 300, 1562, 6250, 25_000] {
+                assert!(sent(rays, asked, now) <= 2.0 * rays + slack, "{asked} {now}");
+            }
+        }
+        // the frame's rays follow the view's pixels and the quality's count
+        assert_eq!(sun_more_budget((3200, 1000), 64), 2.0 * rays);
+        assert_eq!(sun_more_budget((1600, 1000), 32), 0.5 * rays);
+        assert_eq!(sun_more_budget((1600, 1000), 0), 0.0);
+        assert_eq!(sun_more_budget((1600, 1000), 1 << 20), sun_more_budget((1600, 1000), SUN_MORE_MOST));
+        // AURORA_RT_SUN_MORE: a count, within every pixel's three
+        assert_eq!(sun_more_named(None), None);
+        assert_eq!(sun_more_named(Some(" 64 ")), Some(64));
+        assert_eq!(sun_more_named(Some("0")), Some(0));
+        assert_eq!(sun_more_named(Some("99999")), Some(SUN_MORE_MOST));
+        for none in ["", "high", "-1", "1.5"] {
+            assert_eq!(sun_more_named(Some(none)), None, "{none}");
+        }
     }
 
     /// The share's history keeps, with its frames, the frames left to the
