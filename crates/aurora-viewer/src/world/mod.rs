@@ -7574,7 +7574,7 @@ impl World {
                 break;
             }
             for &k in self.objects.children_of(&o.key) {
-                if self.objects.get(k).is_some_and(|c| c.is_avatar()) && !seated.contains(&k) {
+                if self.objects.get(k).is_some_and(|c| c.is_avatar()) {
                     seated.push(k);
                 } else {
                     stack.push(k);

@@ -800,6 +800,8 @@ pub struct ObjectStore {
     rekeyed: Vec<(ObjKey, ObjKey)>,
     /// Local ids taken from the object that had them (`displace`).
     displaced: u32,
+    /// Parent loops cut (`break_parent_loop`), for its log.
+    loops_cut: u32,
     /// Objects changed since the scene last took them, each once.
     touched: ChangeFeed,
     /// By slot: a new object the scene has not synced yet.
@@ -1608,16 +1610,18 @@ impl ObjectStore {
     /// the scene) counts on the links holding no loop, and a simulator can
     /// send one: a prim parented to itself, or a parent sent onto its own
     /// child (a relink whose other update is lost, or a malformed region).
-    /// LLXform::setParent (indra/llmath/xform.h) refuses a parent that makes
-    /// a loop, and LLViewerObject::processUpdateMessage
-    /// (indra/newview/llviewerobject.cpp) unlinks the child first when a
-    /// parent is sent onto it: the link just made from `idx` wins, and the
-    /// older one that closes the loop is cut (the object at its end becomes
-    /// a root until its next update). Firestorm kills both objects of a
-    /// longer loop and asks for them again; the next update of the cut
-    /// object puts it back here, without the objects leaving the scene.
-    /// The store never holds a loop, so the walk up from `idx` either ends
-    /// or comes back to `idx`.
+    /// The rule is LLViewerObject::processUpdateMessage's
+    /// (indra/newview/llviewerobject.cpp): when a parent is sent onto its
+    /// own child, the child is unlinked first and the new link kept. Here
+    /// the link just made from `idx` wins and the older one that closes the
+    /// loop is cut, the object at its end becoming a root until its next
+    /// update. Firestorm refuses the link instead where LLXform::setParent
+    /// (indra/llmath/xform.h) catches the loop (an orphan joining its parent,
+    /// with the same result), kills both objects of a longer loop and asks
+    /// for them again, and leaves a prim parented to itself unseen as an
+    /// orphan; Aurora keeps them all in the scene, as roots, until the cut
+    /// object's next update. The store never holds a loop, so the walk up
+    /// from `idx` either ends or comes back to `idx`.
     fn break_parent_loop(&mut self, idx: usize) {
         let mut cur = idx;
         for _ in 0..=self.count {
@@ -1629,11 +1633,16 @@ impl ObjectStore {
                 return;
             };
             if up == idx {
-                if let Some(o) = self.get(cur) {
+                self.loops_cut = self.loops_cut.saturating_add(1);
+                // (a region that sends it again and again: the first ones)
+                if self.loops_cut <= 200
+                    && let Some(o) = self.get(cur)
+                {
                     log::warn!(
-                        "object {} parented into a loop through {}: made a root",
+                        "object {} parented into a loop through {}: made a root ({} so far)",
                         o.full_id,
-                        self.get(idx).map_or(Uuid::nil(), |p| p.full_id)
+                        self.get(idx).map_or(Uuid::nil(), |p| p.full_id),
+                        self.loops_cut
                     );
                 }
                 self.detach(cur);
@@ -1641,7 +1650,8 @@ impl ObjectStore {
             }
             cur = up;
         }
-        // (a loop that does not go through `idx`: cut it at `idx`'s side)
+        // (not reached while the store holds no loop: `idx` is made a root,
+        // which ends the walks from it)
         log::warn!("object parent chain longer than the store from slot {idx}: made a root");
         self.detach(idx);
     }
@@ -1697,9 +1707,6 @@ impl ObjectStore {
             }
             self.children.insert(key, kids);
         }
-        // (what waited under the new key now hangs from it, and may be one
-        // of its own ancestors)
-        self.break_parent_loop(idx);
         self.rekeyed.push((old, key));
         self.touch(idx);
     }
@@ -1844,6 +1851,11 @@ impl ObjectStore {
             self.apply_full(old, region, u, true, received, now);
             if parent_changed {
                 self.link(old);
+            } else {
+                // (what waited under the new key now hangs from it, and may
+                // be one of its own ancestors; checked once its own parent
+                // is the one this update gives)
+                self.break_parent_loop(old);
             }
             self.touch(old);
             return old;
@@ -3768,6 +3780,16 @@ mod tests {
         assert_eq!(s.upsert(1, resent(100, 40, 30, PRIM)), x);
         assert_eq!((parent_of(&s, w), parent_of(&s, x)), (0, 30));
         assert_eq!(s.subtree(w), [w, x]);
+        assert_no_parent_loop(&s);
+        // renumbered with another parent in the same update: no loop with
+        // that parent, so what waited under the new key keeps its link
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, resent(102, 50, 0, PRIM));
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 50, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (40, 50));
+        assert_eq!(s.subtree(root), [root, x, w]);
         assert_no_parent_loop(&s);
     }
 }

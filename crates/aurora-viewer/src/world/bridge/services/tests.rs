@@ -324,9 +324,8 @@ fn unresolved_seat_ancestors_and_cycles_fall_back_to_coarse_until_the_complete_c
     assert!(complete.loaded && complete.altitude_known);
     assert!(complete.position.abs_diff_eq(Vec3::new(150.0, 153.0, 2500.0), 0.001));
     // The root sent onto its own seat: the store keeps that newest link and
-    // makes the seat a root (ObjectStore::break_parent_loop, as
-    // LLViewerObject::processUpdateMessage). A loop left in the fields must
-    // still stop the radar.
+    // makes the seat a root (ObjectStore::break_parent_loop). A loop left in
+    // the fields must still stop the radar.
     root.parent_id = seat.local_id;
     world.objects.upsert(region, root);
     let seat_idx = world.objects.index_of_uuid(&id(2)).expect("seat");
