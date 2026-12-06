@@ -89,7 +89,10 @@ pub fn kind(world: &World, object: Uuid, item: &TaskItem, object_owned: bool) ->
         .objects
         .get(super::root_of(world, idx))
         .is_some_and(|root| root.parent_id != 0 && root.attachment_point() != 0);
-    if !copy && attached {
+    // move_inv_category_world_to_agent (indra/newview/llinventorybridge.cpp):
+    // a no-copy item moves out of an object the agent owns, worn or on the
+    // ground. Someone else's worn attachment still cannot give one up.
+    if !copy && attached && !object_owned {
         return Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"));
     }
     if copy && transfer {

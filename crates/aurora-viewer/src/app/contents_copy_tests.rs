@@ -4,7 +4,7 @@ use aurora_net::build::TaskItem;
 use aurora_net::inventory::{InvFolder, InvItem};
 
 #[test]
-fn folder_copies_refresh_permissions_and_refuse_missing_items_and_no_copy_worn_contents() {
+fn folder_copies_refresh_permissions_move_owned_no_copy_contents_and_refuse_missing_items() {
     use crate::build::{BuildTool, task_inventory};
     use aurora_net::build::perm;
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -56,8 +56,19 @@ fn folder_copies_refresh_permissions_and_refuse_missing_items_and_no_copy_worn_c
     let object = world.objects.get_mut(idx).unwrap();
     object.parent_id = 1;
     object.state = 0x10;
-    assert!(refresh_copy(request.clone(), &build, &world).is_err());
-    world.objects.get_mut(idx).unwrap().parent_id = 0;
+    let worn = refresh_copy(request.clone(), &build, &world).expect("owned attachment");
+    assert_eq!(worn.transfer.moved, [Uuid::from_u128(99001)]);
+    {
+        let object = world.objects.get_mut(idx).unwrap();
+        object.owner_id = Uuid::nil();
+        object.update_flags &= !crate::ui::context::flags::OBJECT_YOU_OWNER;
+    }
+    assert!(refresh_copy(request.clone(), &build, &world).is_err(), "not our attachment");
+    {
+        let object = world.objects.get_mut(idx).unwrap();
+        object.parent_id = 0;
+        object.owner_id = agent;
+    }
     build.on_task_inventory(&world, request.object, Some(3), Vec::new());
     assert!(
         refresh_copy(request, &build, &world).is_err(),
