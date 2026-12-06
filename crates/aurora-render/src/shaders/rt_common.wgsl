@@ -270,6 +270,35 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
     return uv_of(record, base + index_at(first), base + index_at(first + 1u), base + index_at(first + 2u), w);
 }
 
+// The words before the records of each instance of the posed top level
+// (rt_shadows.rs `MOTION_WORDS`): three rows that give, from a point of it
+// now (x, y, z, 1), how far that point came since last frame as its level
+// was placed (m), then how far its pose moves its points a frame, lately
+// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`).
+const MOTION_WORDS: u32 = 13u;
+
+// How far the point `at` of the posed top level's instance `custom` moved
+// since last frame (m): 0 for one that stands (a pose that holds, a face
+// that waits among the moving ones for the next still set). What its
+// shadow does on a surface that stands still: a traced pass keeps the
+// history of such a shadow for as long as it takes to cross its own
+// softness (rt_sun_ray.wgsl `shadow_haste`).
+fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
+    let base = custom - MOTION_WORDS;
+    let p = vec4<f32>(at, 1.0);
+    let came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
+    return length(came) + bitcast<f32>(posed_records[base + 12u]);
+}
+
+fn motion_row(w: u32) -> vec4<f32> {
+    return vec4<f32>(
+        bitcast<f32>(posed_records[w]),
+        bitcast<f32>(posed_records[w + 1u]),
+        bitcast<f32>(posed_records[w + 2u]),
+        bitcast<f32>(posed_records[w + 3u]),
+    );
+}
+
 // The face of a hit, and the hit's triangle in that face.
 struct Hit {
     record: u32,
@@ -278,7 +307,8 @@ struct Hit {
 
 // The face of triangle `primitive` of an instance's geometry `geometry`. A
 // placed face's instance carries its record. A posed skeleton's carries
-// where its faces' records start, its geometries being its faces in order.
+// where its faces' records start (after its motion, `MOTION_WORDS`), its
+// geometries being its faces in order.
 // A merged cell's carries where its table starts in `merged_records`: the
 // number of its opaque faces and of its alpha-masked ones, then for each
 // face, in that order, its first triangle in its geometry and its record

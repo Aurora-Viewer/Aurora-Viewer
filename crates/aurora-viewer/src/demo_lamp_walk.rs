@@ -12,6 +12,10 @@
 //! cross on the wall and on the ground, each hiding one lamp of the three.
 //! At night (AURORA_DEMO_TOD=4) the lamps are the light.
 //!
+//! AURORA_DEMO_LAMP_WALK=wide: in place of the three, one large lamp close
+//! to the walk and lower, which throws the avatar's shadow on the wall
+//! large and soft: the penumbra of a shadow that moves.
+//!
 //! An automated capture holds the view (`view`) as AURORA_DEMO_LAMP_ROWS's:
 //! from behind the lamps, at the wall. AURORA_DEMO_CAM replaces it.
 
@@ -35,6 +39,9 @@ const LAMPS: [f32; 3] = [1.0, 4.0, 7.0];
 const LAMP_RADIUS: f32 = 9.0;
 // (each lamp reaches the wall across the walk)
 const _: () = assert!(LAMP_RADIUS > LAMP_SIDE + WALL_SIDE + 1.0);
+/// The large lamp of `wide`: how far to the walk's right, how high and how
+/// far along the walk it stands, and its size (m).
+const WIDE_LAMP: (f32, f32, f32, f32) = (1.2, 1.3, 4.0, 0.5);
 /// The posts: how far along the walk each stands (m), their height and
 /// thickness, and how far to the walk's right.
 const POSTS: [f32; 4] = [0.2, 2.6, 5.4, 7.8];
@@ -42,7 +49,11 @@ const POST: (f32, f32) = (2.4, 0.12);
 const POST_SIDE: f32 = 1.1;
 
 pub fn enabled() -> bool {
-    std::env::var("AURORA_DEMO_LAMP_WALK").is_ok_and(|v| v.trim() == "1")
+    std::env::var("AURORA_DEMO_LAMP_WALK").is_ok_and(|v| matches!(v.trim(), "1" | "wide"))
+}
+
+fn wide() -> bool {
+    std::env::var("AURORA_DEMO_LAMP_WALK").is_ok_and(|v| v.trim() == "wide")
 }
 
 /// Where the walk starts, its direction, and the ground's level at its
@@ -82,12 +93,12 @@ pub fn events() -> Vec<NetEvent> {
     let (start, along, level) = layout();
     vec![NetEvent::ObjectUpdates {
         handle: HANDLE,
-        objects: objects(start, along, level),
+        objects: objects(start, along, level, wide()),
     }]
 }
 
 /// The wall, the posts and the lamps, in that order.
-fn objects(start: Vec3, along: Vec3, level: f32) -> Vec<ObjectUpdate> {
+fn objects(start: Vec3, along: Vec3, level: f32, wide: bool) -> Vec<ObjectUpdate> {
     let left = Vec3::new(-along.y, along.x, 0.0);
     let turn = Quat::from_rotation_z(along.y.atan2(along.x));
     let at = |far: f32, side: f32, up: f32| start + along * far + left * side + Vec3::Z * (level + up);
@@ -116,7 +127,13 @@ fn objects(start: Vec3, along: Vec3, level: f32) -> Vec<ObjectUpdate> {
             "",
         ));
     }
-    for (far, id) in LAMPS.into_iter().zip(FIRST_ID + 1 + POSTS.len() as u32..) {
+    // (side, height, along, size)
+    let lamps: Vec<(f32, f32, f32, f32)> = if wide {
+        vec![WIDE_LAMP]
+    } else {
+        LAMPS.iter().map(|&far| (LAMP_SIDE, LAMP_HEIGHT, far, 0.06)).collect()
+    };
+    for ((side, up, far, size), id) in lamps.into_iter().zip(FIRST_ID + 1 + POSTS.len() as u32..) {
         let extra = ExtraParams {
             light: Some(LightParams {
                 color: [1.0, 0.9, 0.75, 1.0],
@@ -128,9 +145,9 @@ fn objects(start: Vec3, along: Vec3, level: f32) -> Vec<ObjectUpdate> {
         };
         objects.push(prim(
             id,
-            at(far, -LAMP_SIDE, LAMP_HEIGHT),
+            at(far, -side, up),
             Quat::IDENTITY,
-            Vec3::splat(0.06),
+            Vec3::splat(size),
             sphere,
             te([1.0, 0.9, 0.75, 1.0], 0, true, 0.3),
             extra,
@@ -150,7 +167,7 @@ mod tests {
         let along = Vec3::new(8.0, 1.0, 0.0).normalize();
         let left = Vec3::new(-along.y, along.x, 0.0);
         let level = 24.0;
-        let objects = objects(start, along, level);
+        let objects = objects(start, along, level, false);
         assert_eq!(objects.len(), 1 + POSTS.len() + LAMPS.len());
         for (k, o) in objects.iter().enumerate() {
             assert_eq!(o.local_id, FIRST_ID + k as u32);
@@ -179,5 +196,17 @@ mod tests {
         let (eye, target) = view_from(start, along, level);
         assert!(side(eye) < -LAMP_SIDE && side(target) > 0.0);
         assert!(eye.z > level && target.z > level);
+        // `wide`: the same wall and posts, and one large lamp nearer the
+        // walk than the three, on the view's side of it
+        let wide = super::objects(start, along, level, true);
+        assert_eq!(wide.len(), 1 + POSTS.len() + 1);
+        for (a, b) in wide.iter().zip(&objects).take(1 + POSTS.len()) {
+            assert_eq!((a.local_id, a.position, a.scale), (b.local_id, b.position, b.scale));
+        }
+        let lamp = &wide[1 + POSTS.len()];
+        assert_eq!(lamp.extra.light.map(|l| l.radius), Some(LAMP_RADIUS));
+        assert!(side(lamp.position) < -0.5 && side(lamp.position) > -LAMP_SIDE);
+        assert!((0.0..=8.0).contains(&far(lamp.position)));
+        assert!(lamp.scale.x > 4.0 * 0.06);
     }
 }
