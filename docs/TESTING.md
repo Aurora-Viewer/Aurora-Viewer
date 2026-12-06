@@ -7343,6 +7343,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RADAR_MARKS=1\|legacy` | Radar marks: crowd residents pre-marked, People › Near you and the mini-map open |
 | `AURORA_DEMO_PEOPLE=<mode>[:width]` | People scenarios, including nearby/friends lists and contact-set visual editors |
 | `AURORA_DEMO_PEOPLE_FILTER=<text>` | Initial name filter for a People demo scenario |
+| `AURORA_DEMO_GROUP_SPAM=1\|off` | Group messages linking to a region, the group spam filter on (or off) for every group |
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
@@ -17643,6 +17644,10 @@ job's artifact. Locally on Linux:
 `CC=clang CFLAGS=-fsanitize=address,fuzzer-no-link cargo +nightly fuzz run -O openjpeg --features libfuzzer`.
 Pull requests that change `fuzz/` only check that every target reads its
 seeds.
+
+### Group spam filter validation
+
+`AURORA_DEMO_GROUP_SPAM=1` turns the group spam filter (`group_spam`) on for every group this run; `off` leaves it off, to compare. From frame 900, every 300 frames in turn, Tess sends into the open Aurora Builders chat a message linking to a region (`secondlife:///app/teleport/...`), then a plain message, then invites into the closed Plaza Market chat with a `maps.secondlife.com` link (Northern Wolves' chat is blocked in the demo). Combine with `AURORA_DEMO_CONV=1` (the group conversation open) and capture after frame 1600. Filter on: the spam lines are absent from Aurora Builders, make no sound, flash or toast and add no unread count, the plain message shows and counts, and Plaza Market stays closed. The group chat's ⋯ menu "Spam filter (hide region links)" turned off shows the hidden lines again at their place; turned back on, they go. With `off`, every line shows and Plaza Market opens.
 
 ### Lost inventory recovery
 
