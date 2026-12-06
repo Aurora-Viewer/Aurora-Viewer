@@ -6708,9 +6708,8 @@ impl App {
                     None => self.scene.interaction_at(&self.world, p, now, self.build.open),
                 };
                 let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
-                let joint = self.own_follow_joint_offset();
-                self.camera
-                    .alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &self.settings.camera);
+                let (s, joint) = self.own_follow_joint();
+                self.camera.alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &s);
                 self.camera.begin_drag(false);
                 self.mouse_mode = MouseMode::FocusOrbit;
                 self.hold_focus_cursor();
@@ -6728,8 +6727,8 @@ impl App {
             let object = own_idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
             if s.click_avatar_keeps_camera {
                 if self.world.rlva.camera_value("setcam_unlock").is_none() {
-                    let joint = self.own_follow_joint_offset();
-                    self.camera.focus_own_surface(p, object, joint, s);
+                    let (s, joint) = self.own_follow_joint();
+                    self.camera.focus_own_surface(p, object, joint, &s);
                 }
             } else {
                 self.camera.alt_focus(p, object, ray, &mut self.world.agent, s);
@@ -9652,14 +9651,17 @@ impl App {
         used
     }
 
-    /// Our "Follow body part" joint's movement from its rest, as last posed
-    /// (None when the option is Disabled): what a point picked on our drawn
-    /// body already holds, for the camera to take back out of it.
-    fn own_follow_joint_offset(&self) -> Option<Vec3> {
-        self.settings
-            .camera
+    /// The camera settings the frames run with (posing may switch "Follow
+    /// body part" off), and that joint's movement from its rest as last
+    /// posed: what a point picked on our drawn body already holds, for the
+    /// camera to take back out of it. Taken with the frames' own settings,
+    /// or a click while posing would take out a movement no frame adds back.
+    fn own_follow_joint(&self) -> (crate::camera::CameraSettings, Option<Vec3>) {
+        let s = self.settings.camera.while_posing(self.ik_editor.posing());
+        let joint = s
             .third_person_follow_joint
-            .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()))
+            .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
+        (s, joint)
     }
 
     /// Focus tool press (LLToolCamera): focus on the clicked point, then
@@ -9678,9 +9680,8 @@ impl App {
                 None => self.scene.pick_at(&self.world, p, now),
             };
             let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
-            let joint = self.own_follow_joint_offset();
-            self.camera
-                .alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &self.settings.camera);
+            let (s, joint) = self.own_follow_joint();
+            self.camera.alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &s);
         }
         self.camera.begin_drag(false);
         self.mouse_mode = MouseMode::FocusOrbit;

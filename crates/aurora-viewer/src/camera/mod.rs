@@ -1157,6 +1157,12 @@ impl Camera {
         s: &CameraSettings,
     ) {
         self.alt_focus(point, object, ray, agent, s);
+        self.take_back_own_joint(s, joint);
+    }
+
+    /// A point picked on our posed body holds the followed joint's movement,
+    /// which the shot adds every frame: keep it there once, not twice.
+    fn take_back_own_joint(&mut self, s: &CameraSettings, joint: Option<Vec3>) {
         if !self.own.is_nil() && self.focus_object == Some(self.own) {
             self.focus_target -= self.third_person_joint_delta(s, joint);
             self.update_focus_offset();
@@ -1171,8 +1177,7 @@ impl Camera {
         self.fov_zoom = self.current_fov_zoom;
         let virtual_eye = point + (self.position - point) / (1.0 + self.fov_zoom);
         self.set_camera_pos_and_focus(virtual_eye, point, object, s);
-        self.focus_target -= self.third_person_joint_delta(s, joint);
-        self.update_focus_offset();
+        self.take_back_own_joint(s, joint);
     }
 
     /// `pstcampos` chat command (cmdline_apply_camera): unlockView, then
@@ -8472,6 +8477,41 @@ mod tests {
             camera.update(&mut world, &settings, &input);
         }
         assert!(camera.target.abs_diff_eq(ground, 1e-3), "land focus moved to {}", camera.target);
+    }
+
+    #[test]
+    fn alt_click_on_our_body_while_posing_with_a_still_camera_aims_at_the_click() {
+        // "Keep the camera still while posing" switches the joint follow off
+        // for the frames: the click takes the settings the frames run with,
+        // so it takes out no movement that no frame adds back (#5780 review).
+        let mut world = hover_world(false);
+        let follow = CameraSettings {
+            third_person_follow_joint: Some(CameraFollowJoint::Head),
+            still_while_posing: true,
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let settings = follow.while_posing(true);
+        assert_eq!(settings.third_person_follow_joint, None);
+        let mut camera = Camera::default();
+        let mut input = frame(1.0 / 60.0);
+        input.follow_joint_offset = Some(Vec3::new(0.15, 0.0, -0.6));
+        camera.update(&mut world, &settings, &input);
+        let idx = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let object = pick_focus_object(&world, idx, input.now).unwrap();
+        let hit = camera.avatar.render_root + camera.avatar.render_rotation * Vec3::new(0.1, 0.05, 0.2);
+        let ray = (camera.position, (hit - camera.position).normalize_or(Vec3::X));
+        // what the app passes: no joint when the frames' settings follow none
+        let joint = settings.third_person_follow_joint.and(input.follow_joint_offset);
+        camera.alt_focus_posed(hit, Some(object), ray, joint, &mut world.agent, &settings);
+        for _ in 0..240 {
+            camera.update(&mut world, &settings, &input);
+        }
+        assert!(
+            camera.target.abs_diff_eq(hit, 1e-3),
+            "posing: aimed at {} instead of the click {hit}",
+            camera.target
+        );
     }
 
     #[test]
