@@ -134,6 +134,17 @@ pub struct DestinationsUi {
     /// The view of a demo run (AURORA_DEMO_DESTINATIONS=compact|wide), in
     /// place of the saved one, which it leaves as it is.
     pub demo_wide: Option<bool>,
+    /// Drawn this frame inside the Search window (its Destinations chip):
+    /// the guide is read as for the window.
+    pub embedded_open: bool,
+}
+
+/// What the Search window needs to draw the guide in its Destinations chip.
+pub struct Embedded<'a> {
+    pub ui: &'a mut DestinationsUi,
+    pub env: aurora::Env<'a>,
+    /// What the guide asked of the app (a landmark where the agent stands).
+    pub action: Option<aurora::Action>,
 }
 
 /// The look the window was last shown in (persisted): the two looks have
@@ -174,15 +185,24 @@ impl DestinationsUi {
         native: Option<&Native>,
         wide: &mut bool,
     ) -> Option<aurora::Action> {
-        // nothing is asked while the window is closed or shows the page
+        // nothing is asked while the window is closed or shows the page,
+        // unless a place search list (the location field's, Ctrl+J) shows
+        // the guide's places (MCD Next loads the feed for them too)
+        let searching = crate::ui::place_search::active(ctx);
+        let wanted = (*open || searching || self.embedded_open) && native.is_some();
         self.guide.poll(
             ctx,
             native.and_then(|n| n.runtime),
             native.map(|n| n.source),
             native.map_or_else(Default::default, |n| n.env.access),
-            *open && native.is_some(),
+            wanted,
             Instant::now(),
         );
+        if wanted {
+            crate::ui::place_search::serve_pictures(ctx, &mut self.guide);
+        } else {
+            crate::ui::place_search::drop_pictures(ctx);
+        }
         if let Some(native) = native {
             // the browser does not run behind Aurora's window
             if self.web.running() || !self.loaded.is_empty() {
@@ -256,7 +276,7 @@ impl DestinationsUi {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             child.set_clip_rect(body.intersect(ui.clip_rect()));
-            action = self.aurora.body(&mut child, p, &mut self.guide, env);
+            action = self.aurora.standalone_body(&mut child, p, &mut self.guide, env);
             ui.allocate_rect(body, egui::Sense::hover());
         });
         if widen {
@@ -429,6 +449,8 @@ mod tests {
                 history: &history,
                 access: aurora_net::search::AgentAccess { max: 42, preferred: 42 },
                 here: Some("Lantern Isle"),
+                map: None,
+                me: None,
             },
         };
         ui.show(ctx, p, &mut { open }, &env, Some(&native), wide);
@@ -533,6 +555,8 @@ mod tests {
                         history: &history,
                         access: aurora_net::search::AgentAccess { max: 42, preferred: 42 },
                         here: Some("Lantern Isle"),
+                        map: None,
+                        me: None,
                     },
                 };
                 ui.aurora.demo_open = true;

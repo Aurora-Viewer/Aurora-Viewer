@@ -175,6 +175,31 @@ impl MapTiles {
         self.touch(level, x, y, load, false).map(|(tex, _)| tex)
     }
 
+    /// A tile's pixels (queued for download, kept while asked), for the
+    /// destinations' planet, which reads the land off the level-8 tiles.
+    /// `Err(true)` = no tile there (sea, or no map server), `Err(false)` =
+    /// pending. A tile drawn before without its pixels is read again (disk
+    /// cache first), as for `region_picture`.
+    pub fn pixels(&mut self, level: u32, x: u32, y: u32) -> Result<Arc<egui::ColorImage>, bool> {
+        let key = (level, x, y);
+        match self.touch(level, x, y, true, true) {
+            Ok((_, Some(pixels))) => Ok(pixels.image),
+            Ok((_, None)) => {
+                if let Some(e) = self.tiles.get_mut(&key)
+                    && let Tile::Ready(tex, None) = &e.tile
+                {
+                    if e.refetch_failed.is_some_and(|at| at.elapsed() < MISSING_RETRY) {
+                        return Err(true);
+                    }
+                    e.tile = Tile::Refetch(tex.clone(), false);
+                    self.queue.push_back(key);
+                }
+                Err(false)
+            }
+            Err(settled) => Err(settled),
+        }
+    }
+
     /// Level-1 tiles of one region, north up, as a single texture, for the
     /// loading screen and the About Land and Region/Estate headers (the
     /// minimap draws its tiles itself). Follows Catznip's minimap overlay

@@ -619,6 +619,25 @@ impl WorldMapUi {
             }
         }
 
+        // --- the places a search shows (Search › Destinations › On the map) ---
+        let hover_at = painter.ctx().pointer_hover_pos();
+        for mark in crate::place_search::map_marks(painter.ctx()).iter() {
+            let sp = view.to_screen(mark.x, mark.y);
+            if !rect.contains(sp) {
+                continue;
+            }
+            draw_icon(&painter, "map-pin-filled", sp, 18.0, p.violet_light);
+            if hover_at.is_some_and(|h| h.distance(sp) < 12.0) {
+                painter.text(
+                    sp + Vec2::new(12.0, -12.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    &mark.name,
+                    egui::FontId::proportional(12.5),
+                    p.ink,
+                );
+            }
+        }
+
         // --- home ---
         if let Some((hx, hy, _)) = world.map.home {
             let sp = view.to_screen(hx, hy);

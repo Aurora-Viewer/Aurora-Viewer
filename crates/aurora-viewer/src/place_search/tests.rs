@@ -1,0 +1,445 @@
+// Ported from MCD Next (tests/test_place_search.cpp, tests/test_destinations.cpp),
+// Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under
+// GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The forgiving matcher and the sources ranked together: typos, short
+//! words, accents, word order, partial matches, the recent places, the
+//! location field.
+
+use super::fuzzy::{self, Kind, Query, Text};
+use super::*;
+
+fn m(query: &str, text: &str) -> Outcome {
+    fuzzy::match_text(&Query::new(query), &Text::new(text))
+}
+
+fn kind_of(word: &str, text: &str) -> Kind {
+    fuzzy::match_word(&fuzzy::fold(word), &Text::new(text), true).kind
+}
+
+/// The texts in the order the matcher ranks them for the query (only those
+/// that match).
+fn ranked<'a>(query: &str, texts: &[&'a str]) -> Vec<&'a str> {
+    let mut v: Vec<(&str, Outcome)> = texts.iter().map(|t| (*t, m(query, t))).filter(|(_, r)| r.found()).collect();
+    // a stable insertion sort, as the original
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 && fuzzy::better(&v[j].1, &v[j - 1].1) {
+            v.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+    v.into_iter().map(|(t, _)| t).collect()
+}
+
+#[test]
+fn fold_case_accents_and_punctuation() {
+    assert_eq!(fuzzy::fold("  LONDON City "), "london city");
+    assert_eq!(fuzzy::fold("Café Größe"), "cafe grosse");
+    assert_eq!(fuzzy::fold("Łódź"), "lodz");
+    assert_eq!(fuzzy::fold("Æon Œuvre"), "aeon oeuvre");
+    assert_eq!(fuzzy::fold("Wild Pack's Halloween"), "wild packs halloween");
+    assert_eq!(fuzzy::fold("Pack\u{2019}s"), "packs");
+    assert_eq!(fuzzy::fold("Bay-of_Dreams/Isle"), "bay of dreams isle");
+    assert_eq!(fuzzy::fold("Cafe\u{301}"), "cafe");
+    assert_eq!(fuzzy::fold("ＡＢＣ"), "abc");
+    assert_eq!(fuzzy::fold("Москва"), "москва");
+    assert_eq!(fuzzy::fold("东京、塔"), "东京 塔");
+    assert_eq!(fuzzy::fold("!!!"), "");
+    assert_eq!(fuzzy::fold(""), "");
+    assert_eq!(fuzzy::words("  Kona  BEACH,x "), vec!["kona", "beach", "x"]);
+    assert_eq!(fuzzy::length("东京"), 2);
+}
+
+#[test]
+fn distance_counts_typos_with_transpositions() {
+    assert_eq!(fuzzy::distance("london", "london", 2), 0);
+    assert_eq!(fuzzy::distance("londn", "london", 2), 1);
+    assert_eq!(fuzzy::distance("lodnon", "london", 2), 1);
+    assert_eq!(fuzzy::distance("lindon", "london", 2), 1);
+    assert_eq!(fuzzy::distance("londonn", "london", 2), 1);
+    assert_eq!(fuzzy::distance("lnodn", "london", 2), 2);
+    assert_eq!(fuzzy::distance("paris", "london", 2), 3);
+    assert_eq!(fuzzy::distance("a", "abcdef", 1), 2);
+    assert_eq!(fuzzy::distance("äbc", "abc", 1), 1);
+    assert_eq!(
+        (
+            fuzzy::allowed_typos(3),
+            fuzzy::allowed_typos(4),
+            fuzzy::allowed_typos(6),
+            fuzzy::allowed_typos(7)
+        ),
+        (0, 1, 1, 2)
+    );
+}
+
+#[test]
+fn word_kinds_from_exact_to_letters_in_order() {
+    assert_eq!(kind_of("london", "London City"), Kind::Exact);
+    assert_eq!(kind_of("lon", "London City"), Kind::Prefix);
+    assert_eq!(kind_of("m", "Miami Beach"), Kind::Prefix);
+    assert_eq!(kind_of("i", "Miami Beach"), Kind::None);
+    assert_eq!(kind_of("ami", "Miami Beach"), Kind::Infix);
+    assert_eq!(kind_of("londn", "London City"), Kind::Fuzzy);
+    assert_eq!(kind_of("lnod", "London City"), Kind::Fuzzy);
+    assert_eq!(kind_of("lond", "Lindon"), Kind::Fuzzy);
+    assert_eq!(kind_of("lnd", "London"), Kind::Subsequence);
+    assert_eq!(kind_of("bod", "Bay of Dreams"), Kind::Initials);
+    assert_eq!(kind_of("baydreams", "Bay Dreams"), Kind::Prefix);
+    assert_eq!(kind_of("newy", "New York Harbor"), Kind::Prefix);
+    assert_eq!(kind_of("xyz", "London"), Kind::None);
+    assert_eq!(kind_of("128", "Region 129"), Kind::None);
+    assert_eq!(kind_of("café", "Cafe Nero"), Kind::Exact);
+    assert_eq!(fuzzy::match_word("londn", &Text::new("London"), false).kind, Kind::None);
+}
+
+#[test]
+fn typo_cases_find_the_place() {
+    assert!(m("londn", "London").full);
+    assert!(m("Lodnon", "London").full);
+    assert!(m("amsterdm", "Amsterdam").full);
+    assert!(m("amstredam", "Amsterdam").full);
+    assert!(m("amstrdm", "Amsterdam").full);
+    assert!(m("bay of dreams", "Bay of Dreams").exact);
+    assert!(m("bay dreams", "Bay of Dreams").full);
+    assert!(m("bay of dreams", "Bay Dreams").full);
+    assert!(m("dreams bay", "Bay of Dreams").full);
+    assert!(!m("zzz", "London").found());
+    assert!(m("mi", "Miami").full && m("m", "Miami").full);
+    assert_eq!(m("", "London").score, 1);
+}
+
+#[test]
+fn ranking_exact_before_prefix_before_typo() {
+    let r = ranked(
+        "london",
+        &["Londonderry", "London City", "Lindon", "London", "Old Town London", "Blondon"],
+    );
+    assert!(r.len() >= 4);
+    assert_eq!(r[0], "London");
+    assert!(r[1] == "London City" || r[1] == "Old Town London");
+    assert!(*r.last().unwrap() == "Lindon" || *r.last().unwrap() == "Blondon");
+    assert_eq!(ranked("lond", &["Lindon", "Londonderry"]), vec!["Londonderry", "Lindon"]);
+    let s = ranked("mi", &["Miami", "Mi", "Kingsmill", "Mint Isle", "Omicron"]);
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[0], "Mi");
+    let f = ranked("bay dreams", &["Bay of Dreams", "Dreams", "Sunset Bay"]);
+    assert_eq!(f.len(), 3);
+    assert_eq!(f[0], "Bay of Dreams");
+    assert!(!m("bay dreams", "Dreams").full && m("bay dreams", "Dreams").found());
+    assert_eq!(
+        ranked("bay of dreams", &["Bay Dreams", "Bay of Dreams"]),
+        vec!["Bay of Dreams", "Bay Dreams"]
+    );
+    assert_eq!(
+        ranked("bay dreams", &["Bay of Dreams", "Bay Dreams"]),
+        vec!["Bay Dreams", "Bay of Dreams"]
+    );
+    assert!(m("bay dreams", "Bay of Dreams").score > m("dreams bay", "Bay of Dreams").score);
+}
+
+#[test]
+fn fields_with_weights() {
+    let (name, region, tags) = (
+        Text::new("Kona Beach and Surfing"),
+        Text::new("Kona Beach"),
+        Text::new("beaches surf"),
+    );
+    let q = Query::new("surf");
+    let r = fuzzy::match_fields(
+        &q,
+        &[
+            Field::new(&name, 100, true),
+            Field::new(&region, 90, true),
+            Field::new(&tags, 60, true),
+        ],
+    );
+    assert!(r.full && r.score > 0);
+    let other = Text::new("Surf Shack");
+    assert!(
+        fuzzy::match_fields(&q, &[Field::new(&other, 100, true)]).score
+            > fuzzy::match_fields(&q, &[Field::new(&name, 0, true), Field::new(&tags, 60, true)]).score
+    );
+    assert!(
+        fuzzy::match_fields(
+            &Query::new("kona beach"),
+            &[Field::new(&name, 100, true), Field::new(&region, 90, true)]
+        )
+        .exact
+    );
+}
+
+#[test]
+fn destinations_match_name_region_categories_and_text() {
+    let (name, region, cats) = (
+        Text::new("Kona Beach and Surfing"),
+        Text::new("Kona"),
+        Text::new("Beaches Water Sports"),
+    );
+    let text = Text::new("A quiet lagoon with waves for every board");
+    let at = |q: &str| match_destination(&Query::new(q), &name, &region, &cats, &text);
+    assert!(at("surfng").full, "a typo in the name");
+    assert!(at("beaches").full, "a category");
+    assert!(at("lagoon").full, "a word of the text");
+    assert!(!at("lagon").found(), "no typo in the text");
+    assert!(at("kona").score > at("lagoon").score, "the name before the text");
+}
+
+fn cand(s: Source, name: &str, region: &str, recency: Option<usize>, pop: Option<u32>) -> Candidate {
+    let mut c = Candidate::new(s, name, region, Target::Region(region.to_owned()));
+    c.recency = recency;
+    c.population = pop;
+    c.prepared()
+}
+
+fn names<'a>(r: &Results, all: &'a [Candidate]) -> Vec<&'a str> {
+    r.hits.iter().map(|h| all[h.index].name.as_str()).collect()
+}
+
+#[test]
+fn combined_search_sections_and_top_hit() {
+    use Source::*;
+    let all = vec![
+        cand(Destination, "London City Shopping", "London City", None, Some(50)),
+        cand(Region, "London", "London", None, None),
+        cand(Recent, "My Shop", "London City", Some(0), None),
+        cand(Region, "London City", "London City", None, None),
+        cand(Saved, "Tea House", "Londonderry", None, None),
+        cand(Region, "Paris", "Paris", None, None),
+    ];
+    let r = search(&all, "londn", &Limits::default());
+    assert_eq!(
+        names(&r, &all),
+        vec!["My Shop", "Tea House", "London", "London City", "London City Shopping"]
+    );
+    assert_eq!(r.count(Region, &all), 2);
+    assert_eq!(r.top, None, "a typo is no exact region");
+    let r = search(&all, "London", &Limits::default());
+    let top = &all[r.hits[r.top.expect("top")].index];
+    assert_eq!((top.name.as_str(), top.source), ("London", Region));
+    let r = search(&all, "london city", &Limits::default());
+    let top = &all[r.hits[r.top.expect("top")].index];
+    assert_eq!((top.name.as_str(), top.source), ("London City", Region));
+    let r = search(
+        &all,
+        "lon",
+        &Limits {
+            region: 1,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(r.count(Region, &all), 1);
+    let r = search(&all, "", &Limits::default());
+    assert_eq!(
+        names(&r, &all),
+        vec!["My Shop", "Tea House"],
+        "an empty text: recent and saved only"
+    );
+}
+
+#[test]
+fn boosts_recent_frequent_and_busy_but_bounded() {
+    use Source::*;
+    let a = cand(Region, "Miami", "Miami", None, None);
+    let b = cand(Region, "Miami", "Miami", None, Some(40));
+    let q = Query::new("mi");
+    assert!(score(&q, &b).unwrap().score > score(&q, &a).unwrap().score);
+    let mut c = cand(Region, "Miami", "Miami", Some(0), Some(100_000));
+    c.visits = 9;
+    assert_eq!(boost(&c), MAX_BOOST);
+    let prefix = cand(Region, "Londonderry", "Londonderry", None, None);
+    let mut typo = cand(Region, "Lindon", "Lindon", Some(0), Some(500));
+    typo.visits = 10;
+    let q2 = Query::new("lond");
+    assert!(score(&q2, &prefix).unwrap().score > score(&q2, &typo).unwrap().score);
+    let all = vec![
+        cand(Recent, "Beach Bar", "Kona", Some(5), None),
+        cand(Recent, "Beach Club", "Kona", Some(0), None),
+    ];
+    let r = search(&all, "beach", &Limits::default());
+    assert_eq!(names(&r, &all), vec!["Beach Club", "Beach Bar"]);
+}
+
+fn item(title: &str, x: f64, y: f64, date: f64) -> HistoryItem {
+    HistoryItem {
+        title: title.to_owned(),
+        global: DVec3::new(256_000.0 + x, 256_000.0 + y, 20.0),
+        date,
+        slurl: String::new(),
+    }
+}
+
+fn entry(region: &str, x: f32, y: f32) -> TpEntry {
+    TpEntry {
+        region: region.to_owned(),
+        handle: aurora_net::origin_to_handle(256_000, 256_000),
+        position: Vec3::new(x, y, 30.0),
+        parcel: String::new(),
+        at: 0,
+        grid: None,
+    }
+}
+
+#[test]
+fn recent_places_merge_history_and_back_forward_list() {
+    // oldest first, as the history is kept
+    let history = vec![
+        item("Club, London City", 20.0, 220.0, 50.0),
+        item("Shop, london city", 110.0, 105.0, 100.0),
+        item("Ahern", 128.0, 128.0, 200.0),
+        item("Shop, London City", 100.0, 100.0, 300.0),
+    ];
+    let session = vec![
+        entry("London City", 101.0, 99.0),
+        entry("Morris", 10.0, 10.0),
+        entry("Ahern", 130.0, 126.0),
+    ];
+    let r = recent_places(&history, &session, 30);
+    let titles: Vec<&str> = r.iter().map(|p| p.title.as_str()).collect();
+    assert_eq!(titles, vec!["Shop", "Ahern", "Club", "Morris"]);
+    assert_eq!(r[0].time, Some(300.0));
+    assert_eq!(r[3].time, None, "walked over a border: only in the session's list");
+    assert_eq!((r[0].visits, r[1].visits, r[3].visits), (3, 1, 1));
+    assert!(matches!(r[3].target, Target::Session { .. }));
+    assert_eq!(recent_places(&history, &session, 2).len(), 2);
+}
+
+#[test]
+fn location_field_direct_or_search() {
+    for direct in [
+        "secondlife://Ahern/128/128/30",
+        "http://maps.secondlife.com/secondlife/Ahern/128/128/30",
+        "https://slurl.com/secondlife/Ahern/1/2/3",
+        "Ahern/128/128/30",
+        "Ahern (128, 128, 30)",
+        "Ahern, 128, 128, 30",
+        "Ahern 128 128 30",
+        "128, 64, 22",
+        "<128, 64, 22>",
+    ] {
+        assert!(is_direct_location(direct), "{direct}");
+    }
+    for name in ["London", "bay of dreams", "londn", "   ", "Route 66"] {
+        assert!(!is_direct_location(name), "{name}");
+    }
+}
+
+#[test]
+fn a_place_hidden_by_showloc_is_never_offered() {
+    // an arrival under RLVa @showloc: the hidden label, handle 0, no position
+    let hidden = TpEntry::hidden("(Hidden parcel)", 10);
+    let session = vec![entry("Morris", 10.0, 10.0), hidden.clone(), hidden];
+    let r = recent_places(&[], &session, 30);
+    assert_eq!(r.len(), 1, "only the place that leads somewhere");
+    assert_eq!(r[0].title, "Morris");
+    assert!(
+        r.iter().all(|p| !matches!(p.target, Target::Session { handle: 0, .. })),
+        "no teleport to the grid's origin"
+    );
+}
+
+fn access(max: &str, preferred: &str) -> aurora_net::search::AgentAccess {
+    aurora_net::search::AgentAccess::from_login(max, preferred)
+}
+
+fn region_names(regions: Vec<(String, u8, Option<u32>)>, a: aurora_net::search::AgentAccess) -> Vec<String> {
+    let all = candidates(&Sources {
+        history: &[],
+        session: &[],
+        landmarks: &[],
+        regions,
+        guide: &[],
+        access: a,
+    });
+    all.into_iter().filter(|c| c.source == Source::Region).map(|c| c.name).collect()
+}
+
+#[test]
+fn regions_follow_the_ratings_the_account_may_see() {
+    let regions = || {
+        vec![
+            ("General".to_owned(), 13, None),
+            ("Moderate".to_owned(), 21, Some(4)),
+            ("Adult".to_owned(), 42, Some(9)),
+            ("Unknown".to_owned(), 0, None),
+            ("Down".to_owned(), 254, None),
+            ("Missing".to_owned(), 255, None),
+        ]
+    };
+    let mut general = region_names(regions(), access("PG", "PG"));
+    general.sort();
+    assert_eq!(
+        general,
+        vec!["General", "Unknown"],
+        "General only; unknown counts as General (isPG)"
+    );
+    let mut moderate = region_names(regions(), access("M", "M"));
+    moderate.sort();
+    assert_eq!(moderate, vec!["General", "Moderate", "Unknown"]);
+    let mut adult = region_names(regions(), access("A", "A"));
+    adult.sort();
+    assert_eq!(
+        adult,
+        vec!["Adult", "General", "Moderate", "Unknown"],
+        "never a region down or missing"
+    );
+    // an adult account that prefers General sees General only
+    let mut prefers = region_names(regions(), access("A", "PG"));
+    prefers.sort();
+    assert_eq!(prefers, vec!["General", "Unknown"]);
+}
+
+#[test]
+fn the_guide_follows_the_ratings_too() {
+    let place = |slug: &str, rating: u8| crate::destination_guide::Place {
+        slug: slug.to_owned(),
+        name: slug.to_owned(),
+        description: String::new(),
+        region: slug.to_owned(),
+        pos: Vec3::new(128.0, 128.0, 20.0),
+        rating,
+        population: 1,
+        published: String::new(),
+        until: None,
+        card: None,
+        photo: None,
+    };
+    let guide = vec![crate::destination_guide::Category {
+        key: "all".into(),
+        name: "All".into(),
+        places: vec![place("g", 13), place("m", 21), place("a", 42)],
+        feed: crate::destination_guide::Feed::Ready,
+    }];
+    let of = |a| {
+        let mut v: Vec<String> = candidates(&Sources {
+            history: &[],
+            session: &[],
+            landmarks: &[],
+            regions: Vec::new(),
+            guide: &guide,
+            access: a,
+        })
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(of(access("PG", "PG")), vec!["g"]);
+    assert_eq!(of(access("M", "M")), vec!["g", "m"]);
+    assert_eq!(of(access("A", "A")), vec!["a", "g", "m"]);
+    assert_eq!(of(access("A", "M")), vec!["g", "m"], "the preference counts");
+}
+
+#[test]
+fn a_region_lookup_sends_what_the_world_map_sends() {
+    assert_eq!(map_search_name("  Lantern Isle "), Some("lantern isle".into()));
+    assert_eq!(map_search_name("ab"), Some("ab#".into()), "under three letters: '#' added");
+    assert_eq!(map_search_name("x"), Some("x#".into()));
+    assert_eq!(map_search_name(""), None);
+    assert_eq!(map_search_name("secondlife://Ahern/128/128/20"), None, "a SLURL goes as it is");
+    assert_eq!(map_search_name("Ahern/128/128/20"), None);
+    assert_eq!(map_search_name(&"a".repeat(36)), None, "longer than any region name");
+    assert!(could_be_region("Lantern Isle") && !could_be_region("1, 2, 3"));
+}

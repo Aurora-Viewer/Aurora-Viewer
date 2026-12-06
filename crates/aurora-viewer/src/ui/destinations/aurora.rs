@@ -8,6 +8,11 @@
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
+// Discover's typo-tolerant search, best match and planet page: ported from
+// MCD Next (MCDSLCore/src/destinations.cpp,
+// MCDUnreal/Source/MCDNext/MCDDestinations.cpp: PageResults, PagePlanet),
+// Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under
+// GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! Aurora's Destinations window (Preferences › Aurora › Destinations): the
@@ -31,14 +36,14 @@
 
 use crate::destination_guide::{self as guide, Category, DestinationGuide, Load, Place};
 use crate::theme::Palette;
-use crate::ui::context::{CtxAction, request};
+use crate::ui::context::{CtxAction, request, request as request_ctx};
 use crate::ui::menu;
 use crate::ui::place_card::{self, Extras, Row, RowSize, Thumb};
 use crate::ui::widgets::{self, ActionKind};
 use crate::world::tphistory::HistoryItem;
 use aurora_net::search::AgentAccess;
 use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Vec2};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// The mockup's compact window, and its widened one.
@@ -60,6 +65,58 @@ pub struct Env<'a> {
     pub access: AgentAccess,
     /// The agent's region, None before it has one.
     pub here: Option<&'a str>,
+    /// The regions the world map knows (the distance to a place, the places
+    /// on the map), and where the agent is in grid squares.
+    pub map: Option<&'a crate::world::worldmap::WorldMap>,
+    pub me: Option<(f64, f64)>,
+}
+
+/// The people filter: any place, the busy ones, the quiet ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum People {
+    #[default]
+    Any,
+    Busy,
+    Quiet,
+}
+
+/// People at a busy place, at most at a quiet one.
+const BUSY: u32 = 20;
+const QUIET: u32 = 5;
+
+impl People {
+    fn label(self) -> &'static str {
+        match self {
+            People::Any => aurora_i18n::tr!("destinations-people-any"),
+            People::Busy => aurora_i18n::tr!("destinations-people-busy"),
+            People::Quiet => aurora_i18n::tr!("destinations-people-quiet"),
+        }
+    }
+
+    fn keeps(self, population: u32) -> bool {
+        match self {
+            People::Any => true,
+            People::Busy => population >= BUSY,
+            People::Quiet => population <= QUIET,
+        }
+    }
+}
+
+/// The squares of the regions the map knows, by lower-case name, and the
+/// agent's square: the distance to a place.
+struct Near<'a> {
+    grids: &'a HashMap<String, (u32, u32)>,
+    me: (f64, f64),
+}
+
+fn distance_to(near: &Near, place: &Place) -> f64 {
+    match near.grids.get(&place.region.trim().to_lowercase()) {
+        Some(&(gx, gy)) => {
+            let (x, y) = (gx as f64 + place.pos.x as f64 / 256.0, gy as f64 + place.pos.y as f64 / 256.0);
+            ((x - near.me.0).powi(2) + (y - near.me.1).powi(2)).sqrt()
+        }
+        None => f64::MAX,
+    }
 }
 
 /// What the app does for the window.
@@ -71,18 +128,25 @@ pub enum Action {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sort {
+    /// The search's best match first, then the busiest (without a search:
+    /// the busiest), as MCD Next's Sort::Relevance.
     #[default]
+    Relevance,
     Population,
     Name,
     Newest,
+    /// The nearest first (the regions the map knows; the others last).
+    Distance,
 }
 
 impl Sort {
     fn label(self) -> &'static str {
         match self {
+            Sort::Relevance => aurora_i18n::tr!("destinations-sort-relevance"),
             Sort::Population => aurora_i18n::tr!("destinations-sort-population"),
             Sort::Name => aurora_i18n::tr!("destinations-sort-name"),
             Sort::Newest => aurora_i18n::tr!("destinations-sort-newest"),
+            Sort::Distance => aurora_i18n::tr!("destinations-sort-distance"),
         }
     }
 }
@@ -121,6 +185,9 @@ struct Key {
 struct Cache {
     key: Key,
     filter: String,
+    /// The people filter, the regions known and whether the agent's square
+    /// is, it was built with.
+    extra: (People, usize, bool),
     /// By category: its name, and its places the ratings let through.
     labels: Vec<String>,
     counts: Vec<usize>,
@@ -149,6 +216,37 @@ pub struct AuroraState {
     people_line: (u32, &'static str, String),
     /// The demo opens a row (the first one visited) once the guide came.
     pub demo_open: bool,
+    /// The guide's places, or the planet.
+    pub page: Page,
+    pub planet: planet::PlanetUi,
+    /// Discover's hits of the other sources for the search: (index
+    /// revision, text, hits).
+    discover: Option<(u64, String, crate::place_search::Results)>,
+    /// Drawn inside the Search window, whose field is its search: no field
+    /// of its own.
+    embedded: bool,
+    people: People,
+    /// The places listed are shown on the world map.
+    map_results: bool,
+    /// The region and position of each place listed, last frame.
+    marks_cache: Vec<(String, glam::Vec3)>,
+    /// The world map is to open on the first place listed.
+    map_open: bool,
+    /// The squares of the regions the map knows (lower-case names), and how
+    /// many regions the map knew when they were taken.
+    grids: (usize, HashMap<String, (u32, u32)>),
+    /// Where the agent stands may be used ("Nearest first"): not under
+    /// RLVa @showloc, which hides where we are (the app gives no position).
+    distance_ok: bool,
+}
+
+/// What the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Guide,
+    /// The grid as a globe (`planet.rs`).
+    Planet,
 }
 
 impl Default for AuroraState {
@@ -158,7 +256,7 @@ impl Default for AuroraState {
             category: None,
             // LLFloaterSearch's defaults: General and Moderate
             ratings: [true, true, false],
-            sort: Sort::Population,
+            sort: Sort::Relevance,
             hide_visited: false,
             selected: None,
             opened: None,
@@ -167,6 +265,16 @@ impl Default for AuroraState {
             footer: (None, Load::Idle, "", String::new()),
             people_line: (u32::MAX, "", String::new()),
             demo_open: false,
+            page: Page::Guide,
+            planet: planet::PlanetUi::default(),
+            discover: None,
+            embedded: false,
+            people: People::Any,
+            map_results: false,
+            marks_cache: Vec::new(),
+            map_open: false,
+            grids: (usize::MAX, HashMap::new()),
+            distance_ok: false,
         }
     }
 }
@@ -215,7 +323,51 @@ fn visited_regions(history: &[HistoryItem]) -> HashSet<String> {
         .collect()
 }
 
+/// The places of the whole guide that `text` finds, each once (where it was
+/// first listed), with their (full, score) by slug. Port of MCD Next's
+/// dest::rank (MCDSLCore/src/destinations.cpp).
+fn search<'a>(categories: &'a [Category], text: &str, scores: &mut HashMap<&'a str, (bool, i32)>) -> Vec<(usize, usize)> {
+    use crate::place_search::fuzzy::{Query, Text};
+    let query = Query::smart(text);
+    // the names of the categories that list each place, folded once
+    let mut listed: HashMap<&str, String> = HashMap::new();
+    for c in categories.iter().filter(|c| c.key != guide::HOT) {
+        for p in &c.places {
+            let names = listed.entry(p.slug.as_str()).or_default();
+            names.push_str(&c.name);
+            names.push(' ');
+        }
+    }
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for (ci, c) in categories.iter().enumerate() {
+        for (pi, p) in c.places.iter().enumerate() {
+            if !seen.insert(p.slug.as_str()) {
+                continue;
+            }
+            let cats = listed.get(p.slug.as_str()).map_or("", String::as_str);
+            let r = crate::place_search::match_destination(
+                &query,
+                &Text::new(&p.name),
+                &Text::new(&p.region),
+                &Text::new(cats),
+                &Text::new(&p.description),
+            );
+            if r.found() {
+                scores.insert(p.slug.as_str(), (r.full, r.score));
+                found.push((ci, pi));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
 fn build(categories: &[Category], key: Key, filter: &str, visited: &HashSet<String>) -> Cache {
+    build_with(categories, key, filter, visited, People::Any, None)
+}
+
+fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet<String>, people: People, near: Option<Near>) -> Cache {
     let on = key.ratings;
     let labels: Vec<String> = categories
         .iter()
@@ -234,23 +386,18 @@ fn build(categories: &[Category], key: Key, filter: &str, visited: &HashSet<Stri
     let shown: Vec<usize> = (0..categories.len()).filter(|&i| !categories[i].places.is_empty()).collect();
     let needle = filter.trim().to_lowercase();
     let mut found: Vec<(usize, usize)> = Vec::new();
+    // the search's (full, score) of each place found, by slug
+    let mut scores: HashMap<&str, (bool, i32)> = HashMap::new();
     if needle.is_empty() {
         if let Some(c) = categories.get(key.category) {
             found.extend((0..c.places.len()).map(|i| (key.category, i)));
         }
     } else {
-        // the search covers the whole guide, each place once
-        let mut seen = HashSet::new();
-        for (ci, c) in categories.iter().enumerate() {
-            for (pi, p) in c.places.iter().enumerate() {
-                let hit = p.name.to_lowercase().contains(&needle)
-                    || p.region.to_lowercase().contains(&needle)
-                    || p.description.to_lowercase().contains(&needle);
-                if hit && seen.insert(p.slug.as_str()) {
-                    found.push((ci, pi));
-                }
-            }
-        }
+        // the search covers the whole guide, each place once, and forgives
+        // typos, word starts and any order (MCD Next's dest::rank over
+        // fuzzy::match: the name, the region, the categories listing the
+        // place and, without typos, its text)
+        found = search(categories, filter, &mut scores);
     }
     let place = |&(c, i): &(usize, usize)| &categories[c].places[i];
     found.retain(|f| rating_ok(place(f).rating, on));
@@ -258,16 +405,30 @@ fn build(categories: &[Category], key: Key, filter: &str, visited: &HashSet<Stri
     if key.hide_visited {
         found.retain(|f| !is_visited(place(f)));
     }
+    found.retain(|f| people.keeps(place(f).population));
+    let relevance = |f: &(usize, usize)| scores.get(place(f).slug.as_str()).copied().unwrap_or((true, 0));
+    let by_people = |a: &(usize, usize), b: &(usize, usize)| {
+        place(b)
+            .population
+            .cmp(&place(a).population)
+            .then_with(|| place(a).name.to_lowercase().cmp(&place(b).name.to_lowercase()))
+    };
     match key.sort {
-        Sort::Population => found.sort_by(|a, b| {
-            place(b)
-                .population
-                .cmp(&place(a).population)
-                .then_with(|| place(a).name.to_lowercase().cmp(&place(b).name.to_lowercase()))
-        }),
+        Sort::Relevance => found.sort_by(|a, b| relevance(b).1.cmp(&relevance(a).1).then_with(|| by_people(a, b))),
+        Sort::Population => found.sort_by(by_people),
         Sort::Name => found.sort_by_cached_key(|f| place(f).name.to_lowercase()),
         Sort::Newest => found.sort_by(|a, b| place(b).published.cmp(&place(a).published)),
+        Sort::Distance => match &near {
+            Some(near) => found.sort_by(|a, b| {
+                distance_to(near, place(a))
+                    .total_cmp(&distance_to(near, place(b)))
+                    .then_with(|| by_people(a, b))
+            }),
+            None => found.sort_by(by_people),
+        },
     }
+    // a partial match never comes before a full one, whatever the order
+    found.sort_by_key(|f| !relevance(f).0);
     let visited_label = aurora_i18n::tr!("destinations-visited");
     let items: Vec<Item> = found
         .iter()
@@ -307,6 +468,7 @@ fn build(categories: &[Category], key: Key, filter: &str, visited: &HashSet<Stri
     Cache {
         key,
         filter: filter.to_owned(),
+        extra: (people, 0, false),
         labels,
         counts,
         shown,
@@ -316,7 +478,12 @@ fn build(categories: &[Category], key: Key, filter: &str, visited: &HashSet<Stri
 }
 
 /// The guide's link of `place`, read as the web view reads it.
+/// Nothing under RLVa @tploc (or seated under @unsit): the buttons are
+/// greyed, and the app's teleport refuses it too.
 fn teleport(ctx: &egui::Context, place: &Place) {
+    if !crate::ui::place_search::gate(ctx).location {
+        return;
+    }
     if let Some(link) = crate::slurl::place_link(&place.teleport_link()) {
         request(ctx, CtxAction::TeleportToPlace(link.location.target(), link.location.pos));
     }
@@ -344,10 +511,168 @@ fn small_label(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
 }
 
 impl AuroraState {
+    /// Discover on a search (the location field's or Ctrl+J's "Search
+    /// everything"): the guide's places for it, the best match and the
+    /// other sources' places above them.
+    pub fn discover(&mut self, text: &str) {
+        self.filter = text.trim().to_owned();
+        self.opened = None;
+        self.selected = None;
+        self.page = Page::Guide;
+    }
+
+    /// Discover's head for a search (MCD Next's PageResults): the region
+    /// named like the text with its Teleport and the map, then the places
+    /// visited lately, the landmarks and the regions the text finds; the
+    /// guide's places follow as the window lists them.
+    fn discover_block(&mut self, ui: &mut egui::Ui, p: &Palette, limits: crate::place_search::Limits) {
+        use crate::place_search::{Source, Target};
+        use crate::ui::place_search::{Pick, request};
+        let text = self.filter.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let index = crate::place_search::index(&ctx);
+        let fresh = matches!(&self.discover, Some((rev, t, _)) if *rev == index.revision && *t == text);
+        if !fresh {
+            self.discover = Some((index.revision, text.clone(), index.search(&text, &limits)));
+        }
+        let Some((_, _, results)) = &self.discover else { return };
+        let width = ui.available_width();
+        if let Some(top) = results
+            .top
+            .and_then(|i| results.hits.get(i))
+            .and_then(|h| index.candidates.get(h.index))
+        {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
+            ui.painter()
+                .rect_filled(rect, ui.visuals().window_corner_radius, p.raised.gamma_multiply(0.6));
+            let mut inner = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink2(Vec2::new(12.0, 8.0)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            inner.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                small_label(ui, aurora_i18n::tr!("place-search-best-match"), 11.0, p.violet_pale);
+                ui.label(
+                    RichText::new(&top.name)
+                        .font(FontId::new(16.0, crate::ui::fonts::semibold(ui.ctx())))
+                        .color(p.ink),
+                );
+                let detail = crate::ui::place_search::detail(top);
+                if !detail.is_empty() {
+                    small_label(ui, &detail, 11.0, p.muted);
+                }
+            });
+            inner.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if widgets::action_button(
+                    ui,
+                    p,
+                    "map",
+                    aurora_i18n::tr!("common-show-on-map"),
+                    ActionKind::Flat,
+                    Vec2::new(130.0, 32.0),
+                )
+                .clicked()
+                {
+                    request_ctx(&ctx, CtxAction::ShowPlace(top.region.clone(), glam::Vec3::new(128.0, 128.0, 0.0)));
+                }
+                let go = aurora_i18n::tr!("place-search-teleport-to", name = top.name.clone());
+                // greyed when RLVa refuses it (@tplm, @tploc), as the
+                // Legacy Viewer's place windows grey their Teleport button
+                let allowed = crate::ui::place_search::gate(&ctx).allows(&top.target);
+                let resp = ui
+                    .add_enabled_ui(allowed, |ui| {
+                        widgets::action_button(ui, p, "location-filled", &go, ActionKind::Primary, Vec2::new(190.0, 32.0))
+                    })
+                    .inner;
+                if resp.clicked() {
+                    request(&ctx, Pick::Go(top.target.clone()));
+                }
+            });
+            ui.add_space(6.0);
+        }
+        let mut picked = None;
+        for source in [Source::Recent, Source::Saved, Source::Region] {
+            let mut first = true;
+            for (_, hit) in results.of(source, &index.candidates) {
+                let Some(c) = index.candidates.get(hit.index) else { continue };
+                if results.top.and_then(|i| results.hits.get(i)) == Some(hit) {
+                    continue;
+                }
+                if first {
+                    first = false;
+                    crate::ui::menu::heading(ui, p, crate::ui::place_search::section_title(source));
+                }
+                let detail = crate::ui::place_search::detail(c);
+                let allowed = crate::ui::place_search::gate(&ctx).allows(&c.target);
+                let row = ui.add_enabled_ui(allowed, |ui| {
+                    crate::ui::menu::suggestion_row(ui, p, crate::ui::place_search::source_icon(source), &c.name, &detail, false)
+                });
+                if row.inner.clicked() {
+                    picked = Some(c.target.clone());
+                }
+            }
+        }
+        if let Some(target) = picked {
+            if let Target::Guide { slug, .. } = &target {
+                self.selected = Some(slug.clone());
+            }
+            request(&ctx, Pick::Go(target));
+        }
+        if self.discover.as_ref().is_some_and(|(_, _, r)| !r.hits.is_empty()) {
+            ui.add_space(4.0);
+            crate::ui::menu::heading(ui, p, aurora_i18n::tr!("place-search-destinations"));
+        }
+    }
+
+    /// The guide's view on one place picked on the planet: searched by its
+    /// name, so whichever category it is in, opened and previewed.
+    fn details_of(&mut self, categories: &[Category], slug: String) {
+        self.page = Page::Guide;
+        if let Some(place) = categories.iter().flat_map(|c| c.places.iter()).find(|pl| pl.slug == slug) {
+            self.filter = place.name.clone();
+        }
+        self.opened = Some(slug.clone());
+        self.selected = Some(slug);
+    }
+
+    /// The body in its own window (the Legacy style's search, or a grid
+    /// whose search is the Legacy one): a field of its own.
+    pub fn standalone_body(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, env: &Env) -> Option<Action> {
+        self.embedded = false;
+        self.body(ui, p, guide, env)
+    }
+
+    /// The body inside the Search window: its field's text is the search.
+    pub fn embedded(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, env: &Env, text: &str) -> Option<Action> {
+        self.embedded = true;
+        if self.filter.trim() != text.trim() {
+            self.filter = text.trim().to_owned();
+            self.opened = None;
+            self.selected = None;
+            if !self.filter.is_empty() {
+                self.page = Page::Guide;
+            }
+        }
+        self.body(ui, p, guide, env)
+    }
+
+    /// Opens on the planet (the demo).
+    pub fn show_planet(&mut self) {
+        self.page = Page::Planet;
+    }
+
     /// The window's body, in a floater whose body reaches its edges.
     pub fn body(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, env: &Env) -> Option<Action> {
         let wide = ui.max_rect().width() >= WIDE;
         self.prepare(guide, env, wide);
+        if self.map_results {
+            self.serve_map(ui.ctx(), guide);
+        }
         let mut action = None;
         let (mut list, foot) = widgets::above_footer(ui);
         if wide {
@@ -382,9 +707,26 @@ impl AuroraState {
             visited: stamp,
             language: aurora_i18n::language(),
         };
-        let fresh = self.cache.as_ref().is_some_and(|c| c.key == key && c.filter == self.filter);
+        // the regions the map knows, for the distance and the map
+        if let Some(map) = env.map
+            && map.sims.len() != self.grids.0
+        {
+            self.grids = (
+                map.sims.len(),
+                map.sims.iter().map(|(k, s)| (s.name.trim().to_lowercase(), *k)).collect(),
+            );
+        }
+        self.distance_ok = env.me.is_some();
+        let near = env.me.map(|me| Near { grids: &self.grids.1, me });
+        let extra = (self.people, self.grids.0, near.is_some());
+        let fresh = self
+            .cache
+            .as_ref()
+            .is_some_and(|c| c.key == key && c.filter == self.filter && c.extra == extra);
         if !fresh {
-            self.cache = Some(build(categories, key, &self.filter, &self.visited.1));
+            let mut cache = build_with(categories, key, &self.filter, &self.visited.1, self.people, near);
+            cache.extra = extra;
+            self.cache = Some(cache);
         }
         if self.demo_open
             && let Some(cache) = &self.cache
@@ -474,16 +816,25 @@ impl AuroraState {
         ui.set_clip_rect(full.intersect(ui.clip_rect()));
         let ui = &mut ui;
         let w = ui.available_width();
-        ui.horizontal(|ui| widgets::clearable_search_box(ui, p, &mut self.filter, aurora_i18n::tr!("destinations-search"), w));
-        ui.add_space(8.0);
+        if !self.embedded {
+            ui.horizontal(|ui| widgets::clearable_search_box(ui, p, &mut self.filter, aurora_i18n::tr!("destinations-search"), w));
+            ui.add_space(8.0);
+        }
         // the categories, in chips
         let mut pick = None;
         // the same row as the folders of Places: the wheel moves it (#3872)
+        let mut planet_chip = false;
         widgets::chip_row(ui, "destinations-chips", |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut chosen = None;
+            let on_planet = self.page == Page::Planet;
+            let chip = widgets::filter_pill(ui, p, "world-filled", aurora_i18n::tr!("planet-title"), on_planet);
+            if on_planet {
+                chosen = Some((egui::Id::unique("planet"), chip.rect));
+            }
+            planet_chip = chip.clicked();
             for &ci in &cache.shown {
-                let on = ci == cache.key.category;
+                let on = ci == cache.key.category && self.page == Page::Guide;
                 let chip = widgets::filter_pill(ui, p, "", &cache.labels[ci], on);
                 if on {
                     chosen = Some((egui::Id::unique(ci), chip.rect));
@@ -501,17 +852,59 @@ impl AuroraState {
             small_label(ui, aurora_i18n::tr!("destinations-maturity"), 12.0, p.muted);
             ui.add_space(2.0);
             self.rating_toggles(ui, p, env.access, false);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.sort_button(ui, p));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.sort_button(ui, p);
+                self.people_button(ui, p);
+                self.map_button(ui, p);
+            });
         });
         ui.add_space(4.0);
+        if planet_chip {
+            self.page = if self.page == Page::Planet { Page::Guide } else { Page::Planet };
+        }
+        if self.page == Page::Planet {
+            let on = cache.key.ratings;
+            self.planet.layers(ui, p, guide, on);
+            ui.add_space(6.0);
+            let side = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(side, side.min(ui.available_height() * 0.6)), Sense::hover());
+            self.planet.globe(ui, p, guide, rect, rect, on, true);
+            ui.add_space(6.0);
+            let mut details = None;
+            egui::ScrollArea::vertical()
+                .id_salt("destinations-planet-side")
+                .auto_shrink([false, false])
+                .show(ui, |ui| details = self.planet.side(ui, p, guide, on));
+            if let Some(planet::PlanetAction::Details(slug)) = details {
+                self.details_of(&guide.categories, slug);
+            }
+            if let Some(ci) = pick {
+                self.page = Page::Guide;
+                self.select_category(&guide.categories, ci);
+            }
+            self.cache = Some(cache);
+            return;
+        }
         small_label(ui, &cache.count_line, 11.5, p.muted_dim);
         ui.add_space(4.0);
-        if !self.placeholder(ui, p, guide, cache.items.is_empty()) {
-            egui::ScrollArea::vertical()
-                .id_salt("destinations-compact")
-                .auto_shrink([false, false])
-                .show(ui, |ui| self.rows(ui, p, guide, env, &cache, action));
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("destinations-compact")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.discover_block(
+                    ui,
+                    p,
+                    crate::place_search::Limits {
+                        recent: 3,
+                        saved: 2,
+                        region: 3,
+                        destination: 0,
+                    },
+                );
+                if !self.placeholder(ui, p, guide, cache.items.is_empty()) {
+                    self.rows(ui, p, guide, env, &cache, action);
+                }
+            });
         if let Some(ci) = pick {
             self.select_category(&guide.categories, ci);
         }
@@ -533,15 +926,76 @@ impl AuroraState {
         }
     }
 
+    /// Any place, the busy ones (20 people or more), the quiet ones (5 at
+    /// most).
+    fn people_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let resp = widgets::action_menu_button(ui, p, "users", self.people.label(), false, 28.0);
+        menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            for v in [People::Any, People::Busy, People::Quiet] {
+                if menu::check(ui, p, "users", v.label(), self.people == v, true) {
+                    self.people = v;
+                }
+            }
+        });
+    }
+
+    /// The places listed, shown on the world map.
+    fn map_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let pill = widgets::filter_pill(ui, p, "map", aurora_i18n::tr!("destinations-on-map"), self.map_results);
+        if pill.on_hover_text(aurora_i18n::tr!("destinations-on-map-tip")).clicked() {
+            self.map_results = !self.map_results;
+            if self.map_results {
+                // the map opens on the first place listed (`serve_map`)
+                self.map_open = true;
+            } else {
+                crate::place_search::publish_map_marks(ui.ctx(), Vec::new());
+            }
+        }
+    }
+
+    /// The places listed whose region the viewer knows, published for the
+    /// world map. Nothing is asked of the grid for the others: a region is
+    /// looked up only when one place is shown on the map (its own Map
+    /// button, LLFloaterWorldMap::trackURL), never in bulk.
+    fn serve_map(&mut self, ctx: &egui::Context, guide: &DestinationGuide) {
+        let Some(cache) = &self.cache else { return };
+        let mut marks = Vec::new();
+        self.marks_cache.clear();
+        for item in &cache.items {
+            let place = &guide.categories[item.cat].places[item.idx];
+            let key = place.region.trim().to_lowercase();
+            self.marks_cache.push((place.region.clone(), place.pos));
+            if let Some(&(gx, gy)) = self.grids.1.get(&key) {
+                marks.push(crate::place_search::MapMark {
+                    name: place.name.clone(),
+                    x: gx as f64 * 256.0 + place.pos.x as f64,
+                    y: gy as f64 * 256.0 + place.pos.y as f64,
+                });
+            }
+        }
+        if self.map_results {
+            crate::place_search::publish_map_marks(ctx, marks);
+            if std::mem::take(&mut self.map_open)
+                && let Some((region, pos)) = self.marks_cache.first()
+            {
+                request(ctx, CtxAction::ShowPlace(region.clone(), *pos));
+            }
+        }
+    }
+
     fn sort_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let resp = widgets::action_menu_button(ui, p, "arrows-sort", self.sort.label(), false, 28.0);
         menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for (by, icon) in [
+                (Sort::Relevance, "search-filled"),
                 (Sort::Population, "users"),
                 (Sort::Name, "sort-ascending-2-filled"),
                 (Sort::Newest, "calendar-filled"),
+                (Sort::Distance, "route"),
             ] {
-                if menu::check(ui, p, icon, by.label(), self.sort == by, true) {
+                // no position (RLVa @showloc, or not in world): no distance
+                let enabled = by != Sort::Distance || self.distance_ok;
+                if menu::check(ui, p, icon, by.label(), self.sort == by, enabled) {
                     self.sort = by;
                 }
             }
@@ -628,6 +1082,8 @@ impl AuroraState {
         );
         right.spacing_mut().item_spacing.x = 8.0;
         self.sort_button(&mut right, p);
+        self.people_button(&mut right, p);
+        self.map_button(&mut right, p);
         let hide = aurora_i18n::tr!("destinations-hide-visited");
         if widgets::filter_pill(&mut right, p, "history", hide, self.hide_visited).clicked() {
             self.hide_visited = !self.hide_visited;
@@ -662,9 +1118,18 @@ impl AuroraState {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let w = left.available_width();
-        widgets::clearable_search_box(&mut left, p, &mut self.filter, aurora_i18n::tr!("destinations-search"), w);
+        if !self.embedded {
+            widgets::clearable_search_box(&mut left, p, &mut self.filter, aurora_i18n::tr!("destinations-search"), w);
+        } else {
+            small_label(&mut left, &cache.count_line, 12.0, p.muted);
+        }
 
         let body = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
+        if self.page == Page::Planet {
+            self.wide_planet(ui, p, guide, &cache, body);
+            self.cache = Some(cache);
+            return;
+        }
         let rail = Rect::from_min_size(body.min, Vec2::new(RAIL_W, body.height()));
         let panel = Rect::from_min_max(Pos2::new(body.right() - PANEL_W, body.top()), body.max);
         let centre = Rect::from_min_max(Pos2::new(rail.right(), body.top()), Pos2::new(panel.left(), body.bottom()));
@@ -673,29 +1138,20 @@ impl AuroraState {
         ui.painter().rect_filled(panel, 0.0, p.field.gamma_multiply(0.35));
         ui.painter().vline(panel.left(), panel.y_range(), stroke);
 
-        // the rail: the categories and their counts
-        let mut pick = None;
+        // the rail: the categories and their counts, then the planet
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rail.shrink2(Vec2::new(8.0, 10.0))));
         r.set_clip_rect(rail);
-        egui::ScrollArea::vertical()
-            .id_salt("destinations-rail")
-            .auto_shrink([false, false])
-            .show(&mut r, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for &ci in &cache.shown {
-                    let hot = guide.categories[ci].key == guide::HOT;
-                    let (icon, tint) = if hot {
-                        ("sparkles-filled", p.amber)
-                    } else {
-                        ("map-pin-filled", p.muted)
-                    };
-                    let on = ci == cache.key.category && self.filter.trim().is_empty();
-                    if widgets::rail_row(ui, p, icon, tint, &cache.labels[ci], Some(cache.counts[ci]), on, 0).clicked() {
-                        pick = Some(ci);
-                    }
-                }
-            });
+        let (mut pick, planet_row) = self.rail_rows(&mut r, p, guide, &cache);
 
+        if planet_row {
+            self.page = Page::Planet;
+        }
+        if let Some(ci) = pick {
+            self.page = Page::Guide;
+            self.filter.clear();
+            self.select_category(&guide.categories, ci);
+            pick = None;
+        }
         // the cards
         let selected = self
             .selected
@@ -715,6 +1171,16 @@ impl AuroraState {
                 .color(p.ink),
         );
         c.add_space(8.0);
+        self.discover_block(
+            &mut c,
+            p,
+            crate::place_search::Limits {
+                recent: 2,
+                saved: 2,
+                region: 3,
+                destination: 0,
+            },
+        );
         if !self.placeholder(&mut c, p, guide, cache.items.is_empty()) {
             chosen = cards(&mut c, p, guide, &cache, selected);
         }
@@ -741,6 +1207,92 @@ impl AuroraState {
             self.select_category(&guide.categories, ci);
         }
         self.cache = Some(cache);
+    }
+
+    /// The rail's rows: the categories with their counts, then the planet;
+    /// the category picked, and whether the planet was.
+    fn rail_rows(&self, ui: &mut egui::Ui, p: &Palette, guide: &DestinationGuide, cache: &Cache) -> (Option<usize>, bool) {
+        let (mut pick, mut planet_row) = (None, false);
+        egui::ScrollArea::vertical()
+            .id_salt("destinations-rail")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for &ci in &cache.shown {
+                    let hot = guide.categories[ci].key == guide::HOT;
+                    let (icon, tint) = if hot {
+                        ("sparkles-filled", p.amber)
+                    } else {
+                        ("map-pin-filled", p.muted)
+                    };
+                    let on = ci == cache.key.category && self.filter.trim().is_empty() && self.page == Page::Guide;
+                    if widgets::rail_row(ui, p, icon, tint, &cache.labels[ci], Some(cache.counts[ci]), on, 0).clicked() {
+                        pick = Some(ci);
+                    }
+                }
+                ui.add_space(8.0);
+                let on = self.page == Page::Planet;
+                if widgets::rail_row(ui, p, "world-filled", p.violet_light, aurora_i18n::tr!("planet-title"), None, on, 0).clicked() {
+                    planet_row = true;
+                }
+            });
+        (pick, planet_row)
+    }
+
+    /// The widened window on the planet: space over the whole body, the
+    /// globe in the middle, the categories and the picked place on glass
+    /// cards floating over it (the author's mockup, 2026-12-03).
+    fn wide_planet(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, cache: &Cache, body: Rect) {
+        const MARGIN: f32 = 14.0;
+        let on = cache.key.ratings;
+        let left = Rect::from_min_size(
+            body.min + Vec2::splat(MARGIN),
+            Vec2::new(RAIL_W + 16.0, body.height() - 2.0 * MARGIN),
+        );
+        let right = Rect::from_min_max(
+            Pos2::new(body.right() - MARGIN - PANEL_W, body.top() + MARGIN),
+            Pos2::new(body.right() - MARGIN, body.bottom() - MARGIN),
+        );
+        let globe_area = Rect::from_min_max(
+            Pos2::new(left.right() + MARGIN, body.top() + 46.0),
+            Pos2::new(right.left() - MARGIN, body.bottom() - 52.0),
+        );
+        // the sky and the planet, first: everything floats over them
+        self.planet.globe(ui, p, guide, body, globe_area, on, true);
+        // the layers and the count, over the top of the globe
+        let mut top = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    Pos2::new(globe_area.left(), body.top() + MARGIN),
+                    Pos2::new(globe_area.right(), body.top() + 44.0),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        self.planet.layers(&mut top, p, guide, on);
+        // the cards
+        planet::glass_card(ui, p, left);
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(left.shrink2(Vec2::new(8.0, 10.0))));
+        r.set_clip_rect(left);
+        let (pick, planet_row) = self.rail_rows(&mut r, p, guide, cache);
+        planet::glass_card(ui, p, right);
+        let mut v = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(14.0)));
+        v.set_clip_rect(right);
+        let mut details = None;
+        egui::ScrollArea::vertical()
+            .id_salt("destinations-planet-side")
+            .auto_shrink([false, false])
+            .show(&mut v, |ui| details = self.planet.side(ui, p, guide, on));
+        if let Some(planet::PlanetAction::Details(slug)) = details {
+            self.details_of(&guide.categories, slug);
+        }
+        if planet_row {
+            self.page = Page::Planet;
+        }
+        if let Some(ci) = pick {
+            self.page = Page::Guide;
+            self.filter.clear();
+            self.select_category(&guide.categories, ci);
+        }
     }
 
     /// The previewed place; the slug of a place of the same category clicked.
@@ -1105,5 +1657,6 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
         });
 }
 
+pub mod planet;
 #[cfg(test)]
 mod tests;

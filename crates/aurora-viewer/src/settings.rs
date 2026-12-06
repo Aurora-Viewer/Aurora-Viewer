@@ -400,6 +400,17 @@ pub enum DestinationsStyle {
     Legacy,
 }
 
+/// The location field of Aurora's bars (Preferences › Aurora): MCD Next's
+/// (the field at the top is the place search, its list under it as you
+/// type) or Aurora's place menu (a click on the place opens its menu and
+/// its own field). The user's design, a switch for the team (2026-12-03).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PlaceSearchStyle {
+    #[default]
+    Inline,
+    Menu,
+}
+
 /// The photo mode: Aurora's viewfinder (the world full screen under a
 /// camera's overlay, `ui::viewfinder`), Aurora's panel anchored on the
 /// right, or the Legacy Viewer's floater (floater_snapshot.xml: a floating
@@ -1829,6 +1840,8 @@ pub struct Settings {
     pub region_tracker_sort: RegionTrackerSort,
     /// The Destinations window's look.
     pub destinations_style: DestinationsStyle,
+    /// The place search of Aurora's bars: in the field, or in the place menu.
+    pub place_search_style: PlaceSearchStyle,
     /// Aurora's Destinations window in its wide view (rail, cards and
     /// preview): the first time, then the last view chosen.
     pub destinations_wide: bool,
@@ -3180,6 +3193,7 @@ impl Default for Settings {
             places_sort: PlacesSort::Visit,
             region_tracker_sort: RegionTrackerSort::default(),
             destinations_style: DestinationsStyle::Aurora,
+            place_search_style: PlaceSearchStyle::Inline,
             destinations_wide: true,
             invert_mouse: false,
             arrows_strafe: false,

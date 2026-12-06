@@ -146,6 +146,7 @@ pub mod phototools;
 pub mod physics;
 pub mod place_card;
 pub mod place_details;
+pub mod place_search;
 pub mod places;
 pub mod portals;
 pub mod pose_stand;
