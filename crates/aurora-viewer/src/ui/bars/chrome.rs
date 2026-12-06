@@ -536,6 +536,9 @@ fn show_lifted_chat(
             (out, ui.layer_id())
         })
         .inner;
+    // The field is painted on the lifted layer, but its portion on the bar
+    // belongs to the host area for pointer hit testing.
+    crate::ui::text_menu::register_host_layer(ctx, crate::ui::chat::bar_input_id(), layer, slot.layer);
     // (the block's own reading looks at one layer: it stands on two)
     chat.bar_hovered = crate::ui::bar_scale::pointer(ctx).is_some_and(|pos| {
         rect.contains(pos) && crate::ui::bar_scale::layer_at(ctx, pos).is_some_and(|at| at == layer || at == slot.layer)
