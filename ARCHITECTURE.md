@@ -1112,6 +1112,12 @@ conversation layouts and both local chat bars. Its channel (`ChatUi::chat_channe
 stays outside the draft, like the Legacy spinner; `channel::resolve` applies it
 when the text, OOC-wrapped first, has no `/n`.
 
+The private-build `chat-translation` feature places the Azure client and
+in-memory job state in `chat_translation/azure.rs`. The conversation surfaces
+use `ui/chat/translation.rs` for the shared controls and rendering. Ordinary
+builds retain the settings schema and backup filtering so switching builds
+preserves the local configuration. See [the data flow](docs/CHAT_TRANSLATION.md).
+
 The night sky (`aurora-render/src/stars.rs`, `sky_stars` in `shaders/env.wgsl`)
 draws the 8,795 naked-eye stars of `assets/stars/stars.bin` (Tycho-2,
 BSD-2-Clause, its brightest completed from Hipparcos) or the Legacy Viewer's 1,000 random stars (LLVOWLSky::initStars).

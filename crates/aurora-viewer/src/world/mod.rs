@@ -675,6 +675,8 @@ pub struct World {
     /// [`REKEYS_KEPT`]; a logout drops them with the rest (`reset`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
     pub chat: VecDeque<ChatLine>,
+    #[cfg(feature = "chat-translation")]
+    pub chat_translation: crate::chat_translation::Nearby,
     /// The origin of each object's chat line (its object and the line's
     /// time), as the Legacy Viewer links each line to its own `objectim`
     /// SLURL; bounded by chat history.
@@ -1296,6 +1298,8 @@ impl World {
             gltf_overrides: HashMap::new(),
             rekeyed: Vec::new(),
             chat: VecDeque::new(),
+            #[cfg(feature = "chat-translation")]
+            chat_translation: Default::default(),
             chat_objects: HashMap::new(),
             bubble_chat: Default::default(),
             chat_clock: Default::default(),
@@ -2841,6 +2845,48 @@ impl World {
         }
         self.nearby_push(line);
         self.chat_unread += 1;
+    }
+
+    #[cfg(feature = "chat-translation")]
+    pub fn can_translate_conversation(&self, conversation: Option<Uuid>) -> bool {
+        conversation.is_none_or(|id| self.private_peer(id).is_some() && !self.calls.conferences.contains_key(&id))
+    }
+
+    #[cfg(feature = "chat-translation")]
+    pub fn translation_text<'a>(&self, conversation: Option<Uuid>, line: &'a ChatLine) -> Option<&'a str> {
+        if line.origin != Origin::Live || line.blocked || line.source.is_nil() || line.source == self.agent_id {
+            return None;
+        }
+        match (conversation, line.kind) {
+            (None, ChatKind::Local(ChatType::Whisper | ChatType::Normal | ChatType::Shout)) => (),
+            (Some(id), ChatKind::Im) if line.source == id && self.can_translate_conversation(conversation) => (),
+            _ => return None,
+        }
+        crate::chat_translation::eligible_body(&line.text)
+    }
+
+    #[cfg(feature = "chat-translation")]
+    pub fn translate_chat_line(&mut self, conversation: Option<Uuid>, token: u64, seq: u64, demo: bool) {
+        let (lines, clock) = match conversation {
+            None => (&self.chat, self.chat_clock),
+            Some(id) => {
+                let Some(session) = self.social.ims.iter().find(|s| s.other == id) else {
+                    return;
+                };
+                (&session.lines, session.clock)
+            }
+        };
+        if clock.token == token
+            && let Some(index) = seq.checked_sub(clock.first)
+            && let Some(line) = lines.get(index as usize)
+            && self.translation_text(conversation, line).is_some()
+        {
+            if demo && line.text == crate::chat_translation::DEMO_ORIGINAL {
+                self.chat_translation.demo_line(token, seq);
+            } else if !demo {
+                self.chat_translation.offer(token, seq, &line.text, true);
+            }
+        }
     }
 
     /// A line of this kind counts as unread and may alert (keyword sound,
@@ -5896,6 +5942,14 @@ impl World {
             speaker,
             private_history: false,
         });
+        #[cfg(feature = "chat-translation")]
+        if self.chat_translation.automatic_nearby()
+            && let Some(line) = self.chat.back()
+            && self.translation_text(None, line).is_some()
+        {
+            let seq = self.chat_clock.first + self.chat.len() as u64 - 1;
+            self.chat_translation.offer(self.chat_clock.token, seq, &line.text, false);
+        }
     }
 
     fn on_im(&mut self, mut im: InstantMessage) {

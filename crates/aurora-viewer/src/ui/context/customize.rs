@@ -268,6 +268,14 @@ pub(super) fn radial_entries(
 /// object UUIDs, coordinates and changing toggle state.
 fn action_key(action: &CtxAction) -> String {
     let base = match action {
+        #[cfg(feature = "chat-translation")]
+        CtxAction::OpenChatTranslation => "OpenChatTranslation",
+        #[cfg(feature = "chat-translation")]
+        CtxAction::EnableChatTranslation(_) => "EnableChatTranslation",
+        #[cfg(feature = "chat-translation")]
+        CtxAction::AutoTranslateNearby(_) => "AutoTranslateNearby",
+        #[cfg(feature = "chat-translation")]
+        CtxAction::TranslateChatLine { .. } => "TranslateChatLine",
         CtxAction::CustomizeMenu(..) => "CustomizeMenu",
         CtxAction::SitAt(..) => "SitAt",
         CtxAction::SitStand => "SitStand",
