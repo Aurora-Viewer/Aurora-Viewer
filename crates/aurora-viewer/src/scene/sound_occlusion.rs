@@ -1945,7 +1945,6 @@ mod tests {
                 openings: ours.iter().map(|(p, _)| *p).collect(),
                 probes: probe_dirs(k as f32 * GOLDEN),
                 ground: Arc::new(Ground::sample(Vec3::ZERO, POOL_RANGE, |p| Some(-1.0 + 0.05 * p.x))),
-                ..Default::default()
             };
             let mut m = measure(&request);
             remember(&mut ours, m.openings, now);
