@@ -269,11 +269,12 @@ impl Lack {
 /// user's free text), which stay in the session log.
 pub fn public_line(line: &str) -> Option<String> {
     let rest = line.strip_prefix(SOFTWARE_LOG)?;
-    Some(if let Some((gpu, why)) = rest.split_once(" could not be opened: ") {
+    // the name asked for first: its free text may hold any of the words below
+    Some(if rest.starts_with(": \"") {
+        format!("{SOFTWARE_LOG}: the GPU asked for not found, and no GPU visible to Vulkan (its driver missing or not loaded?)")
+    } else if let Some((gpu, why)) = rest.split_once(" could not be opened: ") {
         let why = Lack::find(why).map_or_else(|| "a driver error, in the session log".to_owned(), Lack::message);
         format!("{SOFTWARE_LOG}{gpu} could not be opened: {why}")
-    } else if rest.starts_with(": \"") {
-        format!("{SOFTWARE_LOG}: the GPU asked for not found, and no GPU visible to Vulkan (its driver missing or not loaded?)")
     } else {
         line.to_owned()
     })
@@ -626,6 +627,10 @@ mod tests {
             asked: Some("my own words".into()),
         };
         assert!(!public_line(&asked.log_line()).unwrap().contains("my own words"));
+        let tricky = Software::NoGpu {
+            asked: Some("/home/someone could not be opened: x".into()),
+        };
+        assert!(!public_line(&tricky.log_line()).unwrap().contains("someone"));
         let none = Software::NoGpu { asked: None }.log_line();
         assert_eq!(public_line(&none), Some(none));
         assert_eq!(public_line("no discrete GPU visible to Vulkan"), None);

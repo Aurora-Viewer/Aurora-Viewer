@@ -1273,10 +1273,13 @@ fn gpu_in(log: &str) -> Option<&str> {
 
 /// The warning about the cards, when there is one (adapter_choice.rs). A
 /// software renderer drawing comes after the other warnings and says more
-/// (#3740): it is taken first.
+/// (#3740): it is taken first. Only the warnings of the first device opened,
+/// the one the GPU row names: they all come before its line, and a recovery
+/// that opens another later writes its own.
 fn gpu_notice_in(log: &str) -> Option<&str> {
     let notices = || {
         log.lines()
+            .take_while(|line| line.contains(" WARN ") || !line.contains("] GPU: "))
             .filter(|line| line.contains(" WARN "))
             .filter_map(|line| line.split_once("] GPU: "))
             .map(|(_, notice)| notice)
@@ -1611,6 +1614,13 @@ mod tests {
             Some("Intel(R) Iris(R) Xe Graphics (Vulkan, driver Intel Corporation 101.7092)")
         );
         assert_eq!(gpu_notice_in(&log), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+        // a recovery that later opened the software renderer: its warning
+        // belongs to another device than the GPU row's
+        let later = format!(
+            "{log}[t WARN  aurora_render::main_thread] GPU: {}\n",
+            aurora_render::adapter_choice::Software::NoGpu { asked: None }.log_line()
+        );
+        assert_eq!(gpu_notice_in(&later), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
     }
 
     #[test]
@@ -1620,7 +1630,7 @@ mod tests {
         std::fs::write(
             dir.join("session.log"),
             format!(
-                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n"
+                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n"
             ),
         )
         .unwrap();
