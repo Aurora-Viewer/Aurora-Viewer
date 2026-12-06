@@ -115,7 +115,12 @@ pub(crate) const HEIGHT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) fn shader_source(features: wgpu::Features) -> String {
     format!(
         "{}\n{}\n{}\n{}",
-        crate::renderer::common_shader_for(false),
+        // (drawn without light: none of the optional paths)
+        crate::renderer::common_shader_for(crate::renderer::ShaderPaths {
+            soft: false,
+            traced: false,
+            shadows: false,
+        }),
         crate::object_shader_source(features),
         crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl")),
         include_str!("shaders/far_survey.wgsl"),

@@ -342,13 +342,13 @@ fn skirt(size: f32, range: [f32; 2]) -> f32 {
 }
 
 /// What the pipelines depend on: samples, the G-buffer, Ray Reconstruction's
-/// base colour, the soft shadows' path.
+/// base colour, the shaders' optional paths (the scene's).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Key {
     pub samples: u32,
     pub gbuf: Option<wgpu::TextureFormat>,
     pub albedo: bool,
-    pub soft: bool,
+    pub paths: crate::renderer::ShaderPaths,
 }
 
 pub(crate) struct Formats {
@@ -429,10 +429,10 @@ pub(crate) struct FarTerrain {
 }
 
 /// The scene's shaders with the far terrain's behind them.
-pub(crate) fn shader_source(features: wgpu::Features, soft: bool) -> String {
+pub(crate) fn shader_source(features: wgpu::Features, paths: crate::renderer::ShaderPaths) -> String {
     format!(
         "{}\n{}\n{}\n{}",
-        crate::renderer::common_shader_for(soft),
+        crate::renderer::common_shader_for(paths),
         crate::object_shader_source(features),
         crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl")),
         include_str!("shaders/far_terrain.wgsl"),
@@ -1001,7 +1001,7 @@ fn make_pipeline(
 ) -> [wgpu::RenderPipeline; 3] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far terrain"),
-        source: wgpu::ShaderSource::Wgsl(shader_source(device.features(), key.soft).into()),
+        source: wgpu::ShaderSource::Wgsl(shader_source(device.features(), key.paths).into()),
     });
     let layouts = far.map(|far| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1245,8 +1245,8 @@ mod tests {
                 .validate(&module)
                 .map_err(|e| e.emit_to_string(src))
         };
-        for soft in [false, true] {
-            if let Err(e) = valid(&shader_source(wgpu::Features::empty(), soft)) {
+        for paths in [crate::renderer::ShaderPaths::ALL, crate::renderer::ShaderPaths::NONE] {
+            if let Err(e) = valid(&shader_source(wgpu::Features::empty(), paths)) {
                 panic!("{e}");
             }
         }

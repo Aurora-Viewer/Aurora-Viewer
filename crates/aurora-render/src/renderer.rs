@@ -16285,7 +16285,7 @@ impl Backend {
                             samples: scene_samples,
                             gbuf: scene_gbuf,
                             albedo: scene_albedo,
-                            soft: self.soft_pipelines,
+                            paths: self.shader_paths,
                         },
                         crate::far_terrain::Formats {
                             color: HDR_FORMAT,

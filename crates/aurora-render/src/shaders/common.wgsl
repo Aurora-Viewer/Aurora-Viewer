@@ -1619,7 +1619,7 @@ fn in_water_area(p: vec2<f32>) -> bool {
     return all(p >= frame.water_void.xy) && all(p <= frame.water_void.zw);
 }
 fn water_level_over(p: vec2<f32>) -> f32 {
-    return select(frame.water_air.z, frame.params.y, in_water_area(p));
+    return select(frame_water_air().z, frame.params.y, in_water_area(p));
 }
 
 // A submerged optical interval. Callers with an actual interface hit pass
@@ -2020,7 +2020,7 @@ fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // it: where a faint blended face lay just under the surface, the bed behind
 // it lost its fog, and a sheet crossing the water plane showed its triangles.
 fn water_fogs_source(world_pos: vec3<f32>) -> bool {
-    return frame_water_air().y < 0.5 && (camera_underwater() || world_pos.z < select(frame.water_air.z, camera_water_level(), in_water_area(world_pos.xy)));
+    return frame_water_air().y < 0.5 && (camera_underwater() || world_pos.z < select(frame_water_air().z, camera_water_level(), in_water_area(world_pos.xy)));
 }
 
 // Density of that fog: the under-water one from below (and for the enhanced
