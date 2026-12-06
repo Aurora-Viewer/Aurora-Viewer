@@ -4092,6 +4092,14 @@ impl RtShadows {
                 }
             }
         }
+        // no top level, and a refusal being waited out (rt_levels.rs): no
+        // level can be made this frame, so nothing is posed for one; the
+        // cells stay queued and the skeletons are handed back, as when the
+        // top level is refused below
+        if self.tlas.is_none() && self.making.waiting(started) {
+            faces.hand_back();
+            return;
+        }
         // the cells whose levels this frame makes, nearest first
         let cells = self.cells.clone();
         let mut bake: Vec<usize> = Vec::new();
