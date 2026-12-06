@@ -96,11 +96,11 @@ const MAX_SOUNDS: usize = 64;
 /// this distance of the listener (m), looks for a way around; at most this
 /// many, the nearest.
 const DETOUR_FROM: f32 = 0.15;
-const DETOUR_RANGE: f32 = 16.0;
+const DETOUR_RANGE: f32 = 24.0;
 /// Over the last this many metres of [`DETOUR_RANGE`], the ways around
 /// count less and less: no jump as one walks out of it.
 const DETOUR_FADE: f32 = 3.0;
-const MAX_DETOURS: usize = 6;
+const MAX_DETOURS: usize = 8;
 /// How far the openings are looked for from the listener and from a
 /// source (m): every way around stays within [`POOL_RANGE`] of the
 /// listener, the objects gathered (at least [`POOL_MIN_RADIUS`] m, at most
@@ -111,9 +111,10 @@ const POOL_RANGE: f32 = DETOUR_RANGE + SOURCE_PROBE_RANGE + 1.0;
 const POOL_MIN_RADIUS: f32 = 0.3;
 const MAX_POOL: usize = 200;
 /// The probes: this many directions round the horizon, at these heights
-/// (the sine: a doorway, a window), turned by a golden angle each measure.
-const PROBE_AZIMUTHS: usize = 12;
-const PROBE_HEIGHTS: [f32; 2] = [0.0, 0.2];
+/// (the sine: a doorway, a window, the top of a wall), turned by a golden
+/// angle each measure.
+const PROBE_AZIMUTHS: usize = 16;
+const PROBE_HEIGHTS: [f32; 3] = [0.0, 0.2, 0.45];
 const GOLDEN: f32 = 2.399_963;
 /// A probe that goes on this many times farther than a neighbour that met
 /// a wall (and this much, m), within [`OPENING_WALL`] m, went through an
@@ -130,11 +131,12 @@ const OPENING_APART: f32 = 0.4;
 /// A sound comes from the first turn of its way around, not from where it
 /// is, as much as that way is clearer than the straight one: from
 /// [`HEARD_MARGIN`] clearer, wholly at [`HEARD_MARGIN`] + [`HEARD_SPAN`]
-/// (behind two walls, through an open door). The ear takes a sound's
+/// (behind a wall, through an open door beside it: an opening lets through
+/// far more than a wall). The ear takes a sound's
 /// direction from what reaches it first (the precedence effect): a
 /// straight way only shaded still wins.
-const HEARD_MARGIN: f32 = 0.1;
-const HEARD_SPAN: f32 = 0.3;
+const HEARD_MARGIN: f32 = 0.05;
+const HEARD_SPAN: f32 = 0.15;
 /// The occlusion of a way around: this much, and this much more per radian
 /// it bends, at most [`DETOUR_MAX`] (one wall: 0.5).
 const DETOUR_BASE: f32 = 0.1;
@@ -951,7 +953,8 @@ fn openings(blockers: &[Blocker], bit: u64, origin: Vec3, dirs: &[Vec3], range: 
 /// way around is heard from the way's first turn (0..1), if at all.
 fn heard_from(direct: f32, way: f32) -> Option<f32> {
     let pull = ((direct - way - HEARD_MARGIN) / HEARD_SPAN).clamp(0.0, 1.0);
-    (pull > 0.0).then_some(pull)
+    // (a rounding error's pull is none)
+    (pull > 0.01).then_some(pull)
 }
 
 /// The occlusion of the best way from `from` to `to` through an opening of
@@ -1568,10 +1571,12 @@ mod tests {
         // only shaded, or a straight way about as clear: from where it is
         assert_eq!(heard_from(0.2, 0.15), None);
         assert_eq!(heard_from(0.5, 0.45), None);
-        // behind two walls, through a doorway: from the doorway
+        // behind two walls, or one with an open door beside it: from the
+        // doorway
         assert_eq!(heard_from(1.0, 0.3), Some(1.0));
+        assert!(heard_from(0.5, 0.3).is_some_and(|p| p > 0.99));
         // behind one wall, the door a little clearer: partly
-        let partly = heard_from(0.5, 0.25).unwrap();
+        let partly = heard_from(0.5, 0.38).unwrap();
         assert!(partly > 0.0 && partly < 1.0, "{partly}");
         // the street outside the room's open door: heard from the doorway
         let now = Instant::now();
