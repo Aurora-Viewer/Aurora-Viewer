@@ -7937,7 +7937,6 @@ photo-section-resolution = 解析度
 photo-section-destination = 目標位置
 photo-section-in-image = 畫面內容
 photo-section-camera = 相機
-photo-section-file = 檔案與資料夾
 photo-aspect-window = 視窗
 photo-resolution-window = 視窗
 photo-resolution-custom = 自訂

@@ -7948,7 +7948,6 @@ photo-section-resolution = Oppløsning
 photo-section-destination = Mål
 photo-section-in-image = I bildet
 photo-section-camera = Kamera
-photo-section-file = Fil og mappe
 photo-aspect-window = Vindu
 photo-resolution-window = Vindu
 photo-resolution-custom = Egendefinert

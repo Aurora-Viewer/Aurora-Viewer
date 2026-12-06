@@ -800,6 +800,7 @@ impl SnapshotUi {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
+                file_rows(ui, p, s, view, out);
             }
             (None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
@@ -815,6 +816,7 @@ impl SnapshotUi {
                         ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
                     });
                 }
+                file_rows(ui, p, s, view, out);
             }
         }
 
@@ -956,6 +958,9 @@ impl SnapshotUi {
         {
             out.push(Action::TurnToCamera);
         }
+        row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
+            widgets::switch(ui, p, &mut s.sound);
+        });
 
         section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
         ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof));
@@ -976,33 +981,6 @@ impl SnapshotUi {
         if std::mem::take(&mut self.looks.reveal) {
             ui.scroll_to_rect(filter.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
         }
-
-        ui.add_space(2.0);
-        widgets::collapsing(ui, p, "photo_file", aurora_i18n::tr!("photo-section-file"), false, |ui| {
-            row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
-            });
-            row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
-                widgets::switch(ui, p, &mut s.timestamp_names);
-            });
-            row(
-                ui,
-                p,
-                aurora_i18n::tr!("photo-folder"),
-                Some(&view.folder.display().to_string()),
-                |ui| {
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
-                        out.push(Action::ChooseFolder);
-                    }
-                },
-            );
-            row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
-                widgets::switch(ui, p, &mut s.remember_folder);
-            });
-            row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
-                widgets::switch(ui, p, &mut s.sound);
-            });
-        });
     }
 
     /// The warning before "Photo quality" is first turned on: it raises
@@ -1991,6 +1969,39 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
 
 /// A setting: its label (and a hint under it) on the left, its control on
 /// the right.
+/// The file rows of the Disk destination: where the photo goes and its
+/// name, under the destination like the "Save to my computer" panel of
+/// Firestorm's snapshot floater (panel_snapshot_local.xml), rather than in a
+/// section of their own at the end of the settings (#5870).
+fn file_rows(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, out: &mut Vec<Action>) {
+    row(
+        ui,
+        p,
+        aurora_i18n::tr!("photo-folder"),
+        Some(&view.folder.display().to_string()),
+        |ui| {
+            if widgets::action_button(ui, p, "folder-open-filled", "", ActionKind::Flat, Vec2::new(30.0, 26.0))
+                .on_hover_text(aurora_i18n::tr!("photo-open-folder"))
+                .clicked()
+            {
+                out.push(Action::OpenFolder);
+            }
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
+                out.push(Action::ChooseFolder);
+            }
+        },
+    );
+    row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
+        widgets::switch(ui, p, &mut s.remember_folder);
+    });
+    row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
+    });
+    row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
+        widgets::switch(ui, p, &mut s.timestamp_names);
+    });
+}
+
 fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         let width = ui.available_width();

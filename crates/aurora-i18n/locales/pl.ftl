@@ -8092,7 +8092,6 @@ photo-section-resolution = Rozdzielczość
 photo-section-destination = Cel
 photo-section-in-image = Na zdjęciu
 photo-section-camera = Kamera
-photo-section-file = Plik i folder
 photo-aspect-window = Okno
 photo-resolution-window = Okno
 photo-resolution-custom = Własna
