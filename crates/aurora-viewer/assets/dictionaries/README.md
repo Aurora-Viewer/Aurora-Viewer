@@ -25,7 +25,8 @@ in `assets/dictionaries/`.
 | `pt_br` | Português (Brasil) | `pt` (4.0.0) | LGPL-3.0 OR MPL-2.0 |
 | `ru_ru` | Русский | `ru` (3.0.0) | BSD-3-Clause |
 
-`sl/sl.dic` is the Second Life glossary of the Legacy Viewer's dictionary
-package (its words, sorted, with "Aurora" added): originally LGPL 2.1,
-distributed here under GPL-3.0-or-later like the other Legacy Viewer
-material (see NOTICE.md).
+`sl/sl.dic` is the Second Life glossary of the `dictionaries` package that
+Firestorm downloads at build time (its licence there: "various open
+source"): a list of 226 Second Life terms, one per line, sorted, with
+"Aurora" added. It is distributed here under GPL-3.0-or-later (see
+NOTICE.md).

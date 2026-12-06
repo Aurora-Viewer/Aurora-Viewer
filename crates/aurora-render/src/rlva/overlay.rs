@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/app_settings/shaders/class1/deferred/rlvF.glsl
 //     Copyright (c) 2018-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/rlveffects.cpp
 //     Copyright (c) 2021, Kitty Barnett
 //     originally LGPL 2.1

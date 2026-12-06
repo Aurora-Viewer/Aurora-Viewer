@@ -4,8 +4,8 @@
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/skins/default/xui/*/rlva_strings.xml
-//     Copyright (c) 2009-2020, Kitty Barnett (RLVa; these files have no header)
-//     originally LGPL 2.1 only
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

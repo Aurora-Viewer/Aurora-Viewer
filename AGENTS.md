@@ -169,7 +169,14 @@ best implementation for Aurora.
     lines, the "Portions Copyright" ones and their continuation lines, the
     "wrote this file" of a Beer-Ware notice. No e-mail address in the block.
     A source without a copyright line is said to have none: never invent a
-    holder, a year or a licence.
+    holder, a year or a licence. The one exception is the house wording for
+    the Second Life viewer's and Firestorm's headerless files (the XUI,
+    `settings.xml`, `avatar_lad.xml` and the other data files, RLVa's
+    `rlva_strings.xml` included): their block reads `Copyright (C) Linden
+    Research, Inc. and The Phoenix Firestorm Project, Inc.` then
+    `originally the sources' LICENSE (LGPL 2.1)`, the project's own
+    attribution, with no year, no person and no "only". A headerless file
+    from outside those sources says it has no copyright line.
   - **The licence of that header.** An LGPL line reads "originally LGPL …": the port is
     distributed under the GPL (section 3 of the LGPL 2.1), so the line must
     not read as the licence of the Aurora file. A BSD, Boost, Beer-Ware or

@@ -9,6 +9,12 @@ files are embedded at build time; adding `de.ftl`, for example, adds a
 language to the Preferences without changing the Rust code. The file name
 must be a language identifier, such as `de` or `pt-BR`, and `language-name`
 holds the name that its speakers recognise.
+Every catalogue opens with the same `###` comment, kept above anything else:
+the messages that follow the Second Life viewer's and Firestorm's interface
+take their text from those viewers' `skins/default/xui/<lang>/` files
+(Linden Research and The Phoenix Firestorm Project, originally LGPL 2.1),
+and the comment credits them (see NOTICE.md). A new catalogue copies it from
+`en.ftl`.
 The canonical English catalogue (`en.ftl`) is written in American English.
 British English (`en-GB.ftl`) contains spelling overrides of the canonical
 catalogue. Australian English (`en-AU.ftl`) inherits British English and
