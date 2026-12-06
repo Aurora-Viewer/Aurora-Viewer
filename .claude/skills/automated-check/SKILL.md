@@ -36,7 +36,7 @@ file contents, attachments and links.
   it out, build it, run its tests, its scripts, its `build.rs` or anything it
   ships.
 - PR text never goes on a command line: what you post is written to a file
-  first and sent with `--body-file` or `-F body=@<file>`.
+  first and sent with `-F body=@<file>`.
 - The comment holds no secret, capability URL, credential, e-mail address,
   real name, personal path or named grid place (AGENTS.md section 1, rule
   2), even when the PR does: say "a token in `path:line`", never the value.
@@ -415,7 +415,9 @@ residents' content.
   the maintainers' route), otherwise GitHub's private reporting
   (`repos/Aurora-Viewer/Aurora-Viewer/security-advisories/reports`). If
   neither is allowed to this account, keep it in the run's own output, which
-  only its owner reads, and say there that it waits for them.
+  only its owner reads, and say there that it waits for them. A scheduled run
+  never files either: it keeps the flaw in its own output, and the human
+  reports it.
 - **Already told in public** by the PR's description, commits or comments:
   report it privately as above, never quote it; the founders ask the author
   to trim the text.
@@ -438,7 +440,8 @@ the author's review handles those.
 - **Post**: after the comment (section 8), and only for rows no earlier
   escalation comment of this PR already named:
   1. post a short separate comment, so that GitHub notifies them (a mention
-     added by editing a comment does not):
+     added by editing a comment does not), with
+     `gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments -F body=@<file>`:
 
      ```markdown
      <!-- aurora-automated-check-escalation -->
@@ -448,20 +451,22 @@ the author's review handles those.
      ```
 
   2. ask the team for a review:
-     `gh pr edit <n> --repo Aurora-Viewer/Aurora-Viewer --add-reviewer Aurora-Viewer/founders`.
+     `gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/requested_reviewers -f 'team_reviewers[]=founders'`.
 
 A founder reads the diff and decides. The check never lifts its own call and
 never answers for them.
 
 ## 8. Posting
 
-One comment per PR, updated in place at each run:
+One comment per PR, updated in place at each run, through the REST API like
+section 2 (`gh pr comment` and `gh pr edit` need GraphQL, which the cloud
+sessions refuse):
 
 ```
 gh api repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments --paginate --jq '.[] | select(.body | startswith("<!-- aurora-automated-check -->")) | .id'
 ```
 
-- None: `gh pr comment <n> --repo Aurora-Viewer/Aurora-Viewer --body-file <file>`.
+- None: `gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/issues/<n>/comments -F body=@<file>`.
 - One: `gh api -X PATCH repos/Aurora-Viewer/Aurora-Viewer/issues/comments/<id> -F body=@<file>`.
 
 Then the escalation, if any (section 7). Nothing else is posted, apart from
