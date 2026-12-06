@@ -34,7 +34,11 @@
 //! turns of those found are remembered ([`OPENING_MEMORY`]). It also goes over or round
 //! the edge of what stands in the way ([`over_the_edge`]): the buzz of a
 //! billboard on a roof reaches the street below over the roof's edge, a
-//! sound behind a hill comes over its crest. The ways around and the probes
+//! sound behind a hill comes over its crest. It also bounces off a surface
+//! both ends see (a wall, a cliff, a hillside: where a probe stopped), which
+//! muffles as much as the surface takes and the way is longer
+//! ([`REFLECT_BASE`]): a sound hidden behind a corner is heard off the wall
+//! across from it. The ways around and the probes
 //! stop at the terrain ([`Ground`], sampled round the listener). The sound
 //! takes the smallest of these.
 //!
@@ -162,6 +166,12 @@ const HEARD_SPAN: f32 = 0.15;
 const DETOUR_BASE: f32 = 0.1;
 const DETOUR_PER_RADIAN: f32 = 0.2;
 const DETOUR_MAX: f32 = 0.45;
+/// The occlusion of a bounce off a surface seen from both ends (a wall, a
+/// cliff, a hillside): this much, and this much more per share the way is
+/// longer than the straight one, at most [`DETOUR_MAX`]. The sound is heard
+/// from the surface (the beacon whose signal comes off a ridge).
+const REFLECT_BASE: f32 = 0.3;
+const REFLECT_PER_LENGTH: f32 = 0.1;
 /// The way over or round an edge ([`over_the_edge`]) starts this far
 /// before the first crossing (and past the last, m), and tries points this
 /// far from there (m).
@@ -911,7 +921,7 @@ fn measure(request: &Request) -> Measured {
         Some(s) if !request.probes.is_empty() && request.sounds.iter().any(|s| s.detour.is_some()) => {
             free_points(&request.blockers, &request.ground, 0, s.from, &request.probes, PROBE_RANGE)
         }
-        _ => Vec::new(),
+        _ => Turns::default(),
     };
     let mut found = Vec::new();
     let answers = request
@@ -950,7 +960,7 @@ fn measure(request: &Request) -> Measured {
                 && !(s.terrain && request.ground.heights.is_empty())
             {
                 let theirs = if request.probes.is_empty() {
-                    Vec::new()
+                    Turns::default()
                 } else {
                     free_points(&request.blockers, &request.ground, bit, s.to, &request.probes, SOURCE_PROBE_RANGE)
                 };
@@ -1136,15 +1146,48 @@ fn first_hit(blockers: &[Blocker], bit: u64, from: Vec3, dir: Vec3, range: f32) 
     (best < range).then_some(best)
 }
 
-/// The points along the free length of the probes from `origin` along
-/// `dirs` ([`probe_dirs`]), within `range`: each seen from `origin`.
-fn free_points(blockers: &[Blocker], ground: &Ground, bit: u64, origin: Vec3, dirs: &[Vec3], range: f32) -> Vec<Vec3> {
-    let mut out = Vec::with_capacity(dirs.len() * FREE_AT.len());
+/// The turns a way around may take from `origin`, by its probes along
+/// `dirs` ([`probe_dirs`]) within `range`.
+#[derive(Default)]
+struct Turns {
+    /// Points along the probes' free length, each seen from `origin`.
+    free: Vec<Vec3>,
+    /// Points just before what a probe met (a wall, a cliff, a hillside):
+    /// where the sound may bounce.
+    bounces: Vec<Vec3>,
+}
+
+impl Turns {
+    fn len(&self) -> usize {
+        self.free.len() + self.bounces.len()
+    }
+
+    /// One of them lies within [`SHARED`] m of `p`.
+    fn near(&self, p: Vec3) -> bool {
+        self.free
+            .iter()
+            .chain(&self.bounces)
+            .any(|q| q.distance_squared(p) <= SHARED * SHARED)
+    }
+}
+
+/// The turns of the probes from `origin` along `dirs`, within `range`,
+/// stopping at the blockers (sound `bit`'s own left out) and the terrain.
+fn free_points(blockers: &[Blocker], ground: &Ground, bit: u64, origin: Vec3, dirs: &[Vec3], range: f32) -> Turns {
+    let mut out = Turns {
+        free: Vec::with_capacity(dirs.len() * FREE_AT.len()),
+        bounces: Vec::with_capacity(dirs.len()),
+    };
     for d in dirs {
-        let reach = first_hit(blockers, bit, origin, *d, range).unwrap_or(range);
-        let free = ground.hit(origin, *d, reach).unwrap_or(reach) - FREE_SHORT;
+        let object = first_hit(blockers, bit, origin, *d, range);
+        let reach = object.unwrap_or(range);
+        let met = ground.hit(origin, *d, reach).or(object);
+        let free = met.unwrap_or(reach) - FREE_SHORT;
         if free >= FREE_MIN {
-            out.extend(FREE_AT.iter().map(|share| origin + *d * (free * share)));
+            out.free.extend(FREE_AT.iter().map(|share| origin + *d * (free * share)));
+        }
+        if met.is_some() && free > 0.0 {
+            out.bounces.push(origin + *d * free);
         }
     }
     out
@@ -1170,29 +1213,49 @@ fn detour(
     bit: u64,
     from: Vec3,
     to: Vec3,
-    (ours, theirs, remembered): (&[Vec3], &[Vec3], &[Vec3]),
+    (turns_ours, turns_theirs, remembered): (&Turns, &Turns, &[Vec3]),
     limit: f32,
 ) -> Option<(f32, Vec3)> {
     let cost = |way: &[Vec3]| {
         let bend: f32 = way.windows(3).map(|w| (w[1] - w[0]).angle_between(w[2] - w[1])).sum();
         (DETOUR_BASE + DETOUR_PER_RADIAN * bend).min(DETOUR_MAX)
     };
-    let near = |p: Vec3, others: &[Vec3]| others.iter().any(|q| q.distance_squared(p) <= SHARED * SHARED);
+    // (a bounce: what the surface takes, and the longer way)
+    let straight = from.distance(to).max(0.1);
+    let bounce = |r: Vec3| {
+        let longer = (from.distance(r) + r.distance(to)) / straight - 1.0;
+        (REFLECT_BASE + REFLECT_PER_LENGTH * longer).min(DETOUR_MAX)
+    };
+    let (ours, theirs) = (&turns_ours.free, &turns_theirs.free);
+    let (our_bounces, their_bounces) = (&turns_ours.bounces, &turns_theirs.bounces);
     // (likely clear first, then the cheapest; the way: 0 through one of
-    // ours, 1 of theirs, 2 remembered, 3 one of each)
+    // ours, 1 of theirs, 2 remembered, 3 one of each, 4 a bounce seen from
+    // `from`, 5 one seeing `to`)
     let mut ways: Vec<(bool, f32, u8, usize, usize)> = Vec::new();
     ways.extend(
         ours.iter()
             .enumerate()
-            .map(|(i, p)| (!near(*p, theirs), cost(&[from, *p, to]), 0, i, 0)),
+            .map(|(i, p)| (!turns_theirs.near(*p), cost(&[from, *p, to]), 0, i, 0)),
     );
     ways.extend(
         theirs
             .iter()
             .enumerate()
-            .map(|(j, q)| (!near(*q, ours), cost(&[from, *q, to]), 1, j, 0)),
+            .map(|(j, q)| (!turns_ours.near(*q), cost(&[from, *q, to]), 1, j, 0)),
     );
     ways.extend(remembered.iter().enumerate().map(|(k, r)| (false, cost(&[from, *r, to]), 2, k, 0)));
+    ways.extend(
+        our_bounces
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (!turns_theirs.near(*r), bounce(*r), 4, i, 0)),
+    );
+    ways.extend(
+        their_bounces
+            .iter()
+            .enumerate()
+            .map(|(j, r)| (!turns_ours.near(*r), bounce(*r), 5, j, 0)),
+    );
     for (i, p) in ours.iter().enumerate() {
         for (j, q) in theirs.iter().enumerate() {
             if p.distance_squared(*q) <= PAIR_REACH * PAIR_REACH {
@@ -1222,7 +1285,9 @@ fn detour(
                 leg(from, remembered[i], (END_GAP, 0.0)) && leg(remembered[i], to, (0.0, END_GAP)),
                 remembered[i],
             ),
-            _ => (leg(ours[i], theirs[j], (0.0, 0.0)), ours[i]),
+            3 => (leg(ours[i], theirs[j], (0.0, 0.0)), ours[i]),
+            4 => (leg(our_bounces[i], to, (0.0, END_GAP)), our_bounces[i]),
+            _ => (leg(from, their_bounces[i], (END_GAP, 0.0)), their_bounces[i]),
         };
         if found {
             best = Some((c, turn));
@@ -1695,6 +1760,67 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_bounces_off_a_wall_both_see() {
+        // a partition between the listener and the source, a long wall
+        // behind both: the bounce off the wall goes over the partition's
+        // end
+        let partition = || {
+            let mut b = slab(Vec3::new(5.0, -4.0, 0.0), Vec3::new(0.3, 16.0, 6.0));
+            b.radius = 10.0;
+            b
+        };
+        let (from, to) = (Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        let wall = Vec3::new(5.0, 6.0, 0.0);
+        let ours = Turns {
+            free: Vec::new(),
+            bounces: vec![wall],
+        };
+        let (c, turn) = detour(
+            &[partition()],
+            &Ground::default(),
+            1,
+            from,
+            to,
+            (&ours, &Turns::default(), &[]),
+            1.0,
+        )
+        .expect("a bounce off the wall");
+        assert_eq!(turn, wall);
+        // what the wall takes, and a little for the longer way: more than
+        // a doorway, less than the partition
+        let longer = (from.distance(wall) + wall.distance(to)) / 10.0 - 1.0;
+        assert!((c - (REFLECT_BASE + REFLECT_PER_LENGTH * longer)).abs() < 1e-5, "{c}");
+        assert!(c < 0.5, "{c}");
+        // a wall behind the partition seen from the listener's side only:
+        // the bounce does not reach the source
+        let hidden = Vec3::new(4.0, -6.0, 0.0);
+        let only = Turns {
+            free: Vec::new(),
+            bounces: vec![hidden],
+        };
+        assert!(
+            detour(
+                &[partition()],
+                &Ground::default(),
+                1,
+                from,
+                to,
+                (&only, &Turns::default(), &[]),
+                1.0
+            )
+            .is_none()
+        );
+        // probes that meet something offer bounces just before it
+        let turns = free_points(&room(false), &Ground::default(), 0, Vec3::ZERO, &probe_dirs(0.0), PROBE_RANGE);
+        assert_eq!(turns.bounces.len(), probe_dirs(0.0).len());
+        assert!(
+            turns.bounces.iter().all(|b| b.x.abs() < 3.0 && b.y.abs() < 3.0),
+            "{:?}",
+            turns.bounces
+        );
+    }
+
+    #[test]
     fn a_sound_behind_a_hill_comes_over_its_crest() {
         // a ridge 6 m high along y at x = 6, the listener and the source
         // on either side of it
@@ -1927,14 +2053,17 @@ mod tests {
         let open = room(true);
         let mut out = Vec::new();
         for k in 0..6 {
-            out.extend(free_points(
-                &open,
-                &Ground::default(),
-                0,
-                Vec3::ZERO,
-                &probe_dirs(k as f32 * GOLDEN),
-                PROBE_RANGE,
-            ));
+            out.extend(
+                free_points(
+                    &open,
+                    &Ground::default(),
+                    0,
+                    Vec3::ZERO,
+                    &probe_dirs(k as f32 * GOLDEN),
+                    PROBE_RANGE,
+                )
+                .free,
+            );
         }
         // some past the doorway, each seen through it
         let past: Vec<&Vec3> = out.iter().filter(|p| !inside(p)).collect();
@@ -1953,7 +2082,8 @@ mod tests {
                 Vec3::ZERO,
                 &probe_dirs(k as f32 * GOLDEN),
                 PROBE_RANGE,
-            );
+            )
+            .free;
             assert!(pts.iter().all(inside), "{pts:?}");
         }
     }

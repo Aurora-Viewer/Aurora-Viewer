@@ -14472,7 +14472,8 @@ What the inventory must show with these scenarios:
   let the sound through; tinted glass does not.
   The sound also comes over the top or round the end of what is in the
   way (when that edge is within 8 m of where the straight way meets it,
-  for a sound within 40 m; over a hill's crest too), and is heard from
+  for a sound within 40 m; over a hill's crest too), or bounces off a wall,
+  a cliff or a hillside both ends see, and is heard from
   there as far as that way is clearer than the straight one (the middle one
   a little from above its wall; a radio in the next room from the open
   door): the middle one is a little less muffled than a wall
