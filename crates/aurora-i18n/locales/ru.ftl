@@ -8157,7 +8157,6 @@ photo-section-resolution = Разрешение
 photo-section-destination = Куда сохранить
 photo-section-in-image = В кадре
 photo-section-camera = Камера
-photo-section-file = Файл и папка
 photo-aspect-window = По окну
 photo-resolution-window = По окну
 photo-resolution-custom = Своё

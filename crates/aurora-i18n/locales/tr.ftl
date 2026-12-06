@@ -7965,7 +7965,6 @@ photo-section-resolution = Çözünürlük
 photo-section-destination = Hedef
 photo-section-in-image = Görüntüde
 photo-section-camera = Kamera
-photo-section-file = Dosya ve klasör
 photo-aspect-window = Pencere
 photo-resolution-window = Pencere
 photo-resolution-custom = Özel

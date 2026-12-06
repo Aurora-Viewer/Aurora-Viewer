@@ -190,6 +190,11 @@ impl Capture360 {
         self.stage.is_some()
     }
 
+    /// Its Save as dialog is open.
+    pub fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     /// Work that keeps the photo window's shutter busy.
     pub fn busy(&self) -> bool {
         self.stage.is_some() || self.saving.is_some() || self.dialog.is_some()
@@ -734,7 +739,7 @@ impl App {
     /// "Save as…" in 360°: the save dialog with the proposed name for the
     /// quality chosen, in the photos' folder; the capture follows its answer.
     pub(super) fn capture_360_ask_path(&mut self, renderer: &Renderer) {
-        if self.capture_360.busy() || self.photo_busy() {
+        if self.photo_dialog_busy() || self.capture_360.busy() || self.photo_busy() {
             return;
         }
         let name = self.capture_360_disk_name(renderer);

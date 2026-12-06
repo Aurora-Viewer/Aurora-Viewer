@@ -8018,7 +8018,6 @@ photo-section-resolution = Resolução
 photo-section-destination = Destino
 photo-section-in-image = Na imagem
 photo-section-camera = Câmera
-photo-section-file = Arquivo e pasta
 photo-aspect-window = Janela
 photo-resolution-window = Janela
 photo-resolution-custom = Personalizado

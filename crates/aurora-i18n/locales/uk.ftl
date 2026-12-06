@@ -8087,7 +8087,6 @@ photo-section-resolution = Роздільна здатність
 photo-section-destination = Призначення
 photo-section-in-image = На зображенні
 photo-section-camera = Камера
-photo-section-file = Файл і папка
 photo-aspect-window = Вікно
 photo-resolution-window = Вікно
 photo-resolution-custom = Власна

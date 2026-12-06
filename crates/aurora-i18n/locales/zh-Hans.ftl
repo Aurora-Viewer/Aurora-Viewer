@@ -7936,7 +7936,6 @@ photo-section-resolution = 分辨率
 photo-section-destination = 目标位置
 photo-section-in-image = 画面内容
 photo-section-camera = 相机
-photo-section-file = 文件与文件夹
 photo-aspect-window = 窗口
 photo-resolution-window = 窗口
 photo-resolution-custom = 自定义
