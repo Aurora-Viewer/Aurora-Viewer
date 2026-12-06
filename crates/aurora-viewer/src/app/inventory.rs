@@ -563,6 +563,10 @@ impl App {
         match action {
             InvAction::Panel { editor, action } => self.apply_inventory_action_from(editor, *action),
             InvAction::DualPanel => self.toggle_dual_inventory(),
+            InvAction::UploadAssets(folder) => {
+                self.imports
+                    .upload_assets_to(&self.scene.jobs, &self.egui_ctx, self.settings.imports.texture(), folder)
+            }
             InvAction::DefaultPermissions => self.inventory_ui.default_permissions_open = true,
             InvAction::ExportMenuNotecard { name, text } => {
                 let inv = &self.world.inventory;

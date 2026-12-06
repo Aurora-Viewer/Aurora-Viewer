@@ -81,7 +81,7 @@ impl super::InventoryUi {
         } {
             self.menu_editor.notecard = Some(mode);
         }
-        if mode == "aurora-menu-organize" {
+        if matches!(mode, "aurora-menu-organize" | "aurora-menu-folder-organize") {
             profile.open.insert("organize".into(), true);
         }
         if mode == "aurora-menu-textures-export" {
