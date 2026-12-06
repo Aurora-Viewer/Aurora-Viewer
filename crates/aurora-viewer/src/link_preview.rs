@@ -52,7 +52,7 @@ const MAX_REDIRECTS: usize = 5;
 pub enum Load {
     /// None: every preview waits for a click.
     Never,
-    /// Links to the trusted sites (`link_trust.rs`).
+    /// Links to trusted sites and recognized metadata-only music catalogs.
     #[default]
     Trusted,
     /// Any link that does not hide its destination.
@@ -726,8 +726,10 @@ pub fn decide(s: &Settings, place: Place, from: Sender, url: &str) -> Option<(Ta
     let start = match crate::link_trust::classify(url) {
         Trust::Dangerous(_) => return None,
         Trust::Trusted if s.load != Load::Never => Start::Load,
-        // Recognized music items use the provider's catalog metadata only.
-        Trust::Unknown if s.load == Load::All || (s.load == Load::Trusted && matches!(target, Target::Music(_))) => Start::Load,
+        Trust::Unknown if s.load == Load::All => Start::Load,
+        Trust::Unknown if s.load == Load::Trusted && matches!(&target, Target::Music(music) if music.metadata_from_known_catalog()) => {
+            Start::Load
+        }
         _ => Start::Ask,
     };
     // only a preview about to load by itself is looked at further

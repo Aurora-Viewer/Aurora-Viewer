@@ -87,6 +87,11 @@ pub(crate) fn spotify_catalog_from_click(link: &str) -> Option<String> {
 }
 
 impl Music {
+    /// Providers recognized for catalog metadata independently of the browser's trusted-site list.
+    pub(super) fn metadata_from_known_catalog(&self) -> bool {
+        matches!(self.provider, Provider::AppleMusic | Provider::Suno | Provider::SoundCloud)
+    }
+
     pub(super) fn of(url: &Url) -> Option<Self> {
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
             return None;
@@ -216,7 +221,7 @@ impl Music {
         Some(format!("spotify:{kind}:{id}"))
     }
 
-    fn public_page(&self) -> Option<Url> {
+    pub(crate) fn public_page(&self) -> Option<Url> {
         let path = self.embed.path();
         match self.provider {
             Provider::Spotify => Url::parse(&format!("https://open.spotify.com{}", path.strip_prefix("/embed")?)).ok(),
@@ -698,6 +703,10 @@ mod tests {
             "https://soundcloud.com/monstercat/sets/monstercat-uncaged-vol-1",
         ] {
             assert_eq!(crate::link_trust::classify(url), crate::link_trust::Trust::Unknown);
+            let Some(Target::Music(music)) = target(url) else {
+                panic!("missing music target for {url}")
+            };
+            assert!(music.metadata_from_known_catalog());
             assert!(matches!(
                 decide(&settings, Place::Im, Sender::Resident, url),
                 Some((Target::Music(_), Start::Load))
@@ -710,6 +719,15 @@ mod tests {
                 decide(&manual, Place::Im, Sender::Resident, url),
                 Some((Target::Music(_), Start::Ask))
             ));
+        }
+        for url in [
+            "https://open.spotify.com/track/0F1G4ssr0RMdm9h0GEbt40",
+            "https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
+        ] {
+            let Some(Target::Music(music)) = target(url) else {
+                panic!("missing music target for {url}")
+            };
+            assert!(!music.metadata_from_known_catalog());
         }
     }
 }

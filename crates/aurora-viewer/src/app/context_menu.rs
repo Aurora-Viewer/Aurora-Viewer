@@ -1199,8 +1199,9 @@ impl App {
             CtxAction::OpenSpotifyAndWeb(url) => {
                 if let Some(crate::link_preview::Target::Music(music)) = crate::link_preview::target(&url)
                     && let Some(uri) = music.app_uri()
+                    && let Some(page) = music.public_page()
                 {
-                    self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::ExplicitExternal));
+                    self.open_web_link(page.into(), Some(crate::link_trust::BrowserEntryPoint::ExplicitExternal));
                     if let Err(error) = std::thread::Builder::new().name("aurora-spotify-app".into()).spawn(move || {
                         if !crate::open_path::open_spotify(&uri) {
                             log::debug!("Spotify desktop handoff unavailable");

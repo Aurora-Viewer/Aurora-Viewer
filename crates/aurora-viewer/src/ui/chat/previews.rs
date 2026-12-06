@@ -1224,7 +1224,7 @@ fn compact_card<R>(
     p: &Palette,
     width: f32,
     icon: &str,
-    cover: Option<&Shown>,
+    cover: Option<(&Shown, bool)>,
     title: &str,
     note: &str,
     end: impl FnOnce(&mut egui::Ui) -> R,
@@ -1239,8 +1239,9 @@ fn compact_card<R>(
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, ui.visuals().window_corner_radius, p.panel);
-                if let Some(cover) = cover {
-                    egui::Image::new(&cover.frames[0].0)
+                if let Some((cover, blur)) = cover {
+                    let texture = if blur { &cover.blurred } else { &cover.frames[0].0 };
+                    egui::Image::new(texture)
                         .uv(thumbnail_uv(cover.size, 1.0))
                         .corner_radius(ui.visuals().window_corner_radius)
                         .paint_at(ui, r);
@@ -1330,8 +1331,9 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     };
     let mut open = false;
     let mut stop = false;
+    let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.asked.contains(&k);
     let resp = ui.vertical(|ui| {
-        compact_card(ui, p, width, "music", cover, title, note, |ui| {
+        compact_card(ui, p, width, "music", cover.map(|cover| (cover, blur_cover)), title, note, |ui| {
             open = crate::ui::widgets::icon_button(ui, p, "external-link-filled", &open_tip, true);
             if here {
                 stop = crate::ui::widgets::icon_button(ui, p, "player-stop-filled", aurora_i18n::tr!("ui-chat-preview-music-stop"), true);
