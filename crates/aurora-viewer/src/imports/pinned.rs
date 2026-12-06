@@ -1,18 +1,20 @@
 //! Files uploaded into one chosen inventory folder: the folder menu's
-//! "Upload images here…". An Aurora addition: Firestorm only offers "Use as
-//! default for › Image uploads" on a folder (menu_inventory.xml,
+//! "Upload assets here…". An Aurora addition: Firestorm only offers "Use as
+//! default for › <type> uploads" on a folder (menu_inventory.xml,
 //! Inventory.FileUploadLocation), which moves every later upload too.
 //!
-//! The pick is the toolbar's quick texture import; its entries keep the
-//! folder whatever the default folders or the folder plan say, until the
-//! folder stops being a valid destination.
+//! The pick is the uploader's, for every asset type (`Choice::Bulk`,
+//! reviewed in its window before sending); its entries keep the folder
+//! whatever the default folders or the folder plan say, until the folder
+//! stops being a valid destination.
 
 use super::*;
 use crate::world::inventory::actions as rules;
 
 impl Imports {
-    /// Opens the texture file picker; the files it loads go to `folder`.
-    pub fn upload_images_to(
+    /// Opens the uploader's file picker for every asset type; the files it
+    /// loads go to `folder`.
+    pub fn upload_assets_to(
         &mut self,
         jobs: &crate::scene::jobs::Jobs,
         ctx: &egui::Context,
@@ -20,7 +22,7 @@ impl Imports {
         folder: Uuid,
     ) {
         let before = self.pending_files;
-        self.import_type(jobs, ctx, options, Choice::Texture);
+        self.import_type(jobs, ctx, options, Choice::Bulk);
 
         // Another pick still under way keeps its own request: nothing to pin.
         let Some(request) = self.pending_files else {

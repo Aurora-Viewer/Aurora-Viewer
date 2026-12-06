@@ -1009,12 +1009,12 @@ fn build_mode(
             c.divider("uploads", &organize);
             if prefs.upload_here_enabled {
                 c.invoke(
-                    "upload-images-here",
+                    "upload-assets-here",
                     &organize,
                     "file-upload-filled",
-                    aurora_i18n::tr!("inventory-upload-images-here"),
+                    aurora_i18n::tr!("inventory-upload-assets-here"),
                     ready && single && can_create,
-                    InvAction::UploadImages(id),
+                    InvAction::UploadAssets(id),
                 );
             }
             let upload = c.group(
