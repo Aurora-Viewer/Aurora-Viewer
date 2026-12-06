@@ -30,7 +30,7 @@ use super::globe::Light;
 use aurora_render::stars::{MILKY_WAY_HEIGHT, MILKY_WAY_REACH, MILKY_WAY_WIDTH, milky_way_texels, real_stars};
 use egui::{Color32, Mesh, Pos2, Rect, pos2, vec2};
 use glam::{Mat3, Quat, Vec3};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 
 /// Stars fainter than this (the sky's intensity, about magnitude 6) are left
 /// to the band's points.
@@ -69,8 +69,8 @@ pub struct SkyStar {
 
 struct Baked {
     stars: Vec<SkyStar>,
-    /// Taken by the first frame that uploads it.
-    band: Mutex<Option<egui::ColorImage>>,
+    /// Shared with each texture made from it, never copied.
+    band: Arc<egui::ColorImage>,
 }
 
 static BAKED: OnceLock<Baked> = OnceLock::new();
@@ -236,7 +236,7 @@ fn baked() -> Option<&'static Baked> {
             );
             let _ = BAKED.set(Baked {
                 stars,
-                band: Mutex::new(Some(band)),
+                band: Arc::new(band),
             });
         });
     });
@@ -262,8 +262,9 @@ pub struct Bodies {
     pub moon_brightness: f32,
 }
 
-/// The sky's texture, kept by the world map while it lives, and this frame's
-/// sun and moon.
+/// The sky's texture, uploaded the first time the globe shows and kept by
+/// the world map from then on (going between the flat map and the globe
+/// uploads nothing again), and this frame's sun and moon.
 #[derive(Default)]
 pub struct Sky {
     band: Option<egui::TextureHandle>,
@@ -278,13 +279,12 @@ impl Sky {
             painter.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return;
         };
-        if self.band.is_none()
-            && let Some(image) = baked.band.lock().ok().and_then(|mut b| b.take())
-        {
+        if self.band.is_none() {
             let options = egui::TextureOptions {
                 mipmap_mode: Some(egui::TextureFilter::Linear),
                 ..egui::TextureOptions::LINEAR
             };
+            let image = egui::ImageData::Color(baked.band.clone());
             self.band = Some(painter.ctx().load_texture("worldmap-milky-way", image, options));
         }
         if let Some(band) = &self.band
@@ -483,6 +483,24 @@ mod tests {
         assert!(after.y > before.y, "the surface moves down");
         // ...and the sky behind it moves up
         assert!(s1.y < s0.y, "the sky moves up: {s0:?} -> {s1:?}");
+    }
+
+    #[test]
+    fn every_sky_gets_the_milky_way_not_only_the_first() {
+        let started = std::time::Instant::now();
+        while baked().is_none() {
+            assert!(started.elapsed().as_secs() < 60, "the sky bake never finished");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 640.0));
+        for i in 0..2 {
+            let mut sky = Sky::default();
+            let _ = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                sky.paint(ui.painter(), rect, &Quat::IDENTITY, None);
+            }));
+            assert!(sky.band.is_some(), "sky {i} has no Milky Way texture");
+        }
     }
 
     #[test]

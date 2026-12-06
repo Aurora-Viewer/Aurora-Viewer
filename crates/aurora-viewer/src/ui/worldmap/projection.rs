@@ -32,17 +32,21 @@ impl Projection {
         }
     }
 
-    /// The screen box of a global box (meters), when all of it faces us.
+    /// The screen box of a global box (meters); on the globe, of the part of
+    /// its corners and edge middles that faces us (a region across the rim
+    /// keeps its name and shading), none when all of it is behind.
     pub fn box_rect(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<Rect> {
         match self {
             Projection::Flat(v) => Some(Rect::from_two_pos(v.to_screen(x0, y0), v.to_screen(x1, y1))),
             Projection::Globe(_) => {
-                let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| self.to_screen(x, y));
+                let (xm, ym) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
                 let mut r = Rect::NOTHING;
-                for c in corners {
-                    r.extend_with(c?);
+                for (x, y) in [(x0, y0), (xm, y0), (x1, y0), (x1, ym), (x1, y1), (xm, y1), (x0, y1), (x0, ym)] {
+                    if let Some(p) = self.to_screen(x, y) {
+                        r.extend_with(p);
+                    }
                 }
-                Some(r)
+                r.is_positive().then_some(r)
             }
         }
     }

@@ -455,11 +455,10 @@ impl WorldMapUi {
             self.center_on_me(world);
         }
         self.focus(world, cam);
-        if self.globe.is_none() {
-            // no globe: its sky's texture is let go (baked again from
-            // memory if the globe comes back)
-            self.sky = sky::Sky::default();
-        } else {
+        // the globe, or one opening this frame (the switch, a zoom out past
+        // the flat map's widest view, the demo)
+        let globe_soon = self.globe.is_some() || opts.world_globe || self.globe_pending || self.demo_pinned || self.demo_pin.is_some();
+        if globe_soon {
             // the region sky's sun and moon textures, as interface images
             let b = world.sky_bodies;
             for id in [b.sun, b.moon] {
