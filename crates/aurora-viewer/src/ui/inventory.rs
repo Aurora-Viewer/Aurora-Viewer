@@ -987,7 +987,7 @@ pub struct InventoryUi {
     copy_jobs: progress::CopyJobs,
     notice: Option<(String, std::time::Instant)>,
     contents_notice: Option<progress::Notice>,
-    contents_deliveries: std::collections::HashMap<Uuid, (usize, usize)>,
+    contents_deliveries: HashSet<Uuid>,
     thumbnail_notice: Option<progress::Notice>,
     pub message: String,
     pub dialog: Option<EditDialog>,

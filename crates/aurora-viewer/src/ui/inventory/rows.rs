@@ -705,7 +705,7 @@ fn rows(
                 }
                 Kind::Empty => {
                     let text = if st.plain.filtered_out > 0 {
-                        aurora_i18n::tr!("inventory-filter-nothing").to_owned()
+                        aurora_i18n::tr!("inventory-filter-nothing")
                     } else {
                         st.contents_delivery(row.id).unwrap_or_else(|| {
                             match inv.folders.get(&row.id).map(|f| f.state) {
@@ -714,7 +714,6 @@ fn rows(
                                 Some(FetchState::Failed) => aurora_i18n::tr!("ui-inventory-folder-not-loaded"),
                                 _ => aurora_i18n::tr!("ui-inventory-loading-folder"),
                             }
-                            .to_owned()
                         })
                     };
                     if st.aurora.is_some() {

@@ -621,7 +621,7 @@ impl App {
             return;
         }
         let copy = PendingCopy::new(id, folder, &request, Instant::now());
-        self.inventory_ui.set_contents_delivery(folder, 0, copy.count);
+        self.inventory_ui.mark_contents_delivery(folder);
         self.inventory_ui.show_original(&self.world.inventory, folder);
         if !self.contents_copies.copies.is_empty() {
             let name = crate::build::task_inventory::contents_folder_name(&request.name);
@@ -733,16 +733,17 @@ impl App {
             && copy.reported != Some(copy.arrived)
         {
             copy.reported = Some(copy.arrived);
-            self.inventory_ui.set_contents_delivery(copy.folder, copy.arrived, copy.count);
-            self.inventory_ui.update_contents_copy(
-                copy.request,
+            let text = if copy.arrived == 0 {
+                aurora_i18n::tr!("contents-copy-awaiting-items").to_owned()
+            } else {
                 aurora_i18n::tr!(
                     "contents-copy-progress",
                     folder = copy.name.as_str(),
                     received = copy.arrived,
                     count = copy.count
-                ),
-            );
+                )
+            };
+            self.inventory_ui.update_contents_copy(copy.request, text);
         }
         if self.contents_copies.wear.is_empty() {
             return;

@@ -11013,7 +11013,7 @@ contents-copy-move-more = { $count ->
    *[other] …ほか{ $count }個のアイテム
     }
 contents-copy-requested = 中身の「{ $folder }」へのコピーを要求しました。
-contents-copy-delivering = 中身をコピー中… { $received } / { $count } 件を受信
+contents-copy-awaiting-items = アイテムが届くのを待っています…
 contents-copy-folder-timeout = ６０秒以内にフォルダ「{ $folder }」の作成を確認できませんでした。中身は転送していません。
 contents-copy-complete = 中身を「{ $folder }」にコピーしました（受信：{ $count }アイテム）。
 contents-copy-stalled = ６０秒間転送が進んでいません。

@@ -27,23 +27,19 @@ pub(super) struct Notice {
     result: Option<(bool, Instant)>,
 }
 
-fn contents_delivery_text(arrived: usize, expected: usize) -> String {
-    aurora_i18n::tr!("contents-copy-delivering", received = arrived, count = expected)
-}
-
 impl InventoryUi {
-    pub fn set_contents_delivery(&mut self, folder: Uuid, arrived: usize, expected: usize) {
-        self.contents_deliveries.insert(folder, (arrived, expected));
+    pub fn mark_contents_delivery(&mut self, folder: Uuid) {
+        self.contents_deliveries.insert(folder);
     }
 
     pub fn clear_contents_delivery(&mut self, folder: Uuid) {
         self.contents_deliveries.remove(&folder);
     }
 
-    pub(super) fn contents_delivery(&self, folder: Uuid) -> Option<String> {
+    pub(super) fn contents_delivery(&self, folder: Uuid) -> Option<&'static str> {
         self.contents_deliveries
-            .get(&folder)
-            .map(|&(arrived, expected)| contents_delivery_text(arrived, expected))
+            .contains(&folder)
+            .then(|| aurora_i18n::tr!("contents-copy-awaiting-items"))
     }
 
     pub fn begin_contents_copy(&mut self, request: Uuid, text: String) {
@@ -390,11 +386,10 @@ mod tests {
         let mut st = InventoryUi::default();
         let now = Instant::now();
         st.begin_contents_copy(request, "Requested".into());
-        st.set_contents_delivery(folder, 0, 5);
-        st.set_contents_delivery(another_folder, 1, 3);
-        assert_eq!(st.contents_delivery(folder), Some(contents_delivery_text(0, 5)));
-        st.set_contents_delivery(folder, 2, 5);
-        assert_eq!(st.contents_delivery(folder), Some(contents_delivery_text(2, 5)));
+        st.mark_contents_delivery(folder);
+        st.mark_contents_delivery(another_folder);
+        assert_eq!(st.contents_delivery(folder), Some(aurora_i18n::tr!("contents-copy-awaiting-items")));
+        assert!(st.contents_delivery(Uuid::from_u128(5)).is_none());
         assert_eq!(st.contents_notice(now), Some(("Requested", None)));
         st.clear_contents_delivery(folder);
         assert!(st.contents_delivery(folder).is_none());
