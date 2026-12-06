@@ -452,8 +452,8 @@ are planned or in progress: they are not in the viewer yet.
   changed in Preferences › Controls › Shortcuts. Arabic and Hebrew read right
   to left, in name tags, bubbles, floating text and conversations. A long
   IM goes out as several messages instead of being cut off. With the messages
-  or message field focused, Page Up and Page Down scroll by one screen. Home
-  jumps to the oldest message and End returns to the latest.
+  or message field focused, Page Up and Page Down scroll with a small overlap.
+  Home jumps to the oldest message and End returns to the latest.
 - **Messages that matter, in front of you**: a message an estate manager
   sends to the region shows as a card in the middle of the screen, like a
   friendship offer, and a group notice shows its group, its insignia and

@@ -3874,8 +3874,10 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
         })
         .collect::<Vec<_>>()
         .into_iter();
-    let page = viewport.height();
-    let end = (transcript.rect.height() - page).max(0.0);
+    let height = viewport.height();
+    // Keep a little context between pages, even when the pane is very short.
+    let page = height - 10.0_f32.min(height * 0.5);
+    let end = (transcript.rect.height() - height).max(0.0);
     let start = viewport.min.y.clamp(0.0, end);
     let mut offset = start;
     ui.input_mut(|i| {
@@ -6319,7 +6321,7 @@ mod tests {
         let transcript = Id::unique("transcript");
         let composer = Id::unique(("conv_input", Option::<uuid::Uuid>::None));
         let elsewhere = Id::unique(("conv_input", Some(uuid::Uuid::from_u128(1))));
-        let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32| {
+        let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32, height| {
             let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
             let mut offset = 0.0;
             let mut output = ctx.run_ui(
@@ -6333,7 +6335,8 @@ mod tests {
                     let out = ScrollArea::vertical()
                         .stick_to_bottom(true)
                         .animated(false)
-                        .max_height(100.0)
+                        .max_height(height)
+                        .min_scrolled_height(height)
                         .show_viewport(ui, |ui, viewport| {
                             let (_, rect) = ui.allocate_space(egui::vec2(50.0, 500.0));
                             let response = ui.interact(rect, transcript, Sense::click_and_drag());
@@ -6346,21 +6349,31 @@ mod tests {
             output.textures_delta.clear();
             offset
         };
-        let frame = |focus, keys: &[Key], modifiers, focused| frame_with_correction(focus, keys, modifiers, focused, 0.0);
+        let frame = |focus, keys: &[Key], modifiers, focused| frame_with_correction(focus, keys, modifiers, focused, 0.0, 100.0);
         let end = frame(transcript, &[], Modifiers::NONE, true);
         assert!(end > 100.0);
         let older = frame(transcript, &[Key::PageDown, Key::PageUp], Modifiers::NONE, true);
-        assert!((end - older - 100.0).abs() < 0.1);
+        assert!((end - older - 90.0).abs() < 0.1);
         assert_eq!(frame(elsewhere, &[Key::PageUp, Key::Home], Modifiers::NONE, true), older);
         assert_eq!(frame(composer, &[Key::PageUp, Key::Home], Modifiers::SHIFT, true), older);
         assert_eq!(frame(composer, &[Key::PageUp, Key::Home], Modifiers::NONE, false), older);
         assert_eq!(frame(composer, &[Key::PageDown], Modifiers::NONE, true), end);
         assert_eq!(frame(composer, &[Key::Home], Modifiers::NONE, true), 0.0);
-        assert_eq!(frame(transcript, &[Key::PageUp, Key::PageDown], Modifiers::NONE, true), 100.0);
+        assert_eq!(frame(transcript, &[Key::PageUp, Key::PageDown], Modifiers::NONE, true), 90.0);
         assert_eq!(frame(transcript, &[Key::End, Key::PageUp], Modifiers::NONE, true), older);
         assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
-        assert_eq!(frame_with_correction(composer, &[Key::Home], Modifiers::NONE, true, 30.0), 0.0);
-        assert_eq!(frame_with_correction(composer, &[Key::End], Modifiers::NONE, true, -30.0), end);
+        assert_eq!(
+            frame_with_correction(composer, &[Key::Home], Modifiers::NONE, true, 30.0, 100.0),
+            0.0
+        );
+        assert_eq!(
+            frame_with_correction(composer, &[Key::End], Modifiers::NONE, true, -30.0, 100.0),
+            end
+        );
+        assert_eq!(
+            frame_with_correction(composer, &[Key::Home, Key::PageDown], Modifiers::NONE, true, 0.0, 12.0),
+            6.0
+        );
     }
 
     fn transcript_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
@@ -6430,7 +6443,7 @@ mod tests {
 
         frame(vec![], true);
         let after = frame(vec![page_up(), click(true), click(false)], false).0;
-        assert_eq!(after, before - 100.0);
+        assert_eq!(after, before - 90.0);
         assert!(ctx.memory(|m| m.has_focus(other)));
     }
 
