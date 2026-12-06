@@ -5113,6 +5113,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_AFTER=<s>` | `AURORA_SNOW` starts this many seconds after the weather is first drawn, `AURORA_RAIN` falling until then |
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
+| `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
@@ -5225,6 +5226,15 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_SNOW_DEEP`, `AURORA_SNOW_DEEP_REACH` (metres) and `AURORA_WEATHER_QUALITY` set deep snow, its reach and the
   quality the same way, to measure each with `AURORA_PROFILE`. The wind,
   the puddles and the thunder come from the settings.
+  `AURORA_AVATAR_SNOW_RATE=<x>` (with `AURORA_SNOW`) runs the snow on
+  avatars x times as fast: with `20` an avatar standing in the open is
+  white on its head, shoulders and the tops of its feet within a few
+  seconds (about a minute at its own pace), never on its face (a Bento
+  head's `mFace…` joints: warm skin melts it). Each body part remembers
+  its own snow: a pose that turns the back up for a moment (bending over,
+  sitting) leaves it clean, lying down lets the front or back gather from
+  nothing, and standing up again lets what faced the sky slide off over
+  some seconds instead of vanishing at once.
   `AURORA_DEMO_SNOW_ROOF=1` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`)
   sets four canopies 3 m above the plaza, north of the arrival, and looks
   at them from the side: a plain one (snow on it, bare ground under it),
@@ -14540,15 +14550,25 @@ What the inventory must show with these scenarios:
   let the sound through; tinted glass does not.
   The sound also comes over the top or round the end of what is in the
   way (when that edge is within 8 m of where the straight way meets it,
-  for a sound within 16 m; no way around under a hill): the middle one is a little less muffled than a wall
+  for a sound within 40 m; over a hill's crest too), or bounces off a wall,
+  a cliff or a hillside both ends see, and is heard from
+  there as far as that way is clearer than the straight one (the middle one
+  a little from above its wall; a radio in the next room from the open
+  door): the middle one is a little less muffled than a wall
   alone would make it (it comes over the wall), and a sound on a roof is
   heard from the street below over the roof's edge. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
   sound's amount when it changes (`sound occlusion: voice <n> <amount>
-  (<layers> layers, straight <amount>) from <object>`; 0 clear, 0.5 one
-  layer, 1 two or more; `straight` is the straight way's alone, the amount
-  lower when a way around through a doorway or a window, or over an
-  edge, was found),
+  (<layers> layers, straight <amount>, heard <pull> from its way around;
+  <distance> m, <search>) from <object>`, the search saying whether a way
+  around was looked for, how many turns it could take (points along the
+  probes from the listener and from the source) and whether a clear way was
+  found; the sound's position and the listener's end the line (`at …,
+  listener at …`); 0 clear, 0.5 one layer, 1 two or more; `straight` is the
+  straight way's alone, the amount lower when a way around through a
+  doorway or a window, or over an edge, was found; `heard` how far the
+  sound's direction goes to that way's first turn, 0 from where it is, 1
+  from the doorway or the edge),
   at info level in this scenario (debug otherwise); with `AURORA_PROFILE=1`,
   a `sound occlusion summary` line every ten seconds gives the measures'
   cost on the main thread and in their job. Sounds play without

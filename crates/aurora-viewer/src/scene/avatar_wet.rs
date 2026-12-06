@@ -24,8 +24,9 @@
 //! lower the longer: it dries from the head down) and dries in a minute.
 //!
 //! The memory goes to the renderer in a block of `AVATAR_WET_BLOCKS`, the
-//! water line around the avatar and its block in its weather entry (with
-//! the snow: `avatar_snow::palette_entry`); the object shader reads both
+//! water line around the avatar and its block in its water entry, after
+//! the snow's block (`palette_entry`, `anim::AVATAR_WATER`); the object
+//! shader reads both
 //! (object.wgsl `avatar_wet_memory`, `avatar_wet_on`), so what it wears
 //! takes it too. Region water only, as the rest of enhanced water's
 //! effects; nothing is sent anywhere.
@@ -347,7 +348,7 @@ impl AvatarWet {
 
     /// The water line around `id` (z = x + y·px + z·py, w the band; all
     /// zero: no water near) and its block plus one (0: none), for its
-    /// weather entry.
+    /// water entry (`palette_entry`).
     pub fn entry(&self, id: &Uuid) -> ([f32; 4], f32) {
         self.avatars
             .get(id)
@@ -377,9 +378,41 @@ impl AvatarWet {
     }
 }
 
+/// The avatar's water entry (`anim::AVATAR_WATER`, after the snow's block):
+/// the water line around it and its block of wet memory plus one
+/// (`AvatarWet::entry`), with the mark the shader needs to read it
+/// (`aurora_render::AVATAR_SNOW_MARK`). No water near and no wet memory is
+/// an empty entry without the mark: the shader leaves the mesh as it is.
+pub fn palette_entry(line: [f32; 4], wet_block: f32) -> [[f32; 4]; 4] {
+    if line[3] <= 0.0 && wet_block <= 0.0 {
+        return [[0.0; 4]; 4];
+    }
+    [
+        [0.0; 4],
+        line,
+        [wet_block.max(0.0), 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, aurora_render::AVATAR_SNOW_MARK],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shader reads the water entry only when the viewer marked it: the
+    /// identity a palette starts with is no water; the line and the block
+    /// sit where it reads them.
+    #[test]
+    fn only_a_marked_entry_is_water() {
+        let identity = Mat4::IDENTITY.to_cols_array_2d();
+        assert_ne!(identity[3][3], aurora_render::AVATAR_SNOW_MARK);
+        let e = palette_entry([1.0, 0.0, 0.0, 0.3], 3.0);
+        assert_eq!(e[3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert_eq!(e[1], [1.0, 0.0, 0.0, 0.3]);
+        assert_eq!(e[2][0], 3.0);
+        // no water near and no memory: unmarked, left alone
+        assert_ne!(palette_entry([0.0; 4], 0.0)[3][3], aurora_render::AVATAR_SNOW_MARK);
+    }
 
     #[test]
     fn a_cell_drains_holds_and_dries() {

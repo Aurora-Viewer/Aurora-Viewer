@@ -709,11 +709,15 @@ impl Scene {
                         *count += 1;
                         *count - 1
                     });
-                    // (an avatar's before, perhaps: its snow would lie on
-                    // what moves for good, as only the skeletons' entries
-                    // are written each frame)
-                    if let Some(snow) = palettes.get_mut(slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW) {
-                        *snow = [[0.0; 4]; 4];
+                    // (an avatar's before, perhaps: its snow, or enhanced
+                    // water's wet look, would lie on what moves for good, as
+                    // only the skeletons' entries are written each frame;
+                    // the snow's header and the water's entry cleared, no
+                    // mark)
+                    for entry in [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER] {
+                        if let Some(m) = palettes.get_mut(slot as usize * PALETTE_JOINTS + entry) {
+                            *m = [[0.0; 4]; 4];
+                        }
                     }
                     fresh.push(slot as usize);
                     slot
@@ -919,22 +923,48 @@ impl Scene {
                 renderer.set_avatar_wet(block, &cells);
             }
         }
-        // the weather on each skeleton (Aurora Weather's snow, enhanced
-        // water's wet look; a worn animesh its wearer's, none on one standing
-        // free), sent whenever it changes: written at the pose, it reached
-        // the GPU only with a skeleton posed that frame, and one that was not
-        // kept whatever its entry held. (A worn animesh had none: a tail
-        // stayed dry in the water, the human, 2026-11-29.)
+        // the snow on each skeleton (Aurora Weather, none on animesh), sent
+        // whenever it changes: written at the pose, it reached the GPU only
+        // with a skeleton posed that frame, and one that was not kept
+        // whatever its entry held. None: its header alone is cleared (no
+        // mark, the rest is not read)
         for (id, slot) in &self.palette_slots {
             let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW;
-            let weather = super::animesh::wearer(&world.objects, id).unwrap_or(*id);
-            let (line, block) = self.avatar_wet.entry(&weather);
-            let entry = super::avatar_snow::palette_entry(self.avatar_snow.amount(&weather), line, block);
+            let block = self.avatar_snow.block(id);
+            let entries: &[[[f32; 4]; 4]] = match &block {
+                Some(b) => b,
+                None => &[[[0.0; 4]; 4]],
+            };
+            let Some(old) = self.palettes.get_mut(index..index + entries.len()) else {
+                continue;
+            };
+            for (k, (m, new)) in old.iter_mut().zip(entries).enumerate() {
+                if m != new {
+                    *m = *new;
+                    match moved.last_mut() {
+                        Some(last) if last.end == index + k => last.end += 1,
+                        _ => moved.push(index + k..index + k + 1),
+                    }
+                }
+            }
+        }
+        // enhanced water on each skeleton (a worn animesh its wearer's, none
+        // on one standing free), its entry after the snow's, sent whenever it
+        // changes as the snow's. (A worn animesh had none: a tail stayed dry
+        // in the water, the human, 2026-11-29.)
+        for (id, slot) in &self.palette_slots {
+            let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_WATER;
+            let wearer = super::animesh::wearer(&world.objects, id).unwrap_or(*id);
+            let (line, block) = self.avatar_wet.entry(&wearer);
+            let entry = super::avatar_wet::palette_entry(line, block);
             if let Some(m) = self.palettes.get_mut(index)
                 && *m != entry
             {
                 *m = entry;
-                moved.push(index..index + 1);
+                match moved.last_mut() {
+                    Some(last) if last.end == index => last.end += 1,
+                    _ => moved.push(index..index + 1),
+                }
             }
         }
         renderer.set_palette_slots(&self.palettes, &posed, PALETTE_JOINTS);
@@ -1525,8 +1555,11 @@ mod tests {
         let entry = super::super::anim::AVATAR_SNOW;
         scene.palette_count = 1;
         scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
-        scene.palettes[entry] = super::super::avatar_snow::palette_entry(1.0, [0.0; 4], 0.0);
+        scene.palettes[entry] = super::super::avatar_snow::header(glam::Mat3::IDENTITY, 1.0);
         assert_eq!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
+        let water = super::super::anim::AVATAR_WATER;
+        scene.palettes[water] = super::super::avatar_wet::palette_entry([1.0, 0.0, 0.0, 0.3], 1.0);
+        assert_eq!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
         scene.palette_free.push(0);
 
         scene.update_movers(&world, Instant::now(), &mut Vec::new());
@@ -1535,6 +1568,7 @@ mod tests {
         // (uploaded whole this frame, the entry with it)
         assert_eq!(scene.palette_fresh, [0]);
         assert_ne!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert_ne!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
     }
 
     /// A slot of movers the palettes do not hold yet waits for its seed, and
