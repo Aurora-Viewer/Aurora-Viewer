@@ -8165,13 +8165,13 @@ impl App {
         // notice or not: reported, and the next start offers the safe
         // graphics (app/gpu_stall.rs); a frame held in the render thread's
         // setup too (a setup that hangs), the setup named in the record
-        if let Some((stalled, setup)) = self
-            .gfx
-            .as_ref()
-            .and_then(|g| g.renderer.stalled_for().map(|s| (s, gpu_stall::setup_note(&g.renderer))))
-        {
+        if let Some((stalled, setup, software)) = self.gfx.as_ref().and_then(|g| {
+            g.renderer
+                .stalled_for()
+                .map(|s| (s, gpu_stall::setup_note(&g.renderer), g.renderer.info.software.is_some()))
+        }) {
             // the whole stall and where the render thread is now
-            crate::crash::gpu_stalled(stalled.as_secs(), setup.as_deref());
+            crate::crash::gpu_stalled(stalled.as_secs(), setup.as_deref(), software);
             crate::crash::gpu_closed();
         }
         self.sync_local_picker_bindings();
@@ -17871,6 +17871,7 @@ impl App {
                     self.options_ui.open_camera_limits();
                 }
             }
+            LoginAction::DismissSoftwareNotice => self.login_form.software_notice = None,
             LoginAction::DismissDriverNotice => {
                 if let Some(notice) = self.login_form.driver_notice.take() {
                     log::info!("graphics driver warning dismissed for {}", notice.key);
@@ -23979,6 +23980,18 @@ impl ApplicationHandler for App {
         renderer.apply_settings(self.photo_render_settings());
         self.note_gpus(&renderer);
         self.login_form.driver_notice = self.driver_notice(&renderer.info);
+        // `AURORA_DEMO_SOFTWARE_GPU=<case>` in demo: as if a software
+        // renderer drew, for the card, Preferences and the stall box
+        // (`self.demo` is not set yet here: the variable, as
+        // `safe_graphics.rs` reads it)
+        if std::env::var_os("AURORA_DEMO").is_some()
+            && let Some(s) = std::env::var("AURORA_DEMO_SOFTWARE_GPU")
+                .ok()
+                .and_then(|case| ui::login::software_notice::demo(&case))
+        {
+            self.options_ui.gpu_software = Some(s);
+        }
+        self.login_form.software_notice = self.options_ui.gpu_software.clone().filter(ui::login::software_notice::shown);
         self.safe_graphics_at_start();
         self.photo_quality_at_start();
         // version 33 of the settings turned the camera's limits back on:

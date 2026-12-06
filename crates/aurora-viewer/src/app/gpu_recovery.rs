@@ -87,6 +87,14 @@ impl App {
         self.options_ui.gpus = renderer.info.adapters.clone();
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
+        // a reset that reopened the renderer on another kind of adapter
+        // changes the login card too (#3740)
+        self.login_form.software_notice = crate::ui::login::software_notice::after_reset(
+            &self.options_ui.gpu_software,
+            &renderer.info.software,
+            self.login_form.software_notice.take(),
+        );
+        self.options_ui.gpu_software.clone_from(&renderer.info.software);
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
