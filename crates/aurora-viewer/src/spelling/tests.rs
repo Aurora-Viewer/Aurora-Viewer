@@ -131,8 +131,10 @@ fn the_chunk_found_once_gives_the_same_words() {
 /// milliseconds; the limit is far above that, for a busy PC.
 #[test]
 fn a_long_text_without_white_space_is_scanned_once() {
-    for unit in ["hello.world,", "aGVsbG8+d29ybGQ/", "wörter,ohne;leerzeichen."] {
-        let text = unit.repeat(1024 * 1024 / unit.len());
+    // each piece with its words: the base64 ones hold a digit and are left alone
+    for (unit, per_unit) in [("hello.world,", 2), ("aGVsbG8+d29ybGQ/", 0), ("wörter,ohne;leerzeichen.", 3)] {
+        let count = 1024 * 1024 / unit.len();
+        let text = unit.repeat(count);
         let started = std::time::Instant::now();
         let found = words(&text);
         let took = started.elapsed();
@@ -141,6 +143,7 @@ fn a_long_text_without_white_space_is_scanned_once() {
             "{unit:?}: {took:?} for {} words",
             found.len()
         );
+        assert_eq!(found.len(), count * per_unit, "{unit:?}");
     }
     // one address a megabyte long is skipped whole
     let text = format!("before https://example.com/{} after", "path/words.".repeat(100_000));
