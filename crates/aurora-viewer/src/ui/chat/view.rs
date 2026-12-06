@@ -726,16 +726,16 @@ impl View {
     /// The scroll area moves itself in the same frame so that the next one
     /// shows the same rows at the same place, or the end at the end of the
     /// conversation: it must not animate its scrolls (`animated(false)`),
-    /// which would put that off to the next frame. Returns the response of
-    /// the content under the rows: it takes the clicks and the drags (a
-    /// text selection, `select.rs`), which then never move the window.
+    /// which would put that off to the next frame. Returns the content's
+    /// response (for clicks and text selection) and the vertical offset
+    /// correction already sent to the scroll area.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         viewport: egui::Rect,
         first: u64,
         draw: &mut dyn FnMut(&mut egui::Ui, &Row, bool),
-    ) -> egui::Response {
+    ) -> (egui::Response, f32) {
         let width = self.width;
         // at the end of the conversation the scroll area follows its growth
         // by itself (stick to bottom), a frame late: the rows are placed
@@ -947,8 +947,10 @@ impl View {
         let to = if anchored { grown } else { correction };
         if to.abs() > 0.001 {
             ui.scroll_with_delta_animation(egui::vec2(0.0, -to), egui::style::ScrollAnimation::none());
+            (content, to)
+        } else {
+            (content, 0.0)
         }
-        content
     }
 
     /// The lines shown, in order: their index in the conversation.
