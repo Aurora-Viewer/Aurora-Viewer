@@ -15159,7 +15159,9 @@ What the inventory must show with these scenarios:
     leave trails when they move.
   - `AURORA_FSR_BLEND_MOTION=0` drops the depth and motion the blended
     faces covered from 10 % give FSR: the edges of a glass panel turn
-    jagged.
+    jagged. DLSS frame generation with Ray Reconstruction reads the same
+    depth and motion: with the switch at 0, a hair's fringe moves with
+    the scene behind it in the generated frames.
   - `AURORA_FSR_COMPOSITION=0` drops the transparency and composition
     mask, which marks the faces with a running texture animation
     (llSetTextureAnim): with `AURORA_DEMO_TEXANIM=1` and
