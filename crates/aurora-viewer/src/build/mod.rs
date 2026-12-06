@@ -1766,9 +1766,8 @@ impl BuildTool {
         if self.restates_stretch(updates) {
             return;
         }
-        let stretch = stretch.unwrap_or_else(|| {
-            updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked)
-        });
+        let stretch =
+            stretch.unwrap_or_else(|| updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked));
         if stretch {
             let prims: Vec<ObjKey> = updates
                 .iter()
@@ -2757,7 +2756,11 @@ impl BuildTool {
     /// LLSelectMgr::undo, which sends the whole selection once canUndo holds
     /// for one of them, so that another avatar's attachment is never sent.
     pub fn undo(&mut self, world: &World, redo: bool) {
-        let units: Vec<usize> = self.undo_units(world).into_iter().filter(|&i| undo_allowed(world, i, redo)).collect();
+        let units: Vec<usize> = self
+            .undo_units(world)
+            .into_iter()
+            .filter(|&i| undo_allowed(world, i, redo))
+            .collect();
         let mut by_region: HashMap<RegionHandle, Vec<Uuid>> = HashMap::new();
         for &i in &units {
             if let Some(o) = world.objects.get(i) {

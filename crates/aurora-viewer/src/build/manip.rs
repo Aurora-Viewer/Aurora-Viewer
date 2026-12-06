@@ -4070,14 +4070,7 @@ mod tests {
     /// A Move grab forced into a one-axis face stretch, as the face handles
     /// would start it once the setting made them appear (the tests above
     /// repeat these same steps).
-    fn stretch_face_drag(
-        world: &mut World,
-        settings: &BuildSettings,
-        sel: &[ObjKey],
-        linked: bool,
-        factor: Vec3,
-        now: Instant,
-    ) -> Manip {
+    fn stretch_face_drag(world: &mut World, settings: &BuildSettings, sel: &[ObjKey], linked: bool, factor: Vec3, now: Instant) -> Manip {
         let bounds = bounds_of(world, sel, linked, now).unwrap();
         let center = bounds.center;
         let eye = center + Vec3::new(4.0, -6.0, 3.0);
@@ -4149,7 +4142,12 @@ mod tests {
     fn the_face_handles_skip_a_worn_linkset_when_asked() {
         let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
         settings.stretch_linksets = true;
-        let root = world.objects.iter().find(|(_, o)| o.key.local_id == crate::demo::worn::ROOT).unwrap().0;
+        let root = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == crate::demo::worn::ROOT)
+            .unwrap()
+            .0;
         assert_eq!(super::super::select_type(&world, root), super::super::SelectType::Attachment);
         assert_eq!(super::super::family(&world, root).len(), 2, "a worn linkset");
         tool.click_select(&mut world, &settings, Some(root), false);
@@ -4178,7 +4176,10 @@ mod tests {
         assert_eq!(drag.movers.len(), 1);
         let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
         apply(&mut world, &drag, &targets);
-        assert_eq!(world.objects.get(root).unwrap().scale, Vec3::new(super::super::MAX_PRIM_SCALE, 1.0, 0.4));
+        assert_eq!(
+            world.objects.get(root).unwrap().scale,
+            Vec3::new(super::super::MAX_PRIM_SCALE, 1.0, 0.4)
+        );
         assert_eq!(
             world.objects.get(child).unwrap().scale,
             Vec3::new(super::super::MAX_PRIM_SCALE, 0.1, 0.1),
