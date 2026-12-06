@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llselectmgr.cpp, newview/llfloaterinspect.cpp,
+//   newview/lltoolpie.cpp, newview/lltoolselect.cpp,
+//   newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatars that stand still while something they carry is being edited.
 //!
 //! Port of LLSelectMgr::pauseAssociatedAvatars (indra/newview/llselectmgr.cpp,
@@ -6,8 +19,9 @@
 //! selection is dropped — the avatar wearing it pauses its animations, and an
 //! animated object pauses its own skeleton (an animated attachment pauses
 //! both). The pause is local: nothing is sent, other viewers see the avatar
-//! move as before. In synchronized mode, releasing the frozen pose catches up
-//! to the receipt clock; Legacy suspends playback. HUD attachments do not pause anything
+//! move as before. A pause held by a selection alone catches up with the
+//! animations on release, in every mode (`Controller::set_pause_catches_up`).
+//! HUD attachments do not pause anything
 //! (LLSelectMgr::getSelectTypeForObject gives them SELECT_TYPE_HUD).
 use std::collections::HashSet;
 
@@ -44,7 +58,7 @@ pub fn paused_skeletons(world: &World, selection: &[ObjKey]) -> HashSet<Uuid> {
 
 /// Skeletons to pause for another avatar's attachment that the open
 /// right-click menu is about. Aurora does not put it in the build
-/// selection, but the Legacy Viewer's right click selects it for as long as
+/// selection, but Firestorm's right click selects it for as long as
 /// the menu is open (LLToolPie::handleRightClickPick ->
 /// LLToolSelect::handleObjectSelection, temp_select), so its wearer stands
 /// still on our screen only, as [`paused_skeletons`] does for a selection.
