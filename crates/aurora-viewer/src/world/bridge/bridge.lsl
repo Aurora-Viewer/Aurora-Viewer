@@ -1,10 +1,13 @@
-// Aurora LSL Bridge v1.44. Movelock physics follow the Legacy Viewer's movelockMe
+// Aurora LSL Bridge v1.45. Movelock physics follow the Legacy Viewer's movelockMe,
+// and the OpenCollar/LockMeister AO control its AO interface
 // (EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt, originally LGPL 2.1).
 // Mono's 64 KB holds this compiled controller too, with little to spare: the
 // read-only queries run in query.lsl, so a busy region cannot halt Movelock
-// with a Stack-Heap Collision. Keep new services out of this script.
+// with a Stack-Heap Collision. Keep new services out of this script: the
+// OpenCollar/LockMeister AO control lives in query.lsl and receives its two
+// switches from here.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.44";
+string VERSION = "1.45";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -75,6 +78,13 @@ integer gWalkJumpFinished;
 float gWalkJumpStarted;
 integer gWaterJumpFinished;
 float gWaterJumpStarted;
+// OpenCollar and LockMeister AO control (Firestorm's bridge, FIRE-962 and
+// FIRE-9305). The viewer allows each one with BridgeIntegrationOC / LM; the
+// listeners live in query.lsl, which reports the state as
+// <auroraAO>on|off|standon|standoff</auroraAO>. Only the two switches are
+// kept here, relayed to that script.
+integer gAoEnabledOC;
+integer gAoEnabledLM;
 
 clearRun(integer reason) {
     if (gRunSpeed > 0.0 && gRunRestarts < 2147483647) ++gRunRestarts;
@@ -146,7 +156,8 @@ takeControls() {
     }
 }
 // Target scheduling and bounded water-entry drift adapted from the
-// maintainer-provided movement controller (2026-10-15). No AO/notecard/UI code.
+// maintainer-provided movement controller (2026-10-15). No AO/notecard/UI
+// code beyond relaying the two AO switches to query.lsl.
 vector bounded(vector value, float maximum) {
     if (llVecMag(value) > maximum) return llVecNorm(value) * maximum;
     return value;
@@ -646,6 +657,9 @@ detachUnsupported() {
     if (llGetPermissionsKey() == gOwner && (llGetPermissions() & PERMISSION_ATTACH)) llDetachFromAvatar();
     else llRequestPermissions(gOwner, PERMISSION_TAKE_CONTROLS | PERMISSION_TRACK_CAMERA | PERMISSION_ATTACH);
 }
+syncAo() {
+    llMessageLinked(LINK_THIS, 0, "ao|" + (string)gAoEnabledOC + "|" + (string)gAoEnabledLM, NULL_KEY);
+}
 initialize() {
     // state_entry and attach can both arrive for the same rez. A second
     // llRequestPermissions clears the first grant while its event is queued.
@@ -661,6 +675,12 @@ initialize() {
     llListenRemove(gDiscoveryListener);
     DISCOVERY_CHANNEL = -0x10000000 - (integer)("0x" + llGetSubString((string)llGetKey(), 0, 6));
     gDiscoveryListener = llListen(DISCOVERY_CHANNEL, "", gOwner, "auroraHello|" + (string)llGetKey());
+    // The AO control stays off until the viewer's first command carries its
+    // two switches; query.lsl owns the listeners and asks for them again
+    // when it starts.
+    gAoEnabledOC = FALSE;
+    gAoEnabledLM = FALSE;
+    syncAo();
     gEnabled = FALSE;
     gMoving = FALSE;
     gLevel = 0;
@@ -699,6 +719,9 @@ default {
             gHelloPending = FALSE;
             llListenRemove(gDiscoveryListener);
             gDiscoveryListener = 0;
+            gAoEnabledOC = FALSE;
+            gAoEnabledLM = FALSE;
+            syncAo();
             llSetTimerEvent(0);
             setLock(FALSE);
             releaseMotion();
@@ -721,6 +744,9 @@ default {
         gHelloPending = FALSE;
         llListenRemove(gDiscoveryListener);
         gDiscoveryListener = 0;
+        gAoEnabledOC = FALSE;
+        gAoEnabledLM = FALSE;
+        syncAo();
         llSetTimerEvent(0.0);
     }
     run_time_permissions(integer granted) {
@@ -733,6 +759,11 @@ default {
     }
     listen(integer channel, string name, key sender, string message) {
         discover(channel, sender, message);
+    }
+    // query.lsl owns the AO listeners; it asks for the two switches again
+    // whenever it starts, so a reinstalled query script catches up.
+    link_message(integer sender, integer num, string str, key id) {
+        if (str == "ao?") syncAo();
     }
     control(key owner, integer level, integer edge) {
         gLevel = level;
@@ -809,7 +840,8 @@ default {
             // bounded POST body instead (wiki.secondlife.com/wiki/LlGetHTTPHeader).
             // Read-only queries live in the separate query.lsl script.
             list parts = llParseStringKeepNulls(body, ["|"], []);
-            if (llStringLength(body) > 256 || llGetListLength(parts) != 10 || llList2String(parts, 1) != (string)gToken) {
+            integer count = llGetListLength(parts);
+            if (llStringLength(body) > 256 || (count != 10 && count != 12) || llList2String(parts, 1) != (string)gToken) {
                 llHTTPResponse(request, 403, "denied"); return;
             }
             if ((llGetPermissions() & PERMISSION_TAKE_CONTROLS) == 0) {
@@ -821,6 +853,19 @@ default {
             }
             if (sequence > gSequence) {
                 gSequence = sequence;
+                // The two AO switches come with the command (fields 10 and
+                // 11; a command from before v1.45 carries neither).
+                integer oc = 0;
+                integer lm = 0;
+                if (count == 12) {
+                    oc = llList2Integer(parts, 10) != 0;
+                    lm = llList2Integer(parts, 11) != 0;
+                }
+                if (oc != gAoEnabledOC || lm != gAoEnabledLM) {
+                    gAoEnabledOC = oc;
+                    gAoEnabledLM = lm;
+                    syncAo();
+                }
                 gEnabled = llList2Integer(parts, 3) != 0;
                 // Field 4 is retained for wire compatibility; movement is always free.
                 integer mode = llList2Integer(parts, 5);

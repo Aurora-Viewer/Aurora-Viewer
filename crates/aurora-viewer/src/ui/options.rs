@@ -557,6 +557,12 @@ pub struct OptionsUi {
     /// The account's "Keep Show Friends Only after teleporting", while
     /// logged in (set by the app).
     pub friends_only_keep: Option<bool>,
+    /// The account's OpenCollar AO control (BridgeIntegrationOC), while
+    /// logged in (set by the app).
+    pub opencollar_ao: Option<bool>,
+    /// The account's LockMeister AO control (BridgeIntegrationLM), while
+    /// logged in (set by the app).
+    pub lockmeister_ao: Option<bool>,
     /// The width reserved for a number box, measured once per frame
     /// (`Cx::new`): the frame, the font, the button padding, the width.
     number_width: Option<(u64, egui::FontId, f32, f32)>,
@@ -930,6 +936,10 @@ pub struct OptionsResult {
     pub friends_only: Option<bool>,
     /// "Keep Show Friends Only after teleporting" switched (Controls).
     pub friends_only_keep: Option<bool>,
+    /// The OpenCollar AO control switched (Aurora › Behavior).
+    pub opencollar_ao: Option<bool>,
+    /// The LockMeister AO control switched (Aurora › Behavior).
+    pub lockmeister_ao: Option<bool>,
     /// Open the Dev Toolbox (Network and cache › Logs and tools).
     pub open_dev_toolbox: bool,
     /// "Remove Aurora from this computer" (Language and updates): the app

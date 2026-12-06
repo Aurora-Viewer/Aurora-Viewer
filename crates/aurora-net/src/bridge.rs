@@ -54,6 +54,10 @@ pub struct Command {
     pub enabled: bool,
     pub relock: bool,
     pub motion: Motion,
+    /// BridgeIntegrationOC: the OpenCollar protocol may pause or resume the AO.
+    pub opencollar: bool,
+    /// BridgeIntegrationLM: the LockMeister protocol may pause or resume the AO.
+    pub lockmeister: bool,
 }
 
 /// Commanded water-walk arc, tuned after simulator feedback to sit halfway
@@ -380,7 +384,7 @@ pub async fn send(command: Command) -> Result<Ack, String> {
         .timeout(Duration::from_secs(if command.motion.mode == 0 { 8 } else { 2 }))
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(format!(
-            "lock|{}|{}|{}|{}|{}|{:.2}|{:.2}|{:.2}|{}",
+            "lock|{}|{}|{}|{}|{}|{:.2}|{:.2}|{:.2}|{}|{}|{}",
             command.endpoint.token,
             command.sequence,
             u8::from(command.enabled),
@@ -389,7 +393,9 @@ pub async fn send(command: Command) -> Result<Ack, String> {
             command.motion.parameters[0],
             command.motion.parameters[1],
             command.motion.parameters[2],
-            command.motion.action
+            command.motion.action,
+            u8::from(command.opencollar),
+            u8::from(command.lockmeister)
         ))
         .send()
         .await

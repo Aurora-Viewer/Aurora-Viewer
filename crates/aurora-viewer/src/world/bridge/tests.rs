@@ -703,7 +703,7 @@ fn a_repeated_startup_hello_does_not_erase_the_lock_or_an_in_flight_command() {
     sim.ready();
     let (hello, _) = sim.bridge.accepted.clone().expect("accepted hello");
     let sequence = sim.bridge.sequence;
-    let pending = (Uuid::new_v4(), sequence, (true, true, Motion::default()));
+    let pending = (Uuid::new_v4(), sequence, (true, true, Motion::default(), true, true));
     sim.bridge.pending = Some(pending);
     sim.event(NetEvent::Chat(hello));
     sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
@@ -719,7 +719,7 @@ fn failed_read_queries_rediscover_quietly_without_resetting_physics_or_pending_m
     sim.now += DISCOVERY_INTERVAL;
     sim.bridge.commands.clear();
     let sequence = sim.bridge.sequence;
-    let pending = (Uuid::new_v4(), sequence, (true, true, Motion::default()));
+    let pending = (Uuid::new_v4(), sequence, (true, true, Motion::default(), true, true));
     sim.bridge.pending = Some(pending);
     let sent = sim.bridge.sent;
     let motion = sim.bridge.motion;
@@ -1566,7 +1566,7 @@ fn repairing_an_uncertain_mutation_refetches_before_reusing_the_existing_attachm
 fn late_acknowledgements_cannot_restore_a_previous_connection_or_requested_mode() {
     let mut sim = Simulator::new();
     sim.ready();
-    sim.bridge.pending = Some((Uuid::from_u128(1), 7, (false, true, Motion::default())));
+    sim.bridge.pending = Some((Uuid::from_u128(1), 7, (false, true, Motion::default(), true, true)));
     sim.event(NetEvent::BridgeReply {
         request: Uuid::from_u128(2),
         result: Ok(Ack {
@@ -1623,7 +1623,7 @@ fn selection_stays_enabled_during_motion_drift_background_requests_and_network_e
     for (moving, seated) in [(false, false), (true, false), (false, true)] {
         sim.demo.state(&mut sim.bridge, moving, seated, &sim.prefs);
         sim.bridge.ack.locked = false; // A push or small drift is a physical detail.
-        sim.bridge.pending = Some((Uuid::new_v4(), sim.bridge.sequence, (true, true, Motion::default())));
+        sim.bridge.pending = Some((Uuid::new_v4(), sim.bridge.sequence, (true, true, Motion::default(), true, true)));
         assert_eq!(sim.prefs.state(), aurora_i18n::tr!("movelock-on"));
         assert!(
             sim.bridge.progress().is_none(),
@@ -1779,7 +1779,7 @@ fn motion_release_supersedes_a_delayed_request_without_waiting_for_its_ack() {
     let mut sim = Simulator::new();
     sim.ready();
     sim.prefs.enabled = false;
-    sim.bridge.sent = Some((false, true, Motion::motor(3, 2.0, 1.7)));
+    sim.bridge.sent = Some((false, true, Motion::motor(3, 2.0, 1.7), true, true));
     sim.bridge.last_send = Some(sim.now);
     let old = Uuid::new_v4();
     let old_sequence = sim.bridge.sequence;
@@ -1850,9 +1850,12 @@ fn account_preferences_roundtrip_and_old_settings_default_to_unlocked() {
     assert!(!Preferences::default().enabled);
     assert_eq!(Preferences::default().mode, LockMode::Bridge);
     assert!(!Preferences::default().indicator, "the lock indicator is opt-in");
+    assert!(Preferences::default().opencollar_ao, "BridgeIntegrationOC is on");
+    assert!(Preferences::default().lockmeister_ao, "BridgeIntegrationLM is on");
     let old: Preferences = serde_json::from_str(r#"{"enabled":true,"indicator":false}"#).expect("old account");
     assert!(old.enabled);
     assert_eq!(old.mode, LockMode::Bridge);
+    assert!(old.opencollar_ao && old.lockmeister_ao, "an old account gets Firestorm's defaults");
     let native = Preferences {
         mode: LockMode::NativeSit,
         ..prefs
@@ -2075,7 +2078,7 @@ fn a_dead_url_waits_for_the_new_hello_without_an_error_or_a_reinstall() {
     let mut sim = Simulator::new();
     sim.ready();
     let request = Uuid::new_v4();
-    sim.bridge.pending = Some((request, sim.bridge.sequence, (true, true, Motion::default())));
+    sim.bridge.pending = Some((request, sim.bridge.sequence, (true, true, Motion::default(), true, true)));
     sim.event(NetEvent::BridgeReply {
         request,
         result: Err(aurora_i18n::tr!("bridge-request-gone").into()),
@@ -2541,4 +2544,24 @@ fn a_failed_bridge_shows_again() {
     assert_eq!(sim.bridge.phase, Phase::Failed);
     assert!(worn_bridge(&sim).is_some());
     assert!(sim.world.concealed_attachment.is_nil());
+}
+
+#[test]
+fn scripted_ao_states_map_to_pause_and_standing_poses() {
+    assert_eq!(scripted_ao_tag("<auroraAO>off</auroraAO>"), Some(ScriptedAo::Off));
+    assert_eq!(scripted_ao_tag("<auroraAO>on</auroraAO>"), Some(ScriptedAo::On));
+    assert_eq!(scripted_ao_tag("<auroraAO>standoff</auroraAO>"), Some(ScriptedAo::StandOff));
+    assert_eq!(scripted_ao_tag("<auroraAO>standon</auroraAO>"), Some(ScriptedAo::StandOn));
+    assert_eq!(scripted_ao_tag("<auroraAO>bogus</auroraAO>"), None);
+    // Firestorm's own bridge tag is hidden, never applied: Aurora cannot
+    // authenticate that bridge (world/lslbridge.rs).
+    assert_eq!(scripted_ao_tag("<clientAO state=off>"), None);
+    assert_eq!(ScriptedAo::Off.paused(), Some(true));
+    assert_eq!(ScriptedAo::Off.stands(), None);
+    assert_eq!(ScriptedAo::On.paused(), Some(false));
+    assert_eq!(ScriptedAo::On.stands(), Some(true));
+    assert_eq!(ScriptedAo::StandOn.paused(), None);
+    assert_eq!(ScriptedAo::StandOn.stands(), Some(true));
+    assert_eq!(ScriptedAo::StandOff.paused(), None);
+    assert_eq!(ScriptedAo::StandOff.stands(), Some(false));
 }

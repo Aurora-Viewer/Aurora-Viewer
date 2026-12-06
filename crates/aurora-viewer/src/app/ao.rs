@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AO orchestration: inventory work stays on the existing network runtime.
 
 use super::*;
@@ -231,6 +242,23 @@ impl App {
         if self.demo && self.ao_demo.as_deref() == Some("migrate-swim") && self.frame_count == 900 {
             self.ao_ui.state = crate::ao::State::UnderwaterFloating;
         }
+        if self.demo && self.frame_count == 600 && matches!(self.ao_demo.as_deref(), Some("scripted" | "scripted-stands")) {
+            // Close the manager and the map so the toast is not behind them.
+            self.panels.ao = false;
+            self.panels.world_map = false;
+            self.apply_scripted_ao(if self.ao_demo.as_deref() == Some("scripted-stands") {
+                crate::world::bridge::ScriptedAo::StandOff
+            } else {
+                crate::world::bridge::ScriptedAo::Off
+            });
+        }
+        if self.demo && self.frame_count == 900 && matches!(self.ao_demo.as_deref(), Some("scripted" | "scripted-stands")) {
+            self.apply_scripted_ao(if self.ao_demo.as_deref() == Some("scripted-stands") {
+                crate::world::bridge::ScriptedAo::StandOn
+            } else {
+                crate::world::bridge::ScriptedAo::On
+            });
+        }
         if !self.ao_default_applied && self.ao_catalog.root.is_some() && !self.ao_catalog.loading {
             if !self.ao_catalog.sets.iter().any(|s| s.id == selected)
                 && let Some(set) = self.ao_catalog.sets.iter().find(|s| s.default)
@@ -274,6 +302,57 @@ impl App {
                     self.ao_ui.message = aurora_i18n::tr!("ao-fetch-failed").into();
                 }
                 _ => self.world.inventory.request(note.parent),
+            }
+        }
+    }
+
+    /// Apply the AO state a worn attachment sent through OpenCollar or
+    /// LockMeister (FSLSLBridge::lslToViewer, indra/newview/fslslbridge.cpp).
+    /// Firestorm pauses or resumes the overrider and its standing poses; it
+    /// never changes the account's own "Enable AO" choice, and it does
+    /// nothing while the AO is off.
+    pub(super) fn apply_scripted_ao(&mut self, state: crate::world::bridge::ScriptedAo) {
+        let enabled = self
+            .settings
+            .ao
+            .accounts
+            .get(&self.world.agent_id)
+            .is_some_and(|account| account.enabled);
+        if !enabled {
+            return;
+        }
+        let paused = state.paused();
+        let stands = state.stands();
+        let paused_changed = paused.is_some_and(|paused| self.ao_runtime.paused != paused);
+        let stands_changed = stands.is_some_and(|stands| self.ao_runtime.stands != stands);
+        if let Some(paused) = paused {
+            self.ao_runtime.paused = paused;
+        }
+        if let Some(stands) = stands {
+            self.ao_runtime.stands = stands;
+        }
+        if paused_changed || stands_changed {
+            let message = if paused_changed {
+                if self.ao_runtime.paused {
+                    aurora_i18n::tr!("ao-scripted-paused")
+                } else {
+                    aurora_i18n::tr!("ao-scripted-resumed")
+                }
+            } else if self.ao_runtime.stands {
+                aurora_i18n::tr!("ao-scripted-stands-resumed")
+            } else {
+                aurora_i18n::tr!("ao-scripted-stands-paused")
+            };
+            let id = self.world.notifications.push(
+                crate::world::notifications::Kind::Info,
+                aurora_i18n::tr!("ao-title"),
+                message,
+                crate::world::notifications::Data::None,
+            );
+            // Firestorm's FSAOScriptedNotification is a notify tip
+            // (llnotificationtiphandler.cpp): a toast, never kept in the bell.
+            if let Some(notice) = self.world.notifications.list.iter_mut().find(|notice| notice.id == id) {
+                notice.transient = true;
             }
         }
     }

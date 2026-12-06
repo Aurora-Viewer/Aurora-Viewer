@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.44: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query and posing-consent services v1.45: the Legacy Viewer's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.44";
+string VERSION = "1.45";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -27,6 +27,19 @@ string gGrantedText;
 string gStopped;
 integer gPaired;
 float gNextHello;
+// OpenCollar and LockMeister AO control, from the Legacy Viewer's bridge
+// (EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt: aoListenOC, aoState,
+// integrationCheckOC/LM and the listen handler, originally LGPL 2.1). The
+// movement controller relays its two switches here (BridgeIntegrationOC/LM);
+// this script owns the listeners and reports the state to the viewer as
+// <auroraAO>on|off|standon|standoff</auroraAO>. It never touches physics.
+integer gAoEnabledOC;
+integer gAoEnabledLM;
+integer gAoChannelOC;
+integer AO_CHANNEL_LM = -8888;
+integer gAoListenerOC;
+integer gAoListenerLM;
+key gAoCollarKey;
 
 // Forget every consent: after a reset, a detach or a region change.
 forgetPoses() {
@@ -52,6 +65,57 @@ poseListeners() {
     if (!any && gPoseListener) { llListenRemove(gPoseListener); gPoseListener = 0; }
     if (granted && !gStopListener) gStopListener = llListen(STOP_CHANNEL, "", NULL_KEY, "");
     if (!granted && gStopListener) { llListenRemove(gStopListener); gStopListener = 0; }
+}
+
+aoListenOC(key collarid, integer enabled) {
+    llListenRemove(gAoListenerOC);
+    gAoListenerOC = 0;
+    if (enabled) {
+        gAoListenerOC = llListen(gAoChannelOC, "", collarid, "");
+        gAoCollarKey = collarid;
+    } else {
+        gAoCollarKey = NULL_KEY;
+    }
+}
+aoState(string newstate) {
+    if (gPaired && llGetAttached()) llOwnerSay("<auroraAO>" + newstate + "</auroraAO>");
+}
+integrationCheckOC() {
+    if (gAoEnabledOC) {
+        if (gAoChannelOC != PUBLIC_CHANNEL) {
+            aoListenOC(NULL_KEY, TRUE);
+            llWhisper(gAoChannelOC, "OpenCollar?");
+        }
+    } else {
+        aoListenOC(NULL_KEY, FALSE);
+    }
+}
+integrationCheckLM() {
+    llListenRemove(gAoListenerLM);
+    gAoListenerLM = 0;
+    if (gAoEnabledLM) gAoListenerLM = llListen(AO_CHANNEL_LM, "", NULL_KEY, "");
+}
+aoControl(integer channel, key sender, string message) {
+    if (channel == gAoChannelOC && (gAoCollarKey == NULL_KEY || sender == gAoCollarKey)) {
+        integer zhaoPos;
+        if ((gAoCollarKey == NULL_KEY) && (message == "OpenCollar=Yes")) {
+            aoListenOC(sender, TRUE);           // Pair with the collar
+        } else if (message == "OpenCollar=No") {
+            aoListenOC(NULL_KEY, TRUE);         // Unpair, still listening
+        } else if ((zhaoPos = llSubStringIndex(message, "ZHAO_")) >= 0) {
+            zhaoPos += 5;
+            if (llGetSubString(message, zhaoPos, zhaoPos + 4) == "AOOFF") aoState("off");
+            else if (llGetSubString(message, zhaoPos, zhaoPos + 3) == "AOON") aoState("on");
+            else if (llGetSubString(message, zhaoPos, zhaoPos + 7) == "STANDOFF") aoState("standoff");
+            else if (llGetSubString(message, zhaoPos, zhaoPos + 6) == "STANDON") aoState("standon");
+        }
+    } else if (channel == AO_CHANNEL_LM
+        && (key)llGetSubString(message, 0, 35) == gOwner
+        && llList2Key(llGetObjectDetails(sender, [OBJECT_ROOT]), 0) != gAoCollarKey) {
+        string command = llList2String(llParseStringKeepNulls(llGetSubString(message, 36, -1), ["|"], []), 0);
+        if (command == "booton") aoState("on");
+        else if (command == "bootoff") aoState("off");
+    }
 }
 
 // Keys have a validity test in conditions; LSL's ! operator requires an integer.
@@ -80,6 +144,18 @@ initialize() {
     gListener = llListen(DISCOVERY_CHANNEL, "", gOwner, "auroraHello|" + (string)llGetKey());
     POSE_DIALOG_CHANNEL = -0x40000000 - (integer)("0x" + llGetSubString((string)llGetKey(), 0, 6));
     forgetPoses();
+    // The AO listeners wait for the controller's two switches; ask for them
+    // again so a reinstalled query script catches up.
+    llListenRemove(gAoListenerOC);
+    llListenRemove(gAoListenerLM);
+    gAoListenerOC = 0;
+    gAoListenerLM = 0;
+    gAoEnabledOC = FALSE;
+    gAoEnabledLM = FALSE;
+    gAoCollarKey = NULL_KEY;
+    gAoChannelOC = (integer)("0x" + llGetSubString((string)gOwner, 30, -1));
+    if (gAoChannelOC > 0) gAoChannelOC = -gAoChannelOC;
+    llMessageLinked(LINK_THIS, 0, "ao?", NULL_KEY);
     requestURL();
 }
 query(key request, string kind, string targets) {
@@ -164,6 +240,13 @@ default {
             gPaired = FALSE;
             llListenRemove(gListener);
             forgetPoses();
+            llListenRemove(gAoListenerOC);
+            llListenRemove(gAoListenerLM);
+            gAoListenerOC = 0;
+            gAoListenerLM = 0;
+            gAoEnabledOC = FALSE;
+            gAoEnabledLM = FALSE;
+            gAoCollarKey = NULL_KEY;
             gListener = 0;
             llSetTimerEvent(0.0);
             llReleaseURL(gURL);
@@ -182,6 +265,9 @@ default {
         }
     }
     listen(integer channel, string name, key sender, string message) {
+        // The AO listeners are this script's; the movement controller only
+        // relays their two switches.
+        if (llGetAttached() && gPaired) aoControl(channel, sender, message);
         if (channel == POSE_DIALOG_CHANNEL || channel == STOP_CHANNEL) {
             // The resident's own answer: dialog buttons and local chat come
             // from their avatar's key, which no object can speak as.
@@ -225,6 +311,20 @@ default {
         // The grant may arrive after this probe, but never speak before it.
         gPaired = TRUE;
         announce();
+    }
+    link_message(integer sender, integer num, string str, key id) {
+        list parts = llParseStringKeepNulls(str, ["|"], []);
+        if (llGetListLength(parts) != 3 || llList2String(parts, 0) != "ao") return;
+        integer oc = llList2Integer(parts, 1) != 0;
+        integer lm = llList2Integer(parts, 2) != 0;
+        if (oc != gAoEnabledOC) {
+            gAoEnabledOC = oc;
+            integrationCheckOC();
+        }
+        if (lm != gAoEnabledLM) {
+            gAoEnabledLM = lm;
+            integrationCheckLM();
+        }
     }
     timer() { requestURL(); }
     http_request(key request, string method, string body) {
