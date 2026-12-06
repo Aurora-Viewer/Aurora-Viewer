@@ -2407,15 +2407,35 @@ fn rain_quality() -> i32 {
     return i32(frame.rain_look.z + 0.5);
 }
 
-// How much of the rings a pixel can show: their crests are about 10 cm
-// apart, so a pixel covering more than a few cm of the surface (far, or at a
-// grazing angle) would turn them into sparkle; they fade out instead.
+// How much of the rings a pixel can show: a pixel covering more than a few
+// cm of the surface (far, or at a grazing angle) would turn their crests
+// into sparkle; they fade out instead.
 fn rain_ring_detail(footprint: f32) -> f32 {
     return 1.0 - smoothstep(0.015, 0.045, footprint);
 }
 
-// Ripple rings: one drop per 0.6 m cell, every 0.9 s at a random time and
-// place; the normal tilts across each ring's expanding crest. The cells'
+// The distance (m) between the crests of a drop's rings: `fine` near the
+// camera, wider where the pixels could not show it (10 cm at most, which is
+// what `rain_ring_detail` fades). Only the rings behind a drop's front
+// stretch with it: where the front is and how far the crests have run
+// through the train do not, so the rings do not slide as the camera moves.
+fn rain_ring_spacing(footprint: f32, fine: f32) -> f32 {
+    return clamp(footprint * 5.0, fine, 0.105);
+}
+
+// How sharply a drop's front rises (m): the same for every layer and every
+// spacing, so that the front, which stops this many short of a cell's edge,
+// lands where it would near the camera.
+const RAIN_RING_LEAD: f32 = 0.027;
+
+// Ripple rings: one drop per `cell` (m), every `period` (s) or so at a random
+// time and place. A drop leaves a train of rings, not one: the water it hit
+// bobs a few times and each bob sends out a crest. The train's front runs out
+// to its reach, the rings behind it follow, fewer and weaker for a small drop,
+// and the water they leave behind lies calm. The crests run through the train
+// from its back to its front, as water's own do (their phase is faster than
+// the group), and weaken as their circles grow. The front and what leads it
+// stay within one cell of the drop's: a pixel looks no farther. The cells'
 // lattice is turned to an angle of its own for each layer (`salt`: about
 // 25, 65 and 12 degrees off the world's axes, a square lattice repeating
 // every 90; a salt near an axis brings its rows back) and bent
@@ -2428,7 +2448,9 @@ fn rain_ripple_bend(xy: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(water_fx_noise(xy * 0.35 + vec2<f32>(3.7, 9.1)), water_fx_noise(xy * 0.35 + vec2<f32>(11.3, 1.9))) - 0.5;
 }
 
-fn rain_ripples_layer(world_xy: vec2<f32>, time: f32, cell: f32, period: f32, salt: u32, bend: vec2<f32>) -> vec2<f32> {
+fn rain_ripples_layer(world_xy: vec2<f32>, time: f32, cell: f32, period: f32, salt: u32, bend: vec2<f32>, fine: f32, spacing: f32) -> vec2<f32> {
+    let k = 6.2831853 / spacing;
+    let lead = RAIN_RING_LEAD;
     let angle = 0.43 + f32(salt % 1009u) * 0.0061;
     let ca = cos(angle);
     let sa = sin(angle);
@@ -2440,22 +2462,31 @@ fn rain_ripples_layer(world_xy: vec2<f32>, time: f32, cell: f32, period: f32, sa
             let c = base + vec2<f32>(f32(i), f32(j));
             let cell_seed = u32(i32(c.x) * 73856093) ^ u32(i32(c.y) * 19349663) ^ salt;
             // each cell's drops come at their own pace, and each lands
-            // somewhere new, bigger or smaller, or not at all (a third of
-            // the time): no grid shows
+            // somewhere new, bigger or smaller, or not at all (one time in
+            // seven): no grid shows
             let own = period * (0.7 + 0.6 * rain_rand(cell_seed + 7u));
             let phase = time / own + rain_rand(cell_seed + 2u);
             let age = fract(phase);
             let seed = cell_seed ^ (u32(i32(floor(phase))) * 2654435761u);
-            if (rain_rand(seed + 5u) < 0.33) { continue; }
+            if (rain_rand(seed + 5u) < 0.15) { continue; }
             let offset = vec2<f32>(rain_rand(seed), rain_rand(seed + 1u));
             let size = 0.5 + rain_rand(seed + 3u);
             let centre = (c + offset) * cell;
             let d = xy - centre;
             let dist = length(d);
-            let radius = age * cell * 0.58 * size;
-            let edge = (dist - radius) * 28.0;
-            let ring = exp(-edge * edge) * (1.0 - age) * min(size, 1.0);
-            slope += d / max(dist, 1e-4) * ring * sin((dist - radius) * 60.0);
+            // the front, at most 2.2 leads short of the cell's size
+            let radius = age * (cell - 2.2 * lead) * (0.35 + 0.65 * smoothstep(0.5, 1.4, size));
+            let x = dist - radius;
+            // the train behind the front: three or four rings for a big drop
+            let train = min(radius * 0.45 + lead, spacing * (0.6 + 1.2 * smoothstep(0.6, 1.3, size)));
+            let edge = x / select(train, lead, x > 0.0);
+            let fade = smoothstep(0.0, 0.04, age) * (1.0 - smoothstep(0.5, 1.0, age)) / sqrt(1.0 + radius * 3.0 / cell);
+            // none at the drop's very centre, where the slope's direction
+            // turns all the way round (a glint on one pixel)
+            let ring = exp(-edge * edge) * fade * min(size, 1.0) * smoothstep(0.0, lead, dist);
+            // the crests outrun the front by a quarter, counted in crests
+            // of the `fine` spacing whatever the pixel's spacing
+            slope += d / max(dist, 1e-4) * ring * sin(k * x - 6.2831853 * 0.25 * radius / fine);
         }
     }
     // back from the lattice's turn to the world's axes
@@ -2494,17 +2525,19 @@ fn rain_chop(xy: vec2<f32>, time: f32) -> vec2<f32> {
 // come in), and a downpour churns it (a fine, fast chop), so that its
 // reflections break up instead of staying a mirror. In a downpour the
 // rings give way to the chop: so many drops land that no single ring
-// stands out. `detail`: what the pixels can show of it (`rain_ring_detail`).
-fn rain_water_churn(xy: vec2<f32>, time: f32, heavy: f32, detail: f32) -> vec2<f32> {
+// stands out. `footprint`: how much of the surface a pixel covers (m).
+fn rain_water_churn(xy: vec2<f32>, time: f32, heavy: f32, footprint: f32) -> vec2<f32> {
+    let detail = rain_ring_detail(footprint);
+    if (detail <= 0.0) { return vec2<f32>(0.0); }
     // the layers the Weather quality draws: one at Low, two at Medium
     let quality = rain_quality();
     let bend = rain_ripple_bend(xy);
-    var slope = rain_ripples_layer(xy, time, 0.6, 0.9, 0u, bend);
-    if (quality >= 1 && heavy > 0.25) {
-        slope += rain_ripples_layer(xy + vec2<f32>(0.21, 0.37), time, 0.37, 0.7, 0x165667b1u, bend) * smoothstep(0.25, 0.65, heavy);
+    var slope = rain_ripples_layer(xy, time, 0.6, 1.7, 0u, bend, 0.06, rain_ring_spacing(footprint, 0.06));
+    if (quality >= 1 && heavy > 0.1) {
+        slope += rain_ripples_layer(xy + vec2<f32>(0.21, 0.37), time, 0.37, 1.1, 0x165667b1u, bend, 0.045, rain_ring_spacing(footprint, 0.045)) * smoothstep(0.1, 0.5, heavy);
     }
-    if (quality >= 2 && heavy > 0.55) {
-        slope += rain_ripples_layer(xy + vec2<f32>(0.53, 0.11), time, 0.23, 0.55, 0x85ebca6bu, bend) * smoothstep(0.55, 0.95, heavy);
+    if (quality >= 2 && heavy > 0.4) {
+        slope += rain_ripples_layer(xy + vec2<f32>(0.53, 0.11), time, 0.23, 0.7, 0x85ebca6bu, bend, 0.035, rain_ring_spacing(footprint, 0.035)) * smoothstep(0.4, 0.85, heavy);
     }
     slope *= 1.0 - 0.5 * smoothstep(0.6, 1.0, heavy);
     slope += rain_chop(xy, time) * 0.2 * heavy * heavy;
@@ -3034,7 +3067,7 @@ fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f3
     } else if (puddle > 0.01) {
         let along = max(abs(dot(view, vec3<f32>(0.0, 0.0, 1.0))), 0.05);
         let footprint = dist * 1.15 * frame.screen.w / along;
-        let ripple = rain_water_churn(world.xy, frame.camera_pos.w, raining, rain_ring_detail(footprint)) * puddle * sqrt(raining);
+        let ripple = rain_water_churn(world.xy, frame.camera_pos.w, raining, footprint) * puddle * sqrt(raining);
         let np = normalize(vec3<f32>(ripple * 0.06, 1.0));
         let r = reflect(-view, np);
         let fresnel = 0.02037 + 0.97963 * pow(1.0 - max(dot(np, view), 0.0), 5.0);
@@ -3634,7 +3667,7 @@ fn rain_on_water(world: vec3<f32>, footprint: f32, view_up: f32) -> vec4<f32> {
     let reach = 1.0 - smoothstep(30.0, 45.0, dist);
     var slope = vec2<f32>(0.0);
     if (reach > 0.0) {
-        slope = rain_water_churn(world.xy, frame.camera_pos.w, heavy, rain_ring_detail(footprint)) * (0.35 * sqrt(heavy) * reach * open);
+        slope = rain_water_churn(world.xy, frame.camera_pos.w, heavy, footprint) * (0.35 * sqrt(heavy) * reach * open);
     }
     return vec4<f32>(slope, smoothstep(0.35, 1.0, heavy) * open, rain_splash_mist(heavy, view_up) * open);
 }
