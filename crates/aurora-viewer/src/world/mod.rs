@@ -803,6 +803,11 @@ pub struct World {
     omnifilter_urls: Vec<String>,
     pub anti_spam: anti_spam::Registry,
     pub teleporting: bool,
+    /// Teleports ended by their arrival (LLViewerParcelMgr's teleport
+    /// finished callback), counted for what follows them: the world map
+    /// centres on the agent (LLFloaterWorldMap::onTeleportFinished). A
+    /// teleport begun and ended in the same frame still counts.
+    pub teleports_finished: u64,
     /// A teleport began or moved on since the app last asked
     /// (`teleport_moved`, `take_teleport_began`).
     teleport_began: bool,
@@ -1348,6 +1353,7 @@ impl World {
             demo_outfit_region: false,
             avatar_lib,
             teleporting: false,
+            teleports_finished: 0,
             teleport_began: false,
             tp_show_progress: false,
             tp_progress: 0.0,
@@ -3915,6 +3921,7 @@ impl World {
                 // (LLViewerParcelMgr's teleport finished callback)
                 if self.teleporting {
                     self.teleport_access_ended(true);
+                    self.teleports_finished += 1;
                 }
                 if self.teleporting || !self.arrived_once {
                     let at = std::time::SystemTime::now()
@@ -5356,15 +5363,38 @@ impl World {
                 self.inventory.apply_snapshots(c, true);
                 None
             }
-            NetEvent::InventoryTreeFetched { request, result } => {
+            NetEvent::InventoryTreeFetched {
+                request,
+                mut result,
+                read_scope,
+            } => {
+                use aurora_net::inventory::ais::FetchFailure;
+                if let Err(error) = &mut result
+                    && error.kind == FetchFailure::TooBig
+                    && read_scope.is_some_and(|scope| scope.strong_count() == 0)
+                {
+                    error.kind = FetchFailure::SupersededCapability;
+                }
                 if self.inventory_background.on_reply(&mut self.inventory, request, result) {
                     self.announce_inventory_limit();
                 }
                 None
             }
-            NetEvent::InventoryFetchFailed { folders, too_big, status } => {
+            NetEvent::InventoryFetchFailed {
+                folders,
+                too_big,
+                status,
+                read_scope,
+            } => {
                 self.inventory.failed(&folders);
-                if too_big {
+                if too_big && read_scope.is_some_and(|scope| scope.strong_count() == 0) {
+                    // The old capability's 403 tells us nothing about the size
+                    // of this folder. Read it with the agent's current capability.
+                    log::debug!(target: "inventory_region_handoff", "inventory folder refusal from a superseded capability: {} folders", folders.len());
+                    for id in folders {
+                        self.inventory.retry(id);
+                    }
+                } else if too_big {
                     // A folder the server refuses even alone: record it and
                     // stop asking for it (search and refresh skip it too).
                     self.inventory_background.note_too_big(&mut self.inventory, &folders, status);
@@ -5608,15 +5638,24 @@ impl World {
         }
     }
 
+    /// An object and everything under it. A walk with a stack, bounded by
+    /// the store's size: the store refuses parent loops
+    /// (`ObjectStore::break_parent_loop`), and this never recurses on data a
+    /// simulator sent.
     fn mark_tree_material_dirty(&mut self, idx: usize) {
-        let Some(o) = self.objects.get_mut(idx) else {
-            return;
-        };
-        o.material_dirty = true;
-        let key = o.key;
-        let kids: Vec<usize> = self.objects.children_of(&key).to_vec();
-        for k in kids {
-            self.mark_tree_material_dirty(k);
+        let mut stack = vec![idx];
+        let mut budget = self.objects.len();
+        while let Some(i) = stack.pop() {
+            let Some(o) = self.objects.get_mut(i) else {
+                continue;
+            };
+            o.material_dirty = true;
+            let key = o.key;
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
+            stack.extend_from_slice(self.objects.children_of(&key));
         }
     }
 
@@ -7528,10 +7567,17 @@ impl World {
         let now = Instant::now();
         let mut seated = Vec::new();
         let mut stack = vec![root];
+        // (bounded by the store's size: it refuses parent loops,
+        // `ObjectStore::break_parent_loop`, and this must end whatever came)
+        let mut budget = self.objects.len();
         while let Some(i) = stack.pop() {
             let Some(o) = self.objects.get(i) else {
                 continue;
             };
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
             for &k in self.objects.children_of(&o.key) {
                 if self.objects.get(k).is_some_and(|c| c.is_avatar()) {
                     seated.push(k);
@@ -8189,6 +8235,7 @@ mod motion_tests {
         }
         // a local teleport and its arrival handled before the next frame
         world.teleporting = false;
+        let finished = world.teleports_finished;
         world.apply(NetEvent::TeleportLocal { flying: false });
         world.apply(NetEvent::AgentMovementComplete {
             handle,
@@ -8197,6 +8244,14 @@ mod motion_tests {
         });
         assert!(!world.teleporting, "arrived");
         assert!(world.take_teleport_began(), "start and arrival in one frame");
+        assert_eq!(world.teleports_finished, finished + 1, "the arrival ends one teleport");
+        // an arrival with no teleport (a border crossing) ends none
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: me.position + Vec3::new(12.0, 6.0, 0.0),
+            look_at: Vec3::X,
+        });
+        assert_eq!(world.teleports_finished, finished + 1, "no teleport, nothing finished");
     }
 
     /// Frozen through a teleport, the new region's report of our avatar
@@ -11354,6 +11409,7 @@ mod motion_tests {
             folders: vec![cof],
             too_big: false,
             status: None,
+            read_scope: None,
         });
         assert_eq!(world.inventory.queue, vec![(cof, false)]);
         world.inventory.queue.clear();
@@ -11362,6 +11418,7 @@ mod motion_tests {
             folders: vec![cof],
             too_big: false,
             status: None,
+            read_scope: None,
         });
         assert!(world.inventory.queue.is_empty());
         assert_eq!(world.inventory.folders[&cof].state, FetchState::Failed);
@@ -11375,6 +11432,48 @@ mod motion_tests {
         world.apply(NetEvent::Capabilities { handle: there, caps });
         assert_eq!(world.inventory.queue, vec![(cof, false)]);
         assert_eq!(world.inventory.folders[&cof].state, FetchState::Fetching);
+    }
+
+    #[test]
+    fn late_crossing_403_is_retried_but_a_current_403_stops_folder_reads() {
+        use inventory::{FetchState, Folder};
+        let (mut world, here) = teleport_fixture();
+        let folder = Uuid::from_u128(46);
+        world.inventory.folders.insert(
+            folder,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Unknown,
+                library: false,
+            },
+        );
+        world.inventory.request(folder);
+        world.inventory.queue.clear();
+        let old = std::sync::Arc::new(());
+        let old_ref = std::sync::Arc::downgrade(&old);
+        world.apply(NetEvent::MainRegionChanged { handle: west_of(here) });
+        drop(old);
+        let refusal = |scope| NetEvent::InventoryFetchFailed {
+            folders: vec![folder],
+            too_big: true,
+            status: Some(403),
+            read_scope: Some(scope),
+        };
+        world.apply(refusal(old_ref));
+        assert!(!world.inventory.too_big.contains(&folder));
+        assert_eq!(world.inventory.queue, [(folder, false)]);
+        world.inventory.queue.clear();
+
+        let current = std::sync::Arc::new(());
+        world.apply(refusal(std::sync::Arc::downgrade(&current)));
+        assert!(world.inventory.too_big.contains(&folder));
+        world.inventory.retry_failed();
+        assert!(world.inventory.queue.is_empty());
     }
 
     #[test]

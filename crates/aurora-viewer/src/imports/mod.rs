@@ -145,6 +145,10 @@ pub struct Preferences {
     /// The toolbar's quick import sends free images at 2048 × 2048 without
     /// asking the size (human request, 2026-11-25; off by default).
     pub quick_free_full_size: bool,
+    /// "Import textures" opens the image preview (`quick::Ask::Preview`)
+    /// before every upload, free ones too (human request, 2026-12-03; off by
+    /// default, the maintainers' choice: off, free images go up at once).
+    pub quick_preview: bool,
     pub use_default_folders: bool,
     pub include_source_folder: bool,
     pub batch_folder: Uuid,
@@ -183,6 +187,7 @@ impl Default for Preferences {
             permissions_by_type: Default::default(),
             show_payment: true,
             quick_free_full_size: false,
+            quick_preview: false,
             use_default_folders: true,
             include_source_folder: true,
             batch_folder: Uuid::nil(),
@@ -885,10 +890,12 @@ impl Imports {
         }
         actions::system(&world.inventory, kind.asset_type()).unwrap_or(world.inventory.root)
     }
-    /// The demo server's upload prices. `texture-free` plays an account whose
-    /// benefits make every upload free (L$0).
+    /// The demo server's upload prices. `texture-free` and the quick imports'
+    /// `quick-texture…-free` play an account whose benefits make every upload
+    /// free (L$0).
     pub fn demo_prices(&self) -> Prices {
-        let (price, large) = if self.demo_mode == "texture-free" { (0, 0) } else { (10, 40) };
+        let free = self.demo_mode == "texture-free" || (self.demo_mode.starts_with("quick-texture") && self.demo_mode.ends_with("-free"));
+        let (price, large) = if free { (0, 0) } else { (10, 40) };
         Prices {
             texture: Some(price),
             large_texture: Some(large),

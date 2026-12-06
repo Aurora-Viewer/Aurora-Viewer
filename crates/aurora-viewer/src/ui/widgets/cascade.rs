@@ -259,6 +259,18 @@ pub(super) fn forget(ctx: &Context, id: Id) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Windows>(registry_id()).0.retain(|w| w.id != id));
 }
 
+/// A window's own reset (its title bar's button): it leaves the registry,
+/// and a group that remembers where its first window stood forgets it, or
+/// the window would open again at the very rect it was reset from (the
+/// script and notecard editors' button did nothing: `shown` saves the
+/// first window's rect at every frame).
+pub(super) fn forget_reset(ctx: &Context, id: Id, group: Group) {
+    forget(ctx, id);
+    if group.saves_rect() {
+        ctx.data_mut(|data| data.remove::<Rect>(group.saved_id()));
+    }
+}
+
 /// "Reset window positions and sizes": the groups that remember where
 /// their first window stood (`Group::saves_rect`) forget it.
 pub(super) fn forget_saved(ctx: &Context) {
