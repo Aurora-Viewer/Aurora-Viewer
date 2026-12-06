@@ -5265,7 +5265,8 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// GI's à-trous filter stays under RR unless forced: its half-size rays,
 /// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
 /// flaring at each camera turn (on the grid: gone with GI off, not with
-/// the lights off). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
+/// the lights off). The pooling of its sky pass's shares goes with it
+/// (`Denoise::shares`). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
 /// reflections' stays too: RR is given no specular hit distance and no
 /// reflection motion (dlss.rs), so the camera's matrices alone would have
 /// to carry a moving reflection. The lights' stays too: their passes
@@ -5363,9 +5364,16 @@ impl Denoise {
     /// (rt_denoise.wgsl `cs_atrous_shares`, for rt_gi.wgsl's sky pass). No
     /// variance pass: the caller's own pass marks the tiles (`tiles`, made
     /// by `prepare`), and the image it wrote is the first of the two
-    /// `encode` is given.
+    /// `encode` is given. Under Ray Reconstruction it runs when GI's own
+    /// filter does (`set_raw`): a share is the mean of a pixel's few rays,
+    /// and handed on unpooled it showed as grain and blotches on skin while
+    /// the view moved (on the grid, 2026-12-05: clean again with
+    /// `AURORA_RT_RAW=0`, the same build and place).
     fn shares(device: &wgpu::Device, label: &'static str) -> Self {
-        Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+        Denoise {
+            kept_under_rr: Some(&KEEP_GI),
+            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+        }
     }
 
     fn with(
@@ -7355,6 +7363,7 @@ mod tests {
     #[test]
     fn ray_reconstruction_keeps_every_traced_passs_own_filter() {
         let rr = RawChoice::new(true, None, false);
+        // (GI's keep is its sky pass's shares' pooling's too, `Denoise::shares`)
         for (pass, keep) in [("gi", rr.keep_gi), ("reflections", rr.keep_reflections), ("lights", rr.keep_lights)] {
             assert!(!rr.skips(keep), "{pass} filter skipped under RR");
         }
@@ -9591,6 +9600,8 @@ mod tests {
             .map(|t| u32::from(t % tiles_wide < 14 || t / tiles_wide < 8))
             .collect();
         let mut shares = Denoise::shares(&device, "test shares");
+        // kept under Ray Reconstruction as GI's own filter is
+        assert!(shares.kept_under_rr.is_some_and(|keep| std::ptr::eq(keep, &KEEP_GI)));
         let mut encoder = device.create_command_encoder(&Default::default());
         shares.prepare(&device, &queue, &mut encoder, (w, h), false, None, Round::Live);
         queue.write_buffer(shares.tiles.as_ref().expect("tiles"), 0, bytemuck::cast_slice(&marks));
