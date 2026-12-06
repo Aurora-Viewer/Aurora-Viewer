@@ -414,6 +414,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 conversation_rows(cx);
             });
             link_previews(cx);
+            #[cfg(feature = "chat-translation")]
             chat_translation(cx);
             gifs(cx);
         }
@@ -844,12 +845,13 @@ fn videos(cx: &mut Cx) {
     });
 }
 
+#[cfg(feature = "chat-translation")]
 fn chat_translation(cx: &mut Cx) {
     use crate::ui::widgets;
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-chat-translation"), |cx| {
-        cx.note(tr!("ui-options-chat-translation-privacy"));
+        cx.note(tr!("ui-options-chat-translation-cloud-disclosure"));
         cx.toggle(tr!("ui-options-chat-translation-on"), "", &field!(chat_translation.enabled));
         cx.toggle(
             tr!("ui-options-chat-translation-auto"),

@@ -355,6 +355,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "spelling" => row(Page::Chat, 6, tr!("ui-options-spelling-on")),
         "auto-replace" => row(Page::Chat, 6, tr!("ui-options-auto-replace-on")),
         "gifs" => row(Page::Chat, 0, tr!("ui-options-gifs-show")),
+        #[cfg(feature = "chat-translation")]
         "translation" => row(Page::Chat, 0, tr!("ui-options-chat-translation-on")),
         // the conversation options (AURORA_DEMO_CONV_OPTIONS)
         "conversation-options" => row(Page::Chat, 0, tr!("ui-options-im-tab-order")),
@@ -815,6 +816,7 @@ impl OptionsUi {
         ));
     }
 
+    #[cfg(feature = "chat-translation")]
     pub fn open_chat_translation(&mut self) {
         self.open(Page::Chat, 0);
         self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-chat-translation-on")));

@@ -12090,6 +12090,7 @@ impl App {
         // ---- network events (time-boxed)
         let t_ev = Instant::now();
         self.world.events_this_frame = 0;
+        #[cfg(feature = "chat-translation")]
         self.world
             .chat_translation
             .configure((!self.demo).then_some(&self.settings.chat_translation), self.net.runtime());
@@ -12193,6 +12194,7 @@ impl App {
             self.world.notify_deliveries(&deliveries);
         }
         self.world.poll_transcripts();
+        #[cfg(feature = "chat-translation")]
         self.world.chat_translation.poll();
         self.poll_chat_import();
         self.poll_legacy_lists();
@@ -21811,9 +21813,12 @@ impl App {
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise
                 self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
-                self.chat_ui.translation.update(&self.settings.chat_translation);
-                if self.demo && std::env::var_os("AURORA_DEMO_CHAT_TRANSLATION").is_some() {
-                    self.chat_ui.translation.offline_demo();
+                #[cfg(feature = "chat-translation")]
+                {
+                    self.chat_ui.translation.update(&self.settings.chat_translation);
+                    if self.demo && std::env::var_os("AURORA_DEMO_CHAT_TRANSLATION").is_some() {
+                        self.chat_ui.translation.offline_demo();
+                    }
                 }
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
                 let volume = self.media_volume();
@@ -25380,6 +25385,7 @@ impl ApplicationHandler for App {
             if crate::demo::parcel_env::mode().is_some() {
                 crate::demo::parcel_visibility::install(&mut self.world, &mut self.settings, "off");
             }
+            #[cfg(feature = "chat-translation")]
             if let Ok(mode) = std::env::var("AURORA_DEMO_CHAT_TRANSLATION") {
                 let private = mode == "private";
                 let original = crate::chat_translation::DEMO_ORIGINAL;

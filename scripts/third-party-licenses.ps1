@@ -35,7 +35,8 @@ $tmp = [IO.Path]::GetTempFileName()
 try {
     Push-Location $repo
     try {
-        & cargo about generate --fail -c $config $template -o $tmp
+        # Include the notices for the separately enabled prototype as well.
+        & cargo about generate --locked --fail --features aurora-viewer/chat-translation -c $config $template -o $tmp
         if ($LASTEXITCODE -ne 0) { throw "cargo about failed ($LASTEXITCODE)" }
     } finally {
         Pop-Location
@@ -43,13 +44,16 @@ try {
     # LF line endings, no trailing blank lines, UTF-8 without BOM.
     $utf8 = New-Object Text.UTF8Encoding $false
     $text = [IO.File]::ReadAllText($tmp, $utf8) -replace "`r`n", "`n"
+    $text = $text -replace '(?m)[ \t]+$', ''
     $text = $text.TrimEnd() + "`n"
 
     # cargo-about splits a licence file into the licences it recognises and
-    # drops the rest. These crates' files carry more (the notices of the
-    # projects they come from), so they are added whole.
+    # drops the rest. Keep these crates' upstream notices whole. Whatlang's
+    # crates.io archive omits its LICENSE; the pinned copy is from the
+    # revision recorded in the archive's .cargo_vcs_info.json.
     $whole = @(
         @{ Crate = 'aws-lc-sys'; File = 'LICENSE' }
+        @{ Crate = 'whatlang'; File = 'LICENSE'; PinnedNotice = 'whatlang-0.18.0.MIT.txt'; Version = '0.18.0' }
     )
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
     $registry = Join-Path $cargoHome 'registry\src'
@@ -58,10 +62,15 @@ try {
         $m = [regex]::Match($text, '(?m)^\| ' + [regex]::Escape($w.Crate) + ' (\S+) \|')
         if (-not $m.Success) { throw "$($w.Crate) is no longer in the list: update the script" }
         $version = $m.Groups[1].Value
-        $file = Get-ChildItem $registry -Directory |
-            ForEach-Object { Join-Path $_.FullName "$($w.Crate)-$version\$($w.File)" } |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $file) { throw "$($w.Crate) $version not found under $registry (cargo fetch)" }
+        if ($w.PinnedNotice) {
+            if ($w.Version -ne $version) { throw "Update the upstream notice for $($w.Crate) $version" }
+            $file = Join-Path (Split-Path -Parent $config) $w.PinnedNotice
+        } else {
+            $file = Get-ChildItem $registry -Directory |
+                ForEach-Object { Join-Path $_.FullName "$($w.Crate)-$version\$($w.File)" } |
+                Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $file) { throw "$($w.Crate) $version not found under $registry (cargo fetch)" }
+        }
         $body = ([IO.File]::ReadAllText($file, $utf8) -replace "`r`n", "`n").TrimEnd()
         $text += "`n### $($w.Crate) $version, $($w.File)`n`n" + '````text' + "`n$body`n" + '````' + "`n"
     }

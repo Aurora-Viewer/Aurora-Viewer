@@ -675,6 +675,7 @@ pub struct World {
     /// [`REKEYS_KEPT`]; a logout drops them with the rest (`reset`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
     pub chat: VecDeque<ChatLine>,
+    #[cfg(feature = "chat-translation")]
     pub chat_translation: crate::chat_translation::Nearby,
     /// The origin of each object's chat line (its object and the line's
     /// time), as the Legacy Viewer links each line to its own `objectim`
@@ -1297,6 +1298,7 @@ impl World {
             gltf_overrides: HashMap::new(),
             rekeyed: Vec::new(),
             chat: VecDeque::new(),
+            #[cfg(feature = "chat-translation")]
             chat_translation: Default::default(),
             chat_objects: HashMap::new(),
             bubble_chat: Default::default(),
@@ -2845,10 +2847,12 @@ impl World {
         self.chat_unread += 1;
     }
 
+    #[cfg(feature = "chat-translation")]
     pub fn can_translate_conversation(&self, conversation: Option<Uuid>) -> bool {
         conversation.is_none_or(|id| self.private_peer(id).is_some() && !self.calls.conferences.contains_key(&id))
     }
 
+    #[cfg(feature = "chat-translation")]
     pub fn translation_text<'a>(&self, conversation: Option<Uuid>, line: &'a ChatLine) -> Option<&'a str> {
         if line.origin != Origin::Live || line.blocked || line.source.is_nil() || line.source == self.agent_id {
             return None;
@@ -2861,6 +2865,7 @@ impl World {
         crate::chat_translation::eligible_body(&line.text)
     }
 
+    #[cfg(feature = "chat-translation")]
     pub fn translate_chat_line(&mut self, conversation: Option<Uuid>, token: u64, seq: u64, demo: bool) {
         let (lines, clock) = match conversation {
             None => (&self.chat, self.chat_clock),
@@ -5925,7 +5930,6 @@ impl World {
             && c.region
                 .and_then(|h| self.region_offset(h))
                 .is_some_and(|offset| radar::beyond_say_range(c.position, offset, self.agent.position, radar::chat_ranges().say));
-        let translate = !c.source_id.is_nil() && matches!(kind, ChatKind::Local(ChatType::Whisper | ChatType::Normal | ChatType::Shout));
         self.push_chat(ChatLine {
             time,
             from,
@@ -5938,9 +5942,10 @@ impl World {
             speaker,
             private_history: false,
         });
-        if translate
-            && self.chat_translation.automatic_nearby()
+        #[cfg(feature = "chat-translation")]
+        if self.chat_translation.automatic_nearby()
             && let Some(line) = self.chat.back()
+            && self.translation_text(None, line).is_some()
         {
             let seq = self.chat_clock.first + self.chat.len() as u64 - 1;
             self.chat_translation.offer(self.chat_clock.token, seq, &line.text, false);

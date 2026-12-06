@@ -391,9 +391,13 @@ pub struct AttachChoice {
 
 #[derive(Debug, Clone)]
 pub enum CtxAction {
+    #[cfg(feature = "chat-translation")]
     OpenChatTranslation,
+    #[cfg(feature = "chat-translation")]
     EnableChatTranslation(bool),
+    #[cfg(feature = "chat-translation")]
     AutoTranslateNearby(bool),
+    #[cfg(feature = "chat-translation")]
     TranslateChatLine {
         conversation: Option<Uuid>,
         token: u64,

@@ -216,6 +216,7 @@ pub(super) fn show(
                             gif_btn = Some(b.rect);
                             super::gif_picker::button(&b, p, st);
                         }
+                        #[cfg(feature = "chat-translation")]
                         if world.can_translate_conversation(st.selected) {
                             let button = box_button(
                                 ui,
@@ -481,7 +482,7 @@ fn box_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, active: boo
         ui.painter(),
         icon,
         egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(19.0)),
-        if icon == "language" {
+        if cfg!(feature = "chat-translation") && icon == "language" {
             p.indigo_light
         } else if active || resp.hovered() {
             p.ink
