@@ -1369,23 +1369,45 @@ fn foot(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, actions: &mut W
 
 /// The weather's quality, greyed with the main switch.
 fn quality(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
-    ui.add_enabled_ui(w.enabled, |ui| {
+    let mut i = match w.quality {
+        WeatherQuality::Low => 0,
+        WeatherQuality::Medium => 1,
+        WeatherQuality::High => 2,
+    };
+    if quality_row(
+        ui,
+        p,
+        w.enabled,
+        aurora_i18n::tr!("ui-weather-quality-tip"),
+        &mut i,
+        &quality_options(),
+    ) {
+        w.quality = match i {
+            0 => WeatherQuality::Low,
+            1 => WeatherQuality::Medium,
+            _ => WeatherQuality::High,
+        };
+    }
+}
+
+/// A page's quality in its foot (the weather's, and enhanced water's on the
+/// Sea page: environment/sea.rs `foot`): its glyph, its label with `tip`,
+/// and the choices, greyed unless `enabled`. Whether `selected` changed.
+pub(crate) fn quality_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    enabled: bool,
+    tip: &str,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
         widgets::glyph(ui, "adjustments-horizontal-filled", p.muted, 15.0);
         ui.label(RichText::new(aurora_i18n::tr!("ui-weather-quality")).size(LABEL_SIZE).color(p.ink))
-            .on_hover_text(aurora_i18n::tr!("ui-weather-quality-tip"));
-        let mut i = match w.quality {
-            WeatherQuality::Low => 0,
-            WeatherQuality::Medium => 1,
-            WeatherQuality::High => 2,
-        };
-        if widgets::segmented(ui, p, &mut i, &quality_options()) {
-            w.quality = match i {
-                0 => WeatherQuality::Low,
-                1 => WeatherQuality::Medium,
-                _ => WeatherQuality::High,
-            };
-        }
-    });
+            .on_hover_text(tip);
+        widgets::segmented(ui, p, selected, options)
+    })
+    .inner
 }
 
 /// The clean-up and, in snow, the snow fill, right to left.

@@ -300,11 +300,17 @@ impl EnvironmentUi {
             if tab == 1 {
                 // the sea: the user's whoever sets the weather (scrolling in
                 // the window's steady size), as the weather's cards, with the
-                // sea drawn now
-                egui::ScrollArea::vertical()
-                    .id_salt("aurora_weather_sea")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| sea::body(ui, p, sea, water, &mut self.sea_name, sea_now));
+                // sea drawn now, and enhanced water's quality in a foot as
+                // the weather's (its own scope: the foot's height is kept
+                // apart from the Weather page's)
+                ui.push_id("aurora_weather_sea_page", |ui| {
+                    let (mut list, footer) = widgets::above_footer(ui);
+                    egui::ScrollArea::vertical()
+                        .id_salt("aurora_weather_sea")
+                        .auto_shrink([false, false])
+                        .show(&mut list, |ui| sea::body(ui, p, sea, water, &mut self.sea_name, sea_now));
+                    footer.show(ui, |ui| sea::foot(ui, p, water));
+                });
                 return None;
             }
             Some(super::weather_window::body(ui, p, weather))

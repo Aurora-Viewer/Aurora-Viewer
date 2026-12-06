@@ -97,6 +97,25 @@ pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, water: &
 
 /// "Enhanced water": Aurora's water on or off, the switch Preferences ›
 /// Graphics has too, so that the sea set here can be turned on from here.
+/// The page's foot, under its cards as the Weather page's: enhanced water's
+/// quality (Preferences › Graphics' Effects quality, the same setting),
+/// greyed while enhanced water is off.
+pub(super) fn foot(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
+    ui.horizontal(|ui| {
+        let options = [
+            (aurora_i18n::tr!("ui-options-low"), true),
+            (aurora_i18n::tr!("water-effects-medium"), true),
+            (aurora_i18n::tr!("ui-options-high"), true),
+            (aurora_i18n::tr!("ui-options-ultra"), true),
+        ];
+        let mut i = usize::from(water.quality.min(3));
+        let tip = aurora_i18n::tr!("water-effects-quality-detail-help");
+        if card::quality_row(ui, p, water.enabled, tip, &mut i, &options) {
+            water.quality = i as u8;
+        }
+    });
+}
+
 fn water_card(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
     let mut on = water.enabled;
     let head = card::Head {
