@@ -519,31 +519,6 @@ fn gloss_capped(c: vec3<f32>) -> vec3<f32> {
     return bounded * min(1.0, GLOSS_SAMPLE_MAX / max(luma(bounded), 1e-6));
 }
 
-// A facet's normal of a surface of GGX roughness `alpha` (the roughness
-// squared) facing `n`, drawn by the numbers `u` among those the eye sees
-// along `v`, each as likely as it shows (Heitz 2018, "Sampling the GGX
-// Distribution of Visible Normals"): the mirror rays about such facets are
-// spread as the surface spreads the light.
-fn ggx_facet(n: vec3<f32>, v: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
-    let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.z) < 0.999);
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    // the eye in the surface's frame, the surface stretched to a roughness of 1
-    let vh = normalize(vec3<f32>(alpha * dot(v, t), alpha * dot(v, b), max(dot(v, n), 1e-4)));
-    let lensq = vh.x * vh.x + vh.y * vh.y;
-    let t1 = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(max(lensq, 1e-12)), lensq > 1e-8);
-    let t2 = cross(vh, t1);
-    // a point of the disc the eye sees the half sphere as
-    let r = sqrt(u.x);
-    let phi = 2.0 * PI * u.y;
-    let p1 = r * cos(phi);
-    let s = 0.5 * (1.0 + vh.z);
-    let p2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * r * sin(phi);
-    let nh = p1 * t1 + p2 * t2 + sqrt(max(1.0 - p1 * p1 - p2 * p2, 0.0)) * vh;
-    let h = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
-    return normalize(t * h.x + b * h.y + n * h.z);
-}
-
 // A surface's glossy reflection of last frame: rgb, the frames it averages
 // (0 without any), the second moment of its luminance and its cover.
 struct GlossKept {

@@ -35,6 +35,24 @@
 // of the other light's penumbra across it. Beside the pair,
 // `cs_atrous_pair` filters the share by colour (rt_lights.wgsl's tint) with
 // the share's weights, where `params.mode.x` says there is one.
+//
+// `cs_atrous_shares` is another filter, with such passes (one more,
+// rt_shadows.rs `SHARE_PASSES`) and the same stops at another surface: the
+// two shares rt_gi.wgsl's sky pass gives each
+// traced pixel (`gi_sky_pixel`: r what it sees of the sky, g what its
+// reflection sees of the place), each the mean of rays that passed or did
+// not, with their number beside (b, a). No variance is measured: such a
+// mean says its own (`share_lack`), and the sky pass marks the tiles
+// itself. A history cannot be long enough where one ray in a hundred
+// passes (the floor under a parked car: each pixel's mean is nothing, or a
+// bright dot). Each pass pools the rays of the surface around into the
+// pixels that lack some, ray for ray: a pixel weighs as the rays it holds,
+// one the view just uncovered as its one or two, and takes its surface's
+// share at once. The pooled share goes on with the rays it now stands for,
+// and a pixel that has enough stops there: a wall's foot keeps the detail
+// its rays resolve, the floor under the car is pooled through every pass.
+// A neighbour whose share is too far from the pixel's to be the same
+// share's chance is left out (`alike`), so a shadow's edge stays.
 
 struct Params {
     // width, height of the image, z: this pass's step (pixels), w: the
@@ -42,7 +60,9 @@ struct Params {
     size: vec4<f32>,
     // x: 1 when the pair has a tint beside (`input_tint`); y: over 0 when
     // `cs_atrous`'s image is kept as the next frame's history, a number
-    // that changes with the frame (`dithered`); z: 1 when `output` holds
+    // that changes with the frame (`dithered`), and for `cs_atrous_shares`
+    // the part of the rays its weights count that this pass brings
+    // (rt_shadows.rs `pooled_rays_brought`); z: 1 when `output` holds
     // the tiles with no noise already, w: 1 when `output_tint` does
     mode: vec4<f32>,
 };
@@ -51,7 +71,9 @@ struct Params {
 @group(0) @binding(1) var input: texture_2d<f32>;
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
-// one per 8×8 tile, row by row: 1 when a pixel of it has variance
+// one per 8×8 tile, row by row: 1 when a pixel of it has variance (for
+// `cs_atrous_shares`: when its shares have rays to pool, rt_gi.wgsl
+// `sky_tiles`)
 @group(0) @binding(4) var<storage, read_write> tiles: array<u32>;
 // `cs_atrous_pair` alone: rgb the share by colour, read and written only
 // with `params.mode.x`
@@ -495,4 +517,97 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
         vec4<f32>(select(c.rg, sum / safe, filtered), select(c.ba, variance / (safe * safe), filtered)),
         vec4<f32>(select(t.rgb, tint / safe.x, filtered.x), t.a),
     );
+}
+
+// rt_gi.wgsl's, which say why: both shaders hold the same (rt_shadows.rs
+// `the_shares_lack_the_same_rays_in_both_shaders`).
+const SHARE_SURE: f32 = 0.015;
+const SHARE_LEAST: f32 = 0.002;
+fn share_lack(m: vec2<f32>, n: vec2<f32>) -> vec2<f32> {
+    let likely = (m * n + vec2<f32>(0.5)) / (n + vec2<f32>(1.0));
+    let allowed = SHARE_SURE * (likely + vec2<f32>(SHARE_LEAST));
+    let wanted = likely * (vec2<f32>(1.0) - likely) / (allowed * allowed);
+    return clamp(wanted / max(n, vec2<f32>(1e-3)) - vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(1.0)) * step(vec2<f32>(0.5), n);
+}
+
+// How many standard deviations apart two shares may be and still be pooled
+// (`alike`), and the most rays a pooled share is counted for (a 16-bit
+// float holds 65,504).
+const SHARE_APART: f32 = 1.5;
+const SHARE_RAYS: f32 = 40000.0;
+
+// How alike two shares are, each the means (`rg`) of its rays (`ba`): 1
+// where the chance of one same share explains how far apart the means are,
+// towards 0 past `SHARE_APART` standard deviations of it. That share is
+// taken from both's rays together, as likely as they leave it
+// (`share_lack`). A ray's worth of each mean is no difference: the one ray
+// of a pixel just uncovered, passed or not, says nothing of where it is.
+fn alike(a: vec4<f32>, b: vec4<f32>) -> vec2<f32> {
+    let likely = (a.rg * a.ba + b.rg * b.ba + vec2<f32>(0.5)) / (a.ba + b.ba + vec2<f32>(1.0));
+    let each = vec2<f32>(1.0) / max(a.ba, vec2<f32>(1e-3)) + vec2<f32>(1.0) / max(b.ba, vec2<f32>(1e-3));
+    let apart = max(abs(a.rg - b.rg) - each, vec2<f32>(0.0));
+    let variance = likely * (vec2<f32>(1.0) - likely) * each;
+    return exp(-apart * apart / (2.0 * SHARE_APART * SHARE_APART * variance));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_atrous_shares(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) tile: vec3<u32>) {
+    let p = vec2<i32>(id.xy);
+    if (!inside(p)) {
+        return;
+    }
+    if (calm(vec2<i32>(tile.xy))) {
+        if (params.mode.z < 0.5) {
+            textureStore(output, p, textureLoad(input, p, 0));
+        }
+        return;
+    }
+    let c = textureLoad(input, p, 0);
+    let g = textureLoad(guide, p, 0);
+    let lack = share_lack(c.rg, c.ba);
+    // enough rays of its own (the open ground, a share the probes gave):
+    // nothing to pool, which is most of the image
+    if (g.z <= 0.0 || all(lack <= vec2<f32>(0.0))) {
+        textureStore(output, p, c);
+        return;
+    }
+    let step = i32(params.size.z);
+    let n = unpack_normal(g.xy);
+    let slope = depth_slope(p, g.z);
+    // the rays that passed, the rays, and the rays by their weights squared
+    // (the pixel's own weigh 1)
+    var passed = c.rg * c.ba;
+    var rays = c.ba;
+    var squared = c.ba;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let q = p + vec2<i32>(x, y) * step;
+            if ((x == 0 && y == 0) || !inside(q)) {
+                continue;
+            }
+            let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
+            let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
+            let near = k * geometry_weight(n, g.z, slope, textureLoad(guide, q, 0), pixels);
+            if (near <= 0.0) {
+                continue;
+            }
+            let cq = textureLoad(input, q, 0);
+            let w = lack * near * alike(c, cq);
+            passed += cq.rg * cq.ba * w;
+            rays += cq.ba * w;
+            squared += cq.ba * w * w;
+        }
+    }
+    // The rays the pooled share stands for, by its deviation: the weighted
+    // rays' sum squared over the sum of the weights squared, were the
+    // pixels' rays all their own. From the second pass on they are not:
+    // pixels a step apart hold some of the same rays already, and the pass
+    // brings `params.mode.y` of what the weights count.
+    let pooled = rays * rays / max(squared, vec2<f32>(1e-6));
+    let counted = min(c.ba + (pooled - c.ba) * params.mode.y, vec2<f32>(SHARE_RAYS));
+    let filtered = lack > vec2<f32>(0.0);
+    textureStore(output, p, vec4<f32>(
+        select(c.rg, passed / max(rays, vec2<f32>(1e-6)), filtered),
+        select(c.ba, counted, filtered),
+    ));
 }
