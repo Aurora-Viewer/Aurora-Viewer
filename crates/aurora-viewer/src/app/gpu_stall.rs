@@ -182,7 +182,7 @@ impl App {
                     crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref(), renderer.info.software.is_some());
                 }
                 if box_due {
-                    let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.is_some());
+                    let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.as_ref());
                     stall.notice = show(title, body, true);
                 }
             }
@@ -230,18 +230,24 @@ impl App {
 
 /// The box's title and text. On a software renderer (#3740) no graphics
 /// card hangs: the processor draws every image, and a busy scene takes it
-/// seconds, so the box says that rather than asking for a new driver.
-pub(super) fn text(seconds: u64, software: bool) -> (String, String) {
-    if software {
-        return (
+/// seconds, so the box says that rather than asking for a new driver. One
+/// asked for shows no login card: the box says how to undo the choice.
+pub(super) fn text(seconds: u64, software: Option<&aurora_render::adapter_choice::Software>) -> (String, String) {
+    let seconds = seconds.to_string();
+    match software {
+        Some(aurora_render::adapter_choice::Software::Chosen) => (
             aurora_i18n::tr!("app-gpu-stall-software-title").to_string(),
-            aurora_i18n::tr!("app-gpu-stall-software", seconds = seconds.to_string()).to_string(),
-        );
+            aurora_i18n::tr!("app-gpu-stall-software-chosen", seconds = seconds).to_string(),
+        ),
+        Some(_) => (
+            aurora_i18n::tr!("app-gpu-stall-software-title").to_string(),
+            aurora_i18n::tr!("app-gpu-stall-software", seconds = seconds).to_string(),
+        ),
+        None => (
+            aurora_i18n::tr!("app-gpu-stall-title").to_string(),
+            aurora_i18n::tr!("app-gpu-stall", seconds = seconds).to_string(),
+        ),
     }
-    (
-        aurora_i18n::tr!("app-gpu-stall-title").to_string(),
-        aurora_i18n::tr!("app-gpu-stall", seconds = seconds.to_string()).to_string(),
-    )
 }
 
 /// The device loss box's title and text.
@@ -576,15 +582,21 @@ mod tests {
 
     #[test]
     fn the_text_says_how_long_and_what_to_try() {
-        let (title, body) = text(12, false);
+        use aurora_render::adapter_choice::Software;
+        let (title, body) = text(12, None);
         assert!(!title.is_empty());
         assert!(body.contains("12"));
         assert!(body.lines().count() >= 5, "{body}");
         // a software renderer: its own words, not the driver advice
-        let (soft_title, soft) = text(12, true);
+        let (soft_title, soft) = text(12, Some(&Software::NoGpu { asked: None }));
         assert_ne!(soft_title, title);
         assert!(soft.contains("12") && soft != body);
         assert!(soft.lines().count() >= 5, "{soft}");
+        // one asked for: no login card to point at, how to undo the choice
+        let (chosen_title, chosen) = text(12, Some(&Software::Chosen));
+        assert_eq!(chosen_title, soft_title);
+        assert!(chosen.contains("12") && chosen != soft && chosen.contains("AURORA_GPU"));
+        assert!(chosen.lines().count() >= 5, "{chosen}");
     }
 
     #[test]

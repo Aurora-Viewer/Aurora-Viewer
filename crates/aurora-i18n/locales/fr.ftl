@@ -2886,6 +2886,14 @@ app-gpu-stall-software =
     • pour dessiner de nouveau avec la carte graphique, voir pourquoi elle n'est pas utilisée : l'écran de connexion et Préférences › Graphismes › Carte graphique le disent.
 
     Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-chosen =
+    Aucune image depuis { $seconds } secondes : un rendu logiciel est choisi, c'est donc le processeur (CPU) qui dessine le viewer, et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • pour dessiner avec la carte graphique dès le prochain démarrage, choisir Automatique dans Préférences › Graphismes › Carte graphique, et retirer AURORA_GPU s'il est défini.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
 app-gpu-software-title = Le processeur dessine le viewer, pas une carte graphique
 app-gpu-software-failed = { $gpu } n'a pas pu être ouverte : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. La raison est ci-dessous : un pilote graphique plus récent peut aider, sauf si la carte est incompatible avec Aurora.
 app-gpu-software-cannot-present = { $gpu } ne peut pas dessiner la fenêtre du viewer : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Branchez l'écran sur les sorties de cette carte, pas sur celles de la carte mère.
