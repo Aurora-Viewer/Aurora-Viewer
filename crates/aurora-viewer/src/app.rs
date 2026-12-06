@@ -10157,13 +10157,48 @@ impl App {
         });
     }
 
-    /// Preferences › Camera › "Reset all", and the Controls window's reset:
-    /// every camera setting back to its default, the view behind the avatar.
+    /// Preferences › Camera › "Reset all": every camera setting back to its
+    /// default, the view behind the avatar.
     fn reset_camera_all(&mut self) {
         let before = self.settings.camera.clone();
         self.settings.camera = crate::camera::CameraSettings::default();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
         self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+    }
+
+    /// The Controls window's reset (LLFloaterCamera::onClickCameraItem
+    /// "reset_view", indra/newview/llfloatercamera.cpp): changeCameraToDefault,
+    /// then switchToPreset("rear_view"), which only the Rear preset's settings
+    /// follow (`CameraSettings::reset_view`; #4725, #5221) and which RLVa's
+    /// preset lock refuses. Preferences › Camera keeps the full reset
+    /// (`reset_camera_all`).
+    fn reset_camera_to_rear_view(&mut self) {
+        if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            // a view forced by RLVa goes even when the Rear view's settings
+            // do not change (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
+            self.world.rlva.user_chose_camera_view();
+            let before = self.settings.camera.clone();
+            self.settings.camera.reset_view(&self.settings.camera_views);
+            self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
+            if self.settings.camera != before {
+                self.settings.save();
+            }
+        }
+        // in the headset, exactly what the reset view button did before
+        // (ResetOrbit → reset_gamepad_view): each view's own reset, the
+        // avatar view's pan cleared, a flycam levelled and kept flying
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
+        let was = self.camera.mouselook();
+        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+        if was && !self.camera.mouselook() {
+            self.set_mouselook_grab(false);
+        }
+        // and what the reset view button did before (ResetOrbit,
+        // handle_reset_view): the autopilot and the joystick's flycam stop
+        self.reset_camera_view();
     }
 
     /// LLAgent::toggleFlying → setFlying (indra/newview/llagent.cpp): only
