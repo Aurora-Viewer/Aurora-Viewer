@@ -25,8 +25,9 @@
 //!   viewer calls [`flush`] at exit. Unchanged data is not written again. Atomic: a temporary file
 //!   renamed over the old one.
 //! - **Where the backend has no such cache** (Metal), or the driver lacks
-//!   the feature, or `AURORA_PIPELINE_CACHE=0`, nothing changes: the
-//!   pipelines are made without one, as before.
+//!   the feature, or crashes handing its data back ([`driver_saves`]:
+//!   Intel's on Windows), or `AURORA_PIPELINE_CACHE=0`, nothing changes:
+//!   the pipelines are made without one, as before.
 
 use parking_lot::{Condvar, Mutex};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,21 @@ pub fn configure(dir: PathBuf, build: &str) {
 /// `AURORA_PIPELINE_CACHE=0` turns the cache off (comparisons).
 fn wanted() -> bool {
     std::env::var("AURORA_PIPELINE_CACHE").map_or(true, |v| v.trim() != "0")
+}
+
+/// Whether the driver of `vendor` named `driver` (`AdapterInfo::driver`)
+/// can hand its cache's data back to be saved. Intel's Windows Vulkan
+/// driver (`igvk64`) crashes in `vkGetPipelineCacheData` (#4502: drivers
+/// 101.6556, 101.8860 and 101.9175, Arc and integrated GPUs, at the save
+/// after the start's pipelines or after ray tracing is turned on; never
+/// with `AURORA_PIPELINE_CACHE=0`), so it gets no cache of ours: its own
+/// cache still serves the next start. An Intel driver with no name is taken
+/// for that one: wgpu names a driver without `VK_KHR_driver_properties`
+/// "?" (`wgpu-hal` `vulkan/adapter.rs`, `expose_adapter`), and Intel's Mesa
+/// driver (Linux), which keeps the cache, has named itself since 2018.
+pub(crate) fn driver_saves(vendor: u32, driver: &str) -> bool {
+    const INTEL: u32 = 0x8086;
+    !(vendor == INTEL && matches!(driver.trim(), "Intel Corporation" | "?" | ""))
 }
 
 /// The device feature to ask for, when the adapter has it.
@@ -215,6 +231,12 @@ pub(crate) fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo) {
     // device's cache
     drop(ACTIVE.lock().take());
     LOST.store(false, Ordering::Relaxed);
+    // (before the variable: the log then shows the driver was kept out,
+    // whether or not a retest still sets `AURORA_PIPELINE_CACHE=0`)
+    if !driver_saves(info.vendor, &info.driver) {
+        log::info!("pipeline cache: off on this driver, which crashes saving it (#4502): the driver's own cache only");
+        return;
+    }
     if !wanted() {
         log::info!("pipeline cache: off (AURORA_PIPELINE_CACHE=0)");
         return;
@@ -534,6 +556,23 @@ mod tests {
     use super::*;
 
     const ID: &str = "wgpu_pipeline_cache_vulkan_4318_11524|RTX|NVIDIA|596.10|0.8.4+3.gabc";
+
+    #[test]
+    fn intels_windows_driver_gets_no_cache() {
+        // the driver names Vulkan reports (VkPhysicalDeviceDriverProperties),
+        // Intel's Windows one as in the crash reports of #4502
+        assert!(!driver_saves(0x8086, "Intel Corporation"));
+        // an Intel driver that gives no name (no VK_KHR_driver_properties):
+        // wgpu's "?", or an empty name
+        assert!(!driver_saves(0x8086, "?"));
+        assert!(!driver_saves(0x8086, ""));
+        assert!(driver_saves(0x8086, "Intel open-source Mesa driver"));
+        assert!(driver_saves(0x10de, "NVIDIA"));
+        assert!(driver_saves(0x1002, "AMD proprietary driver"));
+        assert!(driver_saves(0x1002, "radv"));
+        // another vendor's driver of that name is not Intel's
+        assert!(driver_saves(0x10de, "Intel Corporation"));
+    }
 
     #[test]
     fn a_scope_keeps_its_renderers_cache_after_a_recovery() {
