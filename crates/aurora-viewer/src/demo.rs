@@ -193,6 +193,9 @@ pub mod glyphs;
 /// The grid status feed and its button (AURORA_DEMO_GRID_STATUS).
 #[path = "demo_grid_status.rs"]
 pub mod grid_status;
+/// Custom ground sits that float or sink (AURORA_DEMO_GROUND_SIT).
+#[path = "demo_ground_sit.rs"]
+pub mod ground_sit;
 #[path = "demo_grounding.rs"]
 pub mod grounding;
 /// The demo group server (AURORA_DEMO_GROUP_PROFILE).

@@ -383,10 +383,10 @@ pub fn failure(message: &str) {
 /// `gpu-stall.txt` (with the render thread's stack on Windows and Linux), so a
 /// session ended now is reported as such. [`gpu_answered`] takes it back.
 /// `setup`: the render thread's setup inside the hold, named in the file
-/// ([`watchdog::stall_header`]).
-pub fn gpu_stalled(seconds: u64, setup: Option<&str>) {
+/// ([`watchdog::stall_header`]); `software`: a software renderer was drawing.
+pub fn gpu_stalled(seconds: u64, setup: Option<&str>, software: bool) {
     if let Some(session) = SESSION.get() {
-        watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup));
+        watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup, software));
     }
 }
 
@@ -1036,7 +1036,7 @@ mod tests {
             let dir = root.join(uuid::Uuid::new_v4().to_string());
             std::fs::create_dir(&dir).unwrap();
             if trouble == "stall" {
-                watchdog::save_gpu_stall(&dir, &watchdog::stall_header(6, None));
+                watchdog::save_gpu_stall(&dir, &watchdog::stall_header(6, None, false));
                 let text = std::fs::read_to_string(dir.join("gpu-stall.txt")).unwrap();
                 assert_eq!(text, "GPU stall: no frame for 6 s\n");
             } else {

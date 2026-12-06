@@ -34,6 +34,7 @@ mod contact_shadows;
 pub mod curvature;
 mod cutout;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
+mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
@@ -541,6 +542,8 @@ mod shader_tests {
             include_str!("shaders/env.wgsl")
         );
         validate(&src);
+        // and with the debris drawn as the scene module has them
+        validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
     }
 
     /// Use the actual water projection/depth entry points with a constant

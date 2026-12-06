@@ -226,7 +226,55 @@ struct Frame {
     // [5] its cells (main view); [6] the ground map's corner (xy, m) and
     // side (z; 0: none)
     fog_look: array<vec4<f32>, 7>,
+    // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
+    // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
+    // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
+    // [3] x how fast what falls falls, y how far flakes swing (scales)
+    weather_tint: array<vec4<f32>, 4>,
+    // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
+    // leaves', [2..4] the paper's (debris.wgsl)
+    debris_pictures: array<vec4<u32>, 4>,
 };
+
+// How fast what falls falls, and how far flakes swing (1: as before).
+fn fall_speed_scale() -> f32 {
+    if (frame.weather_tint[2].z < 0.5) { return 1.0; }
+    return frame.weather_tint[3].x;
+}
+fn flutter_scale() -> f32 {
+    if (frame.weather_tint[2].z < 0.5) { return 1.0; }
+    return frame.weather_tint[3].y;
+}
+
+// The rain's colour and opacity: white and 1 when no tint is set.
+fn rain_tint() -> vec4<f32> {
+    if (frame.weather_tint[2].z < 0.5) { return vec4<f32>(1.0); }
+    return frame.weather_tint[0];
+}
+
+// The snow's colour and opacity: white and 1 when no tint is set.
+fn snow_tint() -> vec4<f32> {
+    if (frame.weather_tint[2].z < 0.5) { return vec4<f32>(1.0); }
+    return frame.weather_tint[1];
+}
+
+// How thick the rain's liquid is: 0 (clear water) when no tint is set.
+fn liquid_thickness() -> f32 {
+    return frame.weather_tint[2].x;
+}
+
+// Where the wind stands between its lulls (0) and its gusts (1).
+fn weather_gust() -> f32 {
+    return frame.weather_tint[2].y;
+}
+
+// How much sand blows (the debris' sand, 0..1): its drifts and snakes.
+fn sand_level() -> f32 {
+    return frame.weather_tint[2].w;
+}
+
+// Sand's colour (linear), its streaks, drifts and snakes alike.
+const SAND_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.49, 0.32);
 
 // frame.features.x: "HDR and Emissive" off, the Legacy Viewer's G-buffer has
 // no emissive target (RenderEnableEmissiveBuffer, HAS_EMISSIVE): the PBR
@@ -473,7 +521,7 @@ struct DrawRecord {
     anim_xf: vec4<f32>,       // texture animation: texture entry parts it leaves alone (tex_anim.rs)
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
-    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z, w spare
+    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w spare
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;
@@ -488,6 +536,7 @@ const LAYER_RANK_MAX: u32 = 7u;
 const LAYER_DEPTH_STEP: f32 = 9.5367431640625e-7; // 2^-20
 const FLAG_STUDIO_STAGE: u32 = 536870912u; // flags.w bit 29, local scenery, not the avatar reveal
 const FLAG_PICK_IGNORES_ALPHA: u32 = 268435456u; // flags.w bit 28, Alt-focus keeps clear texels (emissive mask mode)
+const FOLIAGE_MARK: u32 = 1u; // identity.z bit 0, Aurora Weather's foliage (fs_canopy)
 const PORTAL_HALF_WIDTH: f32 = 1.0;
 const PORTAL_HALF_HEIGHT: f32 = 1.5;
 const PORTAL_SURFACE_SCALE: f32 = 1.16;
@@ -515,13 +564,15 @@ const FLAG_LIP_SYNC: u32 = 8192u;
 const SKELETON_ANCHOR: u32 = 208u;
 // the weights of a skeleton's live morphs, after its anchors (object.wgsl)
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
-// the snow on an avatar (x of its first column), and the entries per
-// skeleton (types.rs AVATAR_SNOW, PALETTE_STRIDE)
+// the block of the snow on an avatar (object.wgsl avatar_snow), its
+// regions, and the entries per skeleton (types.rs AVATAR_SNOW,
+// AVATAR_SNOW_REGIONS, PALETTE_STRIDE)
 const AVATAR_SNOW: u32 = 260u;
-// written by the viewer with this as its last element (types.rs
-// AVATAR_SNOW_MARK): anything else in the entry is no snow
+const AVATAR_SNOW_REGIONS: u32 = 26u;
+// its header written by the viewer with this as its last element (types.rs
+// AVATAR_SNOW_MARK): anything else there is no snow
 const AVATAR_SNOW_MARK: f32 = -2.0;
-const PALETTE_STRIDE: u32 = 261u;
+const PALETTE_STRIDE: u32 = 276u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)
@@ -1085,7 +1136,12 @@ fn default_probe_outside(frag: vec2<f32>) -> vec4<f32> {
     if (open >= 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    return vec4<f32>(textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb, open);
+    // (a see-through rigged layer: its own place's, not that of the
+    // surface behind it)
+    if (screen_gi_weight <= 0.0) {
+        return vec4<f32>(fiber_bounce, open);
+    }
+    return vec4<f32>(mix(fiber_bounce, textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb, screen_gi_weight), open);
 }
 
 // Where a lookup leaves a box probe, from `lp` inside it (boxIntersect; the
@@ -2264,8 +2320,16 @@ var<private> contact_glass: f32 = 1.0;
 // represents the layer being shaded.
 var<private> traced_room_share: f32 = 1.0;
 // Screen GI describes one receiver per pixel. Overlapping rigged alpha cards
-// instead take their ambient light from the environment probes at the fragment.
+// instead take their ambient light from the environment probes at the
+// fragment, and the traced indirect light of their skeleton's place
+// (`read_fiber_place`).
 var<private> screen_gi_weight: f32 = 1.0;
+// What such a card takes for the share `screen_gi_weight` leaves: what it
+// sees of the sky (x) and how open its place is (y), and the light the
+// faces around bounce onto it. The whole sky and no bounce without a place
+// of its own, as before it had one.
+var<private> fiber_sky: vec2<f32> = vec2<f32>(1.0);
+var<private> fiber_bounce: vec3<f32>;
 var<private> layer_sky: vec2<f32> = vec2<f32>(1.0);
 var<private> layer_bounce: vec3<f32>;
 
@@ -2325,7 +2389,8 @@ fn read_layer_direct(frag: vec2<f32>, dist: f32) {
 // Bilinear reconstruction on the translucent surface alone. A texel
 // can belong to another layer or to no layer at all at a silhouette.
 fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
-    let size = vec2<i32>(textureDimensions(gi_open_tex)) / vec2<i32>(1, 2);
+    // (under the two images, the rows of `read_fiber_place`)
+    let size = (vec2<i32>(textureDimensions(gi_open_tex)) - vec2<i32>(0, FIBER_ROWS)) / vec2<i32>(1, 2);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
@@ -2347,6 +2412,52 @@ fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
     }
     layer_bounce = bounced / max(weights, 1e-6);
     return select(vec2<f32>(1.0), sum / max(weights, 1e-6), weights > 1e-5);
+}
+
+// The table of `read_fiber_place`: its slots, the slots after its own a
+// skeleton may stand in, and its rows (rt_shadows.rs `FIBER_SLOTS`,
+// `FIBER_PROBES`, `FIBER_ROWS`).
+const FIBER_SLOTS: u32 = 64u;
+const FIBER_PROBES: u32 = 4u;
+const FIBER_ROWS: i32 = 13;
+
+// The traced indirect light of the place of the skeleton whose palette
+// starts at `base`, for a see-through rigged layer of it turned along `n`
+// (`fiber_sky`, `fiber_bounce`): what rt_gi.wgsl `fiber_place` read from
+// the probes about the skeleton's chest, in the rows under the layers'
+// light. A slot's first row names its skeleton; the six after hold the
+// light along each axis and its opposite, and the six last how open the
+// place is that way, which the three that `n` faces give by the squares
+// of its components (an ambient cube). Left as they are for a skeleton
+// with no slot (far from the eye among many, or not traced).
+fn read_fiber_place(base: u32, n: vec3<f32>) {
+    let size = vec2<i32>(textureDimensions(gi_open_tex));
+    let top = size.y - FIBER_ROWS;
+    if (top <= 0 || size.x < i32(FIBER_SLOTS)) {
+        return;
+    }
+    let first = (base * 0x9E3779B1u) >> 26u;
+    for (var k = 0u; k < FIBER_PROBES; k++) {
+        let x = i32((first + k) % FIBER_SLOTS);
+        let head = textureLoad(gi_open_tex, vec2<i32>(x, top), 0);
+        if (head.a <= 0.0) {
+            return;
+        }
+        if (u32(head.r) + (u32(head.g) << 11u) != base) {
+            continue;
+        }
+        let rows = vec3<i32>(1, 2, 3) + select(vec3<i32>(3), vec3<i32>(0), n >= vec3<f32>(0.0));
+        let w = n * n / max(dot(n, n), 1e-6);
+        let light = textureLoad(gi_open_tex, vec2<i32>(x, top + rows.x), 0) * w.x
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + rows.y), 0) * w.y
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + rows.z), 0) * w.z;
+        let open = textureLoad(gi_open_tex, vec2<i32>(x, top + 6 + rows.x), 0).r * w.x
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + 6 + rows.y), 0).r * w.y
+            + textureLoad(gi_open_tex, vec2<i32>(x, top + 6 + rows.z), 0).r * w.z;
+        fiber_sky = clamp(vec2<f32>(light.a, open), vec2<f32>(0.0), vec2<f32>(1.0));
+        fiber_bounce = max(light.rgb, vec3<f32>(0.0));
+        return;
+    }
 }
 
 // What the solid surface in the fragment's pixel sees of the sky (x) and
@@ -2779,11 +2890,12 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     if ((frame_light_mode_z() & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
     }
-    if (screen_gi_weight <= 0.0) { return vec3<f32>(0.0); }
+    let fiber = fiber_bounce * (1.0 - screen_gi_weight);
+    if (screen_gi_weight <= 0.0) { return fiber; }
     let foreground = layer_bounce * min(1.0 - traced_room_share, 1.0 - share);
     let ao = screen_ao(frag) * screen_gi_weight;
-    if (share <= 0.0) { return foreground * ao; }
-    return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao;
+    if (share <= 0.0) { return foreground * ao + fiber; }
+    return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao + fiber;
 }
 
 // `screen_sky` and `screen_open` in a reflection pass, which has no screen
@@ -2817,9 +2929,9 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
-    if (screen_gi_weight <= 0.0) { return 1.0; }
+    if (screen_gi_weight <= 0.0) { return fiber_sky.x; }
     let sky = clamp(textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).a, 0.0, 1.0);
-    return mix(1.0, mix(layer_sky.x, sky, traced_room_share), screen_gi_weight);
+    return mix(fiber_sky.x, mix(layer_sky.x, sky, traced_room_share), screen_gi_weight);
 }
 
 // The share of the reflection of the fragment at `frag` that no face of the
@@ -2839,9 +2951,9 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
-    if (screen_gi_weight <= 0.0) { return 1.0; }
+    if (screen_gi_weight <= 0.0) { return fiber_sky.y; }
     let openness = clamp(textureSampleLevel(gi_reflection_open_tex, lin_clamp, screen_uv(frag), 0.0).r, 0.0, 1.0);
-    return mix(1.0, mix(layer_sky.y, openness, traced_room_share), screen_gi_weight);
+    return mix(fiber_sky.y, mix(layer_sky.y, openness, traced_room_share), screen_gi_weight);
 }
 
 // The solid angle two spherical caps share, divided by 2 pi: caps of
