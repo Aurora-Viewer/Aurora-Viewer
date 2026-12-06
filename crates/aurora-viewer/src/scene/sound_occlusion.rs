@@ -128,7 +128,7 @@ const PROBE_RANGE: f32 = 16.0;
 const SOURCE_PROBE_RANGE: f32 = 16.0;
 const POOL_RANGE: f32 = DETOUR_RANGE + SOURCE_PROBE_RANGE + 1.0;
 const POOL_MIN_RADIUS: f32 = 0.3;
-const MAX_POOL: usize = 320;
+const MAX_POOL: usize = 200;
 /// The probes: this many directions round the horizon, at these heights
 /// (the sine: a doorway, a window, the top of a wall), turned by a golden
 /// angle each measure.
