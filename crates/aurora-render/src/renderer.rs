@@ -16035,8 +16035,6 @@ impl Backend {
             clouds.skipped(still.is_some());
         }
         mark(&mut encoder, MARK_CLOUDS_END);
-        // ---- Aurora Weather's fog volume (fog.rs): after the shadows it
-        // reads, before the scene that reads it; then the sky's pipeline
         mark(&mut encoder, MARK_DEBRIS_BEGIN);
         // ---- Aurora Weather's canopy map (debris.rs): the shelter map's
         // casters again, from above, into its own small target: the leaves
@@ -16125,6 +16123,8 @@ impl Backend {
                 self.debris_dt,
             );
         }
+        // ---- Aurora Weather's fog volume (fog.rs): after the shadows it
+        // reads, before the scene that reads it; then the sky's pipeline
         mark(&mut encoder, MARK_FOG_BEGIN);
         if let Some(fog) = &mut self.fog {
             // its walls, drawn with the shelter map's casters into the flow

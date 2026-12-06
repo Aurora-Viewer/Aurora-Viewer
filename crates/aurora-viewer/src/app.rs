@@ -14379,12 +14379,8 @@ impl App {
             look: None,
             look_thumbs: None,
             debris: {
-                // the exclusion list, for the textures classified from now
-                let excluded = &mut self.scene.textures.foliage_excluded;
-                let list = &self.weather_now.debris_not_foliage;
-                if excluded.len() != list.len() || !list.iter().all(|id| excluded.contains(id)) {
-                    *excluded = list.iter().copied().collect();
-                }
+                // the exclusion list (a newly listed texture loses its mark)
+                self.scene.textures.set_foliage_excluded(&self.weather_now.debris_not_foliage);
                 // the user's pictures, read while the debris is on (let go
                 // when off)
                 let on = self.weather_now.enabled && self.weather_now.debris_on;

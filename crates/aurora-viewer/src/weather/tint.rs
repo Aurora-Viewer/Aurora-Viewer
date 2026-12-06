@@ -88,6 +88,7 @@ impl WeatherSettings {
         self.debris_on = clear.debris_on;
         self.debris_kind = clear.debris_kind;
         self.debris_density = clear.debris_density;
+        self.debris_stream = clear.debris_stream;
         self.tumbleweeds = clear.tumbleweeds;
         if preset == WeatherPreset::Clear {
             return;
@@ -301,6 +302,10 @@ mod tests {
         assert!(!w.debris_on && !w.tumbleweeds && w.fog_follow_sky && w.wind_max < 0.5);
         // and the puddles Ash turned off are back
         assert!(w.puddles);
+        // nor the leaves' stream a saved weather turned on
+        w.debris_stream = true;
+        w.apply_preset(WeatherPreset::Autumn);
+        assert!(!w.debris_stream);
         // and Plain undoes it all, the main switch as it was
         w.apply_preset(WeatherPreset::DustStorm);
         w.apply_preset(WeatherPreset::Clear);

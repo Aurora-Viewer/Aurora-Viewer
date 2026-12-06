@@ -1153,7 +1153,7 @@ pub struct TextureStreamer {
     foliage_by_id: HashMap<Uuid, bool>,
     /// Textures never taken as foliage (the Weather settings' exclusion
     /// list, for false positives).
-    pub foliage_excluded: std::collections::HashSet<Uuid>,
+    foliage_excluded: std::collections::HashSet<Uuid>,
     /// Textures always taken as foliage: the Linden trees'.
     foliage_forced: std::collections::HashSet<Uuid>,
     pub(super) pick_masks: HashMap<Uuid, PickMask>,
@@ -2371,6 +2371,25 @@ impl TextureStreamer {
             // Reuse the scene's texture-user rebuild path for placeholders
             // acquired before local-file restoration, even without a GPU slot.
             self.reslotted.push(id);
+        }
+    }
+
+    /// Aurora Weather: the textures never taken as foliage (the Weather
+    /// settings' exclusion list). One newly listed loses its mark at once,
+    /// its faces with it, not only when it is next uploaded.
+    pub fn set_foliage_excluded(&mut self, list: &[Uuid]) {
+        if self.foliage_excluded.len() == list.len() && list.iter().all(|id| self.foliage_excluded.contains(id)) {
+            return;
+        }
+        let new: Vec<Uuid> = list.iter().filter(|id| !self.foliage_excluded.contains(id)).copied().collect();
+        self.foliage_excluded = list.iter().copied().collect();
+        for id in new {
+            let Some(slot) = self.slot_of(&id) else { continue };
+            if self.foliage_by_slot.get(slot as usize).copied().unwrap_or(false) && !self.foliage_forced.contains(&id) {
+                self.foliage_by_slot[slot as usize] = false;
+                self.generation += 1;
+                self.alpha_changes.push(slot);
+            }
         }
     }
 

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 /// The longest name of a saved preset (characters).
 pub const PRESET_NAME_MAX: usize = 40;
+/// The most presets saved (a settings file edited by hand keeps the first).
+pub const SAVED_MAX: usize = 100;
 
 /// A weather saved under a name. A setting added since it was saved takes
 /// its default.
@@ -52,7 +54,7 @@ impl WeatherSettings {
     }
 
     /// Save the weather now under `name`, replacing one of the same name;
-    /// false without a name.
+    /// false without a name, or a new one past [`SAVED_MAX`].
     pub fn save_preset(&mut self, name: &str) -> bool {
         let name: String = name.trim().chars().filter(|c| !c.is_control()).take(PRESET_NAME_MAX).collect();
         let name = name.trim();
@@ -60,8 +62,10 @@ impl WeatherSettings {
             return false;
         }
         let weather = self.to_save();
+        let full = self.saved.len() >= SAVED_MAX;
         match self.saved.iter_mut().find(|s| s.name == name) {
             Some(s) => s.weather = weather,
+            None if full => return false,
             None => self.saved.push(SavedWeather {
                 name: name.to_owned(),
                 weather,
@@ -107,6 +111,7 @@ impl WeatherSettings {
             s.weather.saved.clear();
             !s.name.is_empty()
         });
+        self.saved.truncate(SAVED_MAX);
     }
 }
 
@@ -172,6 +177,16 @@ mod tests {
         assert!(w.saved.iter().all(|s| s.weather.saved.is_empty()));
         assert!(w.save_preset(&"é".repeat(100)));
         assert_eq!(w.saved[2].name.chars().count(), PRESET_NAME_MAX);
+        // no more than SAVED_MAX: a new name is refused, a namesake replaced
+        for i in w.saved.len()..SAVED_MAX {
+            assert!(w.save_preset(&format!("p{i}")));
+        }
+        assert!(!w.save_preset("one too many") && w.saved.len() == SAVED_MAX);
+        assert!(w.save_preset("a"));
+        let mut many = w.clone();
+        many.saved.extend(w.saved.clone());
+        many.tidy_saved();
+        assert_eq!(many.saved.len(), SAVED_MAX);
     }
 
     #[test]
