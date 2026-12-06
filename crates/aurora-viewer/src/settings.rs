@@ -990,8 +990,10 @@ pub struct Settings {
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
     /// Stops at the left, right and bottom edges of the viewer are off by
-    /// default. Windows may cross those edges with their title bars within
-    /// reach (`ui::layout::Edges`). The top edge always stops them.
+    /// default, as in Firestorm (LLFloaterView::adjustToFitScreen lets a
+    /// floater dragged by the user go partly off screen). Windows may cross
+    /// those edges with their title bars within reach (`ui::layout::Edges`).
+    /// The top edge always stops them. A file keeps the stops it holds.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
@@ -1001,6 +1003,14 @@ pub struct Settings {
     /// every button shown, as in Firestorm, whose FSHideHelpButtons (off)
     /// hides the help button alone. The close cross is never hidden.
     pub title_buttons: crate::ui::widgets::title_buttons::TitleButtons,
+    /// A window whose title bar is dragged past the viewer's edge becomes a
+    /// window of its own, outside the viewer's (`outside.rs`); off, it
+    /// slides off the screen as in Firestorm, where a floater never leaves
+    /// the viewer. Aurora's own, on: what a drag past the edge always did
+    /// before the switch (human request of 2026-12-03, Firestorm's way is
+    /// the user's choice). The title bar's button sends a window outside
+    /// either way.
+    pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -1712,6 +1722,18 @@ pub struct Settings {
     pub ground_feet_while_moving: bool,
     /// Maximum vertical terrain correction in metres, relative to animation.
     pub ground_feet_max_height: f32,
+    /// Aurora only, "Dynamic ground sit": rest ground sits on the ground,
+    /// ours and other avatars' (custom sits bake one pelvis height for every
+    /// shape), and fit the legs to a slope. Its own group (Preferences ›
+    /// Avatars › Ground sit), with or without Aurora foot placement; off by
+    /// default.
+    pub ground_sit_height: bool,
+    /// Maximum ground-sit correction in metres, up or down.
+    pub ground_sit_max_height: f32,
+    /// Under Dynamic ground sit, experimental: resting hands reach their
+    /// ground, a raised knee straightens to bring its foot down, a lying back
+    /// bends to the slope. Off by default.
+    pub ground_sit_experimental_limbs: bool,
     /// Other avatars receiving Aurora leg correction, nearest in the camera
     /// frustum. Our avatar is outside this budget; zero means self only.
     pub ground_feet_max_avatars: u32,
@@ -1890,6 +1912,9 @@ pub struct Settings {
     pub fly_override_warned: bool,
     /// The Compass opens in its compact layout (AvatarAlignMini, off).
     pub avatar_align_mini: bool,
+    /// The vehicle instruments (wolf menu › Vehicles): the mode shown, none
+    /// by default, and what each shows.
+    pub vehicle_hud: crate::vehicle_hud::Prefs,
     /// A left click on an object whose click action is Sit does not sit
     /// (FSBlockClickSit, off); the menu's Sit still does.
     pub block_click_sit: bool,
@@ -2339,6 +2364,17 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
         value.clamp(0.0, MAX_GROUND_FEET_HEIGHT)
     } else {
         DEFAULT_GROUND_FEET_HEIGHT
+    }
+}
+
+pub(crate) const DEFAULT_GROUND_SIT_HEIGHT: f32 = 0.25;
+pub(crate) const MAX_GROUND_SIT_HEIGHT: f32 = 0.5;
+
+pub(crate) fn ground_sit_limit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, MAX_GROUND_SIT_HEIGHT)
+    } else {
+        DEFAULT_GROUND_SIT_HEIGHT
     }
 }
 
@@ -2874,6 +2910,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
+            windows_tear_off: true,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -3125,6 +3162,9 @@ impl Default for Settings {
             ground_avatar_feet: false,
             ground_feet_while_moving: false,
             ground_feet_max_height: DEFAULT_GROUND_FEET_HEIGHT,
+            ground_sit_height: false,
+            ground_sit_max_height: DEFAULT_GROUND_SIT_HEIGHT,
+            ground_sit_experimental_limbs: false,
             ground_feet_max_avatars: DEFAULT_GROUND_FEET_AVATARS,
             region_restart: Default::default(),
             collisions: Default::default(),
@@ -3187,6 +3227,7 @@ impl Default for Settings {
             quickjump: false,
             fly_override_warned: false,
             avatar_align_mini: false,
+            vehicle_hud: Default::default(),
             block_click_sit: false,
             rigged_click_animesh: true,
             rigged_click_own: false,
@@ -3791,6 +3832,7 @@ impl Settings {
         }
         self.group_snooze_minutes = self.group_snooze_minutes.min(GROUP_SNOOZE_MAX_MINUTES);
         self.ground_feet_max_height = foot_height_limit(self.ground_feet_max_height);
+        self.ground_sit_max_height = ground_sit_limit(self.ground_sit_max_height);
         self.ground_feet_max_avatars = self.ground_feet_max_avatars.min(MAX_GROUND_FEET_AVATARS);
         self.camera = std::mem::take(&mut self.camera).sanitized();
         crate::camera::presets::sanitize(&mut self.camera_shots);
@@ -4038,6 +4080,9 @@ impl Settings {
             // regions set the weather)
             self.weather.upgrade_to_switches();
         }
+        // (a migration of the weather that changes what a saved one means
+        // must also run on `weather.saved`)
+        self.weather.tidy_saved();
         // only the migration above reads the former region switch
         self.weather.former_region_weather = None;
         if self.settings_version < 44 {
@@ -4595,11 +4640,14 @@ impl Settings {
     /// Preferences, and the ray tracing quality's samples (its lamps' count
     /// is the slider's, which choosing a quality moves:
     /// ui/options/pages/graphics.rs `ray_tracing`). AURORA_RT_GI_QUALITY
-    /// sets the indirect light's alone for a launch (docs/TESTING.md).
+    /// sets the indirect light's alone for a launch, AURORA_RT_SUN_SOFTNESS
+    /// the sun's softness (docs/TESTING.md).
     fn rt_tuning(&self) -> aurora_render::RtTuning {
         let level = self.rt_quality.min(RT_QUALITY_HIGH);
         let base = aurora_render::RtTuning {
-            sun_softness: self.rt_sun_softness.clamp(0.0, RT_SOFTNESS_MAX),
+            sun_softness: aurora_render::RtTuning::sun_softness_from_env()
+                .unwrap_or(self.rt_sun_softness)
+                .clamp(0.0, RT_SOFTNESS_MAX),
             lamp_softness: self.rt_lamp_softness.clamp(0.0, RT_SOFTNESS_MAX),
             projectors: self.projector_shadows,
             probes: self.rt_gi_probes,
@@ -4785,6 +4833,9 @@ pub struct MapSettings {
     /// instead of centring on the agent as LLFloaterWorldMap::
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
+    /// The world map as a globe at every zoom (its Globe switch; not in
+    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    pub world_globe: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -4818,6 +4869,7 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
+            world_globe: false,
             ban_lines: 1,
         }
     }
@@ -5991,6 +6043,22 @@ mod tests {
     }
 
     #[test]
+    fn ground_sit_settings_default_off_and_sanitize_their_limit() {
+        let previous: Settings = serde_json::from_str(r#"{"ground_avatar_feet":true}"#).unwrap();
+        assert!(!previous.ground_sit_height, "existing preferences stay off");
+        assert!(!previous.ground_sit_experimental_limbs, "the experimental fits stay off");
+        assert_eq!(previous.ground_sit_max_height, 0.25);
+        for (value, expected) in [(-1.0, 0.0), (0.25, 0.25), (0.5, 0.5), (2.0, 0.5), (f32::NAN, 0.25)] {
+            let settings = Settings {
+                ground_sit_max_height: value,
+                ..Settings::default()
+            }
+            .sanitized();
+            assert_eq!(settings.ground_sit_max_height, expected);
+        }
+    }
+
+    #[test]
     fn name_tag_preferences_preserve_old_defaults_and_saved_choices() {
         let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
         assert!(old.show_own_name_tag && old.show_friend_name_tags && old.show_other_name_tags);
@@ -6557,6 +6625,29 @@ mod tests {
         };
         lost = lost.sanitized();
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
+    }
+
+    /// The window drag keeps what Aurora did before its switches: a file
+    /// keeps its edge stops, and a drag past the edge still sends a window
+    /// outside, in a file written before the switch too.
+    #[test]
+    fn window_drag_options_keep_the_former_behaviour() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
+        assert!(Settings::default().windows_tear_off);
+        let all = serde_json::json!({
+            "settings_version": 49,
+            "windows_stop_left": true,
+            "windows_stop_right": true,
+            "windows_stop_bottom": true,
+        });
+        let kept = read(all);
+        assert_eq!(stops(&kept), (true, true, true));
+        assert!(kept.windows_tear_off);
+        let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
+        assert_eq!(stops(&read(one)), (false, true, false));
+        let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
+        assert!(!read(off).windows_tear_off);
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice

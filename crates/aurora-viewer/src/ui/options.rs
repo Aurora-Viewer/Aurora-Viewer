@@ -345,6 +345,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        // the software renderer's note above the choice (#3740)
+        "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -574,6 +576,8 @@ pub struct OptionsUi {
     pub gpus: Vec<String>,
     pub gpu_in_use: String,
     pub gpu_notice: Option<aurora_render::adapter_choice::Notice>,
+    /// A software renderer draws (#3740): said in place of `gpu_notice`.
+    pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
     /// Whether DLSS can draw, and the folder it looks in for the user's
@@ -691,6 +695,9 @@ impl OptionsUi {
             self.gpus.clone_from(&from.gpus);
         }
         self.gpu_notice = from.gpu_notice;
+        if self.gpu_software != from.gpu_software {
+            self.gpu_software.clone_from(&from.gpu_software);
+        }
         // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);
@@ -1329,7 +1336,10 @@ fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui:
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("ui-options-deluxe-rt-warning-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(tr!("ui-options-deluxe-rt-warning-text")).size(12.5).color(p.muted),
+        );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
@@ -1899,7 +1909,7 @@ fn chat_import_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &m
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("ui-options-chat-logs-import-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(tr!("ui-options-chat-logs-import-text")).size(12.5).color(p.muted));
         ui.add_space(8.0);
         match &mut st.chat_import.found {
             None => {
@@ -2295,7 +2305,15 @@ fn page_area(
         ui.vertical(|ui| {
             ui.set_width((head_w - buttons_w - 12.0).max(120.0));
             let font = egui::FontId::new(20.0, super::fonts::semibold(ui.ctx()));
-            ui.label(RichText::new(&title).font(font).color(p.ink));
+            if !searching && !modified_view && page == Page::Graphics {
+                // (its shaders compiling or loading: `shader_notice.rs`)
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&title).font(font.clone()).color(p.ink));
+                    super::shader_notice::beside_title(ui, p, font);
+                });
+            } else {
+                ui.label(RichText::new(&title).font(font).color(p.ink));
+            }
             if !about.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&about).size(12.5).color(p.muted)).wrap());
             }
@@ -2517,7 +2535,7 @@ fn reset_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: bool)
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             use super::widgets::{ActionKind, action_button};

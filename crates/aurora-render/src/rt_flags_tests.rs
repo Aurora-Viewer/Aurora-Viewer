@@ -3,7 +3,8 @@
 //! queries: the TLAS instance flags (facing cull off for double-sided faces,
 //! flipped facing for mirrored instances, forced opacity) and the candidate
 //! loop of a non-opaque BLAS, where an alpha-masked face accepts or refuses
-//! a hit. Ignored by default, like the crate's other GPU tests: run with
+//! a hit, and where a ray keeps only the faces it meets from their front
+//! (rt_gi.wgsl `other_side`). Ignored by default, like the crate's other GPU tests: run with
 //! `cargo test --workspace rt_flags -- --ignored --nocapture`.
 //!
 //! The scene: one triangle, counter-clockwise seen from +z, instanced eight
@@ -19,7 +20,8 @@ struct Case {
     origin: vec4<f32>,
     dir: vec4<f32>,
     // x: ray flags, y: cull mask, z: 1 = alpha test in the candidate loop
-    // (accept the hit only where the first barycentric is over 0.5)
+    // (accept the hit only where the first barycentric is over 0.5), 2 =
+    // accept only a face met from its front
     params: vec4<u32>,
 }
 
@@ -37,7 +39,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     while (rayQueryProceed(&rq)) {
         let cand = rayQueryGetCandidateIntersection(&rq);
         candidates += 1u;
-        if (c.params.z == 0u || cand.barycentrics.x > 0.5) {
+        if (c.params.z == 0u || (c.params.z == 1u && cand.barycentrics.x > 0.5) || (c.params.z == 2u && cand.front_face)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -53,6 +55,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 // RayDesc flags (naga's RAY_FLAG_*).
 const NONE: u32 = 0;
 const CULL_BACK: u32 = 0x10;
+const FORCE_NO_OPAQUE: u32 = 0x02;
+/// `Case::params.z`: the candidate loop accepts only a face met from its
+/// front.
+const FRONT_ONLY: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -89,6 +95,15 @@ fn case(instance: u32, front: bool, flags: u32, at: (f32, f32), alpha: bool) -> 
     }
 }
 
+/// A ray at `instance`'s place that meets the instances of `mask`, every
+/// face a candidate, and keeps only one met from its front.
+fn front_only(instance: u32, mask: u32, front: bool) -> Case {
+    Case {
+        params: [FORCE_NO_OPAQUE, mask, FRONT_ONLY, 0],
+        ..case(instance, front, NONE, (0.0, -0.5), false)
+    }
+}
+
 /// A device with ray queries on `backend`, or why there is none.
 fn device(backend: wgpu::Backends) -> Result<(wgpu::Device, wgpu::Queue, String), String> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -121,8 +136,9 @@ struct Scene {
 }
 
 /// The triangle as an opaque BLAS and as a non-opaque one, and a TLAS of
-/// the eight instances (`instances`: BLAS non-opaque?, mirrored?, flags).
-fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, wgpu::TlasInstanceFlags)]) -> Scene {
+/// the instances (`instances`: BLAS non-opaque?, mirrored?, flags), `step`
+/// apart along x: 0 puts them all in one place.
+fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, wgpu::TlasInstanceFlags)], step: f32) -> Scene {
     let positions: [[f32; 3]; 3] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("rt flags triangle"),
@@ -160,7 +176,7 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, w
     });
     for (i, &(non_opaque, mirrored, flags)) in instances.iter().enumerate() {
         let sx = if mirrored { -1.0 } else { 1.0 };
-        let transform = [sx, 0.0, 0.0, i as f32 * STEP, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let transform = [sx, 0.0, 0.0, i as f32 * step, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let blas = if non_opaque { &masked } else { &opaque };
         tlas[i] = Some(wgpu::TlasInstance::new(blas, transform, 100 + i as u32, 1 << i).with_flags(flags));
     }
@@ -283,6 +299,7 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
             (true, false, F::FORCE_OPAQUE),                  // 6 non-opaque, forced opaque
             (false, false, F::FORCE_NO_OPAQUE),              // 7 opaque, forced non-opaque
         ],
+        STEP,
     );
     let o = (0.0, -0.5);
     let cases = [
@@ -301,8 +318,22 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
         case(6, true, NONE, REFUSED, true),  // 12
         case(7, true, NONE, REFUSED, true),  // 13
         case(7, true, NONE, ACCEPTED, true), // 14
+        front_only(1, 1 << 1, true),         // 15
+        front_only(1, 1 << 1, false),        // 16
     ];
     let s = trace(&device, &queue, &built, &cases);
+    // Two faces back to back in one place, as a skeleton's are met: from
+    // both sides, the second one's front turned the other way.
+    let pair = scene(
+        &device,
+        &queue,
+        &[
+            (false, false, F::TRIANGLE_FACING_CULL_DISABLE),
+            (false, false, F::TRIANGLE_FACING_CULL_DISABLE | F::TRIANGLE_FLIP_FACING),
+        ],
+        0.0,
+    );
+    let p = trace(&device, &queue, &pair, &[front_only(0, 0b11, true), front_only(0, 0b11, false)]);
     if let Some(e) = pollster::block_on(scope.pop()) {
         return Err(format!("{name}: validation error: {e}"));
     }
@@ -347,9 +378,31 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
         return fail("FORCE_NO_OPAQUE");
     }
 
+    // Front faces only, where no cull flag sorts them (a double-sided
+    // instance): the candidate is seen from both sides and kept from one.
+    if s[15].hit != front_from_plus_z || s[16].hit == front_from_plus_z || s[15].candidates != 1 || s[16].candidates != 1 {
+        return fail("front-facing candidates only, on a double-sided instance");
+    }
+    if s[15..17].iter().any(|r| r.hit && !r.front) {
+        return fail("a candidate kept for its front is not front-facing");
+    }
+    // Back to back: each side of the pair keeps the face turned to it,
+    // whichever of the two the traversal offers first (the second is no
+    // candidate once the first is kept: it is no nearer).
+    let (plus, minus) = if front_from_plus_z { (100, 101) } else { (101, 100) };
+    let kept = |r: &Seen, custom: u32| r.hit && r.front && (1..=2).contains(&r.candidates) && r.custom == custom;
+    if !kept(&p[0], plus) || !kept(&p[1], minus) {
+        return Err(format!("{name}: two faces back to back, front-facing candidates only; seen {p:#?}"));
+    }
+
     // Both opacity overrides at once: refused when the TLAS is built.
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    drop(scene(&device, &queue, &[(false, false, F::FORCE_OPAQUE | F::FORCE_NO_OPAQUE)]));
+    drop(scene(
+        &device,
+        &queue,
+        &[(false, false, F::FORCE_OPAQUE | F::FORCE_NO_OPAQUE)],
+        STEP,
+    ));
     if pollster::block_on(scope.pop()).is_none() {
         return Err(format!("{name}: FORCE_OPAQUE | FORCE_NO_OPAQUE was not refused"));
     }

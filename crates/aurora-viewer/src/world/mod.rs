@@ -639,6 +639,17 @@ pub enum LocalAssetRequest {
     Upload(Uuid),
 }
 
+/// The shown sky's sun and moon: their textures, scales and the moon's
+/// brightness (the sky frame's), for the world map's globe.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SkyBodies {
+    pub sun: uuid::Uuid,
+    pub moon: uuid::Uuid,
+    pub sun_scale: f32,
+    pub moon_scale: f32,
+    pub moon_brightness: f32,
+}
+
 pub struct World {
     /// mScreen's Y scale (LLVOAvatarSelf::updateCharacter).
     pub hud_aspect: f32,
@@ -986,6 +997,8 @@ pub struct World {
     /// Directions of the shown sun and moon (the sky frame's), for their
     /// beacons.
     pub sky_directions: (glam::Vec3, glam::Vec3),
+    /// Their textures and scales, for the world map's globe.
+    pub sky_bodies: SkyBodies,
     /// Name of the parcel the agent stands on.
     pub parcel_name: String,
     /// Full description of that parcel (navigation bar icons, media, voice).
@@ -1430,6 +1443,7 @@ impl World {
             env_clock: Instant::now(),
             cloud_scroll: glam::Vec2::ZERO,
             sky_directions: (glam::Vec3::Z, glam::Vec3::NEG_Z),
+            sky_bodies: SkyBodies::default(),
             parcel_name: String::new(),
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),
@@ -5638,15 +5652,24 @@ impl World {
         }
     }
 
+    /// An object and everything under it. A walk with a stack, bounded by
+    /// the store's size: the store refuses parent loops
+    /// (`ObjectStore::break_parent_loop`), and this never recurses on data a
+    /// simulator sent.
     fn mark_tree_material_dirty(&mut self, idx: usize) {
-        let Some(o) = self.objects.get_mut(idx) else {
-            return;
-        };
-        o.material_dirty = true;
-        let key = o.key;
-        let kids: Vec<usize> = self.objects.children_of(&key).to_vec();
-        for k in kids {
-            self.mark_tree_material_dirty(k);
+        let mut stack = vec![idx];
+        let mut budget = self.objects.len();
+        while let Some(i) = stack.pop() {
+            let Some(o) = self.objects.get_mut(i) else {
+                continue;
+            };
+            o.material_dirty = true;
+            let key = o.key;
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
+            stack.extend_from_slice(self.objects.children_of(&key));
         }
     }
 
@@ -7553,10 +7576,17 @@ impl World {
         let now = Instant::now();
         let mut seated = Vec::new();
         let mut stack = vec![root];
+        // (bounded by the store's size: it refuses parent loops,
+        // `ObjectStore::break_parent_loop`, and this must end whatever came)
+        let mut budget = self.objects.len();
         while let Some(i) = stack.pop() {
             let Some(o) = self.objects.get(i) else {
                 continue;
             };
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
             for &k in self.objects.children_of(&o.key) {
                 if self.objects.get(k).is_some_and(|c| c.is_avatar()) {
                     seated.push(k);

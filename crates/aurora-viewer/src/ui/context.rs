@@ -1715,7 +1715,7 @@ pub fn delete_confirm(ctx: &egui::Context, p: &Palette, text: &str) -> Option<bo
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = egui::Vec2::new(0.0, 26.0);
@@ -1753,7 +1753,7 @@ pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) 
         ui.set_width(340.0);
         ui.label(RichText::new(q.title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(q.text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(q.text).size(12.5).color(p.muted));
         ui.add_space(8.0);
         super::widgets::checkbox(
             ui,
@@ -1795,7 +1795,7 @@ pub fn choose(ctx: &egui::Context, p: &Palette, id: &str, title: &str, lines: &[
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         for line in lines {
             ui.add_space(6.0);
-            ui.label(RichText::new(*line).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, RichText::new(*line).size(12.5).color(p.muted));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -1840,7 +1840,7 @@ pub fn teleport_confirm(ctx: &egui::Context, p: &Palette, id: &str, text: &str, 
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(8.0);
         super::widgets::checkbox(
             ui,
@@ -1980,7 +1980,11 @@ pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: 
         super::chat::text_with_links(ui, p, world, NameScope::World.into(), reason, &[], 12.5, p.ink);
         if let Some(hint) = hint {
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(p.muted)).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(hint).size(12.0).color(p.muted))
+                    .wrap()
+                    .selectable(true),
+            );
         }
         ui.add_space(10.0);
         if super::widgets::default_button(super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-ok"))).clicked() {
@@ -2029,7 +2033,7 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
                 aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not")
             }
         };
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(RichText::new(url).size(12.0).monospace().color(p.ink))
@@ -2102,7 +2106,10 @@ pub fn grid_link_confirm(ctx: &egui::Context, p: &Palette, address: &str, name: 
             );
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(aurora_i18n::tr!("ui-login-grid-link-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(aurora_i18n::tr!("ui-login-grid-link-text")).size(12.5).color(p.muted),
+        );
         ui.add_space(6.0);
         if let Some(name) = name {
             ui.label(RichText::new(name).size(12.5).strong().color(p.ink));

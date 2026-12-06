@@ -38,7 +38,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &inventory::Catalo
         }
         ui.add_space(8.0);
         if migration.source.failed {
-            ui.label(RichText::new(aurora_i18n::tr!("ao-fetch-failed")).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("ao-fetch-failed")).color(p.warn));
         } else if !migration.ready() {
             ui.label(aurora_i18n::tr!("ao-loading"));
         } else if migration.source.sets.is_empty() {
@@ -62,11 +62,11 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &inventory::Catalo
                 egui::TextEdit::singleline(b).desired_width(f32::INFINITY)
             });
             if let Err(reason) = migration.validate(catalog) {
-                ui.label(RichText::new(reason).color(p.warn));
+                crate::ui::widgets::dialog_text(ui, RichText::new(reason).color(p.warn));
             }
         }
         if !migration.message.is_empty() {
-            ui.label(RichText::new(&migration.message).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(&migration.message).color(p.warn));
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {

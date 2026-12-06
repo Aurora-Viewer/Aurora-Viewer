@@ -136,6 +136,7 @@ above.
 | Original code (`indra/`) and its authors | Ported in (`crates/`) | Licence |
 |---|---|---|
 | Region tracker, `newview/alfloaterregiontracker.cpp` — Copyright © 2014 Alchemy Viewer Project | `aurora-viewer/src/world/region_tracker.rs`, `ui/region_tracker.rs` | Originally LGPL 2.1 |
+| JPEG 2000 codec use (pnj2k: a decoder and an encoder a thread kept warm, one thread pool shared by every decode, the decode limits, uploads resized by content), `llimagej2crs/alimagej2crs.cpp` of the Alchemy viewer (https://github.com/AlchemyViewer/Alchemy) — Copyright © 2026 Rye | `aurora-assets/src/j2k.rs`, `j2k/encode.rs`, `j2k/pool.rs`, `import_texture.rs` | Originally LGPL 2.1 |
 | Alchemy's pose files, `newview/bdfloaterposer.cpp`, `bdanimator.cpp` (Alchemy Viewer) — Copyright © 2018 NiranV Dean | `aurora-viewer/src/ik_edit/poser/legacy_pose.rs` | Originally LGPL 2.1 |
 | Animation overrider, `newview/aoengine.cpp`, `aoengine.h`, `aoset.cpp`, `ao.cpp` — Copyright © 2011 Zi Ree | `aurora-viewer/src/ao/`, `ui/ao/`, `movement.rs`, `movement/water_walk.rs`, `world/friend_join.rs` | Originally LGPL 2.1 |
 | Animation explorer, `newview/animationexplorer.cpp` — Copyright © 2013 Zi Ree | `aurora-viewer/src/app/animation_explorer.rs`, `ui/animation_explorer.rs`, `world/animation_log.rs` | Originally LGPL 2.1 |
@@ -301,7 +302,8 @@ Open Font License 1.1).
 
 ## JPEG 2000 decoder (neo-j2k and OpenJPEG)
 
-The texture decoder, `crates/aurora-j2k/`, is a Rust port of neo-j2k by Anne
+The texture decoder before pnj2k, `crates/aurora-j2k/` (kept behind
+`AURORA_J2K=aurora-j2k` until the grid has validated pnj2k), is a Rust port of neo-j2k by Anne
 Skydancer (https://github.com/anne-skydancer/neo-j2k, revision `16eb836d`),
 a C++ decoder derived from OpenJPEG 2.5.4
 (https://github.com/uclouvain/openjpeg). Each ported file names the files it
