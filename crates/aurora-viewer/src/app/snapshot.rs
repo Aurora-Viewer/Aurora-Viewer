@@ -1835,9 +1835,9 @@ impl App {
             let pending = self.scene.textures.pending_in_view();
             let off = self.settings.photo_held.is_none();
             // (no time limit for the pipelines: without them the photo
-            // would not have the quality's MSAA)
+            // would not have the quality's MSAA, nor the shadows it asks)
             let settled = pending == 0 && !self.photo_quality_climbing();
-            if off || ((settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied()) {
+            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied() {
                 log::info!(
                     "photo quality: details loaded in {} ms ({pending} textures left)",
                     t.elapsed().as_millis()
@@ -2022,12 +2022,14 @@ impl App {
                 self.snapshots.quiet = false;
                 // the photo quality waits for the textures in view to load
                 // at full resolution (photo_update takes it then, or after
-                // quality::DETAIL_WAIT), and for its MSAA, whose pipelines
-                // compile on a worker (#1746)
-                if self.settings.photo_held.is_some()
-                    && !self.snapshots.ui.pano
-                    && !std::mem::take(&mut self.snapshots.detail_ready)
-                    && (self.scene.textures.pending_in_view() > 0 || !renderer.settings_applied() || self.photo_quality_climbing())
+                // quality::DETAIL_WAIT); every photo waits for the pipelines
+                // its settings compile on a worker: the quality's MSAA
+                // (#1746), and the sun shadows or the traced light the
+                // window's shadow quality turns on (the scene shaders leave
+                // them out while they are off, `ShaderPaths`)
+                let quality =
+                    self.settings.photo_held.is_some() && (self.scene.textures.pending_in_view() > 0 || self.photo_quality_climbing());
+                if !self.snapshots.ui.pano && (quality || !renderer.settings_applied()) && !std::mem::take(&mut self.snapshots.detail_ready)
                 {
                     if self.snapshots.detail_wait.is_none() && !self.photo_busy() {
                         log::info!(

@@ -924,8 +924,8 @@ fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
     // used for AO and direct shadows. Colour blending still uses the original
     // texel alpha. A decal on skin can still receive the skin's AO via its depth.
     let fiber_guide = (rec.flags.x & FLAG_SKINNED) != 0u &&
-        (frame.misc.x > 0.5 || (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u);
-    let traced_fade = (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u &&
+        (frame.misc.x > 0.5 || traced_mode(TRACED_BLEND_DEPTH));
+    let traced_fade = traced_mode(TRACED_BLEND_DEPTH) &&
         alpha >= SCREEN_BLEND_ALPHA - 0.01 && alpha < 1.0 && rec.base_color.a >= 254.5 / 255.0;
     if (alpha < 0.5 || (!fiber_guide && !traced_fade)) { return alpha; }
     let texture_mean = sample_tex_level(rec.tex.x, uv, 32.0).a;
@@ -1018,7 +1018,7 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
     if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
     if (!fiber) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
@@ -1134,7 +1134,21 @@ struct Material {
     // the face's normal without its normal map, which offsets the shadow
     // lookup (shadow_normal)
     geo_n: vec3<f32>,
+    // the material's roughness without what the specular anti-aliasing
+    // adds to it: the G-buffer's (`shade_material`)
+    own_roughness: f32,
 };
+
+// The roughness a material's reflection of its surroundings is shaded with:
+// the one the lights' highlights take, widened by the specular
+// anti-aliasing, or the material's own where the traced reflections take
+// that reflection's place. They work it out again from the G-buffer, which
+// holds the material's own (`shade_material`), to take it out of the lit
+// colour: shaded with another roughness, part of the probes' reflection
+// stayed under the traced one, or more than it left with it.
+fn env_roughness(m: Material) -> f32 {
+    return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));
+}
 
 // The normal that moves a fragment's shadow lookup off its surface. The
 // Legacy Viewer moves it towards the light (sampleDirectionalShadow,
@@ -1211,6 +1225,7 @@ fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
     let cover = smoothstep(patches * 0.8, patches * 0.8 + 0.3, in.snow * up * 1.25);
     m.color = vec4<f32>(mix(m.color.rgb, vec3<f32>(0.86, 0.88, 0.9), cover), m.color.a);
     m.roughness = mix(m.roughness, 0.85, cover);
+    m.own_roughness = mix(m.own_roughness, 0.85, cover);
     m.metallic *= 1.0 - cover;
     m.legacy_spec *= 1.0 - cover;
     m.legacy_env *= 1.0 - cover;
@@ -1229,10 +1244,25 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     let rec = records[in.record];
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
-    // each map with its own transform (legacy and PBR materials)
-    let nrm_s = sample_tex(rec.tex.y, in.uv_n);
-    let mr_s = sample_tex(rec.tex.z, in.uv_s);
-    let em_s = sample_tex(rec.tex.w, in.uv_e);
+    // each map with its own transform (legacy and PBR materials). A map the
+    // face does not have is the one texel of its reserved texture
+    // (textures.rs: WHITE 0, and FLAT_NORMAL 1, which nothing below uses
+    // then), known without reading it (`read_skip`). The slots are the
+    // draw's: the four fragments that share their derivatives take the same
+    // branches, here and around `perturb_normal`.
+    let lean = read_skip();
+    var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
+    var mr_s = vec4<f32>(1.0);
+    var em_s = vec4<f32>(1.0);
+    if (!lean || rec.tex.y != 1u) {
+        nrm_s = sample_tex(rec.tex.y, in.uv_n);
+    }
+    if (!lean || rec.tex.z != 0u) {
+        mr_s = sample_tex(rec.tex.z, in.uv_s);
+    }
+    if (!lean || rec.tex.w != 0u) {
+        em_s = sample_tex(rec.tex.w, in.uv_e);
+    }
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
@@ -1244,9 +1274,12 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         m.color = vec4<f32>(srgb_to_linear(base_s.rgb * rec.base_color.rgb), base_s.a * rec.base_color.a);
     }
     m.geo_n = n;
-    m.n = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
-    if (rec.tex.y == 1u) {
-        m.n = n;
+    m.n = n;
+    if (!lean || rec.tex.y != 1u) {
+        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
+        if (rec.tex.y != 1u) {
+            m.n = mapped;
+        }
     }
     m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
     // glTF: G = roughness, B = metallic
@@ -1276,6 +1309,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    m.own_roughness = m.roughness;
     if ((frame.light_mode.z & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
@@ -1862,7 +1896,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);
         let screen = frame.misc.x > 0.5;
-        let contact = frame.contact.x > 0.5 && frame.contact.y > 0.5;
+        let contact = SHADOW_PATH && frame.contact.x > 0.5 && frame.contact.y > 0.5;
         var on = 0.0;
         if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
@@ -1872,25 +1906,25 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // the depth holds the texel from SCREEN_BLEND_ALPHA: under it, the
         // traced surface is what the layer lies on
         contact_glass = select(0.0, share, in_depth);
-        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && (frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u) {
+        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH)) {
             let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-            if ((frame.light_mode.w & TRACED_INDIRECT) != 0u) { screen_gi_weight = blend_screen_share(mean); }
-            fiber_direct = mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+            if (traced_mode(TRACED_INDIRECT)) { screen_gi_weight = blend_screen_share(mean); }
+            fiber_direct = mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
             if (fiber_direct) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
         if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
-                ((frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame.light_mode.z & LOCAL_TRACED) != 0u)) {
+                (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame.light_mode.z & LOCAL_TRACED) != 0u))) {
             // The last mip gives the face's typical coverage, independent
             // of zoom. A tinted or uniformly translucent pane keeps the
             // room's light. A fading texel of solid fur gets its own light.
             let mean_alpha = sample_tex_level(rec.tex.x, in.uv, 32.0).a * rec.base_color.a;
             traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
-            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u) {
+            if (traced_room_share < 1.0 && traced_mode(TRACED_BLEND_DEPTH)) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
-            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_INDIRECT) != 0u) {
+            if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
                 layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
                 // A layer that lies on the solid surface of its pixel (a
                 // shell of fur, a layer of clothing) sees what that surface
@@ -1947,7 +1981,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
+            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
@@ -1977,7 +2011,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = (rec.flags.x & FLAG_PBR) == 0u;
-        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
+        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
@@ -2033,7 +2067,14 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         }
     }
     s.n = m.n;
-    s.roughness = m.roughness;
+    // The G-buffer keeps the material's own roughness: the reflections
+    // choose their rays by it (ssr.wgsl, rt_reflect.wgsl). The specular
+    // anti-aliasing widens the lights' highlights where the normal turns
+    // within a pixel, and on a polished rim its roughness took the pixel
+    // from the mirror ray, which sees the body the rim stands against, to
+    // the probes, which do not: a line of sky a pixel high along a chrome
+    // moulding, thinner than the anti-aliasing can hold still.
+    s.roughness = m.own_roughness;
     s.metallic = m.metallic;
     if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
         s.roughness = 1.0;
@@ -4274,7 +4315,7 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
-// The card's depth alone (contact shadows): where its picture is covered.
+// The card's depth alone (contact shadows, TAA): where its picture is covered.
 @fragment
 fn fs_impostor_depth(in: SpriteOut) {
     if (impostor_sample(in).a < 0.5) {

@@ -16,9 +16,11 @@
 // showed each one as a block of its own light (#993, as GTAO's). The rays
 // start off the triangle's. A hit the view sees takes last frame's lit colour from the
 // scene copy (so the local lights and the light already bounced come back
-// too); one it does not see is shaded here (gi_hit.wgsl `gi_hit_radiance`:
-// the sun, the sky, or the traced probes' light where they cover the hit
-// (gi.rs; the light bounced more than once), and the point lights, a ray to the sun and one to a
+// too); one it does not see is shaded here (gi_hit.wgsl `gi_hit_radiance`,
+// by the sky's lighting model as the view's pixels are: the sun, the sky's
+// ambient by what the traced probes see of the sky, the probes' bounced
+// light at the indirect light's strength (gi.rs; the light bounced more
+// than once), what a mirroring face mirrors, and the point lights, a ray to the sun and one to a
 // lamp drawn among them where the view traces their shadows; measured in a
 // room its lamps light, such hits gave half the light of the same seen on
 // screen before the lamps were counted, and 85 % with them, the rest being
@@ -525,6 +527,38 @@ fn held(q: vec2<i32>, back: Back, n: vec3<f32>, g: ptr<function, vec4<f32>>) -> 
     return was.z > 0.0 && abs(was.z - back.expected) < back.tolerance && dot(unpack_normal(was.xy), n) > 0.9;
 }
 
+// How much of its worth a surface's history keeps this frame, in
+// [`SPREAD_LEAST`, 1]. A face seen edge-on that turns to the eye (the eye
+// going round it, or a limb turning) spreads each pixel of its history over
+// several of this frame's, and that pixel's light with it: a few rays'
+// worth, drawn where the face grazed the view, as wide as the face turned.
+// Counted for all the frames it averaged, it stayed for as long: bands
+// along the turn across a sphere or a body's skin, and the skin beside an
+// arm darker than it is. The history counts for how much less of a pixel
+// the face filled last frame, squared, so that this frame's rays take over
+// as fast as it thins; a face that turns away or does not turn keeps all
+// of it. After a quarter turn round the neon room's ball in 30 frames
+// (`AURORA_DEMO_CAMERA=drift,956,1220,30,-30,660`) the ball was 4.2 / 255
+// from its settled image (rms of the luminance) and banded; 1.5 so, with no
+// band (2026-12-05). `n` is the face's normal, last frame's read from the
+// guide on a surface that moved on its own.
+const SPREAD_LEAST: f32 = 0.1;
+fn spread(world: vec3<f32>, n: vec3<f32>, back: Back) -> f32 {
+    var was_n = n;
+    if (back.moving) {
+        var g = vec4<f32>(0.0);
+        let q = vec2<i32>(round((back.at - vec2<f32>(0.5)) * params.grid.y));
+        if (back.at.x < 0.0 || !held(q, back, n, &g)) {
+            return 1.0;
+        }
+        was_n = unpack_normal(g.xy);
+    }
+    let now = max(dot(n, normalize(params.camera.xyz - world)), 0.0) + 1e-3;
+    let then = max(dot(was_n, normalize(params.prev_camera.xyz - world)), 0.0) + 1e-3;
+    let share = min(then / now, 1.0);
+    return max(share * share, SPREAD_LEAST);
+}
+
 // Last frame's light of the surface at `back`, facing `n`: the history
 // filtered between the four half resolution pixels around where the
 // surface was, those that held it. Beside an outline none may have, once
@@ -1014,7 +1048,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 let shadows = diag() != DIAG_NO_HIT_SHADOWS;
                 let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
                 let reach = select(0.0, params.mode.x, shadows);
-                one = gi_hit_radiance(params.lit, s, hit, dir * t, 2.0 + log2(1.0 + t), 0.01 + 0.002 * (dist + t), reach, posed, lamps);
+                one = gi_hit_radiance(params.lit, s, hit, dir * t, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
             }
             facing = s.normal;
         }
@@ -1051,7 +1085,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
             // (what moves may have turned or passed into the shade: its
             // light is held for no longer than a moving surface's own)
             let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving || was_moving);
-            was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest));
+            was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
             let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
             sum += w;
             pick.rays += was.rays;
@@ -1247,7 +1281,8 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         sample = capped(pick.light * (facing / PI * weight));
     }
     let back = gi_back(surface, pixel, dist);
-    let past = kept(back, n);
+    var past = kept(back, n);
+    past.count *= spread(world, n, back);
     // A pixel with little or no history: its few rays, held to the light
     // around it, so that one which met a bright face does not light the
     // whole leaf for a frame. Dense foliage loses its history at every frame

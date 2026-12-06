@@ -26,6 +26,8 @@ $steps = @(
     @{ Name = 'Review claim rules'; Run = { & "$PSScriptRoot\test-review-claim.ps1" } },
     @{ Name = 'Review queue rules'; Run = { & "$PSScriptRoot\test-review-queue.ps1" } },
     @{ Name = 'Issue lure guard rules'; Run = { & "$PSScriptRoot\test-issue-lure-guard.ps1" } },
+    @{ Name = 'Runner job hook rules'; Run = { & "$PSScriptRoot\test-runner-job-hook.ps1" } },
+    @{ Name = 'Release build of a PR rules'; Run = { & "$PSScriptRoot\test-build-release.ps1" } },
     @{ Name = 'Formatting (rustfmt)'; Run = { cargo fmt --all -- --check } },
     @{ Name = 'Clippy'; Heavy = $true; Run = { cargo clippy --workspace --all-targets --locked -- @clippyArgs } },
     @{ Name = 'Tests'; Heavy = $true; Run = { cargo test --workspace --locked } }

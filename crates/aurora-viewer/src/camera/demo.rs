@@ -13,9 +13,14 @@
 //! - `close,x,y[,n]`: Alt+click at (x, y) at frame 600, Alt drag closer for n
 //!   frames (60 by default), then the camera stays there: a close-up on a
 //!   still camera, for comparing consecutive captures
-//! - `drift,x,y[,n]`: the same close-up, then a very slow Ctrl+Alt orbit
-//!   (a fiftieth of a pixel per frame) until frame 1200: edges that drift
-//!   steadily when the picture is exact, for comparing consecutive captures
+//! - `drift,x,y[,n[,speed[,last]]]`: the same close-up, then a very slow
+//!   Ctrl+Alt orbit (a fiftieth of a pixel per frame) until frame 1200:
+//!   edges that drift steadily when the picture is exact, for comparing
+//!   consecutive captures. `speed` is the orbit's pixels per frame instead
+//!   (30: about 3 degrees a frame) and `last` its last frame, where the
+//!   camera stays: a fast orbit turns to the eye the faces it goes round,
+//!   and a capture a few frames after `last` shows what the traced light's
+//!   history kept of it, one a few seconds later the same view settled
 //! - `zoom-resident`: the People list's Zoom on the nearest standing resident
 //!   at frame 600, who then walks south from 660 to 760 and west until 860:
 //!   the camera keeps facing them all along
@@ -225,8 +230,9 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             }
         }
         // `close`, then the view stays for the light to settle and orbits
-        // sideways for 40 frames from frame 3000: a frame taken at 3042 shows
-        // what the turn uncovered beside the settled frame taken later.
+        // sideways for 40 frames (3001 to 3040): a frame taken during the
+        // orbit (3020) shows the view in motion, and one taken before it
+        // (2990) the settled view.
         "swing" => {
             let (Some(x), Some(y)) = (num(1), num(2)) else {
                 return out;
@@ -270,6 +276,8 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
                 return out;
             };
             let drags = num(3).map_or(60, |n| n.clamp(1.0, 500.0) as u64);
+            let speed = num(4).map_or(0.02, |s| s.clamp(-50.0, 50.0));
+            let last = num(5).map_or(1200, |f| (f as u64).clamp(601 + drags, 1200));
             match frame {
                 600 => out.extend([
                     Step::Cursor(x, y),
@@ -282,15 +290,15 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
                     Step::Log,
                 ]),
                 f if f > 600 && f <= 600 + drags => out.push(Step::Drag(0.0, -3.0)),
-                f if f > 600 + drags && f <= 1200 => out.extend([
+                f if f > 600 + drags && f <= last => out.extend([
                     Step::Mods {
                         ctrl: true,
                         shift: false,
                         alt: true,
                     },
-                    Step::Drag(0.02, 0.0),
+                    Step::Drag(speed, 0.0),
                 ]),
-                1201 => out.extend([
+                f if f == last + 1 => out.extend([
                     Step::Release,
                     Step::Mods {
                         ctrl: false,
@@ -646,12 +654,44 @@ mod tests {
     }
 
     #[test]
+    fn swing_scenario_zooms_settles_then_orbits_for_forty_frames() {
+        let orbit = Step::Mods {
+            ctrl: true,
+            shift: false,
+            alt: true,
+        };
+        assert!(steps("swing,400,300", 600).contains(&Step::Press));
+        assert_eq!(steps("swing,400,300", 630), vec![Step::Drag(0.0, -3.0)]);
+        // the view stays while the light settles
+        assert!(steps("swing,400,300", 2990).is_empty());
+        // the orbit: Ctrl+Alt, the given pixels a frame or 3 to the left
+        for frame in [3001, 3020, 3040] {
+            assert_eq!(steps("swing,400,300,1,-6,0", frame), vec![orbit, Step::Drag(-6.0, 0.0)]);
+            assert_eq!(steps("swing,400,300", frame), vec![orbit, Step::Drag(-3.0, 0.0)]);
+        }
+        assert!(steps("swing,400,300", 3041).contains(&Step::Release));
+        assert!(steps("swing,400,300", 3100).is_empty());
+        // the number of zoom frames is the camera's distance, as in `close`
+        assert_eq!(steps("swing,400,300,1,-6,0", 601), vec![Step::Drag(0.0, -3.0)]);
+        assert!(steps("swing,400,300,1,-6,0", 602).is_empty());
+        assert!(steps("swing", 600).is_empty() && steps("swing", 3020).is_empty());
+    }
+
+    #[test]
     fn drift_scenario_zooms_then_orbits_slowly() {
         assert!(steps("drift,400,300", 600).contains(&Step::Press));
         assert_eq!(steps("drift,400,300", 630), vec![Step::Drag(0.0, -3.0)]);
         assert!(steps("drift,400,300", 900).contains(&Step::Drag(0.02, 0.0)));
         assert!(steps("drift,400,300", 1201).contains(&Step::Release));
         assert!(steps("drift,400,300", 1300).is_empty());
+        // a speed of its own: the same close-up, a fast orbit
+        assert_eq!(steps("drift,400,300,20,8", 615), vec![Step::Drag(0.0, -3.0)]);
+        assert!(steps("drift,400,300,20,8", 900).contains(&Step::Drag(8.0, 0.0)));
+        assert!(steps("drift,400,300,20", 900).contains(&Step::Drag(0.02, 0.0)));
+        // and a last frame of its own: the camera stays there
+        assert!(steps("drift,400,300,20,8,700", 700).contains(&Step::Drag(8.0, 0.0)));
+        assert!(steps("drift,400,300,20,8,700", 701).contains(&Step::Release));
+        assert!(steps("drift,400,300,20,8,700", 702).is_empty());
     }
 
     #[test]

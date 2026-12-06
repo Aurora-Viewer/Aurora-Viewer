@@ -22,6 +22,11 @@ pub const TARGETS: &[Target] = &[
         seeds: j2k_seeds,
     },
     Target {
+        name: "openjpeg",
+        run: openjpeg,
+        seeds: j2k_seeds,
+    },
+    Target {
         name: "mesh",
         run: mesh,
         seeds: mesh_seeds,
@@ -107,6 +112,15 @@ fn j2k(data: &[u8]) {
         let _ = aurora_assets::bytes_for_discard(&info, discard % 6);
     }
     let _ = aurora_assets::decode_j2k(body, discard % 6);
+}
+
+// The same codestreams decoded by OpenJPEG alone, behind the viewer's checks.
+// The `j2k` target reaches OpenJPEG's C only with what `aurora-j2k` refuses;
+// this one with every input. The Fuzz workflow builds that C with
+// AddressSanitizer and coverage, which `cargo fuzz` gives only to Rust.
+fn openjpeg(data: &[u8]) {
+    let Some((&discard, body)) = data.split_first() else { return };
+    let _ = aurora_assets::j2k::decode_j2k_openjpeg(body, discard % 6);
 }
 
 fn j2k_seeds() -> Vec<Vec<u8>> {
@@ -707,6 +721,7 @@ mod tests {
         assert!(j2k.len() >= 4, "{} j2k seeds", j2k.len());
         for s in &j2k {
             aurora_assets::decode_j2k(&s[1..], 0).expect("j2k seed");
+            aurora_assets::j2k::decode_j2k_openjpeg(&s[1..], 0).expect("j2k seed, OpenJPEG alone");
         }
         let mesh = mesh_seeds();
         let assets: Vec<_> = mesh.iter().filter(|s| aurora_assets::parse_mesh_header(s).is_ok()).collect();

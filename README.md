@@ -581,6 +581,10 @@ are planned or in progress: they are not in the viewer yet.
   A portal opens where you may build, like rezzing an object, and only you
   see it; a portal that opens on you never pulls you in. The way back opens
   behind you when you arrive.
+- **Instruments for your vehicles**: the wolf menu's Vehicles entry puts
+  boating, flying or driving instruments over the world (wind, depth,
+  horizon, altitude, lap timer, vehicle radar, next region…), each moved,
+  resized and hidden on its own.
 - **Just your parcel, if you like**: hide what stands outside the current
   parcel, everywhere or only on the parcels you list, with exceptions that
   stay visible and options for neighbouring parcels of the same owner or

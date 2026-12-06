@@ -272,6 +272,20 @@ pub struct Faces {
     pub rebased: u64,
 }
 
+impl Faces {
+    /// Gives back the skeletons these faces build again, on a frame that
+    /// does not build them: the main thread counted them as built from the
+    /// frame it sent them ([`choose_rebuilds`]), and poses them again, as
+    /// never built ([`crate::rt_levels::lose_skeleton`]). A worn rigid
+    /// object, which never moves nor drifts, would else cast no shadow
+    /// until something else built it again.
+    pub(crate) fn hand_back(&self) {
+        for group in self.groups.iter().filter(|g| g.rebuild) {
+            crate::rt_levels::lose_skeleton(group.key);
+        }
+    }
+}
+
 /// Posed triangles built again in one frame besides the nearest avatar's,
 /// which is always built: the most pressing avatars first ([`pressing`]),
 /// and the first of them whatever its size that the frame can pose with
@@ -1715,7 +1729,7 @@ impl PoseTracker {
 }
 
 /// Sorts `ranges` and joins those that touch.
-fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
+pub(crate) fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut kept = 0;
     for i in 1..ranges.len() {
@@ -2333,7 +2347,8 @@ struct Lights {
     last: usize,
     /// The targets the history was written to (`Targets::serial`).
     history_for: Option<u64>,
-    prev_clip_from_world: glam::Mat4,
+    /// Last frame's projection, without its jitter (`history_projection`).
+    prev_unjittered: glam::Mat4,
     prev_camera: glam::Vec3,
     frame: u32,
 }
@@ -2516,7 +2531,7 @@ struct GiU {
     prev_clip_from_world: [[f32; 4]; 4],
     camera: [f32; 4],
     prev_camera: [f32; 4],
-    lit: [[f32; 4]; 5],
+    lit: crate::rt_hit_light::HitLightU,
     screen: [f32; 4],
     half: [f32; 4],
     mode: [f32; 4],
@@ -2760,6 +2775,16 @@ fn gi_diag_turn(elapsed: std::time::Duration, turn: std::time::Duration) -> u32 
     ((elapsed.as_secs_f64() / turn.as_secs_f64()) as u64 % GI_DIAG_NAMES.len() as u64) as u32
 }
 
+/// `AURORA_RT_REFLECT_OWN=1`: the reflections shade every hit themselves,
+/// as they do one the view does not show, and take nothing from the scene
+/// copy (rt_reflect.wgsl `seen`). Diagnosis: against the usual image, the
+/// same reflection shows how far the two shadings are apart, which is what
+/// a reflection changes by when what it shows leaves the screen.
+fn reflect_own() -> bool {
+    static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OWN.get_or_init(|| std::env::var("AURORA_RT_REFLECT_OWN").is_ok_and(|v| v.trim() == "1"))
+}
+
 const REFLECT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const REFLECT_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The share of a glossy pixel's rays that met something.
@@ -2779,7 +2804,7 @@ struct ReflectU {
     clip_from_world: [[f32; 4]; 4],
     world_from_clip: [[f32; 4]; 4],
     camera: [f32; 4],
-    lit: [[f32; 4]; 5],
+    lit: crate::rt_hit_light::HitLightU,
     screen: [f32; 4],
     mode: [f32; 4],
     prev_clip_from_world: [[f32; 4]; 4],
@@ -2788,6 +2813,21 @@ struct ReflectU {
     gloss: [f32; 4],
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
+    indirect: [f32; 4],
+}
+
+/// Last frame's projection as a traced pass reads its history through it
+/// (rt_history.wgsl `prev_pixel`): last frame's without its jitter, under
+/// this frame's jitter. A pixel's place is unprojected through this frame's
+/// jittered projection, so through this one it lands where its surface was
+/// on last frame's screen by the camera's move alone: on its own pixel's
+/// centre while the view is still, whatever the two frames' jitters. Through
+/// last frame's jittered projection it landed one jitter's difference away,
+/// which the history's four taps (rt_lights.wgsl `history_taps`) would blur
+/// a little more at each frame of a still view. The product is in f64, as
+/// renderer.rs `camera_reproj`'s, and adds no error of its own.
+pub(crate) fn history_projection(jittered: glam::Mat4, unjittered: glam::Mat4, prev_unjittered: glam::Mat4) -> glam::Mat4 {
+    (jittered.as_dmat4() * unjittered.as_dmat4().inverse() * prev_unjittered.as_dmat4()).as_mat4()
 }
 
 /// The frame's view and light, as the reflections and the GI shade what
@@ -2797,6 +2837,8 @@ pub(crate) struct TraceLight {
     /// list in its order (the whole list where the frame has none).
     pub light_sets: crate::light_tiles::LightSets,
     pub clip_from_world: glam::Mat4,
+    /// The same without the anti-aliasing's jitter (`history_projection`).
+    pub unjittered: glam::Mat4,
     pub camera: glam::Vec3,
     /// The jitter `clip_from_world` carries: what the anti-aliasing moved
     /// the frame's clip positions by (x right, y up), zero without it.
@@ -2810,12 +2852,21 @@ pub(crate) struct TraceLight {
     /// Whether a PBR face's occlusion counts this frame (the frame
     /// uniform's `sky_ll.z`, AURORA_PBR_OCCLUSION).
     pub pbr_occlusion: bool,
+    /// The sky's lighting model, a classic sky's own light and the haze
+    /// (rt_hit_light.rs `sky_rows`).
+    pub sky_rows: crate::rt_hit_light::SkyRows,
+    /// The indirect light's strength (Indirect light intensity): the
+    /// view's pixels take the traced indirect light times it, so a
+    /// reflected face the view does not show takes the volume's light
+    /// times it too.
+    pub indirect_strength: f32,
 }
 
 impl TraceLight {
     /// rt_light.wgsl's `HitLight`.
-    fn lit(&self) -> [[f32; 4]; 5] {
-        [
+    fn lit(&self) -> crate::rt_hit_light::HitLightU {
+        let mut lit = [[0.0; 4]; crate::rt_hit_light::ROWS];
+        lit[..5].copy_from_slice(&[
             self.sun_dir
                 .normalize_or(glam::Vec3::Z)
                 .extend(if self.sun_up { 1.0 } else { 0.0 })
@@ -2824,7 +2875,9 @@ impl TraceLight {
             self.sky_zenith,
             self.sky_horizon,
             self.ground_color,
-        ]
+        ]);
+        lit[5..].copy_from_slice(&self.sky_rows);
+        lit
     }
 
     fn sky(&self) -> crate::rt_light_changes::SkyLight {
@@ -4218,6 +4271,14 @@ impl RtShadows {
                 }
             }
         }
+        // no top level, and a refusal being waited out (rt_levels.rs): no
+        // level can be made this frame, so nothing is posed for one; the
+        // cells stay queued and the skeletons are handed back, as when the
+        // top level is refused below
+        if self.tlas.is_none() && self.making.waiting(started) {
+            faces.hand_back();
+            return;
+        }
         // the cells whose levels this frame makes, nearest first
         let cells = self.cells.clone();
         let mut bake: Vec<usize> = Vec::new();
@@ -4402,6 +4463,8 @@ impl RtShadows {
             // no top level yet to build: the cells chosen wait (the faces
             // are chosen again from the set, `fresh`)
             self.cell_queue.extend(refused_cells.iter().chain(baked.iter().map(|b| &b.0)).rev());
+            // (nor the skeletons' levels)
+            faces.hand_back();
             return;
         };
         self.cell_queue.extend(refused_cells.iter().rev());
@@ -4927,7 +4990,8 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// GI's à-trous filter stays under RR unless forced: its half-size rays,
 /// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
 /// flaring at each camera turn (on the grid: gone with GI off, not with
-/// the lights off). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
+/// the lights off). The pooling of its sky pass's shares goes with it
+/// (`Denoise::shares`). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
 /// reflections' stays too: RR is given no specular hit distance and no
 /// reflection motion (dlss.rs), so the camera's matrices alone would have
 /// to carry a moving reflection. The lights' stays too: their passes
@@ -5025,9 +5089,16 @@ impl Denoise {
     /// (rt_denoise.wgsl `cs_atrous_shares`, for rt_gi.wgsl's sky pass). No
     /// variance pass: the caller's own pass marks the tiles (`tiles`, made
     /// by `prepare`), and the image it wrote is the first of the two
-    /// `encode` is given.
+    /// `encode` is given. Under Ray Reconstruction it runs when GI's own
+    /// filter does (`set_raw`): a share is the mean of a pixel's few rays,
+    /// and handed on unpooled it showed as grain and blotches on skin while
+    /// the view moved (on the grid, 2026-12-05: clean again with
+    /// `AURORA_RT_RAW=0`, the same build and place).
     fn shares(device: &wgpu::Device, label: &'static str) -> Self {
-        Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+        Denoise {
+            kept_under_rr: Some(&KEEP_GI),
+            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+        }
     }
 
     fn with(
@@ -5587,7 +5658,7 @@ impl Lights {
             timer: Timer::new(device, queue, 5),
             last: 0,
             history_for: None,
-            prev_clip_from_world: glam::Mat4::IDENTITY,
+            prev_unjittered: glam::Mat4::IDENTITY,
             prev_camera: glam::Vec3::ZERO,
             frame: 0,
         }
@@ -5876,7 +5947,7 @@ impl RtShadows {
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let u = LightsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
-            prev_clip_from_world: l.prev_clip_from_world.to_cols_array_2d(),
+            prev_clip_from_world: history_projection(clip_from_world, light.unjittered, l.prev_unjittered).to_cols_array_2d(),
             camera: camera.extend(normals).to_array(),
             prev_camera: l.prev_camera.extend(if tinted { 1.0 } else { 0.0 }).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
@@ -6076,7 +6147,7 @@ impl RtShadows {
         }
         l.last = write;
         l.history_for = Some(t.serial);
-        l.prev_clip_from_world = clip_from_world;
+        l.prev_unjittered = light.unjittered;
         l.prev_camera = camera;
         l.frame = l.frame.wrapping_add(1);
     }
@@ -6572,8 +6643,8 @@ impl RtShadows {
         let (Some(r), Some(tlas), Some(rt)) = (self.reflect.as_mut(), self.tlas.as_ref(), t.reflect.as_ref()) else {
             return;
         };
-        // the probes' sight of the sky at the hits (rt_reflect.wgsl
-        // `hit_ambient`)
+        // the probes' sight of the sky and their light at the hits
+        // (rt_reflect.wgsl `hit_color`)
         let gi_group = match self.gi.as_ref() {
             Some(g) => &g.probes.volume.sample_group,
             None => &r.empty_gi,
@@ -6624,7 +6695,7 @@ impl RtShadows {
                 if lamps_shadowed { 1.0 } else { 0.0 },
             ],
             prev_clip_from_world: r.prev_clip_from_world.to_cols_array_2d(),
-            prev_camera: r.prev_camera.extend(1.0).to_array(),
+            prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
                 rt.half.0 as f32,
                 rt.half.1 as f32,
@@ -6641,6 +6712,7 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
+            indirect: [light.indirect_strength, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -6889,6 +6961,72 @@ fn row_major(m: &[[f32; 4]; 4]) -> [f32; 12] {
 mod tests {
     use super::*;
 
+    /// Where rt_history.wgsl `prev_pixel` puts a world point on last frame's
+    /// screen, in pixels, through `projection`.
+    fn history_place(projection: glam::Mat4, world: glam::Vec3, size: glam::Vec2) -> glam::Vec2 {
+        let c = projection * world.extend(1.0);
+        let ndc = c.truncate() / c.w;
+        glam::Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * size
+    }
+
+    /// A projection under an anti-aliasing jitter of `pixels` (y down).
+    fn jittered_by(projection: glam::Mat4, pixels: glam::Vec2, size: glam::Vec2) -> glam::Mat4 {
+        let mut jitter = glam::Mat4::IDENTITY;
+        jitter.w_axis.x = 2.0 * pixels.x / size.x;
+        jitter.w_axis.y = -2.0 * pixels.y / size.y;
+        jitter * projection
+    }
+
+    #[test]
+    fn a_still_view_reads_its_own_pixel_of_the_history_whatever_the_jitter() {
+        let size = glam::Vec2::new(1600.0, 1000.0);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(
+            glam::Vec3::new(80.0, 100.0, 24.0),
+            glam::Vec3::new(92.0, 106.0, 21.0),
+            glam::Vec3::Z,
+        );
+        let unjittered = proj * view;
+        let jitters = [(0.0, 0.0), (0.25, -0.17), (-0.5, 0.33), (0.37, 0.44)].map(|(x, y)| glam::Vec2::new(x, y));
+        let pixel = glam::Vec2::new(701.5, 466.5);
+        for now in jitters {
+            let jittered = jittered_by(unjittered, now, size);
+            // the surface the pixel's centre shows this frame, as rt_view.wgsl
+            // `unproject` finds it
+            let ndc = glam::Vec2::new(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
+            let w = jittered.inverse() * glam::Vec4::new(ndc.x, ndc.y, 0.004, 1.0);
+            let world = w.truncate() / w.w;
+            let at = history_place(history_projection(jittered, unjittered, unjittered), world, size);
+            assert!((at - pixel).length() < 0.01, "jitter {now}: {at}");
+            // through last frame's jittered projection it was one jitter's
+            // difference away
+            for before in jitters {
+                let old = history_place(jittered_by(unjittered, before, size), world, size);
+                assert!((old - pixel - (before - now)).length() < 0.01, "jitters {before} then {now}: {old}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moving_view_reads_the_history_where_the_camera_alone_moved_the_surface() {
+        let size = glam::Vec2::new(1600.0, 1000.0);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        let eye = glam::Vec3::new(80.0, 100.0, 24.0);
+        let look = |at: glam::Vec3| proj * glam::camera::rh::view::look_at_mat4(eye, at, glam::Vec3::Z);
+        // a turn of the view between two frames
+        let (before, now) = (look(glam::Vec3::new(92.0, 106.0, 21.0)), look(glam::Vec3::new(92.0, 106.3, 21.0)));
+        let world = glam::Vec3::new(90.0, 105.0, 21.5);
+        let moved = history_place(before, world, size) - history_place(now, world, size);
+        assert!(moved.length() > 2.0, "the turn moves the point by pixels: {moved}");
+        for jitter in [(0.0, 0.0), (0.25, -0.17), (-0.5, 0.33)].map(|(x, y)| glam::Vec2::new(x, y)) {
+            let jittered = jittered_by(now, jitter, size);
+            // where the point is drawn this frame, and where its history is
+            let drawn = history_place(jittered, world, size);
+            let at = history_place(history_projection(jittered, now, before), world, size);
+            assert!((at - drawn - moved).length() < 0.01, "jitter {jitter}: {at} from {drawn}");
+        }
+    }
+
     /// Ray Reconstruction, unforced, takes no traced pass without its own
     /// à-trous filter: the lights' (the sun's soft shadow's) unfiltered
     /// crawled as grain on shadowed skin (`set_raw`). The variables still
@@ -6896,6 +7034,7 @@ mod tests {
     #[test]
     fn ray_reconstruction_keeps_every_traced_passs_own_filter() {
         let rr = RawChoice::new(true, None, false);
+        // (GI's keep is its sky pass's shares' pooling's too, `Denoise::shares`)
         for (pass, keep) in [("gi", rr.keep_gi), ("reflections", rr.keep_reflections), ("lights", rr.keep_lights)] {
             assert!(!rr.skips(keep), "{pass} filter skipped under RR");
         }
@@ -8648,16 +8787,16 @@ mod tests {
     fn the_shares_lack_the_same_rays_in_both_shaders() {
         // rt_gi.wgsl's sky pass marks the tiles whose pixels rt_denoise.wgsl
         // `cs_atrous_shares` pools: one rule for both
-        let gi = include_str!("shaders/rt_gi.wgsl");
-        let denoise = include_str!("shaders/rt_denoise.wgsl");
-        let function = |src: &'static str| {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let denoise = include_str!("shaders/rt_denoise.wgsl").replace("\r\n", "\n");
+        let function = |src: &str| {
             let start = src.find("fn share_lack(").expect("share_lack");
-            &src[start..start + src[start..].find("\n}\n").expect("the function's end")]
+            src[start..start + src[start..].find("\n}\n").expect("the function's end")].to_owned()
         };
-        assert_eq!(function(gi), function(denoise));
+        assert_eq!(function(&gi), function(&denoise));
         for constant in ["const SHARE_SURE: f32 =", "const SHARE_LEAST: f32 ="] {
-            let line = |src: &'static str| src.lines().find(|l| l.starts_with(constant)).expect(constant);
-            assert_eq!(line(gi), line(denoise));
+            let line = |src: &str| src.lines().find(|l| l.starts_with(constant)).expect(constant).to_owned();
+            assert_eq!(line(&gi), line(&denoise));
         }
     }
 
@@ -8790,6 +8929,8 @@ mod tests {
             .map(|t| u32::from(t % tiles_wide < 14 || t / tiles_wide < 8))
             .collect();
         let mut shares = Denoise::shares(&device, "test shares");
+        // kept under Ray Reconstruction as GI's own filter is
+        assert!(shares.kept_under_rr.is_some_and(|keep| std::ptr::eq(keep, &KEEP_GI)));
         let mut encoder = device.create_command_encoder(&Default::default());
         shares.prepare(&device, &queue, &mut encoder, (w, h), false, None, Round::Live);
         queue.write_buffer(shares.tiles.as_ref().expect("tiles"), 0, bytemuck::cast_slice(&marks));
