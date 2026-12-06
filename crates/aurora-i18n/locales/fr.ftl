@@ -1032,6 +1032,8 @@ login-accounts-title = Choisissez votre compte
 login-accounts-first-title = Ajoutez votre premier compte
 login-accounts-last-place = Dernier lieu visité
 login-accounts-place-after-visit = Disponible après votre première visite
+login-news-all = Toutes les actualités
+login-news-read = Lire l’article
 login-accounts-count = { $count ->
     [0] Aucun compte enregistré
     [one] { $count } compte enregistré
@@ -1340,6 +1342,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · { $cost } L$
 import-quick-free-full-size = Envoyer les images gratuites en 2048 × 2048 sans demander
 import-quick-free-full-size-help = « Importer des textures » et « Importer des matériaux » ne demandent alors 1024 ou 2048 que si l’envoi coûte des L$.
+import-quick-preview = Afficher un aperçu avant chaque envoi d’« Importer des textures »
+import-quick-preview-help = Chaque sélection ouvre ses images, noms, descriptions et taille d’envoi, puis Importer ou Annuler, même quand l’envoi est gratuit. Désactivé : les images gratuites partent aussitôt et les payantes ne demandent que leur prix.
+import-quick-preview-position = Image { $index } sur { $count }
+import-quick-preview-upload = { $count ->
+    [one] Importer ({ $cost } L$)
+   *[other] Importer { $count } images ({ $cost } L$)
+}
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.
@@ -2867,6 +2876,35 @@ app-gpu-stall =
     • au prochain démarrage, choisir les graphismes de secours qu'Aurora proposera.
 
     Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-title = Aurora Viewer : le processeur dessine très lentement
+app-gpu-stall-software =
+    Aucune image depuis { $seconds } secondes : aucune carte graphique ne dessine le viewer, c'est le processeur (CPU) qui le fait (un rendu logiciel), et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • au prochain démarrage, choisir les graphismes de secours qu'Aurora proposera ;
+    • pour dessiner de nouveau avec la carte graphique, voir pourquoi elle n'est pas utilisée : l'écran de connexion et Préférences › Graphismes › Carte graphique le disent.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-chosen =
+    Aucune image depuis { $seconds } secondes : un rendu logiciel est choisi, c'est donc le processeur (CPU) qui dessine le viewer, et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • pour dessiner avec la carte graphique dès le prochain démarrage, choisir Automatique dans Préférences › Graphismes › Carte graphique, et retirer AURORA_GPU s'il est défini.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-software-title = Le processeur dessine le viewer, pas une carte graphique
+app-gpu-software-failed = { $gpu } n'a pas pu être ouverte : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. La raison est ci-dessous : un pilote graphique plus récent peut aider, sauf si la carte est incompatible avec Aurora.
+app-gpu-software-cannot-present = { $gpu } ne peut pas dessiner la fenêtre du viewer : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Branchez l'écran sur les sorties de cette carte, pas sur celles de la carte mère.
+app-gpu-software-no-gpu = Vulkan ne voit aucune carte graphique : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Le pilote de la carte graphique manque peut-être ou n'est pas chargé : réinstallez-le, puis redémarrez l'ordinateur.
+app-gpu-software-asked-gone = { $gpu }, la carte choisie dans les Préférences ou avec AURORA_GPU, est introuvable et Vulkan ne voit aucune autre carte graphique : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Son pilote manque peut-être ou n'est pas chargé : réinstallez-le, puis redémarrez l'ordinateur.
+app-gpu-software-chosen = Un rendu logiciel est choisi (ici ou avec AURORA_GPU) : le processeur (CPU) dessine chaque image, le viewer est donc très lent. Pour dessiner avec la carte graphique dès le prochain démarrage, choisissez Automatique ici et retirez AURORA_GPU s'il est défini.
+app-gpu-software-reason = Raison : { $why }
+app-gpu-software-lacks-descriptor-indexing = son pilote graphique ne gère pas l'indexation des descripteurs (tableaux de textures), dont Aurora a besoin.
+app-gpu-software-lacks-first-instance = son pilote graphique ne sait pas commencer un dessin indirect à une instance choisie (indirect first instance), dont Aurora a besoin.
+app-gpu-software-lacks-storage-buffers = son pilote graphique permet { $found } tampons de stockage par étape de shader ; Aurora en demande { $needed }.
+app-gpu-software-dismiss = Compris
 app-gpu-recovered-title = La carte graphique a été réinitialisée
 app-gpu-recovered = Le pilote de la carte graphique a été réinitialisé (une image trop longue à dessiner, sa mémoire vidéo pleine, ou la carte prise par un autre programme). Aurora a rouvert sa fenêtre sur la carte : vous êtes resté connecté, et le monde se recharge dans un instant.
 app-gpu-recovered-safe = Le pilote de la carte graphique a de nouveau été réinitialisé en quelques minutes. Aurora a rouvert sa fenêtre avec les graphismes de secours (le niveau Potato) pour que cela ne se reproduise pas : vous êtes resté connecté. Vos réglages graphiques sont gardés : l'écran de connexion vous les propose à nouveau.
@@ -3837,9 +3875,9 @@ common-debug = Debug
 world-mod-requesting-teleport = Demande de téléportation…
 common-request-teleport = Demander une téléportation
 ui-contacts-ask-to-teleport-you = { "Demander à " }{ $value0 }{ " de vous téléporter ?" }
-ui-contacts-message-hint = Message (facultatif)
-ui-contacts-enter-to-confirm = Appuyez sur Entrée pour confirmer
 ui-contacts-offer-teleport-to = { "Proposer à " }{ $value0 }{ " une téléportation jusqu'à vous avec le message suivant ?" }
+ui-contacts-message-optional-hint = Message (facultatif)
+ui-contacts-enter-confirms-tip = Entrée confirme, comme le bouton ci-dessous.
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] Proposer à { $count } résident une téléportation jusqu'à vous avec le message suivant ?
    *[other] Proposer à { $count } résidents une téléportation jusqu'à vous avec le message suivant ?
@@ -3852,7 +3890,6 @@ ui-environment-blue-density = Densité bleu
 ui-environment-haze-density = Densité de la brume
 build-ui-features-density-in-100-kg-m-3 = { "Densité en\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Depuis la dernière déconnexion
-ui-login-latest = Dernière
 ui-land-covenant-last-modified = Dernière modification : { $when }
 ui-login-last-location = Dernière position
 ui-login-favorites = Favoris
@@ -5360,7 +5397,6 @@ inspect-land-others = Autres { $n }
 inspect-land-these = Ceux-ci { $n }
 inspect-land-free = Libre { $n }
 inspect-land-unknown = La place de la parcelle s’affiche quand les objets sont tous sur la parcelle où vous êtes.
-ui-login-installed = Installée
 world-inventory-demo-instructions = Instructions
 build-ui-features-intensity = Intensité
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensité des effets d'éclairage tels que les ciels lumineux réalistes et l'exposition dynamique. 1.0 est la valeur par défaut, 0 correspond à la désactivation, les valeurs entre 0 et 1 mélangent la lumière ambiante et la lumière HDR.
@@ -5802,6 +5838,14 @@ ui-options-gpu-recovery = Rouvrir après une réinitialisation de la carte graph
 ui-options-gpu-recovery-tip = Quand le pilote de la carte graphique est réinitialisé (souvent par un autre programme qui occupe la carte), Aurora rouvre sa fenêtre sur la carte et vous restez connecté, au lieu de se fermer. Une deuxième réinitialisation en quelques minutes rouvre avec les graphismes sûrs, une troisième ferme. Désactivé, Aurora se ferme avec « la carte graphique a été perdue ». Activé par défaut
 busy-pause-window-title = { $title } — En pause
 video-memory-full-notice = La mémoire vidéo est pleine et le monde ne peut pas être affiché. Fermez les programmes qui utilisent la carte graphique : il reviendra tout seul.
+shader-notice-compiling = Compilation du shader
+shader-notice-loading = Chargement du shader
+shader-notice-compiling-lines =
+    Compilation
+    du shader
+shader-notice-loading-lines =
+    Chargement
+    du shader
 video-memory-full-window-title = { $title } — Mémoire vidéo pleine
 busy-pause-forced-notice = Render en pause depuis la Dev Toolbox (R13). Appuyez de nouveau sur R13 pour reprendre.
 toolbar-command-gaming-mode = Mode jeu
@@ -5827,7 +5871,7 @@ ui-options-stream-title-announce = Envoyer le titre sur un canal
 ui-options-stream-title-announce-help = Chuchote aussi le titre sur ce canal, pour les scripts qui l'écoutent
 ui-options-stream-title-channel = Canal
 ui-options-mute-when-minimized = Couper le son quand la fenêtre est réduite
-ui-options-mute-when-minimized-help = Plus aucun son tant que le viewer est réduit dans la barre des tâches (perdre le focus ne suffit pas). Pas sous Wayland, qui ne dit pas à une fenêtre qu’elle est réduite
+ui-options-mute-when-minimized-or-hidden-help = Plus aucun son tant que le viewer est réduit (perdre le focus ne suffit pas). Sous Wayland, aussi tant que sa fenêtre n’est pas affichée : sur un autre espace de travail ou, sur certains bureaux, entièrement couverte par une autre fenêtre. Le micro est coupé pendant ce temps.
 ui-options-camera-smoothing = Lissage
 build-land-smooth = Lisser
 ui-bars-block-list = Liste de blocage
@@ -8339,7 +8383,6 @@ build-ui-features-glass = Verre
 build-ui-object-locked = Verrouillé
 ui-options-commands-to-an-avatar = Vers un avatar
 ui-options-commands-to-a-region = Vers une région
-ui-login-version = Version
 ui-perf-compact-version = Version compacte
 ui-login-development-version = Version de développement
 ui-minimap-green = Vert
@@ -8544,6 +8587,11 @@ hover-height-separate-on-object = Hauteur distincte assis sur un objet
 hover-height-separate-on-ground = Hauteur distincte assis au sol
 hover-height-separate-tip = Envoyée à la région chaque fois que vous vous asseyez ou vous levez. Désactivée, la hauteur debout s'applique.
 hover-height-follows-standing = Utilise la hauteur debout.
+hover-height-crouching = Accroupi
+hover-height-separate-crouching = Hauteur distincte accroupi
+hover-height-separate-crouching-tip = Envoyée à la région chaque fois que vous vous accroupissez ou vous relevez, sur place ou en marchant accroupi. Désactivée, la hauteur debout s'applique.
+hover-height-crouch-glide = Durée de transition (secondes)
+hover-height-crouch-glide-tip = Le temps que met votre avatar à passer de la hauteur debout à la hauteur accroupi dans ce viewer. À 0, il change d'un coup. Les autres résidents voient le changement tel que leur propre viewer le dessine.
 hover-tips-bubble = Bulle
 hover-tips-card = Carte
 hover-tips-readout = Bandeau
@@ -9390,6 +9438,8 @@ ui-worldmap-moderate-events = Événements modérés
 ui-worldmap-adult-events = Événements adultes
 ui-worldmap-grid-coordinates = Coordonnées de la grille
 ui-worldmap-double-click-teleport = Double-clic pour se téléporter
+ui-worldmap-keep-place-on-teleport = Garder le lieu après une téléportation
+ui-worldmap-keep-place-on-teleport-help = Après une téléportation, la carte reste sur le lieu affiché au lieu de se placer sur votre nouvelle position.
 ui-worldmap-zoom-in = Zoom avant
 ui-worldmap-zoom-out = Zoom arrière
 ui-worldmap-hide-card = Masquer (le repère reste)
@@ -10641,13 +10691,9 @@ update-title = Une mise à jour est disponible
 update-downloading-title = Téléchargement de la mise à jour
 update-ready-title = Tout est prêt pour la mise à jour
 update-intro = Une nouvelle version d’Aurora vous attend.
-update-current = VERSION ACTUELLE
-update-new = NOUVELLE VERSION
+update-installed-version = Vous avez la { $version }
+update-released-installed = Publiée le { $date } · vous avez la { $version }
 update-release-notes = Nouveautés
-update-demo-notes =
-    • Une interface plus agréable, en français et en anglais.
-    • Des améliorations de stabilité et de performances.
-    • Une installation vérifiée avec retour arrière en cas d’échec.
 update-downloading = Téléchargement en cours…
 update-transfer = { $downloaded } / { $total } Mo
 update-ready = Le téléchargement est terminé.
@@ -10680,6 +10726,13 @@ update-login-required = Connexion bloquée : installez la mise à jour obligatoi
 update-login-checking = Vérification des mises à jour avant la connexion…
 update-login-test = Installation de test : la connexion à une grille est désactivée.
 update-no-notes = Consultez la page de la release pour les nouveautés.
+update-notes-breaking = Changements incompatibles
+update-notes-features = Nouvelles fonctionnalités
+update-notes-fixes = Corrections
+update-notes-performance = Performances
+update-notes-maintenance = Maintenance
+update-notes-docs = Documentation
+update-notes-other = Autres changements
 update-preparing = Vérification et préparation des fichiers…
 update-restart = Installer et relancer Aurora
 update-restarting = Préparation de la relance…
@@ -10842,6 +10895,8 @@ script-preferences-include-path = Dossier des inclusions
 script-preferences-choose-directory = Choisir le dossier…
 script-preferences-owner-say = Diriger llOwnerSay vers le débogage des scripts
 script-preferences-recompile = Autoriser la recompilation sans modifier la source
+script-recompile = Recompiler
+script-recompile-hint = Compiler à nouveau le script, même sans modification
 script-preferences-external = Commande de l’éditeur externe
 script-preferences-external-hint = Utilisez %s pour le fichier ; les chemins avec des espaces doivent être entre guillemets.
 script-preferences-websocket = Activer la synchronisation WebSocket
@@ -10877,6 +10932,7 @@ script-color-preprocessor = Préprocesseur
 script-color-variable = Variables
 
 script-preproc-processing = Prétraitement du script…
+script-error-in-include = (dans { $file }, ligne { $line })
 script-preproc-failed = Le prétraitement a échoué. La source est conservée.
 script-preproc-expression = Expression entière invalide dans une condition du préprocesseur.
 script-preproc-macro = Définition ou arguments de macro invalides.
@@ -11453,6 +11509,28 @@ ui-options-display-recovery = Récupérer la position des fenêtres lorsque les 
 ui-options-display-recovery-help = Restaure la fenêtre du viewer et les fenêtres détachées sur leurs écrans enregistrés, en adaptant leur position aux changements d’échelle. Si un écran est déconnecté ou si la barre de titre est hors écran, Aurora déplace la fenêtre vers un écran accessible.
 ui-options-windows-stop-at-edges = Fenêtres arrêtées aux bords de l'écran
 ui-options-windows-stop-at-edges-help = Coché, une fenêtre reste entière à l'écran de ce côté. Décoché, on peut la déplacer au-delà de ce bord ; une partie de sa barre de titre reste toujours à l'écran pour la ramener. Une fenêtre ne passe jamais au-dessus du haut de l'écran.
+ui-title-buttons-collapse = Réduire, ou vue compacte
+ui-title-buttons-expand = Développer, ou vue complète
+ui-title-buttons-help = Aide
+ui-title-buttons-menu = Boutons de la barre de titre
+ui-title-buttons-sync = Synchroniser toutes les fenêtres
+ui-title-buttons-preferences = Préférences des barres de titre…
+ui-title-buttons-sample-title = Fenêtre
+ui-options-title-bars = Barres de titre des fenêtres
+ui-options-title-bars-note = Le bouton de fermeture et les boutons propres à chaque fenêtre restent toujours. L'action d'un bouton masqué reste dans le menu du clic droit sur la barre de titre de la fenêtre, où chaque sorte de fenêtre peut aussi choisir ses propres boutons.
+ui-options-title-bars-sample = Toutes les fenêtres
+ui-options-title-bars-sample-hint = La barre de titre telle que toutes les fenêtres l'affichent, sauf celles qui ont choisi leurs propres boutons.
+ui-options-title-bars-sync-hint = Activé, un changement fait depuis la barre de titre d'une fenêtre s'applique à toutes les fenêtres, qui affichent les mêmes boutons ; activé depuis une barre de titre, les boutons de cette fenêtre deviennent ceux de toutes. Les choix propres à chaque sorte de fenêtre sont gardés et reviennent quand il est désactivé.
+ui-options-title-bars-button-hint = Affiché dans la barre de titre de toutes les fenêtres qui l'ont, sauf si cette sorte de fenêtre a choisi autrement.
+ui-options-title-bars-windows-like = { $title } et les fenêtres semblables
+ui-options-title-bars-window-hint = Le choix propre à cette sorte de fenêtre, qui passe avant celui de toutes les fenêtres. Faites un clic droit sur sa barre de titre pour le changer ; réinitialisez la ligne pour qu'elle suive de nouveau toutes les fenêtres.
+ui-options-title-bars-hidden = Masqués : { $buttons }
+ui-options-title-bars-shown = Affichés : { $buttons }
+ui-options-title-bars-none = Aucune sorte de fenêtre n'a ses propres boutons. Faites un clic droit sur une barre de titre pour les choisir pour cette sorte de fenêtre.
+ui-options-title-bars-synced = Toutes les fenêtres sont synchronisées : ces choix sont gardés et reviennent quand « Synchroniser toutes les fenêtres » est désactivé.
+ui-options-title-bars-reset = Tous les boutons, partout
+ui-options-title-bars-reset-hint = Réaffiche tous les boutons dans toutes les fenêtres et oublie le choix propre à chaque sorte de fenêtre.
+ui-options-title-bars-reset-button = Tout afficher
 ui-options-reset-windows = Positions et tailles des fenêtres
 ui-options-reset-windows-help = Remet chaque fenêtre à sa place et à sa taille par défaut, dépliée. Vos réglages sont gardés.
 ui-options-reset-windows-button = Réinitialiser les fenêtres…
@@ -11462,6 +11540,8 @@ ui-options-windows-were-reset = Les fenêtres ont repris leur place par défaut
 ui-options-edge-left = Gauche
 ui-options-edge-right = Droite
 ui-options-edge-bottom = Bas
+ui-options-windows-tear-off = Glisser une fenêtre hors de la fenêtre du viewer
+ui-options-windows-tear-off-help = Activé, glisser la barre de titre d'une fenêtre au-delà du bord du viewer en fait une fenêtre à part, que l'on peut déplacer sur un autre écran. Désactivé, elle glisse hors de l'écran comme dans Firestorm. Le bouton « Sortir de la fenêtre du viewer » de sa barre de titre fonctionne dans les deux cas.
 ui-snap-alt-no-snap = ne pas coller
 ui-snap-alt-snap = coller et attacher
 ui-snap-alt-detach = détacher cette fenêtre
@@ -15624,7 +15704,7 @@ wearable-not-worn = Portez cet élément avant de le modifier.
 wearable-changed = Cet élément a changé ou n’est plus porté. Ouvrez-le à nouveau pour le modifier.
 wearable-error = Cet élément d’apparence n’a pas pu être lu ou enregistré.
 wearable-readonly = Cet élément n’est pas modifiable.
-wearable-texture-inventory = Choisissez une texture de votre inventaire.
+wearable-texture-not-material = Un fichier de matériau ne va pas dans un emplacement de texture. Choisissez une texture.
 wearable-local-preview = L’enregistrement conserve les références locales sans importer les images.
 wearable-loading = Chargement de l’élément d’apparence…
 wearable-saving = Enregistrement…
@@ -16254,10 +16334,11 @@ ui-weather-northern-lights-direction-tip = Où se tient l’aurore, comme sur un
 ui-weather-northern-lights-height = Hauteur
 ui-weather-northern-lights-height-tip = À quelle hauteur on voit son pied : bas sur l’horizon, ou haut dans le ciel
 ui-weather-northern-lights-colours = Couleurs
-ui-weather-northern-lights-colours-tip = Toute verte, ou verte sous du violet, ou sous du rouge comme lors d’un fort orage magnétique
+ui-weather-northern-lights-colours-choice-tip = Toute verte, verte sous du violet, sous du rouge comme lors d’un fort orage magnétique, ou le turquoise sous le violet d’Aurora
 ui-weather-northern-lights-green = Vert
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Rouge
+ui-weather-northern-lights-aurora = Aurora
 ui-weather-window-tip = Pluie, neige, vent, orage et aurore boréale, dessinés pour vous seul
 ui-weather-window-help = La météo qu’Aurora dessine pour vous seul : ce qui tombe et à quelle force, le vent, l’orage et l’aurore boréale. Les autres voient leur propre météo
 ui-weather-amount = Intensité
@@ -17283,4 +17364,56 @@ ao-switches-every = Change toutes les { $time }
 ao-tile-swimming = Nage
 ao-tile-water-walk = Marcher sur l’eau
 toolbar-item-source = Élément de l’inventaire : { $name }
-toolbar-item-restricted = Seul un repère ou un environnement que vous possédez avec tous les droits (copier, modifier, transférer) peut devenir un bouton.
+toolbar-item-place = Cherché par son nom dans l’inventaire de ce compte, dans : { $folder }
+toolbar-item-missing = Ce compte n’a pas de « { $name } » dans { $folder }.
+toolbar-item-loading = Son dossier de l’inventaire n’est pas encore chargé.
+
+# Instruments des véhicules (menu du loup › Véhicules)
+vehicle-menu = Véhicules
+vehicle-mode-boating = Bateau
+vehicle-mode-flying = Avion
+vehicle-mode-driving = Voiture
+vehicle-show-boating = Afficher les instruments de bateau
+vehicle-show-flying = Afficher les instruments d’avion
+vehicle-show-driving = Afficher les instruments de voiture
+vehicle-speed = Vitesse
+vehicle-wind = Vent
+vehicle-depth = Profondeur
+vehicle-heel = Gîte
+vehicle-horizon = Horizon
+vehicle-altitude = Altitude
+vehicle-lap = Chrono
+vehicle-drift = Dérapage
+vehicle-navigation = Navigation
+vehicle-radar = Radar des véhicules
+vehicle-unit-knots = nœuds
+vehicle-unit-kmh = km/h
+vehicle-unit-mph = mph
+vehicle-unit-ms = m/s
+vehicle-unit-metres = m
+vehicle-unit-feet = pi
+vehicle-calibrate = Étalonner : droit et à plat maintenant
+vehicle-aboard = Seulement à bord d’un véhicule
+vehicle-feet = Hauteurs et distances en pieds
+vehicle-top-speed = max { $speed }
+vehicle-top-speed-clear = Remettre la vitesse max à zéro
+vehicle-hide-instrument = Masquer cet instrument
+vehicle-hide-all = Masquer tous les instruments
+vehicle-wind-true = Région { $speed }
+vehicle-wind-felt = Ressenti { $speed }
+vehicle-depth-dry = terre ferme
+vehicle-depth-ahead = devant { $depth }
+vehicle-pitch-bank = tangage { $pitch }° roulis { $bank }°
+vehicle-terrain = RELIEF { $seconds } s
+vehicle-above-ground = { $height } du sol
+vehicle-lap-last = Dernier { $time }
+vehicle-lap-best = Meilleur { $time }
+vehicle-lap-count = Tours { $laps }
+vehicle-lap-set = Placer la ligne d’arrivée ici et lancer un tour
+vehicle-lap-clear = Retirer la ligne d’arrivée
+vehicle-course = route { $course }
+vehicle-no-waypoint = Aucune destination sur la carte
+vehicle-no-region = Aucune région devant
+vehicle-next-region = Région suivante
+vehicle-radar-restricted = Restriction RLVa
+vehicle-radar-risk = ROUTE DE COLLISION

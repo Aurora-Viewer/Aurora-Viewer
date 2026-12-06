@@ -352,7 +352,7 @@ ui-bars-customize-bars = Customise interface
 
 ui-options-mute-when-minimized = Mute when minimised
 
-ui-options-mute-when-minimized-help = No sound at all while the viewer is minimised to the taskbar (losing the focus is not enough). Not on Wayland, which does not tell a window that it is minimised
+ui-options-mute-when-minimized-or-hidden-help = No sound at all while the viewer is minimised (losing the focus is not enough). On Wayland, also while its window is not shown: on another workspace or, on some desktops, entirely covered by another window. The microphone is off meanwhile.
 
 ui-minimap-custom-marker = Custom colour…
 

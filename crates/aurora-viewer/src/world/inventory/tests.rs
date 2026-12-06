@@ -520,7 +520,7 @@ fn protected_folder_cannot_move_but_its_contents_can_move_in_and_out() {
 #[test]
 fn moving_or_pasting_into_received_items_explains_the_folder_restriction() {
     let mut inv = fixture();
-    super::demo::seed_received(&mut inv, id(1));
+    super::demo::seed_received(&mut inv, id(2));
     let outside = id(8100);
     let inbox = system(&inv, 50).expect("inbox");
     let purchase = id(8_300_001);
@@ -542,7 +542,7 @@ fn moving_or_pasting_into_received_items_explains_the_folder_restriction() {
 #[test]
 fn explicit_copy_paste_into_a_loaded_purchase_keeps_the_original() {
     let mut inv = fixture();
-    super::demo::seed_received(&mut inv, id(1));
+    super::demo::seed_received(&mut inv, id(2));
     let inbox = system(&inv, 50).expect("inbox");
     let purchase = id(8_300_001);
     let copyable = id(8100);
@@ -567,7 +567,7 @@ fn a_received_purchase_offer_reaches_acknowledgement_without_consuming_a_copyabl
     use aurora_net::{InventoryOfferStatus, NetCommand};
 
     let mut inv = fixture();
-    super::demo::seed_received(&mut inv, id(1));
+    super::demo::seed_received(&mut inv, id(2));
     let item = id(8_300_002);
     let recipient = id(77);
     let session = Some(id(78));
@@ -609,6 +609,7 @@ fn cut_and_paste_move_a_locked_folders_contents_out_and_in() {
     let none = HashSet::new();
     let outside = id(8900);
     inv.add_items(vec![InvItem {
+        owner: inv.owner,
         id: outside,
         parent: inv.root,
         asset_type: 6,
@@ -1040,7 +1041,10 @@ fn a_link_can_be_pasted_into_an_outfit_folder_but_a_copy_cannot() {
 
 #[test]
 fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
-    let mut inv = Inventory::default();
+    let mut inv = Inventory {
+        owner: id(9800),
+        ..Default::default()
+    };
     let asset = id(9801);
     assert!(!asset_uuid_shown(&inv, asset), "not in the inventory");
     assert!(asset_uuid_shown_to(&inv, asset, true), "a god may see any asset UUID");
@@ -1050,6 +1054,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
         inv.items.insert(
             id(9802),
             InvItem {
+                owner: inv.owner,
                 id: id(9802),
                 asset_id: asset,
                 owner_mask: FULL & !missing,
@@ -1061,6 +1066,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
     inv.items.insert(
         id(9803),
         InvItem {
+            owner: inv.owner,
             id: id(9803),
             asset_id: asset,
             owner_mask: FULL,
@@ -1068,6 +1074,48 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
         },
     );
     assert!(asset_uuid_shown(&inv, asset), "a second item gives full permissions");
+}
+
+#[test]
+fn an_asset_label_names_the_item_and_shows_a_uuid_only_where_the_rule_allows() {
+    let (agent, someone, library) = (id(9811), id(9812), id(9813));
+    let asset = id(9814);
+    let empty = Inventory::default();
+    assert_eq!(asset_label(&empty, asset, false), None, "not in the inventory: protected");
+    assert_eq!(asset_label(&empty, asset, true), Some(asset.to_string()), "a god sees the UUID");
+    let blank = aurora_prim::te::BLANK_TEXTURE;
+    assert_eq!(asset_label(&empty, blank, false), Some(blank.to_string()), "a built-in texture");
+    // the eight cases of AGENTS.md: the label is the item's name, never the UUID
+    let cases: [(&str, Uuid, bool, u32, u32); 8] = [
+        ("own item", agent, false, FULL, 0),
+        ("group-owned", agent, true, FULL, COPY),
+        ("someone else's", someone, false, FULL, COPY | TRANSFER),
+        ("Library", library, false, FULL, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0),
+        ("no transfer", agent, false, COPY | MODIFY, 0),
+        ("no modify", agent, false, COPY | TRANSFER, 0),
+        ("full permissions", agent, false, FULL, FULL),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+        let mut inv = Inventory {
+            owner: agent,
+            ..Default::default()
+        };
+        inv.items.insert(
+            id(9815),
+            InvItem {
+                id: id(9815),
+                name: "Brick wall".into(),
+                asset_id: asset,
+                owner,
+                group_owned,
+                owner_mask,
+                everyone_mask,
+                ..Default::default()
+            },
+        );
+        assert_eq!(asset_label(&inv, asset, false).as_deref(), Some("Brick wall"), "{case}");
+    }
 }
 
 #[test]
@@ -1083,8 +1131,13 @@ fn the_agent_holds_the_owner_mask_of_its_items_and_the_everyone_mask_of_others()
     assert_eq!(agent_mask(&item(agent, false), agent), FULL, "its own item");
     assert_eq!(agent_mask(&item(library, false), agent), COPY, "a Library item");
     assert_eq!(agent_mask(&item(agent, true), agent), COPY, "group owned");
-    assert_eq!(agent_mask(&item(Uuid::nil(), false), agent), FULL, "built here, no owner yet");
-    assert_eq!(agent_mask(&item(library, false), Uuid::nil()), FULL, "before the login");
+    assert_eq!(agent_mask(&item(Uuid::nil(), false), agent), COPY, "no owner");
+    assert_eq!(agent_mask(&item(library, false), Uuid::nil()), COPY, "before the login");
+    assert_eq!(
+        agent_mask(&item(Uuid::nil(), false), Uuid::nil()),
+        COPY,
+        "no owner, before the login"
+    );
     let inv = Inventory {
         owner: agent,
         ..Default::default()
@@ -1212,6 +1265,50 @@ fn the_agent_holds_the_everyone_mask_of_contents_in_someone_elses_object() {
     assert_eq!(task_agent_mask(&item(agent, false), agent), FULL, "its own object's contents");
     assert_eq!(task_agent_mask(&item(friend, false), agent), COPY, "an object it may only modify");
     assert_eq!(task_agent_mask(&item(agent, true), agent), COPY, "group owned");
+    assert_eq!(task_agent_mask(&item(Uuid::nil(), false), agent), COPY, "no owner");
+    assert_eq!(task_agent_mask(&item(friend, false), Uuid::nil()), COPY, "before the login");
+}
+
+/// The cases of AGENTS.md's permission rules, and an item with no owner,
+/// on both readings: LLPermissions::allowOperationBy
+/// (indra/llinventory/llpermissions.cpp) gives the owner mask to the owner
+/// only, and the everyone mask to anyone else, a missing owner included.
+#[test]
+fn the_rights_rule_follows_allow_operation_by_for_every_kind_of_item() {
+    let (agent, other, library, group) = (id(9931), id(9932), id(9933), id(9934));
+    // (case, owner, group owned, owner mask, everyone mask, expected)
+    let cases = [
+        ("the agent's own item", agent, false, FULL, 0, FULL),
+        ("a group-owned item", group, true, FULL, COPY, COPY),
+        ("someone else's item", other, false, FULL, TRANSFER, TRANSFER),
+        ("a Library item", library, false, FULL, COPY | TRANSFER, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0, MODIFY | TRANSFER),
+        ("no transfer", agent, false, COPY | MODIFY, 0, COPY | MODIFY),
+        ("no modify", agent, false, COPY | TRANSFER, 0, COPY | TRANSFER),
+        ("full permissions", agent, false, FULL, FULL, FULL),
+        ("no owner", Uuid::nil(), false, FULL, COPY, COPY),
+        ("no owner, nothing for everyone", Uuid::nil(), false, FULL, 0, 0),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask, expected) in cases {
+        let inv_item = InvItem {
+            owner,
+            group_id: if group_owned { group } else { Uuid::nil() },
+            group_owned,
+            owner_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        assert_eq!(agent_mask(&inv_item, agent), expected, "{case}");
+        let task_item = aurora_net::build::TaskItem {
+            owner_id: owner,
+            group_id: inv_item.group_id,
+            group_owned,
+            owner_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        assert_eq!(task_agent_mask(&task_item, agent), expected, "{case}, in an object's contents");
+    }
 }
 
 #[test]

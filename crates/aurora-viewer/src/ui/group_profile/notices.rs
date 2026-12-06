@@ -963,12 +963,15 @@ mod attachment_drag_tests {
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let landmark = Uuid::from_u128(0x2556);
         let link = Uuid::from_u128(0x2557);
+        world.agent_id = Uuid::from_u128(0x2555);
+        world.inventory.owner = world.agent_id;
         world.inventory.add_items(vec![
             InvItem {
                 id: landmark,
                 name: "Landmark attachment".into(),
                 asset_type: 3,
                 inv_type: 3,
+                owner: world.agent_id,
                 owner_mask: COPY | if transfer { TRANSFER } else { 0 },
                 ..Default::default()
             },
@@ -978,6 +981,7 @@ mod attachment_drag_tests {
                 asset_id: landmark,
                 asset_type: 24,
                 inv_type: 3,
+                owner: world.agent_id,
                 ..Default::default()
             },
         ]);

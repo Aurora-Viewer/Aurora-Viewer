@@ -1011,6 +1011,8 @@ login-accounts-title = アカウントを選択
 login-accounts-first-title = 最初のアカウントを追加
 login-accounts-last-place = 最後に訪れた場所
 login-accounts-place-after-visit = 初回の訪問後に利用できます
+login-news-all = すべてのニュース
+login-news-read = 記事を読む
 login-accounts-count = { $count ->
     [0] 保存されたアカウントはありません
     [one] 保存されたアカウント{ $count }件
@@ -1311,6 +1313,12 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L$ { $cost }
 import-quick-free-full-size = 無料の画像は確認せずに2048 × 2048で送信
 import-quick-free-full-size-help = 「テクスチャをインポート」と「マテリアルをインポート」で1024か2048かを尋ねるのは、L$がかかる場合だけになります。
+import-quick-preview = 「テクスチャをインポート」の前に画像のプレビューを表示
+import-quick-preview-help = 選んだ画像ごとに画像・名前・説明・アップロードサイズを表示し、無料でもアップロードかキャンセルを選びます。オフ：無料の画像はすぐに送信され、有料の画像は料金だけを確認します。
+import-quick-preview-position = 画像 { $index } / { $count }
+import-quick-preview-upload = { $count ->
+   *[other] アップロード（{ $count }件・L$ { $cost }）
+}
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
 import-rejected = サーバーがインポートを拒否しました。下書きは保持されています。
@@ -2796,6 +2804,35 @@ app-gpu-stall =
     ・次回の起動時に、Auroraが提案する安全なグラフィックを選ぶ。
 
     待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-stall-software-title = Auroraビューア：プロセッサーの描画が非常に遅くなっています
+app-gpu-stall-software =
+    { $seconds }秒間画像がありません：グラフィックカードではなくプロセッサー（CPU）がビューアを描画しており（ソフトウェアレンダラー）、混雑したシーンではこれだけ時間がかかります。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）。
+
+    試すべきこと：
+    ・少し待つ：画像はゆっくり戻ってきます。
+    ・次回の起動時に、Auroraが提案する安全なグラフィックを選ぶ。
+    ・グラフィックカードで再び描画するには、使われていない理由を確認する：ログイン画面と 設定 › グラフィック › グラフィックカード に表示されます。
+
+    待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-stall-software-chosen =
+    { $seconds }秒間画像がありません：ソフトウェアレンダラーが選ばれているため、プロセッサー（CPU）がビューアを描画しており、混雑したシーンではこれだけ時間がかかります。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）。
+
+    試すべきこと：
+    ・少し待つ：画像はゆっくり戻ってきます。
+    ・次回の起動からグラフィックカードで描画するには、設定 › グラフィック › グラフィックカード で「自動」を選び、AURORA_GPUが設定されていれば外す。
+
+    待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-software-title = グラフィックカードではなくプロセッサーがビューアを描画しています
+app-gpu-software-failed = { $gpu }を開けなかったため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。理由は下記のとおりです：カードがAuroraに対応していない場合を除き、新しいグラフィックドライバで解決することがあります。
+app-gpu-software-cannot-present = { $gpu }はビューアのウィンドウを描画できないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。モニターをマザーボードではなく、そのカードの出力端子に接続してください。
+app-gpu-software-no-gpu = Vulkanにグラフィックカードが見えないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。グラフィックカードのドライバが入っていないか、読み込まれていない可能性があります：ドライバを入れ直してから、コンピューターを再起動してください。
+app-gpu-software-asked-gone = 設定またはAURORA_GPUで選んだ{ $gpu }が見つからず、Vulkanにほかのグラフィックカードが見えないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。そのドライバが入っていないか、読み込まれていない可能性があります：ドライバを入れ直してから、コンピューターを再起動してください。
+app-gpu-software-chosen = ソフトウェアレンダラーが選ばれています（ここ、またはAURORA_GPU）：プロセッサー（CPU）がすべての画像を描画するため、ビューアは非常に遅くなります。次回の起動からグラフィックカードで描画するには、ここで「自動」を選び、AURORA_GPUが設定されていれば外してください。
+app-gpu-software-reason = 理由：{ $why }
+app-gpu-software-lacks-descriptor-indexing = グラフィックドライバーが、Auroraに必要なディスクリプターインデックス（テクスチャバインディング配列）に対応していません。
+app-gpu-software-lacks-first-instance = グラフィックドライバーが、Auroraに必要な間接描画の開始インスタンス指定（indirect first instance）に対応していません。
+app-gpu-software-lacks-storage-buffers = グラフィックドライバーのシェーダーステージあたりのストレージバッファーは{ $found }個までですが、Auroraには{ $needed }個必要です。
+app-gpu-software-dismiss = 了解
 app-gpu-recovered-title = グラフィックカードがリセットされました
 app-gpu-recovered = グラフィックカードのドライバーがリセットされました（画像の描画に時間がかかりすぎた、ビデオメモリがいっぱいになった、または他のプログラムがグラフィックカードを使用した可能性があります）。Auroraはグラフィックカードでウィンドウを開き直しました。ログインしたままで、ワールドはまもなく再読み込みされます。
 app-gpu-recovered-safe = 数分のうちに、グラフィックカードのドライバーが再びリセットされました。再発を防ぐため、Auroraは安全なグラフィック設定（Potatoレベル）でウィンドウを開き直しました。ログインしたままです。グラフィック設定は保存されており、ログイン画面で元に戻すことができます。
@@ -3764,9 +3801,9 @@ common-debug = デバッグ
 world-mod-requesting-teleport = テレポートを要求中…
 common-request-teleport = テレポートを要求
 ui-contacts-ask-to-teleport-you = { "" }{ $value0 }{ "にテレポートしてもらいますか？" }
-ui-contacts-message-hint = メッセージ（任意）
-ui-contacts-enter-to-confirm = Enterキーで確定
 ui-contacts-offer-teleport-to = { "" }{ $value0 }{ "にあなたの場所へのテレポートをオファーしますか？次のメッセージを添えますか？" }
+ui-contacts-message-optional-hint = メッセージ（任意）
+ui-contacts-enter-confirms-tip = Enterで確定します。下のボタンと同じです。
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] { $count }人の住人に、次のメッセージを添えてあなたの場所へのテレポートをオファーしますか？
    *[other] { $count }人の住人に、次のメッセージを添えてあなたの場所へのテレポートをオファーしますか？
@@ -3779,7 +3816,6 @@ ui-environment-blue-density = 青の濃度
 ui-environment-haze-density = 霞の濃度
 build-ui-features-density-in-100-kg-m-3 = { "密度\u000A100 ㎏/㎥" }
 ui-inventory-controls-since-last-logout = 前回のログアウト以降
-ui-login-latest = 最新
 ui-land-covenant-last-modified = 最終更新：{ $when }
 ui-login-last-location = 前回の場所
 ui-login-favorites = お気に入り
@@ -5266,7 +5302,6 @@ inspect-land-others = その他 { $n }
 inspect-land-these = これら { $n }
 inspect-land-free = 空き { $n }
 inspect-land-unknown = すべてのオブジェクトがあなたのいる区画にあるとき、区画の空きが表示されます。
-ui-login-installed = インストール済み
 world-inventory-demo-instructions = 手順
 build-ui-features-intensity = 強度
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = リアルな明るい空や動的露出など、ライティング効果の強度です。デフォルトは1.0、0で無効、0～1では環境光とＨＤＲライティングを混合します。
@@ -5708,6 +5743,14 @@ ui-options-gpu-recovery = グラフィックカードのリセット後に再表
 ui-options-gpu-recovery-tip = グラフィックカードのドライバーがリセットされたとき（多くはカードを占有する別のプログラムが原因）、Auroraは終了せずにカード上でウィンドウを開き直し、ログインしたままになります。数分以内に2回目のリセットがあると安全なグラフィックで開き直し、3回目で終了します。オフにすると、Auroraは「グラフィックカードが失われました」で終了します。デフォルトで有効
 busy-pause-window-title = { $title } — 一時停止中
 video-memory-full-notice = ビデオメモリが不足しているため、ワールドを描画できません。グラフィックカードを使用しているプログラムを閉じると、自動的に復帰します。
+shader-notice-compiling = シェーダーをコンパイル中
+shader-notice-loading = シェーダーを読み込み中
+shader-notice-compiling-lines =
+    シェーダーを
+    コンパイル中
+shader-notice-loading-lines =
+    シェーダーを
+    読み込み中
 video-memory-full-window-title = { $title } — ビデオメモリ不足
 busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中です。もう一度R13を押すと再開します。
 toolbar-command-gaming-mode = ゲームモード
@@ -5733,7 +5776,7 @@ ui-options-stream-title-announce = チャンネルにタイトルを送信
 ui-options-stream-title-announce-help = このチャンネルを受信しているスクリプト向けに、タイトルをささやきでも送信します。
 ui-options-stream-title-channel = チャンネル
 ui-options-mute-when-minimized = 最小化時にミュート
-ui-options-mute-when-minimized-help = ビューアーをタスクバーに最小化している間は音を完全に消します（フォーカスを失っただけでは消音されません）。Waylandではウィンドウが最小化されたことをビューアーが知ることができないため、機能しません。
+ui-options-mute-when-minimized-or-hidden-help = ビューアーを最小化している間は音を完全に消します（フォーカスを失っただけでは消音されません）。Waylandでは、ウィンドウが表示されていない間（別のワークスペースにあるとき、または一部のデスクトップでは別のウィンドウに完全に覆われているとき）も消音します。その間はマイクもオフになります。
 ui-options-camera-smoothing = カメラの滑らかさ
 build-land-smooth = 滑らかにする
 ui-bars-block-list = ブロックリスト
@@ -8224,7 +8267,6 @@ build-ui-features-glass = ガラス
 build-ui-object-locked = ロック
 ui-options-commands-to-an-avatar = アバターへ
 ui-options-commands-to-a-region = リージョンへ
-ui-login-version = バージョン
 ui-perf-compact-version = コンパクト版
 ui-login-development-version = 開発版
 ui-minimap-green = 緑
@@ -8429,6 +8471,11 @@ hover-height-separate-on-object = オブジェクトに座るときは別の高�
 hover-height-separate-on-ground = 地面に座るときは別の高さにする
 hover-height-separate-tip = 座ったり立ったりするたびにリージョンに送信されます。オフの場合は立っているときの高さが適用されます。
 hover-height-follows-standing = 立っているときの高さを使用します。
+hover-height-crouching = しゃがんでいるとき
+hover-height-separate-crouching = しゃがむときは別の高さにする
+hover-height-separate-crouching-tip = しゃがんだり立ち上がったりするたびにリージョンに送信されます（その場でも、しゃがみ歩きでも）。オフの場合は立っているときの高さが適用されます。
+hover-height-crouch-glide = 移行時間（秒）
+hover-height-crouch-glide-tip = このビューアーで、立っているときの高さとしゃがんでいるときの高さの間をアバターが移動するのにかかる時間です。0 にするとすぐに切り替わります。他の住人には、その人のビューアーが描くとおりに見えます。
 hover-tips-bubble = 吹き出し
 hover-tips-card = カード
 hover-tips-readout = 表示
@@ -9266,6 +9313,8 @@ ui-worldmap-moderate-events = Moderateのイベント
 ui-worldmap-adult-events = Adultのイベント
 ui-worldmap-grid-coordinates = グリッド座標
 ui-worldmap-double-click-teleport = ダブルクリックでテレポートします
+ui-worldmap-keep-place-on-teleport = テレポート後も表示位置を保持
+ui-worldmap-keep-place-on-teleport-help = テレポートした後も、新しい現在地に移動せず、表示していた場所を表示し続けます。
 ui-worldmap-zoom-in = ズームイン
 ui-worldmap-zoom-out = ズームアウト
 ui-worldmap-hide-card = 非表示（マーカーは残ります）
@@ -10526,13 +10575,9 @@ update-title = アップデートがあります
 update-downloading-title = アップデートをダウンロードしています
 update-ready-title = アップデートの準備ができました
 update-intro = Auroraの新しいバージョンがあります。
-update-current = 現在のバージョン
-update-new = 新しいバージョン
+update-installed-version = 現在のバージョン：{ $version }
+update-released-installed = { $date }公開・現在のバージョン：{ $version }
 update-release-notes = 新機能
-update-demo-notes =
-    • 英語とフランス語に対応した、より親しみやすいインターフェース。
-    • 安定性とパフォーマンスの向上。
-    • 起動に失敗した場合はロールバックする検証済みのインストール。
 update-downloading = ダウンロード中…
 update-transfer = { $downloaded }／{ $total }ＭＢ
 update-ready = ダウンロードが完了しました。
@@ -10565,6 +10610,13 @@ update-login-required = サインインがブロックされています：続�
 update-login-checking = サインインの前にアップデートを確認しています…
 update-login-test = テスト用のインストール：グリッドへのサインインは無効です。
 update-no-notes = 新機能についてはリリースページをご覧ください。
+update-notes-breaking = 互換性のない変更
+update-notes-features = 新機能
+update-notes-fixes = 修正
+update-notes-performance = パフォーマンス
+update-notes-maintenance = メンテナンス
+update-notes-docs = ドキュメント
+update-notes-other = その他の変更
 update-preparing = ファイルを検証して準備しています…
 update-restart = インストールしてAuroraを再起動
 update-restarting = 再起動の準備をしています…
@@ -10727,6 +10779,8 @@ script-preferences-include-path = インクルードのディレクトリ
 script-preferences-choose-directory = フォルダを選択…
 script-preferences-owner-say = llOwnerSayをスクリプトのデバッグに送る
 script-preferences-recompile = ソースを変更せずに再コンパイルを許可
+script-recompile = 再コンパイル
+script-recompile-hint = 変更がなくてもスクリプトを再コンパイルします
 script-preferences-external = 外部エディタのコマンド
 script-preferences-external-hint = ファイルには %s を使用します。スペースを含むパスは引用符で囲んでください。
 script-preferences-websocket = WebSocket同期を有効化
@@ -10759,6 +10813,7 @@ script-color-preprocessor = プリプロセッサ
 script-color-variable = 変数
 
 script-preproc-processing = スクリプトを前処理しています…
+script-error-in-include = （{ $file } の { $line } 行目）
 script-preproc-failed = 前処理に失敗しました。ソースは保持されています。
 script-preproc-expression = プリプロセッサの条件に無効な整数式があります。
 script-preproc-macro = マクロの定義または引数が無効です。
@@ -11304,6 +11359,28 @@ ui-options-display-recovery = ディスプレイ変更時にウィンドウ位�
 ui-options-display-recovery-help = ビューアー本体と分離ウィンドウを保存したディスプレイに戻し、表示倍率の変更に合わせて位置を調整します。ディスプレイが切断された場合やタイトルバーが画面外にある場合は、操作可能な画面に移動します。
 ui-options-windows-stop-at-edges = ウィンドウを画面の端で止める
 ui-options-windows-stop-at-edges-help = オンにすると、その側ではウィンドウ全体が画面内に収まります。オフにすると、その端を越えて移動できますが、戻せるようにタイトルバーの一部は常に画面内に残ります。ウィンドウが画面の上端より上に行くことはありません。
+ui-title-buttons-collapse = 折りたたむ、または簡易表示
+ui-title-buttons-expand = 展開、または全体表示
+ui-title-buttons-help = ヘルプ
+ui-title-buttons-menu = タイトルバーのボタン
+ui-title-buttons-sync = すべてのウィンドウに同期
+ui-title-buttons-preferences = タイトルバーの設定…
+ui-title-buttons-sample-title = ウィンドウ
+ui-options-title-bars = ウィンドウのタイトルバー
+ui-options-title-bars-note = 閉じるボタンと各ウィンドウ独自のボタンは常に表示されます。非表示にしたボタンの操作は、ウィンドウのタイトルバーの右クリックメニューに残ります。そこでウィンドウの種類ごとにボタンを選ぶこともできます。
+ui-options-title-bars-sample = すべてのウィンドウ
+ui-options-title-bars-sample-hint = 独自のボタンを選んだウィンドウを除き、すべてのウィンドウに表示されるタイトルバーです。
+ui-options-title-bars-sync-hint = オンにすると、どのウィンドウのタイトルバーから変更しても、すべてのウィンドウに適用され、すべてのウィンドウが同じボタンを表示します。タイトルバーからオンにすると、そのウィンドウのボタンがすべてのウィンドウのボタンになります。ウィンドウの種類ごとの選択は保持され、オフにすると戻ります。
+ui-options-title-bars-button-hint = このボタンを持つすべてのウィンドウのタイトルバーに表示します。その種類のウィンドウが別の選択をしている場合を除きます。
+ui-options-title-bars-windows-like = { $title } と同じ種類のウィンドウ
+ui-options-title-bars-window-hint = この種類のウィンドウ独自の選択で、すべてのウィンドウの選択より優先されます。変更するにはタイトルバーを右クリックしてください。行をリセットすると、再びすべてのウィンドウに従います。
+ui-options-title-bars-hidden = 非表示：{ $buttons }
+ui-options-title-bars-shown = 表示：{ $buttons }
+ui-options-title-bars-none = 独自のボタンを選んだ種類のウィンドウはありません。タイトルバーを右クリックすると、その種類のウィンドウのボタンを選べます。
+ui-options-title-bars-synced = すべてのウィンドウが同期されています。これらの選択は保持され、「すべてのウィンドウに同期」をオフにすると戻ります。
+ui-options-title-bars-reset = すべてのボタンをすべての場所で
+ui-options-title-bars-reset-hint = すべてのウィンドウですべてのボタンを再び表示し、ウィンドウの種類ごとの選択を消去します。
+ui-options-title-bars-reset-button = すべて表示
 ui-options-reset-windows = ウィンドウの位置とサイズ
 ui-options-reset-windows-help = すべてのウィンドウをデフォルトの位置とサイズに戻し、最小化を解除します。設定はそのまま残ります。
 ui-options-reset-windows-button = ウィンドウをリセット…
@@ -11313,6 +11390,8 @@ ui-options-windows-were-reset = ウィンドウがデフォルトの位置に戻
 ui-options-edge-left = 左
 ui-options-edge-right = 右
 ui-options-edge-bottom = 下
+ui-options-windows-tear-off = ウィンドウをドラッグしてビューアのウィンドウの外に出す
+ui-options-windows-tear-off-help = オンにすると、ウィンドウのタイトルバーをビューアの端より外へドラッグしたとき、そのウィンドウが独立したウィンドウになり、別の画面へ移動できます。オフにすると、Firestorm と同じように画面の外へはみ出します。タイトルバーの「ビューアのウィンドウの外に出す」ボタンはどちらの場合も使えます。
 ui-snap-alt-no-snap = 吸着しない
 ui-snap-alt-snap = 吸着して結合
 ui-snap-alt-detach = このウィンドウを切り離す
@@ -15433,7 +15512,7 @@ wearable-not-worn = 編集する前にこのアイテムを着用してくださ
 wearable-changed = この容姿のアイテムは変更されたか、もう着用されていません。編集するには開き直してください。
 wearable-error = この容姿のアセットを読み取りまたは保存できませんでした。
 wearable-readonly = このアイテムは修正できません。
-wearable-texture-inventory = インベントリのテクスチャを選択してください。
+wearable-texture-not-material = マテリアルファイルはテクスチャスロットに使用できません。テクスチャを選択してください。
 wearable-local-preview = 保存するとローカルテクスチャの参照が保持されます。画像はアップロードされません。
 wearable-loading = 容姿のアイテムを読み込んでいます…
 wearable-saving = 保存しています…
@@ -16043,10 +16122,11 @@ ui-weather-northern-lights-direction-tip = オーロラの出る方角（コン�
 ui-weather-northern-lights-height = 高さ
 ui-weather-northern-lights-height-tip = 下端が見える高さ。地平線の近くから頭上まで
 ui-weather-northern-lights-colours = 色
-ui-weather-northern-lights-colours-tip = 全体が緑、上が紫、または強い嵐のときのように上が赤
+ui-weather-northern-lights-colours-choice-tip = 全体が緑、上が紫、強い嵐のときのように上が赤、または Aurora の青緑と紫
 ui-weather-northern-lights-green = 緑
 ui-weather-northern-lights-violet = 紫
 ui-weather-northern-lights-red = 赤
+ui-weather-northern-lights-aurora = Aurora
 ui-weather-window-tip = 雨、雪、風、雷、オーロラ（あなたにだけ表示）
 ui-weather-window-help = Aurora があなたにだけ表示する天気：降るもの、その強さ、風、雷、オーロラ。ほかの人には各自の天気が見えます
 ui-weather-amount = 強さ
@@ -17066,4 +17146,56 @@ ao-switches-every = { $time }ごとに切り替え
 ao-tile-swimming = 水泳
 ao-tile-water-walk = 水上歩行
 toolbar-item-source = インベントリのアイテム：{ $name }
-toolbar-item-restricted = ボタンにできるのは、すべての権限（コピー、修正、再販・譲渡）を持つランドマークまたは環境だけです。
+toolbar-item-place = このアカウントのインベントリ内で名前から探します：{ $folder }
+toolbar-item-missing = このアカウントの{ $folder }に「{ $name }」はありません。
+toolbar-item-loading = インベントリのフォルダがまだ読み込まれていません。
+
+# 乗り物の計器（オオカミメニュー › 乗り物）
+vehicle-menu = 乗り物
+vehicle-mode-boating = ボート
+vehicle-mode-flying = 飛行機
+vehicle-mode-driving = 車
+vehicle-show-boating = ボートの計器を表示
+vehicle-show-flying = 飛行機の計器を表示
+vehicle-show-driving = 車の計器を表示
+vehicle-speed = 速度
+vehicle-wind = 風
+vehicle-depth = 水深
+vehicle-heel = 傾き
+vehicle-horizon = 水平儀
+vehicle-altitude = 高度
+vehicle-lap = ラップタイマー
+vehicle-drift = ドリフト
+vehicle-navigation = ナビゲーション
+vehicle-radar = 乗り物レーダー
+vehicle-unit-knots = ノット
+vehicle-unit-kmh = ｋｍ／ｈ
+vehicle-unit-mph = ｍｐｈ
+vehicle-unit-ms = ｍ／ｓ
+vehicle-unit-metres = ｍ
+vehicle-unit-feet = ｆｔ
+vehicle-calibrate = 調整：今を直進・水平とする
+vehicle-aboard = 乗り物に乗っている間だけ
+vehicle-feet = 高さと距離をフィートで表示
+vehicle-top-speed = 最高{ $speed }
+vehicle-top-speed-clear = 最高速度をリセット
+vehicle-hide-instrument = この計器を隠す
+vehicle-hide-all = すべての計器を隠す
+vehicle-wind-true = リージョン{ $speed }
+vehicle-wind-felt = 体感{ $speed }
+vehicle-depth-dry = 陸地
+vehicle-depth-ahead = 前方{ $depth }
+vehicle-pitch-bank = ピッチ{ $pitch }°バンク{ $bank }°
+vehicle-terrain = 地形まで{ $seconds }秒
+vehicle-above-ground = 地上{ $height }
+vehicle-lap-last = 前回{ $time }
+vehicle-lap-best = 最速{ $time }
+vehicle-lap-count = 周回{ $laps }
+vehicle-lap-set = ここをゴールラインにしてラップを開始
+vehicle-lap-clear = ゴールラインを削除
+vehicle-course = 針路{ $course }
+vehicle-no-waypoint = 地図の目的地なし
+vehicle-no-region = 前方にリージョンなし
+vehicle-next-region = 次のリージョン
+vehicle-radar-restricted = ＲＬＶａの制限
+vehicle-radar-risk = 衝突コース
