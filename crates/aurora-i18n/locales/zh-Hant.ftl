@@ -10329,8 +10329,6 @@ contents-copy-complete = { $count ->
     [one] 內容已複製到“{ $folder }”：收到 { $count } 個項目。
    *[other] 內容已複製到“{ $folder }”：收到 { $count } 個項目。
     }
-contents-copy-timeout = 未能在 60 秒內確認複製到“{ $folder }”。已收到 { $received }/{ $count } 個項目。請檢查該資料夾的內容。
-contents-copy-unavailable = 無法確認複製到“{ $folder }”：目標資料夾不存在或無法載入。
 contents-copy-wear-busy = 內容已複製到“{ $folder }”，但另一次裝扮更換尚未完成，無法更換您的裝扮。請從庫存中穿戴該資料夾。
 contents-copy-failed = 無法建立物件內容物資料夾：{ $reason }
 contents-copy-wear-timeout = “{ $folder }”中並非所有項目都到達了您的庫存：裝扮並未更改。請從庫存中穿上該資料夾。

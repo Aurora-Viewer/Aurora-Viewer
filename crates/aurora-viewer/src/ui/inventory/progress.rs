@@ -28,6 +28,20 @@ pub(super) struct Notice {
 }
 
 impl InventoryUi {
+    pub fn mark_contents_delivery(&mut self, folder: Uuid) {
+        self.contents_deliveries.insert(folder);
+    }
+
+    pub fn clear_contents_delivery(&mut self, folder: Uuid) {
+        self.contents_deliveries.remove(&folder);
+    }
+
+    pub(super) fn contents_delivery(&self, folder: Uuid) -> Option<&'static str> {
+        self.contents_deliveries
+            .contains(&folder)
+            .then(|| aurora_i18n::tr!("contents-copy-awaiting-items"))
+    }
+
     pub fn begin_contents_copy(&mut self, request: Uuid, text: String) {
         self.message.clear();
         if self.thumbnail_notice.as_ref().is_some_and(|notice| notice.result.is_some()) {
@@ -38,6 +52,15 @@ impl InventoryUi {
             text,
             result: None,
         });
+    }
+
+    pub fn update_contents_copy(&mut self, request: Uuid, text: String) {
+        if let Some(notice) = &mut self.contents_notice
+            && notice.request == request
+            && notice.result.is_none()
+        {
+            notice.text = text;
+        }
     }
 
     pub fn finish_contents_copy(&mut self, request: Uuid, text: String, success: bool, now: Instant) {
@@ -353,6 +376,24 @@ mod tests {
                 assert_eq!(st.status_message(&p, now), Some((st.pending_status(now), p.ink)));
             }
         }
+    }
+
+    #[test]
+    fn contents_copy_delivery_is_scoped_to_the_folder_and_cleared_when_finished() {
+        let folder = Uuid::from_u128(1);
+        let another_folder = Uuid::from_u128(2);
+        let request = Uuid::from_u128(3);
+        let mut st = InventoryUi::default();
+        let now = Instant::now();
+        st.begin_contents_copy(request, "Requested".into());
+        st.mark_contents_delivery(folder);
+        st.mark_contents_delivery(another_folder);
+        assert_eq!(st.contents_delivery(folder), Some(aurora_i18n::tr!("contents-copy-awaiting-items")));
+        assert!(st.contents_delivery(Uuid::from_u128(5)).is_none());
+        assert_eq!(st.contents_notice(now), Some(("Requested", None)));
+        st.clear_contents_delivery(folder);
+        assert!(st.contents_delivery(folder).is_none());
+        assert!(st.contents_delivery(another_folder).is_some());
     }
 
     #[test]

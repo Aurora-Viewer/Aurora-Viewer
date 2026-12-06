@@ -10340,8 +10340,6 @@ contents-copy-complete = { $count ->
     [one] Contenuto copiato in “{ $folder }”: { $count } oggetto ricevuto.
    *[other] Contenuto copiato in “{ $folder }”: { $count } oggetti ricevuti.
     }
-contents-copy-timeout = Non è stato possibile confermare la copia in “{ $folder }” entro 60 secondi. Oggetti ricevuti: { $received }/{ $count }. Controllare il contenuto della cartella.
-contents-copy-unavailable = Non è stato possibile confermare la copia in “{ $folder }”: la cartella di destinazione manca o non è stato possibile caricarla.
 contents-copy-wear-busy = Contenuto copiato in “{ $folder }”, ma non è stato possibile cambiare l'abito perché era in corso un altro cambio di abito. Indossare la cartella dall'inventario.
 contents-copy-failed = Non è stato possibile creare la cartella per il contenuto dell'oggetto: { $reason }
 contents-copy-wear-timeout = Non tutti gli oggetti di “{ $folder }” sono arrivati nell'inventario: l'abito non è stato cambiato. Indossare la cartella dall'inventario.

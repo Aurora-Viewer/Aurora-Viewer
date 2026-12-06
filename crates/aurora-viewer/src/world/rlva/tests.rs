@@ -4197,6 +4197,7 @@ fn rlva_locked_attachment_and_restrained_seat_keep_their_contents_place_and_link
                 local_id,
                 item_id,
                 folder_id: Uuid::nil(),
+                progress: None,
             },
             BuildCmd::UpdateTaskInventory {
                 handle,
