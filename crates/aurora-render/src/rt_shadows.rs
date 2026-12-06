@@ -272,6 +272,20 @@ pub struct Faces {
     pub rebased: u64,
 }
 
+impl Faces {
+    /// Gives back the skeletons these faces build again, on a frame that
+    /// does not build them: the main thread counted them as built from the
+    /// frame it sent them ([`choose_rebuilds`]), and poses them again, as
+    /// never built ([`crate::rt_levels::lose_skeleton`]). A worn rigid
+    /// object, which never moves nor drifts, would else cast no shadow
+    /// until something else built it again.
+    pub(crate) fn hand_back(&self) {
+        for group in self.groups.iter().filter(|g| g.rebuild) {
+            crate::rt_levels::lose_skeleton(group.key);
+        }
+    }
+}
+
 /// Posed triangles built again in one frame besides the nearest avatar's,
 /// which is always built: the most pressing avatars first ([`pressing`]),
 /// and the first of them whatever its size that the frame can pose with
@@ -1715,7 +1729,7 @@ impl PoseTracker {
 }
 
 /// Sorts `ranges` and joins those that touch.
-fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
+pub(crate) fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut kept = 0;
     for i in 1..ranges.len() {
@@ -4262,6 +4276,8 @@ impl RtShadows {
             // no top level yet to build: the cells chosen wait (the faces
             // are chosen again from the set, `fresh`)
             self.cell_queue.extend(refused_cells.iter().chain(baked.iter().map(|b| &b.0)).rev());
+            // (nor the skeletons' levels)
+            faces.hand_back();
             return;
         };
         self.cell_queue.extend(refused_cells.iter().rev());

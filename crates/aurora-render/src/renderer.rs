@@ -12559,10 +12559,16 @@ impl Backend {
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
         let Some(surface_tex) = surface_tex else {
+            if let Some(faces) = &rt_faces {
+                faces.hand_back();
+            }
             let spent = Spent { writes, lists: draw_lists };
             return self.skip(index, stats, upload_cmds, frame_uploads, spent);
         };
         if self.oom.targets {
+            if let Some(faces) = &rt_faces {
+                faces.hand_back();
+            }
             let ui = egui_frame.map(EguiFrame::tessellate);
             let mut cmds = self.interface_alone(surface_tex.texture(), ui);
             // (a capture gets what the window shows)
@@ -12957,20 +12963,6 @@ impl Backend {
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
         self.rt_now = f.shadows && self.shader_paths.traced && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
-        // A frame that is not traced drops its faces: the skeletons it built
-        // again are posed again, as never built (`rt_levels::lose_skeleton`).
-        // The main thread counts them as built from the frame it sent them,
-        // and gathers from the moment the ray tracer is made, the loading
-        // screen's frames included, whose `shadows` is off: a worn rigid
-        // object, which never moves nor drifts, was then never posed, and
-        // cast no shadow until something else built it again.
-        if !self.rt_now
-            && let Some(faces) = &rt_faces
-        {
-            for group in faces.groups.iter().filter(|g| g.rebuild) {
-                crate::rt_levels::lose_skeleton(group.key);
-            }
-        }
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -15191,6 +15183,10 @@ impl Backend {
                     );
                 }
             }
+        } else if let Some(faces) = &rt_faces {
+            // a frame not traced (its shadows off, the pipelines compiling,
+            // no targets): the skeletons its faces build again, `Faces::hand_back`
+            faces.hand_back();
         }
         mark(&mut encoder, MARK_CONTACT_END);
         // ---- soft sun shadows: the shadow of each pixel of the prepass (or
