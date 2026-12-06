@@ -761,6 +761,11 @@ impl World {
     /// `rlva_inventory_move_allowed` (RlvFolderLocks::canMoveItem) for an item
     /// that is not there yet, so that a delivery sent elsewhere never lands
     /// under folder locks the default folder does not have, nor leaves them.
+    /// A delivered folder (a vendor's folder offer, Buy Contents) takes the
+    /// same item test, root locks left out, where canMoveFolder would count
+    /// them: the default folder and a valid purchase folder both sit outside
+    /// #RLV, the root locks' only exception, so the root locks are the same
+    /// on both sides and the answer does not change.
     pub fn rlva_item_filing_allowed(&self, from: Uuid, to: Uuid) -> bool {
         if from == to || !self.rlva.enabled() || !self.rlva.inventory_locked() {
             return true;
