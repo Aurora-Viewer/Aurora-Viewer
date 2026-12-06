@@ -13985,6 +13985,11 @@ separate searches enabled and disabled; that preference controls only the text.
   editor and at 780 to see navigation resume. The `window` modes target a
   second inventory window; the first must keep its selection. The log
   records the editor and focus at 680, 720 and 750 (#3594, #3584).
+- `multi-rename`, `aurora-multi-rename`: select three demo rows (frames
+  650 to 661, Ctrl for the second and third), F2 at 670, Home at 680, type
+  "v2 " at 690, then stay editing: capture at 700 to see one caret per
+  name and the prefix on all three. The log says at 695 whether the
+  multi-rename is open (`ui/inventory/multi_rename.rs`).
 - `multi-add`, `multi-detach`, `delete`: the multiple selection and the
   delete confirmation.
 - `sort`, `filters`, `preferences`, `recent`, `worn`, `filtered`, `large`:
