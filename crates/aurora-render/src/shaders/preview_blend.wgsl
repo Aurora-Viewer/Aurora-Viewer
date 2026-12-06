@@ -58,6 +58,7 @@ struct Once {
         let page = blend_page(head, rank / BLEND_SLOTS - 1u, rank % BLEND_SLOTS == 0u);
         if page != 0u {
             let slot = rank % BLEND_SLOTS;
+            atomicStore(&blend_front[page + BLEND_PAGE_GLOWS + slot], 0u);
             atomicStore(&blend_front[page + BLEND_PAGE_LIGHTS + slot], blend_pack(light));
             atomicStore(&blend_front[page + slot], key | a8);
             discard; return out;

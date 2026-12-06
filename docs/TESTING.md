@@ -5931,7 +5931,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
 | `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
-| `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
+| `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>[,glow]]]` | A hall hung with `n` lace curtains (or glowing see-through sheets), some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
@@ -6108,7 +6108,7 @@ both open states and the selection count. Capture at frame 620.
     (`AURORA_BLEND_EARLY_DISCARD`): it only pays off where empty
     areas are in one piece on screen. `32,24,90,256` (large empty
     stretches) shows it, `32,24,60,16` (fine strands) gains nothing.
-- **`AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]`**: `n` lace curtains
+- **`AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>[,glow]]]`**: `n` lace curtains
   (40 when `n` is not a number, 400 at most) 14 m wide and 8 m tall, one
   every `gap` centimeters (100 when left out) from 2.5 m ahead of the start
   view, in four tints: clear holes, a net 38 % opaque, opaque threads.
@@ -6121,7 +6121,11 @@ both open states and the selection count. Capture at frame 620.
   its tint from one side of a crossing to the other and the nearer of two
   is over the other on both sides; with the sorted one
   (`AURORA_BLEND_ORDER=0`) one side of each crossing is wrong. The strings behind several curtains glow less than
-  those in front. `AURORA_DEMO_POS="x,y"` moves the hall.
+  those in front. `AURORA_DEMO_POS="x,y"` moves the hall. With `glow`
+  last (`40,0,25,glow`), the curtains are glowing sheets instead, 12 %
+  opaque all over with no hole: every layer shows through the others, as
+  the large glowing sculpts of the place of #5563, so that the exact order
+  lights and files them all and no cut hides any (its cost per layer).
 - **`AURORA_DEMO_SHEER=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears two rigged shells around the torso, 1.5 cm apart: a
   white dress whose alpha wavers between 0.25 and 0.75 from one 4-texel
@@ -14514,6 +14518,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
+| `AURORA_BLEND_DIAG=<mode>` | Measures the parts of the exact order's pass of the blended faces (lighting, filing, pages, glows); the picture changes in most of its modes |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
 | `AURORA_BLEND_FACE_RANK=0` | Blended faces of one object lying on one another without their face order in the exact and stochastic orders, as before |
 | `AURORA_LEGACY_NAN=off` or `check` | Legacy highlights unguarded against a NaN as in 0.9.8, or magenta where the guard caught one |
@@ -15498,6 +15503,30 @@ What the inventory must show with these scenarios:
   in the line), like `AURORA_LIGHT_TILES=alt` — alternate only one of the
   two variables at a time, they change at the same seconds. The gain
   depends on the content: see `AURORA_DEMO_HAIR`.
+- **`AURORA_BLEND_DIAG=<mode>`** (#5563): with `AURORA_PROFILE=1` and the
+  exact order, the log times each part of the pass of the blended faces
+  every 120 frames: `blend exact gpu ms:` (setup, each run of
+  `fs_blend_once`, each cut, the count of the pool, the sort and compose
+  over the screen) and `blend exact diag <mode>:` (the runs, the cuts, the
+  compose and the total, for the frames of each mode). The modes are a
+  measure only, and change the picture:
+  - `noshade`: the fragments unlit (their colour times their alpha), what
+    the lighting of each layer costs;
+  - `nostore`: no fragment filed in the fronts, all of the haze, what
+    filing costs; `noboth`: both;
+  - `nopages`: none filed in pages, those past a pixel's own six slots of
+    the haze; `nowait`: a page opened at once by whoever wants it,
+    without waiting for the fragment of its first slot (pages are lost);
+  - `cycle`: normal, `noshade`, `nostore` and `noboth` in turn, 10 s each;
+    `pagecycle`: normal, `nopages`, `nowait` and `nostore`, 10 s each;
+  - `glowor`: the glow of a fragment in a page added to its word with an
+    atomic OR, as before each slot had its glow written whole: the same
+    picture, what that write costs; `glowcycle`: normal and `glowor`, 10 s
+    each.
+
+  Stand still: each line is the mean of its mode's frames.
+  `AURORA_DEMO_VEILS=40,0,25,glow` is a stand-in for the glowing sculpts
+  of #5563 offline.
 - **`AURORA_LEGACY_GLARE=0`**: a transparent face with a legacy
   material takes the alpha max(texture alpha, glare), as the Legacy
   Viewer's `materialF.glsl`: its reflections show on its empty texels (the

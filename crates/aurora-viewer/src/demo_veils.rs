@@ -1,4 +1,4 @@
-//! AURORA_DEMO_VEILS=<n>[,<strings>[,<gap>]]: a hall hung with lace, as a wedding
+//! AURORA_DEMO_VEILS=<n>[,<strings>[,<gap>[,glow]]]: a hall hung with lace, as a wedding
 //! venue is: the order and the cost of many blended layers one behind the
 //! other, crossing one another, with faintly glowing strings among them.
 //!
@@ -14,6 +14,11 @@
 //!   Close together, all of them fill the view: `40,0,25` is 40 layers on
 //!   most pixels, most of them hidden behind the first ones; `4,0` is 4,
 //!   all of them showing.
+//! - `glow`: glowing sheets instead of lace, 12 % opaque all over, with no
+//!   hole and no thread: as the large glowing sculpts of a busy region
+//!   (#5563), every layer shows through all the others and none is ever
+//!   hidden. `40,0,25,glow` is some 30 layers on most pixels, all lit and
+//!   all filed.
 //!
 //! What to look for: a curtain keeps its tint from one side of a crossing to
 //! the other, and the nearer of two is the one seen over the other on both
@@ -37,15 +42,25 @@ const TEX_STRING: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_00
 
 const TINTS: [[f32; 3]; 4] = [[1.0, 0.96, 0.9], [1.0, 0.82, 0.86], [0.84, 0.9, 1.0], [0.88, 1.0, 0.86]];
 
-/// Curtains and strings asked for, and the meters between two curtains.
-fn counts() -> Option<(u32, u32, f32)> {
-    let v = std::env::var("AURORA_DEMO_VEILS").ok()?;
-    let mut parts = v.split(',').map(|p| p.trim().parse::<u32>().ok());
-    let curtains = parts.next().flatten().unwrap_or(40).clamp(1, 400);
-    let strings = parts.next().flatten().unwrap_or(curtains).min(2000);
-    let gap = parts.next().flatten().unwrap_or(100).clamp(5, 1000) as f32 / 100.0;
-    Some((curtains, strings, gap))
+/// Curtains and strings asked for, the meters between two curtains, and
+/// whether the curtains are glowing sheets.
+fn counts() -> Option<(u32, u32, f32, bool)> {
+    parse(&std::env::var("AURORA_DEMO_VEILS").ok()?)
 }
+
+fn parse(v: &str) -> Option<(u32, u32, f32, bool)> {
+    let fields: Vec<&str> = v.split(',').map(str::trim).collect();
+    let number = |i: usize| fields.get(i).and_then(|p| p.parse::<u32>().ok());
+    let curtains = number(0).unwrap_or(40).clamp(1, 400);
+    let strings = number(1).unwrap_or(curtains).min(2000);
+    let gap = number(2).unwrap_or(100).clamp(5, 1000) as f32 / 100.0;
+    let glow = fields.get(3).is_some_and(|f| *f == "glow");
+    Some((curtains, strings, gap, glow))
+}
+
+/// The tint, the alpha and the glow of the glowing sheets (`glow`).
+const SHEET_ALPHA: f32 = 0.12;
+const SHEET_GLOW: f32 = 0.2;
 
 fn hung(id: u32, pos: Vec3, rot: Quat, scale: Vec3, texture: Uuid, color: [f32; 4], glow: f32) -> ObjectUpdate {
     let mut t = TextureEntry::default();
@@ -70,7 +85,7 @@ fn hung(id: u32, pos: Vec3, rot: Quat, scale: Vec3, texture: Uuid, color: [f32; 
 }
 
 pub fn events() -> Vec<NetEvent> {
-    let Some((curtains, strings, gap)) = counts() else {
+    let Some((curtains, strings, gap, sheets)) = counts() else {
         return Vec::new();
     };
     let look = Vec3::new(0.8, 0.4, 0.0).normalize();
@@ -102,9 +117,9 @@ pub fn events() -> Vec<NetEvent> {
             at(ahead, side, 4.0),
             Quat::from_rotation_z(yaw + turn),
             Vec3::new(0.02, 14.0, 8.0),
-            TEX_LACE,
-            [tint[0], tint[1], tint[2], 1.0],
-            0.0,
+            if sheets { TEX_STRING } else { TEX_LACE },
+            [tint[0], tint[1], tint[2], if sheets { SHEET_ALPHA } else { 1.0 }],
+            if sheets { SHEET_GLOW } else { 0.0 },
         ));
     }
     let depth = curtains as f32 * gap;
@@ -122,7 +137,10 @@ pub fn events() -> Vec<NetEvent> {
             0.3,
         ));
     }
-    log::info!("demo veils: {curtains} curtains {gap} m apart, {strings} strings");
+    log::info!(
+        "demo veils: {curtains} {} {gap} m apart, {strings} strings",
+        if sheets { "glowing sheets" } else { "curtains" }
+    );
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
 
@@ -159,6 +177,14 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_veils_read_their_counts_and_the_glowing_sheets() {
+        assert_eq!(parse("40,0,25"), Some((40, 0, 0.25, false)));
+        assert_eq!(parse("40,0,25,glow"), Some((40, 0, 0.25, true)));
+        assert_eq!(parse("x"), Some((40, 40, 1.0, false)));
+        assert_eq!(parse("900,5,1,glow"), Some((400, 5, 0.05, true)));
+    }
 
     #[test]
     fn the_lace_has_holes_a_net_and_threads() {
