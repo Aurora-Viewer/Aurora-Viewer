@@ -199,8 +199,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `maintenance`, `docs`, and `breaking` if it breaks a compatibility), which
   files it in the release notes, and an **area** (`render`, `avatar`,
   `world`, `network`, `audio-voice`, `ui`, `chat`, `nameplate`,
-  `contact-group`, `inventory`, `build-tools`, `tooling`) to find one's way
-  around; the issues carry the same areas.
+  `contact-group`, `inventory`, `build-tools`, `tooling`, `macos`) to find
+  one's way around; the issues carry the same areas.
 - **Screenshots**: the images of the PRs are stored on the `captures` branch
   (it contains nothing else).
 - **Issues**: the agents also read the screenshots and attached files, set
