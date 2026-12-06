@@ -2400,10 +2400,17 @@ fn rain_ring_detail(footprint: f32) -> f32 {
 
 // The distance (m) between the crests of a drop's rings: `fine` near the
 // camera, wider where the pixels could not show it (10 cm at most, which is
-// what `rain_ring_detail` fades).
+// what `rain_ring_detail` fades). Only the rings behind a drop's front
+// stretch with it: where the front is and how far the crests have run
+// through the train do not, so the rings do not slide as the camera moves.
 fn rain_ring_spacing(footprint: f32, fine: f32) -> f32 {
     return clamp(footprint * 5.0, fine, 0.105);
 }
+
+// How sharply a drop's front rises (m): the same for every layer and every
+// spacing, so that the front, which stops this many short of a cell's edge,
+// lands where it would near the camera.
+const RAIN_RING_LEAD: f32 = 0.027;
 
 // Ripple rings: one drop per `cell` (m), every `period` (s) or so at a random
 // time and place. A drop leaves a train of rings, not one: the water it hit
@@ -2425,9 +2432,9 @@ fn rain_ripple_bend(xy: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(water_fx_noise(xy * 0.35 + vec2<f32>(3.7, 9.1)), water_fx_noise(xy * 0.35 + vec2<f32>(11.3, 1.9))) - 0.5;
 }
 
-fn rain_ripples_layer(world_xy: vec2<f32>, time: f32, cell: f32, period: f32, salt: u32, bend: vec2<f32>, spacing: f32) -> vec2<f32> {
+fn rain_ripples_layer(world_xy: vec2<f32>, time: f32, cell: f32, period: f32, salt: u32, bend: vec2<f32>, fine: f32, spacing: f32) -> vec2<f32> {
     let k = 6.2831853 / spacing;
-    let lead = spacing * 0.45;
+    let lead = RAIN_RING_LEAD;
     let angle = 0.43 + f32(salt % 1009u) * 0.0061;
     let ca = cos(angle);
     let sa = sin(angle);
@@ -2458,8 +2465,12 @@ fn rain_ripples_layer(world_xy: vec2<f32>, time: f32, cell: f32, period: f32, sa
             let train = min(radius * 0.45 + lead, spacing * (0.6 + 1.2 * smoothstep(0.6, 1.3, size)));
             let edge = x / select(train, lead, x > 0.0);
             let fade = smoothstep(0.0, 0.04, age) * (1.0 - smoothstep(0.5, 1.0, age)) / sqrt(1.0 + radius * 3.0 / cell);
-            let ring = exp(-edge * edge) * fade * min(size, 1.0);
-            slope += d / max(dist, 1e-4) * ring * sin(k * (dist - radius * 1.25));
+            // none at the drop's very centre, where the slope's direction
+            // turns all the way round (a glint on one pixel)
+            let ring = exp(-edge * edge) * fade * min(size, 1.0) * smoothstep(0.0, lead, dist);
+            // the crests outrun the front by a quarter, counted in crests
+            // of the `fine` spacing whatever the pixel's spacing
+            slope += d / max(dist, 1e-4) * ring * sin(k * x - 6.2831853 * 0.25 * radius / fine);
         }
     }
     // back from the lattice's turn to the world's axes
@@ -2505,12 +2516,12 @@ fn rain_water_churn(xy: vec2<f32>, time: f32, heavy: f32, footprint: f32) -> vec
     // the layers the Weather quality draws: one at Low, two at Medium
     let quality = rain_quality();
     let bend = rain_ripple_bend(xy);
-    var slope = rain_ripples_layer(xy, time, 0.6, 1.7, 0u, bend, rain_ring_spacing(footprint, 0.06));
+    var slope = rain_ripples_layer(xy, time, 0.6, 1.7, 0u, bend, 0.06, rain_ring_spacing(footprint, 0.06));
     if (quality >= 1 && heavy > 0.1) {
-        slope += rain_ripples_layer(xy + vec2<f32>(0.21, 0.37), time, 0.37, 1.1, 0x165667b1u, bend, rain_ring_spacing(footprint, 0.045)) * smoothstep(0.1, 0.5, heavy);
+        slope += rain_ripples_layer(xy + vec2<f32>(0.21, 0.37), time, 0.37, 1.1, 0x165667b1u, bend, 0.045, rain_ring_spacing(footprint, 0.045)) * smoothstep(0.1, 0.5, heavy);
     }
     if (quality >= 2 && heavy > 0.4) {
-        slope += rain_ripples_layer(xy + vec2<f32>(0.53, 0.11), time, 0.23, 0.7, 0x85ebca6bu, bend, rain_ring_spacing(footprint, 0.035)) * smoothstep(0.4, 0.85, heavy);
+        slope += rain_ripples_layer(xy + vec2<f32>(0.53, 0.11), time, 0.23, 0.7, 0x85ebca6bu, bend, 0.035, rain_ring_spacing(footprint, 0.035)) * smoothstep(0.4, 0.85, heavy);
     }
     slope *= 1.0 - 0.5 * smoothstep(0.6, 1.0, heavy);
     slope += rain_chop(xy, time) * 0.2 * heavy * heavy;
