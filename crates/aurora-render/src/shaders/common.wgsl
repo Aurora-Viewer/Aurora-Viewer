@@ -126,7 +126,7 @@ struct Frame {
     screen: vec4<f32>,          // width, height, 1/w, 1/h
     misc: vec4<f32>,            // x ssao, y ssr, z water reflection texture, w reflection pass (2: mirrored)
     clip_plane: vec4<f32>,      // reflection passes: keep dot(n, p) + w >= 0
-    cam_right: vec4<f32>,       // camera right axis, w = particle soft fade distance
+    cam_right: vec4<f32>,       // camera right axis, w unused
     cam_up: vec4<f32>,          // camera up axis, camera-local macro waterline
     water_fog: vec4<f32>,       // linear fog color, w density (kd)
     water_params: vec4<f32>,    // x ks, y fresnel scale, z fresnel offset, w blur multiplier
@@ -154,7 +154,7 @@ struct Frame {
     tex_slots: vec4<u32>,       // cloud, sun, moon, water normal map
     sky_ll: vec4<f32>,          // x classic sky (1 = no reflection probe ambiance), y distance multiplier, z 1 = PBR materials' occlusion applied, w 1 = specular occlusion from GTAO's bent normal (in ao_tex.gba)
     sky_obj_light: vec4<f32>,   // rgb sun / moon color lighting objects (mSunDiffuse, max component <= 1), w colored sky ambient
-    sky_optics: vec4<f32>,      // x moisture level (rainbow), y droplet radius, z ice level (22° halo)
+    sky_optics: vec4<f32>,      // x moisture level (rainbow), y droplet radius, z ice level (22Â° halo)
     sky_optics_tex: vec4<u32>,  // x rainbow texture slot, y halo texture slot (0: none)
     // night sky (stars.rs StarFrame): region directions of the catalogue's
     // axes; w: catalogue (-1 none), Milky Way strength, 0
@@ -295,7 +295,7 @@ struct DrawRecord {
     uv_st: vec4<f32>,         // scale s, scale t, offset s, offset t
     params: vec4<f32>,        // x rotation, y metallic, z roughness, w alpha cutoff
     tex: vec4<u32>,           // base, normal, metallic-roughness, emissive
-    flags: vec4<u32>,         // x low 16 flags / high 16 HUD zoom ×4096 (0 = 1), y palette base (anchored: anchor matrix), z skin binds, w texture animation mode | size x << 8 | size y << 16
+    flags: vec4<u32>,         // x low 16 flags / high 16 HUD zoom Ã—4096 (0 = 1), y palette base (anchored: anchor matrix), z skin binds, w texture animation mode | size x << 8 | size y << 16
     mat_uv: vec4<f32>,        // normal map: scale s, t, offset s, t
     spec_uv: vec4<f32>,       // legacy specular / PBR metallic-roughness map: scale s, t, offset s, t
     legacy: vec4<f32>,        // x normal rot, y spec / MR rot, z glossiness (PBR: emissive rot), w env intensity
@@ -304,7 +304,7 @@ struct DrawRecord {
     anim_xf: vec4<f32>,       // texture animation: texture entry parts it leaves alone (tex_anim.rs)
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
-    identity: vec4<u32>,      // x the OIT tie-break of the face (types.rs `oit_tie`: the object's id and face index hashed, the same on every launch); y, z, w spare
+    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z, w spare
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;
@@ -422,6 +422,7 @@ struct ProbeSet {
 // What the glass leaves of the traced sun's red, green and blue
 // (rt_shadows.wgsl `out_glass`; white without ray tracing): `sun_glass`.
 @group(0) @binding(31) var sun_glass_tex: texture_2d<f32>;
+@group(0) @binding(36) var layer_direct_tex: texture_2d<u32>;
 // the sun's soft shadows (soft_shadows.wgsl): per pixel, the light let
 // through (10 bits) and the distance of the surface it was made for (an f16)
 @group(0) @binding(30) var soft_tex: texture_2d<u32>;
@@ -1832,6 +1833,20 @@ const SCREEN_INDIRECT: u32 = 0x400u;
 // the traced probes let through (rt_gi.wgsl `cs_gi_filter`, `screen_sky`);
 // the probe walk is in the bits under it
 const TRACED_SKY: u32 = 0x100u;
+const TRACED_INDIRECT: u32 = 0x200u; // frame.light_mode.w, main view only
+const TRACED_BLEND_DEPTH: u32 = 0x400u; // the main view traces at blended receivers
+// frame.light_mode.w, main view only: the lighting worked out in full where
+// it is known to add nothing, as before (AURORA_LIGHT_SKIP=off, to compare;
+// `light_skip`)
+const LIGHT_SKIP_OFF: u32 = 0x800u;
+// frame.light_mode.w, main view only: the occlusion's depth draws every
+// blended face, as before (AURORA_DEPTH_FACE_CULL=off, to compare;
+// object.wgsl `depth_contact_none`)
+const DEPTH_FACE_CULL_OFF: u32 = 0x1000u;
+// frame.light_mode.w, main view only: a face reads the maps it does not
+// have and works out the sky's reflection it does not show, as before
+// (AURORA_READ_SKIP=off, to compare; `read_skip`)
+const READ_SKIP_OFF: u32 = 0x2000u;
 // frame.light_mode.z: normal maps on a unit, orthogonal tangent frame as the
 // Legacy Viewer's per-vertex tangents (AURORA_TANGENTS, perturb_normal)
 const TANGENT_UNIT: u32 = 0x800u;
@@ -1870,7 +1885,7 @@ const PROJECTORS_TRACED: u32 = 0x80000000u;
 // the form Filament gives it, normalFiltering): where the shading normal
 // turns faster than a pixel, the highlight is widened so it no longer
 // shimmers from one frame to the next. The kernel adds to the GGX lobe's
-// alpha², capped, so a large smooth surface keeps its highlight. Only the
+// alphaÂ², capped, so a large smooth surface keeps its highlight. Only the
 // change a pixel cannot resolve counts: below SPECULAR_AA_FLOOR (a normal
 // turning about 0.06 rad per pixel: an object some 35 pixels across, or a
 // normal map's relief seen from afar) nothing changes, so a polished ball
@@ -1905,7 +1920,7 @@ fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {
 }
 
 // The same for a legacy material's glossiness (its Blinn-Phong exponent is
-// gloss² × 368, ll_light_func): through the GGX alpha of the same lobe
+// glossÂ² Ã— 368, ll_light_func): through the GGX alpha of the same lobe
 // width, alpha = sqrt(2 / (e + 2)), and back. Without variance the
 // glossiness comes back unchanged.
 fn specular_aa_gloss(gloss: f32, variance: f32) -> f32 {
@@ -2003,11 +2018,11 @@ fn screen_motion(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
     return (cur.xy / cur.w - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
 }
 
-// The view shown instead of the image (frame.light_mode.z, Preferences ›
+// The view shown instead of the image (frame.light_mode.z, Preferences â€º
 // Debug), or `col`.
-// 1 (also AURORA_DEBUG_SHADOWS): the cascade each pixel reads — red, green,
+// 1 (also AURORA_DEBUG_SHADOWS): the cascade each pixel reads â€” red, green,
 // blue from the finest, mixed where two are blended, black beyond the
-// shadow distance — darkened where the pixel is in shadow. The choice
+// shadow distance â€” darkened where the pixel is in shadow. The choice
 // mirrors shadow_factor.
 // 2: the ambient occlusion of the screen alone, light grey where nothing is
 // occluded (and everywhere when the effect is off), whatever the exposure
@@ -2052,8 +2067,8 @@ fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: 
 // is in the shadow).
 var<private> contact_share: f32 = 1.0;
 
-// Whether the fragment being shaded takes the traced sun's glass with its
-// mask (`sun_shadow`): yes on the surface the mask was traced for, no on a
+// How much of the traced sun's glass the fragment takes with its shadow
+// (`sun_shadow`): all on the surface the mask was traced for, none on a
 // blended layer that only lies on it (`contact_share` from
 // `on_occlusion_surface`). The glass in that surface's mask is mostly the
 // layer itself: a sea's foam lying on the sand went dark in its own
@@ -2061,13 +2076,118 @@ var<private> contact_share: f32 = 1.0;
 // blended face is lit where its own texel casts in the shadow map, the
 // sand under it in the shadow. Another pane's tint over the layer is lost
 // with it.
-var<private> contact_glass: bool = true;
+var<private> contact_glass: f32 = 1.0;
+
+// A uniform pane inherits the room lighting of the surface behind it. At
+// a hole in an otherwise solid texture that surface can be much farther
+// away, e.g. the wall behind a head. Apply its mask only where it also
+// represents the layer being shaded.
+var<private> traced_room_share: f32 = 1.0;
+// Screen GI describes one receiver per pixel. Overlapping rigged alpha cards
+// instead take their ambient light from the environment probes at the fragment.
+var<private> screen_gi_weight: f32 = 1.0;
+var<private> layer_sky: vec2<f32> = vec2<f32>(1.0);
+var<private> layer_bounce: vec3<f32>;
+
+var<private> layer_lamps: vec3<f32> = vec3<f32>(1.0);
+var<private> layer_sun: vec4<f32> = vec4<f32>(1.0);
+var<private> has_layer_direct: bool;
+var<private> layer_ao: f32 = 1.0;
+// A fiber that misses the foreground guide falls back to the sun's shadow
+// maps at its fragment and to unshadowed local lighting.
+var<private> fiber_direct: bool;
+var<private> layer_confidence: f32;
+
+fn read_layer_direct(frag: vec2<f32>, dist: f32) {
+    let size = vec2<i32>(textureDimensions(layer_direct_tex));
+    let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
+    let base = vec2<i32>(floor(at));
+    let f = fract(at);
+    var sun = vec4<f32>(0.0);
+    var lamps = vec3<f32>(0.0);
+    var weights = 0.0;
+    var ao = 0.0;
+    var ao_weights = 0.0;
+    // The legacy AO buffer is spatially filtered. Filter its samples on this
+    // receiver too, including near its edge where the next pixel is the floor.
+    let border = select(0, 1, !fiber_direct && frame.misc.x > 0.5 && frame.misc.x < 1.5);
+    for (var y = -border; y <= 1+border; y++) {
+        for (var x = -border; x <= 1+border; x++) {
+            let pos = vec2<i32>(x,y);
+            let q = clamp(base + pos, vec2<i32>(0), size - 1);
+            let packed = textureLoad(layer_direct_tex, q, 0);
+            if (packed.x == 0u || (packed.w != 0u) != fiber_direct) { continue; }
+            let on = layer_on_surface(dist, bitcast<f32>(packed.x));
+            let offset = abs(vec2<f32>(pos) - f);
+            let local = unpack4x8unorm(packed.z);
+            let wide = max(vec2<f32>(0.0), 2.0 - offset);
+            let aw = wide.x * wide.y * on;
+            ao += local.w * aw;
+            ao_weights += aw;
+            let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
+            let w = bilinear.x * bilinear.y * on;
+            sun += unpack4x8unorm(packed.y) * w;
+            lamps += local.rgb * w;
+            weights += w;
+        }
+    }
+    if (weights > 1e-5) {
+        // Transmission is conditional on the sun ray arriving, as it is
+        // for the primary shadow history. Keep the shadow factor separate.
+        layer_sun = vec4<f32>(sun.rgb / max(sun.w, 1e-6), sun.w / weights);
+        layer_lamps = lamps / weights;
+        layer_ao = ao / max(ao_weights, 1e-5);
+        has_layer_direct = true;
+        layer_confidence = min(weights, 1.0);
+    }
+}
+
+// Bilinear reconstruction on the translucent surface alone. A texel
+// can belong to another layer or to no layer at all at a silhouette.
+fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
+    let size = vec2<i32>(textureDimensions(gi_open_tex)) / vec2<i32>(1, 2);
+    let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
+    let base = vec2<i32>(floor(at));
+    let f = fract(at);
+    var sum = vec2<f32>(0.0);
+    var bounced = vec3<f32>(0.0);
+    var weights = 0.0;
+    for (var y = 0; y <= 1; y++) {
+        for (var x = 0; x <= 1; x++) {
+            let q = clamp(base + vec2<i32>(x,y), vec2<i32>(0), size - 1);
+            let v = textureLoad(gi_open_tex, q, 0);
+            if (v.r > 0.0) {
+                let w = select(1.0-f.x, f.x, x == 1) * select(1.0-f.y, f.y, y == 1) *
+                    layer_on_surface(distance_to_eye, v.r);
+                sum += v.ba * w;
+                bounced += textureLoad(gi_open_tex, q + vec2<i32>(0, size.y), 0).rgb * w;
+                weights += w;
+            }
+        }
+    }
+    layer_bounce = bounced / max(weights, 1e-6);
+    return select(vec2<f32>(1.0), sum / max(weights, 1e-6), weights > 1e-5);
+}
+
+fn room_mask_share(alpha: f32, mean_alpha: f32, receiver_share: f32) -> f32 {
+    let fade = blend_screen_share(mean_alpha) * smoothstep(0.0, 1.0 - SCREEN_SOLID_ALPHA, mean_alpha - alpha);
+    return mix(1.0, receiver_share, fade);
+}
+
+// A background still supplies 12% of the colour at the ordinary 0.88
+// depth cutoff. Keep tracing there until its contribution to the pixel
+// is under one alpha code. The foreground has its own lighting receiver.
+fn traced_fade_coverage(alpha: f32, mean: f32, variation: f32) -> f32 {
+    if (mean < SCREEN_SOLID_ALPHA || variation <= 1.0 / 255.0) { return alpha; }
+    let opaque = smoothstep(254.0 / 255.0, 1.0, alpha);
+    return min(alpha, mix(SCREEN_BLEND_ALPHA - 0.01, 1.0, opaque));
+}
 
 // The sun's contact shadow at a pixel of the main view (contact_shadows.rs):
 // what the shadow map is too coarse to show, taken as the darker of the
 // two (sun_shadow). 1 elsewhere: other views, blended faces, off.
-fn contact_shadow(frag: vec2<f32>) -> f32 {
-    if (frame.contact.x < 0.5 || contact_share <= 0.0 || in_reflection_pass()) {
+fn contact_visibility(frag: vec2<f32>) -> f32 {
+    if (!SHADOW_PATH || frame.contact.x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
     let p = vec2<i32>(frag);
@@ -2075,7 +2195,7 @@ fn contact_shadow(frag: vec2<f32>) -> f32 {
     if (any(p < vec2<i32>(0)) || any(p >= size)) {
         return 1.0;
     }
-    return 1.0 - contact_share * textureLoad(contact_tex, p, 0).r;
+    return 1.0 - textureLoad(contact_tex, p, 0).r;
 }
 
 // What arrives of the point lights' and the projectors' red, green and
@@ -2090,7 +2210,12 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
     if (any(p < vec2<i32>(0)) || any(p >= size)) {
         return vec3<f32>(1.0);
     }
-    return textureLoad(contact_tex, p, 0).gba;
+    if (fiber_direct) {
+        // The solid-depth pixel can be the shirt or arm behind a curl. Its
+        // lamp visibility stays with that surface even if their depths nearly match.
+        return mix(vec3<f32>(1.0), layer_lamps, layer_confidence);
+    }
+    return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, traced_room_share);
 }
 
 // Whether `local_share` is traced at this pixel, the projectors' beams'
@@ -2103,7 +2228,25 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
 // darkened with the wall. An Aurora difference: the Legacy Viewer shadows
 // no point light, on any face.
 fn local_traced(frag: vec2<f32>) -> bool {
-    return (frame.light_mode.z & LOCAL_TRACED) != 0u && !in_reflection_pass();
+    return TRACE_PATH && (frame.light_mode.z & LOCAL_TRACED) != 0u && !in_reflection_pass();
+}
+
+// Whether the shader reads what the ray tracer made: the traced sun's mask
+// and glass, the lamps' share, the traced indirect light and sky, the
+// blended layers' direct light. `true` here; while the settings trace
+// nothing (rt_shadows.rs `traced`) the scene's pipelines are compiled from
+// this source with the line below set to `false` (renderer.rs
+// `common_shader_for`), as `SOFT_PATH` is. Those reads and the registers
+// they hold then leave the shaders: on an integrated GPU the object
+// shaders spill fewer registers with ray tracing off. The line is matched
+// as it stands.
+const TRACE_PATH: bool = true;
+
+// Whether the frame's `light_mode.w` holds one of the traced bits (TRACED_SKY,
+// TRACED_INDIRECT, TRACED_BLEND_DEPTH): never in a shader without the traced
+// path.
+fn traced_mode(bits: u32) -> bool {
+    return TRACE_PATH && (frame.light_mode.w & bits) != 0u;
 }
 
 // Whether light `i` of the frame is one the traced share is of.
@@ -2134,6 +2277,16 @@ var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 // registers are not in the shaders of a frame that never takes them. The
 // line is matched as it stands.
 const SOFT_PATH: bool = true;
+
+// Whether the shader reads the sun's shadow maps (and, through them, the
+// contact shadows and the projectors' shadows, drawn only with them). `true`
+// here; while the settings draw no sun shadows (`shadow_resolution` 0: the
+// Medium, Low and Potato levels, the level of an integrated GPU) the scene's
+// pipelines are compiled with the line below set to `false` (renderer.rs
+// `common_shader_for`), as `SOFT_PATH` is: the cascades' filters leave the
+// object shaders, and their registers with them. The line is matched as it
+// stands.
+const SHADOW_PATH: bool = true;
 
 // The sun's soft shadow at a pixel of the main view (soft_shadows.wgsl): the
 // light the mask lets through, or -1 where it does not hold for the surface
@@ -2168,14 +2321,33 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
 // contact shadows where they are on; then the shadow intensity
 // (Preferences, or the photo's).
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
+    // (what the path below gives without the shadows: nothing traced, no
+    // mask, `shadow_factor` 1)
+    if (!SHADOW_PATH) {
+        return 1.0;
+    }
+    if (fiber_direct) {
+        var visibility = layer_sun.w;
+        if (layer_confidence < 1.0) {
+            visibility = mix(shadow_factor(world_pos, n, vertex_depth), visibility, layer_confidence);
+        }
+        sun_glass = mix(vec3<f32>(1.0), layer_sun.rgb, layer_confidence);
+        return select(visibility, shadow_lift(visibility), frame.sky_ll.x < 0.5);
+    }
     // the traced mask holds where the surface is the prepass's
-    if (frame.contact.z > 0.5 && frame.params.z > 0.5 && contact_share > 0.0 && !in_reflection_pass()) {
+    if (TRACE_PATH && frame.contact.z > 0.5 && frame.params.z > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
         let p = vec2<i32>(frag);
         let size = vec2<i32>(textureDimensions(sun_glass_tex));
-        if (contact_glass && all(p >= vec2<i32>(0)) && all(p < size)) {
-            sun_glass = textureLoad(sun_glass_tex, p, 0).rgb;
+        if (has_layer_direct) { sun_glass = layer_sun.rgb; }
+        if (contact_glass > 0.0 && all(p >= vec2<i32>(0)) && all(p < size)) {
+            sun_glass = mix(sun_glass, textureLoad(sun_glass_tex, p, 0).rgb, contact_glass);
         }
-        let traced = contact_shadow(frag);
+        var traced = contact_visibility(frag);
+        if (has_layer_direct) {
+            traced = mix(layer_sun.w, traced, contact_share);
+        } else if (contact_share < 1.0) {
+            traced = mix(shadow_factor(world_pos, n, vertex_depth), traced, contact_share);
+        }
         // (as below: a classic sky lifts it in `classic_shadowed`)
         return select(traced, shadow_lift(traced), frame.sky_ll.x < 0.5);
     }
@@ -2186,7 +2358,9 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
     if (frame.params.z < 0.5) {
         return s;
     }
-    s = min(s, contact_shadow(frag));
+    if (contact_share > 0.0) {
+        s = min(s, mix(1.0, contact_visibility(frag), contact_share));
+    }
     // (a classic sky's sun is min(N.L, shadow), where the lift would hide
     // under N.L: `classic_shadowed` and `ll_classic_pbr` lift it there)
     if (frame.sky_ll.x < 0.5) {
@@ -2211,7 +2385,7 @@ fn classic_shadowed(nl: f32, shadow: f32) -> f32 {
 }
 
 fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
-    if (frame.params.z < 0.5) {
+    if (!SHADOW_PATH || frame.params.z < 0.5) {
         return 1.0;
     }
     let splits = frame.cascade_splits;
@@ -2374,6 +2548,13 @@ fn blend_screen_share(alpha: f32) -> f32 {
     return smoothstep(SCREEN_BLEND_ALPHA, SCREEN_SOLID_ALPHA, alpha);
 }
 
+// Only a texture with a coherent solid surface may move the common lighting
+// depth. Fade continuously into the regular receiver over the same coverage
+// interval as the fragment shader.
+fn fiber_guide_coverage(alpha: f32, texture_mean: f32) -> f32 {
+    return alpha * blend_screen_share(texture_mean);
+}
+
 // The share of the screen-space terms the fragment being shaded takes (see
 // screen_share).
 fn screen_terms() -> f32 {
@@ -2385,11 +2566,13 @@ fn screen_terms() -> f32 {
 
 fn screen_ao(frag: vec2<f32>) -> f32 {
     let share = screen_terms();
-    if (frame.misc.x < 0.5 || in_reflection_pass() || share <= 0.0) {
+    if (frame.misc.x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
+    let foreground = select(1.0, max(layer_ao - surface_occlusion, 0.0), has_layer_direct && !fiber_direct && frame.misc.x < 1.5);
+    if (share <= 0.0) { return foreground; }
     let ao = max(textureSampleLevel(ao_tex, lin_clamp, screen_uv(frag), 0.0).r - surface_occlusion, 0.0);
-    return mix(1.0, ao, share);
+    return mix(foreground, ao, share);
 }
 
 // The light the surfaces around bounce onto the fragment at `frag`
@@ -2403,10 +2586,14 @@ fn screen_ao(frag: vec2<f32>) -> f32 {
 // gone.
 fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     let share = screen_terms();
-    if ((frame.light_mode.z & SCREEN_INDIRECT) == 0u || in_reflection_pass() || share <= 0.0) {
+    if ((frame.light_mode.z & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
     }
-    return textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * (share * screen_ao(frag));
+    if (screen_gi_weight <= 0.0) { return vec3<f32>(0.0); }
+    let foreground = layer_bounce * min(1.0 - traced_room_share, 1.0 - share);
+    let ao = screen_ao(frag) * screen_gi_weight;
+    if (share <= 0.0) { return foreground * ao; }
+    return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao;
 }
 
 // `screen_sky` and `screen_open` in a reflection pass, which has no screen
@@ -2415,7 +2602,7 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 // mirror). 1 in the passes that do not set TRACED_SKY (the water's
 // reflection, the impostors, the HUD) and without the traced probes.
 fn reflection_open() -> f32 {
-    if ((frame.light_mode.w & TRACED_SKY) == 0u) {
+    if (!traced_mode(TRACED_SKY)) {
         return 1.0;
     }
     let last = i32(textureDimensions(gi_open_tex).x) - 1;
@@ -2427,7 +2614,7 @@ fn reflection_open() -> f32 {
 // the traced global illumination's probes see of the sky there (gi.rs; a
 // room, the shade of a roof or a tree), 1 without them and in reflection
 // passes (the HUD is fullbright). A face the indirect light's depth does
-// not hold (a blended one, the snow) takes the sky of what lies behind
+// not hold (a translucent pane, the snow) takes the sky of what lies behind
 // it, most often the same room. The light the surfaces around bounce stays the
 // traced indirect light's (`screen_indirect`), so that none is counted
 // twice. An Aurora difference, with the traced indirect light only: the
@@ -2437,10 +2624,12 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if ((frame.light_mode.w & TRACED_SKY) == 0u || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
+    if (!traced_mode(TRACED_SKY) || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
-    return clamp(textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).a, 0.0, 1.0);
+    if (screen_gi_weight <= 0.0) { return 1.0; }
+    let sky = clamp(textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).a, 0.0, 1.0);
+    return mix(1.0, mix(layer_sky.x, sky, traced_room_share), screen_gi_weight);
 }
 
 // How open the place of the fragment at `frag` is, whatever its normal
@@ -2450,10 +2639,15 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if ((frame.light_mode.w & TRACED_SKY) == 0u || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
+    if (!traced_mode(TRACED_SKY) || (frame.light_mode.z & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
-    return clamp(textureSampleLevel(gi_open_tex, lin_clamp, screen_uv(frag), 0.0).g, 0.0, 1.0);
+    if (screen_gi_weight <= 0.0) { return 1.0; }
+    let size = vec2<f32>(textureDimensions(gi_open_tex));
+    let uv = screen_uv(frag);
+    let at = vec2<f32>(uv.x, clamp(uv.y * 0.5, 0.5 / size.y, 0.5 - 0.5 / size.y));
+    let openness = clamp(textureSampleLevel(gi_open_tex, lin_clamp, at, 0.0).g, 0.0, 1.0);
+    return mix(1.0, mix(layer_sky.y, openness, traced_room_share), screen_gi_weight);
 }
 
 // The solid angle two spherical caps share, divided by 2 pi: caps of
@@ -2490,7 +2684,7 @@ fn spherical_caps_intersection(cos_a: f32, cos_b: f32, cos_d: f32) -> f32 {
 // of convex shapes, whose grazing reflections nothing hides (Aurora's
 // choice; an open surface keeps exactly its reflection). And a reflection
 // is never darkened more than the ambient light (the visibility): what
-// hides the sky is itself lit, which the cones take for black — a polished
+// hides the sky is itself lit, which the cones take for black â€” a polished
 // metal turned black in an inside corner, with the bent normal's noise.
 // And the lobe is never narrower than about 26 degrees here: a narrow lobe
 // swings from open to hidden with the smallest turn of the bent normal,
@@ -2573,6 +2767,26 @@ fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> {
 // again: a second walk of the lights costs as much as the first.
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 
+// Whether the lighting leaves out the lookups whose result it would
+// multiply by zero: the sun's shadow of a face turned away from the sun,
+// the shadow, the occlusion, the probes and the lights of a black one
+// (object.wgsl `shade_material`, `shade_pbr`). The image is the same either
+// way; a stack of faint blended faces, lit once per layer and per pixel,
+// is where the time goes (#5563).
+fn light_skip() -> bool {
+    return (frame.light_mode.w & LIGHT_SKIP_OFF) == 0u;
+}
+
+// Whether a face leaves out the reads whose result it does not use: the
+// normal, specular and emissive maps it does not have, which are the one
+// texel of their reserved texture (object.wgsl `eval_material_base`), and
+// the sky's reflection where a legacy face has none or a reflection probe
+// gives the place's (`shade_pbr`). The image is the same either way; like
+// `light_skip`, the time shows where blended faces are stacked (#5563).
+fn read_skip() -> bool {
+    return (frame.light_mode.w & READ_SKIP_OFF) == 0u;
+}
+
 fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: vec3<f32>, v: vec3<f32>,
              world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, legacy: bool) -> vec3<f32> {
     let roughness = clamp(roughness_in, 0.04, 1.0);
@@ -2580,7 +2794,6 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: 
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = base * (1.0 - metallic);
     let nv = max(dot(n, v), 1e-4);
-    let ao = screen_ao(frag);
 
     var col = vec3<f32>(0.0);
     // sun / moon
@@ -2627,16 +2840,38 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: 
     }
     col += local;
     shade_pbr_local = local;
+    // A legacy surface of no diffuse colour stops here (`light_skip`): the
+    // sun above, the ambient and the indirect light below are products by
+    // that colour, and it has no reflection of its own. Only its local
+    // lights' highlights, which do not take the colour, are left. Its
+    // occlusion, its probes and its sky are not looked up.
+    if (legacy && light_skip() && all(diffuse_color == vec3<f32>(0.0))) {
+        return col;
+    }
+    let ao = screen_ao(frag);
     // ambient: hemisphere diffuse + sky reflection
     let up = n.z * 0.5 + 0.5;
     let hemi = mix(mix(frame.ground_color.rgb, frame.sky_horizon.rgb, clamp(up * 2.0, 0.0, 1.0)),
                    frame.sky_zenith.rgb, clamp(up * 2.0 - 1.0, 0.0, 1.0));
     var amb = hemi;
     let r = reflect(-v, n);
-    var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness);
-    // with GTAO, the occlusion of the reflected ray instead of the ambient one
-    let spec_ao = specular_occlusion(frag, r, roughness, ao);
-    var occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * roughness) * spec_ao;
+    // The reflection is worked out where it shows (`read_skip`): a legacy
+    // face returns before its own, so neither the sky along `r` nor the
+    // reflected ray's occlusion is looked up for it; and the sky along `r`
+    // waits for the probes, which give the place's reflection instead
+    // wherever a reflection probe reaches.
+    let lazy = read_skip();
+    var env = hemi;
+    var spec_ao = ao;
+    var occl = 0.0;
+    if (!(lazy && legacy)) {
+        // with GTAO, the occlusion of the reflected ray instead of the ambient one
+        spec_ao = specular_occlusion(frag, r, roughness, ao);
+    }
+    if (!lazy) {
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness);
+        occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * roughness) * spec_ao;
+    }
     // the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky as the ambient does
     var env_of_sky = true;
@@ -2654,6 +2889,10 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: 
             occl = spec_ao;
             env_of_sky = false;
         }
+    }
+    if (lazy && !legacy && env_of_sky) {
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness);
+        occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * roughness) * spec_ao;
     }
     let sky = screen_sky(frag);
     if (env_of_sky) {
@@ -2673,9 +2912,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, mat_ao: f32, n: 
     return col;
 }
 
-// Normal mapping without precomputed tangents (Mikkelsen 2010 / Schüler).
+// Normal mapping without precomputed tangents (Mikkelsen 2010 / SchÃ¼ler).
 // The cotangent frame is the solution divided by det = dot(dp1, dp2perp).
-// Schüler drops it because it is positive in GL, where dFdy runs up the
+// SchÃ¼ler drops it because it is positive in GL, where dFdy runs up the
 // window; here dpdy runs down the framebuffer, det is negative on every face
 // and without its sign both axes come out reversed (bumps lit as dents).
 // `uv` is the sampling coordinate of the top-left-origin texture, so the
@@ -2881,8 +3120,8 @@ fn ll_light_atten(d: f32, falloff: f32) -> f32 {
 // getProjectedLightDiffuseColor, getProjectedLightAmbiance), originally
 // LGPL 2.1, Linden Research / Firestorm. Texture coordinates are LL's (t up).
 
-// Last level of the projected texture's chain (LL's proj_lod).
-fn projector_levels(slot: u32) -> f32 {
+// Index of the last mip of a resident texture.
+fn texture_last_level(slot: u32) -> f32 {
     let loc = tex_loc.values[slot];
     return f32(textureNumLevels(tex_pages[texture_page_index(loc)])) - 1.0;
 }
@@ -2904,7 +3143,7 @@ fn projector_sample(slot: u32, tc: vec2<f32>, lod: f32) -> vec4<f32> {
 // levels the texture has here (a plain white one has a single level and
 // still gets the soft edges of its beam).
 fn projector_diffuse(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
-    var ret = projector_sample(slot, tc, blur * projector_levels(slot));
+    var ret = projector_sample(slot, tc, blur * texture_last_level(slot));
     let dist = vec2<f32>(0.5) - abs(tc - vec2<f32>(0.5));
     let edge = 0.25 * min(2.0 * blur, 1.0);
     if (edge > 0.0) {
@@ -2917,7 +3156,7 @@ fn projector_diffuse(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
 // extra factor counts the levels left under the one read; ours are counted
 // as those of an image at least 32 pixels wide.
 fn projector_specular(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
-    let levels = projector_levels(slot);
+    let levels = texture_last_level(slot);
     var ret = projector_sample(slot, tc, blur * levels);
     let dist = vec2<f32>(0.5) - abs(tc - vec2<f32>(0.5));
     var d = min(dist.x, dist.y);
@@ -3040,7 +3279,7 @@ fn projector_soft(k: u32, q: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, receiver: f
 // with the sun's (the last tenth of its shadow distance).
 fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let slot = frame.projectors[i].tex.y;
-    if (frame.params.z < 0.5 || slot == 0u) {
+    if (!SHADOW_PATH || frame.params.z < 0.5 || slot == 0u) {
         return 1.0;
     }
     let k = slot - 1u;
@@ -3159,7 +3398,7 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     if (at.ambiance > 0.0) {
         // getTexture2DLodAmbient: the image's mean color (its last level),
         // fading from the middle of the frustum to its corners
-        var amb = projector_sample(slot, vec2<f32>(0.5), projector_levels(slot));
+        var amb = projector_sample(slot, vec2<f32>(0.5), texture_last_level(slot));
         let off = uv - vec2<f32>(0.5);
         amb *= clamp((0.25 - dot(off, off)) / 0.25, 0.0, 1.0);
         at.amb_color = lt.color_falloff.rgb * amb.rgb * amb.a;

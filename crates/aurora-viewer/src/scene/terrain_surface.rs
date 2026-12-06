@@ -90,10 +90,11 @@ impl SurfaceGpu {
         textures: &mut textures::TextureStreamer,
         materials: &mut meshes::MaterialStreamer,
         paintmap: Option<&mut terrain::PaintMap>,
+        jobs: &super::jobs::Jobs,
     ) -> bool {
         if let Some(paintmap) = paintmap {
             if self.paint_slot.map(|v| v.0) != Some(paintmap.id) {
-                let Some(staged) = paintmap.prepare(renderer.staging_pool()) else {
+                let Some(staged) = paintmap.prepare(renderer.staging_pool(), jobs) else {
                     return false;
                 };
                 let Some(slot) = renderer.textures.create_placeholder() else {
@@ -313,9 +314,13 @@ impl Scene {
                 origin_y: (handle & 0xffff_ffff) as f64,
             };
             if region.terrain_surface.paint_busy() {
-                region
-                    .terrain_surface
-                    .poll_paint(&region.heightmap, comp, renderer.staging_pool(), renderer.max_texture_dimension());
+                region.terrain_surface.poll_paint(
+                    &region.heightmap,
+                    comp,
+                    renderer.staging_pool(),
+                    renderer.max_texture_dimension(),
+                    &self.jobs,
+                );
             }
             let local = region.terrain_surface.effective();
             let input = Input {
@@ -338,6 +343,7 @@ impl Scene {
                 &mut self.textures,
                 &mut self.materials,
                 region.terrain_surface.paintmap.as_mut(),
+                &self.jobs,
             );
             let record = gpu.surface.record(offset);
             if changed || gpu.offset != offset {

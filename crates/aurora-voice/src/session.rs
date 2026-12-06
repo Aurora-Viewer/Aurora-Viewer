@@ -44,10 +44,11 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidate,
-    RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription, Registry,
-    SettingEngineBuilder, StatsSelector, register_default_interceptors,
+    RTCIceConnectionState, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
+    Registry, SettingEngineBuilder, StatsSelector, register_default_interceptors,
 };
 
+use crate::ice_report::{self, End, IceView};
 use crate::link_stats::{self, ArrivalLag, LinkStats, RtcpView, STATS_PERIOD};
 use crate::protocol::{self, AUDIO_TRACK_ID, DATA_CHANNEL_LABEL, LocalCandidate, STREAM_ID};
 use crate::receive_gain::{GainRamp, ReceiveGain};
@@ -217,15 +218,15 @@ fn random_ssrc() -> u32 {
 
 /// A free port of llwebrtc's range, probed from a random start like the
 /// ephemeral port-range allocator of webrtc 0.17 (`EphemeralUDP`), which
-/// 0.21 no longer has.
-fn free_udp_port() -> Option<u16> {
+/// 0.21 no longer has. Probed on `ip`, the address the sockets will take.
+fn free_udp_port(ip: Ipv4Addr) -> Option<u16> {
     let span = UDP_PORT_MAX - UDP_PORT_MIN + 1;
     let start = (clock_nanos() % u32::from(span)) as u16;
     (0..span)
         .map(|i| UDP_PORT_MIN + (start + i) % span)
         // proxy-guard: a local bind probe, nothing sent; voice itself waits for
         // aurora_proxy::Rule::voice_allowed (the viewer's voice.rs)
-        .find(|&port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok())
+        .find(|&port| UdpSocket::bind((ip, port)).is_ok())
 }
 
 /// Whether an interface has an IPv6 address a peer can reach. Without one a
@@ -243,12 +244,18 @@ fn has_routable_ipv6() -> bool {
 /// default network types), on one port of the llwebrtc range. webrtc 0.21
 /// expands each wildcard into one socket per routable interface address.
 fn udp_bind_addrs() -> Vec<String> {
-    let port = free_udp_port().unwrap_or_else(|| {
+    // The loopback tests probe on 127.0.0.1 too: a probe on every interface
+    // has Windows Firewall ask about the test executable, each build anew
+    #[cfg(test)]
+    let loopback = tests::LOOPBACK_ONLY.load(Ordering::Relaxed);
+    #[cfg(not(test))]
+    let loopback = false;
+    let probe = if loopback { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+    let port = free_udp_port(probe).unwrap_or_else(|| {
         log::warn!("voice: cannot restrict UDP ports: no free port in {UDP_PORT_MIN}..={UDP_PORT_MAX}");
         0
     });
-    #[cfg(test)]
-    if tests::LOOPBACK_ONLY.load(Ordering::Relaxed) {
+    if loopback {
         return vec![format!("127.0.0.1:{port}")];
     }
     let mut addrs = vec![format!("0.0.0.0:{port}")];
@@ -342,6 +349,10 @@ struct Handler {
 impl PeerConnectionEventHandler for Handler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         self.candidates.lock().push(to_local_candidate(&event.candidate));
+    }
+
+    async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {
+        log::info!("voice: ICE {state}");
     }
 
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
@@ -693,6 +704,7 @@ async fn connect_once(
     let pc = match new_peer_connection(params, handler.clone()).await {
         Ok(pc) => pc,
         Err(e) => {
+            log::warn!("voice: WebRTC setup failed: {e}");
             shared.set_status(VoiceStatus::Error(format!("WebRTC setup failed: {e}")));
             return Outcome::Retry;
         }
@@ -778,8 +790,9 @@ async fn negotiate_and_run(
         return fail(format!("cannot set local description: {e}"));
     }
     if tokio::time::timeout(GATHER_TIMEOUT, handler.gathered.notified()).await.is_err() {
-        log::debug!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
+        log::info!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
     }
+    log::info!("voice: offer with {}", ice_report::offered_kinds(&handler.candidates.lock()));
     let offer_sdp = match pc.local_description().await {
         Some(d) => protocol::mangle_offer_sdp(&d.sdp),
         None => return fail("no local description".into()),
@@ -937,9 +950,12 @@ async fn session_loop(
                 }
             },
             ev = ev_rx.recv() => match ev {
-                None => return Outcome::Retry,
+                None => {
+                    log::warn!("voice: the peer connection's events ended");
+                    return Outcome::Retry;
+                }
                 Some(Event::State(s)) => {
-                    log::debug!("voice: peer connection state {s}");
+                    log::info!("voice: peer connection {s}");
                     match s {
                         RTCPeerConnectionState::Connected => {
                             connected = true;
@@ -949,6 +965,7 @@ async fn session_loop(
                             disconnected_since.get_or_insert_with(Instant::now);
                         }
                         RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
+                            log_end(pc, if connected { End::Lost } else { End::Failed }, started).await;
                             shared.set_status(VoiceStatus::Error("voice connection lost".into()));
                             return Outcome::Retry;
                         }
@@ -1029,16 +1046,26 @@ async fn session_loop(
                 if let Some(since) = disconnected_since
                     && since.elapsed() > DISCONNECT_RENEGOTIATE_DELAY
                 {
+                    log_end(pc, if connected { End::Lost } else { End::Failed }, started).await;
                     shared.set_status(VoiceStatus::Error("voice connection lost".into()));
                     return Outcome::Retry;
                 }
                 if !connected && started.elapsed() > CONNECT_TIMEOUT {
+                    log_end(pc, End::TimedOut, started).await;
                     shared.set_status(VoiceStatus::Error("voice connection timed out".into()));
                     return Outcome::Retry;
                 }
             }
         }
     }
+}
+
+/// Logs why a connection ends, from webrtc's statistics before the close
+/// (crate::ice_report): the status the user sees says only "lost" or
+/// "timed out", and the warning is what a log or the Dev Toolbox's J3 shows.
+async fn log_end(pc: &Arc<dyn PeerConnection>, end: End, started: Instant) {
+    let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+    log::warn!("{}", IceView::from_report(&report).line(end, started.elapsed()));
 }
 
 #[cfg(test)]

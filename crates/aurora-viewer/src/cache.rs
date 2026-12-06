@@ -52,11 +52,24 @@ pub fn write_plain(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
     publish(path.as_ref(), data)
 }
 
+/// [`write`] for a large file: sealed as it is written, one chunk at a
+/// time, without the sealed copy in memory (the inventory cache).
+pub fn write_streamed(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
+    let path = path.as_ref();
+    crate::atomic_file::publish_from(path, |file| key().seal_to(data, file))?;
+    written(path, aurora_assets::sealed::sealed_len(data.len() as u64) as usize);
+    Ok(())
+}
+
 fn publish(path: &Path, file: &[u8]) -> std::io::Result<()> {
     crate::atomic_file::publish(path, file)?;
-    WRITTEN.fetch_add(file.len() as u64, Ordering::Relaxed);
-    crate::disk_io::written(origin_of(path), file.len());
+    written(path, file.len());
     Ok(())
+}
+
+fn written(path: &Path, len: usize) {
+    WRITTEN.fetch_add(len as u64, Ordering::Relaxed);
+    crate::disk_io::written(origin_of(path), len);
 }
 
 /// Whether a file not in the store format reads as it is. Only in the

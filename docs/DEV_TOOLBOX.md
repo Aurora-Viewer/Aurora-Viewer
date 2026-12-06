@@ -61,6 +61,7 @@ English.
 | Disconnects or rubber-banding | Open N1, reproduce, press N2 then J3 | N1, N2, J3 | The region summary, the warnings | losses, last packet, simulator version |
 | The inventory stops loading (the count stops rising, "loading folders…" stays) | Wait a minute, press N4, then J3 | N4, J3 | The loader's state, the warnings | `reading` and `not read yet` folders, reads in flight and the oldest's age, last answer, retries |
 | Media or sound does not play | Turn M1 on, retry, press J3 | M1, J3 | The media lines and warnings | plugin and media state |
+| Voice does not connect or drops ("voice connection timed out", "voice connection lost") | Wait until voice gives up (about 30 s), press J3 | J3 | The warnings | the `voice: not connected` / `connection failed` / `connection lost` line: the ICE state and whether DTLS connected, the kinds of local addresses offered, the address pair ICE selected (none when no check got through), and its verdict |
 | Any report, first message | Press J4 once | J4 | Version, hardware, settings | build, GPU vendor and driver, settings |
 | A worn animesh, or a rigged attachment that should move, is bent, stretched, misplaced or stays still | Stand within 3 m of the wearer, or choose My avatar when you wear it (or select the item), press J9, then Copy | J9, J2 | The worn animesh's skin joints, overrides, control skeleton and animations | joints `unknown to the skeleton`, an override that wins over the expected mesh, `rest` vs `now` on keyed joints, position keys far from the rest, animations `signalled, not playing` |
 | The viewer crashed | In the crash window, press Copy trace | — | The crash trace | top frames, panic message |
@@ -119,7 +120,7 @@ Message templates:
 
 Kinds: **toggle** (on until pressed again, not saved), **copy** (builds a
 text in Send a diagnostic), **live** (a text kept up to date there),
-**window** (opens a window or a menu).
+**window** (opens a window or a menu), **action** (does one thing at once).
 
 | ID | Tool | Kind | What it gives |
 |---|---|---|---|
@@ -170,6 +171,7 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | P6 | Profile in the log | toggle | `perf summary:` and `net summary:` lines |
 | M1 | Media debug | toggle | `media objects:` lines |
 | T1 | RLVa self-test | window | Development builds only: a pass / fail report of RLVa on the grid the human is logged in to ([below](#the-rlva-self-test)) |
+| T2 | Reload shaders | action | Development builds only: the scene and water WGSL read again from the source checkout and their pipelines rebuilt in place, keeping the session; a file that does not validate keeps the old look and says why in nearby chat (docs/TESTING.md, `AURORA_SHADER_RELOAD`) |
 
 A tool that goes away leaves its identifier unused; a new tool takes a new
 identifier.

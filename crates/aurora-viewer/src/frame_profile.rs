@@ -433,6 +433,8 @@ struct Period {
     gpu_ssao: f32,
     /// The contact shadows alone (inside g_effects).
     gpu_contact: f32,
+    /// The ray-traced passes alone (inside g_effects; 0 while off).
+    gpu_traced: f32,
     /// The volumetric clouds' compute alone (inside g_terrain_sky).
     gpu_clouds: f32,
     gpu_soft: f32,
@@ -736,6 +738,7 @@ impl FrameProfile {
         }
         p.gpu_ssao += render.gpu_ssao.unwrap_or(0.0);
         p.gpu_contact += render.gpu_contact.unwrap_or(0.0);
+        p.gpu_traced += render.gpu_traced.unwrap_or(0.0);
         p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
@@ -1057,7 +1060,9 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     }
     // DLSS frame generation's work, after the frame's and not in gpu
     let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
-    // the rest of g_effects, beside g_ssao and g_contact
+    // the ray-traced passes alone (inside g_effects; 0 while off)
+    let _ = write!(out, " g_traced={:.3}", p.gpu_traced / gpu_n);
+    // the rest of g_effects, beside g_ssao, g_contact, g_traced and g_soft
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
