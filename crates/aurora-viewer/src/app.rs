@@ -340,6 +340,7 @@ mod scripts;
 mod second_camera;
 mod selection_turn;
 mod settings_backup;
+mod shader_notice;
 mod shape_editor;
 mod shortcuts;
 mod snapshot;
@@ -983,6 +984,9 @@ pub struct App {
     /// frame that sends no controls is no crouch.
     crouch_sent: bool,
     last_render: RenderStats,
+    /// The shaders compiling or loading after a change of the graphics
+    /// settings, as the interface says it (`ui/shader_notice.rs`).
+    shader_notice: ui::shader_notice::Notice,
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
     exit_prompt: ui::exit::ExitPrompt,
@@ -2512,6 +2516,7 @@ impl App {
             last_vertical_flags: 0,
             crouch_sent: false,
             last_render: RenderStats::default(),
+            shader_notice: Default::default(),
             empty_lists: DrawLists::default(),
             quit_at: None,
             exit_prompt: Default::default(),
@@ -19978,8 +19983,10 @@ impl App {
         if !matches!(self.screen, Screen::World) && self.interface.ui_off {
             self.interface.set_ui_off(&ctx, false);
         }
+        self.follow_shader_notice(&ctx);
         // (none of the notices while the UI is not drawn: Ctrl+Alt+F1)
         if !self.interface.ui_off {
+            self.shader_notice_ring(&ctx, &p);
             self.busy_pause_notice(&ctx, &p);
             self.video_memory_notice(&ctx, &p);
             self.media_pack_card(&ctx, &p);

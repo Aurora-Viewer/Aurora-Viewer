@@ -5809,6 +5809,14 @@ ui-options-gpu-recovery = Rouvrir après une réinitialisation de la carte graph
 ui-options-gpu-recovery-tip = Quand le pilote de la carte graphique est réinitialisé (souvent par un autre programme qui occupe la carte), Aurora rouvre sa fenêtre sur la carte et vous restez connecté, au lieu de se fermer. Une deuxième réinitialisation en quelques minutes rouvre avec les graphismes sûrs, une troisième ferme. Désactivé, Aurora se ferme avec « la carte graphique a été perdue ». Activé par défaut
 busy-pause-window-title = { $title } — En pause
 video-memory-full-notice = La mémoire vidéo est pleine et le monde ne peut pas être affiché. Fermez les programmes qui utilisent la carte graphique : il reviendra tout seul.
+shader-notice-compiling = Compilation du shader
+shader-notice-loading = Chargement du shader
+shader-notice-compiling-lines =
+    Compilation
+    du shader
+shader-notice-loading-lines =
+    Chargement
+    du shader
 video-memory-full-window-title = { $title } — Mémoire vidéo pleine
 busy-pause-forced-notice = Render en pause depuis la Dev Toolbox (R13). Appuyez de nouveau sur R13 pour reprendre.
 toolbar-command-gaming-mode = Mode jeu
