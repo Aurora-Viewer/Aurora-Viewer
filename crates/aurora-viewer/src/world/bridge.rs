@@ -53,7 +53,7 @@ const VERSION: &str = "1.45";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
-const PRIVATE_TAGS: [&str; 9] = [
+const PRIVATE_TAGS: [&str; 10] = [
     // The retired IK relay's tags: a bridge made before its removal runs it
     // until `RETIRED_IK_NAME` is deleted from the worn object.
     "<auroraBridgeIK>",
@@ -63,6 +63,7 @@ const PRIVATE_TAGS: [&str; 9] = [
     "<auroraPose>",
     "<auroraPortal>",
     "<auroraMoveLock>",
+    "<auroraAO>",
     "<auroraBridgeError>",
     "<auroraBridgeStatus>",
 ];
@@ -189,6 +190,14 @@ pub struct Preferences {
     pub enabled: bool,
     pub indicator: bool,
     pub mode: LockMode,
+    /// BridgeIntegrationOC: allow the OpenCollar protocol to pause or resume
+    /// the built-in AO (Firestorm's preference of the same name, on by
+    /// default). Per account, like the other bridge choices.
+    pub opencollar_ao: bool,
+    /// BridgeIntegrationLM: allow the LockMeister protocol to pause or resume
+    /// the built-in AO (Firestorm's preference of the same name, on by
+    /// default). Per account.
+    pub lockmeister_ao: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -198,6 +207,8 @@ impl Default for Preferences {
             // already shows the lock state.
             indicator: false,
             mode: LockMode::Bridge,
+            opencollar_ao: true,
+            lockmeister_ao: true,
         }
     }
 }
@@ -211,6 +222,42 @@ impl Preferences {
             aurora_i18n::tr!("movelock-on")
         } else {
             aurora_i18n::tr!("movelock-off")
+        }
+    }
+}
+
+/// The built-in AO state a worn attachment asked for through OpenCollar or
+/// LockMeister. The bridge relays Firestorm's `<clientAO state=…>` as
+/// `<auroraAO>…</auroraAO>`: the viewer pauses or resumes the AO, it never
+/// changes the account's own enabled choice (FSLSLBridge::lslToViewer,
+/// indra/newview/fslslbridge.cpp, FIRE-9305).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptedAo {
+    /// `on`: resume, and restore the standing poses.
+    On,
+    /// `off`: pause.
+    Off,
+    /// `standon`: restore the standing poses.
+    StandOn,
+    /// `standoff`: disable the standing poses.
+    StandOff,
+}
+
+impl ScriptedAo {
+    /// The pause state it asks for, when it changes it.
+    pub fn paused(self) -> Option<bool> {
+        match self {
+            Self::On => Some(false),
+            Self::Off => Some(true),
+            Self::StandOn | Self::StandOff => None,
+        }
+    }
+    /// The standing-poses state it asks for, when it changes it.
+    pub fn stands(self) -> Option<bool> {
+        match self {
+            Self::On | Self::StandOn => Some(true),
+            Self::Off => None,
+            Self::StandOff => Some(false),
         }
     }
 }
@@ -356,12 +403,15 @@ pub struct Bridge {
     relocated: bool,
     endpoint: Option<Endpoint>,
     sequence: u32,
-    pending: Option<(Uuid, u32, (bool, bool, Motion))>,
-    sent: Option<(bool, bool, Motion)>,
+    pending: Option<(Uuid, u32, (bool, bool, Motion, bool, bool))>,
+    sent: Option<(bool, bool, Motion, bool, bool)>,
     lock_delivery: LockDelivery,
     pub motion: Motion,
     last_send: Option<Instant>,
     capture_sent: Option<Instant>,
+    /// A pause, resume or standing command the worn attachment sent since the
+    /// app last took it (`take_scripted_ao`).
+    scripted_ao: Option<ScriptedAo>,
     firestorm_poll: Option<Instant>,
     firestorm_detached: HashSet<Uuid>,
     /// Preferences › Aurora "Use the Aurora bridge" is off.
@@ -393,6 +443,10 @@ impl Bridge {
     }
     pub fn folder(&self) -> Uuid {
         self.folder
+    }
+    /// The AO state the worn attachment asked for since the last call.
+    pub fn take_scripted_ao(&mut self) -> Option<ScriptedAo> {
+        self.scripted_ao.take()
     }
     /// Whether the bridge makes `#Aurora` when it is missing: it runs for
     /// this account, on, worn, still looking for its folder, and the grid
@@ -431,7 +485,7 @@ impl Bridge {
             }
         };
         if self.ready() && release_due && !prefs.bridge_lock() {
-            self.queue_mode(false, world.agent.is_sitting(), Motion::default(), now);
+            self.queue_mode(prefs, false, world.agent.is_sitting(), Motion::default(), now);
         }
     }
     pub fn ready(&self) -> bool {
@@ -776,6 +830,8 @@ impl Bridge {
                 enabled: false,
                 relock: true,
                 motion: Motion::default(),
+                opencollar: false,
+                lockmeister: false,
             },
         })
     }
@@ -1453,13 +1509,18 @@ impl Bridge {
         }
         let motion = if self.motion.valid() { self.motion } else { Motion::default() };
         let enabled = prefs.bridge_lock();
-        let mode = (enabled, seated, motion);
+        let mode = (enabled, seated, motion, prefs.opencollar_ao, prefs.lockmeister_ao);
         // Release / lock / seat / one-shot action transitions must not sit
         // behind a slow HTTP reply. A higher sequence supersedes the older
         // command on the simulator; its late acknowledgement is ignored by
         // the receive path.
         let supersedes = self.pending.is_some_and(|(_, _, pending)| {
-            pending.0 != mode.0 || pending.1 != mode.1 || pending.2.mode != motion.mode || pending.2.action != motion.action
+            pending.0 != mode.0
+                || pending.1 != mode.1
+                || pending.2.mode != motion.mode
+                || pending.2.action != motion.action
+                || pending.3 != mode.3
+                || pending.4 != mode.4
         });
         if supersedes {
             self.pending = None;
@@ -1471,17 +1532,22 @@ impl Bridge {
                     .last_send
                     .is_some_and(|last| now.duration_since(last) < Duration::from_millis(500))
                     && self.sent.is_some_and(|last| {
-                        last.0 == mode.0 && last.1 == mode.1 && last.2.mode == mode.2.mode && last.2.action == motion.action
+                        last.0 == mode.0
+                            && last.1 == mode.1
+                            && last.2.mode == mode.2.mode
+                            && last.2.action == motion.action
+                            && last.3 == mode.3
+                            && last.4 == mode.4
                     }))
                     || (self.sent == Some(mode)
                         && (motion.mode == 0 || self.last_send.is_some_and(|last| now.duration_since(last) < interval)))))
         {
             return;
         }
-        self.queue_mode(enabled, seated, motion, now);
+        self.queue_mode(prefs, enabled, seated, motion, now);
     }
 
-    fn queue_mode(&mut self, enabled: bool, seated: bool, motion: Motion, now: Instant) {
+    fn queue_mode(&mut self, prefs: &Preferences, enabled: bool, seated: bool, motion: Motion, now: Instant) {
         let Some(endpoint) = self.endpoint.clone() else { return };
         self.sequence = self.sequence.saturating_add(1);
         if enabled {
@@ -1490,7 +1556,8 @@ impl Bridge {
             self.lock_delivery = LockDelivery::Releasing;
         }
         let request = Uuid::new_v4();
-        self.pending = Some((request, self.sequence, (enabled, seated, motion)));
+        let mode = (enabled, seated, motion, prefs.opencollar_ao, prefs.lockmeister_ao);
+        self.pending = Some((request, self.sequence, mode));
         self.last_send = Some(now);
         self.commands.push(NetCommand::Bridge {
             request,
@@ -1500,6 +1567,8 @@ impl Bridge {
                 enabled,
                 relock: true,
                 motion,
+                opencollar: prefs.opencollar_ao,
+                lockmeister: prefs.lockmeister_ao,
             },
         });
     }
@@ -1555,6 +1624,9 @@ impl Bridge {
                             consent.sync(world, now);
                             consent.receive(world, &chat.message, now);
                             world.poser_consent = consent;
+                        }
+                        if let Some(state) = scripted_ao_tag(&chat.message) {
+                            self.scripted_ao = Some(state);
                         }
                         if let Some(boot) = boot_status(&chat.message, self.folder)
                             && world
@@ -1780,6 +1852,18 @@ impl Bridge {
             }
             _ => false,
         }
+    }
+}
+
+/// The AO state of a worn bridge's `<auroraAO>on|off|standon|standoff</auroraAO>`
+/// reply (FSLSLBridge's `<clientAO state=…>`, indra/newview/fslslbridge.cpp).
+fn scripted_ao_tag(text: &str) -> Option<ScriptedAo> {
+    match text.strip_prefix("<auroraAO>").and_then(|text| text.strip_suffix("</auroraAO>"))? {
+        "on" => Some(ScriptedAo::On),
+        "off" => Some(ScriptedAo::Off),
+        "standon" => Some(ScriptedAo::StandOn),
+        "standoff" => Some(ScriptedAo::StandOff),
+        _ => None,
     }
 }
 

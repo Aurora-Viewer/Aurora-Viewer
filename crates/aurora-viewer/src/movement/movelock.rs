@@ -186,6 +186,7 @@ mod tests {
             enabled: true,
             indicator: true,
             mode: LockMode::NativeSit,
+            ..Default::default()
         };
         assert_eq!(c.bridge_preferences(selected), selected);
         f.pose_ready = false;
