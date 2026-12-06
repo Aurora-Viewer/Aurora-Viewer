@@ -85,8 +85,12 @@ pub fn wanted(settings: &crate::settings::Settings) -> Option<f32> {
 pub fn objects_wanted(settings: &crate::settings::Settings) -> bool {
     static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let forced = FORCED.get_or_init(|| match std::env::var("AURORA_FAR_OBJECTS").ok()?.trim() {
+        "1" => Some(true),
         "0" => Some(false),
-        _ => Some(true),
+        other => {
+            log::warn!("AURORA_FAR_OBJECTS={other}: 1 or 0, Preferences decide");
+            None
+        }
     });
     forced.unwrap_or(settings.far_objects)
 }
@@ -250,6 +254,10 @@ pub struct FarTerrain {
     land: HashMap<Cell, [u32; 2]>,
     /// The sea level the patches were made for (m).
     water: f32,
+    /// The area's sea level last found, and what it was found for (the
+    /// heights' generation, the region, the reach, the agent region's water
+    /// in cm): found again only when one of them changes.
+    sea: Option<((u64, Cell, u32, i32), Option<f32>)>,
     draws: Arc<Vec<FarDraw>>,
     /// What `draws` were chosen for.
     chosen: Option<Chosen>,
@@ -330,6 +338,7 @@ impl FarTerrain {
             real_mark: None,
             land: HashMap::new(),
             water: 0.0,
+            sea: None,
             draws: Arc::default(),
             chosen: None,
             seen: HashMap::new(),
@@ -690,10 +699,17 @@ impl FarTerrain {
         // the area's sea level, not the agent region's: a region with a lake
         // or a dam of its own neither floods nor drains the land around
         let here = ((global.0 / 256.0) as u32, (global.1 / 256.0) as u32);
-        let water = self
-            .store
-            .sea_level(here, (reach / 256.0).ceil().max(4.0) as u32, main)
-            .unwrap_or(main);
+        let around = (reach / 256.0).ceil().max(4.0) as u32;
+        let asked = (self.store.generation, here, around, (main * 100.0).round() as i32);
+        let sea = match self.sea {
+            Some((at, sea)) if at == asked => sea,
+            _ => {
+                let sea = self.store.sea_level(here, around, main);
+                self.sea = Some((asked, sea));
+                sea
+            }
+        };
+        let water = sea.unwrap_or(main);
         if (water - self.water).abs() > 0.05 {
             // (the flat land and the lakes follow)
             self.water = water;
