@@ -160,7 +160,7 @@ fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
     }
     let fresh = sum / max(weight, 1e-4);
     // a: the share of the texel's cosine lobe whose rays met nothing (the
-    // sky), for the shading's sky ambient (gi_sample.wgsl `gi_sky`)
+    // sky), for the shading's sky ambient (gi_sample.wgsl `gi_sky_share`)
     let fresh_sky = sky / max(weight, 1e-4);
     let global = probe.x * gi.dims.w + probe.y;
     let slot = gi_slot(probe.y);
