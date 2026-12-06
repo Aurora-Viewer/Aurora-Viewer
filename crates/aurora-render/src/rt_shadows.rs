@@ -1798,7 +1798,7 @@ pub(crate) fn gather(
                     record: id as u32,
                     base_vertex: face.base_vertex as u32,
                     first_index: face.first_index,
-                    index_count: face.index_count - face.index_count % 3,
+                    index_count: whole_triangles(face.index_count),
                     opaque,
                 },
             });
@@ -1833,7 +1833,7 @@ pub(crate) fn gather(
                 record: id,
                 base_vertex: face.base_vertex as u32,
                 first_index: face.first_index,
-                index_count: face.index_count - face.index_count % 3,
+                index_count: whole_triangles(face.index_count),
                 opaque: rf & flags::ALPHA_MASK == 0,
             };
             Some((face, record.model, rf))
@@ -2210,6 +2210,13 @@ pub(crate) fn posed_ceiling(limits: &wgpu::Limits) -> u64 {
     held.checked_ilog2()
         .map_or(0, |bits| 1 << bits)
         .clamp(POSED_VERTICES, NEAREST_VERTICES)
+}
+
+/// The indices of a face's whole triangles. Every posed face has that many
+/// posed vertices, so each starts on a triangle among them: the pose pass
+/// writes a triangle a thread, from its first vertex (rt_pose.wgsl).
+fn whole_triangles(index_count: u32) -> u32 {
+    index_count - index_count % 3
 }
 
 /// Where each skeleton built again this frame starts in the posed vertices
@@ -3655,7 +3662,8 @@ impl Poser {
             return (0, 0);
         };
         queue.write_buffer(table, 0, bytemuck::cast_slice(&self.table));
-        let workgroups = (total as u32).div_ceil(64);
+        // (a thread a triangle, rt_pose.wgsl)
+        let workgroups = (total as u32 / 3).div_ceil(64).max(1);
         let x = workgroups.min(65_535);
         let y = workgroups.div_ceil(x);
         let params = PoseParams {
@@ -3722,6 +3730,7 @@ impl Poser {
                 device,
                 "rt shadows skeleton",
                 posed_build_flags(),
+                posed_update(),
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
@@ -4611,6 +4620,7 @@ impl RtShadows {
                 device,
                 "rt shadows face",
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                false,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: vec![size.clone()],
                 },
@@ -4635,6 +4645,7 @@ impl RtShadows {
                 device,
                 "rt shadows cell",
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                false,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
@@ -5969,6 +5980,29 @@ pub(crate) fn forced_tuning(tuning: crate::RtTuning) -> crate::RtTuning {
 fn posed_build_flags() -> wgpu::AccelerationStructureFlags {
     static FLAGS: OnceLock<wgpu::AccelerationStructureFlags> = OnceLock::new();
     *FLAGS.get_or_init(|| posed_build_named(std::env::var("AURORA_RT_POSED_BUILD").ok().as_deref()))
+}
+
+/// Whether the skeletons' bottom levels are updated in place when they are
+/// built again ([`crate::rt_levels::Making::blas`]): they are, unless
+/// `AURORA_RT_POSED_UPDATE=0` asks for a build from scratch each time, as
+/// before, to compare. A level keeps the faces it was made for, so every
+/// build of it after the first is an update: its tree is the first
+/// build's, with its boxes moved to where the pose put the triangles. Six
+/// avatars of 250,000 triangles posed at every frame took 1.22 ms of the
+/// card's time built from scratch and 0.33 ms updated (RTX 5090); a ray
+/// through such a level costs a little more (the shadows' trace went from
+/// 0.29 to 0.36 ms there), and a full build now and then gave nothing
+/// back. The pose pass writes every triangle at every build
+/// (rt_pose.wgsl), which an update needs.
+fn posed_update() -> bool {
+    static UPDATE: OnceLock<bool> = OnceLock::new();
+    *UPDATE.get_or_init(|| posed_update_named(std::env::var("AURORA_RT_POSED_UPDATE").ok().as_deref()))
+}
+
+/// [`posed_update`] from the variable's value: `0` builds from scratch,
+/// anything else (unset) updates.
+fn posed_update_named(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
 }
 
 /// [`posed_build_flags`] from the variable's value: `trace` the fast
@@ -9481,6 +9515,203 @@ mod tests {
         assert_eq!(posed_build_named(Some(" Trace ")), F::PREFER_FAST_TRACE);
         assert_eq!(posed_build_named(Some("")), F::PREFER_FAST_BUILD);
         assert_eq!(posed_build_named(Some("fast")), F::PREFER_FAST_BUILD);
+    }
+
+    /// `AURORA_RT_POSED_UPDATE`: `0` alone asks a build from scratch.
+    #[test]
+    fn rt_shadows_posed_levels_are_updated_unless_asked_not_to() {
+        assert!(posed_update_named(None));
+        assert!(posed_update_named(Some("1")));
+        assert!(posed_update_named(Some("")));
+        assert!(!posed_update_named(Some("0")));
+        assert!(!posed_update_named(Some(" 0 ")));
+    }
+
+    /// The pose pass writes a triangle whole, a thread each (rt_pose.wgsl):
+    /// every posed face's count of indices is a multiple of three, so that
+    /// each face starts on a triangle.
+    #[test]
+    fn rt_shadows_a_posed_face_starts_on_a_triangle() {
+        assert_eq!([0, 2, 3, 7, 9].map(whole_triangles), [0, 0, 3, 6, 9]);
+        let face = |index_count: u32| Posed {
+            record: 0,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: whole_triangles(index_count),
+            opaque: true,
+        };
+        let faces = Faces {
+            posed: vec![face(7), face(2), face(9), face(5)],
+            groups: vec![
+                PosedGroup {
+                    key: 0,
+                    first: 0,
+                    count: 3,
+                    vertices: 15,
+                    faces: 1,
+                    rebuild: true,
+                    place: IDENTITY,
+                },
+                PosedGroup {
+                    key: 300,
+                    first: 3,
+                    count: 1,
+                    vertices: 3,
+                    faces: 2,
+                    rebuild: true,
+                    place: IDENTITY,
+                },
+            ],
+            ..Default::default()
+        };
+        let (mut offsets, mut table) = (Vec::new(), Vec::new());
+        let total = place_groups(&faces, 1 << 20, &mut offsets, &mut table);
+        assert_eq!(total, 18);
+        assert_eq!(table.iter().map(|f| f.out_offset).collect::<Vec<_>>(), [0, 6, 6, 15]);
+        assert!(table.iter().all(|f| f.out_offset % 3 == 0 && f.index_count % 3 == 0));
+        // the shader's text: three corners a thread, written together and
+        // through its guard
+        let shader = include_str!("shaders/rt_pose.wgsl").replace("\r\n", "\n");
+        assert!(shader.contains("let n = (id.x + id.y * params.counts.w) * 3u;"));
+        assert!(shader.contains("let t = sound(mat3x3<f32>(posed_at(face, i), posed_at(face, i + 1u), posed_at(face, i + 2u)));"));
+        for (n, corner) in [
+            "posed[n] = vec4<f32>(t[0], 1.0);",
+            "posed[n + 1u] = vec4<f32>(t[1], 1.0);",
+            "posed[n + 2u] = vec4<f32>(t[2], 1.0);",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(shader.matches(corner).count(), 1, "corner {n}");
+        }
+        assert_eq!(shader.matches("posed[").count(), 3, "nothing else writes a posed vertex");
+    }
+
+    /// The pose pass's guard on a GPU (rt_pose.wgsl `sound`, `finite`): a
+    /// triangle of finite corners comes out as it went in, and one with a
+    /// corner that is not a number, or not finite, as a point, so that an
+    /// update in place is given the triangles of the build it updates. The
+    /// corners are read from a buffer: no compiler can fold the test away.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_pose_pass_writes_no_triangle_that_a_build_leaves_out() {
+        use crate::pipeline_cache::CachedPipelines;
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        eprintln!("the pose pass's guard, on {}", adapter.get_info().name);
+        // the guard's own text, with an entry point that hands it corners
+        let shader = include_str!("shaders/rt_pose.wgsl").replace("\r\n", "\n");
+        let (start, end) = (
+            shader.find("fn finite(").expect("finite"),
+            shader.find("fn posed_at(").expect("posed_at"),
+        );
+        let source = format!(
+            "{}{}",
+            r#"
+@group(0) @binding(0) var<storage, read> corners: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> written: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = id.x * 3u;
+    let t = sound(mat3x3<f32>(corners[n].xyz, corners[n + 1u].xyz, corners[n + 2u].xyz));
+    written[n] = vec4<f32>(t[0], 1.0);
+    written[n + 1u] = vec4<f32>(t[1], 1.0);
+    written[n + 2u] = vec4<f32>(t[2], 1.0);
+}
+"#,
+            &shader[start..end]
+        );
+        let (nan, inf) = (f32::NAN, f32::INFINITY);
+        // (a NaN with its sign and other bits set, as a driver may make one)
+        let odd = f32::from_bits(0xffc0_0001);
+        let (a, b, c) = ([1.0, 2.0, 3.0], [-4.0, 5.0, f32::MAX], [7.0, f32::MIN_POSITIVE, -9.0]);
+        let point = |p: [f32; 3]| [p, p, p];
+        let cases: [([[f32; 3]; 3], [[f32; 3]; 3]); 8] = [
+            ([a, b, c], [a, b, c]),
+            ([[nan, 2.0, 3.0], b, c], point(b)),
+            ([a, [-4.0, inf, 0.0], c], point(a)),
+            ([[1.0, 2.0, odd], [-inf, 5.0, 6.0], c], point(c)),
+            ([a, b, [7.0, 8.0, nan]], point(a)),
+            ([[nan, nan, nan], [inf, 0.0, 0.0], [0.0, 0.0, -inf]], point([0.0; 3])),
+            ([[odd, 0.0, 0.0], b, [nan, 0.0, 0.0]], point(b)),
+            ([c, a, b], [c, a, b]),
+        ];
+        let input: Vec<[f32; 4]> = cases.iter().flat_map(|(t, _)| t.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
+        let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("test pose corners"),
+            contents: bytemuck::cast_slice(&input),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bytes = (input.len() * 16) as u64;
+        let written = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test pose written"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test pose read"),
+            size: crate::readback::readback_size(bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test pose guard"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("test pose guard"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test pose guard"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: corners.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: written.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(cases.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&written, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+        let got: &[[f32; 4]] = bytemuck::cast_slice(&data);
+        for (n, (_, expected)) in cases.iter().enumerate() {
+            for (k, corner) in expected.iter().enumerate() {
+                let seen = got[n * 3 + k];
+                // (compared as bits: a number that is none equals nothing)
+                assert_eq!(
+                    [seen[0], seen[1], seen[2]].map(f32::to_bits),
+                    corner.map(f32::to_bits),
+                    "case {n}, corner {k}: {seen:?} for {corner:?}"
+                );
+                assert_eq!(seen[3], 1.0, "case {n}, corner {k}");
+            }
+        }
     }
 
     /// High is the lamps' pass as it was: the defaults, and the shader's
