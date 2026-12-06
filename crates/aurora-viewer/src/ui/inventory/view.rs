@@ -536,7 +536,7 @@ pub struct InventoryPreferences {
     /// A folder created inside a colored one takes its color (off by default).
     pub folder_colors_inherit: bool,
     pub folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
-    /// "Upload images here…" in a folder's menu (`imports::pinned`). Aurora's;
+    /// "Upload assets here…" in a folder's menu (`imports::pinned`). Aurora's;
     /// on by default.
     pub upload_here_enabled: bool,
     /// The folders pinned to the explorer's column (Quick access), in their
