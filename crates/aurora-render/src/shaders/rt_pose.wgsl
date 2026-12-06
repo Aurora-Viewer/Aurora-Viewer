@@ -2,7 +2,8 @@
 // faces have their world positions only in the vertex shaders, so on the
 // frames a skeleton's bottom level is built again this pass writes them,
 // one vertex per index (unindexed triangles), placed as rt_common.wgsl's
-// `placed_matrix` places them. After rt_common.wgsl (rt_shadows.rs `source`).
+// `placed_matrix` places them, moved by its live morphs first (`live_delta`).
+// After rt_common.wgsl (rt_shadows.rs `source`).
 
 struct Face {
     // The face's draw record, its first vertex and index in the arena,
@@ -46,6 +47,6 @@ fn cs_pose(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let face = faces[lo];
     let v = face.base_vertex + index_at(face.first_index + n - face.out_offset);
-    let world = placed_matrix(face.record, v) * vec4<f32>(vertex_pos(v), 1.0);
+    let world = placed_matrix(face.record, v) * vec4<f32>(vertex_pos(v) + live_delta(face.record, v), 1.0);
     posed[n] = vec4<f32>(world.xyz / world.w, 1.0);
 }
