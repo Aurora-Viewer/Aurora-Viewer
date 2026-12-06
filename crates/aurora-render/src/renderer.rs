@@ -13279,6 +13279,18 @@ impl Backend {
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x1000;
         }
+        // the traced reflections take the place of the shading's reflection
+        // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
+        // `fs_ssr_rt`'s pass below)
+        if self.settings.ssr
+            && self.rt_now
+            && self.pipelines.ssr_rt.is_some()
+            && self.targets.rt.is_some()
+            && self.targets.gbuf.is_some()
+            && self.rt.as_ref().is_some_and(|rt| rt.reflects())
+        {
+            main.light_sets.mode[3] |= 0x4000;
+        }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
         // sky's reflection they do not show (#5563), as before, or five
@@ -20051,5 +20063,244 @@ mod tests {
         // (every kind of face is on screen: well over a tenth of the samples)
         assert!(drawn > SIZE * SIZE * SAMPLES / 10, "{drawn} samples drawn");
         assert_eq!(differ, 0, "samples whose scene depth is not the prepass depth, of {drawn} drawn");
+    }
+
+    /// The traced reflections take the shading's reflection out of the lit
+    /// colour by the G-buffer's roughness (ssr.wgsl `fs_ssr_rt`): while
+    /// they are on, the shading takes that roughness for it, not the one
+    /// the specular anti-aliasing widened.
+    #[test]
+    fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
+        let object = include_str!("shaders/object.wgsl");
+        let common = include_str!("shaders/common.wgsl");
+        assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
+        for line in [
+            "s.roughness = m.own_roughness;",
+            "return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));",
+            "col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao,",
+            "col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao,",
+        ] {
+            assert!(object.contains(line), "object.wgsl lacks `{line}`");
+        }
+        // (and each reads the environment through it alone)
+        for line in [
+            "ProbeLookup(r, env_rough * probe_max_lod(), false)",
+            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;",
+            "var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);",
+            "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
+        ] {
+            assert!(common.contains(line), "common.wgsl lacks `{line}`");
+        }
+    }
+
+    /// The temporal anti-aliasing's resolve on a still view, a dark half
+    /// beside a bright one, read at the dark pixel that borders the edge
+    /// (taa.wgsl `STILL_SIGMA`, `AREA_CHANGE`). A history brighter than the
+    /// pixels around at that pixel alone, a line thinner than a pixel that
+    /// this frame's samples missed, is kept past their range; a history
+    /// brighter everywhere, the image changed, is brought into it; and a
+    /// pixel without a history shows the frame's weighed colour, not its
+    /// own sample alone. Needs a GPU:
+    /// `cargo test --workspace taa_resolve -- --ignored`.
+    #[test]
+    #[ignore]
+    fn gpu_taa_resolve_keeps_a_thin_line_and_lets_a_changed_image_go() {
+        use wgpu::util::DeviceExt;
+        const SIZE: u32 = 16;
+        const EDGE: u32 = 8;
+        const DARK: f32 = 0.1;
+        const BRIGHT: f32 = 0.5;
+        const LINE: f32 = 1.5;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("taa"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/taa.wgsl").into()),
+        });
+        const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("taa"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_taa"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_taa"),
+                compilation_options: Default::default(),
+                targets: &[Some(OUT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // (the values of the test are positive and normal: the sign, the
+        // exponent and the mantissa's first ten bits)
+        let half = |v: f32| {
+            let bits = v.to_bits();
+            ((((bits >> 23) & 0xff) - 112) << 10 | (bits >> 13) & 0x3ff) as u16
+        };
+        let sampled = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let image = |label: &str, at: &dyn Fn(u32, u32) -> f32| {
+            let (texture, view) = make_view(&device, label, SIZE, SIZE, HDR_FORMAT, 1, sampled);
+            let mut texels = Vec::new();
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let v = half(at(x, y));
+                    texels.extend([v, v, v, half(1.0)]);
+                }
+            }
+            queue.write_texture(
+                texture.as_image_copy(),
+                bytemuck::cast_slice(&texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE * 8),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            view
+        };
+        let frame = |x: u32, _: u32| if x < EDGE { DARK } else { BRIGHT };
+        let (at_x, at_y) = (EDGE - 1, SIZE / 2);
+        let current = image("current", &frame);
+        // (all zeros: nothing moved, and the camera's path reads no depth
+        // through an identity)
+        let depth = make_view(
+            &device,
+            "depth",
+            SIZE,
+            SIZE,
+            wgpu::TextureFormat::Depth32Float,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .1;
+        let motion = make_view(&device, "motion", SIZE, SIZE, HDR_FORMAT, 1, wgpu::TextureUsages::TEXTURE_BINDING).1;
+        let lin = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let resolve = |history: &wgpu::TextureView, reset: bool| {
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("taa params"),
+                contents: bytemuck::bytes_of(&taa_uniform(Mat4::IDENTITY, reset, (SIZE, SIZE), false, glam::Vec2::ZERO)),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let texture = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    texture(0, &current),
+                    texture(1, &depth),
+                    texture(2, history),
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&lin),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    texture(5, &motion),
+                ],
+            });
+            let (result, target) = make_view(
+                &device,
+                "resolved",
+                SIZE,
+                SIZE,
+                OUT,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            );
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: crate::readback::readback_size((SIZE * SIZE * 16) as u64),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_buffer(
+                result.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIZE * 16),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            readback.map_async(wgpu::MapMode::Read, .., |_| {});
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let view = readback.get_mapped_range(..).expect("mapped");
+            let texels: &[[f32; 4]] = bytemuck::cast_slice(&view);
+            texels[(at_y * SIZE + at_x) as usize][0]
+        };
+        // what the 3x3 pixels' range alone leaves of a brighter history: it
+        // is brought to the bright half's level, then mixed with the frame
+        let brought_in = 0.452;
+        let line = resolve(
+            &image("a line", &|x, y| if (x, y) == (at_x, at_y) { LINE } else { frame(x, y) }),
+            false,
+        );
+        assert!(line > 0.85, "a thin line's history was not kept past the pixels' range: {line}");
+        let changed = resolve(&image("another image", &|x, y| frame(x, y) * 8.0), false);
+        assert!(
+            (changed - brought_in).abs() < 0.01,
+            "a changed image's history was kept past the pixels' range: {changed}"
+        );
+        // (the centre's sample and a tenth of each of the four beside it,
+        // one of them the bright half's)
+        let fresh = resolve(&current, true);
+        assert!((fresh - 0.125).abs() < 0.003, "a pixel without a history shows {fresh}");
     }
 }
