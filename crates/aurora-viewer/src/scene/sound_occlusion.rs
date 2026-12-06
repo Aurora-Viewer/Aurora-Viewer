@@ -10,10 +10,10 @@
 //! that bend on a ring around its middle, as wide as the first Fresnel zone
 //! of a middle frequency ([`WAVELENGTH`]: the region the sound that reaches
 //! the ear goes through). What a ray crosses is counted in layers: the
-//! crossings of an object within [`LAYER_GAP`] of one another are one
-//! layer (a wall, the box the source sits in, a car and its seats), those
-//! farther apart another (two walls of one building); the terrain (a hill)
-//! is one more. A ray's occlusion is its layers over two, at most 1; the
+//! crossings within [`LAYER_GAP`] of one another are one layer, whatever
+//! objects they belong to (a wall, the prims a wall is built of, the box
+//! the source sits in, a car and its seats), those farther apart another
+//! (two walls of one building); the terrain (a hill) is one more. A ray's occlusion is its layers over two, at most 1; the
 //! sound's is the mean of its rays: 0.5 behind one wall, 1 behind two, in
 //! between past an edge. An object smaller than the zone (a post, a chair,
 //! a sign, someone's table) stands in the way of only some of the rays,
@@ -29,8 +29,10 @@
 //! doorway, a window). A way from the listener to the source through one
 //! opening or two that crosses nothing muffles as much as it bends
 //! ([`DETOUR_BASE`], [`DETOUR_PER_RADIAN`]), less than a wall: the sound of
-//! the street comes in through the open door. The sound takes the smaller
-//! of the two.
+//! the street comes in through the open door. It also goes over or round
+//! the edge of what stands in the way ([`over_the_edge`]): the buzz of a
+//! billboard on a roof reaches the street below over the roof's edge. The
+//! sound takes the smallest of these.
 //!
 //! What blocks: the faces the scene draws (opaque, masked or blended; a face
 //! at alpha 0 gets no draw record) of objects that are neither avatars, nor
@@ -88,7 +90,7 @@ const MAX_SOUNDS: usize = 64;
 /// this distance of the listener (m), looks for a way around; at most this
 /// many, the nearest.
 const DETOUR_FROM: f32 = 0.15;
-const DETOUR_RANGE: f32 = 12.0;
+const DETOUR_RANGE: f32 = 16.0;
 const MAX_DETOURS: usize = 6;
 /// How far the openings are looked for from the listener and from a
 /// source (m): every way around stays within [`POOL_RANGE`] of the
@@ -121,6 +123,11 @@ const OPENING_APART: f32 = 0.4;
 const DETOUR_BASE: f32 = 0.1;
 const DETOUR_PER_RADIAN: f32 = 0.2;
 const DETOUR_MAX: f32 = 0.45;
+/// The way over or round an edge ([`over_the_edge`]) starts this far
+/// before the first crossing (and past the last, m), and tries points this
+/// far from there (m).
+const EDGE_BEFORE: f32 = 0.3;
+const EDGE_STEPS: [f32; 8] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.5, 6.0, 8.0];
 /// A sound an object starts again within this long starts at the
 /// occlusion it last had.
 const EMITTER_MEMORY: Duration = Duration::from_secs(10);
@@ -687,8 +694,11 @@ fn measure(request: &Request) -> Measured {
         .enumerate()
         .map(|(k, s)| {
             let bit = 1u64 << k;
-            let rays: [u32; RAYS] =
-                std::array::from_fn(|i| ray_layers(&request.blockers, bit, s.from, (i > 0).then_some(s.bends[i]), s.to, s.terrain));
+            let mut straight = ray_hits(&request.blockers, bit, s.from, None, s.to);
+            let rays: [u32; RAYS] = std::array::from_fn(|i| match i {
+                0 => (u32::from(s.terrain) + distinct(&mut straight, LAYER_GAP)).min(FULL_LAYERS),
+                _ => ray_layers(&request.blockers, bit, s.from, Some(s.bends[i]), s.to, s.terrain),
+            });
             let layers = rays.iter().sum::<u32>() as f32 / RAYS as f32;
             let mut direct = (layers / FULL_LAYERS as f32).min(1.0);
             if rays[0] == 0 {
@@ -705,6 +715,9 @@ fn measure(request: &Request) -> Measured {
                 let theirs: Vec<Vec3> = theirs_found.iter().chain(remembered).copied().take(MAX_OPENINGS).collect();
                 if let Some(around) = detour(&request.blockers, bit, s.from, s.to, &ours, &theirs) {
                     amount = amount.min(around);
+                }
+                if let Some(over) = over_the_edge(&request.blockers, bit, s.from, s.to, &straight) {
+                    amount = amount.min(over);
                 }
             }
             Answer {
@@ -723,12 +736,18 @@ fn measure(request: &Request) -> Measured {
 /// The layers between `from` and `to` (bending at `bend`), at most
 /// `FULL_LAYERS`.
 fn ray_layers(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: Vec3, terrain: bool) -> u32 {
-    let mut layers = u32::from(terrain);
+    let mut hits = ray_hits(blockers, bit, from, bend, to);
+    (u32::from(terrain) + distinct(&mut hits, LAYER_GAP)).min(FULL_LAYERS)
+}
+
+/// Where the way from `from` to `to` (bending at `bend`) crosses drawn
+/// surfaces of the blockers of sound `bit`: the distances along it (m),
+/// unsorted. The crossings of every object are taken together, so that a
+/// wall built of several prims (its bricks, its trim, the roof slab on it)
+/// is one layer, like a wall of one prim.
+fn ray_hits(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: Vec3) -> Vec<f32> {
+    let mut hits = Vec::new();
     for b in blockers.iter().filter(|b| b.sounds & bit != 0) {
-        if layers >= FULL_LAYERS {
-            break;
-        }
-        let mut hits = Vec::new();
         match bend {
             None => crossing_points(&b.surface, from, to, (END_GAP, END_GAP), 0.0, &mut hits),
             Some(m) => {
@@ -737,9 +756,39 @@ fn ray_layers(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to
                 crossing_points(&b.surface, m, to, (0.0, END_GAP), from.distance(m), &mut hits);
             }
         }
-        layers += distinct(&mut hits, LAYER_GAP);
     }
-    layers.min(FULL_LAYERS)
+    hits
+}
+
+/// The occlusion of the best way over or round the edge of what stands in
+/// the straight way from `from` to `to`, which it crosses at `hits` (m
+/// from `from`): from just before the first crossing and just past the
+/// last, points ever higher, then ever farther to either side
+/// ([`EDGE_STEPS`]), until one sees both ends. The sound of a billboard on
+/// a roof, heard from the street below, comes over the roof's edge.
+fn over_the_edge(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, hits: &[f32]) -> Option<f32> {
+    let (Some(first), Some(last)) = (hits.iter().copied().reduce(f32::min), hits.iter().copied().reduce(f32::max)) else {
+        return None;
+    };
+    let axis = (to - from).normalize_or(Vec3::X);
+    let side = axis.cross(Vec3::Z).normalize_or(axis.any_orthonormal_vector());
+    let bases = [from + axis * (first - EDGE_BEFORE), from + axis * (last + EDGE_BEFORE)];
+    let mut best: Option<f32> = None;
+    for base in bases {
+        for dir in [Vec3::Z, side, -side] {
+            let Some(p) = EDGE_STEPS
+                .iter()
+                .map(|h| base + dir * *h)
+                .find(|p| clear(blockers, bit, from, *p, (END_GAP, 0.0)) && clear(blockers, bit, *p, to, (0.0, END_GAP)))
+            else {
+                continue;
+            };
+            let bend = (p - from).angle_between(to - p);
+            let c = (DETOUR_BASE + DETOUR_PER_RADIAN * bend).min(DETOUR_MAX);
+            best = Some(best.map_or(c, |b| b.min(c)));
+        }
+    }
+    best
 }
 
 /// The segment `a`..`b` comes within the bounding sphere of `x`.
@@ -1215,6 +1264,59 @@ mod tests {
         let mut house = slab(Vec3::new(5.0, 0.0, 0.0), Vec3::new(5.2, 20.0, 20.0));
         house.radius = 15.0;
         assert_eq!(heard(vec![house], Vec3::new(10.0, 0.0, 0.0)), 1.0);
+    }
+
+    /// The amount of a sound at `at` heard from `from` among `blockers`,
+    /// looking for a way around (no openings known, no probes).
+    fn heard_around(blockers: Vec<Blocker>, from: Vec3, at: Vec3) -> f32 {
+        let request = Request {
+            sounds: vec![SoundRays {
+                voice: 1,
+                emitter: Uuid::nil(),
+                from,
+                to: at,
+                bends: bends(from, at),
+                terrain: false,
+                detour: Some(Vec::new()),
+            }],
+            blockers,
+            openings: Vec::new(),
+            probes: Vec::new(),
+        };
+        measure(&request).answers[0].amount
+    }
+
+    #[test]
+    fn a_wall_of_several_prims_is_one_layer() {
+        // a wall and the trim along it, two objects 0.3 m apart
+        let wall = slab(Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.3, 20.0, 20.0));
+        let trim = slab(Vec3::new(4.5, 0.0, 0.0), Vec3::new(0.2, 20.0, 20.0));
+        assert_eq!(heard(vec![wall, trim], Vec3::new(10.0, 0.0, 0.0)), 0.5);
+    }
+
+    #[test]
+    fn a_sound_on_a_roof_comes_over_its_edge() {
+        // a building 10 x 10 x 6 m, the listener in the street beside it,
+        // the source on its roof 3 m back from the edge: the straight way
+        // goes in through the wall and out through the roof
+        let building = || {
+            let mut b = slab(Vec3::new(8.0, 0.0, 3.0), Vec3::new(10.0, 10.0, 6.0));
+            b.radius = 10.0;
+            b
+        };
+        let (street, roof) = (Vec3::new(2.5, 0.0, 1.7), Vec3::new(6.0, 0.0, 7.5));
+        // (in at the wall, out through the roof: two layers on most rays)
+        let straight = heard(vec![building()], roof);
+        assert!(straight > 0.75, "{straight}");
+        let over = heard_around(vec![building()], street, roof);
+        assert!(over > DETOUR_BASE && over < 0.45, "{over}");
+        // a sound inside it stays shut in
+        let inside = Vec3::new(8.0, 0.0, 3.0);
+        assert!(heard_around(vec![building()], street, inside) >= 0.5);
+        // a tower too tall to go over, too wide to go round: no way
+        let mut tower = slab(Vec3::new(8.0, 0.0, 15.0), Vec3::new(10.0, 40.0, 30.0));
+        tower.radius = 30.0;
+        assert_eq!(heard_around(vec![tower], street, Vec3::new(14.0, 0.0, 1.7)), 1.0);
     }
 
     /// A room 6 x 6 x 3.4 m round the listener at the origin (its floor

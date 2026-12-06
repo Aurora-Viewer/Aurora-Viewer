@@ -14191,12 +14191,17 @@ What the inventory must show with these scenarios:
   the sound can go around it. An object smaller than the zone the sound
   goes through (a post, a chair) muffles little: the rays spread over a
   ring around the middle of the way, wider the farther the sound. A
-  source in sight is muffled at most 0.2, whatever stands beside the way. Preferences › Sound, "Muffle
+  source in sight is muffled at most 0.2, whatever stands beside the way.
+  The sound also comes over the top or round the end of what is in the
+  way, within 8 m: the middle one is a little less muffled than a wall
+  alone would make it (it comes over the wall), and a sound on a roof is
+  heard from the street below over the roof's edge. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
   sound's amount when it changes (`sound occlusion: voice <n> <amount>
   (<layers> layers, straight <amount>) from <object>`; 0 clear, 0.5 one
   layer, 1 two or more; `straight` is the straight way's alone, the amount
-  lower when a way around through a doorway or a window was found),
+  lower when a way around through a doorway or a window, or over an
+  edge, was found),
   at info level in this scenario (debug otherwise); with `AURORA_PROFILE=1`,
   a `sound occlusion summary` line every ten seconds gives the measures'
   cost on the main thread and in their job. Sounds play without
