@@ -272,6 +272,20 @@ pub struct Faces {
     pub rebased: u64,
 }
 
+impl Faces {
+    /// Gives back the skeletons these faces build again, on a frame that
+    /// does not build them: the main thread counted them as built from the
+    /// frame it sent them ([`choose_rebuilds`]), and poses them again, as
+    /// never built ([`crate::rt_levels::lose_skeleton`]). A worn rigid
+    /// object, which never moves nor drifts, would else cast no shadow
+    /// until something else built it again.
+    pub(crate) fn hand_back(&self) {
+        for group in self.groups.iter().filter(|g| g.rebuild) {
+            crate::rt_levels::lose_skeleton(group.key);
+        }
+    }
+}
+
 /// Posed triangles built again in one frame besides the nearest avatar's,
 /// which is always built: the most pressing avatars first ([`pressing`]),
 /// and the first of them whatever its size that the frame can pose with
@@ -1715,7 +1729,7 @@ impl PoseTracker {
 }
 
 /// Sorts `ranges` and joins those that touch.
-fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
+pub(crate) fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut kept = 0;
     for i in 1..ranges.len() {
@@ -4265,6 +4279,14 @@ impl RtShadows {
                 }
             }
         }
+        // no top level, and a refusal being waited out (rt_levels.rs): no
+        // level can be made this frame, so nothing is posed for one; the
+        // cells stay queued and the skeletons are handed back, as when the
+        // top level is refused below
+        if self.tlas.is_none() && self.making.waiting(started) {
+            faces.hand_back();
+            return;
+        }
         // the cells whose levels this frame makes, nearest first
         let cells = self.cells.clone();
         let mut bake: Vec<usize> = Vec::new();
@@ -4449,6 +4471,8 @@ impl RtShadows {
             // no top level yet to build: the cells chosen wait (the faces
             // are chosen again from the set, `fresh`)
             self.cell_queue.extend(refused_cells.iter().chain(baked.iter().map(|b| &b.0)).rev());
+            // (nor the skeletons' levels)
+            faces.hand_back();
             return;
         };
         self.cell_queue.extend(refused_cells.iter().rev());
@@ -4974,7 +4998,8 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// GI's à-trous filter stays under RR unless forced: its half-size rays,
 /// unfiltered, left specks on shadowed skin and cloth that RR sharpened,
 /// flaring at each camera turn (on the grid: gone with GI off, not with
-/// the lights off). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
+/// the lights off). The pooling of its sky pass's shares goes with it
+/// (`Denoise::shares`). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
 /// reflections' stays too: RR is given no specular hit distance and no
 /// reflection motion (dlss.rs), so the camera's matrices alone would have
 /// to carry a moving reflection. The lights' stays too: their passes
@@ -5072,9 +5097,16 @@ impl Denoise {
     /// (rt_denoise.wgsl `cs_atrous_shares`, for rt_gi.wgsl's sky pass). No
     /// variance pass: the caller's own pass marks the tiles (`tiles`, made
     /// by `prepare`), and the image it wrote is the first of the two
-    /// `encode` is given.
+    /// `encode` is given. Under Ray Reconstruction it runs when GI's own
+    /// filter does (`set_raw`): a share is the mean of a pixel's few rays,
+    /// and handed on unpooled it showed as grain and blotches on skin while
+    /// the view moved (on the grid, 2026-12-05: clean again with
+    /// `AURORA_RT_RAW=0`, the same build and place).
     fn shares(device: &wgpu::Device, label: &'static str) -> Self {
-        Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+        Denoise {
+            kept_under_rr: Some(&KEEP_GI),
+            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+        }
     }
 
     fn with(
@@ -7059,6 +7091,7 @@ mod tests {
     #[test]
     fn ray_reconstruction_keeps_every_traced_passs_own_filter() {
         let rr = RawChoice::new(true, None, false);
+        // (GI's keep is its sky pass's shares' pooling's too, `Denoise::shares`)
         for (pass, keep) in [("gi", rr.keep_gi), ("reflections", rr.keep_reflections), ("lights", rr.keep_lights)] {
             assert!(!rr.skips(keep), "{pass} filter skipped under RR");
         }
@@ -8811,16 +8844,16 @@ mod tests {
     fn the_shares_lack_the_same_rays_in_both_shaders() {
         // rt_gi.wgsl's sky pass marks the tiles whose pixels rt_denoise.wgsl
         // `cs_atrous_shares` pools: one rule for both
-        let gi = include_str!("shaders/rt_gi.wgsl");
-        let denoise = include_str!("shaders/rt_denoise.wgsl");
-        let function = |src: &'static str| {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let denoise = include_str!("shaders/rt_denoise.wgsl").replace("\r\n", "\n");
+        let function = |src: &str| {
             let start = src.find("fn share_lack(").expect("share_lack");
-            &src[start..start + src[start..].find("\n}\n").expect("the function's end")]
+            src[start..start + src[start..].find("\n}\n").expect("the function's end")].to_owned()
         };
-        assert_eq!(function(gi), function(denoise));
+        assert_eq!(function(&gi), function(&denoise));
         for constant in ["const SHARE_SURE: f32 =", "const SHARE_LEAST: f32 ="] {
-            let line = |src: &'static str| src.lines().find(|l| l.starts_with(constant)).expect(constant);
-            assert_eq!(line(gi), line(denoise));
+            let line = |src: &str| src.lines().find(|l| l.starts_with(constant)).expect(constant).to_owned();
+            assert_eq!(line(&gi), line(&denoise));
         }
     }
 
@@ -8953,6 +8986,8 @@ mod tests {
             .map(|t| u32::from(t % tiles_wide < 14 || t / tiles_wide < 8))
             .collect();
         let mut shares = Denoise::shares(&device, "test shares");
+        // kept under Ray Reconstruction as GI's own filter is
+        assert!(shares.kept_under_rr.is_some_and(|keep| std::ptr::eq(keep, &KEEP_GI)));
         let mut encoder = device.create_command_encoder(&Default::default());
         shares.prepare(&device, &queue, &mut encoder, (w, h), false, None, Round::Live);
         queue.write_buffer(shares.tiles.as_ref().expect("tiles"), 0, bytemuck::cast_slice(&marks));

@@ -60,12 +60,12 @@ default, to its own server; here a report is a public issue in the
 tester's name, hence Ask.
 
 Each crash session folder also holds `public-report.md`: what an automatic
-crash report would publish (version, commit, crash kind, system, GPU, the
-stack as `module+0xoffset` with the modules' PDB identities, the panic
-location inside the sources, recognised warning categories). It never
-contains raw addresses, panic messages, paths or log lines; the
-`<!-- aurora-crash v1 -->` marker at its top is for the repository's crash
-triage.
+crash report would publish (version, commit, crash kind, system, CPU, PC
+memory, GPU, the stack as `module+0xoffset` with the modules' PDB
+identities, the panic location inside the sources, recognised warning
+categories). It never contains raw addresses, panic messages, paths or log
+lines; the `<!-- aurora-crash v1 -->` marker at its top is for the
+repository's crash triage.
 
 What each part tells the one who fixes it:
 
@@ -196,8 +196,14 @@ What each part tells the one who fixes it:
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in
-  the last 10 seconds), the window state
-  (focused, background, minimized, occluded), the latest GPU frame time,
+  the last 10 seconds), every option of Preferences › Graphics (a switch's
+  word when it is on, a level or an amount as its word and a number, a
+  fraction in hundredths, an option only while the page lets it be chosen,
+  under its switch and not greyed by another setting:
+  `shadows4,shadow-soft50,…`; with the weather's quality the page's
+  preset levels set; no saved profile names, parcel or place names, or
+  card names), whether the GPU or the CPU sorted what to draw, the window
+  state (focused, background, minimized, occluded), the latest GPU frame time,
   the longest one of the last 10 seconds with the pass that took most of it
   and its ambient occlusion and contact shadows,
   the texture uploads (count, MB), the seconds since the login began, in

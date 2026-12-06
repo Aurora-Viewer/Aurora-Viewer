@@ -2635,6 +2635,30 @@ pub struct ShadowStats {
     pub gpu_ms: Option<[f32; 5]>,
 }
 
+/// What the renderer's workers do with the pipelines a change of the
+/// settings asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaderWork {
+    /// The driver compiles at least one of the sets.
+    Compiling,
+    /// Every set is in the viewer's pipeline cache (pipeline_cache.rs): the
+    /// driver loads it.
+    Loading,
+}
+
+impl ShaderWork {
+    /// From the sets being made, each said to be in the cache or not.
+    pub fn of(cached: impl IntoIterator<Item = bool>) -> Option<Self> {
+        cached.into_iter().fold(None, |work, cached| {
+            Some(if cached && work != Some(Self::Compiling) {
+                Self::Loading
+            } else {
+                Self::Compiling
+            })
+        })
+    }
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
@@ -2648,6 +2672,11 @@ pub struct RenderStats {
     /// None until the backend has answered a frame, and while pipelines
     /// compile (a set for another G-buffer format leaves them as asked).
     pub settings: Option<RenderSettings>,
+    /// Pipelines are being made on a worker for a change of the settings
+    /// (the scene's set, the ray tracer's), and whether the driver compiles
+    /// them or loads them from the viewer's cache: the interface says so.
+    /// None when none is.
+    pub shader_work: Option<ShaderWork>,
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
@@ -2722,6 +2751,12 @@ pub struct RenderStats {
     /// GPU time of the contact shadows alone (ms), part of
     /// [`GpuElement::Effects`].
     pub gpu_contact: Option<f32>,
+    /// GPU time of the ray-traced passes (ms), part of
+    /// [`GpuElement::Effects`]: their depth layer, the levels' builds, the
+    /// traced shadows and lights and the indirect light; None while nothing
+    /// is traced (ray tracing off, or the Shadows switch off). The traced
+    /// reflections are not in it (drawn later, with the scene copy).
+    pub gpu_traced: Option<f32>,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,
@@ -2877,6 +2912,19 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// The interface says "loading" only when every set being made is in
+    /// the cache: one the driver compiles is what takes the time.
+    #[test]
+    fn shader_work_is_compiling_as_soon_as_one_set_is_not_cached() {
+        use super::ShaderWork::{self, Compiling, Loading};
+        assert_eq!(ShaderWork::of([]), None);
+        assert_eq!(ShaderWork::of([true]), Some(Loading));
+        assert_eq!(ShaderWork::of([false]), Some(Compiling));
+        assert_eq!(ShaderWork::of([true, true]), Some(Loading));
+        assert_eq!(ShaderWork::of([true, false]), Some(Compiling));
+        assert_eq!(ShaderWork::of([false, true]), Some(Compiling));
+    }
+
     /// Frame generation raises Reflex Off to On and leaves the user's On or
     /// Boost; without it the choice holds, Off included.
     #[test]
@@ -3520,10 +3568,11 @@ mod tests {
         assert!(!body.contains("FLAG_EMISSIVE_MASK"));
     }
 
-    /// The flags the shaders test in `frame.light_mode.z`, by name, with
-    /// their value. The low byte is a number, not a flag: left out.
+    /// The flags the shaders test in `frame.light_mode.z` (read through
+    /// `frame_light_mode_z()`, common.wgsl), by name, with their value. The
+    /// low byte is a number, not a flag: left out.
     fn light_mode_flags(sources: &[&str]) -> Vec<(String, u32)> {
-        const READ: &str = "light_mode.z & ";
+        const READ: &str = "light_mode_z() & ";
         let mut names: Vec<&str> = Vec::new();
         for src in sources {
             for (at, _) in src.match_indices(READ) {
@@ -3602,8 +3651,8 @@ mod tests {
         }
 
         let clash = "const A: u32 = 0x800000u;\nconst B: u32 = 0x800000u;\nconst C: u32 = 0x400u;\n\
-                     if ((frame.light_mode.z & A) != 0u && (frame.light_mode.z & 0xffu) == 1u) {}\n\
-                     if ((frame.light_mode.z & B) != 0u || (frame.light_mode.z & C) != 0u) {}";
+                     if ((frame_light_mode_z() & A) != 0u && (frame_light_mode_z() & 0xffu) == 1u) {}\n\
+                     if ((frame_light_mode_z() & B) != 0u || (frame_light_mode_z() & C) != 0u) {}";
         assert_eq!(sharing_a_bit(&light_mode_flags(&[clash])), [("A", "B")]);
     }
 }

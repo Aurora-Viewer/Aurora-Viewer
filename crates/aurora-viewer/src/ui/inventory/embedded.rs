@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llui/lltexteditor.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
 //   newview/llviewertexteditor.cpp, newview/llviewertexteditor.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -216,7 +219,9 @@ pub(super) fn editor(
             .min_size(size)
             .desired_rows(1)
             .font(style.clone())
-            .lock_focus(editable && matches!(appearance, Appearance::CodeSource(..)))
+            // #5462: Tab writes in the note instead of leaving it, as in
+            // Firestorm's notecard (floater_preview_notecard.xml ignore_tab="false")
+            .lock_focus(editable)
             .layouter(&mut layouter)
             .show(ui)
     };
@@ -228,7 +233,14 @@ pub(super) fn editor(
             }
             output
         } else {
-            show(ui, text)
+            // LLTextEditor::handleSpecialKey: Tab pads to the next four-column
+            // stop, Tab / Shift+Tab indent or outdent the selected lines; no
+            // language, so no auto-indent nor comment shortcuts
+            let (mut output, changed) = super::super::scripts::edit_code(ui, id, text, &|_, _| None, show);
+            if changed {
+                output.response.mark_changed();
+            }
+            output
         }
     } else {
         show(ui, &mut markdown.map_or(text.as_str(), |rendered| rendered.text.as_str()))
@@ -790,6 +802,59 @@ mod tests {
                 .asset_type,
             0
         );
+    }
+
+    #[test]
+    fn tab_indents_the_note_and_keeps_the_focus_like_firestorm() {
+        // #5462: Tab moved the focus out of the note
+        let ctx = egui::Context::default();
+        let mut source = Notecard::default();
+        let mut text = "ab\ncd".to_owned();
+        for _ in 0..3 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        let id = egui::Id::unique("note");
+        let mut state = egui::TextEdit::load_state(&ctx, id).expect("editor");
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(1))));
+        state.store(&ctx, id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        // a frame with the focus registers its Tab lock, as a click does
+        frame(&ctx, &mut source, &mut text, true, vec![]);
+        frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Tab, false)]);
+        assert_eq!(text, "a   b\ncd", "padded to the next four-column stop");
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        // the selected lines move by a stop, and back with Shift+Tab
+        let mut state = egui::TextEdit::load_state(&ctx, id).expect("editor");
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()))));
+        state.store(&ctx, id);
+        frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Tab, false)]);
+        assert_eq!(text, "    a   b\n    cd");
+        let shift_tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame(&ctx, &mut source, &mut text, true, vec![shift_tab.clone()]);
+        assert_eq!(text, "a   b\ncd");
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        // with no selection, the spaces before the cursor go back to the
+        // previous stop, one at a time where text shares that stop
+        text = "        x\ncd".to_owned();
+        let mut state = egui::TextEdit::load_state(&ctx, id).expect("editor");
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(8))));
+        state.store(&ctx, id);
+        frame(&ctx, &mut source, &mut text, true, vec![shift_tab.clone()]);
+        assert_eq!(text, "    x\ncd");
+        text = "a   b\ncd".to_owned();
+        let mut state = egui::TextEdit::load_state(&ctx, id).expect("editor");
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(4))));
+        state.store(&ctx, id);
+        frame(&ctx, &mut source, &mut text, true, vec![shift_tab]);
+        assert_eq!(text, "a  b\ncd");
     }
 
     #[test]
