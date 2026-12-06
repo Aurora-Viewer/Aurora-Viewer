@@ -1583,7 +1583,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1595,7 +1595,9 @@ when unfocused") is ignored during a screenshot.
   left by default): a frame taken during it (3020) is the view in motion,
   beside the still one before it (2990); `drift`: the same
   close-up, then a very slow orbit (one fiftieth of a mouse pixel per frame)
-  until frame 1200; press on our own name plate then drag (steering);
+  until frame 1200, or `speed` mouse pixels per frame (30: about 3° a
+  frame; negative, the other way) until frame `last`, where the camera
+  stays; press on our own name plate then drag (steering);
   entering / leaving mouselook (frame 650 shows "Press Esc to return to
   world view" above the bottom bar); `ml-zoom`: the right button held in
   mouselook at 640 (the normal angle stays: no zoom was set with the wheel
@@ -15428,6 +15430,14 @@ What the inventory must show with these scenarios:
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
   around the room.
+  The traced light's history after a turn of the view: with
+  `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`, `AURORA_FPS_LIMIT=60` and
+  `AURORA_DEMO_CAMERA=drift,956,1220,30,-30,660` in a 3200 x 1800 window
+  (a quarter turn round the ball in 30 frames), compare captures at frames
+  661 and 1000, the same view just stopped and settled: the ball at 661
+  has no pink band along the turn (before 2026-12-05 it had, for half a
+  second, and so had our avatar's arm and flank with
+  `AURORA_DEMO_CAMERA=drift,1600,1350,40,30,670`, frames 671 and 1000).
 - **`AURORA_DEMO_PARKED=1`** (or `shell`): 7 m along the start view (use
   `AURORA_DEMO_POS="80,100"`, open land), a 9 × 12 m slab on the ground
   and, 0.3 m over it on four wheels, a body 2 m wide, 5 m long and 1.8 m
