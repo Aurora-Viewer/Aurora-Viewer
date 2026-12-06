@@ -4392,6 +4392,7 @@ ui-context-drop = ドロップ
 ui-context-drop-question = 装着アイテムを外そうとしています。続行しますか？
 ui-inventory-context-detach-from-yourself = 自分から取り外す
 ui-perf-per-item-details-unavailable-with-this-graphics-card = このグラフィックカードでは項目ごとの詳細を利用できません
+monitor-gpu-by-pass = このグラフィックカードではパスごとに計測します。地形と空は「オブジェクトとアバター」に、水面・グロー・濡れた地面は「透明なオブジェクトとパーティクル」に含まれます
 ui-place-details-location-details = 場所の詳細
 ui-place-details-location-details-2 = { "場所の詳細：" }{ $value0 }
 common-expand = 展開

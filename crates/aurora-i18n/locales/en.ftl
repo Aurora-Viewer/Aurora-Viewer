@@ -4466,6 +4466,7 @@ ui-context-drop = Drop
 ui-context-drop-question = You are about to drop your attachment. Are you sure you want to continue?
 ui-inventory-context-detach-from-yourself = Detach from yourself
 ui-perf-per-item-details-unavailable-with-this-graphics-card = Per-item details unavailable with this graphics card
+monitor-gpu-by-pass = Timed pass by pass on this graphics card: terrain and sky are counted in Objects and avatars, and the water surface, glow and wet ground in Transparent objects and particles
 ui-place-details-location-details = Location details
 ui-place-details-location-details-2 = { "Location details: " }{ $value0 }
 common-expand = Expand
