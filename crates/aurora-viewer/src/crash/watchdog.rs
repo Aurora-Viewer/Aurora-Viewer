@@ -277,6 +277,11 @@ pub const OPTION_WORDS: &[&str] = &[
     "water-caustics",
     "water-splashes",
     "water-bubbles",
+    "wet-avatars",
+    "wet-beads",
+    "wet-line",
+    "wet-drips",
+    "wet-others",
     // Image
     "specular-aa",
     "blend",

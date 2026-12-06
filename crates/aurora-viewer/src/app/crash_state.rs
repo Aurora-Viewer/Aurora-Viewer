@@ -389,6 +389,17 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
         caustics,
         splashes,
         bubbles,
+        wet_avatars,
+        wet_beads,
+        wet_line,
+        wet_drips,
+        wet_others,
+        // (how dark, how glossy and how quick to dry the wet look is: the
+        // same shading at other strengths; the test level is Debug Settings')
+        wet_darken: _,
+        wet_shine: _,
+        wet_drying: _,
+        wet_test_level: _,
     } = settings.water_effects;
     let crate::motion_blur::Settings {
         enabled: motion_blur,
@@ -550,6 +561,15 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
         (bubbles, "water-bubbles"),
     ] {
         word(water && on, name, None);
+    }
+    word(water && wet_avatars, "wet-avatars", None);
+    for (on, name) in [
+        (wet_beads, "wet-beads"),
+        (wet_line, "wet-line"),
+        (wet_drips, "wet-drips"),
+        (wet_others, "wet-others"),
+    ] {
+        word(water && wet_avatars && on, name, None);
     }
     // Image
     word(s.specular_aa, "specular-aa", None);
@@ -984,6 +1004,15 @@ mod tests {
             caustics: true,
             splashes: true,
             bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         };
         s.motion_blur.enabled = true;
         s.world_look.on = true;
