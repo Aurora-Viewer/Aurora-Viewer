@@ -107,6 +107,19 @@ pub fn avatars_menu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid])
         act(CtxAction::OfferTeleports(ids.to_vec()));
     }
     menu::separator(ui, p);
+    // Avatar.Derender / Avatar.DerenderPermanent for all of them
+    // (LLAvatarActions::derenderMultiple, fsradarmenu.cpp), always enabled
+    // like the one-resident menu; our own id is skipped by App::derender
+    for (icon, label, permanent) in [
+        ("eye-off", aurora_i18n::tr!("ui-context-derender-temporarily"), false),
+        ("eye-closed", aurora_i18n::tr!("ui-context-derender-blacklist"), true),
+    ] {
+        if menu::item(ui, p, icon, label) {
+            for id in ids {
+                act(CtxAction::Derender { id: *id, permanent });
+            }
+        }
+    }
     // Render Settings (Nearby.People.SetRenderMode) for each
     menu::submenu(
         ui,
