@@ -345,6 +345,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        // the software renderer's note above the choice (#3740)
+        "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -574,6 +576,8 @@ pub struct OptionsUi {
     pub gpus: Vec<String>,
     pub gpu_in_use: String,
     pub gpu_notice: Option<aurora_render::adapter_choice::Notice>,
+    /// A software renderer draws (#3740): said in place of `gpu_notice`.
+    pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
     /// Whether DLSS can draw, and the folder it looks in for the user's
@@ -691,6 +695,9 @@ impl OptionsUi {
             self.gpus.clone_from(&from.gpus);
         }
         self.gpu_notice = from.gpu_notice;
+        if self.gpu_software != from.gpu_software {
+            self.gpu_software.clone_from(&from.gpu_software);
+        }
         // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);

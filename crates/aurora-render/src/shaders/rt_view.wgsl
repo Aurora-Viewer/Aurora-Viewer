@@ -114,6 +114,51 @@ fn normal_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     return n;
 }
 
+// A pixel's footprint: the part of its surface it shows, half a pixel each
+// way around `here`, its centre's place from the eye. `left`, `right`, `up`
+// and `down` are what a whole pixel that way moves the place by, zero where
+// the surface does not go on that way: across an edge or a crease, where
+// the next pixels are another surface's (`normal_at`'s test). A point
+// taken beyond such a side would stand in the air past an edge, or within
+// the wall a floor meets, whose lit face would stop its ray to the sun.
+struct Footprint {
+    here: vec3<f32>,
+    left: vec3<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    down: vec3<f32>,
+};
+
+// What a pixel towards `step` moves the place by, zero where the two
+// pixels that way do not lie on the plane of `pixel`. Depth is affine
+// across a plane's pixels (`normal_at`): 2·d1 − d2 = depth, to a float's
+// rounding and, on a curved mesh, to a small part of its slope.
+fn footprint_side(pixel: vec2<i32>, depth: f32, here: vec3<f32>, step: vec2<i32>) -> vec3<f32> {
+    let d1 = depth_at(pixel + step);
+    let d2 = depth_at(pixel + 2 * step);
+    if (d1 <= 0.0 || d2 <= 0.0 || abs(2.0 * d1 - d2 - depth) > 0.05 * abs(d1 - depth) + 1e-6 * depth) {
+        return vec3<f32>(0.0);
+    }
+    return from_eye(pixel + step, d1) - here;
+}
+
+fn footprint(pixel: vec2<i32>, depth: f32) -> Footprint {
+    let here = from_eye(pixel, depth);
+    return Footprint(
+        here,
+        footprint_side(pixel, depth, here, vec2<i32>(-1, 0)),
+        footprint_side(pixel, depth, here, vec2<i32>(1, 0)),
+        footprint_side(pixel, depth, here, vec2<i32>(0, -1)),
+        footprint_side(pixel, depth, here, vec2<i32>(0, 1)),
+    );
+}
+
+// The place from the eye of the footprint's point `at` from its centre
+// (pixels, within half a pixel each way).
+fn footprint_point(f: Footprint, at: vec2<f32>) -> vec3<f32> {
+    return f.here + select(f.left, f.right, at.x > 0.0) * abs(at.x) + select(f.up, f.down, at.y > 0.0) * abs(at.y);
+}
+
 // The mesh's smooth normal, the shading's without its normal map, from
 // the xy of the depth prepass's normals target (object.wgsl `depth_normal`,
 // as gtao.wgsl `oct_decode` reads it).
