@@ -937,7 +937,7 @@ While the photo mode is open, in every photo window style:
 the Poser, **Alt+Shift+K** switches Freeze frame, and **Alt+Shift+C**
 switches every filter off and back on as they were (each filter's own
 switch, as its eye in the looks editor). Change them in Preferences ›
-Shortcuts › Photo.
+Shortcuts › Other › Photo.
 
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
