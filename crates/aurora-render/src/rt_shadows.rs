@@ -287,6 +287,18 @@ const REBUILD_TRIANGLES: u64 = 1 << 19;
 /// dancing in a room took 2.7 ms of a 13.9 ms frame to be built whole at
 /// every frame (RTX 5090, 10.5 million vertices).
 const POSE_SHARE: f64 = 0.2;
+
+/// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
+/// compare (1 to 50).
+fn pose_share() -> f64 {
+    static SHARE: OnceLock<f64> = OnceLock::new();
+    *SHARE.get_or_init(|| {
+        let percent = std::env::var("AURORA_RT_POSE_SHARE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok());
+        percent.filter(|p| p.is_finite()).map_or(POSE_SHARE, |p| p.clamp(1.0, 50.0) / 100.0)
+    })
+}
 /// The longest frame [`POSE_SHARE`] is taken of (ms): a window that stood
 /// still, or was loading, gives no time away.
 const POSE_FRAME_MS: f64 = 50.0;
@@ -314,27 +326,87 @@ fn forced_budget() -> Option<u64> {
     })
 }
 
+/// The video memory that must be free, past the margin every growth ahead
+/// of need leaves ([`crate::gpu_alloc::ahead_allowance`]), for a budget
+/// past the least: twice what the posed buffer then adds at the most (16
+/// bytes a vertex; the scratch memory of the builds grows with it).
+const POSE_MEMORY: u64 = 2 * (NEAREST_VERTICES - POSED_VERTICES) * POSED_BYTES;
+
+/// Whether the budget is held at the least for the video memory
+/// ([`budget_memory`]): 0 before any reading, 1 free, 2 held.
+static POSE_HELD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the budget is held at the least, `allowance` bytes of video
+/// memory being free past the margin: from the reading that leaves none
+/// (the viewer is past what the driver gives it) until one leaves
+/// [`POSE_MEMORY`], which the first reading must leave too. One threshold
+/// alone would let the budget go: the posed buffer it gives back is the
+/// room the next reading finds.
+fn memory_holds(held: Option<bool>, allowance: u64) -> bool {
+    match held {
+        Some(false) => allowance == 0,
+        _ => allowance < POSE_MEMORY,
+    }
+}
+
+/// What the video memory leaves free past the margin, at each frame that
+/// gathers (the main thread; None without a reading, which changes
+/// nothing: a driver that gives none keeps the budget its time gives).
+pub(crate) fn budget_memory(allowance: Option<u64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(allowance) = allowance else {
+        return;
+    };
+    let was = match POSE_HELD.load(Relaxed) {
+        0 => None,
+        state => Some(state == 2),
+    };
+    let held = memory_holds(was, allowance);
+    if was == Some(held) {
+        return;
+    }
+    POSE_HELD.store(if held { 2 } else { 1 }, Relaxed);
+    if held {
+        log::info!(
+            "rt shadows: {} MB of video memory free past the margin, a frame poses the least ({POSED_VERTICES} vertices)",
+            allowance >> 20
+        );
+    } else if was == Some(true) {
+        log::info!("rt shadows: video memory free again, a frame poses what the card has the time for");
+    }
+}
+
 /// The posed vertices a frame may build again, within `ceiling`
-/// ([`posed_ceiling`]).
+/// ([`posed_ceiling`]): the least while the video memory is short
+/// ([`budget_memory`]).
 fn pose_budget(ceiling: u64) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let timed = || {
+        if POSE_HELD.load(Relaxed) == 2 {
+            POSED_VERTICES
+        } else {
+            POSE_BUDGET.load(Relaxed)
+        }
+    };
     forced_budget()
-        .unwrap_or_else(|| POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or_else(timed)
         .clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
 }
 
 /// The budget after a measure: the frames posed `posed` vertices each and
-/// the card took `ms` to pose and build them, in frames of `frame_ms`.
+/// the card took `ms` to pose and build them, in frames of `frame_ms`, of
+/// which `share` is theirs ([`POSE_SHARE`]).
 /// Within its share the budget goes up to what the card would pose in that
 /// share at the same pace, four times as much at most (a small load's time
 /// is mostly the top level's, and promises less than the card does); past
 /// its share it comes down to what fits, by half at most (the builds of an
 /// arrival are in the same time). A measure of nothing posed changes
 /// nothing: a budget is not taken back because the avatars stood.
-fn next_budget(budget: u64, posed: f64, ms: f64, frame_ms: f64, ceiling: u64) -> u64 {
+fn next_budget(budget: u64, posed: f64, ms: f64, frame_ms: f64, share: f64, ceiling: u64) -> u64 {
     if !(posed >= 1.0 && ms > 0.0 && frame_ms > 0.0 && ms.is_finite() && frame_ms.is_finite()) {
         return budget;
     }
-    let share = frame_ms.min(POSE_FRAME_MS) * POSE_SHARE;
+    let share = frame_ms.min(POSE_FRAME_MS) * share;
     let fits = posed * share / ms;
     let next = if ms <= share {
         fits.clamp(budget as f64, budget as f64 * 4.0)
@@ -2117,8 +2189,8 @@ pub(crate) fn posed_ceiling(limits: &wgpu::Limits) -> u64 {
 
 /// Where each skeleton built again this frame starts in the posed vertices
 /// (`offsets`) and its faces (`table`): every one `choose_rebuilds` chose,
-/// which holds a frame's within [`POSED_VERTICES`] but for the nearest
-/// avatar, whole up to `ceiling`. Returns the vertices posed.
+/// which holds a frame's within its budget ([`pose_budget`]) but for the
+/// nearest avatar, whole up to `ceiling`. Returns the vertices posed.
 fn place_groups(faces: &Faces, ceiling: u64, offsets: &mut Vec<(usize, u32)>, table: &mut Vec<PoseFace>) -> u64 {
     let mut total = 0u64;
     for (g, group) in faces.groups.iter().enumerate() {
@@ -3079,6 +3151,9 @@ impl RtShadows {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, textures: &wgpu::BindGroupLayout, options: crate::RayTracing) -> Self {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
+        // (a renderer made again, after a device lost, measures its card
+        // anew)
+        POSE_BUDGET.store(POSED_VERTICES, std::sync::atomic::Ordering::Relaxed);
         let cull = Override::from_env().cull;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
@@ -4073,7 +4148,14 @@ impl RtShadows {
                 let frames = frames.max(1) as f64;
                 let frame_ms = spent / frames;
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
-                let next = next_budget(budget, posed as f64 / frames, ms[0] + ms[1], frame_ms, self.poser.ceiling);
+                let next = next_budget(
+                    budget,
+                    posed as f64 / frames,
+                    ms[0] + ms[1],
+                    frame_ms,
+                    pose_share(),
+                    self.poser.ceiling,
+                );
                 POSE_BUDGET.store(next, std::sync::atomic::Ordering::Relaxed);
             }
             if let Some((ms, frames)) = report.filter(|_| crate::renderer::profile()) {
@@ -7350,30 +7432,54 @@ mod tests {
         let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
         // within its share (3.2 million vertices in 1.06 ms of a 13.3 ms
         // frame): what fits in the share at that pace
-        let fits = next_budget(least, 3.2e6, 1.06, 13.3, ceiling);
+        let fits = next_budget(least, 3.2e6, 1.06, 13.3, POSE_SHARE, ceiling);
         assert!((7_900_000..8_100_000).contains(&fits), "{fits}");
         // ... four times as much at most, and no more than the device holds
-        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, ceiling), least * 4);
-        assert_eq!(next_budget(least * 2, 3.2e6, 0.1, 13.3, ceiling), ceiling);
-        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, least * 2), least * 2);
+        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), least * 4);
+        assert_eq!(next_budget(least * 2, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), ceiling);
+        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, least * 2), least * 2);
         // past its share: down to what fits, by half at most, never under
         // the least
-        let down = next_budget(ceiling, 10.5e6, 3.0, 13.3, ceiling);
+        let down = next_budget(ceiling, 10.5e6, 3.0, 13.3, POSE_SHARE, ceiling);
         assert!((9_200_000..9_400_000).contains(&down), "{down}");
-        assert_eq!(next_budget(ceiling, 10.5e6, 12.0, 13.3, ceiling), ceiling / 2);
-        assert_eq!(next_budget(least, 3.2e6, 12.0, 13.3, ceiling), least);
+        assert_eq!(next_budget(ceiling, 10.5e6, 12.0, 13.3, POSE_SHARE, ceiling), ceiling / 2);
+        assert_eq!(next_budget(least, 3.2e6, 12.0, 13.3, POSE_SHARE, ceiling), least);
         // a card slower than the least needs keeps the least
-        assert_eq!(next_budget(least, 4.0e6, 9.0, 33.3, ceiling), least);
+        assert_eq!(next_budget(least, 4.0e6, 9.0, 33.3, POSE_SHARE, ceiling), least);
         // within its share a budget is never taken back, however little
         // was posed
-        assert_eq!(next_budget(ceiling, 3000.0, 0.3, 13.3, ceiling), ceiling);
+        assert_eq!(next_budget(ceiling, 3000.0, 0.3, 13.3, POSE_SHARE, ceiling), ceiling);
         // a frame that stood still gives the share of POSE_FRAME_MS
-        assert_eq!(next_budget(least, 4.0e6, 12.0, 5000.0, ceiling), least);
-        let slow = next_budget(least, 4.0e6, 8.0, 5000.0, ceiling);
+        assert_eq!(next_budget(least, 4.0e6, 12.0, 5000.0, POSE_SHARE, ceiling), least);
+        let slow = next_budget(least, 4.0e6, 8.0, 5000.0, POSE_SHARE, ceiling);
         assert!((4_900_000..5_100_000).contains(&slow), "{slow}");
+        // half the share of a frame twice as long: as much
+        let tenth = next_budget(least, 3.2e6, 1.06, 26.6, POSE_SHARE / 2.0, ceiling);
+        assert!((7_900_000..8_100_000).contains(&tenth), "{tenth}");
         // nothing posed, or no measure: as it was
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
-            assert_eq!(next_budget(least * 2, posed, ms, frame, ceiling), least * 2);
+            assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
+        }
+    }
+
+    /// The budget stays at the least while the video memory is short: from
+    /// a reading with nothing free past the margin until one with room for
+    /// what the budget adds, and so at the first reading (the budget gave
+    /// its buffer back, and the next reading found that room).
+    #[test]
+    fn rt_shadows_the_pose_budget_waits_for_video_memory() {
+        // (12.6 million vertices of 16 bytes, twice)
+        assert_eq!(POSE_MEMORY >> 20, 384);
+        for (held, allowance, holds) in [
+            (None, 0, true),
+            (None, POSE_MEMORY - 1, true),
+            (None, POSE_MEMORY, false),
+            (Some(false), 1, false),
+            (Some(false), 0, true),
+            (Some(true), POSE_MEMORY - 1, true),
+            (Some(true), POSE_MEMORY, false),
+        ] {
+            assert_eq!(memory_holds(held, allowance), holds, "{held:?} {allowance}");
         }
     }
 
