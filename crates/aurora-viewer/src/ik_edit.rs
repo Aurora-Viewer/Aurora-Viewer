@@ -21,6 +21,8 @@ use uuid::Uuid;
 mod animations;
 mod authoring;
 mod clip;
+#[cfg(feature = "motion-capture")]
+pub(crate) use clip::{Prepared as PreparedAnimation, write_atomic as write_animation_atomic};
 mod enable;
 pub(crate) mod gizmo;
 mod poles;

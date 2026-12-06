@@ -158,6 +158,8 @@ mod voice;
 mod wayland_queue;
 mod wearable_editor;
 mod weather;
+#[cfg(feature = "motion-capture")]
+mod webcam;
 #[cfg(any(windows, test))]
 mod wide_chars;
 mod window_display;

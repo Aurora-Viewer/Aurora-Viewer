@@ -31,6 +31,8 @@
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
 
 pub(super) mod grounding;
+#[cfg(feature = "motion-capture")]
+pub(crate) use grounding::WebcamFeet;
 mod legacy_grounding;
 mod pointing;
 
@@ -636,6 +638,10 @@ impl PreviewBend {
 #[derive(Default)]
 pub struct Controller {
     pub(super) poser: Option<(Arc<crate::ik_edit::poser::SubjectPose>, Mat4)>,
+    #[cfg(feature = "motion-capture")]
+    pub(super) webcam_pose: Option<Arc<crate::webcam::Pose>>,
+    #[cfg(feature = "motion-capture")]
+    webcam_feet: grounding::WebcamFeet,
     pub(super) ik: super::ik::Pose,
     /// LLControlAvatar disables default head / eye motions.
     pub control: bool,
@@ -2043,10 +2049,38 @@ impl Controller {
         });
         let bent = self.preview_bend.apply(rig, rotations);
         let rotations = bent.as_deref().unwrap_or(rotations);
+        // Apply capture after animation blending. Paused and authored poses
+        // keep their own controls, and the underlying animation keeps playing.
+        #[cfg(feature = "motion-capture")]
+        let webcam = self
+            .webcam_pose
+            .as_ref()
+            .filter(|_| !hold_pose && edited.is_none() && bent.is_none() && !editing);
+        #[cfg(feature = "motion-capture")]
+        let mut tracked = webcam.map(|pose| pose.rotations(rig, rotations));
+        #[cfg(feature = "motion-capture")]
+        let rotations = tracked.as_deref().unwrap_or(rotations);
         let world = self.poser.as_ref().map_or_else(
             || rig.world_with(rotations, pelvis, positions, scale),
             |(pose, model)| pose.matrices(rig, *model),
         );
+        #[cfg(feature = "motion-capture")]
+        let world = {
+            let feet = webcam.map_or([None; 2], |pose| pose.feet());
+            if let Some(tracked) = tracked
+                .as_mut()
+                .filter(|_| self.poser.is_none() && feet.iter().any(Option::is_some))
+            {
+                if self.webcam_feet.apply(rig, tracked, &world, feet) {
+                    rig.world_with(tracked, pelvis, positions, scale)
+                } else {
+                    world
+                }
+            } else {
+                self.webcam_feet = grounding::WebcamFeet::default();
+                world
+            }
+        };
         if !hold_pose {
             self.update_live_morphs(now);
         }
