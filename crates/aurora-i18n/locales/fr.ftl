@@ -17339,7 +17339,14 @@ vehicle-radar-restricted = Restriction RLVa
 vehicle-radar-risk = ROUTE DE COLLISION
 
 webcam-video-motion-title = Suivi de mouvement par webcam et vidéo
-webcam-setup-required = Lancez Motion Capture Setup pour installer le suivi local, puis réessayez.
+webcam-setup-required = Configurez le suivi des mouvements dans cette fenêtre avant de démarrer une source.
+webcam-setup-title = Configuration de la capture de mouvements
+webcam-setup-intro = Installez Python et le suivi local MediaPipe pour cet utilisateur. Le téléchargement initial fait environ { $size } Mo. La caméra et les fichiers sont analysés sur cet ordinateur.
+webcam-setup-accept = Accepter et installer
+webcam-setup-installing = Téléchargement et vérification du suivi local…
+webcam-setup-ready = Le suivi est prêt. Démarrez une caméra ou ouvrez une vidéo.
+webcam-setup-failed = L’installation a échoué. Consultez le journal dans le dossier AuroraMotionCapture, puis réessayez.
+webcam-setup-unsupported = Aucun programme d’installation n’est disponible pour cette architecture.
 webcam-local = Anime votre avatar dans cette visionneuse. Les images restent sur cet ordinateur. Les autres résidents voient vos animations habituelles.
 webcam-mirror = Inverser les mouvements
 webcam-waiting = En attente d’un visage, des mains ou du haut du corps…

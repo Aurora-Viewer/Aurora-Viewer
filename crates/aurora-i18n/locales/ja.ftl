@@ -17121,7 +17121,14 @@ vehicle-radar-restricted = ＲＬＶａの制限
 vehicle-radar-risk = 衝突コース
 
 webcam-video-motion-title = ウェブカメラ・動画モーショントラッキング
-webcam-setup-required = Motion Capture Setup でローカルのトラッカーをインストールしてから、もう一度お試しください。
+webcam-setup-required = 入力を開始する前に、このウィンドウでモーショントラッキングを設定してください。
+webcam-setup-title = モーションキャプチャーの設定
+webcam-setup-intro = このユーザー用に Python とローカルの MediaPipe トラッカーをインストールします。初回ダウンロードは約 { $size } MB です。カメラとファイルの推論はこのコンピューター上で行います。
+webcam-setup-accept = 同意してインストール
+webcam-setup-installing = トラッカーをダウンロードして確認しています…
+webcam-setup-ready = トラッキングを使用できます。カメラを開始するか、動画を開いてください。
+webcam-setup-failed = インストールに失敗しました。AuroraMotionCapture フォルダーのログを確認して、再試行してください。
+webcam-setup-unsupported = このシステムアーキテクチャー用のインストーラーはありません。
 webcam-local = このビューアーで自分のアバターを動かします。カメラ映像はこのコンピューター内で処理されます。他の住人には通常のアニメーションが表示されます。
 webcam-mirror = 動きを左右反転
 webcam-waiting = 顔、手、または上半身の検出を待っています…

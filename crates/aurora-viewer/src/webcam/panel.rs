@@ -257,6 +257,15 @@ impl Webcam {
         rig: &std::sync::Arc<crate::scene::anim::Rig>,
         media_audible: bool,
     ) {
+        if demo
+            && !self.panel.initialized
+            && let Ok(scenario) = std::env::var("AURORA_DEMO_WEBCAM_SETUP")
+        {
+            self.open = true;
+            if scenario != "panel" {
+                self.installer.open();
+            }
+        }
         if !self.open {
             return;
         }
@@ -283,6 +292,9 @@ impl Webcam {
         .steady_size();
         floater.min_size = egui::vec2(390.0, 485.0);
         floater.show(ctx, palette, &mut open, |ui| {
+            if ui.button(tr!("webcam-setup-title")).clicked() {
+                self.installer.open();
+            }
             play_video |= self.source_controls(ui, palette);
             ui.add_space(4.0);
             self.capture_controls(ui, palette, media_audible);
@@ -303,6 +315,7 @@ impl Webcam {
             }
         });
         self.open = open;
+        self.installer.show(ctx, palette);
         if !open {
             self.capture = None;
             self.clear_input();
@@ -324,7 +337,11 @@ impl Webcam {
                 .add_enabled(self.panel.discovery.is_none(), egui::Button::new(tr!("webcam-refresh")))
                 .clicked()
             {
-                self.panel.refresh_devices();
+                if companion().is_ok() {
+                    self.panel.refresh_devices();
+                } else {
+                    self.installer.open();
+                }
             }
             if ui
                 .add_enabled(self.panel.devices.len() > 1, egui::Button::new(tr!("webcam-next-camera")))

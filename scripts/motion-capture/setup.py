@@ -34,6 +34,11 @@ def configuration():
             raise RuntimeError("Linux requires x86-64 and glibc 2.28 or newer.")
     if system == "Darwin" and int(platform.mac_ver()[0].split(".")[0]) < 13:
         raise RuntimeError("The locked macOS wheel set requires macOS 13 or newer.")
+    if override := os.environ.get("AURORA_MOTION_INSTALL_ROOT"):
+        root = Path(override)
+        if not root.is_absolute():
+            raise RuntimeError("The companion directory must be absolute.")
+        return root, PLATFORMS[system, arch]
     folder = Path.home() / ".local" / "share"
     if system == "Windows":
         folder = Path(os.environ["LOCALAPPDATA"])
@@ -83,6 +88,7 @@ def install(root, lock, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="show the plan without writing or downloading")
+    parser.add_argument("--accept-licenses", action="store_true", help="confirm the upstream notices for this installation")
     args = parser.parse_args()
     root, (lock_name, download_mb) = configuration()
     source = HERE / "worker.py"
@@ -98,7 +104,7 @@ def main():
     print((HERE / "THIRD-PARTY.md").read_text(encoding="utf-8"))
     if args.plan:
         return
-    if input("Type INSTALL to download from PyPI and install the local worker: ").strip() != "INSTALL":
+    if not args.accept_licenses and input("Type INSTALL to download from PyPI and install the local worker: ").strip() != "INSTALL":
         print("Setup canceled.")
         return
     install(root, lock, source)

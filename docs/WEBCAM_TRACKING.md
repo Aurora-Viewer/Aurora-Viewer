@@ -8,32 +8,32 @@ its normal avatar animations to the grid.
 
 ## Try it
 
-1. Install native CPython 3.12, then run **Motion Capture Setup** separately
-   from the Viewer. Setup shows the download and licenses before asking you
-   to enter `INSTALL`. It creates a user-local environment and installs
-   hash-locked wheels directly from PyPI. No administrator access is needed.
+1. Build the experimental Viewer with
+   `cargo build -p aurora-viewer --features motion-capture`. Open
+   **Build › Webcam and Video Motion Tracking › Motion Capture Setup**.
+   Read the notices in the Viewer and select **Accept and install**.
+   Setup downloads a pinned Python 3.12 runtime and installs hash-locked
+   wheels directly from PyPI in a user-local environment. No administrator
+   access is needed. The default build has no tracking or installation
+   entry point.
 
-   | Platform | Setup | Worker directory |
-   | --- | --- | --- |
-   | Windows x64 | Double-click `scripts/motion-capture/Setup.cmd` | `%LOCALAPPDATA%\AuroraMotionCapture\v1` |
-   | macOS 13+ Apple silicon or Intel | `sh scripts/motion-capture/Setup.command` | `~/Library/Application Support/AuroraMotionCapture/v1` |
-   | Linux x64 with glibc 2.28+ | `sh scripts/motion-capture/Setup.command` | `${XDG_DATA_HOME:-~/.local/share}/AuroraMotionCapture/v1` |
+   | Platform | Worker directory |
+   | --- | --- |
+   | Windows x64 | `%LOCALAPPDATA%\AuroraMotionCapture\v1` |
+   | macOS 13+ Apple silicon or Intel | `~/Library/Application Support/AuroraMotionCapture/v1` |
+   | Linux x64 with glibc 2.28+ | `${XDG_DATA_HOME:-~/.local/share}/AuroraMotionCapture/v1` |
 
-   Linux also needs Python's `venv` module, pip support, and system
+   On Linux the worker also needs system
    libraries for OpenCV and PortAudio (on Debian or Ubuntu, `libgl1`,
-   `libglib2.0-0` or its distribution equivalent, and `libportaudio2`). On macOS, run
-   setup with a native interpreter and grant the launching application
-   camera access when the OS requests it. Expected first download on
-   CPython 3.12 is 238 MB on Windows, 276 MB on Linux, 221 MB on Apple
-   silicon, and 293 MB on Intel macOS. These estimates include transitive
-   dependencies. Allow 1.5 GiB for unpacking. Add `--plan` to print the
-   plan without installing.
+   `libglib2.0-0` or its distribution equivalent, and `libportaudio2`). On macOS,
+   grant camera access when the OS requests it. The first download is about
+   260 MB on Windows, 310 MB on Linux, 246 MB on Apple silicon, and 318 MB
+   on Intel macOS, including the Python runtime and transitive dependencies.
+   Allow 1.5 GiB for unpacking.
    [Third-party terms](../scripts/motion-capture/THIRD-PARTY.md)
 
-   Build the experimental viewer with
-   `cargo build -p aurora-viewer --features motion-capture`. This feature
-   is off by default. The default build has no tracking menu or worker.
-   Setup, the Python runtime and the weights are distributed separately.
+   The experimental build contains the setup scripts and worker source.
+   Python, dependent packages and model weights are downloaded after consent.
    The Viewer discovers the installed worker from the directory above.
    For development, set both `AURORA_WEBCAM_PYTHON` and
    `AURORA_WEBCAM_WORKER` to absolute paths to an interpreter and

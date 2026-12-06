@@ -1,6 +1,7 @@
 //! Webcam landmarks arrive over a private child-process pipe. Only the
 //! viewer's own rendered skeleton consumes them.
 
+mod installer;
 mod panel;
 mod recording;
 mod retarget;
@@ -181,8 +182,12 @@ struct Capture {
     latest: Arc<Mutex<Latest>>,
 }
 
+fn companion_root() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("AuroraMotionCapture").join("v1"))
+}
+
 fn companion() -> std::io::Result<Command> {
-    let root = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("AuroraMotionCapture").join("v1"));
+    let root = companion_root();
     let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "run Motion Capture Setup first");
     let worker = std::env::var_os("AURORA_WEBCAM_WORKER")
         .map(PathBuf::from)
@@ -427,6 +432,7 @@ pub(crate) struct Webcam {
     running: bool,
     still: bool,
     panel: panel::Panel,
+    installer: installer::Installer,
     mirror: bool,
     error: bool,
     link_error: Option<LinkError>,
@@ -485,6 +491,10 @@ impl Webcam {
     }
 
     fn start(&mut self) {
+        if companion().is_err() {
+            self.installer.open();
+            return;
+        }
         self.clear_input();
         self.recorder.hide_preview();
         self.link_error = None;

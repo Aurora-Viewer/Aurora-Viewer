@@ -17330,7 +17330,14 @@ vehicle-radar-restricted = RLVa restriction
 vehicle-radar-risk = COLLISION COURSE
 
 webcam-video-motion-title = Webcam and Video Motion Tracking
-webcam-setup-required = Run Motion Capture Setup to install the local tracker, then try again.
+webcam-setup-required = Set up motion tracking in this window before starting a source.
+webcam-setup-title = Motion Capture Setup
+webcam-setup-intro = Install Python and the local MediaPipe tracker for this user. The first download is about { $size } MB. Camera and file inference run on this computer.
+webcam-setup-accept = Accept and install
+webcam-setup-installing = Downloading and checking the local tracker…
+webcam-setup-ready = Motion tracking is ready. Start a camera or open a video to begin.
+webcam-setup-failed = Setup failed. Check the install log in the AuroraMotionCapture folder, then try again.
+webcam-setup-unsupported = No installer is available for this system architecture.
 webcam-local = Drives your avatar in this viewer. Camera images stay on this computer. Other residents see your usual animations.
 webcam-mirror = Mirror motion
 webcam-waiting = Waiting for a face, hands or upper body…
