@@ -9302,7 +9302,9 @@ failure. Grid validation and any paid upload are performed by the human.
   animesh the nearest avatar wears (with the same position, crowd and
   `AURORA_DEMO_ANIMESH=1`; its text also goes to the log after `demo dev
   toolbox J9:`: one worn animesh on point 6, 5 joint overrides from mesh
-  `d0d0a111-…0100`, the demo animation playing). Prefer J1 to J2 in automated runs:
+  `d0d0a111-…0100`, the demo animation playing). `0:J3` first logs a warning
+  naming a friend who is not in the region, so its copy shows the friend as
+  "Avatar 1" with their id hidden too. Prefer J1 to J2 in automated runs:
   J2 copies to the clipboard of the PC. Capture after frame 1000 when names
   are asked (3 s).
 - **`AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]`**: opens the preferences
