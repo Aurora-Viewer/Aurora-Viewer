@@ -144,6 +144,7 @@ mod rt_light_changes;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
+mod setup_work;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
