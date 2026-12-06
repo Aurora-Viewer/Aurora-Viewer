@@ -248,7 +248,7 @@ mod tests {
     /// four times more, up to an eighth of the raw image.
     #[test]
     fn a_lossy_upload_takes_firestorm_s_layers() {
-        let pixels: Vec<u8> = (0..512 * 512 * 3).map(|i| ((i * 7919) % 256) as u8).collect();
+        let pixels: Vec<u8> = (0u64..512 * 512 * 3).map(|i| ((i * 7919) % 256) as u8).collect();
         let encoded = encode_texture_j2k(512, 512, 3, &pixels, false).expect("encode");
         let cs = pnj2k::Codestream::parse(&encoded, pnj2k::Mode::Strict).expect("parse");
         // 600, 2000, 8000, 32000, then 98,304 (512 x 512 x 3 / 8)
