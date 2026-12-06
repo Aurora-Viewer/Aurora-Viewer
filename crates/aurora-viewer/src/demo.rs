@@ -46,6 +46,8 @@ pub mod pointing;
 pub mod pose_stand;
 #[path = "demo_poser.rs"]
 pub mod poser;
+#[path = "demo_vehicle.rs"]
+pub mod vehicle;
 
 #[path = "demo_texture_library.rs"]
 pub mod texture_library;
@@ -226,6 +228,8 @@ pub mod lamp;
 /// (AURORA_DEMO_LAMP_ROWS).
 #[path = "demo_lamp_rows.rs"]
 pub mod lamp_rows;
+#[path = "demo_lamp_walk.rs"]
+pub mod lamp_walk;
 /// About Land answers (AURORA_DEMO_LAND).
 #[path = "demo_land.rs"]
 pub mod land;
@@ -294,6 +298,10 @@ pub mod omnifilter;
 /// region that puts part of it back by itself.
 #[path = "demo_outfit_restore.rs"]
 pub mod outfit_restore;
+/// A wide body low over a floor, for the light under it
+/// (AURORA_DEMO_PARKED).
+#[path = "demo_parked.rs"]
+pub mod parked;
 #[path = "demo_people.rs"]
 pub mod people;
 /// Avatar body physics: a physics layer and balls on the body (AURORA_DEMO_PHYSICS).
@@ -308,6 +316,10 @@ pub mod plants;
 /// (AURORA_DEMO_PRESENCE).
 #[path = "demo_presence.rs"]
 pub mod presence;
+/// A matte pillar and a cube before a mirror laid on the ground, for the
+/// reflections of what the view shows in part (AURORA_DEMO_REFLECT_EDGE).
+#[path = "demo_reflect_edge.rs"]
+pub mod reflect_edge;
 /// Region / Estate answers (AURORA_DEMO_REGION).
 #[path = "demo_region.rs"]
 pub mod region;
@@ -426,6 +438,10 @@ pub mod tex_refresh;
 /// the maximum texture resolution (AURORA_DEMO_TEXTURE_RES).
 #[path = "demo_texture_res.rs"]
 pub mod texture_res;
+/// Thin rods and wire loops over a slab, for the shadows of parts thinner
+/// than a pixel (AURORA_DEMO_THIN_SHADOWS).
+#[path = "demo_thin_shadows.rs"]
+pub mod thin_shadows;
 /// Toasts of friends and messages, and the list under the bell
 /// (AURORA_DEMO_TOASTS).
 #[path = "demo_toasts.rs"]
@@ -5987,6 +6003,57 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
     }
+    // AURORA_DEMO_CHROME_RIM=1: 4 m ahead of AURORA_DEMO_POS="x,y" (default
+    // an open place, 80,100) along the start view, a dark upright panel
+    // facing it and a polished rod (PBR metal, roughness 0.05) half sunk
+    // into it, a degree off the level so that its edges cross the pixels'
+    // rows: the rim of a mirror against a dark body, as a vehicle's
+    // moulding (taa.wgsl `STILL_SIGMA`, rt_reflect.wgsl `FACING_MIN`,
+    // object.wgsl `own_roughness`)
+    if std::env::var_os("AURORA_DEMO_CHROME_RIM").is_some() {
+        let eye = std::env::var("AURORA_DEMO_POS")
+            .ok()
+            .map(|v| v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect::<Vec<_>>())
+            .filter(|p| p.len() >= 2)
+            .map_or(Vec3::new(80.0, 100.0, 0.0), |p| Vec3::new(p[0], p[1], 0.0));
+        let look = Vec3::new(0.8, 0.4, 0.0).normalize();
+        let yaw = Quat::from_rotation_z(look.y.atan2(look.x));
+        let at = eye + look * 4.0;
+        let at = Vec3::new(at.x, at.y, height(at.x, at.y) + 1.3);
+        let mut dark = TextureEntry::default();
+        for f in dark.faces.iter_mut() {
+            f.texture = BLANK_TEXTURE;
+            f.color = [0.03, 0.03, 0.035, 1.0];
+        }
+        add(prim(
+            99770,
+            at,
+            yaw,
+            Vec3::new(0.2, 3.6, 2.2),
+            boxp,
+            Arc::new(dark),
+            ExtraParams::default(),
+            "",
+        ));
+        let mut white = TextureEntry::default();
+        for f in white.faces.iter_mut() {
+            f.texture = BLANK_TEXTURE;
+            f.color = [1.0, 1.0, 1.0, 1.0];
+        }
+        add(prim(
+            99771,
+            at - look * 0.1,
+            yaw * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + 1f32.to_radians()),
+            Vec3::new(0.15, 0.15, 3.2),
+            shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0),
+            Arc::new(white),
+            ExtraParams {
+                render_materials: (0..3).map(|f| (f, MAT_PBR_METAL[0])).collect(),
+                ..Default::default()
+            },
+            "",
+        ));
+    }
     // AURORA_DEMO_PBR_MIXED=1: one cube with a white PBR metal on every face
     // but 4, which keeps a red-tinted legacy texture, for Select face on a
     // mixed prim (#4467): clicking the Blinn-Phong face 4 must leave the PBR
@@ -7409,6 +7476,9 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
+    ev.extend(reflect_edge::events());
+    ev.extend(thin_shadows::events());
+    ev.extend(lamp_walk::events());
     ev.extend(veils::events());
     ev.extend(alpha_mask_ab::events());
     ev.extend(oit_column::events());
@@ -7416,6 +7486,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(bom_rezzed::events());
     ev.extend(land_beside_events());
     ev.extend(object_snap::events());
+    ev.extend(parked::events());
     ev
 }
 
@@ -10706,6 +10777,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     }
     list.extend(neon_room::materials());
     list.extend(water::materials());
+    list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {
         list.push((
             mat,

@@ -1032,6 +1032,8 @@ login-accounts-title = Choose your account
 login-accounts-first-title = Add your first account
 login-accounts-last-place = Last visited place
 login-accounts-place-after-visit = Available after your first visit
+login-news-all = All news
+login-news-read = Read the article
 login-accounts-count = { $count ->
     [0] No saved accounts
     [one] { $count } saved account
@@ -1340,6 +1342,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L${ $cost }
 import-quick-free-full-size = Upload free images at 2048 × 2048 without asking
 import-quick-free-full-size-help = "Import textures" and "Import materials" then ask 1024 or 2048 only when the upload costs L$.
+import-quick-preview = Show an image preview before "Import textures" uploads
+import-quick-preview-help = Each pick opens its pictures, names, descriptions and upload size, then Upload or Cancel, even when the upload is free. Off: free images go up at once and paid ones ask only their price.
+import-quick-preview-position = Image { $index } of { $count }
+import-quick-preview-upload = { $count ->
+    [one] Upload (L${ $cost })
+   *[other] Upload { $count } images (L${ $cost })
+}
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = This region does not provide the required upload service.
 import-rejected = The server refused the import. Your draft is preserved.
@@ -2861,6 +2870,35 @@ app-gpu-stall =
     • at the next start, choose the safe graphics that Aurora will offer.
 
     Keep waiting? Yes keeps waiting; No closes Aurora (you are logged out properly).
+app-gpu-stall-software-title = Aurora Viewer is drawing very slowly
+app-gpu-stall-software =
+    No new image for { $seconds } seconds. No graphics card is drawing the viewer, so the processor (CPU) is doing it instead, and a busy scene can take this long. Aurora is still running: the world, sound and chat carry on.
+
+    What you can do:
+    • Wait a little: the image will come back, slowly.
+    • Next time you start Aurora, choose the safe graphics it offers.
+    • To use your graphics card again, find out why it isn't being used: the login screen and Preferences › Graphics › Graphics card explain.
+
+    Keep waiting? Yes keeps waiting; No closes Aurora and logs you out properly.
+app-gpu-stall-software-chosen =
+    No new image for { $seconds } seconds. You've chosen a software renderer, so the processor (CPU) is drawing the viewer, and a busy scene can take this long. Aurora is still running: the world, sound and chat carry on.
+
+    What you can do:
+    • Wait a little: the image will come back, slowly.
+    • To use your graphics card from the next start, choose Automatic in Preferences › Graphics › Graphics card, and remove AURORA_GPU if it is set.
+
+    Keep waiting? Yes keeps waiting; No closes Aurora and logs you out properly.
+app-gpu-software-title = The processor is drawing the viewer instead of a graphics card
+app-gpu-software-failed = Aurora couldn't open { $gpu }, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. The reason is below. A newer graphics driver may help, unless the card is incompatible with Aurora.
+app-gpu-software-cannot-present = { $gpu } can't draw to the viewer's window, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. Plug your monitor into the graphics card rather than the motherboard.
+app-gpu-software-no-gpu = Vulkan can't find a graphics card, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. The graphics driver may be missing or not loaded: reinstall it, then restart your computer.
+app-gpu-software-asked-gone = { $gpu }, the card chosen in Preferences or with AURORA_GPU, can't be found, and Vulkan sees no other graphics card, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. Its driver may be missing or not loaded: reinstall it, then restart your computer.
+app-gpu-software-chosen = You've chosen a software renderer (here or with AURORA_GPU), so the processor (CPU) draws every image and the viewer is very slow. To use the graphics card from the next start, choose Automatic here and remove AURORA_GPU if it is set.
+app-gpu-software-reason = Reason: { $why }
+app-gpu-software-lacks-descriptor-indexing = its graphics driver lacks descriptor indexing (texture binding arrays), which Aurora needs.
+app-gpu-software-lacks-first-instance = its graphics driver can't start an indirect draw at a chosen instance (indirect first instance), which Aurora needs.
+app-gpu-software-lacks-storage-buffers = its graphics driver allows { $found } storage buffers per shader stage; Aurora needs { $needed }.
+app-gpu-software-dismiss = Got it
 app-gpu-recovered-title = The graphics card was reset
 app-gpu-recovered = The graphics card's driver was reset (an image took too long to draw, its video memory was full, or another program took the card). Aurora reopened its window on the card again: you stayed logged in, and the world reloads in a moment.
 app-gpu-recovered-safe = The graphics card's driver was reset again within a few minutes. Aurora reopened its window with the safe graphics (the Potato level) so that it does not happen again: you stayed logged in. Your graphics settings are kept: the login screen offers them back.
@@ -3846,7 +3884,6 @@ ui-environment-blue-density = Blue density
 ui-environment-haze-density = Haze density
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Since last logout
-ui-login-latest = Latest
 ui-land-covenant-last-modified = Last modified: { $when }
 ui-login-last-location = Last location
 ui-login-favorites = Favorites
@@ -5351,7 +5388,6 @@ inspect-land-others = Others { $n }
 inspect-land-these = These { $n }
 inspect-land-free = Free { $n }
 inspect-land-unknown = The parcel’s room shows when the objects are all on the parcel you are on.
-ui-login-installed = Installed
 world-inventory-demo-instructions = Instructions
 build-ui-features-intensity = Intensity
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensity of lighting effects such as realistic bright skies and dynamic exposure. Default is 1.0; 0 disables it; values between 0 and 1 blend ambient and HDR lighting.
@@ -5793,6 +5829,14 @@ ui-options-gpu-recovery = Reopen after a graphics card reset
 ui-options-gpu-recovery-tip = When the graphics card's driver is reset (often by another program that keeps the card busy), Aurora reopens its window on the card and you stay logged in, instead of closing. A second reset within a few minutes reopens with the safe graphics, a third closes. Turned off, Aurora closes with "the graphics card was lost". Enabled by default
 busy-pause-window-title = { $title } — Paused
 video-memory-full-notice = Video memory is full and the world cannot be drawn. Close programs that use the graphics card: it comes back on its own.
+shader-notice-compiling = Compiling shader
+shader-notice-loading = Loading shader
+shader-notice-compiling-lines =
+    Compiling
+    shader
+shader-notice-loading-lines =
+    Loading
+    shader
 video-memory-full-window-title = { $title } — Video memory full
 busy-pause-forced-notice = Render paused from the Dev Toolbox (R13). Press R13 again to resume.
 toolbar-command-gaming-mode = Gaming mode
@@ -5818,7 +5862,7 @@ ui-options-stream-title-announce = Send the title to a channel
 ui-options-stream-title-announce-help = Also whisper the title on this channel, for the scripts listening to it
 ui-options-stream-title-channel = Channel
 ui-options-mute-when-minimized = Mute when minimized
-ui-options-mute-when-minimized-help = No sound at all while the viewer is minimized to the taskbar (losing the focus is not enough). Not on Wayland, which does not tell a window that it is minimized
+ui-options-mute-when-minimized-or-hidden-help = No sound at all while the viewer is minimized (losing the focus is not enough). On Wayland, also while its window is not shown: on another workspace or, on some desktops, entirely covered by another window. The microphone is off meanwhile.
 ui-options-camera-smoothing = Smoothing
 build-land-smooth = Smooth
 ui-bars-block-list = Block list
@@ -8328,7 +8372,6 @@ build-ui-features-glass = Glass
 build-ui-object-locked = Locked
 ui-options-commands-to-an-avatar = To an avatar
 ui-options-commands-to-a-region = To a region
-ui-login-version = Version
 ui-perf-compact-version = Compact version
 ui-login-development-version = Development version
 ui-minimap-green = Green
@@ -10649,13 +10692,9 @@ update-title = An update is available
 update-downloading-title = Downloading the update
 update-ready-title = Ready to update
 update-intro = A new version of Aurora is waiting for you.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+update-installed-version = You have { $version }
+update-released-installed = Released { $date } · you have { $version }
 update-release-notes = What’s new
-update-demo-notes =
-    • A more welcoming interface, in English and French.
-    • Stability and performance improvements.
-    • Verified installation with rollback if startup fails.
 update-downloading = Download in progress…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = The download is complete.
@@ -10688,6 +10727,13 @@ update-login-required = Sign-in blocked: install the required update to continue
 update-login-checking = Checking for updates before sign-in…
 update-login-test = Test installation: grid sign-in is disabled.
 update-no-notes = See the release page for what’s new.
+update-notes-breaking = Breaking changes
+update-notes-features = New features
+update-notes-fixes = Fixes
+update-notes-performance = Performance
+update-notes-maintenance = Maintenance
+update-notes-docs = Documentation
+update-notes-other = Other changes
 update-preparing = Verifying and preparing files…
 update-restart = Install and restart Aurora
 update-restarting = Preparing to restart…
@@ -10850,6 +10896,8 @@ script-preferences-include-path = Include directory
 script-preferences-choose-directory = Choose the folder…
 script-preferences-owner-say = Route llOwnerSay to script debug
 script-preferences-recompile = Allow recompilation without source changes
+script-recompile = Recompile
+script-recompile-hint = Compile the script again, even without changes
 script-preferences-external = External editor command
 script-preferences-external-hint = Use %s for the file; quote paths that contain spaces.
 script-preferences-websocket = Enable WebSocket sync
@@ -10885,6 +10933,7 @@ script-color-preprocessor = Preprocessor
 script-color-variable = Variables
 
 script-preproc-processing = Preprocessing script…
+script-error-in-include = (in { $file }, line { $line })
 script-preproc-failed = Preprocessing failed. Your source is preserved.
 script-preproc-expression = Invalid integer expression in a preprocessor condition.
 script-preproc-macro = Invalid macro definition or arguments.
@@ -11486,6 +11535,8 @@ ui-options-windows-were-reset = The windows are back to their default places
 ui-options-edge-left = Left
 ui-options-edge-right = Right
 ui-options-edge-bottom = Bottom
+ui-options-windows-tear-off = Drag a window outside the viewer's window
+ui-options-windows-tear-off-help = On, dragging a window's title bar past the viewer's edge makes it a window of its own, which you can move to another screen. Off, it slides off the screen like in Firestorm. The "Move outside the viewer's window" button of its title bar works either way.
 ui-snap-alt-no-snap = do not snap
 ui-snap-alt-snap = snap and attach
 ui-snap-alt-detach = detach this window
@@ -17329,3 +17380,53 @@ toolbar-item-source = Inventory item: { $name }
 toolbar-item-place = Looked for by its name in this account’s inventory, in: { $folder }
 toolbar-item-missing = This account has no “{ $name }” in { $folder }.
 toolbar-item-loading = Its folder of the inventory is not loaded yet.
+
+# Vehicle instruments (wolf menu › Vehicles)
+vehicle-menu = Vehicles
+vehicle-mode-boating = Boating
+vehicle-mode-flying = Flying
+vehicle-mode-driving = Driving
+vehicle-show-boating = Show the boating instruments
+vehicle-show-flying = Show the flying instruments
+vehicle-show-driving = Show the driving instruments
+vehicle-speed = Speed
+vehicle-wind = Wind
+vehicle-depth = Water depth
+vehicle-heel = Heel
+vehicle-horizon = Horizon
+vehicle-altitude = Altitude
+vehicle-lap = Lap timer
+vehicle-drift = Drift
+vehicle-navigation = Navigation
+vehicle-radar = Vehicle radar
+vehicle-unit-knots = knots
+vehicle-unit-kmh = km/h
+vehicle-unit-mph = mph
+vehicle-unit-ms = m/s
+vehicle-unit-metres = m
+vehicle-unit-feet = ft
+vehicle-calibrate = Calibrate: straight and level now
+vehicle-aboard = Only aboard a vehicle
+vehicle-feet = Heights and distances in feet
+vehicle-top-speed = max { $speed }
+vehicle-top-speed-clear = Reset the top speed
+vehicle-hide-instrument = Hide this instrument
+vehicle-hide-all = Hide all the instruments
+vehicle-wind-true = Region { $speed }
+vehicle-wind-felt = Felt { $speed }
+vehicle-depth-dry = dry land
+vehicle-depth-ahead = ahead { $depth }
+vehicle-pitch-bank = pitch { $pitch }° bank { $bank }°
+vehicle-terrain = TERRAIN { $seconds } s
+vehicle-above-ground = { $height } above ground
+vehicle-lap-last = Last { $time }
+vehicle-lap-best = Best { $time }
+vehicle-lap-count = Laps { $laps }
+vehicle-lap-set = Put the finish line here and start a lap
+vehicle-lap-clear = Remove the finish line
+vehicle-course = course { $course }
+vehicle-no-waypoint = No map destination
+vehicle-no-region = No region ahead
+vehicle-next-region = Next region
+vehicle-radar-restricted = RLVa restriction
+vehicle-radar-risk = COLLISION COURSE

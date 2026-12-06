@@ -737,7 +737,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.tangent_sign = 1.0;
     let pbr = (rec.flags.x & FLAG_PBR) != 0u;
     var vt = vec4<f32>(0.0);
-    if ((frame.light_mode.z & TANGENT_VERTEX) != 0u && !(pbr && animated)) {
+    if ((frame_light_mode_z() & TANGENT_VERTEX) != 0u && !(pbr && animated)) {
         vt = vertex_tangent(in);
     }
     if (vt.w != 0.0) {
@@ -958,7 +958,7 @@ override DEPTH_FACE_CULL: bool = false;
 // `depth_contact` writes without reading its alpha.
 // AURORA_DEPTH_FACE_CULL=off draws them all, as before: the same depth.
 fn depth_contact_none(rec: DrawRecord) -> bool {
-    return DEPTH_FACE_CULL && (frame.light_mode.w & DEPTH_FACE_CULL_OFF) == 0u
+    return DEPTH_FACE_CULL && (frame_light_mode_w() & DEPTH_FACE_CULL_OFF) == 0u
         && (rec.flags.x & FLAG_PORTAL_EFFECT) == 0u && rec.base_color.a < DEPTH_CONTACT_ALPHA;
 }
 
@@ -970,7 +970,7 @@ fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
     // used for AO and direct shadows. Colour blending still uses the original
     // texel alpha. A decal on skin can still receive the skin's AO via its depth.
     let fiber_guide = (rec.flags.x & FLAG_SKINNED) != 0u &&
-        (frame.misc.x > 0.5 || traced_mode(TRACED_BLEND_DEPTH));
+        (frame_misc().x > 0.5 || traced_mode(TRACED_BLEND_DEPTH));
     let traced_fade = traced_mode(TRACED_BLEND_DEPTH) &&
         alpha >= SCREEN_BLEND_ALPHA - 0.01 && alpha < 1.0 && rec.base_color.a >= 254.5 / 255.0;
     if (alpha < 0.5 || (!fiber_guide && !traced_fade)) { return alpha; }
@@ -1217,7 +1217,21 @@ struct Material {
     // the face's normal without its normal map, which offsets the shadow
     // lookup (shadow_normal)
     geo_n: vec3<f32>,
+    // the material's roughness without what the specular anti-aliasing
+    // adds to it: the G-buffer's (`shade_material`)
+    own_roughness: f32,
 };
+
+// The roughness a material's reflection of its surroundings is shaded with:
+// the one the lights' highlights take, widened by the specular
+// anti-aliasing, or the material's own where the traced reflections take
+// that reflection's place. They work it out again from the G-buffer, which
+// holds the material's own (`shade_material`), to take it out of the lit
+// colour: shaded with another roughness, part of the probes' reflection
+// stayed under the traced one, or more than it left with it.
+fn env_roughness(m: Material) -> f32 {
+    return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));
+}
 
 // The normal that moves a fragment's shadow lookup off its surface. The
 // Legacy Viewer moves it towards the light (sampleDirectionalShadow,
@@ -1226,7 +1240,7 @@ struct Material {
 // the lookup followed the relief of the map and drew its pattern along the
 // shadow edges. AURORA_SHADOW_FILTER=mapped brings that back, to compare.
 fn shadow_normal(m: Material) -> vec3<f32> {
-    if ((frame.light_mode.z & SHADOW_OFFSET_MAPPED) != 0u) {
+    if ((frame_light_mode_z() & SHADOW_OFFSET_MAPPED) != 0u) {
         return m.n;
     }
     return m.geo_n;
@@ -1783,6 +1797,7 @@ fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
     let cover = smoothstep(patches * 0.8, patches * 0.8 + 0.3, in.snow * up * 1.25);
     m.color = vec4<f32>(mix(m.color.rgb, vec3<f32>(0.86, 0.88, 0.9), cover), m.color.a);
     m.roughness = mix(m.roughness, 0.85, cover);
+    m.own_roughness = mix(m.own_roughness, 0.85, cover);
     m.metallic *= 1.0 - cover;
     m.legacy_spec *= 1.0 - cover;
     m.legacy_env *= 1.0 - cover;
@@ -1844,7 +1859,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
     // a PBR face without a metallic-roughness map reads the white texture:
     // no occlusion. AURORA_PBR_OCCLUSION=0 (sky_ll.z = 0) leaves it out.
-    m.ao = select(1.0, mr_s.r, (rec.flags.x & FLAG_PBR) != 0u && frame.sky_ll.z > 0.5);
+    m.ao = select(1.0, mr_s.r, (rec.flags.x & FLAG_PBR) != 0u && frame_sky_ll().z > 0.5);
     // TE glow is not emissive: it only feeds the glow pass (fs_glow)
     m.emissive = rec.emissive.rgb * srgb_to_linear(em_s.rgb);
     if (deferred_emissive_off() && !hud_pass && (rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR) {
@@ -1866,7 +1881,8 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
-    if ((frame.light_mode.z & SPECULAR_AA) != 0u) {
+    m.own_roughness = m.roughness;
+    if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
                 m.legacy_spec.a = specular_aa_gloss(m.legacy_spec.a, n_var);
@@ -1932,7 +1948,7 @@ fn not_finite(x: f32) -> bool {
 // away. Tested on the bits, as legacy_glare_alpha: a driver may fold
 // `x != x` to false.
 fn legacy_finite(x: f32) -> f32 {
-    if ((frame.light_mode.z & LEGACY_NAN_OFF) != 0u) {
+    if ((frame_light_mode_z() & LEGACY_NAN_OFF) != 0u) {
         return x;
     }
     let bad = not_finite(x);
@@ -1941,7 +1957,7 @@ fn legacy_finite(x: f32) -> f32 {
 }
 
 fn legacy_finite3(c: vec3<f32>) -> vec3<f32> {
-    if ((frame.light_mode.z & LEGACY_NAN_OFF) != 0u) {
+    if ((frame_light_mode_z() & LEGACY_NAN_OFF) != 0u) {
         return c;
     }
     let bad = not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
@@ -1966,7 +1982,7 @@ var<private> legacy_glare: f32 = 0.0;
 const LEGACY_GLARE_OFF: u32 = 0x100000u;
 
 fn legacy_glare_on() -> bool {
-    return (frame.light_mode.z & LEGACY_GLARE_OFF) == 0u;
+    return (frame_light_mode_z() & LEGACY_GLARE_OFF) == 0u;
 }
 
 // The alpha the glare gives a face of emissive mask `unlit`, as
@@ -2439,6 +2455,8 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     contact_glass = 1.0;
     traced_room_share = 1.0;
     screen_gi_weight = 1.0;
+    fiber_sky = vec2<f32>(1.0);
+    fiber_bounce = vec3<f32>(0.0);
     layer_sky = vec2<f32>(1.0);
     layer_bounce = vec3<f32>(0.0);
     has_layer_direct = false;
@@ -2448,30 +2466,47 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     fiber_direct = false;
     layer_confidence = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
-        let in_depth = (frame.light_mode.z & BLEND_SCREEN_DEPTH) != 0u;
+        let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);
-        let screen = frame.misc.x > 0.5;
-        let contact = SHADOW_PATH && frame.contact.x > 0.5 && frame.contact.y > 0.5;
+        let screen = frame_misc().x > 0.5;
+        let contact = SHADOW_PATH && frame_contact().x > 0.5 && frame_contact().y > 0.5;
         var on = 0.0;
         if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
         }
         screen_share = select(0.0, max(share, on), in_depth);
-        contact_share = max(select(0.0, share, frame.contact.y > 0.5), select(0.0, on, contact));
+        contact_share = max(select(0.0, share, frame_contact().y > 0.5), select(0.0, on, contact));
         // the depth holds the texel from SCREEN_BLEND_ALPHA: under it, the
         // traced surface is what the layer lies on
         contact_glass = select(0.0, share, in_depth);
         if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH)) {
             let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
-            if (traced_mode(TRACED_INDIRECT)) { screen_gi_weight = blend_screen_share(mean); }
+            if (traced_mode(TRACED_INDIRECT)) {
+                screen_gi_weight = blend_screen_share(mean);
+                if (screen_gi_weight < 1.0) {
+                    read_fiber_place(rec.flags.y, m.n);
+                    // One that lies on the solid surface of its pixel (a
+                    // gloss on the lips, a liner on an eyelid, a strand
+                    // against the scalp) sees what that surface sees, as
+                    // its own rays say, and no patch shows on the skin: as
+                    // the layers below.
+                    if (in_depth) {
+                        let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
+                        if (lies > 0.0) {
+                            fiber_sky = mix(fiber_sky, solid_sky(in.clip.xy), lies);
+                            fiber_bounce = mix(fiber_bounce, textureSampleLevel(il_tex, lin_clamp, screen_uv(in.clip.xy), 0.0).rgb, lies);
+                        }
+                    }
+                }
+            }
             fiber_direct = mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
             if (fiber_direct) {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
         if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
-                (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame.light_mode.z & LOCAL_TRACED) != 0u))) {
+                (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame_light_mode_z() & LOCAL_TRACED) != 0u))) {
             // The last mip gives the face's typical coverage, independent
             // of zoom. A tinted or uniformly translucent pane keeps the
             // room's light. A fading texel of solid fur gets its own light.
@@ -2482,6 +2517,15 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
             if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
                 layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+                // A layer that lies on the solid surface of its pixel (a
+                // shell of fur, a layer of clothing) sees what that surface
+                // sees, as its own rays say. The probes' answer for the
+                // layer, metres apart, differs from it in a niche or under
+                // a roof, and the layer's fading patches showed on the skin.
+                let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
+                if (lies > 0.0) {
+                    layer_sky = mix(layer_sky, solid_sky(in.clip.xy), lies);
+                }
             }
         }
     }
@@ -2528,7 +2572,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
+            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
@@ -2558,7 +2602,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = (rec.flags.x & FLAG_PBR) == 0u;
-        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
+        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
@@ -2604,7 +2648,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
-    if ((frame.light_mode.z & LEGACY_NAN_CHECK) != 0u) {
+    if ((frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
         // magenta: a legacy term caught by legacy_finite; cyan: the colour
         // is still not a number, from a source the guard does not cover
         if (not_finite(col.x) || not_finite(col.y) || not_finite(col.z)) {
@@ -2614,7 +2658,14 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         }
     }
     s.n = m.n;
-    s.roughness = m.roughness;
+    // The G-buffer keeps the material's own roughness: the reflections
+    // choose their rays by it (ssr.wgsl, rt_reflect.wgsl). The specular
+    // anti-aliasing widens the lights' highlights where the normal turns
+    // within a pixel, and on a polished rim its roughness took the pixel
+    // from the mirror ray, which sees the body the rim stands against, to
+    // the probes, which do not: a line of sky a pixel high along a chrome
+    // moulding, thinner than the anti-aliasing can hold still.
+    s.roughness = m.own_roughness;
     s.metallic = m.metallic;
     if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
         s.roughness = 1.0;
@@ -3377,7 +3428,7 @@ fn blend_unpack(word: u32) -> vec3<f32> {
 // its neighbours no derivative.
 fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let loc = tex_loc.values[idx];
-    let bias = exp2(frame.tex_lod.x);
+    let bias = exp2(frame_tex_lod_x());
     return textureSampleGrad(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, dx * bias, dy * bias);
 }
 
@@ -4422,7 +4473,7 @@ fn vs_pick(in: VsIn) -> PickOut {
 
 // Only fragments covering the 2 x 2 pick target need this test.
 fn pick_clip(rec: DrawRecord, world_pos: vec3<f32>) {
-    if (frame.soft.w != 0.0 && (rec.flags.w & FLAG_IGNORE_OBJECT_PICK) != 0u) {
+    if (frame_soft().w != 0.0 && (rec.flags.w & FLAG_IGNORE_OBJECT_PICK) != 0u) {
         discard;
     }
     portal_clip(rec, world_pos);

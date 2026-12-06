@@ -1032,6 +1032,8 @@ login-accounts-title = Choisissez votre compte
 login-accounts-first-title = Ajoutez votre premier compte
 login-accounts-last-place = Dernier lieu visité
 login-accounts-place-after-visit = Disponible après votre première visite
+login-news-all = Toutes les actualités
+login-news-read = Lire l’article
 login-accounts-count = { $count ->
     [0] Aucun compte enregistré
     [one] { $count } compte enregistré
@@ -1340,6 +1342,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · { $cost } L$
 import-quick-free-full-size = Envoyer les images gratuites en 2048 × 2048 sans demander
 import-quick-free-full-size-help = « Importer des textures » et « Importer des matériaux » ne demandent alors 1024 ou 2048 que si l’envoi coûte des L$.
+import-quick-preview = Afficher un aperçu avant chaque envoi d’« Importer des textures »
+import-quick-preview-help = Chaque sélection ouvre ses images, noms, descriptions et taille d’envoi, puis Importer ou Annuler, même quand l’envoi est gratuit. Désactivé : les images gratuites partent aussitôt et les payantes ne demandent que leur prix.
+import-quick-preview-position = Image { $index } sur { $count }
+import-quick-preview-upload = { $count ->
+    [one] Importer ({ $cost } L$)
+   *[other] Importer { $count } images ({ $cost } L$)
+}
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.
@@ -2867,6 +2876,35 @@ app-gpu-stall =
     • au prochain démarrage, choisir les graphismes de secours qu'Aurora proposera.
 
     Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-title = Aurora Viewer : le processeur dessine très lentement
+app-gpu-stall-software =
+    Aucune image depuis { $seconds } secondes : aucune carte graphique ne dessine le viewer, c'est le processeur (CPU) qui le fait (un rendu logiciel), et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • au prochain démarrage, choisir les graphismes de secours qu'Aurora proposera ;
+    • pour dessiner de nouveau avec la carte graphique, voir pourquoi elle n'est pas utilisée : l'écran de connexion et Préférences › Graphismes › Carte graphique le disent.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-stall-software-chosen =
+    Aucune image depuis { $seconds } secondes : un rendu logiciel est choisi, c'est donc le processeur (CPU) qui dessine le viewer, et une scène chargée lui prend ce temps. Aurora fonctionne toujours (le monde, le son, le chat continuent).
+
+    À essayer :
+    • patienter un peu : l'image revient, lentement ;
+    • pour dessiner avec la carte graphique dès le prochain démarrage, choisir Automatique dans Préférences › Graphismes › Carte graphique, et retirer AURORA_GPU s'il est défini.
+
+    Continuer d'attendre ? Oui continue d'attendre ; Non ferme Aurora (vous êtes déconnecté proprement).
+app-gpu-software-title = Le processeur dessine le viewer, pas une carte graphique
+app-gpu-software-failed = { $gpu } n'a pas pu être ouverte : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. La raison est ci-dessous : un pilote graphique plus récent peut aider, sauf si la carte est incompatible avec Aurora.
+app-gpu-software-cannot-present = { $gpu } ne peut pas dessiner la fenêtre du viewer : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Branchez l'écran sur les sorties de cette carte, pas sur celles de la carte mère.
+app-gpu-software-no-gpu = Vulkan ne voit aucune carte graphique : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Le pilote de la carte graphique manque peut-être ou n'est pas chargé : réinstallez-le, puis redémarrez l'ordinateur.
+app-gpu-software-asked-gone = { $gpu }, la carte choisie dans les Préférences ou avec AURORA_GPU, est introuvable et Vulkan ne voit aucune autre carte graphique : le processeur (CPU) dessine donc chaque image à sa place, le viewer est très lent et peut cesser de répondre. Son pilote manque peut-être ou n'est pas chargé : réinstallez-le, puis redémarrez l'ordinateur.
+app-gpu-software-chosen = Un rendu logiciel est choisi (ici ou avec AURORA_GPU) : le processeur (CPU) dessine chaque image, le viewer est donc très lent. Pour dessiner avec la carte graphique dès le prochain démarrage, choisissez Automatique ici et retirez AURORA_GPU s'il est défini.
+app-gpu-software-reason = Raison : { $why }
+app-gpu-software-lacks-descriptor-indexing = son pilote graphique ne gère pas l'indexation des descripteurs (tableaux de textures), dont Aurora a besoin.
+app-gpu-software-lacks-first-instance = son pilote graphique ne sait pas commencer un dessin indirect à une instance choisie (indirect first instance), dont Aurora a besoin.
+app-gpu-software-lacks-storage-buffers = son pilote graphique permet { $found } tampons de stockage par étape de shader ; Aurora en demande { $needed }.
+app-gpu-software-dismiss = Compris
 app-gpu-recovered-title = La carte graphique a été réinitialisée
 app-gpu-recovered = Le pilote de la carte graphique a été réinitialisé (une image trop longue à dessiner, sa mémoire vidéo pleine, ou la carte prise par un autre programme). Aurora a rouvert sa fenêtre sur la carte : vous êtes resté connecté, et le monde se recharge dans un instant.
 app-gpu-recovered-safe = Le pilote de la carte graphique a de nouveau été réinitialisé en quelques minutes. Aurora a rouvert sa fenêtre avec les graphismes de secours (le niveau Potato) pour que cela ne se reproduise pas : vous êtes resté connecté. Vos réglages graphiques sont gardés : l'écran de connexion vous les propose à nouveau.
@@ -3852,7 +3890,6 @@ ui-environment-blue-density = Densité bleu
 ui-environment-haze-density = Densité de la brume
 build-ui-features-density-in-100-kg-m-3 = { "Densité en\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Depuis la dernière déconnexion
-ui-login-latest = Dernière
 ui-land-covenant-last-modified = Dernière modification : { $when }
 ui-login-last-location = Dernière position
 ui-login-favorites = Favoris
@@ -5360,7 +5397,6 @@ inspect-land-others = Autres { $n }
 inspect-land-these = Ceux-ci { $n }
 inspect-land-free = Libre { $n }
 inspect-land-unknown = La place de la parcelle s’affiche quand les objets sont tous sur la parcelle où vous êtes.
-ui-login-installed = Installée
 world-inventory-demo-instructions = Instructions
 build-ui-features-intensity = Intensité
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensité des effets d'éclairage tels que les ciels lumineux réalistes et l'exposition dynamique. 1.0 est la valeur par défaut, 0 correspond à la désactivation, les valeurs entre 0 et 1 mélangent la lumière ambiante et la lumière HDR.
@@ -5802,6 +5838,14 @@ ui-options-gpu-recovery = Rouvrir après une réinitialisation de la carte graph
 ui-options-gpu-recovery-tip = Quand le pilote de la carte graphique est réinitialisé (souvent par un autre programme qui occupe la carte), Aurora rouvre sa fenêtre sur la carte et vous restez connecté, au lieu de se fermer. Une deuxième réinitialisation en quelques minutes rouvre avec les graphismes sûrs, une troisième ferme. Désactivé, Aurora se ferme avec « la carte graphique a été perdue ». Activé par défaut
 busy-pause-window-title = { $title } — En pause
 video-memory-full-notice = La mémoire vidéo est pleine et le monde ne peut pas être affiché. Fermez les programmes qui utilisent la carte graphique : il reviendra tout seul.
+shader-notice-compiling = Compilation du shader
+shader-notice-loading = Chargement du shader
+shader-notice-compiling-lines =
+    Compilation
+    du shader
+shader-notice-loading-lines =
+    Chargement
+    du shader
 video-memory-full-window-title = { $title } — Mémoire vidéo pleine
 busy-pause-forced-notice = Render en pause depuis la Dev Toolbox (R13). Appuyez de nouveau sur R13 pour reprendre.
 toolbar-command-gaming-mode = Mode jeu
@@ -5827,7 +5871,7 @@ ui-options-stream-title-announce = Envoyer le titre sur un canal
 ui-options-stream-title-announce-help = Chuchote aussi le titre sur ce canal, pour les scripts qui l'écoutent
 ui-options-stream-title-channel = Canal
 ui-options-mute-when-minimized = Couper le son quand la fenêtre est réduite
-ui-options-mute-when-minimized-help = Plus aucun son tant que le viewer est réduit dans la barre des tâches (perdre le focus ne suffit pas). Pas sous Wayland, qui ne dit pas à une fenêtre qu’elle est réduite
+ui-options-mute-when-minimized-or-hidden-help = Plus aucun son tant que le viewer est réduit (perdre le focus ne suffit pas). Sous Wayland, aussi tant que sa fenêtre n’est pas affichée : sur un autre espace de travail ou, sur certains bureaux, entièrement couverte par une autre fenêtre. Le micro est coupé pendant ce temps.
 ui-options-camera-smoothing = Lissage
 build-land-smooth = Lisser
 ui-bars-block-list = Liste de blocage
@@ -8339,7 +8383,6 @@ build-ui-features-glass = Verre
 build-ui-object-locked = Verrouillé
 ui-options-commands-to-an-avatar = Vers un avatar
 ui-options-commands-to-a-region = Vers une région
-ui-login-version = Version
 ui-perf-compact-version = Version compacte
 ui-login-development-version = Version de développement
 ui-minimap-green = Vert
@@ -10648,13 +10691,9 @@ update-title = Une mise à jour est disponible
 update-downloading-title = Téléchargement de la mise à jour
 update-ready-title = Tout est prêt pour la mise à jour
 update-intro = Une nouvelle version d’Aurora vous attend.
-update-current = VERSION ACTUELLE
-update-new = NOUVELLE VERSION
+update-installed-version = Vous avez la { $version }
+update-released-installed = Publiée le { $date } · vous avez la { $version }
 update-release-notes = Nouveautés
-update-demo-notes =
-    • Une interface plus agréable, en français et en anglais.
-    • Des améliorations de stabilité et de performances.
-    • Une installation vérifiée avec retour arrière en cas d’échec.
 update-downloading = Téléchargement en cours…
 update-transfer = { $downloaded } / { $total } Mo
 update-ready = Le téléchargement est terminé.
@@ -10687,6 +10726,13 @@ update-login-required = Connexion bloquée : installez la mise à jour obligatoi
 update-login-checking = Vérification des mises à jour avant la connexion…
 update-login-test = Installation de test : la connexion à une grille est désactivée.
 update-no-notes = Consultez la page de la release pour les nouveautés.
+update-notes-breaking = Changements incompatibles
+update-notes-features = Nouvelles fonctionnalités
+update-notes-fixes = Corrections
+update-notes-performance = Performances
+update-notes-maintenance = Maintenance
+update-notes-docs = Documentation
+update-notes-other = Autres changements
 update-preparing = Vérification et préparation des fichiers…
 update-restart = Installer et relancer Aurora
 update-restarting = Préparation de la relance…
@@ -10849,6 +10895,8 @@ script-preferences-include-path = Dossier des inclusions
 script-preferences-choose-directory = Choisir le dossier…
 script-preferences-owner-say = Diriger llOwnerSay vers le débogage des scripts
 script-preferences-recompile = Autoriser la recompilation sans modifier la source
+script-recompile = Recompiler
+script-recompile-hint = Compiler à nouveau le script, même sans modification
 script-preferences-external = Commande de l’éditeur externe
 script-preferences-external-hint = Utilisez %s pour le fichier ; les chemins avec des espaces doivent être entre guillemets.
 script-preferences-websocket = Activer la synchronisation WebSocket
@@ -10884,6 +10932,7 @@ script-color-preprocessor = Préprocesseur
 script-color-variable = Variables
 
 script-preproc-processing = Prétraitement du script…
+script-error-in-include = (dans { $file }, ligne { $line })
 script-preproc-failed = Le prétraitement a échoué. La source est conservée.
 script-preproc-expression = Expression entière invalide dans une condition du préprocesseur.
 script-preproc-macro = Définition ou arguments de macro invalides.
@@ -11491,6 +11540,8 @@ ui-options-windows-were-reset = Les fenêtres ont repris leur place par défaut
 ui-options-edge-left = Gauche
 ui-options-edge-right = Droite
 ui-options-edge-bottom = Bas
+ui-options-windows-tear-off = Glisser une fenêtre hors de la fenêtre du viewer
+ui-options-windows-tear-off-help = Activé, glisser la barre de titre d'une fenêtre au-delà du bord du viewer en fait une fenêtre à part, que l'on peut déplacer sur un autre écran. Désactivé, elle glisse hors de l'écran comme dans Firestorm. Le bouton « Sortir de la fenêtre du viewer » de sa barre de titre fonctionne dans les deux cas.
 ui-snap-alt-no-snap = ne pas coller
 ui-snap-alt-snap = coller et attacher
 ui-snap-alt-detach = détacher cette fenêtre
@@ -17338,3 +17389,53 @@ toolbar-item-source = Élément de l’inventaire : { $name }
 toolbar-item-place = Cherché par son nom dans l’inventaire de ce compte, dans : { $folder }
 toolbar-item-missing = Ce compte n’a pas de « { $name } » dans { $folder }.
 toolbar-item-loading = Son dossier de l’inventaire n’est pas encore chargé.
+
+# Instruments des véhicules (menu du loup › Véhicules)
+vehicle-menu = Véhicules
+vehicle-mode-boating = Bateau
+vehicle-mode-flying = Avion
+vehicle-mode-driving = Voiture
+vehicle-show-boating = Afficher les instruments de bateau
+vehicle-show-flying = Afficher les instruments d’avion
+vehicle-show-driving = Afficher les instruments de voiture
+vehicle-speed = Vitesse
+vehicle-wind = Vent
+vehicle-depth = Profondeur
+vehicle-heel = Gîte
+vehicle-horizon = Horizon
+vehicle-altitude = Altitude
+vehicle-lap = Chrono
+vehicle-drift = Dérapage
+vehicle-navigation = Navigation
+vehicle-radar = Radar des véhicules
+vehicle-unit-knots = nœuds
+vehicle-unit-kmh = km/h
+vehicle-unit-mph = mph
+vehicle-unit-ms = m/s
+vehicle-unit-metres = m
+vehicle-unit-feet = pi
+vehicle-calibrate = Étalonner : droit et à plat maintenant
+vehicle-aboard = Seulement à bord d’un véhicule
+vehicle-feet = Hauteurs et distances en pieds
+vehicle-top-speed = max { $speed }
+vehicle-top-speed-clear = Remettre la vitesse max à zéro
+vehicle-hide-instrument = Masquer cet instrument
+vehicle-hide-all = Masquer tous les instruments
+vehicle-wind-true = Région { $speed }
+vehicle-wind-felt = Ressenti { $speed }
+vehicle-depth-dry = terre ferme
+vehicle-depth-ahead = devant { $depth }
+vehicle-pitch-bank = tangage { $pitch }° roulis { $bank }°
+vehicle-terrain = RELIEF { $seconds } s
+vehicle-above-ground = { $height } du sol
+vehicle-lap-last = Dernier { $time }
+vehicle-lap-best = Meilleur { $time }
+vehicle-lap-count = Tours { $laps }
+vehicle-lap-set = Placer la ligne d’arrivée ici et lancer un tour
+vehicle-lap-clear = Retirer la ligne d’arrivée
+vehicle-course = route { $course }
+vehicle-no-waypoint = Aucune destination sur la carte
+vehicle-no-region = Aucune région devant
+vehicle-next-region = Région suivante
+vehicle-radar-restricted = Restriction RLVa
+vehicle-radar-risk = ROUTE DE COLLISION

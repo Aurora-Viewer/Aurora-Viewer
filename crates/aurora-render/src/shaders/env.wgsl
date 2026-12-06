@@ -634,7 +634,7 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
     // no water pass, so this stands in for the open sea around the terrain: the
     // sky in the mirror, by a Fresnel term. Haze here lit the sides of everything
     // outdoors; black left a band the Legacy Viewer does not have.
-    if ((frame.light_mode.z & PROBE_CAPTURE_DOME) != 0u) {
+    if ((frame_light_mode_z() & PROBE_CAPTURE_DOME) != 0u) {
         let rim_up = 0.92387953 - frame.sky_misc.x;
         let d = normalize(dir);
         if (d.z < rim_up / sqrt(0.14644661 + rim_up * rim_up)) {
@@ -1024,7 +1024,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         else{color=weather_fog(color,in.world_pos);}
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
-    let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
+    let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
     return light_tiles_checked(debug_view(apply_fog(water_scene_lit(col, shade_pbr_local, in.world_pos), in.world_pos), in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
 
@@ -1050,14 +1050,14 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         // pbrterrainF.glsl writes the material's ORM unchanged. Broadening its
         // roughness from normal derivatives washes out terrain relief.
         let rough = clamp(material.orm.g, 0.03, 1.0);
-        let ao = select(1.0, material.orm.r, frame.sky_ll.z > 0.5);
+        let ao = select(1.0, material.orm.r, frame_sky_ll().z > 0.5);
         // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
             let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-            color = (ll_classic_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+            color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
                 + emissive) * ll_final_scale() + local;
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
@@ -1067,7 +1067,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
-            color = shade_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
@@ -1468,7 +1468,7 @@ fn water_underside(surface:vec3<f32>,level:f32,incident:vec3<f32>,normal:vec3<f3
         let direction=refract(incident,-normal,eta);
         transmitted=sky_full(direction);
         var hit=vec4<f32>(0.0);
-        if(frame.water_air.x>0.5){hit=water_exterior(surface,direction);}
+        if(frame_water_air().x>0.5){hit=water_exterior(surface,direction);}
         else {hit=water_scene_ray(surface+direction*0.025,direction,level,true);}
         transmitted=mix(transmitted,hit.rgb,hit.a);
     }
@@ -2107,7 +2107,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         sky_dir = r;
     }
     var radiance = vec3<f32>(0.0);
-    if (frame.misc.z > 0.5) {
+    if (frame_misc().z > 0.5) {
         // the planar reflection stands for the sky and the probes: neither
         // is read under it
         let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
@@ -2125,7 +2125,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = s.rgb;
             }
         }
-        if (frame.misc.y > 0.5) {
+        if (frame_misc().y > 0.5) {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
@@ -2187,7 +2187,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     let atm = ll_atmos(in.world_pos - frame.camera_pos.xyz);
     // calcAtmosphericVarsLinear: sunlit made linear only on a sky with a
     // probe ambiance, then x sky_sunlight_scale (1.5)
-    let sunlit_linear = select(srgb_to_linear(atm.sunlit), atm.sunlit, frame.sky_ll.x > 0.5) * 1.5;
+    let sunlit_linear = select(srgb_to_linear(atm.sunlit), atm.sunlit, frame_sky_ll().x > 0.5) * 1.5;
     // Enhanced water's sea takes the sun as the disc it is, not a point
     // (Karis 2013, "Real Shading in Unreal Engine 4": the light's direction
     // moved to the point of the disc nearest the reflected ray, and the lobe
@@ -3547,12 +3547,12 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 // The shelter map is drawn this frame, in the projector map past the
 // projectors' (renderer.rs `rain_shelter_map`, features.y its slot + 1).
 fn rain_shelter_on() -> bool {
-    return frame.features.y != 0u;
+    return frame_features_y() != 0u;
 }
 
 // Its slot among the projector maps.
 fn rain_shelter_slot() -> u32 {
-    return frame.features.y - 1u;
+    return frame_features_y() - 1u;
 }
 
 // Its view-projection.
@@ -4738,7 +4738,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint, a);
         color = weather_fog(color, world);
     } else {
-        color = apply_fog(shade_pbr(base, 0.0, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint, world);
+        color = apply_fog(shade_pbr(base, 0.0, 0.85, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint, world);
     }
     return vec4<f32>(color * cover, cover);
 }

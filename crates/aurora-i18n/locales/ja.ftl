@@ -1011,6 +1011,8 @@ login-accounts-title = アカウントを選択
 login-accounts-first-title = 最初のアカウントを追加
 login-accounts-last-place = 最後に訪れた場所
 login-accounts-place-after-visit = 初回の訪問後に利用できます
+login-news-all = すべてのニュース
+login-news-read = 記事を読む
 login-accounts-count = { $count ->
     [0] 保存されたアカウントはありません
     [one] 保存されたアカウント{ $count }件
@@ -1311,6 +1313,12 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L$ { $cost }
 import-quick-free-full-size = 無料の画像は確認せずに2048 × 2048で送信
 import-quick-free-full-size-help = 「テクスチャをインポート」と「マテリアルをインポート」で1024か2048かを尋ねるのは、L$がかかる場合だけになります。
+import-quick-preview = 「テクスチャをインポート」の前に画像のプレビューを表示
+import-quick-preview-help = 選んだ画像ごとに画像・名前・説明・アップロードサイズを表示し、無料でもアップロードかキャンセルを選びます。オフ：無料の画像はすぐに送信され、有料の画像は料金だけを確認します。
+import-quick-preview-position = 画像 { $index } / { $count }
+import-quick-preview-upload = { $count ->
+   *[other] アップロード（{ $count }件・L$ { $cost }）
+}
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
 import-rejected = サーバーがインポートを拒否しました。下書きは保持されています。
@@ -2796,6 +2804,35 @@ app-gpu-stall =
     ・次回の起動時に、Auroraが提案する安全なグラフィックを選ぶ。
 
     待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-stall-software-title = Auroraビューア：プロセッサーの描画が非常に遅くなっています
+app-gpu-stall-software =
+    { $seconds }秒間画像がありません：グラフィックカードではなくプロセッサー（CPU）がビューアを描画しており（ソフトウェアレンダラー）、混雑したシーンではこれだけ時間がかかります。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）。
+
+    試すべきこと：
+    ・少し待つ：画像はゆっくり戻ってきます。
+    ・次回の起動時に、Auroraが提案する安全なグラフィックを選ぶ。
+    ・グラフィックカードで再び描画するには、使われていない理由を確認する：ログイン画面と 設定 › グラフィック › グラフィックカード に表示されます。
+
+    待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-stall-software-chosen =
+    { $seconds }秒間画像がありません：ソフトウェアレンダラーが選ばれているため、プロセッサー（CPU）がビューアを描画しており、混雑したシーンではこれだけ時間がかかります。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）。
+
+    試すべきこと：
+    ・少し待つ：画像はゆっくり戻ってきます。
+    ・次回の起動からグラフィックカードで描画するには、設定 › グラフィック › グラフィックカード で「自動」を選び、AURORA_GPUが設定されていれば外す。
+
+    待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-software-title = グラフィックカードではなくプロセッサーがビューアを描画しています
+app-gpu-software-failed = { $gpu }を開けなかったため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。理由は下記のとおりです：カードがAuroraに対応していない場合を除き、新しいグラフィックドライバで解決することがあります。
+app-gpu-software-cannot-present = { $gpu }はビューアのウィンドウを描画できないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。モニターをマザーボードではなく、そのカードの出力端子に接続してください。
+app-gpu-software-no-gpu = Vulkanにグラフィックカードが見えないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。グラフィックカードのドライバが入っていないか、読み込まれていない可能性があります：ドライバを入れ直してから、コンピューターを再起動してください。
+app-gpu-software-asked-gone = 設定またはAURORA_GPUで選んだ{ $gpu }が見つからず、Vulkanにほかのグラフィックカードが見えないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。そのドライバが入っていないか、読み込まれていない可能性があります：ドライバを入れ直してから、コンピューターを再起動してください。
+app-gpu-software-chosen = ソフトウェアレンダラーが選ばれています（ここ、またはAURORA_GPU）：プロセッサー（CPU）がすべての画像を描画するため、ビューアは非常に遅くなります。次回の起動からグラフィックカードで描画するには、ここで「自動」を選び、AURORA_GPUが設定されていれば外してください。
+app-gpu-software-reason = 理由：{ $why }
+app-gpu-software-lacks-descriptor-indexing = グラフィックドライバーが、Auroraに必要なディスクリプターインデックス（テクスチャバインディング配列）に対応していません。
+app-gpu-software-lacks-first-instance = グラフィックドライバーが、Auroraに必要な間接描画の開始インスタンス指定（indirect first instance）に対応していません。
+app-gpu-software-lacks-storage-buffers = グラフィックドライバーのシェーダーステージあたりのストレージバッファーは{ $found }個までですが、Auroraには{ $needed }個必要です。
+app-gpu-software-dismiss = 了解
 app-gpu-recovered-title = グラフィックカードがリセットされました
 app-gpu-recovered = グラフィックカードのドライバーがリセットされました（画像の描画に時間がかかりすぎた、ビデオメモリがいっぱいになった、または他のプログラムがグラフィックカードを使用した可能性があります）。Auroraはグラフィックカードでウィンドウを開き直しました。ログインしたままで、ワールドはまもなく再読み込みされます。
 app-gpu-recovered-safe = 数分のうちに、グラフィックカードのドライバーが再びリセットされました。再発を防ぐため、Auroraは安全なグラフィック設定（Potatoレベル）でウィンドウを開き直しました。ログインしたままです。グラフィック設定は保存されており、ログイン画面で元に戻すことができます。
@@ -3779,7 +3816,6 @@ ui-environment-blue-density = 青の濃度
 ui-environment-haze-density = 霞の濃度
 build-ui-features-density-in-100-kg-m-3 = { "密度\u000A100 ㎏/㎥" }
 ui-inventory-controls-since-last-logout = 前回のログアウト以降
-ui-login-latest = 最新
 ui-land-covenant-last-modified = 最終更新：{ $when }
 ui-login-last-location = 前回の場所
 ui-login-favorites = お気に入り
@@ -5266,7 +5302,6 @@ inspect-land-others = その他 { $n }
 inspect-land-these = これら { $n }
 inspect-land-free = 空き { $n }
 inspect-land-unknown = すべてのオブジェクトがあなたのいる区画にあるとき、区画の空きが表示されます。
-ui-login-installed = インストール済み
 world-inventory-demo-instructions = 手順
 build-ui-features-intensity = 強度
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = リアルな明るい空や動的露出など、ライティング効果の強度です。デフォルトは1.0、0で無効、0～1では環境光とＨＤＲライティングを混合します。
@@ -5708,6 +5743,14 @@ ui-options-gpu-recovery = グラフィックカードのリセット後に再表
 ui-options-gpu-recovery-tip = グラフィックカードのドライバーがリセットされたとき（多くはカードを占有する別のプログラムが原因）、Auroraは終了せずにカード上でウィンドウを開き直し、ログインしたままになります。数分以内に2回目のリセットがあると安全なグラフィックで開き直し、3回目で終了します。オフにすると、Auroraは「グラフィックカードが失われました」で終了します。デフォルトで有効
 busy-pause-window-title = { $title } — 一時停止中
 video-memory-full-notice = ビデオメモリが不足しているため、ワールドを描画できません。グラフィックカードを使用しているプログラムを閉じると、自動的に復帰します。
+shader-notice-compiling = シェーダーをコンパイル中
+shader-notice-loading = シェーダーを読み込み中
+shader-notice-compiling-lines =
+    シェーダーを
+    コンパイル中
+shader-notice-loading-lines =
+    シェーダーを
+    読み込み中
 video-memory-full-window-title = { $title } — ビデオメモリ不足
 busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中です。もう一度R13を押すと再開します。
 toolbar-command-gaming-mode = ゲームモード
@@ -5733,7 +5776,7 @@ ui-options-stream-title-announce = チャンネルにタイトルを送信
 ui-options-stream-title-announce-help = このチャンネルを受信しているスクリプト向けに、タイトルをささやきでも送信します。
 ui-options-stream-title-channel = チャンネル
 ui-options-mute-when-minimized = 最小化時にミュート
-ui-options-mute-when-minimized-help = ビューアーをタスクバーに最小化している間は音を完全に消します（フォーカスを失っただけでは消音されません）。Waylandではウィンドウが最小化されたことをビューアーが知ることができないため、機能しません。
+ui-options-mute-when-minimized-or-hidden-help = ビューアーを最小化している間は音を完全に消します（フォーカスを失っただけでは消音されません）。Waylandでは、ウィンドウが表示されていない間（別のワークスペースにあるとき、または一部のデスクトップでは別のウィンドウに完全に覆われているとき）も消音します。その間はマイクもオフになります。
 ui-options-camera-smoothing = カメラの滑らかさ
 build-land-smooth = 滑らかにする
 ui-bars-block-list = ブロックリスト
@@ -8224,7 +8267,6 @@ build-ui-features-glass = ガラス
 build-ui-object-locked = ロック
 ui-options-commands-to-an-avatar = アバターへ
 ui-options-commands-to-a-region = リージョンへ
-ui-login-version = バージョン
 ui-perf-compact-version = コンパクト版
 ui-login-development-version = 開発版
 ui-minimap-green = 緑
@@ -10533,13 +10575,9 @@ update-title = アップデートがあります
 update-downloading-title = アップデートをダウンロードしています
 update-ready-title = アップデートの準備ができました
 update-intro = Auroraの新しいバージョンがあります。
-update-current = 現在のバージョン
-update-new = 新しいバージョン
+update-installed-version = 現在のバージョン：{ $version }
+update-released-installed = { $date }公開・現在のバージョン：{ $version }
 update-release-notes = 新機能
-update-demo-notes =
-    • 英語とフランス語に対応した、より親しみやすいインターフェース。
-    • 安定性とパフォーマンスの向上。
-    • 起動に失敗した場合はロールバックする検証済みのインストール。
 update-downloading = ダウンロード中…
 update-transfer = { $downloaded }／{ $total }ＭＢ
 update-ready = ダウンロードが完了しました。
@@ -10572,6 +10610,13 @@ update-login-required = サインインがブロックされています：続�
 update-login-checking = サインインの前にアップデートを確認しています…
 update-login-test = テスト用のインストール：グリッドへのサインインは無効です。
 update-no-notes = 新機能についてはリリースページをご覧ください。
+update-notes-breaking = 互換性のない変更
+update-notes-features = 新機能
+update-notes-fixes = 修正
+update-notes-performance = パフォーマンス
+update-notes-maintenance = メンテナンス
+update-notes-docs = ドキュメント
+update-notes-other = その他の変更
 update-preparing = ファイルを検証して準備しています…
 update-restart = インストールしてAuroraを再起動
 update-restarting = 再起動の準備をしています…
@@ -10734,6 +10779,8 @@ script-preferences-include-path = インクルードのディレクトリ
 script-preferences-choose-directory = フォルダを選択…
 script-preferences-owner-say = llOwnerSayをスクリプトのデバッグに送る
 script-preferences-recompile = ソースを変更せずに再コンパイルを許可
+script-recompile = 再コンパイル
+script-recompile-hint = 変更がなくてもスクリプトを再コンパイルします
 script-preferences-external = 外部エディタのコマンド
 script-preferences-external-hint = ファイルには %s を使用します。スペースを含むパスは引用符で囲んでください。
 script-preferences-websocket = WebSocket同期を有効化
@@ -10766,6 +10813,7 @@ script-color-preprocessor = プリプロセッサ
 script-color-variable = 変数
 
 script-preproc-processing = スクリプトを前処理しています…
+script-error-in-include = （{ $file } の { $line } 行目）
 script-preproc-failed = 前処理に失敗しました。ソースは保持されています。
 script-preproc-expression = プリプロセッサの条件に無効な整数式があります。
 script-preproc-macro = マクロの定義または引数が無効です。
@@ -11342,6 +11390,8 @@ ui-options-windows-were-reset = ウィンドウがデフォルトの位置に戻
 ui-options-edge-left = 左
 ui-options-edge-right = 右
 ui-options-edge-bottom = 下
+ui-options-windows-tear-off = ウィンドウをドラッグしてビューアのウィンドウの外に出す
+ui-options-windows-tear-off-help = オンにすると、ウィンドウのタイトルバーをビューアの端より外へドラッグしたとき、そのウィンドウが独立したウィンドウになり、別の画面へ移動できます。オフにすると、Firestorm と同じように画面の外へはみ出します。タイトルバーの「ビューアのウィンドウの外に出す」ボタンはどちらの場合も使えます。
 ui-snap-alt-no-snap = 吸着しない
 ui-snap-alt-snap = 吸着して結合
 ui-snap-alt-detach = このウィンドウを切り離す
@@ -17121,3 +17171,53 @@ toolbar-item-source = インベントリのアイテム：{ $name }
 toolbar-item-place = このアカウントのインベントリ内で名前から探します：{ $folder }
 toolbar-item-missing = このアカウントの{ $folder }に「{ $name }」はありません。
 toolbar-item-loading = インベントリのフォルダがまだ読み込まれていません。
+
+# 乗り物の計器（オオカミメニュー › 乗り物）
+vehicle-menu = 乗り物
+vehicle-mode-boating = ボート
+vehicle-mode-flying = 飛行機
+vehicle-mode-driving = 車
+vehicle-show-boating = ボートの計器を表示
+vehicle-show-flying = 飛行機の計器を表示
+vehicle-show-driving = 車の計器を表示
+vehicle-speed = 速度
+vehicle-wind = 風
+vehicle-depth = 水深
+vehicle-heel = 傾き
+vehicle-horizon = 水平儀
+vehicle-altitude = 高度
+vehicle-lap = ラップタイマー
+vehicle-drift = ドリフト
+vehicle-navigation = ナビゲーション
+vehicle-radar = 乗り物レーダー
+vehicle-unit-knots = ノット
+vehicle-unit-kmh = ｋｍ／ｈ
+vehicle-unit-mph = ｍｐｈ
+vehicle-unit-ms = ｍ／ｓ
+vehicle-unit-metres = ｍ
+vehicle-unit-feet = ｆｔ
+vehicle-calibrate = 調整：今を直進・水平とする
+vehicle-aboard = 乗り物に乗っている間だけ
+vehicle-feet = 高さと距離をフィートで表示
+vehicle-top-speed = 最高{ $speed }
+vehicle-top-speed-clear = 最高速度をリセット
+vehicle-hide-instrument = この計器を隠す
+vehicle-hide-all = すべての計器を隠す
+vehicle-wind-true = リージョン{ $speed }
+vehicle-wind-felt = 体感{ $speed }
+vehicle-depth-dry = 陸地
+vehicle-depth-ahead = 前方{ $depth }
+vehicle-pitch-bank = ピッチ{ $pitch }°バンク{ $bank }°
+vehicle-terrain = 地形まで{ $seconds }秒
+vehicle-above-ground = 地上{ $height }
+vehicle-lap-last = 前回{ $time }
+vehicle-lap-best = 最速{ $time }
+vehicle-lap-count = 周回{ $laps }
+vehicle-lap-set = ここをゴールラインにしてラップを開始
+vehicle-lap-clear = ゴールラインを削除
+vehicle-course = 針路{ $course }
+vehicle-no-waypoint = 地図の目的地なし
+vehicle-no-region = 前方にリージョンなし
+vehicle-next-region = 次のリージョン
+vehicle-radar-restricted = ＲＬＶａの制限
+vehicle-radar-risk = 衝突コース
