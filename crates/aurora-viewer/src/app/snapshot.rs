@@ -2720,6 +2720,53 @@ LUT_3D_SIZE {n}
         self.snapshots.preview_wanted = true;
     }
 
+    /// The photo mode's toggle shortcuts (Aurora's), each through the same
+    /// path as its switch or button, so the panel and the viewfinder show
+    /// the new state.
+    pub(super) fn photo_toggle_key(&mut self, key: crate::keybinds::Action) {
+        use crate::keybinds::Action as Key;
+
+        match key {
+            // the panel's "Look at camera" switch: read every frame
+            Key::PhotoLookAtCamera => {
+                self.settings.snapshot.look_at_camera = !self.settings.snapshot.look_at_camera;
+                self.settings.save();
+            }
+
+            // the viewfinder's Poser button (its close may ask about edits)
+            Key::PhotoPoser => {
+                if self.ik_editor.toggle_poser() {
+                    let window = self.ik_editor.poser_window(&self.settings.poser);
+                    crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
+                }
+            }
+
+            // "Freeze frame": the held photo is taken by the renderer; a
+            // 360° shot has none (`SnapshotUi::set_pano` releases it)
+            Key::PhotoFreeze => {
+                if self.snapshots.ui.pano {
+                    return;
+                }
+                let Some(gfx) = self.gfx.take() else {
+                    return;
+                };
+                let on = !self.snapshots.ui.freeze;
+                self.snapshots.ui.freeze = on;
+                self.photo_action(Action::Freeze(on), &gfx.renderer);
+                self.gfx = Some(gfx);
+            }
+
+            // every layer's own switch, as its eye in the looks editor
+            Key::PhotoFilters => {
+                looks::toggle_all(&mut self.settings.snapshot.looks, &mut self.snapshots.ui.looks_kept);
+                self.snapshots.preview_wanted = true;
+                self.settings.save();
+            }
+
+            _ => {}
+        }
+    }
+
     /// The held photo over the world (drawn first, under the windows).
     pub(super) fn photo_held(&self, ctx: &egui::Context, p: &crate::theme::Palette) -> bool {
         match self.snapshots.held.as_ref().and_then(|h| h.texture.as_ref()) {
