@@ -1237,6 +1237,8 @@ support. On Linux,
 see [Installing on Linux](docs/LINUX.md#building-from-source); on macOS,
 [Installing on macOS](docs/MACOS.md#building-from-source).
 
+For private test builds, see the [experimental chat translation guide](docs/CHAT_TRANSLATION.md).
+
 **Development environment:** create a folder for the project, clone this
 repository into it, then double-click **`aurora-tools.cmd`**:
 
