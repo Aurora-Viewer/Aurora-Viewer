@@ -147,7 +147,7 @@ pub(crate) fn note_spinner_keyboard(ui: &egui::Ui, r: &egui::Response) {
         return;
     }
     let key = spinner_kb_id();
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let typed_text = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
     let typed = typed_text
         || ui.data(|d| {
@@ -169,7 +169,7 @@ pub(crate) fn idle_spinner_history(ctx: &egui::Context) -> bool {
     let Some(focused) = ctx.memory(|m| m.focused()) else {
         return false;
     };
-    let pass = ctx.cumulative_pass_nr();
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     ctx.data(|d| {
         d.get_temp::<SpinnerKb>(spinner_kb_id())
             .is_some_and(|s| s.id == focused && !s.typed && (s.pass == pass || s.pass + 1 == pass))
