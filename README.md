@@ -581,6 +581,10 @@ are planned or in progress: they are not in the viewer yet.
   A portal opens where you may build, like rezzing an object, and only you
   see it; a portal that opens on you never pulls you in. The way back opens
   behind you when you arrive.
+- **Instruments for your vehicles**: the wolf menu's Vehicles entry puts
+  boating, flying or driving instruments over the world (wind, depth,
+  horizon, altitude, lap timer, vehicle radar, next region…), each moved,
+  resized and hidden on its own.
 - **Just your parcel, if you like**: hide what stands outside the current
   parcel, everywhere or only on the parcels you list, with exceptions that
   stay visible and options for neighbouring parcels of the same owner or
@@ -1318,7 +1322,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--vr` | Enters VR once the world shows, with a headset connected (Windows and Linux) |
 | `--language <code>` | Forces the language of this instance (`en`, `fr`, `ja`, or another language added to the catalogues), without changing the saved choice |
 | `--grid <name>` | Selects the login grid: `agni`, `aditi`, a saved grid name/nickname or a login URI (`--loginuri <uri>` too) |
-| `--login <first> <last> <password>` | Logs in with this account as soon as the login screen opens |
+| `--login <first> <last>` | Logs in with this account as soon as the login screen opens, with the password remembered for it (never a password on the command line) |
 | `--packaged` | A package manager installs Aurora's updates, as `AURORA_PACKAGED=1` (`docs/LINUX.md`, *Updates*); the link entry Aurora registers passes it, before the link |
 | `<slurl>`, `--url <slurl>` | Starts at this place, or hands it to the viewer already running; must come last |
 | `-h`, `--help` | Shows the help |
@@ -1358,7 +1362,12 @@ exe before publishing; the local build also writes it to `version.txt`.
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single
   user name is written `<name> Resident`. `--grid` alone selects the grid of
-  a new account's form.
+  a new account's form. Aurora takes no password on the command line, where
+  the process list, the shell history and launcher logs would show it: it
+  logs in with the password remembered for the account on that grid, and
+  without one it stops on the account, waiting for the password to be typed.
+  A third value after the name (the Firestorm form) is ignored with a
+  warning.
 
 ### Demo mode and test switches
 

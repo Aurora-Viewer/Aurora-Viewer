@@ -55,6 +55,8 @@ fn wording() -> TextScope {
 
 fn title(env: &LineEnv, line: &ChatLine, v: &Payment) -> String {
     let name = env.world.person_name_in(NAMES, &v.other).unwrap_or_else(|| line.from.clone());
+    // without the username Preferences › Chat hides
+    let name = env.world.chat_name(&v.other, &name).into_owned();
     payments::title(name, v.sent, v.amount)
 }
 
@@ -179,6 +181,7 @@ mod tests {
                 plain_history: false,
                 compact_automated: false,
                 compact_notices: false,
+                usernames: true,
                 menu: None,
                 bubbles: Some(false),
                 previews: None,

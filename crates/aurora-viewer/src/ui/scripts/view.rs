@@ -59,6 +59,11 @@ pub(super) struct Tools {
     pub incoming: Option<String>,
     incoming_external: bool,
     pub diagnostics_processed: bool,
+    /// Where each line of the last preprocessed upload came from.
+    pub origins: Vec<Option<super::preprocessor::Origin>>,
+    /// The errors (by index) moved to a line of the script itself: their
+    /// click opens the source, not the preprocessed text.
+    pub error_in_source: Vec<bool>,
     pub reset_history: bool,
     footer_height: f32,
     can_undo: bool,
@@ -79,6 +84,7 @@ impl Tools {
 enum Command {
     #[default]
     Save,
+    Recompile,
     Reload,
     Revert,
     Open,
@@ -119,6 +125,7 @@ fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
     let selection = !editing::cursor(ctx, visible_id(id, e.tools.processed)).is_empty();
     match command {
         Command::Save => e.can_save(),
+        Command::Recompile => e.can_compile(),
         Command::Reload => e.can_read && !e.dirty() && e.saving.is_none() && e.loading.is_none(),
         Command::Revert => editable && e.dirty(),
         Command::Open | Command::External => editable && e.tools.file_job.is_none(),
@@ -158,6 +165,7 @@ fn run(
                 actions.push(action);
             }
         }
+        Command::Recompile => actions.extend(e.recompile()),
         Command::Reload => {
             let request = uuid::Uuid::new_v4();
             e.loading = Some(request);
@@ -200,7 +208,9 @@ fn run(
                 editing::replace(ctx, id, &mut e.source, a.index.0..b.index.0, "");
             }
         }
-        Command::Paste => actions.push(Action::Paste(e.target)),
+        // LLTextEditor::paste (indra/llui/lltexteditor.cpp): the same paste
+        // as Ctrl+V, played into the source by the shared text menu
+        Command::Paste => actions.push(Action::Paste(id)),
         Command::SelectAll => editing::select(ctx, id, 0..text(e).chars().count(), true),
         Command::Deselect => {
             let at = editing::cursor(ctx, id).primary.index.0;
@@ -328,6 +338,7 @@ fn header(
             super::focus::claim(&ctx, ui.layer_id(), id);
             for (command, icon, label) in [
                 (Command::Save, "device-floppy-filled", aurora_i18n::tr!("common-save")),
+                (Command::Recompile, "hammer", aurora_i18n::tr!("script-recompile")),
                 (Command::Revert, "restore", aurora_i18n::tr!("script-menu-revert")),
                 (Command::Reload, "refresh", aurora_i18n::tr!("build-ui-contents-refresh")),
                 (Command::Open, "folder-open-filled", aurora_i18n::tr!("script-menu-open")),
@@ -457,6 +468,14 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
             {
                 actions.extend(e.save());
             }
+            if ui
+                .add_enabled_ui(e.can_compile(), |ui| flat_button(ui, p, aurora_i18n::tr!("script-recompile")))
+                .inner
+                .on_hover_text(aurora_i18n::tr!("script-recompile-hint"))
+                .clicked()
+            {
+                actions.extend(e.recompile());
+            }
         });
     });
     ui.horizontal(|ui| {
@@ -504,14 +523,15 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
         .id_salt((id, "errors"))
         .max_height(65.0)
         .show(ui, |ui| {
-            for error in &e.errors {
+            for (index, error) in e.errors.iter().enumerate() {
                 let location = editing::error_location(error);
                 if ui
                     .selectable_label(false, RichText::new(error).monospace().color(p.danger))
                     .clicked()
                     && let Some((line, column)) = location
                 {
-                    e.tools.processed = e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                    let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                    e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
                     let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                     // LLScriptEdCore::onErrorList: a Lua error's line counts from 1
                     let at = editing::line_cursor(text, line.saturating_sub(e.first_line()), column);
@@ -1363,6 +1383,11 @@ mod tests {
         assert!(actions.is_empty());
         e.can_edit = true;
         assert!(enabled(Command::Export, e, &ctx, id), "an editable script saves to a file");
+        // #5040: Paste is played into the editable source by the shared text
+        // menu, as Ctrl+V, never read from the clipboard during the click
+        run(Command::Paste, e, &ctx, id, &settings, &mut prefs, &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Paste(field)] if *field == id));
+        actions.clear();
         e.tools.processed = true;
         e.tools.processed_source = "generated source with different length".into();
         run(Command::SelectAll, e, &ctx, id, &settings, &mut prefs, &mut actions);

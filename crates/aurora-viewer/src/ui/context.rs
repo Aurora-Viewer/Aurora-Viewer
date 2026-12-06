@@ -316,10 +316,12 @@ pub struct Facts {
     /// Rendering exception: 0 normal, 1 never fully, 2 always fully.
     pub render: u8,
     pub blocked: bool,
-    /// Voice chat is muted for this resident (`LLMute::flagVoiceChat` only).
-    pub voice_blocked: bool,
-    /// Lindens cannot have their voice muted (`LLInspectAvatar`).
-    pub can_block_voice: bool,
+    /// Only their voice is blocked for us (LLMute::flagVoiceChat): the
+    /// "Block voice" check of the Disturbance submenu.
+    pub voice_muted: bool,
+    /// The block list refuses them: a Linden (LLAvatarActions::canBlock,
+    /// LLMuteList::add), so "Block voice" is greyed.
+    pub voice_mute_refused: bool,
     /// The independent owner particle filter is enabled.
     pub particles_blocked: bool,
     /// Asset blacklist owner categories: 1 worn, 2 rezzed, 4 gesture.

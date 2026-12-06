@@ -348,6 +348,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
+        "title-bars" => row(Page::Layout, 0, tr!("ui-options-title-bars-sample")),
         "attention" => row(Page::Chat, 1, tr!("ui-options-flash-on-message")),
         "tip-toast" | "tip-toast-legacy" => row(Page::Chat, 1, tr!("ui-options-toast-friends-seconds")),
         "keywords" => row(Page::Chat, 2, tr!("ui-options-keywords-on")),
@@ -357,6 +358,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         // the conversation options (AURORA_DEMO_CONV_OPTIONS)
         "conversation-options" => row(Page::Chat, 0, tr!("ui-options-im-tab-order")),
         "history-fade" => row(Page::Chat, 3, tr!("ui-options-history-fade")),
+        // how the Conversations list marks an unread one (AURORA_DEMO_UNREAD_MARK)
+        "unread-mark" => row(Page::Chat, 0, tr!("ui-options-unread-mark")),
         "script-errors" => row(Page::Chat, 0, tr!("ui-options-script-errors-in-chat")),
         "crosshair" => row(Page::Camera, 2, tr!("ui-options-crosshair-image")),
         "joystick-zoom" => row(Page::Controls, 1, tr!("joystick-zoom-mode")),
@@ -538,6 +541,7 @@ pub struct OptionsUi {
     /// (`AURORA_DEMO_OPTIONS=appearance:system-fonts`, `…:system-fonts-scroll`).
     pub demo_font_list: Option<bool>,
     interface_scale: scale::ScaleSlider,
+    bar_scale: scale::ScaleSlider,
     text_scale: scale::ScaleSlider,
     /// The account's content ceiling and the rating it wants, while logged
     /// in (set by the app).
@@ -718,6 +722,7 @@ impl OptionsUi {
 
     pub fn prepare_scale_input(&mut self, input: &egui::RawInput, pixels_per_point: f32, numeric_captured: bool) {
         self.interface_scale.prepare_input(input, pixels_per_point, numeric_captured);
+        self.bar_scale.prepare_input(input, pixels_per_point, numeric_captured);
         self.text_scale.prepare_input(input, pixels_per_point, numeric_captured);
     }
 
@@ -782,6 +787,13 @@ impl OptionsUi {
     pub fn open_camera_limits(&mut self) {
         self.open(Page::Camera, 1);
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
+    }
+
+    /// Opens Preferences › Layout on the windows' title bars (a title bar's
+    /// right-click menu, `title_buttons`).
+    pub fn open_title_bars(&mut self) {
+        self.open(Page::Layout, 0);
+        self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
@@ -2283,7 +2295,15 @@ fn page_area(
         ui.vertical(|ui| {
             ui.set_width((head_w - buttons_w - 12.0).max(120.0));
             let font = egui::FontId::new(20.0, super::fonts::semibold(ui.ctx()));
-            ui.label(RichText::new(&title).font(font).color(p.ink));
+            if !searching && !modified_view && page == Page::Graphics {
+                // (its shaders compiling or loading: `shader_notice.rs`)
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&title).font(font.clone()).color(p.ink));
+                    super::shader_notice::beside_title(ui, p, font);
+                });
+            } else {
+                ui.label(RichText::new(&title).font(font).color(p.ink));
+            }
             if !about.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&about).size(12.5).color(p.muted)).wrap());
             }

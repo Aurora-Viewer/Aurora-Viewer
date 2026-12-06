@@ -6,7 +6,30 @@
 
 use std::fmt;
 
+/// Deepest element nesting accepted. The parser, the LLSD conversion and the
+/// drop of the tree recurse once per level; real LLSD and XML-RPC replies are
+/// a few dozen levels deep at most (an inventory skeleton is about ten).
 const MAX_DEPTH: usize = 256;
+
+/// Estimated heap allowed per input byte. The tree of a real document stays
+/// under 20 (a pretty-printed `<undef />` line is the worst case: an element
+/// plus a whitespace text node for 9 bytes); text-heavy files are near 1.
+const TREE_BYTES_PER_INPUT_BYTE: usize = 32;
+/// Small documents are never refused by the per-byte rule.
+const TREE_BYTES_FLOOR: usize = 64 * 1024;
+/// Hard cap on the estimated heap of one parsed tree, whatever the input size.
+/// A reply is capped on its way in (see `aurora-net`'s `http_body`), so this
+/// stops a document that is small enough to download but expands into a huge
+/// tree. A large inventory reply (tens of MiB of XML) builds a tree of about
+/// ten times its size, and a COLLADA import, mostly text, about its own size:
+/// both stay under it.
+const MAX_TREE_BYTES: usize = 512 * 1024 * 1024;
+
+/// Longest entity name or character reference between `&` and `;` that
+/// [`unescape`] decodes: `#x10FFFF` is 8 bytes, the rest is room for the
+/// leading zeros XML allows. A `;` farther away is not part of an entity, so
+/// the search never runs past this window and a run of `&` stays linear.
+const MAX_ENTITY_LEN: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XmlError {
@@ -67,11 +90,23 @@ impl Element {
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
+    /// Estimated heap the tree may still take, charged before each node.
+    left: usize,
 }
 
 impl<'a> Parser<'a> {
     fn err(&self, msg: &'static str) -> XmlError {
         XmlError { pos: self.pos, msg }
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), XmlError> {
+        match self.left.checked_sub(bytes) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => Err(self.err("document too large")),
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -143,6 +178,17 @@ impl<'a> Parser<'a> {
         Ok(String::from_utf8_lossy(&self.src[start..self.pos]).into_owned())
     }
 
+    /// Turn the pending text into a child node, charged before it is copied.
+    fn flush_text(&mut self, text: &mut Vec<u8>, el: &mut Element) -> Result<(), XmlError> {
+        if !text.is_empty() {
+            self.charge(NODE_COST + text.len())?;
+            let s = String::from_utf8_lossy(text).into_owned();
+            el.children.push(Node::Text(s));
+            text.clear();
+        }
+        Ok(())
+    }
+
     fn element(&mut self, depth: usize) -> Result<Element, XmlError> {
         if depth > MAX_DEPTH {
             return Err(self.err("nesting too deep"));
@@ -152,6 +198,7 @@ impl<'a> Parser<'a> {
         }
         self.pos += 1;
         let name = self.name()?;
+        self.charge(NODE_COST + name.len())?;
         let mut el = Element {
             name,
             ..Default::default()
@@ -194,6 +241,7 @@ impl<'a> Parser<'a> {
                     }
                     let raw = &self.src[start..self.pos];
                     self.pos += 1;
+                    self.charge(ATTR_COST + k.len() + raw.len())?;
                     el.attrs.push((k, unescape(raw)));
                 }
                 None => return Err(self.err("eof in tag")),
@@ -206,7 +254,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err("eof in element content"));
             }
             if self.starts_with(b"</") {
-                flush_text(&mut text, &mut el);
+                self.flush_text(&mut text, &mut el)?;
                 self.pos += 2;
                 let end = self.name()?;
                 if end != el.name {
@@ -228,7 +276,7 @@ impl<'a> Parser<'a> {
             } else if self.starts_with(b"<?") {
                 self.skip_until(b"?>")?;
             } else if self.peek() == Some(b'<') {
-                flush_text(&mut text, &mut el);
+                self.flush_text(&mut text, &mut el)?;
                 let child = self.element(depth + 1)?;
                 el.children.push(Node::Element(child));
             } else {
@@ -243,13 +291,10 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn flush_text(text: &mut Vec<u8>, el: &mut Element) {
-    if !text.is_empty() {
-        let s = String::from_utf8_lossy(text).into_owned();
-        el.children.push(Node::Text(s));
-        text.clear();
-    }
-}
+/// Inline size of one node in its parent's child list.
+const NODE_COST: usize = size_of::<Node>();
+/// One attribute pair, before the bytes of its strings.
+const ATTR_COST: usize = 2 * size_of::<String>();
 
 /// Decode XML entities in raw text.
 pub fn unescape(raw: &[u8]) -> String {
@@ -259,31 +304,17 @@ pub fn unescape(raw: &[u8]) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
-        if raw[i] == b'&'
-            && let Some(end) = raw[i..].iter().position(|&c| c == b';')
-        {
-            let ent = &raw[i + 1..i + end];
-            let rep: Option<char> = match ent {
-                b"amp" => Some('&'),
-                b"lt" => Some('<'),
-                b"gt" => Some('>'),
-                b"quot" => Some('"'),
-                b"apos" => Some('\''),
-                _ if ent.first() == Some(&b'#') => {
-                    let s = std::str::from_utf8(&ent[1..]).unwrap_or("");
-                    let v = if let Some(h) = s.strip_prefix('x').or_else(|| s.strip_prefix('X')) {
-                        u32::from_str_radix(h, 16).ok()
-                    } else {
-                        s.parse::<u32>().ok()
-                    };
-                    v.and_then(char::from_u32)
-                }
-                _ => None,
-            };
-            if let Some(c) = rep {
+        if raw[i] == b'&' {
+            // Look for the `;` only within the longest entity, so that an `&`
+            // with no entity after it costs a few bytes, not the rest of the input.
+            let after = &raw[i + 1..];
+            let window = &after[..after.len().min(MAX_ENTITY_LEN + 1)];
+            if let Some(len) = window.iter().position(|&c| c == b';')
+                && let Some(c) = entity(&after[..len])
+            {
                 let mut buf = [0u8; 4];
                 out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                i += end + 1;
+                i += len + 2;
                 continue;
             }
         }
@@ -291,6 +322,27 @@ pub fn unescape(raw: &[u8]) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The character an entity name (the bytes between `&` and `;`) stands for.
+fn entity(ent: &[u8]) -> Option<char> {
+    match ent {
+        b"amp" => Some('&'),
+        b"lt" => Some('<'),
+        b"gt" => Some('>'),
+        b"quot" => Some('"'),
+        b"apos" => Some('\''),
+        _ if ent.first() == Some(&b'#') => {
+            let s = std::str::from_utf8(&ent[1..]).unwrap_or("");
+            let v = if let Some(h) = s.strip_prefix('x').or_else(|| s.strip_prefix('X')) {
+                u32::from_str_radix(h, 16).ok()
+            } else {
+                s.parse::<u32>().ok()
+            };
+            v.and_then(char::from_u32)
+        }
+        _ => None,
+    }
 }
 
 /// Escape text for inclusion in XML content or attribute values.
@@ -307,9 +359,22 @@ pub fn escape(s: &str, out: &mut String) {
     }
 }
 
-/// Parse a complete XML document and return its root element.
+/// Estimated heap a tree may take for an input of `len` bytes.
+fn tree_budget(len: usize) -> usize {
+    len.saturating_mul(TREE_BYTES_PER_INPUT_BYTE)
+        .saturating_add(TREE_BYTES_FLOOR)
+        .min(MAX_TREE_BYTES)
+}
+
+/// Parse a complete XML document and return its root element. A document
+/// nested deeper than [`MAX_DEPTH`] or whose tree would take more than its
+/// budget (per input byte, and a hard cap) is refused.
 pub fn parse(src: &[u8]) -> Result<Element, XmlError> {
-    let mut p = Parser { src, pos: 0 };
+    let mut p = Parser {
+        src,
+        pos: 0,
+        left: tree_budget(src.len()),
+    };
     // Skip UTF-8 BOM
     if p.starts_with(&[0xEF, 0xBB, 0xBF]) {
         p.pos = 3;
@@ -337,5 +402,148 @@ mod tests {
     fn rejects_mismatch() {
         assert!(parse(b"<a><b></a>").is_err());
         assert!(parse(b"<a>").is_err());
+    }
+
+    #[test]
+    fn entities_and_character_references_decode() {
+        assert_eq!(unescape(b"&amp;&lt;&gt;&quot;&apos;"), "&<>\"'");
+        assert_eq!(unescape(b"&#65;&#x42;&#X43;&#x10FFFF;"), "ABC\u{10FFFF}");
+        // leading zeros fit in the window
+        assert_eq!(unescape(b"&#x0000041;"), "A");
+        assert_eq!(unescape(b"a&b &amp; c&;d"), "a&b & c&;d");
+        // not a character, not an entity: left as written
+        assert_eq!(unescape(b"&#xD800;&unknown;&#;"), "&#xD800;&unknown;&#;");
+    }
+
+    #[test]
+    fn an_ampersand_with_a_far_semicolon_stays_literal() {
+        let mut raw = b"&".to_vec();
+        raw.extend(std::iter::repeat_n(b'x', MAX_ENTITY_LEN + 1));
+        raw.push(b';');
+        assert_eq!(unescape(&raw).as_bytes(), raw.as_slice());
+        // the same name one byte shorter is inside the window: still not an
+        // entity, still literal
+        let mut raw = b"&".to_vec();
+        raw.extend(std::iter::repeat_n(b'x', MAX_ENTITY_LEN));
+        raw.push(b';');
+        assert_eq!(unescape(&raw).as_bytes(), raw.as_slice());
+        // a real entity after a run of ampersands is still decoded
+        assert_eq!(unescape(b"&&&&amp;"), "&&&&");
+    }
+
+    #[test]
+    fn many_ampersands_without_a_semicolon_stay_linear() {
+        // Quadratic, this is about 5e11 comparisons: minutes. Linear, a few ms.
+        let raw = vec![b'&'; 8 << 20];
+        let started = std::time::Instant::now();
+        let out = unescape(&raw);
+        assert_eq!(out.len(), raw.len());
+        // and through the parser, in text and in an attribute
+        let mut doc = b"<a x=\"".to_vec();
+        doc.extend_from_slice(&raw[..1 << 20]);
+        doc.extend_from_slice(b"\">");
+        doc.extend_from_slice(&raw[..1 << 20]);
+        doc.extend_from_slice(b";</a>");
+        let el = parse(&doc).unwrap();
+        assert_eq!(el.attr("x").map(str::len), Some(1 << 20));
+        assert_eq!(el.text().len(), (1 << 20) + 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "unescape is not linear");
+    }
+
+    fn nested(depth: usize) -> Vec<u8> {
+        let mut doc = Vec::new();
+        for _ in 0..depth {
+            doc.extend_from_slice(b"<a>");
+        }
+        for _ in 0..depth {
+            doc.extend_from_slice(b"</a>");
+        }
+        doc
+    }
+
+    #[test]
+    fn nesting_is_bounded_without_overflowing_the_stack() {
+        assert!(parse(&nested(MAX_DEPTH + 1)).is_ok());
+        let err = parse(&nested(MAX_DEPTH + 2)).unwrap_err();
+        assert_eq!(err.msg, "nesting too deep");
+        // far deeper than any stack could take: refused at the limit
+        let opening = b"<a>".repeat(1_000_000);
+        assert_eq!(parse(&opening).unwrap_err().msg, "nesting too deep");
+    }
+
+    #[test]
+    fn real_shaped_documents_fit_the_budget() {
+        // 100 000 empty elements with a newline each
+        let mut doc = b"<r>".to_vec();
+        for _ in 0..100_000 {
+            doc.extend_from_slice(
+                b"<a/>
+",
+            );
+        }
+        doc.extend_from_slice(b"</r>");
+        assert_eq!(parse(&doc).unwrap().elements().count(), 100_000);
+
+        // the worst real shape: one `<undef />` and its whitespace per line
+        let mut doc = b"<r>
+"
+        .to_vec();
+        for _ in 0..100_000 {
+            doc.extend_from_slice(
+                b"<undef />
+",
+            );
+        }
+        doc.extend_from_slice(b"</r>");
+        assert_eq!(parse(&doc).unwrap().elements().count(), 100_000);
+
+        // a flood of attributes
+        let mut doc = b"<r><a".to_vec();
+        for i in 0..100_000u32 {
+            doc.extend_from_slice(format!(" k{i}=''").as_bytes());
+        }
+        doc.extend_from_slice(b"/></r>");
+        assert_eq!(parse(&doc).unwrap().child("a").unwrap().attrs.len(), 100_000);
+    }
+
+    #[test]
+    fn the_budget_grows_with_the_input_up_to_the_cap() {
+        assert_eq!(tree_budget(0), TREE_BYTES_FLOOR);
+        assert_eq!(tree_budget(1000), TREE_BYTES_FLOOR + 32_000);
+        assert_eq!(tree_budget(MAX_TREE_BYTES), MAX_TREE_BYTES);
+        assert_eq!(tree_budget(usize::MAX), MAX_TREE_BYTES);
+    }
+
+    #[test]
+    fn a_tree_larger_than_its_budget_is_refused() {
+        let src = b"<a>t<b x='1'/></a>";
+        // element a, its text, element b with one attribute
+        let cost = (NODE_COST + 1) + (NODE_COST + 1) + (NODE_COST + 1) + (ATTR_COST + 1 + 1);
+        let mut p = Parser { src, pos: 0, left: cost };
+        assert!(p.element(0).is_ok());
+        assert_eq!(p.left, 0);
+        for short in 1..=cost {
+            let mut p = Parser {
+                src,
+                pos: 0,
+                left: cost - short,
+            };
+            assert_eq!(p.element(0).unwrap_err().msg, "document too large");
+        }
+    }
+
+    #[test]
+    fn the_floor_is_spent_node_by_node() {
+        let mut p = Parser {
+            src: b"",
+            pos: 0,
+            left: tree_budget(0),
+        };
+        let one = NODE_COST + 1;
+        assert!(p.charge((TREE_BYTES_FLOOR / one) * one).is_ok());
+        assert_eq!(p.charge(one).unwrap_err().msg, "document too large");
+        // the densest element a document can ask for (`<a/>`, 4 bytes) costs
+        // less than the 32 bytes per input byte it brings with it
+        const { assert!(NODE_COST + 1 < 4 * TREE_BYTES_PER_INPUT_BYTE) };
     }
 }

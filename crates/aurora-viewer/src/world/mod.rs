@@ -56,7 +56,8 @@
 //   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
 //   newview/llstatusbar.h, newview/llteleporthistory.cpp,
 //   newview/llteleporthistory.h, newview/llteleporthistorystorage.cpp,
-//   newview/llteleporthistorystorage.h, newview/lltexturectrl.cpp,
+//   newview/llteleporthistorystorage.h,
+//   llmessage/lltemplatemessagebuilder.cpp, newview/lltexturectrl.cpp,
 //   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
 //   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
 //   llui/llurlregistry.cpp, llui/llurlregistry.h, newview/llviewerchat.cpp,
@@ -557,6 +558,28 @@ pub fn object_speaker_name(name: String, mark: bool) -> String {
     }
 }
 
+/// The bytes of a teleport offer's text StartLure's Message can carry: a
+/// Variable 1 field, of which the Legacy Viewer's message builder keeps 254
+/// bytes and their NUL (LLTemplateMessageBuilder::addData,
+/// indra/llmessage/lltemplatemessagebuilder.cpp).
+const LURE_MESSAGE_BYTES: usize = 254;
+
+/// A teleport offer's text as it leaves: within [`LURE_MESSAGE_BYTES`], cut
+/// at a character boundary (the Legacy Viewer cuts the bytes wherever they
+/// fall), so that what leaves is what the Chat Service keeps and what its
+/// capture holds (#4891): an invitation of multibyte characters with our
+/// SLURL overruns it well within the window's 178 characters.
+fn lure_message(mut message: String) -> String {
+    if message.len() > LURE_MESSAGE_BYTES {
+        let mut end = LURE_MESSAGE_BYTES;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+    }
+    message
+}
+
 /// Whether a nearby line makes its speaker the last one heard: a resident
 /// other than us or an object, outside do not disturb (process_chat_from_simulator
 /// calls LLAgent::heardChat for an audible line of anyone not muted, unless
@@ -780,6 +803,11 @@ pub struct World {
     omnifilter_urls: Vec<String>,
     pub anti_spam: anti_spam::Registry,
     pub teleporting: bool,
+    /// Teleports ended by their arrival (LLViewerParcelMgr's teleport
+    /// finished callback), counted for what follows them: the world map
+    /// centres on the agent (LLFloaterWorldMap::onTeleportFinished). A
+    /// teleport begun and ended in the same frame still counts.
+    pub teleports_finished: u64,
     /// A teleport began or moved on since the app last asked
     /// (`teleport_moved`, `take_teleport_began`).
     teleport_began: bool,
@@ -1104,6 +1132,10 @@ pub struct World {
     /// An object with an empty name speaks as "(no name)" (FSMarkObjects,
     /// from the settings; `object_speaker_name`).
     pub mark_unnamed_objects: bool,
+    /// Preferences › Chat's "Show usernames in chat" turned off
+    /// (`AURORA_CHAT_USERNAMES` for a launch), from the settings: the names
+    /// chat paints outside the message headers go through `chat_name`.
+    pub chat_hide_usernames: bool,
     /// Objects' "returned to your inventory" messages dropped
     /// (FSDisableReturnObjectNotification, from the settings).
     pub hide_object_returns: bool,
@@ -1321,6 +1353,7 @@ impl World {
             demo_outfit_region: false,
             avatar_lib,
             teleporting: false,
+            teleports_finished: 0,
             teleport_began: false,
             tp_show_progress: false,
             tp_progress: 0.0,
@@ -1459,6 +1492,7 @@ impl World {
             fly_after_teleport: false,
             show_back_slurl: true,
             mark_unnamed_objects: false,
+            chat_hide_usernames: false,
             hide_object_returns: false,
             render_exceptions: Default::default(),
             tp_back_slurl: None,
@@ -3260,7 +3294,7 @@ impl World {
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id {
             return if self.hover_height_available() {
-                self.hover_height.effective()
+                self.hover_height.drawn()
             } else {
                 0.0
             };
@@ -3887,6 +3921,7 @@ impl World {
                 // (LLViewerParcelMgr's teleport finished callback)
                 if self.teleporting {
                     self.teleport_access_ended(true);
+                    self.teleports_finished += 1;
                 }
                 if self.teleporting || !self.arrived_once {
                     let at = std::time::SystemTime::now()
@@ -5328,15 +5363,38 @@ impl World {
                 self.inventory.apply_snapshots(c, true);
                 None
             }
-            NetEvent::InventoryTreeFetched { request, result } => {
+            NetEvent::InventoryTreeFetched {
+                request,
+                mut result,
+                read_scope,
+            } => {
+                use aurora_net::inventory::ais::FetchFailure;
+                if let Err(error) = &mut result
+                    && error.kind == FetchFailure::TooBig
+                    && read_scope.is_some_and(|scope| scope.strong_count() == 0)
+                {
+                    error.kind = FetchFailure::SupersededCapability;
+                }
                 if self.inventory_background.on_reply(&mut self.inventory, request, result) {
                     self.announce_inventory_limit();
                 }
                 None
             }
-            NetEvent::InventoryFetchFailed { folders, too_big, status } => {
+            NetEvent::InventoryFetchFailed {
+                folders,
+                too_big,
+                status,
+                read_scope,
+            } => {
                 self.inventory.failed(&folders);
-                if too_big {
+                if too_big && read_scope.is_some_and(|scope| scope.strong_count() == 0) {
+                    // The old capability's 403 tells us nothing about the size
+                    // of this folder. Read it with the agent's current capability.
+                    log::debug!(target: "inventory_region_handoff", "inventory folder refusal from a superseded capability: {} folders", folders.len());
+                    for id in folders {
+                        self.inventory.retry(id);
+                    }
+                } else if too_big {
                     // A folder the server refuses even alone: record it and
                     // stop asking for it (search and refresh skip it too).
                     self.inventory_background.note_too_big(&mut self.inventory, &folders, status);
@@ -5580,15 +5638,24 @@ impl World {
         }
     }
 
+    /// An object and everything under it. A walk with a stack, bounded by
+    /// the store's size: the store refuses parent loops
+    /// (`ObjectStore::break_parent_loop`), and this never recurses on data a
+    /// simulator sent.
     fn mark_tree_material_dirty(&mut self, idx: usize) {
-        let Some(o) = self.objects.get_mut(idx) else {
-            return;
-        };
-        o.material_dirty = true;
-        let key = o.key;
-        let kids: Vec<usize> = self.objects.children_of(&key).to_vec();
-        for k in kids {
-            self.mark_tree_material_dirty(k);
+        let mut stack = vec![idx];
+        let mut budget = self.objects.len();
+        while let Some(i) = stack.pop() {
+            let Some(o) = self.objects.get_mut(i) else {
+                continue;
+            };
+            o.material_dirty = true;
+            let key = o.key;
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
+            stack.extend_from_slice(self.objects.children_of(&key));
         }
     }
 
@@ -5732,7 +5799,7 @@ impl World {
         // (LLUrlRegistry::containsAgentMention)
         if matches!(kind, ChatKind::Local(_)) && crate::ui::chat::mentions(&c.message, &self.agent_id) {
             let notice = attention::Notice {
-                title: from.clone(),
+                title: self.chat_name(&c.source_id, &from).into_owned(),
                 body: c.message.clone(),
                 open: attention::Open::NearbyChat,
             };
@@ -5847,9 +5914,12 @@ impl World {
             return;
         }
         // processNewMessage: every dialog, before it is handled
+        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
         if !self.omnifilter_im(&mut im) {
             return;
         }
+        // an offer's service copy keeps the body a rule replaced (#4891)
+        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -7030,6 +7100,21 @@ impl World {
             .or_else(|| self.social.names.get(id).cloned())
     }
 
+    /// A resident's complete name `from` as chat shows it: the display name
+    /// alone while Preferences › Chat hides usernames
+    /// (`AvatarNames::without_username`), in the lines and cards over the
+    /// world, the cards of a conversation and the alerts of its lines.
+    pub fn chat_name<'a>(&self, id: &Uuid, from: &'a str) -> std::borrow::Cow<'a, str> {
+        match self
+            .chat_hide_usernames
+            .then(|| self.social.avatar_names.without_username(id, from))
+            .flatten()
+        {
+            Some(name) => std::borrow::Cow::Owned(name),
+            None => std::borrow::Cow::Borrowed(from),
+        }
+    }
+
     pub fn region_name(&self) -> String {
         self.main().map(|r| r.name.clone()).unwrap_or_default()
     }
@@ -7170,10 +7255,21 @@ impl World {
     /// invitee, and the TeleportOfferSent notice of each.
     pub fn offer_teleport(&mut self, to: Vec<Uuid>, message: &str) -> aurora_net::NetCommand {
         let message = format!("{message}\r\n{}", crate::slurl::make(&self.region_name(), self.agent.position));
-        for id in &to {
-            self.teleport_offer_sent(*id);
+        let message = lure_message(message);
+        let offer = aurora_net::NetCommand::OfferTeleport { to, message };
+        // the body the service keeps, as it leaves (`App::send` lets RLVa
+        // hide it): the copy of each invitee pairs with their notice (#4891)
+        let mut sent = offer.clone();
+        self.rlva_filter_lure(&mut sent);
+        let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
+            return offer;
+        };
+        for id in to {
+            let context = self.direct_outgoing_context(id);
+            self.teleport_offer_sent(id);
+            self.direct_offer_sent(id, context, &body);
         }
-        aurora_net::NetCommand::OfferTeleport { to, message }
+        offer
     }
 
     /// A teleport offer went out (send_lures, llviewermessage.cpp): the
@@ -7466,10 +7562,17 @@ impl World {
         let now = Instant::now();
         let mut seated = Vec::new();
         let mut stack = vec![root];
+        // (bounded by the store's size: it refuses parent loops,
+        // `ObjectStore::break_parent_loop`, and this must end whatever came)
+        let mut budget = self.objects.len();
         while let Some(i) = stack.pop() {
             let Some(o) = self.objects.get(i) else {
                 continue;
             };
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
             for &k in self.objects.children_of(&o.key) {
                 if self.objects.get(k).is_some_and(|c| c.is_avatar()) {
                     seated.push(k);
@@ -8127,6 +8230,7 @@ mod motion_tests {
         }
         // a local teleport and its arrival handled before the next frame
         world.teleporting = false;
+        let finished = world.teleports_finished;
         world.apply(NetEvent::TeleportLocal { flying: false });
         world.apply(NetEvent::AgentMovementComplete {
             handle,
@@ -8135,6 +8239,14 @@ mod motion_tests {
         });
         assert!(!world.teleporting, "arrived");
         assert!(world.take_teleport_began(), "start and arrival in one frame");
+        assert_eq!(world.teleports_finished, finished + 1, "the arrival ends one teleport");
+        // an arrival with no teleport (a border crossing) ends none
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: me.position + Vec3::new(12.0, 6.0, 0.0),
+            look_at: Vec3::X,
+        });
+        assert_eq!(world.teleports_finished, finished + 1, "no teleport, nothing finished");
     }
 
     /// Frozen through a teleport, the new region's report of our avatar
@@ -11292,6 +11404,7 @@ mod motion_tests {
             folders: vec![cof],
             too_big: false,
             status: None,
+            read_scope: None,
         });
         assert_eq!(world.inventory.queue, vec![(cof, false)]);
         world.inventory.queue.clear();
@@ -11300,6 +11413,7 @@ mod motion_tests {
             folders: vec![cof],
             too_big: false,
             status: None,
+            read_scope: None,
         });
         assert!(world.inventory.queue.is_empty());
         assert_eq!(world.inventory.folders[&cof].state, FetchState::Failed);
@@ -11313,6 +11427,48 @@ mod motion_tests {
         world.apply(NetEvent::Capabilities { handle: there, caps });
         assert_eq!(world.inventory.queue, vec![(cof, false)]);
         assert_eq!(world.inventory.folders[&cof].state, FetchState::Fetching);
+    }
+
+    #[test]
+    fn late_crossing_403_is_retried_but_a_current_403_stops_folder_reads() {
+        use inventory::{FetchState, Folder};
+        let (mut world, here) = teleport_fixture();
+        let folder = Uuid::from_u128(46);
+        world.inventory.folders.insert(
+            folder,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Unknown,
+                library: false,
+            },
+        );
+        world.inventory.request(folder);
+        world.inventory.queue.clear();
+        let old = std::sync::Arc::new(());
+        let old_ref = std::sync::Arc::downgrade(&old);
+        world.apply(NetEvent::MainRegionChanged { handle: west_of(here) });
+        drop(old);
+        let refusal = |scope| NetEvent::InventoryFetchFailed {
+            folders: vec![folder],
+            too_big: true,
+            status: Some(403),
+            read_scope: Some(scope),
+        };
+        world.apply(refusal(old_ref));
+        assert!(!world.inventory.too_big.contains(&folder));
+        assert_eq!(world.inventory.queue, [(folder, false)]);
+        world.inventory.queue.clear();
+
+        let current = std::sync::Arc::new(());
+        world.apply(refusal(std::sync::Arc::downgrade(&current)));
+        assert!(world.inventory.too_big.contains(&folder));
+        world.inventory.retry_failed();
+        assert!(world.inventory.queue.is_empty());
     }
 
     #[test]

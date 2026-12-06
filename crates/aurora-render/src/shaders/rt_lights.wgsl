@@ -14,14 +14,15 @@
 // Ray-traced shadows of the local point lights (rt_shadows.rs `Lights`):
 //
 // `cs_lights`, a pixel of the depth prepass at a time: the light it traces,
-// by resampled importance sampling (Talbot 2005) over the point lights that
-// reach it, each weighed by the diffuse light it would give unshadowed
-// (every light once when no more than `candidates` reach it), then with
-// ReSTIR (Bitterli et al. 2020) merged with the pixel's choice last frame;
-// then one shadow ray toward it. A light has a size (`light_size`): the ray
+// drawn among the point lights that reach it in exact proportion to the
+// diffuse light each would give unshadowed, by a sequence that visits them
+// evenly from frame to frame and from a pixel to its neighbours (`turn`),
+// not at random nor carried over from last frame, so the frames a pixel's
+// history averages cover its lights instead of repeating a choice; then
+// one shadow ray toward it. A light has a size (`light_size`): the ray
 // goes to a point of the disc it shows the pixel, another each frame, so
 // its shadow has a penumbra, narrow at the foot of what casts it and wider
-// away from it. The choice and what the ray found are written to `mid`.
+// away from it. The light drawn and what the ray found are written to `mid`.
 // `cs_lights_reuse`: the share of the local light that arrives, from the
 // pixel's own sample and `neighbours` around it on the same surface, as
 // Tokuyoshi's visibility reuse (AMD, "Efficient Visibility Reuse for
@@ -42,7 +43,6 @@
 // whose light stays the Legacy Viewer's where nothing is in the way. The
 // share is what the denoiser measures the noise by (rt_denoise.wgsl): its
 // guide keeps the second moment beside.
-// The samples merged become the choice the next frame starts from.
 // The history follows its lights: a light that moves takes the frames over
 // which it goes a quarter of its diameter (`light_fresh`), so the shadows
 // it carries across a floor do not trail behind it, and where a lamp came,
@@ -109,8 +109,7 @@ struct Params {
     // width, height, 1 / width, 1 / height
     screen: vec4<f32>,
     // x: the lights, y: 1 when the avatars' top level is traced, z: the
-    // frame's number, w: 1 when last frame's history is valid, 3 when its
-    // choices are of the same lights too.
+    // frame's number, w: 1 when last frame's history is valid.
     mode: vec4<f32>,
     // Where a lamp changed lately (rt_light_changes.rs): xyz a ball's
     // centre, w its radius.
@@ -127,9 +126,8 @@ struct Params {
     columns: array<vec4<u32>, 16>,
     rows: array<vec4<u32>, 16>,
     slices: array<vec4<u32>, 16>,
-    // x: the lamps' softness, Preferences' (`light_size`: 0 sharp); y, z:
-    // the ray tracing quality's candidates and neighbours (`candidates`,
-    // `neighbours`).
+    // x: the lamps' softness, Preferences' (`light_size`: 0 sharp); y:
+    // unused; z: the ray tracing quality's neighbours (`neighbours`).
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -137,22 +135,12 @@ struct Params {
     history: vec4<f32>, // y: sun disc radius, z: ray reach
 };
 
-// Candidates a pixel draws among the lights reaching it, at most, and
-// those the ray tracing quality asks for (rt_shadows.rs `LampQuality`):
-// fewer weigh fewer lights, and leave the choice noisier.
-const CANDIDATES: u32 = 8u;
-
-fn candidates() -> u32 {
-    return clamp(u32(params.tuning.y), 1u, CANDIDATES);
-}
-// The most a choice kept from last frame counts for, against this frame's.
-const CONFIDENCE_MAX: f32 = 20.0;
 // Frames the share's history averages at most; on a surface that moved on
 // its own, whose shadows sweep over it, fewer.
 const HISTORY: f32 = 12.0;
 const HISTORY_MOVING: f32 = 4.0;
 // The least cosine between a pixel's normal and its history's
-// (`history_pixel`): a curve's turn over a frame of motion stays above it,
+// (`history_taps`): a curve's turn over a frame of motion stays above it,
 // the other wall of a corner does not.
 const HISTORY_FACING: f32 = 0.7;
 const MAX_LIGHTS: u32 = 64u;
@@ -175,8 +163,7 @@ const SUN_RANGE: i32 = 2;
 // least, and no wider than a large lamp however large the prim.
 const LIGHT_SIZE_MIN: f32 = 0.04;
 const LIGHT_SIZE_MAX: f32 = 0.3;
-// `mid`'s first word: the light's index, these, then the confidence in its
-// high half (in 256ths).
+// `mid`'s first word: the light's index, then these.
 const MID_SEEN: u32 = 0x100u;
 const MID_DRAWN: u32 = 0x200u;
 
@@ -185,9 +172,6 @@ const MID_DRAWN: u32 = 0x200u;
 // the frame's point lights (rt_light.wgsl `Light`)
 @group(0) @binding(2) var<storage, read> lights: array<Light>;
 
-// A choice: the light's index, its weight, its confidence (ReSTIR's M).
-@group(0) @binding(3) var prev_choice: texture_2d<f32>;
-@group(0) @binding(4) var out_choice: texture_storage_2d<rgba16float, write>;
 // (cs_lights alone traces: a pass pays for the ray queries its shader
 // holds whether it runs them or not, and cs_lights_reuse would only on a
 // frame with no history)
@@ -205,7 +189,7 @@ const MID_DRAWN: u32 = 0x200u;
 @group(0) @binding(12) var motion_tex: texture_2d<f32>;
 // A pixel's sample, from cs_lights to cs_lights_reuse: x the light's index
 // with `MID_SEEN` when its ray found it and `MID_DRAWN` when there is one,
-// and its confidence, y its weight, z the width of the penumbra where its
+// y its weight, z the width of the penumbra where its
 // ray was stopped (m; y and it f32 bits), where it was not what the glass
 // left of its light (pack4x8unorm, `lamp_trace`), or on a frame with no
 // history what its rays found (`pack_reset`), w the normal
@@ -253,7 +237,7 @@ fn light_aim(i: u32) -> vec3<f32> {
 }
 
 // The diffuse light light `i` gives `world` facing `n`, unshadowed (its
-// luminance): what a choice is weighed by. A projector's within its
+// luminance): what a light is drawn by. A projector's within its
 // frustum only, from its apex, without its texture (common.wgsl
 // `projector_at`: the reach from the light's centre, the direction from
 // the apex).
@@ -375,18 +359,6 @@ fn next_light(among: ptr<function, vec2<u32>>) -> u32 {
 fn with_light(among: vec2<u32>, i: u32) -> vec2<u32> {
     let bit = 1u << (i & 31u);
     return among | select(vec2<u32>(bit, 0u), vec2<u32>(0u, bit), i >= 32u);
-}
-
-// The light of `among` after `nth` others, which has more than `nth`.
-fn nth_light(among: vec2<u32>, nth: u32) -> u32 {
-    let low = countOneBits(among.x);
-    let high = nth >= low;
-    var word = select(among.x, among.y, high);
-    let skip = select(nth, nth - low, high);
-    for (var k = 0u; k < skip; k++) {
-        word &= word - 1u;
-    }
-    return select(0u, 32u, high) + firstTrailingBit(word);
 }
 
 // The light ray `r` of a frame with no history goes to: the lights reaching
@@ -621,23 +593,94 @@ fn unpack_normal(e: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
-// Last frame's pixel of the same surface, or -1: as far from last frame's
-// eye as this point was, and turned the same way as `n`. On distance
-// alone, the pixel by a room's corner took the other wall's history, which
-// is as far: its light slid along the corner as the view moved (2026-11-22,
-// grid report), and the anti-aliasing's history spread it further.
-fn history_pixel(pixel: vec2<i32>, world: vec3<f32>, dist: f32, n: vec3<f32>) -> vec3<i32> {
+// Last frame's pixels of the same surface about where `pixel`'s stood
+// (rt_history.wgsl `back_of`), and what each counts for in its history.
+struct Taps {
+    // the first of the four pixels about that place: the others are one
+    // to its right, one below it, and both
+    at: vec2<i32>,
+    // what each counts for, 1 in all; 0 for all where the surface has no
+    // history
+    weight: vec4<f32>,
+    // the surface moved on its own
+    moving: bool,
+    // the share's second moment there (`prev_guide.w`)
+    moment: f32,
+};
+
+// The four pixels about the place the surface had on last frame's screen,
+// by their nearness to it (bilinear), of those that were the same surface:
+// as far from last frame's eye as this point was, and turned the same way
+// as `n`. On distance alone, the pixel by a room's corner took the other
+// wall's history, which is as far: its light slid along the corner as the
+// view moved (2026-11-22, grid report), and the anti-aliasing's history
+// spread it further.
+//
+// The history was read at the nearest pixel alone. A view that turns moves
+// a surface by a part of a pixel each frame, which the nearest pixel drops:
+// the same part at each frame of a steady turn, so the history fell behind
+// by that much a frame, up to the two or three pixels at which this frame's
+// rays take it back (`SUN_RANGE`), and by another amount a few pixels
+// further on, where the part rounds the other way. The edge of a shadow
+// waved and stood in steps for as long as the view moved, and was straight
+// again once it stopped (2026-12-02, grid report: the shadows of a pillar
+// and of spheres over a floor, panning in mouselook; the shadow maps do not
+// do it). Between the four pixels the history stays on its surface, to a
+// little softening while the view moves. While it is still the place is the
+// pixel's own centre (rt_shadows.rs `history_projection`), and the history
+// is its own, to the bit.
+fn history_taps(pixel: vec2<i32>, world: vec3<f32>, dist: f32, n: vec3<f32>) -> Taps {
+    var t = Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
     let came = back_of(pixel, world, dist);
-    if (params.mode.w > 0.5 && came.at.x >= 0.0) {
-        let b = clamp(vec2<i32>(came.at), vec2<i32>(0), vec2<i32>(params.screen.xy) - vec2<i32>(1));
-        let guide = textureLoad(prev_guide, b, 0);
-        let was = guide.z;
-        if (was > 0.0 && abs(was - came.expected) < came.tolerance
-            && dot(unpack_normal(guide.xy), n) > HISTORY_FACING) {
-            return vec3<i32>(b, select(0, 1, came.moving));
+    if (params.mode.w < 0.5 || came.at.x < 0.0) {
+        return t;
+    }
+    let p = came.at - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    var weight = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var total = 0.0;
+    var moment = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let q = base + o;
+        if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
+            continue;
+        }
+        let guide = textureLoad(prev_guide, q, 0);
+        if (guide.z <= 0.0 || abs(guide.z - came.expected) >= came.tolerance
+            || dot(unpack_normal(guide.xy), n) <= HISTORY_FACING) {
+            continue;
+        }
+        let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        weight[k] = w;
+        moment += guide.w * w;
+        total += w;
+    }
+    if (total < 1e-3) {
+        return t;
+    }
+    t.at = base;
+    t.weight = vec4<f32>(weight[0], weight[1], weight[2], weight[3]) / total;
+    t.moving = came.moving;
+    t.moment = moment / total;
+    return t;
+}
+
+fn has_history(t: Taps) -> bool {
+    return t.weight.x + t.weight.y + t.weight.z + t.weight.w > 0.0;
+}
+
+// Last frame's `history` where the surface stood: its four pixels by their
+// weights (`history_taps`).
+fn history_at(history: texture_2d<f32>, t: Taps) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        if (t.weight[k] > 0.0) {
+            sum += textureLoad(history, t.at + vec2<i32>(k & 1, k >> 1u), 0) * t.weight[k];
         }
     }
-    return vec3<i32>(-1);
+    return sum;
 }
 
 @group(0) @binding(27) var layer_surface: texture_2d<f32>;
@@ -748,7 +791,6 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     let flat = normal_at(pixel, depth);
     let n = smooth_normal(pixel, flat);
     let dist = distance(world, params.camera.xyz);
-    var seed = pcg(id.x + pcg(id.y + pcg(u32(params.mode.z))));
 
     // the lights reaching the pixel, and their unshadowed light in all
     var count = 0u;
@@ -765,63 +807,28 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    // this frame's light. A few lights: drawn in exact proportion to their
-    // light, by a sequence that visits them evenly from frame to frame and
-    // from a pixel to its neighbours (`turn`), so the share converges as a
-    // stratified estimate and the neighbours a pixel reuses bring other
-    // lights than its own. Many:
-    // candidates drawn evenly among them (Solari's `initial_and_temporal`).
+    // this frame's light, drawn in exact proportion to its light here by a
+    // sequence that visits the lights evenly from frame to frame and from a
+    // pixel to its neighbours (`turn`), however many reach it: the share
+    // converges as a stratified estimate, and the neighbours a pixel reuses
+    // bring other lights than its own. (Candidates drawn at random among
+    // them, merged with the pixel's light last frame as ReSTIR's temporal
+    // reuse, gave samples that hang together from frame to frame, which the
+    // history cannot average out: blotches a hand wide crawled over a still,
+    // mostly shadowed floor under many lamps.)
     var chosen = 0u;
     var chosen_target = 0.0;
-    var sum = 0.0;
-    var confidence = 0.0;
-    let draws = candidates();
-    let few = count <= draws;
     if (count > 0u) {
-        if (few) {
-            let at = turn(id.xy, u32(params.mode.z)) * total;
-            var reached = 0.0;
-            var walk = reaching;
-            for (var i = next_light(&walk); i < MAX_LIGHTS; i = next_light(&walk)) {
-                let p = light_target(i, world, n);
-                reached += p;
-                chosen = i;
-                chosen_target = p;
-                if (at < reached) {
-                    break;
-                }
-            }
-            sum = total;
-        } else {
-            for (var k = 0u; k < draws; k++) {
-                let entry = min(u32(rand(&seed) * f32(count)), count - 1u);
-                let i = nth_light(reaching, entry);
-                let p = light_target(i, world, n);
-                let weight = p * f32(count) / f32(draws);
-                sum += weight;
-                if (rand(&seed) * sum < weight) {
-                    chosen = i;
-                    chosen_target = p;
-                }
-            }
-        }
-        confidence = 1.0;
-    }
-    // last frame's choice, of the same lights (ReSTIR's temporal reuse),
-    // where the lights are too many to draw among them all
-    let back = history_pixel(pixel, world, dist, n);
-    if (!few && params.mode.w > 2.5 && back.x >= 0) {
-        let prev = textureLoad(prev_choice, back.xy, 0);
-        let row = u32(prev.x);
-        if (prev.z > 0.0 && row < listed) {
-            let conf = min(prev.z, CONFIDENCE_MAX);
-            let p = light_target(row, world, n);
-            let weight = p * prev.y * conf;
-            sum += weight;
-            confidence += conf;
-            if (weight > 0.0 && rand(&seed) * sum < weight) {
-                chosen = row;
-                chosen_target = p;
+        let at = turn(id.xy, u32(params.mode.z)) * total;
+        var reached = 0.0;
+        var walk = reaching;
+        for (var i = next_light(&walk); i < MAX_LIGHTS; i = next_light(&walk)) {
+            let p = light_target(i, world, n);
+            reached += p;
+            chosen = i;
+            chosen_target = p;
+            if (at < reached) {
+                break;
             }
         }
     }
@@ -829,9 +836,11 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     var w = 0.0;
     // the penumbra's width, or on a frame with no history `pack_reset`
     var found = 0u;
-    if (chosen_target > 0.0 && confidence > 0.0) {
-        w = sum / (confidence * chosen_target);
-        word = chosen | MID_DRAWN | (u32(min(confidence, 255.0) * 256.0) << 16u);
+    if (chosen_target > 0.0) {
+        // the sample's weight (ReSTIR's W), the light here in all over the
+        // drawn light's
+        w = total / chosen_target;
+        word = chosen | MID_DRAWN;
         let origin = ray_origin(world, flat, dist);
         let at = disc_point(id.xy, u32(params.mode.z));
         // with no history (a new size, a photo's first round), `RESET_RAYS` at once, to
@@ -893,7 +902,6 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     let depth = textureLoad(depth_tex, pixel, 0);
     let tinted = params.prev_camera.w > 0.5;
     if (depth <= 0.0) {
-        textureStore(out_choice, pixel, vec4<f32>(0.0));
         textureStore(out_share, pixel, vec4<f32>(1.0, 1.0, 0.0, 0.0));
         textureStore(out_guide, pixel, vec4<f32>(0.0));
         textureStore(out_glass_history, pixel, vec4<f32>(1.0, 1.0, 1.0, 0.0));
@@ -933,24 +941,21 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     // with no light reaching it, nothing to shadow
     var sample = 1.0;
     var tint = vec3<f32>(1.0);
-    var choice = vec4<f32>(0.0);
     if (total > 0.0 && params.mode.w < 0.5) {
         // a frame with no history: cs_lights traced its share at once
         if ((own.x & MID_DRAWN) != 0u) {
             let found = unpack_reset(own.z);
             sample = found.w;
             tint = found.xyz;
-            choice = vec4<f32>(f32(own.x & 0xFFu), bitcast<f32>(own.y), f32(own.x >> 16u) / 256.0, 0.0);
         }
     } else if (total > 0.0) {
         // the pixel's sample and its neighbours' on the same surface: their
-        // light, its weight here (ReSTIR's p̂ · W · M) and its visibility
+        // light, its weight here (ReSTIR's p̂ · W) and its visibility
         var light: array<u32, 5>;
         var weight: array<f32, 5>;
         // what arrived of its light's red, green and blue (0 stopped, 1
         // through no glass)
         var seen: array<vec3<f32>, 5>;
-        var confidence: array<f32, 5>;
         // how far the sample's pixel is (pixels), and the widest penumbra
         // their rays found (m)
         var away: array<f32, 5>;
@@ -987,36 +992,17 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             let row = m.x & 0xFFu;
-            let conf = f32(m.x >> 16u) / 256.0;
             light[samples] = row;
             // no sample stands for more than all the light here (one drawn
             // where its light hardly reaches would, where it reaches well)
-            weight[samples] = min(light_target(row, world, n) * bitcast<f32>(m.y), total) * conf;
+            weight[samples] = min(light_target(row, world, n) * bitcast<f32>(m.y), total);
             let arrived = (m.x & MID_SEEN) != 0u;
             seen[samples] = select(vec3<f32>(0.0), unpack4x8unorm(m.z).xyz, arrived);
             away[samples] = far;
             penumbra = max(penumbra, select(bitcast<f32>(m.z), 0.0, arrived));
-            confidence[samples] = conf;
             samples += 1u;
         }
 
-        // the choice the next frame starts from (ReSTIR's spatial reuse)
-        var sum = 0.0;
-        var m_sum = 0.0;
-        var kept = 0u;
-        var kept_target = 0.0;
-        for (var k = 0u; k < samples; k++) {
-            let wk = weight[k];
-            sum += wk;
-            m_sum += confidence[k];
-            if (wk > 0.0 && rand(&seed) * sum < wk) {
-                kept = light[k];
-                kept_target = light_target(kept, world, n);
-            }
-        }
-        if (kept_target > 0.0 && m_sum > 0.0) {
-            choice = vec4<f32>(f32(kept), min(sum / (m_sum * kept_target), 6e4), m_sum, 0.0);
-        }
         // the share: the visibilities weighed by their light here. A
         // neighbour's of the light the pixel traced is another point of
         // the same penumbra within half its width; further, across a
@@ -1049,7 +1035,6 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             tint = select(vec3<f32>(sample), arrived_by / max(reached_by, vec3<f32>(1e-30)), has);
         }
     }
-    textureStore(out_choice, pixel, choice);
 
     var share = sample;
     var moment = sample * sample;
@@ -1062,10 +1047,10 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var sun_frames = 1.0;
     // and the colour the glass gives it, the same way (`glass_history`)
     var glass = vec4<f32>(textureLoad(sun_glass_now, pixel, 0).rgb, sun_now);
-    let back = history_pixel(pixel, world, dist, n);
-    if (back.x >= 0) {
-        let h = textureLoad(prev_share, back.xy, 0);
-        let longest = select(HISTORY, HISTORY_MOVING, back.z > 0);
+    let back = history_taps(pixel, world, dist, n);
+    if (has_history(back)) {
+        let h = history_at(prev_share, back);
+        let longest = select(HISTORY, HISTORY_MOVING, back.moving);
         var kept = longest;
         if (total > 0.0) {
             kept = min(kept, total / fresh);
@@ -1080,7 +1065,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         var was_share = h.r;
         var was_tint = vec3<f32>(0.0);
         if (tinted) {
-            was_tint = textureLoad(prev_tint, back.xy, 0).rgb;
+            was_tint = history_at(prev_tint, back).rgb;
         }
         if (total > 0.0 && abs(was_share - sample) > 0.002) {
             // a history this frame's rays disagree with, as the sun's below:
@@ -1099,7 +1084,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         share = mix(was_share, sample, 1.0 / frames);
-        moment = mix(textureLoad(prev_guide, back.xy, 0).w, moment, 1.0 / frames);
+        moment = mix(back.moment, moment, 1.0 / frames);
         if (tinted) {
             tint = mix(was_tint, tint, 1.0 / frames);
         }
@@ -1133,7 +1118,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         sun = mix(was, sun_now, 1.0 / sun_frames);
         // (the mask has 8 bits: nearer than that to lit or dark is it)
         sun = select(sun, round(sun), abs(sun - round(sun)) < 0.002);
-        glass = glass_history(pixel, size, glass_back(pixel, world, dist), glass, sun_frames);
+        glass = glass_history(pixel, size, history_at(prev_glass, back), glass, sun_frames);
     }
     textureStore(out_share, pixel, vec4<f32>(share, sun, sun_frames, frames));
     textureStore(out_glass_history, pixel, glass);
@@ -1178,41 +1163,6 @@ fn lamp_range(pixel: vec2<i32>, size: vec2<i32>) -> LampRange {
     return LampRange(lo, hi);
 }
 
-// Last frame's glass history where `pixel`'s surface stood, read between
-// the four pixels about that point (bilinear) of those that were of the
-// same surface (`history_pixel`'s test): the nearest pixel's alone, as the
-// share's, would draw a pane's coloured edge in steps where the view
-// moves. -1 where none was.
-fn glass_back(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> vec4<f32> {
-    let came = back_of(pixel, world, dist);
-    if (params.mode.w < 0.5 || came.at.x < 0.0) {
-        return vec4<f32>(-1.0);
-    }
-    let p = came.at - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(p));
-    let f = p - floor(p);
-    var sum = vec4<f32>(0.0);
-    var weight = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let o = vec2<i32>(k & 1, k >> 1u);
-        let q = base + o;
-        if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
-            continue;
-        }
-        let was = textureLoad(prev_guide, q, 0).z;
-        if (was <= 0.0 || abs(was - came.expected) >= came.tolerance) {
-            continue;
-        }
-        let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
-        sum += textureLoad(prev_glass, q, 0) * w;
-        weight += w;
-    }
-    if (weight < 1e-3) {
-        return vec4<f32>(-1.0);
-    }
-    return sum / weight;
-}
-
 // The colour the glass gives the sun at `pixel` times its light (a stopped
 // ray's is 0, rt_shadows.wgsl), and that light (a), averaged over the
 // frames as the sun's shadow is (cs_lights_reuse, `frames` its length):
@@ -1220,12 +1170,9 @@ fn glass_back(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> vec4<f32> {
 // edge is a penumbra of colour. Both are averaged alike, so that their
 // ratio is the colour of the rays that arrived (`glass_of`). A history
 // this frame's rays around the pixel disagree with (a pane carried off)
-// comes to them at once, its length down by as much. `was` is
-// `glass_back`'s, `now` this frame's ray.
+// comes to them at once, its length down by as much. `back` is last
+// frame's where the surface stood (`history_at`), `now` this frame's ray.
 fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f32>, frames_in: f32) -> vec4<f32> {
-    if (back.a < 0.0) {
-        return now;
-    }
     var was = back;
     var frames = frames_in;
     let d = abs(was - now);

@@ -575,96 +575,30 @@ fn fs_cloud_weather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
     return vec4<f32>(mix(heaps, wc1, sheet), sheet, detail, 0.0);
 }
 
-fn lattice_gradient(i: vec3<f32>) -> vec3<f32> {
-    let h = pcg3(vec3<u32>(vec3<i32>(i) + vec3<i32>(4096)));
-    return normalize(vec3<f32>(h & vec3<u32>(0xffffu)) / 32767.5 - 1.0 + vec3<f32>(1e-4));
-}
+// Aurora Weather: the northern lights, at night (aurora_map.rs). Their
+// curtains are drawn each frame into a map of the sky (aurora_map.wgsl):
+// soft folded sheets, rayed in places, brightest at a green lower edge, the
+// colours chosen toward the top (frame.aurora.w). Here only its look-up, whatever
+// sees the sky (the view, the water, the probes). Columns: azimuth from
+// north, clockwise, with one more on each side (the clamping sampler then
+// wraps); rows: elevation, `(pi / 2) * v * v`.
+const AURORA_MAP_WIDTH: f32 = 2050.0;
+@group(0) @binding(37) var aurora_map: texture_2d<f32>;
 
-fn corner(i: vec3<f32>, f: vec3<f32>, o: vec3<f32>) -> f32 {
-    return dot(lattice_gradient(i + o), f - o);
-}
-
-// Gradient noise in 0..1, quintic fade: no facets along the lattice. The
-// northern lights' folds and rays (the Milky Way, which it was written for,
-// is a texture now).
-fn gradient_noise(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let x00 = mix(corner(i, f, vec3<f32>(0.0, 0.0, 0.0)), corner(i, f, vec3<f32>(1.0, 0.0, 0.0)), u.x);
-    let x10 = mix(corner(i, f, vec3<f32>(0.0, 1.0, 0.0)), corner(i, f, vec3<f32>(1.0, 1.0, 0.0)), u.x);
-    let x01 = mix(corner(i, f, vec3<f32>(0.0, 0.0, 1.0)), corner(i, f, vec3<f32>(1.0, 0.0, 1.0)), u.x);
-    let x11 = mix(corner(i, f, vec3<f32>(0.0, 1.0, 1.0)), corner(i, f, vec3<f32>(1.0, 1.0, 1.0)), u.x);
-    let n = mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
-    return clamp(0.5 + 0.75 * n, 0.0, 1.0);
-}
-
-// Aurora Weather: the aurora (northern lights), at night. Curtains of light
-// stand in a layer high over a flat sky, from their foot (height 1) to their
-// top (3.5), along a line that folds and drifts, `dist` away toward their
-// heading so that their foot is seen at the height chosen (5° to 80° up).
-// The view is marched through the stretch of the layer where it can meet
-// the curtain (16 steps at High, fewer at a lower Weather quality,
-// jittered): each step adds the sheet it passes, thin, streaked with rays
-// that flicker; green at the foot, violet or red toward the top
-// (frame.aurora.w). Seen through more of the layer near the horizon, it
-// brightens there, as a real one does.
 fn aurora_sky(d: vec3<f32>) -> vec3<f32> {
     let a = frame.aurora;
-    if (a.x <= 0.001 || d.z <= 0.005) { return vec3<f32>(0.0); }
-    // night only: from the sun a little under the horizon
+    if (a.x <= 0.001 || d.z <= 0.0) { return vec3<f32>(0.0); }
+    // night only: from the sun a little under the horizon (aurora_map.rs
+    // `night`, which draws the map on the same terms)
     let night = 1.0 - smoothstep(-0.2, 0.0, normalize(frame.sky_sun.xyz).z);
     if (night <= 0.0) { return vec3<f32>(0.0); }
-    let t = frame.camera_pos.w;
-    let toward = vec2<f32>(sin(a.y), cos(a.y));
-    let side = vec2<f32>(toward.y, -toward.x);
-    let elev = mix(0.09, 1.4, clamp(a.z, 0.0, 1.0));
-    let dist = 1.0 / tan(elev);
-    let green = vec3<f32>(0.12, 1.0, 0.38);
-    var top = green * vec3<f32>(0.7, 0.8, 1.2);
-    if (a.w > 1.5) {
-        top = vec3<f32>(1.0, 0.12, 0.22);
-    } else if (a.w > 0.5) {
-        top = vec3<f32>(0.55, 0.2, 1.0);
-    }
-    // the view meets the curtain's line where it is `dist` (give or take
-    // its folds) toward the heading: the march spans only that stretch
-    let k = dot(d.xy, toward) / d.z;
-    if (k <= 0.02) { return vec3<f32>(0.0); }
-    let swing = 0.4 + 0.15 * dist;
-    let reach = 1.6 * swing + 0.3;
-    let h0 = max(1.0, (dist - reach) / k);
-    let h1 = min(3.5, (dist + reach) / k);
-    if (h1 <= h0) { return vec3<f32>(0.0); }
-    // 16 steps at High, 10 at Medium, 6 at Low (the Weather quality)
-    let steps = select(select(16, 10, rain_quality() == 1), 6, rain_quality() <= 0);
-    let dh = (h1 - h0) / f32(steps);
-    let jitter = fract(sin(dot(d.xy * 400.0, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    var col = vec3<f32>(0.0);
-    for (var i = 0; i < steps; i++) {
-        let h = h0 + (f32(i) + jitter) * dh;
-        let p = d.xy * (h / d.z);
-        let u = dot(p, side);
-        let v = dot(p, toward);
-        // the curtain's line: broad folds and smaller kinks, drifting
-        let fold = (gradient_noise(vec3<f32>(u * 0.3, 0.0, t * 0.015)) - 0.5) * 2.4
-            + (gradient_noise(vec3<f32>(u * 1.2, 4.0, t * 0.04)) - 0.5) * 0.7;
-        let across = v - dist - fold * swing;
-        let width = 0.06 + 0.03 * h;
-        if (abs(across) > width * 3.5) { continue; }
-        let sheet = exp(-across * across / (width * width));
-        // its rays: streaks up the curtain, flickering
-        let rays = 0.3 + 0.7 * gradient_noise(vec3<f32>(u * 7.0, 9.0, t * 0.3));
-        // a sharp foot, fading toward the top
-        let rise = smoothstep(1.0, 1.12, h) * exp(-(h - 1.0) * 0.8);
-        // so far along it, around its heading
-        let span = exp(-u * u / (dist * dist * 6.0 + 16.0));
-        col += sheet * rays * rise * span * dh * mix(green, top, smoothstep(1.4, 3.0, h));
-    }
-    // seen through more of the layer the lower the view (to a limit)
-    let path = min(1.0 / d.z, 8.0);
-    let horizon = smoothstep(0.005, 0.06, d.z);
-    return col * path * a.x * night * horizon * 1.5;
+    // (straight up has no azimuth)
+    let az = atan2(d.x, select(d.y, 1.0, all(abs(d.xy) < vec2<f32>(1e-6))));
+    let col = fract(az / (2.0 * PI)) * (AURORA_MAP_WIDTH - 2.0) + 1.0;
+    let row = sqrt(asin(min(d.z, 1.0)) / (0.5 * PI));
+    let light = textureSampleLevel(aurora_map, lin_clamp, vec2<f32>(col / AURORA_MAP_WIDTH, row), 0.0).rgb;
+    // through the haze at the horizon
+    return light * a.x * night * smoothstep(0.0, 0.03, d.z);
 }
 
 // The lightning lights the clouds where it struck: brightest toward it, at
@@ -694,7 +628,7 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
     // no water pass, so this stands in for the open sea around the terrain: the
     // sky in the mirror, by a Fresnel term. Haze here lit the sides of everything
     // outdoors; black left a band the Legacy Viewer does not have.
-    if ((frame.light_mode.z & PROBE_CAPTURE_DOME) != 0u) {
+    if ((frame_light_mode_z() & PROBE_CAPTURE_DOME) != 0u) {
         let rim_up = 0.92387953 - frame.sky_misc.x;
         let d = normalize(dir);
         if (d.z < rim_up / sqrt(0.14644661 + rim_up * rim_up)) {
@@ -1038,7 +972,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         else{color=weather_fog(color,in.world_pos);}
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
-    let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
+    let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
     return light_tiles_checked(debug_view(apply_fog(water_scene_lit(col, shade_pbr_local, in.world_pos), in.world_pos), in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
 
@@ -1064,14 +998,14 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         // pbrterrainF.glsl writes the material's ORM unchanged. Broadening its
         // roughness from normal derivatives washes out terrain relief.
         let rough = clamp(material.orm.g, 0.03, 1.0);
-        let ao = select(1.0, material.orm.r, frame.sky_ll.z > 0.5);
+        let ao = select(1.0, material.orm.r, frame_sky_ll().z > 0.5);
         // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
             let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-            color = (ll_classic_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+            color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
                 + emissive) * ll_final_scale() + local;
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
@@ -1081,7 +1015,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
-            color = shade_pbr(material.color.rgb, metal, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
@@ -1433,7 +1367,7 @@ fn water_underside(surface:vec3<f32>,level:f32,incident:vec3<f32>,normal:vec3<f3
         let direction=refract(incident,-normal,eta);
         transmitted=sky_full(direction);
         var hit=vec4<f32>(0.0);
-        if(frame.water_air.x>0.5){hit=water_exterior(surface,direction);}
+        if(frame_water_air().x>0.5){hit=water_exterior(surface,direction);}
         else {hit=water_scene_ray(surface+direction*0.025,direction,level,true);}
         transmitted=mix(transmitted,hit.rgb,hit.a);
     }
@@ -1691,7 +1625,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         sky_dir = r;
     }
     var radiance = vec3<f32>(0.0);
-    if (frame.misc.z > 0.5) {
+    if (frame_misc().z > 0.5) {
         // the planar reflection stands for the sky and the probes: neither
         // is read under it
         let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
@@ -1709,7 +1643,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = s.rgb;
             }
         }
-        if (frame.misc.y > 0.5) {
+        if (frame_misc().y > 0.5) {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
@@ -1742,7 +1676,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     let atm = ll_atmos(in.world_pos - frame.camera_pos.xyz);
     // calcAtmosphericVarsLinear: sunlit made linear only on a sky with a
     // probe ambiance, then x sky_sunlight_scale (1.5)
-    let sunlit_linear = select(srgb_to_linear(atm.sunlit), atm.sunlit, frame.sky_ll.x > 0.5) * 1.5;
+    let sunlit_linear = select(srgb_to_linear(atm.sunlit), atm.sunlit, frame_sky_ll().x > 0.5) * 1.5;
     let glint_lit = legacy_water_punctual(gn, vv, l, perceptual, spec_color) * sunlit_linear * atm.atten;
     // The sun's shadow, the costliest lookup of the surface, only where
     // something shows it: the glint, a narrow lobe that is next to nothing
@@ -2188,12 +2122,12 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 // The shelter map is drawn this frame, in the projector map past the
 // projectors' (renderer.rs `rain_shelter_map`, features.y its slot + 1).
 fn rain_shelter_on() -> bool {
-    return frame.features.y != 0u;
+    return frame_features_y() != 0u;
 }
 
 // Its slot among the projector maps.
 fn rain_shelter_slot() -> u32 {
-    return frame.features.y - 1u;
+    return frame_features_y() - 1u;
 }
 
 // Its view-projection.
@@ -3379,7 +3313,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint, a);
         color = weather_fog(color, world);
     } else {
-        color = apply_fog(shade_pbr(base, 0.0, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint, world);
+        color = apply_fog(shade_pbr(base, 0.0, 0.85, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint, world);
     }
     return vec4<f32>(color * cover, cover);
 }

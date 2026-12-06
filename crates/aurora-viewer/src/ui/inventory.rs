@@ -62,12 +62,17 @@ pub struct WearCopyGroup {
     pub failed: bool,
 }
 mod aurora;
+pub use aurora::marquee::demo_input as marquee_demo_input;
 mod bulk_permissions;
 pub(crate) mod category;
 pub use bulk_permissions::demo_menu as bulk_permissions_demo;
 mod clipboard;
 pub use clipboard::demo_events as clipboard_demo_events;
 pub(crate) use clipboard::return_focus_to;
+pub(crate) use clipboard::{
+    copy_allowed as clipboard_copy_allowed, holds_marker as clipboard_holds_marker, offer as clipboard_offer, paste as clipboard_paste,
+    paste_allowed as clipboard_paste_allowed,
+};
 mod context;
 mod context_catalog;
 pub(crate) mod context_customize;
@@ -79,6 +84,7 @@ mod delete;
 pub use delete::DeleteRequest;
 pub(crate) use delete::DeleteSelection;
 pub(crate) use delete::request_from_window as delete_from_window;
+pub(crate) use delete::{allowed as delete_allowed, confirm_or_run_from_places as delete_confirm_or_run_from_places};
 pub(crate) mod menu_layout;
 pub use delete::demo_events as delete_demo_events;
 mod dialogs;
@@ -398,41 +404,18 @@ pub struct Facts {
 }
 
 impl Facts {
-    pub fn from_world(world: &World, appearance_busy: bool) -> Self {
-        let worn_labels = super::appearance::items::worn_labels(world);
-        let worn = worn_labels.keys().copied().collect();
-        let mut points: Vec<_> = world
-            .avatar_lib
-            .attach_points
-            .iter()
-            .map(|(id, ap)| {
-                let name = world
-                    .avatar_lib
-                    .attach_names
-                    .get(id)
-                    .map(String::as_str)
-                    .unwrap_or(aurora_i18n::tr!("ui-inventory-attachment"));
-                (*id, ap.hud, super::appearance::items::point_name(name).to_owned())
-            })
-            .collect();
-        points.sort_by_cached_key(|(_, _, name)| crate::natural_order::key(name));
-        let worn_at = world
-            .worn_attachment_points()
-            .into_iter()
-            .filter_map(|(id, point)| {
-                let name = world.avatar_lib.attach_names.get(&point)?;
-                Some((id, super::appearance::items::point_name(name).to_owned()))
-            })
-            .collect();
+    /// The shared permission snapshot for menus and execution. Presentation
+    /// data is filled only by `from_world`; new permission fields belong here.
+    pub(crate) fn permissions_only(world: &World, appearance_busy: bool) -> Self {
         Self {
             agent: world.agent_id,
             god: world.god_level > 0,
             god_level: world.god_level,
-            worn,
+            worn: super::appearance::items::worn_items(world),
             active_gestures: world.active_gestures.clone(),
-            worn_labels,
-            worn_at,
-            points,
+            worn_labels: Default::default(),
+            worn_at: Default::default(),
+            points: Default::default(),
             appearance_busy,
             touchable: world.touchable_attachment_items(),
             names: Default::default(),
@@ -468,6 +451,40 @@ impl Facts {
             // (LLLandmarksPanel::isActionEnabled: @tplm only)
             landmark_blocked: !world.rlva_landmark_button_enabled(),
             opensim: world.home_grid.is_some(),
+        }
+    }
+
+    pub fn from_world(world: &World, appearance_busy: bool) -> Self {
+        let base = Self::permissions_only(world, appearance_busy);
+        let worn_labels = super::appearance::items::worn_labels_for(world, &base.worn);
+        let mut points: Vec<_> = world
+            .avatar_lib
+            .attach_points
+            .iter()
+            .map(|(id, ap)| {
+                let name = world
+                    .avatar_lib
+                    .attach_names
+                    .get(id)
+                    .map(String::as_str)
+                    .unwrap_or(aurora_i18n::tr!("ui-inventory-attachment"));
+                (*id, ap.hud, super::appearance::items::point_name(name).to_owned())
+            })
+            .collect();
+        points.sort_by_cached_key(|(_, _, name)| crate::natural_order::key(name));
+        let worn_at = world
+            .worn_attachment_points()
+            .into_iter()
+            .filter_map(|(id, point)| {
+                let name = world.avatar_lib.attach_names.get(&point)?;
+                Some((id, super::appearance::items::point_name(name).to_owned()))
+            })
+            .collect();
+        Self {
+            worn_labels,
+            worn_at,
+            points,
+            ..base
         }
     }
 
@@ -509,7 +526,11 @@ pub enum EditDialog {
     Discard(Uuid),
     /// Items to give, then one or more residents (LLAvatarActions::shareWithAvatars).
     Share(Vec<Uuid>, Vec<Uuid>),
-    Delete(Vec<Uuid>, bool),
+    Delete {
+        ids: Vec<Uuid>,
+        purge: bool,
+        from_places: bool,
+    },
     /// Delete of a selection holding worn clothing or attachments: take them
     /// off first, then move the selection to the Trash.
     DetachDelete(Vec<Uuid>),
@@ -708,6 +729,7 @@ pub fn resize_for_dual(ctx: &egui::Context, dual: bool) {
 }
 
 const DUAL_SIZE: Vec2 = Vec2::new(900.0, 600.0);
+const DUAL_COMPACT_WIDTH: f32 = 520.0;
 
 /// A window made from a tab: an explorer at the medium width.
 const TORN_SIZE: Vec2 = Vec2::new(820.0, 560.0);
@@ -720,6 +742,13 @@ fn floater_id(id: Uuid) -> String {
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
+}
+
+/// An inventory list with the keyboard, for the tests of `list_keeps_chord`
+/// outside this module.
+#[cfg(test)]
+pub(crate) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    clipboard::focus_list_for_test(ctx, explorer);
 }
 
 /// The events of `window`, one key at a time while an inventory list there
@@ -767,7 +796,9 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
     let item = egui::DragAndDrop::payload::<InvDrag>(ctx)
         .map(|cargo| cargo.0)
         .or_else(|| egui::DragAndDrop::payload::<super::places::drag::PlaceDrag>(ctx).and_then(|cargo| cargo.target.item()))?;
-    if !drag::over_world(ctx) {
+    // (around a bar that takes the item as a button, the drop is the bar's:
+    // `toolbar::items`)
+    if !drag::over_world(ctx) || super::toolbar::items::claims(ctx) {
         return None;
     }
     ctx.input(|i| {
@@ -1170,6 +1201,12 @@ impl InventoryUi {
             ui_id: DUAL_PANE,
             ..Self::default()
         }
+    }
+
+    /// A request from another window must not replace an inventory confirmation
+    /// or race an inventory mutation already in flight.
+    pub(crate) fn external_edit_ready(&self) -> bool {
+        self.pending.is_none() && self.pending_delete.is_none() && self.detach_delete.is_none() && self.dialog.is_none()
     }
 
     /// A dialog of this pane that stays on screen with the window closed.
@@ -2142,13 +2179,20 @@ fn item_response(
     drag::source(ui, &r, it.id, false, st);
     clipboard::demo_row(&r, st, it.id);
     task_drop::target(ui, p, &r, inv, it.parent, actions);
+    // An item's row takes a drop for the folder holding it, as Firestorm's
+    // LLFolderViewItem::handleDragAndDrop hands it to mParentFolder
+    // (indra/llui/llfolderviewitem.cpp): the folder the row is listed in,
+    // or the one above it in a tree. A drop from that same folder moves
+    // nothing and is refused (`drag::changes`).
     drag::target(ui, p, &r, inv, it.parent, st, prefs, facts, actions);
     super::widgets::demo::rez_row(&r, it.id);
     super::widgets::demo::worn_row(&r, it.id);
     st.hover.record(&r, id, permissions);
     // A drop that stayed within egui's click distance is no click: the
     // dragged selection stays selected.
-    if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
+    let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
+    row_click_sound(&r, click, st.selection.contains(&id));
+    if click {
         st.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, st, id);
     }
@@ -2276,7 +2320,9 @@ fn folder_response(
     drag::target(ui, p, &destination, inv, id, state, prefs, facts, actions);
     drag::navigation::folder(ui, &destination, state.ui_id, id, open);
     state.hover.record(&r, id, None);
-    if (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked() {
+    let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
+    row_click_sound(&r, click, state.selection.contains(&id));
+    if click {
         state.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, state, id);
     }
@@ -2405,6 +2451,15 @@ fn scroll_to_row(ui: &egui::Ui, row: &egui::Response, align: egui::Align) {
     // view. Aligning a whole, potentially very wide label would also pan right.
     let rect = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), row.rect.y_range());
     ui.scroll_to_rect(rect, Some(align));
+}
+
+/// The click sound of a row, before `click` selects it: UISndClick for a
+/// right click, or a left one on a row not `selected` yet, like
+/// LLFolderViewItem::handleRightMouseDown / handleMouseDown (so a
+/// double-click sounds once); nothing for a drop within the click distance.
+fn row_click_sound(r: &egui::Response, click: bool, selected: bool) {
+    let sound = click && (r.secondary_clicked() || !selected);
+    super::sound_cues::click_sound(r, sound.then_some(crate::ui_sound::UiSound::Click));
 }
 
 /// LLFolderViewItem::handleMouseUp selects on release; like
@@ -3243,6 +3298,19 @@ fn title_width_action<'a>(
     }
 }
 
+// Let each pane lay out its own content without increasing the split window's
+// minimum width. Its controls and scroll area belong to the allocated pane.
+fn fixed_dual_pane(ui: &mut egui::Ui, size: Vec2, body: impl FnOnce(&mut egui::Ui)) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut pane = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    pane.set_clip_rect(pane.clip_rect().intersect(rect));
+    body(&mut pane);
+}
+
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
@@ -3553,7 +3621,16 @@ pub fn show(
             let (dot, text) = aurora::sync_state(p, inv, st);
             floater = floater.title_state(dot, text);
         }
-        floater = title_width_action(floater, layout, &mut widen, &mut narrow);
+        let button_layout = if dual.is_some() {
+            if widgets::floater_size(ctx, "inventory").is_some_and(|size| size.x <= DUAL_COMPACT_WIDTH) {
+                aurora::Layout::Compact
+            } else {
+                aurora::Layout::Medium
+            }
+        } else {
+            layout
+        };
+        floater = title_width_action(floater, button_layout, &mut widen, &mut narrow);
     }
     // Ctrl+W closes the focused pane's tab while it has others, the window
     // with its last (Explorer's; `close_key` gives the key to the frontmost
@@ -3581,7 +3658,7 @@ pub fn show(
             let mut next_ratio = ratio;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.allocate_ui_with_layout(Vec2::new(left_width, available.y), egui::Layout::top_down(egui::Align::Min), |ui| {
+                fixed_dual_pane(ui, Vec2::new(left_width, available.y), |ui| {
                     ui.push_id(("inventory_pane", st.ui_id), |ui| {
                         if classic {
                             st.aurora = None;
@@ -3602,20 +3679,16 @@ pub fn show(
                         .vline(handle.center().x, handle.y_range(), super::widgets::divider_stroke(p));
                 }
                 let right_width = (usable_width - left_width).max(1.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(right_width, available.y),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.push_id(("inventory_pane", dual.ui_id), |ui| {
-                            if classic {
-                                dual.aurora = None;
-                                inventory_contents(ui, p, icons, inv, dual, prefs, &facts, &mut dual_actions);
-                            } else {
-                                aurora::contents(ui, p, icons, inv, dual, prefs, &facts, images, &mut dual_actions);
-                            }
-                        });
-                    },
-                );
+                fixed_dual_pane(ui, Vec2::new(right_width, available.y), |ui| {
+                    ui.push_id(("inventory_pane", dual.ui_id), |ui| {
+                        if classic {
+                            dual.aurora = None;
+                            inventory_contents(ui, p, icons, inv, dual, prefs, &facts, &mut dual_actions);
+                        } else {
+                            aurora::contents(ui, p, icons, inv, dual, prefs, &facts, images, &mut dual_actions);
+                        }
+                    });
+                });
             });
             st.dual_split = Some(next_ratio);
         } else if classic {
@@ -3625,10 +3698,13 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
-    if widen {
+    if dual.is_some() && (widen || narrow) {
+        let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
+        let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };
+        widgets::size_floater(ctx, "inventory", Vec2::new(width, height));
+    } else if widen {
         aurora::widen(ctx, "inventory");
-    }
-    if narrow {
+    } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
     st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
@@ -6081,6 +6157,11 @@ mod tests {
         world.objects.upsert(1, attach(8110, 32));
         world.objects.upsert(1, attach(8109, 250));
         let facts = Facts::from_world(&world, false);
+        let light = Facts::permissions_only(&world, false);
+        assert_eq!(light.worn, facts.worn);
+        assert_eq!(light.worn, facts.worn_labels.keys().copied().collect::<HashSet<_>>());
+        assert!(light.worn.contains(&Uuid::from_u128(714)), "COF clothing remains worn");
+        assert!(!light.worn.contains(&Uuid::from_u128(717)), "COF alone does not attach an object");
         assert_eq!(
             facts.worn_label(&world.inventory, object),
             Some(
@@ -8214,6 +8295,22 @@ mod tests {
 mod dual_size_tests {
     use super::*;
     use crate::ui::widgets;
+
+    #[test]
+    fn a_wide_pane_row_cannot_grow_the_split_layout() {
+        let mut frames = widgets::elide_tests::Frames::new();
+        frames.run(Vec::new(), |ui| {
+            let row = ui.horizontal(|ui| {
+                fixed_dual_pane(ui, Vec2::new(240.0, 100.0), |pane| {
+                    pane.set_min_width(800.0);
+                });
+                fixed_dual_pane(ui, Vec2::new(240.0, 100.0), |pane| {
+                    pane.set_min_width(800.0);
+                });
+            });
+            assert!(row.response.rect.width() < 500.0, "{:?}", row.response.rect);
+        });
+    }
 
     /// The dual-panel button on a minimized Inventory expands it at twice
     /// the width it had expanded, and back to one pane at that width and
