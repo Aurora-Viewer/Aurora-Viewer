@@ -89,6 +89,9 @@ pub struct GpuInfo {
     /// Why the dedicated GPU may not be the one drawing (shown under that
     /// choice too).
     pub notice: Option<crate::adapter_choice::Notice>,
+    /// Why a software renderer draws, when one does (#3740): the login
+    /// screen, Preferences, the stall box and the crash report say it.
+    pub software: Option<crate::adapter_choice::Software>,
     /// The Vulkan driver's version and limits (Linden Lab's viewer
     /// statistics); None on another backend.
     pub vulkan: Option<VulkanLimits>,
@@ -595,6 +598,7 @@ impl Renderer {
             log::warn!("{w}");
         }
         let mut opened = None;
+        let mut failed: Vec<(usize, String)> = Vec::new();
         let mut failure = RenderError::NoAdapter("no native GPU adapter can present to the window".into());
         for (n, &i) in plan.order.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -614,11 +618,18 @@ impl Renderer {
                 }
                 Err(e) => {
                     log::warn!("GPU adapter {i} ({}) could not be opened: {e}", candidates[i].name);
+                    failed.push((i, e.to_string()));
                     failure = e;
                 }
             }
         }
         let (index, o) = opened.ok_or(failure)?;
+        let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
+        if let Some(s) = &software {
+            // a warning, so the crash report's GPU row skips it and its
+            // notice row finds it (aurora-viewer's crash/summary.rs)
+            log::warn!("GPU: {}", s.log_line());
+        }
         let adapter = adapters.swap_remove(index);
         let (dedicated_mb, shared_mb) = memories[index];
         let vram_mb = candidates[index].vram_mb;
@@ -655,6 +666,9 @@ impl Renderer {
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                crate::gpu_alloc::note_full();
+            }
             let line = throttle
                 .lock()
                 .ok()
@@ -701,6 +715,7 @@ impl Renderer {
             max_texture_size: alim.max_texture_dimension_2d,
             adapters,
             notice,
+            software,
             vulkan: vulkan_limits(&adapter),
             ray_tracing,
             // (of this device: one opened before it for DLSS says nothing of
@@ -1244,6 +1259,13 @@ impl Renderer {
         self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len())
     }
 
+    /// Whether build selection can draw the edges of the actual mesh triangles.
+    pub fn supports_selection_wireframe(&self) -> bool {
+        self.device
+            .features()
+            .intersects(wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS)
+    }
+
     /// Supported MSAA sample counts (besides 1).
     pub fn msaa_supported(&self) -> &[u32] {
         &self.msaa_supported
@@ -1282,6 +1304,37 @@ impl Renderer {
         self.stalled.then(|| owner.held_for()).flatten()
     }
 
+    /// [`Renderer::stalled_for`] less the render thread's setup during the
+    /// hold (`setup_work.rs`: NGX's start after a driver update held a frame
+    /// 13 s on a card that answered), once that is still past
+    /// [`STALL_AFTER`]: what the stall notice counts. The frames still wait
+    /// the whole hold, and the crash records count it all (closed during a
+    /// setup that hangs, the next start offers the safe graphics), naming
+    /// the setup ([`Renderer::stall_setup`]).
+    pub fn stalled_outside_setup(&self) -> Option<Duration> {
+        let Host::Thread { owner, .. } = &self.host else {
+            return None;
+        };
+        self.stalled
+            .then(|| owner.held_outside_setup())
+            .flatten()
+            .filter(|held| *held >= STALL_AFTER)
+    }
+
+    /// The setup inside the frame held now ([`Renderer::stalled_for`]):
+    /// how long (up to `SETUP_CAP`), and the setup running now if one is,
+    /// for the crash records. `None` without a stall or without setup in it.
+    pub fn stall_setup(&self) -> Option<(Duration, Option<&'static str>)> {
+        let Host::Thread { owner, .. } = &self.host else {
+            return None;
+        };
+        if !self.stalled {
+            return None;
+        }
+        let (_, setup) = owner.held_and_setup()?;
+        (!setup.is_zero()).then(|| (setup, owner.setup_running().map(|(what, _)| what)))
+    }
+
     /// Before a frame is built: wait for the render thread to be free, at
     /// most [`STALL_AFTER`] (then [`STALL_POLL`] while it stays stuck).
     /// False when it is still held: the stores keep their writes for the
@@ -1302,10 +1355,15 @@ impl Renderer {
             }
             Ok(false) => {
                 if !std::mem::replace(&mut self.stalled, true) {
-                    log::warn!(
-                        "the graphics card has not finished a frame for {:?}: frames wait, the window keeps answering",
-                        owner.held_for().unwrap_or(STALL_AFTER)
-                    );
+                    let held = owner.held_for().unwrap_or(STALL_AFTER);
+                    match owner.setup_running() {
+                        Some((what, running)) => log::warn!(
+                            "the render thread has held a frame for {held:?}, {running:?} of it in {what}: frames wait, the window keeps answering"
+                        ),
+                        None => {
+                            log::warn!("the graphics card has not finished a frame for {held:?}: frames wait, the window keeps answering")
+                        }
+                    }
                 }
                 false
             }
@@ -1381,9 +1439,10 @@ impl Renderer {
     }
 
     /// The last frame the backend finished was drawn with the settings last
-    /// applied: false while the pipelines for new MSAA samples, SSR or
-    /// another G-buffer format compile on their worker (#1746), and until
-    /// the backend has seen them.
+    /// applied: false while the pipelines for new MSAA samples, SSR,
+    /// another G-buffer format or a shader path turned on (the soft or sun
+    /// shadows, the traced light: `ShaderPaths`) compile on their worker
+    /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
     }
@@ -1852,6 +1911,11 @@ impl Renderer {
         // faces ask for are built by the one that draws it, and are not
         // asked for again while they stand.
         let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
+        // and on the frames that draw the sun shadows: not those of the
+        // loading screen, nor while Shadows is off, which the render thread
+        // would not trace. What changes meanwhile is still followed, and
+        // the next frame gathered takes it, a moved world origin included.
+        let rt_gather = rt_on && params.shadows;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -1861,6 +1925,11 @@ impl Renderer {
                 self.rt_poses = Default::default();
             }
             self.rt_written.clear();
+        }
+        if rt_on && !rt_gather {
+            self.rt_rebased = rt_shifted;
+            // (the palettes' writes, kept as few ranges)
+            crate::rt_shadows::merge(&mut self.rt_written);
         }
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
@@ -1897,7 +1966,7 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
-            rt: rt_on.then(|| {
+            rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
                 crate::rt_shadows::gather(
                     &mut self.records,
@@ -1991,6 +2060,7 @@ impl Renderer {
                 gpu_depth: self.last_stats.gpu_depth,
                 gpu_ssao: self.last_stats.gpu_ssao,
                 gpu_contact: self.last_stats.gpu_contact,
+                gpu_traced: self.last_stats.gpu_traced,
                 gpu_clouds: self.last_stats.gpu_clouds,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
@@ -2353,15 +2423,13 @@ fn open_device(
         wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
     if !bindless {
-        return Err(RenderError::Device(
-            "the GPU driver lacks descriptor indexing (texture binding arrays)".into(),
-        ));
+        return Err(RenderError::Device(crate::adapter_choice::Lack::DescriptorIndexing.message()));
     }
     let mut features = bindless_feats;
     if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
         features |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
     } else {
-        return Err(RenderError::Device("INDIRECT_FIRST_INSTANCE unsupported".into()));
+        return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
     // The fragment stage of the world passes reads five storage buffers
     // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
@@ -2370,10 +2438,13 @@ fn open_device(
     // rather than fail when the pipelines are made.
     const FRAGMENT_STORAGE_BUFFERS: u32 = 5;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
-        return Err(RenderError::Device(format!(
-            "the GPU driver allows {} storage buffers per shader stage, {FRAGMENT_STORAGE_BUFFERS} are needed",
-            alim.max_storage_buffers_per_shader_stage
-        )));
+        return Err(RenderError::Device(
+            crate::adapter_choice::Lack::StorageBuffers {
+                found: alim.max_storage_buffers_per_shader_stage,
+                needed: FRAGMENT_STORAGE_BUFFERS,
+            }
+            .message(),
+        ));
     }
     // ray tracing (rt_shadows.rs), not with VR: its ray queries from the
     // start, so that turning it on needs no other device
@@ -2416,10 +2487,8 @@ fn open_device(
         "G-buffer at High precision: {}",
         if gbuf_wide { "16 normalized bits" } else { "16-bit floats" }
     );
-    // debug wireframe
-    if afeat.contains(wgpu::Features::POLYGON_MODE_LINE) {
-        features |= wgpu::Features::POLYGON_MODE_LINE;
-    }
+    // Debug wireframe and depth-tested edges of selected triangles.
+    features |= afeat & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS);
     // Keep the actual water triangles across the near plane. The portable
     // shader path restores their real depth when hardware clamp is absent.
     let portable_water =
@@ -2492,13 +2561,25 @@ fn open_device(
     // A driver that lists ray queries and does not open with them keeps its
     // card: the device is opened without, and ray tracing is not offered.
     let asked = features;
-    let mut request = || match pollster::block_on(adapter.request_device(&descriptor(features))) {
+    // (frame generation opens Vulkan with a second queue for its presents,
+    // frame_gen_present.rs; a driver that refuses it opens as usual, and
+    // frame generation then presents on wgpu's queue)
+    crate::frame_gen_present::device_opening();
+    let open = |features: wgpu::Features| {
+        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+            Some(Ok(opened)) => return Ok(opened),
+            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            None => {}
+        }
+        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+    };
+    let mut request = || match open(features) {
         Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
             log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
             features.remove(crate::rt_shadows::FEATURES);
-            pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| RenderError::Device(e.to_string()))
+            open(features).map_err(RenderError::Device)
         }
-        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
+        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {

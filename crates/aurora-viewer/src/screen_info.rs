@@ -1,40 +1,29 @@
-//! A screen's name and size, read without panicking.
+//! A screen's size, read without panicking.
 //!
 //! winit 0.30's Windows `MonitorHandle::name` and `size` unwrap
 //! `GetMonitorInfoW` (winit `platform_impl/windows/monitor.rs`), which fails
 //! for a screen Windows no longer describes: a handle kept from before the
 //! screen was turned off, unplugged or put to sleep, or a remote session
-//! changing its displays. The viewer panicked there in `ScreenRate::poll`
-//! (#4851); the window placement and its recovery across screens
-//! (window_display.rs), the windows drawn outside the viewer, the splash
-//! and the crash window read the name or the size the same way, and
-//! winit sizes a borderless fullscreen window with it. On
-//! Windows both are read here from `GetMonitorInfoW`, and a screen that
-//! answers nothing has no name and no size; elsewhere winit's own calls do
-//! not panic and are used as they are.
+//! changing its displays. The viewer panicked there on the name in
+//! `ScreenRate::poll` (#4851, #5507), read since through
+//! `window_display::monitor_name`. The window placement and its recovery
+//! across screens (window_display.rs), the windows drawn outside the viewer,
+//! the splash and the crash window read the size the same way, and winit
+//! sizes a borderless fullscreen window with it. On Windows the size is read
+//! here from `GetMonitorInfoW` (`monitor_info`, which the name uses too),
+//! and a screen that answers nothing has no size; elsewhere winit's own
+//! call does not panic and is used as it is.
 
 use winit::dpi::PhysicalSize;
 use winit::monitor::MonitorHandle;
-
-/// The screen's name (Windows: its device name, `\\.\DISPLAY1`), or None
-/// when the system no longer describes it.
-pub fn name(monitor: &MonitorHandle) -> Option<String> {
-    #[cfg(windows)]
-    {
-        win::info(monitor).map(|info| device_name(&info.szDevice))
-    }
-    #[cfg(not(windows))]
-    {
-        monitor.name()
-    }
-}
 
 /// The screen's size in pixels, or None when the system no longer
 /// describes it.
 pub fn size(monitor: &MonitorHandle) -> Option<PhysicalSize<u32>> {
     #[cfg(windows)]
     {
-        win::info(monitor).map(|info| {
+        use winit::platform::windows::MonitorHandleExtWindows;
+        monitor_info(monitor.hmonitor()).map(|info| {
             let r = info.monitorInfo.rcMonitor;
             rect_size(r.left, r.top, r.right, r.bottom)
         })
@@ -64,13 +53,6 @@ pub fn borderless(monitor: Option<MonitorHandle>) -> Option<winit::window::Fulls
     }
 }
 
-/// A wide device name up to its first NUL, as winit decodes it.
-#[cfg(any(windows, test))]
-fn device_name(wide: &[u16]) -> String {
-    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
-    String::from_utf16_lossy(&wide[..end])
-}
-
 /// The size of a screen rectangle; an inverted one is empty, not huge.
 #[cfg(any(windows, test))]
 fn rect_size(left: i32, top: i32, right: i32, bottom: i32) -> PhysicalSize<u32> {
@@ -78,42 +60,26 @@ fn rect_size(left: i32, top: i32, right: i32, bottom: i32) -> PhysicalSize<u32> 
     PhysicalSize::new(span(left, right), span(top, bottom))
 }
 
+/// What `GetMonitorInfoW` says of a screen (winit hands its `HMONITOR` as
+/// an integer), or None when the call fails: a null or stale handle. The
+/// only such call of the viewer: the size here, the name in
+/// `window_display::monitor_name`.
 #[cfg(windows)]
-mod win {
+pub(crate) fn monitor_info(handle: isize) -> Option<windows_sys::Win32::Graphics::Gdi::MONITORINFOEXW> {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
-    use winit::monitor::MonitorHandle;
-    use winit::platform::windows::MonitorHandleExtWindows;
-
-    pub(super) fn info(monitor: &MonitorHandle) -> Option<MONITORINFOEXW> {
-        // SAFETY: MONITORINFOEXW is plain data, valid all zeros.
-        let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
-        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        // (winit hands the HMONITOR as an integer)
-        let handle = monitor.hmonitor() as HMONITOR;
-        // SAFETY: `info` is a writable MONITORINFOEXW whose cbSize says so,
-        // which GetMonitorInfoW fills through its MONITORINFO header; a
-        // stale or unknown handle only makes the call fail.
-        let ok = unsafe { GetMonitorInfoW(handle, (&raw mut info).cast::<MONITORINFO>()) };
-        (ok != 0).then_some(info)
-    }
+    // SAFETY: MONITORINFOEXW is plain data, valid all zeros.
+    let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a writable MONITORINFOEXW whose cbSize says so,
+    // which GetMonitorInfoW fills through its MONITORINFO header; a
+    // stale or unknown handle only makes the call fail.
+    let ok = unsafe { GetMonitorInfoW(handle as HMONITOR, (&raw mut info).cast::<MONITORINFO>()) };
+    (ok != 0).then_some(info)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_device_name_stops_at_its_nul() {
-        let mut wide = [0u16; 32];
-        for (slot, c) in wide.iter_mut().zip(r"\\.\DISPLAY2".encode_utf16()) {
-            *slot = c;
-        }
-        assert_eq!(device_name(&wide), r"\\.\DISPLAY2");
-        assert_eq!(device_name(&[0; 32]), "");
-        // no NUL at all: the whole buffer
-        let full: Vec<u16> = "A".repeat(32).encode_utf16().collect();
-        assert_eq!(device_name(&full).len(), 32);
-    }
 
     #[test]
     fn a_screen_rectangle_gives_its_size_and_never_wraps() {

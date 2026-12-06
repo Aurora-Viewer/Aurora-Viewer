@@ -39,6 +39,243 @@ fn worn(world: &World) -> (usize, usize) {
 }
 
 #[test]
+fn small_rotated_attachment_keeps_its_edit_bounds_at_altitude() {
+    let mut world = world();
+    let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
+    world.agent.position.z = 3000.0;
+    world.objects.get_mut(avatar).unwrap().position.z = 3000.0;
+    let (root, child) = worn(&world);
+    let prim = world.objects.get_mut(root).unwrap();
+    prim.scale = Vec3::new(0.026, 0.014, 0.032);
+    let key = prim.key;
+    let half = prim.scale * 0.5;
+    let linked = world.objects.get_mut(child).unwrap();
+    linked.position = Vec3::Z * 0.024;
+    linked.rotation = Quat::IDENTITY;
+    linked.scale = Vec3::splat(0.014);
+    let child_half = linked.scale * 0.5;
+    let now = Instant::now();
+    for angle in [0.2, 0.7, 1.5, 2.3] {
+        world.objects.get_mut(root).unwrap().rotation = Quat::from_rotation_y(angle);
+        let (anchor, basis) = {
+            let (p, r, _) = Scene::object_transform(&world, avatar, now, 0).unwrap();
+            let a = crate::scene::anchors::attach_frame(
+                &world,
+                world.objects.get(avatar).unwrap(),
+                world.objects.get(root).unwrap().attachment_point(),
+            );
+            (p + r * a.pos, r * a.rot)
+        };
+        let o = world.objects.get(root).unwrap();
+        let position = anchor.as_dvec3() + (basis * o.position).as_dvec3();
+        let rotation = basis * o.rotation;
+        assert!(position.z > 2900.0);
+        let bounds = bounds_of(&world, &[key], true, now).unwrap();
+        assert!(bounds.center.abs_diff_eq(position.as_vec3(), 1e-5), "{bounds:?}");
+        assert!(bounds.half.abs_diff_eq(half, 1e-6), "{bounds:?}");
+
+        let offset = world.objects.get(child).unwrap().position;
+        let lo = (-half).min(offset - child_half);
+        let hi = half.max(offset + child_half);
+        let bounds = bounds_of(&world, &[key], false, now).unwrap();
+        let expected_center = position + (rotation * ((hi + lo) * 0.5)).as_dvec3();
+        assert!(bounds.center.abs_diff_eq(expected_center.as_vec3(), 1e-5), "{bounds:?}");
+        assert!(bounds.half.abs_diff_eq((hi - lo) * 0.5, 1e-6), "{bounds:?}");
+    }
+}
+
+#[test]
+fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_altitude() {
+    use crate::scene::anchors;
+    use egui::{Pos2, Shape};
+
+    let mut world = world();
+    let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
+    let (root, _) = worn(&world);
+    let o = world.objects.get_mut(root).unwrap();
+    o.state = 2u8.rotate_left(4);
+    o.scale = Vec3::splat(0.024);
+    o.rotation = Quat::from_euler(glam::EulerRot::ZYX, 1.59, -1.06, -0.016);
+    let key = o.key;
+    let start = Vec3::new(0.00022, -0.13038, -0.03169);
+    let settings = BuildSettings::default();
+    let tool = BuildTool {
+        open: true,
+        selection: vec![key],
+        selection_linked: true,
+        ..Default::default()
+    };
+    for detailed in [false, true] {
+        let style = BuildSettings {
+            show_detailed_selection: detailed,
+            ..Default::default()
+        };
+        let highlights = tool.prepare_highlights(&world, &style, false);
+        let selected = if detailed { &highlights.wire } else { &highlights.contours };
+        assert_eq!(selected.get(&root), Some(&true));
+    }
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let paint_handles = |world: &World, cam: &Cam| {
+        let mut handles = Vec::new();
+        let mut center = None;
+        let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+            let mut p = draw::Painter3d::new(ui.painter().clone(), cam, crate::theme::Theme::default().palette());
+            manip::Manip::default().draw(&mut p, world, &settings, &[key], true, EditMode::Move, now);
+            p.flush();
+        }));
+        for s in output.shapes {
+            match s.shape {
+                Shape::LineSegment { points, .. } => handles.extend(points),
+                Shape::Circle(c) => {
+                    center = Some(c.center);
+                    handles.push(c.center);
+                }
+                Shape::Path(p) => handles.extend(p.points),
+                Shape::Mesh(m) => handles.extend(m.vertices.iter().map(|v| v.pos)),
+                _ => {}
+            }
+        }
+        assert!(handles.len() > 100, "missing move handles");
+        (handles, center.expect("move handle center"))
+    };
+    for orbit in [false, true] {
+        let mut worst = [[0.0f32; 2]; 2];
+        for step in 0..24 {
+            let t = step as f32;
+            let pos = if orbit {
+                start
+            } else {
+                start + Vec3::new(0.00008, -0.00004, 0.00015) * t
+            };
+            world.objects.get_mut(root).unwrap().position = pos;
+            let mut reference: Option<[Vec<Pos2>; 2]> = None;
+            for (level, altitude) in [0.0, 20.0, 3000.0].into_iter().enumerate() {
+                world.agent.position.z = altitude;
+                world.objects.get_mut(avatar).unwrap().position.z = altitude;
+                let (p, r, _) = Scene::object_transform(&world, avatar, now, 0).unwrap();
+                let a = crate::scene::anchors::attach_frame(&world, world.objects.get(avatar).unwrap(), 2);
+                let anchor = p + r * a.pos;
+                let local = (r * a.rot) * start;
+                let angle = if orbit { 0.01 * t } else { 0.0 };
+                // Choose representable eye offsets so moving the entire scene leaves
+                // the GPU's (anchor - eye) and its projected cube exactly equivalent.
+                let offset = ((local + Quat::from_rotation_z(angle) * Vec3::new(0.10, -0.09, 0.065)) * 4096.0).round() / 4096.0;
+                let eye = anchor + offset;
+                let dir = (local - offset).normalize();
+                let view = glam::camera::rh::view::look_to_mat4(eye, dir, Vec3::Z);
+                let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.01);
+                let cam = Cam::for_world(eye, eye + dir * 100.0, view, proj, 1.0, [1280.0, 800.0], 1.0);
+                let (handles, center) = paint_handles(&world, &cam);
+                let o = world.objects.get(root).unwrap();
+                // Both selection styles draw the object's local model from its GPU anchor.
+                // Subtract the eye from the anchor first, as placed_model does in object.wgsl.
+                let (record, lp, lr) = anchors::anchored(&world, o, |_, slot| Some(u32::from(slot))).unwrap();
+                assert_eq!(record.wearer as usize, avatar);
+                assert_eq!(Some(record.slot), anchors::anchor_slot(&world.avatar_lib, 2));
+                let model = glam::Mat4::from_rotation_translation(r * a.rot, anchor - eye)
+                    * glam::Mat4::from_scale_rotation_translation(o.scale, lr, lp);
+                let vp = aurora_render::eye_view_proj(proj, view, eye, true);
+                let gpu = |v: Vec3| cam.clip_to_screen(vp * (model * v.extend(1.0)));
+                assert!(center.distance(gpu(Vec3::ZERO)) < 0.025);
+                let (pivot, rotation, _) = anchors::edit_transform(&world, root, now).unwrap();
+                let edit_cam = cam.relative_to(pivot);
+                let corners = (0..8)
+                    .map(|i| {
+                        let sign = |bit: usize| if (i & (1 << bit)) == 0usize { -0.5 } else { 0.5 };
+                        let vertex = Vec3::new(sign(0), sign(1), sign(2));
+                        let projected = gpu(vertex);
+                        let edited = edit_cam.project(rotation * (vertex * o.scale)).unwrap();
+                        assert!(
+                            edited.distance(projected) < 0.025,
+                            "corner {i} left the rendered cube at {altitude} m"
+                        );
+                        projected
+                    })
+                    .collect();
+                let actual = [corners, handles];
+                if let Some(expected) = &reference {
+                    for (i, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                        assert_eq!(actual.len(), expected.len());
+                        // Cone triangles are depth-sorted. Coplanar triangles can
+                        // swap order without changing any of their screen vertices.
+                        for (a, b) in [(actual, expected), (expected, actual)] {
+                            for v in a {
+                                let distance = b.iter().map(|e| v.distance_sq(*e)).fold(f32::INFINITY, f32::min).sqrt();
+                                worst[level - 1][i] = worst[level - 1][i].max(distance);
+                            }
+                        }
+                    }
+                } else {
+                    reference = Some(actual);
+                }
+            }
+        }
+        eprintln!("orbit={orbit}, maximum cube corner and handle errors in pixels at 20/3000 m: {worst:?}");
+        assert!(worst.iter().flatten().all(|&d| d < 0.025));
+    }
+}
+
+#[test]
+fn arrow_drag_keeps_small_attachment_local_steps_at_skybox_height() {
+    let mut world = world();
+    let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
+    world.agent.position.z = 3000.0;
+    world.objects.get_mut(avatar).unwrap().position.z = 3000.0;
+    let (root, _) = worn(&world);
+    let o = world.objects.get_mut(root).unwrap();
+    o.state = 2u8.rotate_left(4);
+    o.scale = Vec3::splat(0.024);
+    let key = o.key;
+    let settings = BuildSettings {
+        snap: false,
+        actual_root: true,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let (pivot, _, _) = crate::scene::anchors::edit_transform(&world, root, now).unwrap();
+    let (_, basis) = edit_parent(&world, root, now).unwrap();
+    // Choose the attachment axis closest to vertical: a 40 µm step along it
+    // would disappear in the old round-trip through world coordinates.
+    let vertical = basis.inverse() * Vec3::Z;
+    let axis = (0..3).max_by(|&a, &b| vertical[a].abs().total_cmp(&vertical[b].abs())).unwrap();
+    let direction = basis * [Vec3::X, Vec3::Y, Vec3::Z][axis];
+    let eye = pivot.as_vec3() + basis * Vec3::new(0.10, -0.09, 0.065);
+    let view = glam::camera::rh::view::look_at_mat4(eye, pivot.as_vec3(), Vec3::Z);
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.01);
+    let cam = Cam::for_world(eye, pivot.as_vec3(), view, proj, 1.0, [1280.0, 800.0], 1.0);
+    let local = cam.relative_to(pivot);
+    let cursor = |distance| local.project_px(direction * distance).unwrap();
+    let grab = local.meters_for_pixels(Vec3::ZERO, 48.0);
+    let mut manip = manip::Manip::default();
+    assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, cursor(grab), now));
+    let mut commands = Vec::new();
+    let mut previous: Option<f32> = None;
+    for step in 0..8 {
+        let screen = cursor(grab + 0.004 + step as f32 * 0.00004);
+        manip.update(
+            &mut world,
+            &settings,
+            &cam,
+            &[key],
+            false,
+            EditMode::Move,
+            screen,
+            false,
+            Default::default(),
+            now,
+            &mut commands,
+            None,
+        );
+        let position = world.objects.get(root).unwrap().position[axis];
+        if let Some(last) = previous {
+            assert!((position - last - 0.00004f32).abs() < 0.000002, "step {step}: {last} -> {position}");
+        }
+        previous = Some(position);
+    }
+}
+
+#[test]
 fn what_we_wear_is_selectable_as_an_attachment_and_so_are_other_avatars_things_but_not_changeable() {
     let world = world();
     let (root, child) = worn(&world);

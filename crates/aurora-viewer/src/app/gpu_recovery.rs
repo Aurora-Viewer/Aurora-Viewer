@@ -64,6 +64,9 @@ impl App {
         // Windows, Streamline loads them with the instance or not at all
         aurora_render::dlss_fg_at_start(self.settings.dlss_fg);
         aurora_render::dlss_reflex_at_start(aurora_render::DlssReflex::from_index(self.settings.dlss_reflex));
+        // (the device takes a second queue for frame generation's presents
+        // only while it is on)
+        aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
         let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
@@ -84,6 +87,14 @@ impl App {
         self.options_ui.gpus = renderer.info.adapters.clone();
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
+        // a reset that reopened the renderer on another kind of adapter
+        // changes the login card too (#3740)
+        self.login_form.software_notice = crate::ui::login::software_notice::after_reset(
+            &self.options_ui.gpu_software,
+            &renderer.info.software,
+            self.login_form.software_notice.take(),
+        );
+        self.options_ui.gpu_software.clone_from(&renderer.info.software);
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
@@ -174,6 +185,7 @@ impl App {
     fn forget_gpu_scene(&mut self, old: &mut Renderer) {
         self.scene.forget_gpu(old);
         self.blender_live.forget_gpu();
+        self.director_cards_forget_gpu();
         self.probes.reset();
         self.forget_gpu_requests();
     }

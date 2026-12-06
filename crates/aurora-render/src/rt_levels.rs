@@ -162,6 +162,12 @@ impl Making {
         self.make(label, Instant::now(), || crate::gpu_alloc::try_tlas(device, &desc))
     }
 
+    /// Whether a refusal is being waited out at `now`: nothing is made
+    /// until it is over.
+    pub(crate) fn waiting(&self, now: Instant) -> bool {
+        !self.wait.ready(now)
+    }
+
     /// `make`'s object, unless it fails or a failure is being waited out
     /// (`make` is then not called).
     fn make<T>(&mut self, label: &str, now: Instant, make: impl FnOnce() -> Result<T, String>) -> Option<T> {
@@ -221,8 +227,11 @@ mod tests {
             None
         );
         assert!(!tried, "no try during the wait");
+        assert!(m.waiting(t0 + s(1)));
+        assert!(!m.waiting(t0 + s(2)));
         // the memory back: made again
         assert_eq!(m.make("level", t0 + s(2), || Ok::<_, String>(3)), Some(3));
+        assert!(!m.waiting(t0 + s(2)));
     }
 
     #[test]

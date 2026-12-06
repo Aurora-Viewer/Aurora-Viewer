@@ -487,12 +487,21 @@ fn graphics_card(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-graphics-card"), |cx| {
         // why the dedicated card may not be the one drawing, the startup
-        // log's notice in words a user can act on
+        // log's notice in words a user can act on; a software renderer
+        // drawing says so first, as the login screen does (#3740)
+        use crate::ui::login::software_notice;
         use aurora_render::adapter_choice::Notice;
-        match cx.st.gpu_notice {
-            Some(Notice::NoDiscrete) => cx.note(tr!("ui-options-graphics-card-no-discrete")),
-            Some(Notice::DiscreteCannotPresent) => cx.note(tr!("ui-options-graphics-card-cannot-present")),
-            None => {}
+        if let Some(s) = cx.st.gpu_software.clone() {
+            cx.note(&software_notice::text(&s));
+            if let Some(why) = software_notice::reason(&s) {
+                cx.note(&why);
+            }
+        } else {
+            match cx.st.gpu_notice {
+                Some(Notice::NoDiscrete) => cx.note(tr!("ui-options-graphics-card-no-discrete")),
+                Some(Notice::DiscreteCannotPresent) => cx.note(tr!("ui-options-graphics-card-cannot-present")),
+                None => {}
+            }
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
@@ -1582,6 +1591,22 @@ fn image(cx: &mut Cx) {
                 0..=100,
                 "%",
             );
+        });
+        // FSR frame generation (aurora_render frame_gen.rs), an Aurora
+        // addition, experimental, off by default: beside DLSS's, which
+        // takes its place while DLSS draws (DLSS chosen and refused, FSR
+        // draws, and FSR's runs, as the renderer has it: `taa.dlss` none).
+        // It follows the motion vectors of TAA and FSR, on Vulkan (not
+        // macOS)
+        cx.conditional(!dlss_draws && cfg!(not(target_os = "macos")), |cx| {
+            let usable = matches!(cx.s.antialiasing, 5 | 7);
+            cx.also_greyed(!usable);
+            cx.experimental()
+                .keywords("FidelityFX FSR")
+                .toggle(tr!("ui-options-fsr-fg"), tr!("ui-options-fsr-fg-help"), &field!(fsr_fg));
+            if !usable {
+                cx.note(tr!("ui-options-fsr-fg-needs"));
+            }
         });
     });
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {

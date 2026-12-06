@@ -741,6 +741,16 @@ pub fn set_open(ctx: &egui::Context, command: &str, open: bool) {
     ctx.data_mut(|data| data.insert_temp(area_id(command).with("open"), open));
 }
 
+/// Opens the Interfaces block where its button stands on a bar, for an
+/// eye's change to be seen in it (human request, 2026-12-03). A floating
+/// one shows already, and one kept in another block has no drawer.
+pub(super) fn reveal_interfaces(ctx: &egui::Context, settings: &ToolbarSettings, layout: &Layout) {
+    let drawer = settings.drawers.get(INTERFACES).is_some_and(|drawer| drawer.floating.is_none());
+    if drawer && settings.drawer_of(INTERFACES).is_none() && settings.location(INTERFACES, layout).is_some() {
+        set_open(ctx, INTERFACES, true);
+    }
+}
+
 pub fn reveal_navigation(ctx: &egui::Context, settings: &ToolbarSettings) {
     if let Some(id) = settings.drawer_of("bar_navigation") {
         set_open(ctx, id, true);
@@ -877,7 +887,8 @@ pub(super) fn close_after_click(
     let Some(pos) = ctx.input(|input| input.pointer.any_click().then(|| input.pointer.interact_pos()).flatten()) else {
         return;
     };
-    if editing || !visible.contains(pos) || ctx.layer_id_at(pos) != Some(layer) {
+    let pos = crate::ui::bar_scale::local_pos(ctx, pos);
+    if editing || !visible.contains(pos) || crate::ui::bar_scale::layer_at(ctx, pos) != Some(layer) {
         return;
     }
     let used = buttons.iter().zip(rects).any(|(button, rect)| {
@@ -899,7 +910,8 @@ pub(super) fn close_on_click_outside(ctx: &egui::Context, command: &str, toggle:
     let Some(pos) = ctx.input(|input| input.pointer.any_click().then(|| input.pointer.interact_pos()).flatten()) else {
         return;
     };
-    if !toggle.contains(pos) && ctx.layer_id_at(pos) != Some(layer) && !egui::DragAndDrop::has_any_payload(ctx) {
+    let pos = crate::ui::bar_scale::local_pos(ctx, pos);
+    if !toggle.contains(pos) && crate::ui::bar_scale::layer_at(ctx, pos) != Some(layer) && !egui::DragAndDrop::has_any_payload(ctx) {
         ctx.data_mut(|data| data.insert_temp(area_id(command).with("close"), true));
     }
 }
@@ -984,7 +996,7 @@ pub fn show(
         set_open(ctx, &button.command, false);
         return;
     }
-    let screen = ctx.content_rect();
+    let screen = crate::ui::bar_scale::screen(ctx);
     let contents = shown_buttons(&settings, toolbar, &button.command, drawer);
     let display = structure::Display::for_drawer(ctx, row.bar, &contents, editing);
     let buttons = display.buttons();
@@ -1070,7 +1082,9 @@ pub fn show(
         start.x.clamp(room.left(), (room.right() - wanted.x).max(room.left())),
         start.y.clamp(room.top(), (room.bottom() - wanted.y).max(room.top())),
     );
+    crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, area));
     egui::Area::new(area)
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(position)
         .layout(egui::Layout::top_down(egui::Align::Min))
@@ -1172,11 +1186,10 @@ pub fn show(
                 let target = ui.interact(zone, Id::unique(("drawer_drop", &button.command)), egui::Sense::hover());
                 super::drop_preview::protect(ctx, zone, ui.layer_id());
                 if !settings.locked
-                    && target.dnd_hover_payload::<Drag>().is_some()
-                    && let Some(drag) = target.dnd_release_payload::<Drag>()
+                    && let Some(drag) = ToolbarUi::released_on(&target)
                 {
                     ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));
-                    let rank = ctx.pointer_interact_pos().map_or(drawer.buttons.len(), |pos| {
+                    let rank = crate::ui::bar_scale::pointer(ctx).map_or(drawer.buttons.len(), |pos| {
                         super::insertion(&display.full_rects(&rects), pos, vertical)
                     });
                     if let Some(edit) = insertion_edit(&button.command, rank, &drag) {

@@ -128,6 +128,17 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
     }
 }
 
+/// The bell's place and its response, under an id stable over time. Its
+/// right-click menu is keyed on that id (`bars::bell_menu`): an automatic id
+/// counts what the frame drew before the bell, so it changed the frame after
+/// the menu opened (something before the bars draws more while a menu is
+/// open) and the menu, no longer found, closed at once.
+pub(super) fn bell_button(ui: &mut egui::Ui, size: Vec2) -> (egui::Rect, egui::Response) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let resp = ui.interact(rect, ui.make_persistent_id("notification_bell"), egui::Sense::click());
+    (rect, resp)
+}
+
 /// Bell button with the unread count, in an island of the Aurora bars
 /// (`island`) or in the Legacy Viewer's top bar; in do not disturb the
 /// paused bell of Aurora's center (`bell-z`, grey). Returns its response: a
@@ -136,7 +147,7 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
 pub fn bell(ui: &mut egui::Ui, p: &Palette, icons: &Icons, unread: usize, open: bool, dnd: bool, island: bool) -> egui::Response {
     let tip = bell_tip(aurora_i18n::tr!("notifications-unread-count", count = unread), dnd);
     if island {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(super::bars::islands::SLOT), egui::Sense::click());
+        let (rect, resp) = bell_button(ui, Vec2::splat(super::bars::islands::SLOT));
         let hot = resp.hovered() || open;
         if hot {
             ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
@@ -162,7 +173,7 @@ pub fn bell(ui: &mut egui::Ui, p: &Palette, icons: &Icons, unread: usize, open: 
         }
         return resp.on_hover_text(tip);
     }
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), egui::Sense::click());
+    let (rect, resp) = bell_button(ui, Vec2::new(22.0, 20.0));
     if resp.hovered() || open {
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
     }
@@ -1182,7 +1193,11 @@ pub fn show(
         let clicked_out = ctx.input(|i| i.pointer.any_pressed())
             && ctx.pointer_interact_pos().is_some_and(|pos| {
                 !area.response.rect.contains(pos)
-                    && !egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)).contains(pos)
+                    // the bell where it is drawn (on the screen, at the bars' scale)
+                    && !nui
+                        .bell
+                        .unwrap_or_else(|| egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)))
+                        .contains(pos)
             });
         if clicked_out {
             nui.open = false;

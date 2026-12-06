@@ -67,9 +67,14 @@ impl App {
         let session = self.world.login.as_ref().map(|login| login.session_id);
         for effect in self.world.inventory.poll_offers(session) {
             match effect {
-                Effect::Sent { recipient, name, folder } => {
+                Effect::Sent {
+                    recipient,
+                    name,
+                    folder,
+                    context,
+                } => {
                     let in_session = self.inventory_ui.offers_in_session.contains(&recipient);
-                    self.world.inventory_offer_sent(recipient, &name, folder, in_session);
+                    self.world.inventory_offer_sent(recipient, &name, folder, in_session, context);
                     self.fire_beam(recipient, glam::DVec3::ZERO);
                 }
                 Effect::Feedback(reason) => self.offer_feedback(reason),
@@ -400,8 +405,9 @@ impl App {
         editor: Uuid,
         undo: Undo,
     ) {
-        // a "+" New Folder's mark goes with this change only, sent or not
+        // a "+" New Folder's marks go with this change only, sent or not
         let in_all = std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all);
+        let rename = take_new_folder(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor, &change);
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
             return;
@@ -436,14 +442,7 @@ impl App {
         }
         self.inventory_ui.pending_refresh.clone_from(&change.refresh);
         let pane = self.inventory_pane(editor);
-        pane.created_selection = change.operations.iter().find_map(|op| {
-            if let aurora_net::inventory::operations::Operation::Folder { id, .. } = op {
-                Some(*id)
-            } else {
-                None
-            }
-        });
-        pane.created_in_all = in_all.is_some() && in_all == pane.created_selection;
+        pane.expect_created(&change, in_all, rename);
         pane.message.clear();
         // RLVa judges a Delete's moves to the Trash as removals
         if delete {
@@ -895,10 +894,15 @@ impl App {
                     for &id in &roots {
                         match rules::offer_for_residents(&self.world.inventory, id, &worn, residents.len()) {
                             Ok(bucket) => {
-                                let command =
-                                    self.world
-                                        .inventory
-                                        .begin_offer(self.world.login.as_ref().map(|l| l.session_id), resident, id, bucket);
+                                // the Chat Service boundary before it leaves (#4891)
+                                let context = self.world.inventory_offer_context(resident);
+                                let command = self.world.inventory.begin_offer(
+                                    self.world.login.as_ref().map(|l| l.session_id),
+                                    resident,
+                                    id,
+                                    bucket,
+                                    context,
+                                );
                                 match command {
                                     Ok(command) => {
                                         if matches!(command, NetCommand::CheckInventoryOffer { .. }) {
@@ -1029,12 +1033,7 @@ impl App {
                 }
                 let inv = &self.world.inventory;
                 let pane = pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor);
-                if let Some(id) = pane.created_selection.and_then(|id| reply.created.get(&id))
-                    && !pane.select_created_listing(inv, *id)
-                {
-                    pane.show_created(inv, *id);
-                    pane.begin_rename(inv, *id);
-                }
+                pane.finish_created(inv, &reply.created);
                 pane.message.clear();
             }
             Err(reason) => {
@@ -1057,6 +1056,8 @@ impl App {
         self.dual_inventory_ui.created_selection = None;
         self.inventory_ui.created_in_all = false;
         self.dual_inventory_ui.created_in_all = false;
+        self.inventory_ui.created_rename = false;
+        self.dual_inventory_ui.created_rename = false;
         self.inventory_mutation_editor = None;
         for w in &mut self.inventory_ui.windows {
             // the folder window that made the change keeps its own message
@@ -1065,6 +1066,7 @@ impl App {
             }
             w.state.created_selection = None;
             w.state.created_in_all = false;
+            w.state.created_rename = false;
         }
     }
 
@@ -1466,10 +1468,79 @@ fn pane_of<'a>(
     }
 }
 
+/// Whether `change` is a New Folder whose name opens for editing
+/// (`InventoryUi::take_new_folder`): its mark is taken from the pane that
+/// sent it, or from the main window, which holds the marks of a folder
+/// window closed while the Marketplace listings asked about the change
+/// (`keep_windows`), still there if that window was opened again.
+fn take_new_folder(
+    main: &mut crate::ui::inventory::InventoryUi,
+    dual: &mut crate::ui::inventory::InventoryUi,
+    editor: Uuid,
+    change: &aurora_net::inventory::operations::Mutation,
+) -> bool {
+    pane_of(main, dual, editor).take_new_folder(change) || main.take_new_folder(change)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::inventory::{DUAL_PANE, InventoryUi};
+
+    /// A New Folder's mark is found in its folder window, open, closed
+    /// while the Marketplace listings asked about it (the window then gone,
+    /// `keep_windows`), or opened again, and taken once.
+    #[test]
+    fn a_new_folder_keeps_its_mark_when_its_window_closes() {
+        use crate::ui::inventory::{InventoryWindow, keep_windows};
+        use aurora_net::inventory::operations::{Mutation, Operation};
+        let (window, client) = (Uuid::from_u128(7), Uuid::from_u128(70));
+        let change = Mutation {
+            operations: vec![Operation::Folder {
+                id: client,
+                parent: Uuid::from_u128(1),
+                name: "New Folder".into(),
+                type_default: -1,
+            }],
+            ..Default::default()
+        };
+        for case in ["open", "closed", "opened again"] {
+            let mut main = InventoryUi::default();
+            let mut dual = InventoryUi::dual_pane();
+            let mut state = InventoryUi::default();
+            state.new_folders.insert(client);
+            main.windows.push(InventoryWindow {
+                id: window,
+                root: Uuid::from_u128(1),
+                additional: false,
+                state: Box::new(state),
+                open: case == "open",
+            });
+            // the end of the inventory's frame (`ui::inventory::show`)
+            let mut windows = std::mem::take(&mut main.windows);
+            keep_windows(&mut main, &mut windows);
+            assert_eq!(windows.len(), usize::from(case == "open"), "{case}: a closed window is gone");
+            if case == "opened again" {
+                windows.push(InventoryWindow {
+                    id: window,
+                    root: Uuid::from_u128(1),
+                    additional: false,
+                    state: Box::default(),
+                    open: true,
+                });
+            }
+            main.windows = windows;
+            if case == "open" {
+                // the mark is the open window's, not the main window's
+                assert!(
+                    !take_new_folder(&mut main, &mut dual, Uuid::nil(), &change),
+                    "the main window has none"
+                );
+            }
+            assert!(take_new_folder(&mut main, &mut dual, window, &change), "{case}");
+            assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, {case}");
+        }
+    }
 
     /// The main window's actions (nil editor) never reach the right pane,
     /// even before it was ever drawn; the right pane's reach only it.
