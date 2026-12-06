@@ -74,6 +74,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         1.0..=60.0,
                         " s",
                     );
+                    cx.toggle(
+                        tr!("ui-options-tag-keep-own"),
+                        tr!("ui-options-tag-keep-own-help"),
+                        &field!(name_tag_keep_own),
+                    );
+                    cx.toggle(
+                        tr!("ui-options-tag-hover"),
+                        tr!("ui-options-tag-hover-help"),
+                        &field!(name_tag_hover_reveal),
+                    );
                 });
                 cx.slider(
                     tr!("ui-options-name-distance"),
