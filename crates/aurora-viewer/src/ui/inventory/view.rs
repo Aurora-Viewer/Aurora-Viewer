@@ -488,7 +488,7 @@ pub struct InventoryPreferences {
     /// Folder icon colors (`folder_colors.rs`): this viewer only, on by default.
     pub folder_colors_enabled: bool,
     pub folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
-    /// "Upload images here…" in a folder's menu (`imports::pinned`). Aurora's;
+    /// "Upload assets here…" in a folder's menu (`imports::pinned`). Aurora's;
     /// on by default.
     pub upload_here_enabled: bool,
     /// The folders pinned to the explorer's column (Quick access), in their
