@@ -1255,7 +1255,13 @@ impl World {
         } else {
             0.0
         };
-        float + self.water_ride.standing(id)
+        float + self.water_ride.standing(id).z
+    }
+
+    /// `water_visual_dz`, and how far a riding boat's deck tilting under
+    /// them carries whoever stands on it sideways (z the first).
+    pub fn water_visual_shift(&self, id: &Uuid) -> Vec3 {
+        self.water_ride.standing(id).with_z(self.water_visual_dz(id))
     }
     /// LLFloaterRegionInfo::refreshFromRegion on `handle`: the panels ask
     /// (estate, access, covenant, experiences, environment), then, when the

@@ -3679,7 +3679,7 @@ fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame 
     let shape = world.avatar_shape_dz.get(&id).copied().unwrap_or(0.0);
     let hover = if s.hover_affects_camera { world.appearance_hover(&id) } else { 0.0 };
     let axis = if seat.is_some() { rotation * Vec3::Z } else { Vec3::Z };
-    let position = position + Vec3::Z * world.water_visual_dz(&id);
+    let position = position + world.water_visual_shift(&id);
     let root = position + axis * (shape + hover);
     AvatarFrame {
         root,

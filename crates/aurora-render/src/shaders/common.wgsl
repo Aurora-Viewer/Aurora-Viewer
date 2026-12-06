@@ -1795,7 +1795,10 @@ fn water_fogs_source(world_pos: vec3<f32>) -> bool {
     if (camera_underwater()) { return true; }
     // (with the wind's waves, under the surface drawn here:
     // water_fx_under_waves)
-    if (water_fx_on(1u)) {
+    // (a reflection has no water drawn to ask, and what is under the still
+    // water is cut away from it: the waves worked out again there, four
+    // times a pixel, cost more than the rest of the reflection)
+    if (water_fx_on(1u) && !in_reflection_pass()) {
         let drawn = water_drawn_over(world_pos);
         if (drawn >= 0) { return drawn == 1; }
         return water_fx_under_waves(world_pos);
@@ -3734,22 +3737,28 @@ fn water_fx_sea_texel(c: vec2<i32>) -> array<vec4<f32>,2> {
     // sea's shore.x the fade): its refraction offset, swell reach and chop,
     // its depth and its shelter (a prim entering or leaving the shelter
     // calmed or roughened a patch of sea at once, a pop)
-    let old=textureLoad(water_ground,c+vec2<i32>(0,192),0);
     let blend=water_fx.sea.shore.x;
+    // (gone once the fade is over, nearly always: not read then)
+    if(blend>=1.0){
+        let high=floor(t.y/256.0);let exposure=water_fx_exposure(t.w);
+        return array<vec4<f32>,2>(vec4<f32>(t.x,(t.y-high*256.0)/255.0,t.z,exposure.x),vec4<f32>(high/100.0,exposure.y,t.z,0.0));
+    }
+    let old=textureLoad(water_ground,c+vec2<i32>(0,192),0);
     let high=floor(t.y/256.0);
     let old_high=floor(old.w/256.0);
     let calm=mix((old.w-old_high*256.0)/255.0,(t.y-high*256.0)/255.0,blend);
     let clear=mix(old_high/100.0,high/100.0,blend);
     let now=water_fx_exposure(t.w);let was=water_fx_exposure(old.y);
     let exposure=mix(was,now,blend);
-    return array<vec4<f32>,2>(vec4<f32>(mix(old.z,t.x,blend),calm,mix(old.x,t.z,blend),exposure.x),vec4<f32>(clear,exposure.y,0.0,0.0));
+    // (the swell's travel of both grids: their waves crossfade, water_fx_sea_at)
+    return array<vec4<f32>,2>(vec4<f32>(mix(old.z,t.x,blend),calm,t.z,exposure.x),vec4<f32>(clear,exposure.y,old.x,0.0));
 }
 // A cell's swell reach and chop (`pack_exposure`: 1/255 each).
 fn water_fx_exposure(packed: f32) -> vec2<f32> {
     let high=floor(packed/256.0);
     return vec2<f32>(high/255.0,(packed-high*256.0)/255.0);
 }
-struct WaterSeaCell { depth: f32, shelter: vec2<f32>, travel: f32, shadow: f32, chop: f32 };
+struct WaterSeaCell { depth: f32, shelter: vec2<f32>, travel: f32, travel_prev: f32, shadow: f32, chop: f32 };
 // The sea grid at `p`, bilinear; outside it, its nearest edge fading into
 // open sea over 120 m, the swell's travel going on as a plane wave from the
 // edge's (`WaterGround::sea_cell`, EDGE_FADE).
@@ -3771,7 +3780,9 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     // its edge's going on past the grid (faded out there, tens of metres of
     // the swell's delay were squeezed into the fade: a line of short waves
     // all round the grid, some 256 m out)
-    cell.travel=dot(p-lo,water_fx.sea.trains[0].xy)+a.z;
+    let plane=dot(p-lo,water_fx.sea.trains[0].xy);
+    cell.travel=plane+a.z;
+    cell.travel_prev=plane+b.z;
     cell.shadow=mix(a.w,1.0,out);
     cell.chop=mix(b.y,1.0,out);
     return cell;
@@ -3796,7 +3807,7 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let w=select(shares.x,shares.y,c==2);
         if(w<=0.0 || (c==2 && water_fx.sea.lake.x<=0.0)){continue;}
         let tile=select(select(water_fx.sea.shore.y,water_fx.sea.shore.z,c==1),water_fx.sea.lake.x,c==2);
-        let pos=fract(p/tile)*128.0;
+        let pos=fract((p-water_fx.sea.home.xy)/tile)*128.0;
         let base=floor(pos);let f=pos-base;
         let i=vec2<i32>(base)%vec2<i32>(128);let j=(i+vec2<i32>(1))%vec2<i32>(128);
         let row=320+c*384;
@@ -3831,11 +3842,26 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         var even=jac;
         let texel=tile/128.0;
         let near=1.0-smoothstep(texel*0.5,texel*1.5,footprint);
-        if(fine && near>0.0){even=mix(jac,water_fx_ocean_fold(row,i,f),near);}
+        // (low quality keeps the bilinear one. The spline is read with the
+        // foam's, from the foam map, which holds the fold's terms too:
+        // water_fft.rs `pack_fold`)
+        var spline=vec4<f32>(0.0);
+        if(fine && water_fx.counts.w>0u){spline=water_fx_ocean_fold_foam(row+256,i,f);}
+        if(fine && near>0.0 && water_fx.counts.w>0u){even=mix(jac,spline.xyz,near);}
         o.jacobian+=jac*att;
         o.fold+=even*att;
-        let foam=water_fx_ocean_foam(row+256,i,f);
-        o.foam=max(o.foam,foam*select(att,w,c==0));
+        // (the foam is the drawn surface's alone, `fine`: the waves' shape
+        // and what floats on it do not read it. Low quality takes it
+        // bilinear, 4 reads for 16)
+        if(fine){
+            var foam=0.0;
+            if(water_fx.counts.w>0u){foam=spline.w;}
+            else{
+                foam=mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+i.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+i.y),0).x,f.x),
+                    mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+j.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+j.y),0).x,f.x),f.y);
+            }
+            o.foam=max(o.foam,foam*select(att,w,c==0));
+        }
     }
     return o;
 }
@@ -3845,51 +3871,41 @@ fn water_bspline(t: f32) -> vec4<f32> {
     let it=1.0-t;let t2=t*t;let t3=t2*t;
     return vec4<f32>(it*it*it,3.0*t3-6.0*t2+4.0,-3.0*t3+3.0*t2+3.0*t+1.0,t3)/6.0;
 }
-// A cascade's foam (its map from `row`) at texel `base` plus `f`, as a
-// cubic B-spline over the 4 x 4 texels round it, wrapping. The foam maps are
-// made texel by texel (each keeps the most its crests folded, fading:
-// water_fft.rs `linger`), so a crest passing stamps its trail square by
-// square: read bilinear, and thresholded into the whitecaps' foam, the
-// trail's end showed those squares, sliding as the foam rode on (reported
-// on the grid and in the demo). A B-spline is smooth everywhere: the
-// stamped squares read as rounded patches. (OceanMaps::sample_weighted
-// alike.)
-fn water_fx_ocean_foam(row: i32, base: vec2<i32>, f: vec2<f32>) -> f32 {
-    let wx=water_bspline(f.x);let wy=water_bspline(f.y);
-    var sum=0.0;
-    for(var y=0;y<4;y++){
-        var line=0.0;
-        for(var x=0;x<4;x++){
-            let q=(base+vec2<i32>(x-1,y-1)+vec2<i32>(128))%vec2<i32>(128);
-            line+=textureLoad(water_ground,vec2<i32>(q.x,row+q.y),0).x*wx[x];
-        }
-        sum+=line*wy[y];
-    }
-    return sum;
-}
 // The Catmull-Rom spline's weights at `t` (0..1) for the texels at -1, 0,
 // 1 and 2 from the one under it: through every texel's value, smooth in
 // its slope across their edges.
 fn water_catmull_rom(t: f32) -> vec4<f32> {
     return vec4<f32>(t*(-0.5+t*(1.0-0.5*t)),1.0+t*t*(-2.5+1.5*t),t*(0.5+t*(2.0-1.5*t)),t*t*(-0.5+0.5*t));
 }
-// A cascade's displacement Jacobian (∂Dx/∂x, ∂Dx/∂y, ∂Dy/∂y: its maps
-// from `row`) at texel `base` plus `f`, as a Catmull-Rom spline over the
-// 4 x 4 texels round it, wrapping (water_fx_ocean).
-fn water_fx_ocean_fold(row: i32, base: vec2<i32>, f: vec2<f32>) -> vec3<f32> {
-    let wx=water_catmull_rom(f.x);let wy=water_catmull_rom(f.y);
-    var sum=vec3<f32>(0.0);
+// A cascade's fold and foam at texel `base` plus `f`, from its foam map
+// (`row`), over the 4 x 4 texels round it, wrapping (water_fx_ocean).
+// - `xyz`: the displacement Jacobian (∂Dx/∂x, ∂Dx/∂y, ∂Dy/∂y, which the
+//   map's `yzw` hold: water_fft.rs `pack_fold`), as a Catmull-Rom spline.
+// - `w`: the foam (the map's `x`), as a cubic B-spline. The foam maps are
+//   made texel by texel (each keeps the most its crests folded, fading:
+//   water_fft.rs `linger`), so a crest passing stamps its trail square by
+//   square: read bilinear, and thresholded into the whitecaps' foam, the
+//   trail's end showed those squares, sliding as the foam rode on
+//   (reported on the grid and in the demo). A B-spline is smooth
+//   everywhere: the stamped squares read as rounded patches.
+//   (OceanMaps::sample_weighted alike.)
+// Both from one map: 16 reads, where the two apart took 48.
+fn water_fx_ocean_fold_foam(row: i32, base: vec2<i32>, f: vec2<f32>) -> vec4<f32> {
+    let cx=water_catmull_rom(f.x);let cy=water_catmull_rom(f.y);
+    let bx=water_bspline(f.x);let by=water_bspline(f.y);
+    var fold=vec3<f32>(0.0);var foam=0.0;
     for(var y=0;y<4;y++){
-        var line=vec3<f32>(0.0);
+        var fold_line=vec3<f32>(0.0);var foam_line=0.0;
         for(var x=0;x<4;x++){
             let q=(base+vec2<i32>(x-1,y-1)+vec2<i32>(128))%vec2<i32>(128);
-            let d=textureLoad(water_ground,vec2<i32>(q.x,row+q.y),0).w;
-            let s=textureLoad(water_ground,vec2<i32>(q.x,row+128+q.y),0).zw;
-            line+=vec3<f32>(s.x,d,s.y)*wx[x];
+            let t=textureLoad(water_ground,vec2<i32>(q.x,row+q.y),0);
+            fold_line+=t.yzw*cx[x];
+            foam_line+=t.x*bx[x];
         }
-        sum+=line*wy[y];
+        fold+=fold_line*cy[y];
+        foam+=foam_line*by[y];
     }
-    return sum;
+    return vec4<f32>(fold,foam);
 }
 // One map of a cascade (`row`: its first row) at `q` in tiles, bilinear and
 // wrapping.
@@ -4032,7 +4048,7 @@ fn water_fx_fine(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>,chop:f32,open:f32)->Water
     let short=chop*open;
     for(var c=0;c<2;c++){
         let tile=select(water_fx.fine.y,water_fx.fine.z,c==1);
-        let uv=p/tile;let du=gx/tile;let dv=gy/tile;
+        let uv=(p-water_fx.sea.home.xy)/tile;let du=gx/tile;let dv=gy/tile;
         var at=uv;
         if(c==1){at=uv-textureSampleGrad(water_fine,tex_sampler,uv,2,du,dv).xy*chop/tile;}
         let s=textureSampleGrad(water_fine,tex_sampler,at,2*c+1,du,dv);
@@ -4062,6 +4078,12 @@ fn water_fx_fine(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>,chop:f32,open:f32)->Water
 // and the swell's travel with their gradients two cells either side, the
 // shelter, and the main swell's phase, wave vector and shadow there. What
 // every sampler of the sea reads.
+// The swell's way and how much shorter it is than in open water, from its
+// travel's gradient (water_effects.rs `travel_wave`).
+fn water_travel_wave(grad: vec2<f32>, d0: vec2<f32>) -> vec2<f32> {
+    let len=length(grad);
+    return select(d0,grad/max(len,1e-4)*clamp(len,1.0,6.0),len>0.2);
+}
 // How much of the swash reaches `p` (0..1), by the real ground round the
 // camera (water_fx_bed), `wave` the way the waves come in
 // (WaterGround::runup):
@@ -4099,24 +4121,52 @@ fn water_fx_runup(p: vec2<f32>, wave: vec2<f32>) -> f32 {
     }
     return 0.0;
 }
+// The sea grid's depth and travel differenced two cells either side,
+// bilinear at `pos` in cells (water_effects.rs `sea_diffs`, from row 1472):
+// the same as differencing four bilinear reads of the grid two cells round
+// the point, inside it from 2 to 125 cells (water_fx_sea_at).
+fn water_fx_sea_diffs(pos: vec2<f32>) -> vec4<f32> {
+    let i=vec2<i32>(floor(pos));let j=i+vec2<i32>(1);let f=pos-floor(pos);
+    let row=1472;
+    return mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+i.y),0),textureLoad(water_ground,vec2<i32>(j.x,row+i.y),0),f.x),
+        mix(textureLoad(water_ground,vec2<i32>(i.x,row+j.y),0),textureLoad(water_ground,vec2<i32>(j.x,row+j.y),0),f.x),f.y);
+}
 fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
     let c=water_fx_sea_cell(p);
     // (two cells either side: a smoother way for the swell)
     let h=max(water_fx.sea_area.z/64.0,0.25);
-    let e=water_fx_sea_cell(p+vec2<f32>(h,0.0));let w=water_fx_sea_cell(p-vec2<f32>(h,0.0));
-    let n=water_fx_sea_cell(p+vec2<f32>(0.0,h));let s=water_fx_sea_cell(p-vec2<f32>(0.0,h));
     let k0=water_fx.sea.trains[0].z;let d0=water_fx.sea.trains[0].xy;
     var at:WaterSeaAt;
     at.depth=c.depth;
-    at.slope=vec2<f32>(e.depth-w.depth,n.depth-s.depth)/(2.0*h);
     at.shelter=clamp(c.shelter.x,0.0,1.0);
     at.cap=water_sea_cap(water_fx.sea,c.shelter.y);
-    // the travel's gradient: the way the swell goes, and how much shorter
-    // it is than in open water (1 to 6 times)
-    let grad=vec2<f32>(e.travel-w.travel,n.travel-s.travel)/(2.0*h);
-    let len=length(grad);
-    at.wave=select(d0,grad/max(len,1e-4)*clamp(len,1.0,6.0),len>0.2)*k0;
-    at.phase=k0*(c.travel+dot(water_fx.sea_area.xy-water_fx.sea.frame.xy,d0));
+    // the depth's slope, and the travel's gradient: the way the swell goes,
+    // and how much shorter it is than in open water (1 to 6 times), in both
+    // grids of a crossfade
+    let blend=water_fx.sea.shore.x;
+    var next:vec2<f32>;var prev:vec2<f32>;
+    // (the grid's differences, read once, where they are the same: 4 reads
+    // for the 16 below, the costliest part of the water on low quality)
+    let pos=(p-water_fx.sea_area.xy)/max(water_fx.sea_area.z,1.0)*128.0-0.5;
+    if(blend>=1.0 && water_fx.sea_area.z>=16.0 && all(pos>=vec2<f32>(2.0)) && all(pos<vec2<f32>(125.0))){
+        let g=water_fx_sea_diffs(pos)/(2.0*h);
+        at.slope=g.xy;
+        // (the plane wave's own gradient is the swell's way, d0)
+        next=water_travel_wave(d0+g.zw,d0)*k0;
+        prev=next;
+    } else {
+        let e=water_fx_sea_cell(p+vec2<f32>(h,0.0));let w=water_fx_sea_cell(p-vec2<f32>(h,0.0));
+        let n=water_fx_sea_cell(p+vec2<f32>(0.0,h));let s=water_fx_sea_cell(p-vec2<f32>(0.0,h));
+        at.slope=vec2<f32>(e.depth-w.depth,n.depth-s.depth)/(2.0*h);
+        next=water_travel_wave(vec2<f32>(e.travel-w.travel,n.travel-s.travel)/(2.0*h),d0)*k0;
+        prev=water_travel_wave(vec2<f32>(e.travel_prev-w.travel_prev,n.travel_prev-s.travel_prev)/(2.0*h),d0)*k0;
+    }
+    at.wave=mix(prev,next,blend);
+    if(length(at.wave)<0.5*k0){at.wave=select(prev,next,blend>=0.5);}
+    at.phase=k0*(mix(c.travel_prev,c.travel,blend)+dot(water_fx.sea_area.xy-water_fx.sea.frame.xy,d0));
+    // a new grid's waves fade in over the old one's (WaterGround::sea_point)
+    let cross=water_crossfade(k0*(c.travel-c.travel_prev),blend);
+    at.turn=cross.x;at.fade=cross.y;
     at.shadow=c.shadow;
     at.chop=c.chop;
     // where the swell does not reach, the wind sea's own wave, running
@@ -4126,6 +4176,7 @@ fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
         let lw=water_lake_wave(water_fx.sea);
         at.wave=lw.xy*lw.z;
         at.phase=lw.z*dot(p-water_fx.sea.frame.xy,lw.xy);
+        at.turn=0.0;at.fade=1.0;
     }
     // the real bed under the fine bathymetry round the camera, the sea
     // grid's depth past it (faded over its last 12 %: the swash once
@@ -4200,15 +4251,17 @@ fn water_fx_foam(p:vec2<f32>)->f32 {
 fn water_fx_wave(p: vec2<f32>, level: f32) -> vec3<f32> {
     var offset=vec3<f32>(0.0);
     var held=1.0;
-    if(water_fx_on(1u)) {
+    // The swell's geometry flattens 860 m to 1 km out (430 to 500 m at
+    // low quality), by the 3D distance: past it a water patch is one
+    // quad (scene/water.rs `draws`, `wave_reach`), and a displaced grid
+    // meeting it would leave a wall of water along their edge. The far
+    // water keeps the swell in its normals. (Flattened from 280 m, the
+    // waves' shape ended at a line on a calm sea.) Nothing of the sea is
+    // read past it.
+    let top=select(1000.0,500.0,water_fx.counts.w==0u);
+    let reach=1.0-smoothstep(0.86*top,top,distance(vec3<f32>(p,level),frame.camera_pos.xyz));
+    if(water_fx_on(1u) && reach>0.0) {
         let at=water_fx_sea_at(p);
-        // The swell's geometry flattens 860 m to 1 km out, by the 3D
-        // distance: past it a water patch is one quad (scene/water.rs
-        // `draws`, WAVE_REACH), and a displaced grid meeting it would leave a
-        // wall of water along their edge. The far water keeps the swell in
-        // its normals. (Flattened from 280 m, the waves' shape ended at a
-        // line on a calm sea.)
-        let reach=1.0-smoothstep(860.0,1000.0,distance(vec3<f32>(p,level),frame.camera_pos.xyz));
         offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(p,0.0,false,at),0.0).offset*reach;
         held=at.cap;
     }
@@ -4289,13 +4342,22 @@ fn water_caustic_light(pos:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
     let ray=refract(-light,vec3<f32>(0.0,0.0,1.0),0.7501875);
     var project=pos.xy-ray.xy*depth/max(-ray.z,0.2);
     let sea=water_fx.sea;
-    let at=water_fx_sea_at(project);
-    // (the spectrum's chop left out: the micro waves' map draws the short
-    // caustics, and its texture reads would cost every lit pixel underwater)
-    project-=water_sea(project,frame.camera_pos.w,water_fx.counts.w,sea,at,WATER_OCEAN_NONE,0.0).gradient*min(depth,7.0)*0.25;
     // how rough the water is above: the wind's, as much as the fetch and
     // what shelters it leave
-    let rough=clamp(sea.frame.w*clamp(at.chop,0.0,1.0)*clamp(at.shelter,0.0,1.0),0.0,1.0);
+    var rough=0.0;
+    if(water_fx.counts.w>0u){
+        let at=water_fx_sea_at(project);
+        // (the spectrum's chop left out: the micro waves' map draws the short
+        // caustics, and its texture reads would cost every lit pixel underwater)
+        project-=water_sea(project,frame.camera_pos.w,water_fx.counts.w,sea,at,WATER_OCEAN_NONE,0.0).gradient*min(depth,7.0)*0.25;
+        rough=clamp(sea.frame.w*clamp(at.chop,0.0,1.0)*clamp(at.shelter,0.0,1.0),0.0,1.0);
+    } else {
+        // (low quality: the light stays where the swell would sway it, and
+        // the sea is read in one cell, not the five and the whole sea a
+        // pixel under the water took)
+        let cell=water_fx_sea_cell(project);
+        rough=clamp(sea.frame.w*clamp(cell.chop,0.0,1.0)*clamp(cell.shelter.x,0.0,1.0),0.0,1.0);
+    }
     // the ripples' drift downwind (m), and a slow wander of its own
     let time=frame.camera_pos.w;
     let drift=sea.look.zw+vec2<f32>(time*0.011,-time*0.007);

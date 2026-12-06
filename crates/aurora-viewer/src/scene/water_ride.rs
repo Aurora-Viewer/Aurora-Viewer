@@ -120,10 +120,10 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
 
 /// The avatars standing on the deck of a riding hull (`hulls`: id, root
 /// position and rotation, the hull's centre and half size in the root's
-/// frame), and how far the deck lifts their feet now. The simulator keeps
+/// frame), and how far the deck carries their feet now. The simulator keeps
 /// them on its flat deck; drawn, they ride with it (a seated one already
 /// does, as a child of the linkset).
-fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3, Vec3)], now: Instant) -> Vec<(uuid::Uuid, f32)> {
+fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3, Vec3)], now: Instant) -> Vec<(uuid::Uuid, Vec3)> {
     if hulls.is_empty() {
         return Vec::new();
     }
@@ -148,8 +148,7 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
             }
             // where the drawn deck takes the feet: lifted, and turned with it
             // about the root
-            let drawn = root + Vec3::Z * heave + tilt * (feet - root);
-            on.push((o.full_id, drawn.z - feet.z));
+            on.push((o.full_id, crate::movement::water_ride::deck_shift(root, heave, tilt, feet)));
             break;
         }
     }

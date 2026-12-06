@@ -181,7 +181,7 @@ impl Spindrift {
             // `open`)
             let (shadow, reach) = at.swell.as_ref().map_or((1.0, 1.0), |s| (s.shadow, s.chop));
             let chop = sea.local(&at, shadow, reach).chop;
-            let ocean = ground.ocean.sample(p);
+            let ocean = ground.ocean.sample(sea.at_home(p));
             let j = ocean.jacobian * chop * sea.look[1];
             let fold = fold(j) + ease;
             let past = fold - cap;

@@ -35,14 +35,25 @@ pub struct Rides {
     /// they were last looked for.
     pub candidates: Vec<(usize, Vec3, Vec3)>,
     pub scan_at: f32,
-    /// Avatars standing on a riding deck: how far it lifts their feet (m),
-    /// eased, by full id.
-    standing: HashMap<Uuid, (f32, f32)>,
+    /// Avatars standing on a riding deck, by full id.
+    standing: HashMap<Uuid, Standing>,
+}
+
+/// An avatar standing on a riding deck: how far the deck carries its feet
+/// (m), and how much of it the avatar has taken up (0..1, eased as it steps
+/// on and off; aboard it goes with the deck at once: following it late, the
+/// feet slid to and fro as the boat rocked, the human, 2026-12-03).
+#[derive(Debug, Clone, Copy)]
+struct Standing {
+    shift: Vec3,
+    share: f32,
+    seen: f32,
 }
 
 /// A ride this close to flat has stopped (m, rad).
 const SETTLED: f32 = 0.003;
-/// How fast an avatar's feet follow the deck it stands on (s).
+/// How fast an avatar takes up the motion of a deck it steps on, or loses
+/// it stepping off (s).
 const STAND_EASE: f32 = 0.12;
 
 impl Rides {
@@ -109,35 +120,47 @@ impl Rides {
         self.rides.drain().map(|(id, _)| id).collect()
     }
 
-    /// How far the deck an avatar stands on lifts it now (0: none).
-    pub fn standing(&self, id: &Uuid) -> f32 {
-        self.standing.get(id).map_or(0.0, |s| s.0)
+    /// How far the deck an avatar stands on carries it now (zero: none): up
+    /// and down with the waves, and sideways as the deck tilts under it.
+    pub fn standing(&self, id: &Uuid) -> Vec3 {
+        self.standing.get(id).map_or(Vec3::ZERO, |s| s.shift * s.share)
     }
 
     /// The avatars standing on a riding deck at `time` with how far it
-    /// lifts their feet; the others step off it eased.
-    pub fn stand(&mut self, on: &[(Uuid, f32)], time: f32) {
-        for &(id, dz) in on {
-            let dz = if dz.is_finite() {
-                dz.clamp(-MAX_HEAVE * 2.0, MAX_HEAVE * 2.0)
+    /// carries their feet; the others step off it eased.
+    pub fn stand(&mut self, on: &[(Uuid, Vec3)], time: f32) {
+        let toward = |s: &mut Standing, share: f32| {
+            let dt = (time - s.seen).clamp(0.0, 0.25);
+            s.share += (share - s.share) * (1.0 - (-dt / STAND_EASE).exp());
+            s.seen = time;
+        };
+        for &(id, shift) in on {
+            let s = self.standing.entry(id).or_insert(Standing {
+                shift: Vec3::ZERO,
+                share: 0.0,
+                seen: time,
+            });
+            s.shift = if shift.is_finite() {
+                shift.clamp_length_max(MAX_HEAVE * 2.0)
             } else {
-                0.0
+                Vec3::ZERO
             };
-            let s = self.standing.entry(id).or_insert((0.0, time));
-            let dt = (time - s.1).clamp(0.0, 0.25);
-            s.0 += (dz - s.0) * (1.0 - (-dt / STAND_EASE).exp());
-            s.1 = time;
+            toward(s, 1.0);
         }
         self.standing.retain(|id, s| {
             if on.iter().any(|(o, _)| o == id) {
                 return true;
             }
-            let dt = (time - s.1).clamp(0.0, 0.25);
-            s.0 -= s.0 * (1.0 - (-dt / STAND_EASE).exp());
-            s.1 = time;
-            s.0.abs() >= SETTLED
+            toward(s, 0.0);
+            s.share * s.shift.length() >= SETTLED
         });
     }
+}
+
+/// How far a deck lifted by `heave` and turned by `tilt` about its `root`
+/// carries `feet` standing on it.
+pub fn deck_shift(root: Vec3, heave: f32, tilt: Quat, feet: Vec3) -> Vec3 {
+    root + Vec3::Z * heave + tilt * (feet - root) - feet
 }
 
 /// The tilt of a hull whose bow (`forward`, horizontal unit, `length` m from
@@ -164,19 +187,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn avatars_step_on_and_off_a_deck_eased() {
+    fn avatars_step_on_and_off_a_deck_eased_and_go_with_it_aboard() {
         let mut rides = Rides::default();
         let id = Uuid::from_u128(9);
-        for i in 0..60 {
-            rides.stand(&[(id, 0.7)], i as f32 / 60.0);
+        let shift = Vec3::new(0.3, -0.2, 0.7);
+        rides.stand(&[(id, shift)], 0.0);
+        assert!(rides.standing(&id).length() < 0.01, "no snap onto the deck");
+        for i in 1..60 {
+            rides.stand(&[(id, shift)], i as f32 / 60.0);
         }
-        assert!((rides.standing(&id) - 0.7).abs() < 0.01);
+        assert!(rides.standing(&id).distance(shift) < 0.01);
+        // aboard, the deck rocks the other way: the feet go with it
+        let rocked = Vec3::new(-0.3, 0.2, 0.5);
+        rides.stand(&[(id, rocked)], 1.0);
+        assert!(rides.standing(&id).distance(rocked) < 0.01, "{:?}", rides.standing(&id));
         rides.stand(&[], 1.0 + 1.0 / 60.0);
-        assert!(rides.standing(&id) > 0.4, "no snap off the deck");
+        assert!(rides.standing(&id).length() > 0.4, "no snap off the deck");
         for i in 2..120 {
             rides.stand(&[], 1.0 + i as f32 / 60.0);
         }
-        assert_eq!(rides.standing(&id), 0.0);
+        assert_eq!(rides.standing(&id), Vec3::ZERO);
+        rides.stand(&[(id, Vec3::NAN)], 9.0);
+        assert_eq!(rides.standing(&id), Vec3::ZERO);
+    }
+
+    /// Feet 3 m up a deck that rolls 0.2 rad: carried 0.6 m sideways.
+    #[test]
+    fn a_rolling_deck_carries_the_feet_on_it_sideways() {
+        let root = Vec3::new(10.0, 20.0, 21.0);
+        let feet = root + Vec3::new(1.0, 0.0, 3.0);
+        let shift = deck_shift(root, 0.4, Quat::from_rotation_x(0.2), feet);
+        assert!((shift.y + 3.0 * 0.2f32.sin()).abs() < 1e-5 && shift.x.abs() < 1e-5, "{shift:?}");
+        assert!((shift.z - (0.4 + 3.0 * (0.2f32.cos() - 1.0))).abs() < 1e-5, "{shift:?}");
+        assert_eq!(deck_shift(root, 0.0, Quat::IDENTITY, feet), Vec3::ZERO);
     }
 
     #[test]

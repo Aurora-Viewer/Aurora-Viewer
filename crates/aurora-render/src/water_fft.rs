@@ -249,7 +249,7 @@ impl OceanMaps {
             at.slope += Vec2::new(s[0], s[1]) * w;
             at.jacobian += Vec3::new(s[2], d[3], s[3]) * w;
             // the foam as a cubic B-spline over the 4 x 4 texels round it
-            // (`water_fx_ocean_foam`): made texel by texel, a crest's trail is
+            // (`water_fx_ocean_fold_foam`): made texel by texel, a crest's trail is
             // stamped square by square, and read bilinear its end showed the
             // squares, sliding as the foam rode on
             let (wx, wy) = (bspline(f.x), bspline(f.y));
@@ -528,6 +528,7 @@ impl Ocean {
             }
         }
         self.linger(&mut texels, time, toward, speed);
+        pack_fold(&mut texels);
         self.maps = std::sync::Arc::new(OceanMaps {
             texels,
             height,
@@ -540,6 +541,26 @@ impl Ocean {
             speed,
         });
         self.maps.clone()
+    }
+}
+
+/// Copies each texel's fold terms (∂Dx/∂x, ∂Dx/∂y, ∂Dy/∂y: `slope`.z,
+/// `disp`.w, `slope`.w) into the unused `yzw` of its `foam` texel. The
+/// surface reads the fold and the foam as splines over the same 4 x 4
+/// texels (common.wgsl `water_fx_ocean_fold_foam`): with both in one
+/// texel it takes 16 reads a cascade for both, where it took 32 for the
+/// fold and 16 for the foam. The values are the same.
+fn pack_fold(texels: &mut [[f32; 4]]) {
+    let n = OCEAN_N * OCEAN_N;
+    for c in 0..OCEAN_TILES.len() {
+        let base = c * OCEAN_BLOCKS * n;
+        for i in 0..n {
+            let (d, s) = (texels[base + i], texels[base + n + i]);
+            let t = &mut texels[base + 2 * n + i];
+            t[1] = s[2];
+            t[2] = d[3];
+            t[3] = s[3];
+        }
     }
 }
 
@@ -859,6 +880,19 @@ mod tests {
             .filter(|a| (1.0 + a.jacobian.x) * (1.0 + a.jacobian.z) - a.jacobian.y * a.jacobian.y < 0.8)
             .count();
         assert!(folds > 0, "a gale's crests fold");
+    }
+
+    #[test]
+    fn the_foam_maps_carry_each_texel_s_fold_terms() {
+        let mut ocean = Ocean::new();
+        let maps = ocean.update(3.0, Vec2::new(0.8, 0.6), 14.0, Spectrum::Jonswap, 1.0, FETCH, 1.0, true);
+        let n = OCEAN_N;
+        for c in 0..OCEAN_TILES.len() {
+            for (x, y) in [(0, 0), (17, 93), (127, 64), (n - 1, n - 1)] {
+                let (d, s, f) = (maps.block(c, 0, x, y), maps.block(c, 1, x, y), maps.block(c, 2, x, y));
+                assert_eq!([f[1], f[2], f[3]], [s[2], d[3], s[3]], "cascade {c} texel {x},{y}");
+            }
+        }
     }
 
     #[test]

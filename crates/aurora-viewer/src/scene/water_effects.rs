@@ -28,6 +28,8 @@ pub struct Effects {
     scan_at: Option<f32>,
     ground_at: f32,
     ground: WaterGround,
+    /// The ground under the waves as it shows (water_bed.rs).
+    bed: super::water_bed::Bed,
     history: HashMap<(Uuid, u8), Contact>,
     events: Vec<WaterEvent>,
     impacts: Vec<crate::movement::water_jump::Impact>,
@@ -140,15 +142,37 @@ const SHORE_WAIT: f32 = 1.0;
 
 /// How long a new sea grid takes to replace the previous one (s).
 const SEA_FADE: f32 = 6.0;
+/// How far from a sea grid's centre (m) the camera may go before a new one
+/// is baked while it fades in.
+const FADE_REACH: f32 = 192.0;
+/// How near what is looked at (m) a new grid's swell is kept in step with
+/// the old one's (`in_step`).
+const IN_STEP: f32 = 90.0;
 /// How far past the next grid step (m) the camera goes before the sea grid
 /// follows it.
 const GRID_HOLD: f32 = 24.0;
 
 impl SeaGrid {
+    /// It in coordinates moved `by` (m), to be looked at again; none when it
+    /// is nowhere near `focus` then.
+    fn moved(mut self, by: Vec2, focus: Vec2) -> Option<Self> {
+        self.origin += by;
+        self.checked_at = f32::NEG_INFINITY;
+        let off = (self.origin + Vec2::splat(SEA_EXTENT * 0.5) - focus).abs().max_element();
+        (off < SEA_EXTENT).then_some(self)
+    }
+
     /// How far the fade has gone at `time` (0 the previous grid, 1 this).
     fn blend(&self, time: f32) -> f32 {
         let t = ((time - self.baked_at) / SEA_FADE).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Whether it is still fading in at `time`: the next grid waits for it
+    /// (while a region loaded in they came every second or two, each
+    /// starting the fade again, and the sea stopped and went with them).
+    fn fading(&self, time: f32) -> bool {
+        (0.0..SEA_FADE).contains(&(time - self.baked_at))
     }
 
     /// What it shows at `time` (all of a cell), moved onto a grid at
@@ -168,9 +192,42 @@ impl SeaGrid {
                 let j = y as usize * SEA_GRID + x as usize;
                 let g = self.grid[j];
                 let old = self.prev.get(j).copied().unwrap_or(g);
-                std::array::from_fn(|k| old[k] + (g[k] - old[k]) * blend)
+                let mut cell: [f32; 6] = std::array::from_fn(|k| old[k] + (g[k] - old[k]) * blend);
+                // (the swell's travel is one grid's or the other's, as
+                // their waves crossfade: between them it is neither's)
+                cell[3] = if blend < 0.5 { old[3] } else { g[3] };
+                cell
             })
             .collect()
+    }
+}
+
+/// What to add to the travel of the grid `fresh` (m, baked at `origin`) for
+/// its swell of wavenumber `k` to be in step with `old`'s (as it shows, on
+/// the same cells) round `focus`, at most half a wave: land loading in up
+/// the swell delays the whole sea past it by several waves, which changes
+/// nothing to be seen there once it is in step, instead of the sea calming
+/// and rising again as the two crossfade.
+fn in_step(old: &[[f32; 6]], fresh: &[[f32; 6]], origin: Vec2, focus: Vec2, k: f32) -> f32 {
+    use aurora_render::water_effects::SEA_GRID;
+    let cell = aurora_render::water_effects::SEA_EXTENT / SEA_GRID as f32;
+    if k.partial_cmp(&1e-4) != Some(std::cmp::Ordering::Greater) {
+        return 0.0;
+    }
+    let mut sum = Vec2::ZERO;
+    for (i, (a, b)) in old.iter().zip(fresh).enumerate() {
+        // (the water's, where the swell reaches)
+        if a[0] < 0.5 || b[0] < 0.5 || b[4] < 0.1 {
+            continue;
+        }
+        let at = origin + (Vec2::new((i % SEA_GRID) as f32, (i / SEA_GRID) as f32) + Vec2::splat(0.5)) * cell;
+        let near = (-at.distance_squared(focus) / (2.0 * IN_STEP * IN_STEP)).exp();
+        sum += Vec2::from_angle((a[3] - b[3]) * k) * near * b[4];
+    }
+    if sum.is_finite() && sum.length_squared() > 1e-8 {
+        sum.to_angle() / k
+    } else {
+        0.0
     }
 }
 
@@ -417,8 +474,7 @@ impl Effects {
 
     /// Show `grid`, baked for `origin` from what `signature` sums up,
     /// fading in from what the grid before it shows now.
-    fn install_sea_grid(&mut self, origin: Vec2, signature: u64, grid: Vec<[f32; 6]>, time: f32) {
-        let grid: std::sync::Arc<[[f32; 6]]> = grid.into();
+    fn install_sea_grid(&mut self, origin: Vec2, signature: u64, mut grid: Vec<[f32; 6]>, focus: Vec2, time: f32) {
         log::info!(
             "water sea grid: a new grid at ({:.0}, {:.0}), {}",
             origin.x,
@@ -430,9 +486,20 @@ impl Effects {
             }
         );
         let prev: std::sync::Arc<[[f32; 6]]> = match &self.sea_grid {
-            Some(old) => old.shown(time, origin, &grid).into(),
-            None => grid.iter().copied().collect::<Vec<_>>().into(),
+            Some(old) => {
+                let shown = old.shown(time, origin, &grid);
+                let step = in_step(&shown, &grid, origin, focus, self.sea.sea().trains[0][2]);
+                for cell in &mut grid {
+                    cell[3] += step;
+                }
+                // (the cells it did not cover: the new grid's, in step)
+                old.shown(time, origin, &grid).into()
+            }
+            None => grid.clone().into(),
         };
+        let grid: std::sync::Arc<[[f32; 6]]> = grid.into();
+        // (the first has nothing to fade from)
+        let baked_at = if self.sea_grid.is_some() { time } else { time - SEA_FADE };
         let lakes = takes_lakes(&grid) || takes_lakes(&prev);
         if self.sea_grid.as_ref().is_none_or(|g| g.lakes != lakes) {
             log::info!(
@@ -450,9 +517,26 @@ impl Effects {
             signature,
             grid,
             prev,
-            baked_at: time,
+            baked_at,
             lakes,
         });
+    }
+
+    /// Our region changed: the world's coordinates moved with it. The sea's
+    /// waves and its grid stay where they are in the world (they started
+    /// again, the waves in another place, the grid at once and without its
+    /// shore map, the human, 2026-12-03), and the grid is looked at again.
+    /// Farther away (a teleport), the grid is dropped.
+    fn follow_region(&mut self, world: &World, focus: Vec2) {
+        if self.region == world.main_region {
+            return;
+        }
+        let Some(by) = self.region.and_then(|r| world.region_offset(r)).map(|o| o.truncate()) else {
+            return;
+        };
+        self.sea.shift(by);
+        self.bed.shift(by);
+        self.sea_grid = self.sea_grid.take().and_then(|g| g.moved(by, focus));
     }
 
     fn retain_events(&mut self, time: f32, quality: u8, eye: Vec2) {
@@ -594,8 +678,11 @@ impl Effects {
         if self.region != world.main_region || settings.flags() == 0 {
             *self = Self {
                 region: world.main_region,
-                // the sea goes on across regions (advanced just before)
+                // the sea goes on across regions (advanced just before), and
+                // its grid, in the new region's coordinates (`follow_region`)
                 sea: std::mem::take(&mut self.sea),
+                sea_grid: self.sea_grid.take().filter(|_| settings.flags() != 0),
+                bed: std::mem::take(&mut self.bed),
                 ..Default::default()
             };
         }
@@ -615,8 +702,11 @@ impl Effects {
             let heights = ground_grid(origin, extent, |xy| {
                 let p = xy.extend(0.0);
                 let w = water_at(world, p).unwrap_or(world.main_water_height());
-                [world.ground_height(p).unwrap_or(w - 100.0), w]
+                // (none known yet: the sea grid's open water, so that the
+                // ground coming in starts from what the waves feel)
+                [world.ground_height(p).unwrap_or(w - aurora_render::water_effects::OPEN_DEPTH), w]
             });
+            self.bed.sampled(origin, extent, heights, time);
             // the sea grid (water_shelter.rs): 512 m around the camera,
             // following it in 64 m steps, baked again with the ground; the
             // shelter's lee is downwind of a sea with some wind
@@ -643,11 +733,14 @@ impl Effects {
                 // next step: a camera orbiting across the line moved it back
                 // and forth, baking and fading in a grid each time)
                 let ideal = (eye.truncate() / step).floor() * step + Vec2::splat(step * 0.5 - SEA_EXTENT * 0.5);
+                // (and, while it fades in, as long as it is around)
+                let fading = self.sea_grid.as_ref().is_some_and(|g| g.fading(time));
+                let reach = if fading { FADE_REACH } else { step * 0.5 + GRID_HOLD };
                 let sea_origin = self
                     .sea_grid
                     .as_ref()
                     .map(|g| g.origin)
-                    .filter(|o| (*o + Vec2::splat(SEA_EXTENT * 0.5) - eye.truncate()).abs().max_element() < step * 0.5 + GRID_HOLD)
+                    .filter(|o| (*o + Vec2::splat(SEA_EXTENT * 0.5) - eye.truncate()).abs().max_element() < reach)
                     .unwrap_or(ideal);
                 let due = self
                     .sea_grid
@@ -792,15 +885,13 @@ impl Effects {
                         .sea_grid
                         .as_ref()
                         .is_some_and(|g| g.origin == sea_origin && g.signature == signature);
-                    let pending = self
-                        .sea_baking
-                        .as_ref()
-                        .is_some_and(|b| b.origin == sea_origin && b.signature == signature)
-                        || self
-                            .sea_waiting
-                            .as_ref()
-                            .is_some_and(|w| w.origin == sea_origin && w.signature == signature);
-                    if same {
+                    let pending = self.sea_baking.as_ref().is_some_and(|b| b.origin == sea_origin)
+                        || self.sea_waiting.as_ref().is_some_and(|w| w.origin == sea_origin);
+                    // (one grid at a time: the one on its way, or fading in,
+                    // first; what changed meanwhile comes all at once in
+                    // the next)
+                    let still = fading && self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin);
+                    if same || still {
                         if let Some(g) = &mut self.sea_grid {
                             g.checked_at = time;
                         }
@@ -851,7 +942,7 @@ impl Effects {
                             // flat and deep while it bakes (its meshes as their
                             // boxes; baked again when the map comes)
                             let grid = super::water_shelter::bake_grid(sea_origin, SEA_EXTENT, &heights, &boxes, toward, swell, None);
-                            self.install_sea_grid(sea_origin, signature, grid, time);
+                            self.install_sea_grid(sea_origin, signature, grid, eye.truncate(), time);
                         }
                         let inputs = SeaInputs {
                             origin: sea_origin,
@@ -905,7 +996,7 @@ impl Effects {
                 {
                     match baking.result.join() {
                         Ok(grid) if baking.origin == sea_origin => {
-                            self.install_sea_grid(baking.origin, baking.signature, grid, time);
+                            self.install_sea_grid(baking.origin, baking.signature, grid, eye.truncate(), time);
                         }
                         Ok(_) => {}
                         Err(_) => log::warn!("water sea grid: the bake failed"),
@@ -925,13 +1016,17 @@ impl Effects {
                 region: world.main_region.unwrap_or(0),
                 origin: origin.to_array(),
                 extent,
-                heights: heights.into(),
+                heights: self.bed.shown(),
                 sea: sea_grid,
                 sea_prev,
                 sea_origin: sea_origin.to_array(),
                 sea_extent: SEA_EXTENT,
                 ocean: self.sea.maps(),
             };
+        }
+        // (new ground comes in gently, and is sent as it does)
+        if self.bed.advance(time) {
+            self.ground.heights = self.bed.shown();
         }
         if settings.flags() & (4 | 16 | 64 | 128) == 0 {
             self.events.clear();
@@ -1169,6 +1264,7 @@ impl Scene {
         });
         // (the lakes' chop only while some water around takes it)
         effects.sea.set_lakes(effects.sea_grid.as_ref().is_some_and(|g| g.lakes));
+        effects.follow_region(world, eye.truncate());
         self.lists.water_sea = effects.sea.advance(time, wind, eye.truncate());
         self.lists.water_spray = if waves && settings.splashes { tune.spray } else { 0.0 };
         // (the CPU's samplers read the maps of this frame, as the GPU)
@@ -1301,6 +1397,9 @@ impl Scene {
         }
         effects.take_shore_maps(shore_maps);
         let (events, contacts, ground) = effects.update(self, world, eye, focus, time, settings);
+        // (and again for a grid that came this frame: drawn at the old one's
+        // place in its fade, a finished one's, it flashed whole for a frame)
+        self.lists.water_sea.shore[0] = effects.sea_grid.as_ref().map_or(1.0, |g| g.blend(time));
         // the shore map asked for this frame, drawn with it
         self.lists.water_shore = effects.shore_request.take();
         self.water_effects = effects;
@@ -1353,8 +1452,9 @@ mod tests {
         let shown = old.shown(10.0, Vec2::ZERO, &fresh);
         assert_eq!(shown[0], open);
         // half way: every value between the two, calm and depth included
+        // (but the swell's travel: one grid's or the other's)
         let half = old.shown(10.0 + SEA_FADE * 0.5, Vec2::ZERO, &fresh);
-        for k in 0..6 {
+        for k in [0, 1, 2, 4, 5] {
             let (lo, hi) = (open[k].min(calm[k]), open[k].max(calm[k]));
             assert!(half[0][k] > lo && half[0][k] < hi, "value {k}: {}", half[0][k]);
         }
@@ -1362,6 +1462,72 @@ mod tests {
         let done = old.shown(10.0 + SEA_FADE, Vec2::ZERO, &fresh)[0];
         assert!(done.iter().zip(calm).all(|(a, b)| (a - b).abs() < 1e-5), "{done:?}");
     }
+    fn cells(f: impl Fn(Vec2) -> [f32; 6]) -> Vec<[f32; 6]> {
+        use aurora_render::water_effects::SEA_GRID;
+        let cell = SEA_EXTENT / SEA_GRID as f32;
+        (0..SEA_GRID * SEA_GRID)
+            .map(|i| f((Vec2::new((i % SEA_GRID) as f32, (i / SEA_GRID) as f32) + Vec2::splat(0.5)) * cell))
+            .collect()
+    }
+
+    /// A delay the same all over (shallow land loaded in up the swell) is
+    /// taken out; one over the far half only leaves what is looked at alone.
+    #[test]
+    fn a_new_grid_s_swell_is_in_step_with_the_old_one_s_where_it_is_looked_at() {
+        let k = std::f32::consts::TAU / 160.0;
+        let at = |travel: f32| [10.0, 1.0, 6.0, travel, 1.0, 1.0];
+        let wrong = |a: f32, b: f32| {
+            let d = (a - b) * k;
+            d.sin().atan2(d.cos()).abs()
+        };
+        let old = cells(|_| at(0.0));
+        let focus = Vec2::splat(128.0);
+        let late = cells(|_| at(508.0));
+        let step = in_step(&old, &late, Vec2::ZERO, focus, k);
+        assert!(step.abs() <= 80.001, "at most half a wave: {step}");
+        assert!(wrong(0.0, 508.0 + step) < 1e-3, "{step}");
+        let far = cells(|p| at(if p.x > 400.0 { 508.0 } else { 0.0 }));
+        let step = in_step(&old, &far, Vec2::ZERO, focus, k);
+        assert!(step.abs() < 1.0, "{step}");
+        // land, and a swell that has no length
+        assert_eq!(in_step(&cells(|_| [-2.0; 6]), &late, Vec2::ZERO, focus, k), 0.0);
+        assert_eq!(in_step(&old, &late, Vec2::ZERO, focus, f32::NAN), 0.0);
+    }
+
+    /// The grids come one after the other, each once the one before has
+    /// faded in; the first shows at once.
+    #[test]
+    fn a_grid_waits_for_the_one_fading_in_and_takes_its_travel_whole() {
+        let mut effects = Effects::default();
+        let k = aurora_render::water_sea::Sea::default().trains[0][2];
+        let at = |travel: f32| cells(move |_| [10.0, 1.0, 6.0, travel, 1.0, 1.0]);
+        effects.install_sea_grid(Vec2::ZERO, 1, at(0.0), Vec2::splat(256.0), 100.0);
+        assert!(!effects.sea_grid.as_ref().expect("first").fading(100.0));
+        effects.install_sea_grid(Vec2::ZERO, 2, at(508.0), Vec2::splat(256.0), 110.0);
+        let g = effects.sea_grid.as_ref().expect("second");
+        assert!(g.fading(110.0) && g.fading(110.0 + SEA_FADE * 0.9) && !g.fading(110.0 + SEA_FADE));
+        assert_eq!(g.blend(110.0), 0.0);
+        assert!(
+            ((g.grid[0][3] * k).sin()).abs() < 0.01 && (g.grid[0][3] * k).cos() > 0.99,
+            "in step: {}",
+            g.grid[0][3]
+        );
+        let fresh = at(0.0);
+        assert_eq!(g.shown(110.0 + SEA_FADE * 0.4, Vec2::ZERO, &fresh)[0][3], 0.0);
+        assert_eq!(g.shown(110.0 + SEA_FADE * 0.6, Vec2::ZERO, &fresh)[0][3], g.grid[0][3]);
+        // across a region border it stays where it was in the world; a
+        // teleport drops it
+        let g = effects
+            .sea_grid
+            .take()
+            .expect("grid")
+            .moved(Vec2::new(-256.0, 0.0), Vec2::new(0.0, 256.0));
+        let g = g.expect("still around");
+        assert_eq!(g.origin, Vec2::new(-256.0, 0.0));
+        assert!(!(0.0..2.0).contains(&(111.0 - g.checked_at)), "looked at again at once");
+        assert!(g.moved(Vec2::new(5120.0, 0.0), Vec2::ZERO).is_none());
+    }
+
     #[test]
     fn the_lakes_chop_is_worked_out_only_where_some_water_takes_it() {
         // open sea (a long fetch), land with any exposure, and a lake

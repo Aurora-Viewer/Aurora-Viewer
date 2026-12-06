@@ -1026,10 +1026,15 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // its backwash, so each wave leaves its line on the beach
         if(water_fx_on(1u) && e>0.0 && e<1.1) {
             let at=water_fx_sea_at(in.world_pos.xy);
-            let theta=water_main_theta(water_fx.sea,at,frame.camera_pos.w)+water_swash_shift(at);
-            let reach=water_swash_reach(water_fx.sea,at,water_sets(water_fx.sea,at,in.world_pos.xy,frame.camera_pos.w,water_swash_shift(at)));
+            // (all of the swash here is the beach's share of it: none, and
+            // nothing more is worked out)
+            let beach=water_swash_beach(at);
+            let shift=water_swash_shift(at);
+            let theta=water_main_theta(water_fx.sea,at,frame.camera_pos.w)+shift;
+            var reach=0.0;
+            if(beach>0.0){reach=water_swash_reach(water_fx.sea,at,water_sets(water_fx.sea,at,in.world_pos.xy,frame.camera_pos.w,shift));}
             if(reach>0.03) {
-                wet=max(wet,water_swash_wet(theta,reach,e)*water_swash_beach(at));
+                wet=max(wet,water_swash_wet(theta,reach,e)*beach);
                 let back=water_sand_backwash(in.world_pos.xy,at,theta,reach,e);
                 sheet=back.x;
                 // water standing on the sand: darker, tinted like the

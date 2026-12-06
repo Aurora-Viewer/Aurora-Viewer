@@ -134,6 +134,7 @@ mod texture_ui;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
 pub mod water;
+mod water_bed;
 mod water_contacts;
 pub mod water_crash;
 mod water_effects;
@@ -3102,6 +3103,9 @@ impl Scene {
         // rotation; hover is in avatar-local space (vehicles can tilt).
         let offset = if o.is_avatar() && o.parent_id != 0 {
             r * (Vec3::Z * dz)
+        } else if o.is_avatar() {
+            // (and sideways with the deck it stands on, as it rocks)
+            world.water_visual_shift(&o.full_id).with_z(dz)
         } else {
             Vec3::Z * dz
         };

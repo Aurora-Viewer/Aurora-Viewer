@@ -45,7 +45,7 @@ pub fn developed(speed: f32) -> (f32, f32) {
     (height, TAU * G / (omega * omega))
 }
 
-/// What the shaders read (`WaterSea`): 12 × vec4.
+/// What the shaders read (`WaterSea`): 13 × vec4.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Sea {
@@ -86,6 +86,10 @@ pub struct Sea {
     /// `frame[2]` as `phase[0]`, but wrapped every `SET_CYCLE` (its sets,
     /// `wave_set`, follow it over many waves).
     pub foam: [f32; 4],
+    /// xy: how far the world's coordinates have moved as our region changed
+    /// (m, `SeaDriver::shift`): the spectrum's tiles and the sets lie in the
+    /// world, not in a region (they jumped at each border, 2026-12-03).
+    pub home: [f32; 4],
 }
 
 /// The share of the sea's surface whitecaps cover in a wind of `speed` m/s
@@ -327,6 +331,11 @@ impl Sea {
         cap + (1.0 - cap) * smoothstep(open - 1.0, open, clearance)
     }
 
+    /// Where `p` is for what lies in the world whatever our region.
+    pub fn at_home(&self, p: Vec2) -> Vec2 {
+        p - Vec2::new(self.home[0], self.home[1])
+    }
+
     fn anchor(&self) -> Vec2 {
         Vec2::new(self.frame[0], self.frame[1])
     }
@@ -375,7 +384,7 @@ impl Sea {
             }
         } else {
             Main {
-                amp: a0 * shadow * ocean,
+                amp: a0 * shadow * ocean * at.swell.map_or(1.0, |s| s.fade),
                 height: 2.0 * a0,
                 length: TAU / self.trains[0][2].max(1e-4),
                 take: 0.0,
@@ -399,6 +408,8 @@ impl Sea {
                 shadow: 1.0,
                 chop: 1.0,
                 lake: 0.0,
+                turn: 0.0,
+                fade: 1.0,
             }
         })
     }
@@ -539,7 +550,7 @@ impl Sea {
         } else {
             (self.phase[0], self.omega[0])
         };
-        swell.phase - (phase + omega * (time - self.frame[2]))
+        swell.phase + swell.turn - (phase + omega * (time - self.frame[2]))
     }
 
     /// The main wave's set at `xy` at `time` (`wave_set`), for itself and
@@ -551,8 +562,8 @@ impl Sea {
         }
         let theta = swell.phase - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
         [
-            wave_set(swell.wave, xy, theta),
-            wave_set(swell.wave, xy, theta + shore_shift(at, swell.wave)),
+            wave_set(swell.wave, self.at_home(xy), theta),
+            wave_set(swell.wave, self.at_home(xy), theta + shore_shift(at, swell.wave)),
         ]
     }
 
@@ -574,7 +585,7 @@ impl Sea {
         let since = time - self.frame[2];
         let mut offset = glam::Vec3::ZERO;
         let k = swell.wave.length().max(1e-4);
-        let theta = swell.phase + swell.wave.dot(p - xy) - (local.phase + local.omega * since);
+        let theta = swell.phase + swell.turn + swell.wave.dot(p - xy) - (local.phase + local.omega * since);
         let x = theta - local.lean * theta.sin();
         let dir = swell.wave / k;
         let main = (dir * theta.cos() * local.main * 0.85).extend(local.main * x.sin());
@@ -583,7 +594,7 @@ impl Sea {
         if self.shore[3] > 0.0 {
             // the spectrum's wind sea (water_fft.rs); none without its maps
             // (its cascades by the fetch here: the open sea's, or a lake's)
-            let Some(at) = ocean.map(|o| o.sample_weighted(p, local.weights)) else {
+            let Some(at) = ocean.map(|o| o.sample_weighted(self.at_home(p), local.weights)) else {
                 return offset;
             };
             let scale = local.spectrum * self.look[1];
@@ -792,6 +803,23 @@ pub struct SwellPoint {
     pub shadow: f32,
     pub chop: f32,
     pub lake: f32,
+    /// While a new sea grid replaces the old one (`crossfade`): what the
+    /// wave's phase adds to `phase` (its sets follow `phase` itself), and
+    /// how much of the wave is left; 0 and 1 else.
+    pub turn: f32,
+    pub fade: f32,
+}
+
+/// Two wave trains as one while a new sea grid replaces the old (same as
+/// `water_crossfade`): the old one's `(1 - b) sin θ` and the new one's
+/// `b sin(θ + d)` add up to `fade · sin(θ + b d + turn)`. (The phase alone
+/// slid from one to the other: where land loaded in, by several waves in
+/// 6 s, and the sea raced past at up to seven times its speed, the human,
+/// 2026-12-03.)
+pub fn crossfade(d: f32, b: f32) -> [f32; 2] {
+    let z = Vec2::new(1.0 - b + b * d.cos(), b * d.sin());
+    let turn = if z.length_squared() > 1e-12 { z.y.atan2(z.x) } else { 0.0 };
+    [turn - b * d, z.length()]
 }
 
 /// Where the sea is read (`WaterGround::sea_point`): the wave depth, its
@@ -984,6 +1012,17 @@ impl SeaDriver {
     /// The spectrum's maps now (empty without one).
     pub fn maps(&self) -> Arc<OceanMaps> {
         self.maps.clone()
+    }
+
+    /// The world's coordinates moved `by` (m: our region changed): the
+    /// waves stay where they are in it.
+    pub fn shift(&mut self, by: Vec2) {
+        if by.is_finite() {
+            self.sea.frame[0] += by.x;
+            self.sea.frame[1] += by.y;
+            self.sea.home[0] += by.x;
+            self.sea.home[1] += by.y;
+        }
     }
 
     /// Move on to `time` (the frame clock), under `wind` (m/s, blowing
@@ -1404,6 +1443,79 @@ mod tests {
         assert!((h0 - h1).abs() < 2e-3, "{h0} vs {h1}");
     }
 
+    /// Our region changed: every coordinate moved, the waves did not.
+    #[test]
+    fn the_waves_stay_in_the_world_as_its_coordinates_move() {
+        let mut driver = SeaDriver::default();
+        driver.advance(10.0, Vec2::new(12.0, 3.0), Vec2::new(20.0, 30.0));
+        let before = driver.sea();
+        let by = Vec2::new(-256.0, 256.0);
+        let maps = driver.maps();
+        driver.shift(by);
+        let after = driver.advance(
+            10.0,
+            Vec2::new(before.wind[0], before.wind[1]) * before.wind[2],
+            Vec2::new(20.0, 30.0) + by,
+        );
+        for i in 0..20 {
+            let p = Vec2::new(i as f32 * 7.3, i as f32 * -3.1);
+            let at = SeaPoint::open(OPEN_DEPTH);
+            let phase = |sea: &Sea, p: Vec2| sea.crest_phase(p, 10.3, &at);
+            let d = phase(&before, p) - phase(&after, p + by);
+            assert!(d.sin().abs() < 0.01 && d.cos() > 0.99, "{d}");
+            // and the whole surface, its sets and its small waves
+            let at = SeaPoint {
+                ocean: Some(maps.clone()),
+                ..SeaPoint::open(OPEN_DEPTH)
+            };
+            let (a, b) = (before.surface(p, 10.3, 4, 0.0, &at), after.surface(p + by, 10.3, 4, 0.0, &at));
+            assert!((a - b).abs() < 0.03, "{a} {b}");
+        }
+    }
+
+    /// While one grid's waves replace another's, what is drawn is the sum of
+    /// the two, and no crest goes faster than the swell's own by much where
+    /// it can be seen (sliding the phase, land loading in raced them).
+    #[test]
+    fn two_seas_crossfade_as_the_sum_of_their_waves() {
+        for d in [0.0f32, 0.7, 2.0, 3.1, -2.4, 12.0, 41.0] {
+            for b in [0.0f32, 0.2, 0.5, 0.8, 1.0] {
+                let [turn, fade] = crossfade(d, b);
+                for i in 0..12 {
+                    let theta = i as f32 * 0.52;
+                    let sum = (1.0 - b) * theta.sin() + b * (theta + d).sin();
+                    let one = fade * (theta + b * d + turn).sin();
+                    assert!((sum - one).abs() < 2e-4, "d {d} b {b}: {sum} {one}");
+                }
+            }
+        }
+        assert_eq!(crossfade(5.0, 0.0), [0.0, 1.0]);
+        // four waves apart, over the 6 s fade of a 10 s swell: the height at
+        // a point never changes faster than 1.5 times the swell's own does
+        // (sliding by them, over six times)
+        let omega = TAU / 10.0;
+        let blend = |t: f32| {
+            let s = (t / 6.0).clamp(0.0, 1.0);
+            s * s * (3.0 - 2.0 * s)
+        };
+        let d = 4.0 * TAU + 1.0;
+        let height = |t: f32, slide: bool| {
+            let (b, theta) = (blend(t), -omega * t);
+            let [turn, fade] = if slide { [0.0, 1.0] } else { crossfade(d, b) };
+            fade * (theta + b * d + turn).sin()
+        };
+        let fastest = |slide: bool| {
+            (0..600)
+                .map(|i| ((height(i as f32 * 0.01 + 0.01, slide) - height(i as f32 * 0.01, slide)) / 0.01).abs())
+                .fold(0.0f32, f32::max)
+                / omega
+        };
+        let (faded, slid) = (fastest(false), fastest(true));
+        println!("MEASURE fastest rise against the swell's own: slid {slid:.1}, crossfaded {faded:.2}");
+        assert!(faded < 1.5, "{faded}");
+        assert!(slid > 6.0, "{slid}");
+    }
+
     #[test]
     fn a_drifting_wind_turns_the_chop_and_leaves_the_swell() {
         // the region's wind going round at 1° a second for 100 s
@@ -1519,6 +1631,8 @@ mod tests {
                 shadow: 0.0,
                 chop: 0.4,
                 lake: lake_share(0.0),
+                turn: 0.0,
+                fade: 1.0,
             }),
             ..SeaPoint::open(depth)
         };
@@ -1591,6 +1705,8 @@ mod tests {
                 shadow: 0.0,
                 chop: 0.4,
                 lake: 1.0,
+                turn: 0.0,
+                fade: 1.0,
             }),
             slope: -dir * 0.06,
             ..SeaPoint::open(0.4)
@@ -1670,6 +1786,8 @@ mod tests {
             shadow: 1.0,
             chop: 1.0,
             lake: 0.0,
+            turn: 0.0,
+            fade: 1.0,
         };
         let a = sea.surface(xy, 3.0, 4, 20.0, &SeaPoint::open(OPEN_DEPTH));
         let b = sea.surface(

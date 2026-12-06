@@ -12,6 +12,7 @@ struct WaterSea {
     look: vec4<f32>,            // x whitecap foam, y the spectrum's chop scale (1 by default), zw the caustics' drift
     lake: vec4<f32>,            // the lakes' cascade (water_fft.rs LAKE): x its tile (0: none), y its Hs; z the wind sea's own wave's wavenumber, w its phase at frame.z (Sea::lake_wave)
     foam: vec4<f32>,            // the whitecaps' folds (water_sea.rs whitecap_folds): x the dense core's, y the veil's, z their coverage; x 0: by the roughness
+    home: vec4<f32>,            // xy how far the world's coordinates have moved with our region (Sea::home)
 };
 // The whitecaps' folds: past x the dense core shows, past y the faint veil
 // (`breakers`, the chop's fold). As many as the wind makes on the sea drawn
@@ -48,7 +49,7 @@ fn water_ocean_weights(chop: f32) -> vec2<f32> {
 // `lake`: how much of the main wave is the wind sea's own where the swell
 // does not reach (water_lake_share); past a half, `phase` and `wave` are
 // that wave's (water_lake_wave), not the swell's.
-struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32 };
+struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32 };
 // `breaking` and `crest`: the main swell's as it breaks; `surf`: the
 // beach's surf similarity (water_surf_similarity: spilling, plunging, crashing).
 // The spectrum's wind sea at a point (water_fft.rs `OceanAt`, read by
@@ -56,7 +57,7 @@ struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase:
 // (xx, xy, yy), and the crests' folding now or lately (`foam`: the
 // lingering foam's cue). All zero without a spectrum. `fold`: the same
 // derivatives as the whitecaps take them, smooth across the texels near the
-// camera (water_fx_ocean_fold); only the whitecaps' test reads it, the
+// camera (water_fx_ocean_fold_foam); only the whitecaps' test reads it, the
 // slope and the light keep `jacobian`, as consistent with the slope.
 struct WaterOceanAt { offset: vec3<f32>, slope: vec2<f32>, jacobian: vec3<f32>, foam: f32, fold: vec3<f32> };
 const WATER_OCEAN_NONE=WaterOceanAt(vec3<f32>(0.0),vec2<f32>(0.0),vec3<f32>(0.0),0.0,vec3<f32>(0.0));
@@ -131,16 +132,27 @@ fn water_sea_main(sea: WaterSea, at: WaterSeaAt) -> WaterMain {
         m.amp=base*shoal*own;m.height=2.0*base;m.wavelength=wavelength;m.take=0.5*shoal*own; // (its peak: about half the chop's energy, water_sea.rs LAKE_TAKE)
         m.phase=sea.lake.w;m.omega=sqrt(9.81*k);
     } else {
-        m.amp=a0*at.shadow*(1.0-2.0*lake);m.height=2.0*a0;m.wavelength=6.2831853/max(sea.trains[0].z,1e-4);m.take=0.0;
+        m.amp=a0*at.shadow*(1.0-2.0*lake)*at.fade;m.height=2.0*a0;m.wavelength=6.2831853/max(sea.trains[0].z,1e-4);m.take=0.0;
         m.phase=sea.phase[0];m.omega=sea.omega[0];
     }
     return m;
+}
+// Two wave trains as one while a new sea grid replaces the old (water_sea.rs
+// `crossfade`): the old one's (1 - b) sin θ and the new one's b sin(θ + d)
+// add up to y sin(θ + b d + x): x what to add to the phase mixed by `b`, y
+// how much of the wave is left. (The phase alone slid from one to the
+// other: where land loaded in, by several waves in 6 s, and the sea raced
+// past at up to seven times its speed, the human, 2026-12-03.)
+fn water_crossfade(d: f32, b: f32) -> vec2<f32> {
+    let z=vec2<f32>(1.0-b+b*cos(d),b*sin(d));
+    let turn=select(0.0,atan2(z.y,z.x),dot(z,z)>1e-12);
+    return vec2<f32>(turn-b*d,length(z));
 }
 // The main wave's phase at `at` at `time` (the frame clock): its spatial
 // phase there less its clock (water_sea_main).
 fn water_main_theta(sea: WaterSea, at: WaterSeaAt, time: f32) -> f32 {
     let m=water_sea_main(sea,at);
-    return at.phase-(m.phase+m.omega*(time-sea.frame.z));
+    return at.phase+at.turn-(m.phase+m.omega*(time-sea.frame.z));
 }
 // The swash's rise (x, 0..1) at the swell's phase and its rate along the
 // phase (y): up the beach in a third of the period, slowing as it climbs,
@@ -168,7 +180,7 @@ fn water_sets(sea: WaterSea, at: WaterSeaAt, p: vec2<f32>, time: f32, shift: f32
     if(clamp(at.lake,0.0,1.0)>0.5){return 1.0;}
     let theta=at.phase-(sea.foam.w+sea.omega.x*(time-sea.frame.z))+shift;
     let dir=at.wave/max(length(at.wave),1e-4);
-    let along=dot(p,vec2<f32>(-dir.y,dir.x))*(6.2831853/190.0);
+    let along=dot(p-sea.home.xy,vec2<f32>(-dir.y,dir.x))*(6.2831853/190.0);
     return 1.0+0.35*(0.62*sin(theta/7.0+along)+0.38*sin(theta/11.0+0.6*along+2.1));
 }
 // How far up the beach the swash runs above the still water (m), where the
@@ -279,7 +291,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // set (water_sets)
     var m=water_sea_main(sea,at);
     let since=time-sea.frame.z;
-    let theta=at.phase-(m.phase+m.omega*since);
+    let theta=at.phase+at.turn-(m.phase+m.omega*since);
     m.amp*=water_sets(sea,at,p,time,0.0);
     let surf=water_surf_similarity(slope,m.height,m.wavelength);
     let plunge=smoothstep(0.4,1.2,surf);let crash=smoothstep(2.5,4.0,surf);

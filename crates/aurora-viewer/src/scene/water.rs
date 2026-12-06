@@ -382,22 +382,27 @@ pub(super) fn lod_params(quality: u8) -> (u32, f32) {
     }
 }
 
-/// How far from the camera the waves reach (m): common.wgsl `water_fx_wave`
-/// flattens them from 860 m to this, by the same 3D distance, so a patch
-/// past it is one flat quad and the grids meeting it are flat along their
-/// shared edge. (The far water keeps the swell in its normals.)
-const WAVE_REACH: f32 = 1000.0;
+/// How far from the camera the waves reach (m) at `quality`: common.wgsl
+/// `water_fx_wave` flattens them over the last 14 % of it, by the same 3D
+/// distance, so a patch past it is one flat quad and the grids meeting it
+/// are flat along their shared edge. (The far water keeps the swell in its
+/// normals.) Half as far at low quality: past it a whole region's water is
+/// one quad, a few draws where the 64 m patches out to a kilometre were
+/// some five hundred, more than the rest of the scene.
+fn wave_reach(quality: u8) -> f32 {
+    if quality == 0 { 500.0 } else { 1000.0 }
+}
 
 /// How far from the camera the waves' grids reach (m) at `quality`: past
 /// it a patch is one quad.
 fn lod_reach(quality: u8) -> f32 {
     let (_, k) = lod_params(quality);
-    (k * lod_cell(LOD_TOP)).min(WAVE_REACH)
+    (k * lod_cell(LOD_TOP)).min(wave_reach(quality))
 }
 
 /// The level of the grid a point `distance` m from the camera needs at
 /// `quality`: the finest of those whose reach (`k · lod_cell`) is past it,
-/// None past them all or past the waves' (`WAVE_REACH`).
+/// None past them all or past the waves' (`wave_reach`).
 pub(super) fn lod_level(distance: f32, quality: u8) -> Option<u32> {
     let (finest, k) = lod_params(quality);
     if distance >= lod_reach(quality) {
@@ -536,7 +541,7 @@ mod tests {
                     last = level;
                 }
             }
-            assert_eq!(lod_reach(q), WAVE_REACH, "{q}");
+            assert_eq!(lod_reach(q), wave_reach(q), "{q}");
         }
         // a whole patch's grid stays within 16-bit indices; a square's too
         assert!((PATCH / lod_cell(WHOLE_FROM) + 1.0).powi(2) < u16::MAX as f32);
