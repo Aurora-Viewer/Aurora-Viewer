@@ -9,7 +9,8 @@
 //! vertical by a golden angle at each measure, so that over a few measures
 //! the rays find a doorway or a window between their directions. Each ray
 //! stops at the nearest drawn surface of an object that shapes a room (a
-//! wall, a floor, a ceiling, a door: [`PANEL_AREA`]), at the terrain or at
+//! wall, a floor, a ceiling, a door, a log: [`PANEL_AREA`],
+//! [`PANEL_LENGTH`]), at the terrain or at
 //! the water; the furniture it meets first (smaller objects) is noted but
 //! does not stop it. From the hits:
 //! - the room's scale, the median distance of the hits at or above the
@@ -66,14 +67,20 @@ pub const RANGE: f32 = 40.0;
 /// Objects smaller than this (radius, m) are left out.
 const MIN_RADIUS: f32 = 0.5;
 /// An object whose largest side is at least this (m²) shapes a room (a
-/// wall, a floor, a door: 1 x 2.2 m); a smaller one is furniture, which
-/// absorbs and scatters the sound but does not enclose (a sofa, a table, a
-/// lamp, a chair).
+/// wall, a floor, a door: 1 x 2.2 m), or that is at least this long (m: a
+/// log, a plank, a beam of a wall built of many); a smaller one is
+/// furniture, which absorbs and scatters the sound but does not enclose (a
+/// sofa, a table, a lamp, a chair).
 const PANEL_AREA: f32 = 2.0;
+const PANEL_LENGTH: f32 = 3.0;
 /// A ray that goes this many times farther than the room's scale, and at
-/// least [`OUTSIDE_MIN`] m, left the room through an opening.
+/// least [`OUTSIDE_MIN`] m, left the room through an opening. The scale of
+/// the walls and that of the roof are taken apart (each the median of the
+/// hits of its rays, when [`SCALE_HITS`] or more): a wide room with a low
+/// ceiling (a club, a store) keeps its far walls.
 const OUTSIDE_RATIO: f32 = 3.0;
 const OUTSIDE_MIN: f32 = 8.0;
+const SCALE_HITS: usize = 3;
 /// Rays at or above this (the sine) look for a roof, those between the
 /// horizon and it for walls.
 const WALL_TOP: f32 = 0.25;
@@ -191,13 +198,15 @@ struct Reflector {
     /// Its bounding sphere in render space.
     center: Vec3,
     radius: f32,
-    /// It shapes a room ([`PANEL_AREA`]); else it is furniture.
+    /// It shapes a room ([`PANEL_AREA`], [`PANEL_LENGTH`]); else it is
+    /// furniture.
     panel: bool,
 }
 
 impl Reflector {
     fn new(surface: Surface, center: Vec3, radius: f32) -> Reflector {
-        let panel = largest_side(&surface) >= PANEL_AREA;
+        let [_, mid, long] = sides(&surface);
+        let panel = mid * long >= PANEL_AREA || long >= PANEL_LENGTH;
         Reflector {
             surface,
             center,
@@ -207,18 +216,18 @@ impl Reflector {
     }
 }
 
-/// The area of the largest side of `s`'s bounding box (m²), as drawn.
-fn largest_side(s: &Surface) -> f32 {
+/// The sides of `s`'s bounding box (m), as drawn, shortest first.
+fn sides(s: &Surface) -> [f32; 3] {
     let model = s.inv.inverse();
     let size = s.geom.max - s.geom.min;
     let mut sides = [
         model.x_axis.truncate().length() * size.x,
         model.y_axis.truncate().length() * size.y,
         model.z_axis.truncate().length() * size.z,
-    ];
+    ]
+    .map(|v| if v.is_finite() { v } else { 0.0 });
     sides.sort_by(f32::total_cmp);
-    let area = sides[1] * sides[2];
-    if area.is_finite() { area } else { 0.0 }
+    sides
 }
 
 /// What one ray met.
@@ -441,19 +450,29 @@ impl Estimate {
     /// From what each ray in direction `dirs` met.
     pub fn of(dirs: &[Vec3; RAYS], hits: &[Hit; RAYS]) -> Estimate {
         // the room's scale, from the hits at or above the horizon (the
-        // floor is always near); a ray that goes on much farther left it
-        let mut upper: Vec<f32> = dirs
-            .iter()
-            .zip(hits)
-            .filter(|(d, _)| d.z >= HORIZON)
-            .filter_map(|(_, h)| h.room)
-            .collect();
-        let beyond = median(&mut upper).map_or(RANGE, |m| (m * OUTSIDE_RATIO).max(OUTSIDE_MIN));
+        // floor is always near), the walls' and the roof's apart; a ray
+        // that goes on much farther left it
+        let band = |low: f32, high: f32, least: usize| {
+            let mut v: Vec<f32> = dirs
+                .iter()
+                .zip(hits)
+                .filter(|(d, _)| d.z >= low && d.z < high)
+                .filter_map(|(_, h)| h.room)
+                .collect();
+            (v.len() >= least).then(|| median(&mut v)).flatten()
+        };
+        let all = band(HORIZON, f32::INFINITY, 1);
+        let reach = |m: Option<f32>| m.or(all).map_or(RANGE, |m| (m * OUTSIDE_RATIO).max(OUTSIDE_MIN));
+        let (beyond_walls, beyond_roof) = (
+            reach(band(HORIZON, WALL_TOP, SCALE_HITS)),
+            reach(band(WALL_TOP, f32::INFINITY, SCALE_HITS)),
+        );
         let (mut walls, mut walled, mut roofs, mut roofed) = (0u32, 0u32, 0u32, 0u32);
         let (mut escaped, mut cluttered) = (0u32, 0u32);
         // all the hits, and those past the camera's own wall
         let (mut sum, mut n, mut far_sum, mut far_n) = (0.0f32, 0u32, 0.0f32, 0u32);
         for (dir, hit) in dirs.iter().zip(hits) {
+            let beyond = if dir.z >= WALL_TOP { beyond_roof } else { beyond_walls };
             let inside = hit.room.filter(|d| *d <= beyond);
             if dir.z >= WALL_TOP {
                 roofs += 1;
@@ -1208,6 +1227,40 @@ mod tests {
         assert_eq!((b.level, f.level), (1.0, 1.0), "{bare:?} {furnished:?}");
         assert!(f.decay < b.decay * 0.9, "{b:?} {f:?}");
         assert!((furnished.mean / bare.mean - 1.0).abs() < 0.15, "{bare:?} {furnished:?}");
+    }
+
+    #[test]
+    fn a_wide_room_with_a_low_ceiling_keeps_its_far_walls() {
+        // a club 30 x 30 m, 4 m high: enclosed, whichever way the rays turn
+        for k in 0..6 {
+            let e = estimate_turned(
+                k as f32 * GOLDEN,
+                on_ground(1.7),
+                room_with_door(Vec2::splat(30.0), 4.0, Vec2::ZERO),
+            );
+            assert!(e.enclosure > 0.9 && e.open < 0.05, "{k}: {e:?}");
+            assert_eq!(e.params().level, 1.0, "{k}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_room_built_of_logs_is_a_room() {
+        // a cabin 6 x 6 m, its walls of logs 0.3 m thick and high (each
+        // side smaller than a panel), under a roof of one piece
+        let (h, t) = (6.0f32, 0.3f32);
+        let mut logs = Vec::new();
+        for row in 0..10 {
+            let z = -1.7 + t * (row as f32 + 0.5);
+            logs.push(slab(Vec3::new(-h * 0.5, 0.0, z), Vec3::new(t, h, t)));
+            logs.push(slab(Vec3::new(h * 0.5, 0.0, z), Vec3::new(t, h, t)));
+            logs.push(slab(Vec3::new(0.0, -h * 0.5, z), Vec3::new(h, t, t)));
+            logs.push(slab(Vec3::new(0.0, h * 0.5, z), Vec3::new(h, t, t)));
+        }
+        assert!(logs.iter().all(|r| r.panel));
+        logs.push(slab(Vec3::new(0.0, 0.0, -1.7 + 3.0 + 0.1), Vec3::new(h + 0.6, h + 0.6, 0.2)));
+        let e = estimate(on_ground(1.7), logs);
+        assert!(e.enclosure > 0.9, "{e:?}");
+        assert_eq!(e.params().level, 1.0, "{e:?}");
     }
 
     #[test]

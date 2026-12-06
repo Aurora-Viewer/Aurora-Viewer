@@ -10,11 +10,12 @@
 //! that bend on a ring around its middle, as wide as the first Fresnel zone
 //! of a middle frequency ([`WAVELENGTH`]: the region the sound that reaches
 //! the ear goes through). What a ray crosses is counted in layers: the
-//! crossings within [`LAYER_GAP`] of one another are one layer, whatever
-//! objects they belong to (a wall, the prims a wall is built of, the box
-//! the source sits in, a car and its seats), those farther apart another
-//! (two walls of one building); the terrain (a hill) is one more. A ray's occlusion is its layers over two, at most 1; the
-//! sound's is the mean of its rays: 0.5 behind one wall, 1 behind two, in
+//! crossings within [`LAYER_GAP`] of the one before are one layer (a car and its
+//! seats), within [`OBJECT_GAP`] when they belong to two objects (the prims
+//! a wall is built of, a wall and its trim), those farther apart another
+//! (two walls of one building, a box standing by a wall); the terrain (a
+//! hill) is one more. A ray's occlusion is its layers over two, at most 1;
+//! the sound's is the mean of its rays: 0.5 behind one wall, 1 behind two, in
 //! between past an edge. An object smaller than the zone (a post, a chair,
 //! a sign, someone's table) stands in the way of only some of the rays,
 //! and the sound bends around it: muffled a little, or not at all. While
@@ -43,8 +44,9 @@
 //! the objects near the rays (`PickIndex::segment_candidates`), and while a
 //! sound looks for a way around, those around the listener
 //! (`PickIndex::sphere_candidates`), the transform and the shared geometry
-//! (`Arc`) of those, and the terrain under the centre rays. The triangles are tested by a background job, the large
-//! faces of meshes through their hierarchies (pick_accel.rs); its answer
+//! (`Arc`) of those, and the terrain under the centre rays. The triangles
+//! are tested by a background job, the large faces of meshes through their
+//! hierarchies (pick_accel.rs); its answer
 //! comes back a frame or more later and goes to the mixer
 //! (`AudioEngine::world_occlusion`), which glides to it.
 
@@ -75,8 +77,11 @@ const END_GAP: f32 = 0.15;
 const SAME_PLACE: f32 = 0.002;
 /// Layers at which a ray is fully occluded.
 const FULL_LAYERS: u32 = 2;
-/// Crossings of one object closer than this along a ray (m) are one layer.
+/// Crossings along a ray closer than this to the one before (m) are one
+/// layer: within one object (a car and its seats), and between two
+/// objects (a wall and its trim, the prims a wall is built of).
 const LAYER_GAP: f32 = 2.5;
+const OBJECT_GAP: f32 = 0.6;
 /// The most a sound in sight is muffled (about 6 dB at a grazing edge).
 const IN_SIGHT_MAX: f32 = 0.2;
 /// Spacing and margin of the terrain samples under a ray (m), and the most
@@ -91,14 +96,17 @@ const MAX_SOUNDS: usize = 64;
 /// many, the nearest.
 const DETOUR_FROM: f32 = 0.15;
 const DETOUR_RANGE: f32 = 16.0;
+/// Over the last this many metres of [`DETOUR_RANGE`], the ways around
+/// count less and less: no jump as one walks out of it.
+const DETOUR_FADE: f32 = 3.0;
 const MAX_DETOURS: usize = 6;
 /// How far the openings are looked for from the listener and from a
 /// source (m): every way around stays within [`POOL_RANGE`] of the
 /// listener, the objects gathered (at least [`POOL_MIN_RADIUS`] m, at most
-/// [`MAX_POOL`], those that look largest).
+/// [`MAX_POOL`], the largest: walls before furniture).
 const PROBE_RANGE: f32 = 12.0;
 const SOURCE_PROBE_RANGE: f32 = 8.0;
-const POOL_RANGE: f32 = 20.0;
+const POOL_RANGE: f32 = DETOUR_RANGE + SOURCE_PROBE_RANGE + 1.0;
 const POOL_MIN_RADIUS: f32 = 0.3;
 const MAX_POOL: usize = 200;
 /// The probes: this many directions round the horizon, at these heights
@@ -480,9 +488,18 @@ impl Scene {
                 bends: bends(listener, a.pos),
                 terrain: terrain_blocks(listener, a.pos, |p| world.ground_height(p)),
                 detour: near.iter().any(|(j, _)| *j == k).then(|| {
+                    // (those still near it: a region crossing shifts the
+                    // source, not what was remembered)
                     occ.source_openings
                         .get(&a.voice)
-                        .map(|o| o.iter().rev().take(MAX_OPENINGS).map(|(p, _)| *p).collect())
+                        .map(|o| {
+                            o.iter()
+                                .rev()
+                                .map(|(p, _)| *p)
+                                .filter(|p| p.distance(a.pos) <= SOURCE_PROBE_RANGE + 1.0)
+                                .take(MAX_OPENINGS)
+                                .collect()
+                        })
                         .unwrap_or_default()
                 }),
             })
@@ -522,6 +539,11 @@ impl Scene {
             let mut pool = Vec::new();
             self.pick.sphere_candidates(listener, POOL_RANGE, POOL_MIN_RADIUS, &mut pool);
             if pool.len() > MAX_POOL {
+                // (by size, not by how large they look: the walls of a
+                // source's room before the chairs round the listener)
+                for c in pool.iter_mut() {
+                    c.1 = self.gpu.get(c.0).map_or(0.0, |g| g.radius);
+                }
                 pool.select_nth_unstable_by(MAX_POOL - 1, |a, b| b.1.total_cmp(&a.1));
                 pool.truncate(MAX_POOL);
             }
@@ -696,7 +718,7 @@ fn measure(request: &Request) -> Measured {
             let bit = 1u64 << k;
             let mut straight = ray_hits(&request.blockers, bit, s.from, None, s.to);
             let rays: [u32; RAYS] = std::array::from_fn(|i| match i {
-                0 => (u32::from(s.terrain) + distinct(&mut straight, LAYER_GAP)).min(FULL_LAYERS),
+                0 => (u32::from(s.terrain) + layers_of(&mut straight)).min(FULL_LAYERS),
                 _ => ray_layers(&request.blockers, bit, s.from, Some(s.bends[i]), s.to, s.terrain),
             });
             let layers = rays.iter().sum::<u32>() as f32 / RAYS as f32;
@@ -706,18 +728,21 @@ fn measure(request: &Request) -> Measured {
             }
             let mut amount = direct;
             let mut theirs_found = Vec::new();
+            // (not under a hill: the ways around do not see the terrain)
             if let Some(remembered) = &s.detour
                 && direct >= DETOUR_FROM
+                && !s.terrain
             {
                 if !request.probes.is_empty() {
                     theirs_found = openings(&request.blockers, bit, s.to, &request.probes, SOURCE_PROBE_RANGE);
                 }
                 let theirs: Vec<Vec3> = theirs_found.iter().chain(remembered).copied().take(MAX_OPENINGS).collect();
-                if let Some(around) = detour(&request.blockers, bit, s.from, s.to, &ours, &theirs) {
-                    amount = amount.min(around);
-                }
-                if let Some(over) = over_the_edge(&request.blockers, bit, s.from, s.to, &straight) {
-                    amount = amount.min(over);
+                let through = detour(&request.blockers, bit, s.from, s.to, &ours, &theirs);
+                let limit = through.map_or(direct, |t| t.min(direct));
+                let over = over_the_edge(&request.blockers, bit, s.from, s.to, &straight, limit);
+                if let Some(around) = over.or(through) {
+                    let reach = ((DETOUR_RANGE - s.from.distance(s.to)) / DETOUR_FADE).clamp(0.0, 1.0);
+                    amount = amount.min(direct + (around - direct) * reach);
                 }
             }
             Answer {
@@ -737,25 +762,42 @@ fn measure(request: &Request) -> Measured {
 /// `FULL_LAYERS`.
 fn ray_layers(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: Vec3, terrain: bool) -> u32 {
     let mut hits = ray_hits(blockers, bit, from, bend, to);
-    (u32::from(terrain) + distinct(&mut hits, LAYER_GAP)).min(FULL_LAYERS)
+    (u32::from(terrain) + layers_of(&mut hits)).min(FULL_LAYERS)
+}
+
+/// The layers of `hits` (distance along the ray, blocker), sorted: a
+/// crossing farther than [`LAYER_GAP`] from the one before (than
+/// [`OBJECT_GAP`] when it belongs to another object) starts a new one.
+fn layers_of(hits: &mut [(f32, u32)]) -> u32 {
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut count = 0;
+    let mut last: Option<(f32, u32)> = None;
+    for &(t, object) in hits.iter() {
+        let gap = |other: u32| if other == object { LAYER_GAP } else { OBJECT_GAP };
+        if last.is_none_or(|(lt, lo)| t - lt > gap(lo)) {
+            count += 1;
+        }
+        last = Some((t, object));
+    }
+    count
 }
 
 /// Where the way from `from` to `to` (bending at `bend`) crosses drawn
-/// surfaces of the blockers of sound `bit`: the distances along it (m),
-/// unsorted. The crossings of every object are taken together, so that a
-/// wall built of several prims (its bricks, its trim, the roof slab on it)
-/// is one layer, like a wall of one prim.
-fn ray_hits(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: Vec3) -> Vec<f32> {
-    let mut hits = Vec::new();
-    for b in blockers.iter().filter(|b| b.sounds & bit != 0) {
+/// surfaces of the blockers of sound `bit`: the distances along it (m)
+/// and the blocker crossed, unsorted.
+fn ray_hits(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: Vec3) -> Vec<(f32, u32)> {
+    let (mut hits, mut ts) = (Vec::new(), Vec::new());
+    for (j, b) in blockers.iter().enumerate().filter(|(_, b)| b.sounds & bit != 0) {
+        ts.clear();
         match bend {
-            None => crossing_points(&b.surface, from, to, (END_GAP, END_GAP), 0.0, &mut hits),
+            None => crossing_points(&b.surface, from, to, (END_GAP, END_GAP), 0.0, &mut ts),
             Some(m) => {
                 // (a surface right at the bend counts on the first leg)
-                crossing_points(&b.surface, from, m, (END_GAP, -SAME_PLACE), 0.0, &mut hits);
-                crossing_points(&b.surface, m, to, (0.0, END_GAP), from.distance(m), &mut hits);
+                crossing_points(&b.surface, from, m, (END_GAP, -SAME_PLACE), 0.0, &mut ts);
+                crossing_points(&b.surface, m, to, (0.0, END_GAP), from.distance(m), &mut ts);
             }
         }
+        hits.extend(ts.iter().map(|t| (*t, j as u32)));
     }
     hits
 }
@@ -766,29 +808,31 @@ fn ray_hits(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: 
 /// last, points ever higher, then ever farther to either side
 /// ([`EDGE_STEPS`]), until one sees both ends. The sound of a billboard on
 /// a roof, heard from the street below, comes over the roof's edge.
-fn over_the_edge(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, hits: &[f32]) -> Option<f32> {
-    let (Some(first), Some(last)) = (hits.iter().copied().reduce(f32::min), hits.iter().copied().reduce(f32::max)) else {
+/// Only a way that muffles less than `limit` is looked for.
+fn over_the_edge(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, hits: &[(f32, u32)], limit: f32) -> Option<f32> {
+    let (Some(first), Some(last)) = (hits.iter().map(|h| h.0).reduce(f32::min), hits.iter().map(|h| h.0).reduce(f32::max)) else {
         return None;
     };
     let axis = (to - from).normalize_or(Vec3::X);
     let side = axis.cross(Vec3::Z).normalize_or(axis.any_orthonormal_vector());
     let bases = [from + axis * (first - EDGE_BEFORE), from + axis * (last + EDGE_BEFORE)];
-    let mut best: Option<f32> = None;
+    let mut best = limit;
     for base in bases {
         for dir in [Vec3::Z, side, -side] {
-            let Some(p) = EDGE_STEPS
-                .iter()
-                .map(|h| base + dir * *h)
-                .find(|p| clear(blockers, bit, from, *p, (END_GAP, 0.0)) && clear(blockers, bit, *p, to, (0.0, END_GAP)))
-            else {
-                continue;
-            };
-            let bend = (p - from).angle_between(to - p);
-            let c = (DETOUR_BASE + DETOUR_PER_RADIAN * bend).min(DETOUR_MAX);
-            best = Some(best.map_or(c, |b| b.min(c)));
+            for h in EDGE_STEPS {
+                let p = base + dir * h;
+                let c = (DETOUR_BASE + DETOUR_PER_RADIAN * (p - from).angle_between(to - p)).min(DETOUR_MAX);
+                if c >= best {
+                    continue;
+                }
+                if clear(blockers, bit, from, p, (END_GAP, 0.0)) && clear(blockers, bit, p, to, (0.0, END_GAP)) {
+                    best = c;
+                    break;
+                }
+            }
         }
     }
-    best
+    (best < limit).then_some(best)
 }
 
 /// The segment `a`..`b` comes within the bounding sphere of `x`.
@@ -801,11 +845,18 @@ fn near_segment(x: &Blocker, a: Vec3, b: Vec3) -> bool {
 
 /// Nothing but sound `bit`'s own objects between `a` and `b` (the ends'
 /// `gaps` left out, m).
-fn clear(blockers: &[Blocker], bit: u64, a: Vec3, b: Vec3, gaps: (f32, f32)) -> bool {
+fn clear(blockers: &[Blocker], bit: u64, a: Vec3, b: Vec3, (gap_a, gap_b): (f32, f32)) -> bool {
+    let len = a.distance(b);
+    if len <= gap_a + gap_b {
+        return true;
+    }
+    let dir = (b - a) / len;
+    let (from, span) = (a + dir * gap_a, dir * (len - gap_a - gap_b));
+    // (the first surface met is enough)
     blockers
         .iter()
-        .filter(|x| x.own & bit == 0 && near_segment(x, a, b))
-        .all(|x| crossings(&x.surface, a, b, gaps) == 0)
+        .filter(|x| x.own & bit == 0 && near_segment(x, from, from + span))
+        .all(|x| nearest_hit(&x.surface, from, span, true).is_none())
 }
 
 /// The distance of the nearest surface along `dir` from `from`, within
@@ -894,17 +945,8 @@ fn detour(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, ours: &[Vec3], t
     best
 }
 
-/// How many times the segment crosses drawn surfaces of `b`, the `gaps`
-/// at its ends left out (m; below 0, a little past the end). Hits at the
-/// same place count once: a ray through the edge two triangles share, or
-/// through a corner, meets both.
-fn crossings(b: &Surface, from: Vec3, to: Vec3, gaps: (f32, f32)) -> u32 {
-    let mut hits = Vec::new();
-    crossing_points(b, from, to, gaps, 0.0, &mut hits);
-    distinct(&mut hits, SAME_PLACE)
-}
-
-/// Where the segment crosses drawn surfaces of `b`: the distances from
+/// Where the segment crosses drawn surfaces of `b`, the `gaps` at its
+/// ends left out (m; below 0, a little past the end): the distances from
 /// `from` (m), plus `offset`, pushed onto `out`.
 fn crossing_points(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, f32), offset: f32, out: &mut Vec<f32>) {
     let len = from.distance(to);
@@ -986,20 +1028,6 @@ pub(super) fn nearest_hit(s: &Surface, from: Vec3, span: Vec3, two_sided: bool) 
     (best < 1.0).then_some(best)
 }
 
-/// The values of `hits` farther than `eps` from the one before, sorted.
-fn distinct(hits: &mut [f32], eps: f32) -> u32 {
-    hits.sort_by(f32::total_cmp);
-    let mut count = 0;
-    let mut last = f32::NEG_INFINITY;
-    for &t in hits.iter() {
-        if t - last > eps {
-            count += 1;
-        }
-        last = t;
-    }
-    count
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::picking::{PickFace, tests::scene_with_two_objects};
@@ -1008,13 +1036,23 @@ mod tests {
     /// A sound at `at` played by `emitter`, heard from the origin of the
     /// two objects' row (x = 0): its amount.
     fn amount(world: &World, scene: &Scene, at: Vec3, emitter: Uuid) -> f32 {
+        amount_ways(world, scene, at, emitter, false)
+    }
+
+    /// The same, `around`: with the ways around a muffled sound.
+    fn amount_ways(world: &World, scene: &Scene, at: Vec3, emitter: Uuid, around: bool) -> f32 {
         let audible = [Audible {
             voice: 1,
             pos: at,
             emitter,
         }];
         let mut candidates = Vec::new();
-        let request = scene.occlusion_request(world, Vec3::new(0.0, 0.0, 50.0), &audible, Instant::now(), &mut candidates);
+        let mut request = scene.occlusion_request(world, Vec3::new(0.0, 0.0, 50.0), &audible, Instant::now(), &mut candidates);
+        // (the straight way and its ring alone: the ways around have their
+        // own tests)
+        for s in request.sounds.iter_mut().filter(|_| !around) {
+            s.detour = None;
+        }
         measure(&request).answers[0].amount
     }
 
@@ -1058,10 +1096,10 @@ mod tests {
         let (world, scene, _, _) = indexed_at(Vec3::ONE);
         let nobody = Uuid::from_u128(0x5);
         let one = amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody);
-        let two = amount(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody);
+        let two = amount_ways(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody, true);
         assert!(one > 0.0 && one < 0.1, "{one}");
-        // one behind the other: the rays near the middle cross both, the
-        // way round them is clear (two walls: 1)
+        // one behind the other: the rays near the middle cross both, and
+        // the way over them is clear (two walls: 1)
         assert!(two > one && two < 0.3, "{two}");
         // the rays spread wider the farther the sound
         assert!(zone_radius(1.0) < zone_radius(10.0) && zone_radius(10.0) < zone_radius(40.0));
@@ -1123,7 +1161,7 @@ mod tests {
         let inside = Vec3::new(7.0, 0.0, 50.0);
         // behind it: the sound goes around the 2 m box, less muffled than
         // through it (one layer for the rays that cross it twice)
-        let behind = amount(&world, &scene, Vec3::new(10.0, 0.0, 50.0), Uuid::nil());
+        let behind = amount_ways(&world, &scene, Vec3::new(10.0, 0.0, 50.0), Uuid::nil(), true);
         assert!(behind > 0.2 && behind < 0.5, "{behind}");
         // a sound inside: one crossing, one layer
         assert_eq!(amount(&world, &scene, inside, Uuid::nil()), 0.5);
@@ -1292,6 +1330,64 @@ mod tests {
         let wall = slab(Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.3, 20.0, 20.0));
         let trim = slab(Vec3::new(4.5, 0.0, 0.0), Vec3::new(0.2, 20.0, 20.0));
         assert_eq!(heard(vec![wall, trim], Vec3::new(10.0, 0.0, 0.0)), 0.5);
+    }
+
+    #[test]
+    fn layers_are_one_wall_deep_not_a_row_deep() {
+        let layers = |hits: &[(f32, u32)]| layers_of(&mut hits.to_vec());
+        // a car, its shell, seats and dashboard: one object, one layer
+        assert_eq!(layers(&[(0.0, 0), (1.1, 0), (2.2, 0), (3.3, 0), (4.5, 0)]), 1);
+        // a wall and its trim, 0.3 m apart: one
+        assert_eq!(layers(&[(3.0, 0), (3.3, 0), (3.6, 1), (3.8, 1)]), 1);
+        // a source's box 1 m from a house wall: two
+        assert_eq!(layers(&[(3.0, 0), (5.0, 0), (6.0, 1), (6.3, 1)]), 2);
+        // a row of booths 2.4 m deep, 0.8 m apart: one each
+        assert_eq!(layers(&[(0.0, 0), (2.4, 0), (3.2, 1), (5.6, 1), (6.4, 2), (8.8, 2)]), 3);
+    }
+
+    #[test]
+    fn no_way_around_under_a_hill() {
+        // a fence on the straight way, the terrain rising over it too: the
+        // way over the fence would go through the hill
+        let fence = slab(Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.2, 6.0, 1.5));
+        let to = Vec3::new(10.0, 0.0, 0.0);
+        let request = Request {
+            sounds: vec![SoundRays {
+                voice: 1,
+                emitter: Uuid::nil(),
+                from: Vec3::ZERO,
+                to,
+                bends: bends(Vec3::ZERO, to),
+                terrain: true,
+                detour: Some(Vec::new()),
+            }],
+            blockers: vec![fence],
+            openings: Vec::new(),
+            probes: Vec::new(),
+        };
+        assert_eq!(measure(&request).answers[0].amount, 1.0);
+    }
+
+    #[test]
+    fn the_ways_around_fade_out_at_their_range() {
+        // a building from x = -1.5 to 8.5, 6 m high, a source on its roof
+        // 5.5 m back from the edge, heard from ever farther down the street
+        let building = || {
+            let mut b = slab(Vec3::new(3.5, 0.0, 3.0), Vec3::new(10.0, 10.0, 6.0));
+            b.radius = 10.0;
+            b
+        };
+        let roof = Vec3::new(4.0, 0.0, 6.5);
+        let heard_from = |d: f32| heard_around(vec![building()], Vec3::new(-d, 0.0, 1.7), roof);
+        let (near, far) = (heard_from(8.0), heard_from(20.0));
+        assert!(near < 0.45 && far > near + 0.3, "{near} {far}");
+        // no jump on the way
+        let mut last = heard_from(8.0);
+        for k in 1..=24 {
+            let a = heard_from(8.0 + 0.5 * k as f32);
+            assert!((a - last).abs() < 0.2, "{last} then {a}");
+            last = a;
+        }
     }
 
     #[test]

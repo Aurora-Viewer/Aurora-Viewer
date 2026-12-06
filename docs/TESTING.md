@@ -14193,7 +14193,8 @@ What the inventory must show with these scenarios:
   ring around the middle of the way, wider the farther the sound. A
   source in sight is muffled at most 0.2, whatever stands beside the way.
   The sound also comes over the top or round the end of what is in the
-  way, within 8 m: the middle one is a little less muffled than a wall
+  way (when that edge is within 8 m of where the straight way meets it,
+  for a sound within 16 m; no way around under a hill): the middle one is a little less muffled than a wall
   alone would make it (it comes over the wall), and a sound on a roof is
   heard from the street below over the roof's edge. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
