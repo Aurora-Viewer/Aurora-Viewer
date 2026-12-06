@@ -13475,7 +13475,6 @@ water-effects-title = Wasser
 water-effects-enabled = Verbesserte Wassereffekte
 water-effects-help = Lokale Wassereffekte für regionales Wasser. Objekte und Avatare behalten ihre Simulatorphysik.
 water-effects-quality = Effektqualität
-water-effects-quality-help = Steuert die Interaktionsentfernung, die Simulationsdetails und die Anzahl der Tröpfchen und Blasen. Einzeln getroffene Einstellungen bleiben erhalten.
 water-effects-waves = Geometrische Wellen
 water-effects-shore = Küstenschaum
 water-effects-contact = Schaum um Objekte

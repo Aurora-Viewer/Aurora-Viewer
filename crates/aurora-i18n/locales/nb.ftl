@@ -13330,7 +13330,6 @@ water-effects-title = Vann
 water-effects-enabled = Forbedrede vanneffekter
 water-effects-help = Lokale vanneffekter for regionens vann. Objekter og avatarer beholder simulatorfysikken sin.
 water-effects-quality = Effektkvalitet
-water-effects-quality-help = Styrer samhandlingsavstanden, simuleringsdetaljene og antallet dråper og bobler. Enkeltvalg beholdes.
 water-effects-waves = Geometriske bølger
 water-effects-shore = Skum langs strandkanten
 water-effects-contact = Skum rundt objekter

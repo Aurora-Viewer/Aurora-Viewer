@@ -1253,7 +1253,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
