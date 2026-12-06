@@ -151,7 +151,7 @@ mod tests {
         assert!(listed[1].objects && !listed[0].objects);
         assert!(listed[1].bytes > listed[0].bytes);
         assert!(forget(&dir, "agni", (1000, 1001)));
-        assert!(!crate::cache::exists(heights::path(&dir, "agni", (1000, 1001), "obj")));
+        assert!(crate::cache::size(heights::path(&dir, "agni", (1000, 1001), "obj")).is_none());
         assert_eq!(read(&dir, "agni").len(), 1);
         assert_eq!(read(&dir, "aditi").len(), 1, "another grid's stays");
         assert!(forget(&dir, "agni", (5, 5)), "nothing there is no error");

@@ -123,12 +123,6 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     open(d, plain_files_read())
 }
 
-/// Whether a cache file is there, without reading it.
-pub fn exists(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    path.exists() || (RENAMES.now(path) && path.exists())
-}
-
 /// A cache file's size on disk, without reading it.
 pub fn size(path: impl AsRef<Path>) -> Option<u64> {
     let path = path.as_ref();

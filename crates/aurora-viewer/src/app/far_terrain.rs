@@ -33,7 +33,6 @@ impl App {
             if let Some(far) = &mut self.far_terrain {
                 far.forget(cell);
             }
-            far_terrain::coverage::forget(cell);
             log::info!("far terrain: saved region {cell:?} forgotten");
         }
     }
@@ -41,12 +40,6 @@ impl App {
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
     pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
-        if far_terrain::coverage::on() && !self.demo {
-            if let Some(grid) = self.far_grid() {
-                far_terrain::coverage::set_place(&grid, crate::settings::asset_cache_dir());
-            }
-            far_terrain::coverage::update();
-        }
         let distance = far_terrain::wanted(&self.settings).filter(|_| self.in_world());
         let Some(distance) = distance else {
             self.scene.set_void_water(None);
