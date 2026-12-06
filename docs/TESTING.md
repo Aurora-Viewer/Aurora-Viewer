@@ -14433,8 +14433,9 @@ What the inventory must show with these scenarios:
   neither; with DLSS Ray Reconstruction drawing, the default keeps every
   pass's own denoiser, and these force it either way.
   `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray
-  Reconstruction without its own à-trous filter too (its history stays;
-  the reflections keep theirs unless `AURORA_RT_RAW` says otherwise).
+  Reconstruction without its own à-trous filter too, nor the pooling of
+  its sky pass's shares (its history stays; the reflections keep theirs
+  unless `AURORA_RT_RAW` says otherwise).
   Look at the speckle and the smear of the traced shadows and the
   indirect light in a dim interior with many lights while the camera
   turns.
