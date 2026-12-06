@@ -163,6 +163,8 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
         Data::Message { .. } => message_seconds,
         // ShowMyComplexityChanges (the notice's expiry)
         Data::Complexity { seconds } => f64::from(seconds),
+        // a scripted AO tip leaves with the notify tip's own lifetime
+        Data::ScriptedAo => tip_seconds,
         _ if n.interactive() => TOAST_OFFER,
         _ => TOAST_INFO,
     }
@@ -646,7 +648,8 @@ pub(super) fn card(
                 | Data::Message { .. }
                 | Data::RegionRestart
                 | Data::RegionMessage { .. }
-                | Data::Complexity { .. } => {}
+                | Data::Complexity { .. }
+                | Data::ScriptedAo => {}
                 // the attachment as in the group's Notices tab, saved from
                 // here (LLToastGroupNotifyPanel::onClickAttachment)
                 Data::GroupNotice { attachment: Some(a), .. } => {
@@ -2913,5 +2916,23 @@ mod tests {
                 "time at {time_y}, first row {first_top}..{first_bottom}, aurora={aurora}"
             );
         }
+    }
+
+    /// A scripted AO tip is one toast for the notify tip's lifetime, replaced
+    /// by the next state; once it leaves, nothing is kept.
+    #[test]
+    fn a_scripted_ao_tip_is_one_toast_replaced_and_not_kept() {
+        let mut list = Notifications::default();
+        let mut nui = NotifUi::default();
+        let first = list.scripted_ao("AO", "Paused by a scripted attachment.");
+        update_toasts(&mut list, &mut nui, 0.0, 30.0, 12.0, false, false);
+        assert_eq!(nui.toasts.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![first]);
+        let second = list.scripted_ao("AO", "Resumed by a scripted attachment.");
+        update_toasts(&mut list, &mut nui, 1.0, 30.0, 12.0, false, false);
+        assert!(nui.toasts.iter().any(|(id, _)| *id == second));
+        assert!(!nui.toasts.iter().any(|(id, _)| *id == first));
+        update_toasts(&mut list, &mut nui, 1.0 + 12.0 + 0.1, 30.0, 12.0, false, false);
+        assert!(nui.toasts.is_empty());
+        assert!(list.list.is_empty());
     }
 }
