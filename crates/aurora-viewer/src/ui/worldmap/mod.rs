@@ -2176,11 +2176,25 @@ mod size_tests {
                     assert!(room.contains_rect(t.rect), "{case}: {label:?} at {:?} out of {room:?}", t.rect);
                 }
             }
-            // the column's list keeps a few rows above the footer
-            let me = aurora_i18n::tr!("common-me");
+            // the column's list keeps a few rows above the footer: its first
+            // row, or those around the region search it scrolls to when the
+            // map opens (#5823)
+            let footer = aurora_i18n::tr!("ui-worldmap-position");
+            let footer_top = texts
+                .iter()
+                .find(|t| t.source == footer)
+                .map(|t| t.rect.top())
+                .expect("the footer's Position heading is drawn");
+            let rows = [
+                aurora_i18n::tr!("common-me"),
+                aurora_i18n::tr!("ui-worldmap-find-on-map"),
+                aurora_i18n::tr!("ui-worldmap-my-landmarks"),
+            ];
             assert!(
-                texts.iter().any(|t| t.source == me && room.contains_rect(t.rect)),
-                "{case}: the side list's first row {me:?} is shown"
+                texts
+                    .iter()
+                    .any(|t| rows.iter().any(|r| t.source == *r) && room.contains_rect(t.rect) && t.rect.top() < footer_top),
+                "{case}: a row of the side list ({rows:?}) is shown above the footer"
             );
         }
     }
