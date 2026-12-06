@@ -22,7 +22,7 @@
 use super::*;
 use aurora_net::inventory::operations::Operation;
 
-pub(super) fn allowed(inv: &Inventory, ids: &[Uuid], prefs: &InventoryPreferences, facts: &Facts) -> bool {
+pub(crate) fn allowed(inv: &Inventory, ids: &[Uuid], prefs: &InventoryPreferences, facts: &Facts) -> bool {
     if ids.is_empty() {
         return false;
     }
@@ -303,13 +303,36 @@ pub(super) fn plan(inv: &Inventory, ids: &[Uuid], purge: bool, prefs: &Inventory
 /// Open the Delete confirmation, or apply a Trash move immediately when the
 /// preference is off. Purge from Trash always asks (PurgeSelectedItems has no
 /// ignore box). `DeleteItems` notification, indra/newview/skins/.../notifications.xml.
-pub(super) fn confirm_or_run(
+pub(crate) fn confirm_or_run(
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+    ids: Vec<Uuid>,
+) {
+    confirm_or_run_with_origin(inv, st, prefs, facts, actions, ids, false);
+}
+
+pub(crate) fn confirm_or_run_from_places(
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+    ids: Vec<Uuid>,
+) {
+    confirm_or_run_with_origin(inv, st, prefs, facts, actions, ids, true);
+}
+
+fn confirm_or_run_with_origin(
     inv: &Inventory,
     st: &mut InventoryUi,
     prefs: &InventoryPreferences,
     facts: &Facts,
     actions: &mut Vec<InvAction>,
     mut ids: Vec<Uuid>,
+    from_places: bool,
 ) {
     if st.pending.is_some() || st.pending_delete.is_some() || st.detach_delete.is_some() || st.dialog.is_some() {
         return;
@@ -327,11 +350,17 @@ pub(super) fn confirm_or_run(
     // Permanent deletion is offered only when every selected entry is there.
     let purge = ids.iter().all(|id| rules::in_type(inv, *id, TRASH));
     if purge || prefs.confirm_delete {
-        st.dialog = Some(EditDialog::Delete(ids, purge));
+        st.dialog = Some(EditDialog::Delete { ids, purge, from_places });
         return;
     }
     match plan(inv, &ids, false, prefs, facts) {
-        Ok(change) => actions.push(InvAction::Delete(Box::new(DeleteRequest::new(inv, st, &ids, change)))),
+        Ok(change) => actions.push(InvAction::Delete(Box::new(DeleteRequest::with_origin(
+            inv,
+            st,
+            &ids,
+            change,
+            from_places,
+        )))),
         Err(reason) => st.message = reason,
     }
 }
@@ -370,7 +399,11 @@ pub(crate) fn request_from_window(
     }
     // asked for, or nothing could run without it (a protected folder, another
     // change under way): the confirmation, which states the reason
-    st.dialog = Some(EditDialog::Delete(ids, false));
+    st.dialog = Some(EditDialog::Delete {
+        ids,
+        purge: false,
+        from_places: false,
+    });
     true
 }
 
@@ -1060,7 +1093,7 @@ mod tests {
         let mut actions = Vec::new();
         request(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(!matches!(st.dialog, Some(EditDialog::DetachDelete(_))));
-        assert!(matches!(st.dialog, Some(EditDialog::Delete(..))) || !actions.is_empty());
+        assert!(matches!(st.dialog, Some(EditDialog::Delete { .. })) || !actions.is_empty());
     }
 
     /// An outfit change under way: nothing is offered, and the worn
@@ -1224,7 +1257,14 @@ mod tests {
         let mut actions = Vec::new();
         request(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(
-            matches!(st.dialog, Some(EditDialog::Delete(_, true))),
+            matches!(
+                st.dialog,
+                Some(EditDialog::Delete {
+                    purge: true,
+                    from_places: false,
+                    ..
+                })
+            ),
             "Purge, not Detach and Delete"
         );
     }
@@ -1308,6 +1348,21 @@ pub(super) struct PendingDelete {
 impl DeleteRequest {
     pub(crate) fn new(inv: &Inventory, st: &InventoryUi, ids: &[Uuid], change: Mutation) -> Self {
         Self::with_selection(inv, DeleteSelection::of(inv, st, ids), change)
+    }
+
+    pub(super) fn with_origin(inv: &Inventory, st: &InventoryUi, ids: &[Uuid], change: Mutation, from_places: bool) -> Self {
+        if !from_places {
+            return Self::new(inv, st, ids, change);
+        }
+        let mut selection = DeleteSelection::of(inv, st, ids);
+        // A delete requested by another window must not replace an unrelated
+        // selection in Inventory (including a confirmation opened there).
+        selection.advance = st
+            .selected
+            .iter()
+            .chain(&st.selection)
+            .any(|entry| rules::ancestors(inv, *entry).any(|ancestor| ids.contains(&ancestor)));
+        Self::with_selection(inv, selection, change)
     }
 
     /// A Delete whose selection was saved earlier (Detach and Delete saves it
@@ -1542,6 +1597,34 @@ mod selection_tests {
         assert!(reconcile_selection(&inv, &mut st));
         assert_eq!(st.selected, Some(id(20)));
         assert_eq!(st.selection, HashSet::from([id(20)]));
+    }
+
+    #[test]
+    fn only_places_deletes_preserve_unrelated_inventory_selections() {
+        for (from_places, selected, advance, expected) in [
+            (false, 30, true, 20),
+            (true, 30, false, 30),
+            (true, 10, true, 20),
+            (true, 11, true, 20),
+        ] {
+            let (inv, mut st, _) = fixture();
+            st.selected = Some(id(selected));
+            st.selection = HashSet::from([id(selected)]);
+            st.anchor = Some(id(selected));
+
+            let deletion = DeleteRequest::with_origin(&inv, &st, &[id(10)], trash_move(&[id(10)]), from_places);
+            assert_eq!(deletion.selection.advance, advance);
+
+            st.begin_delete(id(90), deletion.selection);
+            st.finish_delete(id(90), true, false);
+            st.plain.order = vec![id(20), id(30)];
+
+            assert_eq!(reconcile_selection(&inv, &mut st), advance);
+            assert_eq!(st.selected, Some(id(expected)));
+            assert_eq!(st.selection, HashSet::from([id(expected)]));
+            assert_eq!(st.anchor, Some(id(expected)));
+            assert!(st.pending_delete.is_none());
+        }
     }
 
     #[test]

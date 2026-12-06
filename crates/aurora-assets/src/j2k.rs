@@ -897,7 +897,16 @@ fn decode_native(cs: &[u8], reduce: u8, local_import: bool) -> Result<DecodedIma
 /// [`decode_j2k`], with the time spent in each of its two stages
 /// (measurements: `examples/j2k_bench.rs`).
 pub fn decode_j2k_timed(data: &[u8], discard: u8) -> Result<(DecodedImage, DecodeTimings), AssetError> {
-    decode_j2k_inner(data, discard, false)
+    decode_j2k_inner(data, discard, false, false)
+}
+
+/// [`decode_j2k`] by OpenJPEG alone, as it decodes what `aurora-j2k`
+/// refuses and everything under `AURORA_J2K=openjpeg`: behind the same
+/// checks (dimensions, memory, tile-part lengths, the TLM index disabled).
+/// For the `openjpeg` fuzz target (`fuzz/`), whose inputs would otherwise
+/// reach OpenJPEG only when the Rust decoder refuses them.
+pub fn decode_j2k_openjpeg(data: &[u8], discard: u8) -> Result<DecodedImage, AssetError> {
+    decode_j2k_inner(data, discard, false, true).map(|(img, _)| img)
 }
 
 /// Local import sources may be larger than network textures. Decode only
@@ -906,14 +915,16 @@ pub fn decode_j2k_timed(data: &[u8], discard: u8) -> Result<(DecodedImage, Decod
 /// upload. The same tile, coding-layout and memory checks still apply.
 pub(crate) fn decode_j2k_for_import(data: &[u8]) -> Result<DecodedImage, AssetError> {
     let info = j2k_info(data).ok_or(AssetError::J2k("JPEG2000 main header"))?;
-    decode_j2k_inner(data, import_discard(info), true).map(|(image, _)| image)
+    decode_j2k_inner(data, import_discard(info), true, false).map(|(image, _)| image)
 }
 
 fn import_discard(info: J2kInfo) -> u8 {
     ((info.width.max(info.height) / 2048).max(1).ilog2() as u8).min(info.levels)
 }
 
-fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool) -> Result<(DecodedImage, DecodeTimings), AssetError> {
+/// `openjpeg`: OpenJPEG decodes, never `aurora-j2k` first
+/// ([`decode_j2k_openjpeg`]).
+fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool) -> Result<(DecodedImage, DecodeTimings), AssetError> {
     let start = Instant::now();
     let cs = locate_codestream(data).ok_or(AssetError::J2k("not a JPEG2000 codestream"))?;
     let info = parse_main_header(cs).ok_or(AssetError::Truncated("JPEG2000 main header"))?;
@@ -925,7 +936,7 @@ fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool) -> Result<(Dec
     }
     let reduce = discard.min(info.levels);
     let siz = check_decode_memory(cs, reduce)?;
-    if !openjpeg_forced() {
+    if !openjpeg && !openjpeg_forced() {
         match decode_native(cs, reduce, local_import) {
             Ok(out) => {
                 return Ok((
@@ -1401,6 +1412,28 @@ mod tests {
         let img = decode_j2k(&enc, 0).expect("rgba");
         assert_eq!(img.components, 4);
         assert_eq!(img.data[(7 * 32 + 9) * 4 + 3], pattern(9, 7, 3));
+    }
+
+    /// The fuzz target's path: OpenJPEG alone gives the pixels of the usual
+    /// decode, and the checks before it still refuse what they refuse.
+    #[test]
+    fn openjpeg_alone_decodes_like_the_usual_path() {
+        let enc = encode(64, 48, 3, pattern);
+        for discard in [0u8, 1, 9] {
+            let usual = decode_j2k(&enc, discard).expect("usual decode");
+            let alone = decode_j2k_openjpeg(&enc, discard).expect("OpenJPEG decode");
+            assert_eq!(
+                (alone.width, alone.height, alone.components, alone.discard),
+                (usual.width, usual.height, usual.components, usual.discard)
+            );
+            assert_eq!(alone.data, usual.data);
+        }
+        assert!(decode_j2k_openjpeg(&[], 0).is_err());
+        assert!(decode_j2k_openjpeg(b"definitely not a jpeg2000 file", 0).is_err());
+        // (the codestream of `many_large_components_are_refused`)
+        let mut l = Layout::texture(8192, 8192, 16);
+        l.levels = 0;
+        assert!(matches!(decode_j2k_openjpeg(&codestream(&l, &[]), 0), Err(AssetError::TooLarge(_))));
     }
 
     #[test]

@@ -5255,7 +5255,6 @@ ui-options-stream-title-announce = Başlığı bir kanala gönder
 ui-options-stream-title-announce-help = Başlığı, bu kanalı dinleyen komut dosyaları için bu kanalda ayrıca fısılda
 ui-options-stream-title-channel = Kanal
 ui-options-mute-when-minimized = Simge durumuna küçültülünce sesi kapat
-ui-options-mute-when-minimized-help = Görüntüleyici görev çubuğuna küçültülmüşken hiç ses çıkmaz (odağı kaybetmek yetmez). Wayland'da çalışmaz: Wayland bir pencereye küçültüldüğünü bildirmez
 ui-options-camera-smoothing = Yumuşatma
 build-land-smooth = Yumuşat
 ui-bars-block-list = Engelleme listesi
