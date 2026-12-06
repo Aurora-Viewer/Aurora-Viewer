@@ -1006,7 +1006,7 @@ fn visibility(
     srow(ui, p, aurora_i18n::tr!("ui-land-overview-description"), "", 340.0, |ui| {
         s.desc.sync(&parcel.desc);
         let r = editable(ui, can_identity, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut s.desc.text).desired_rows(3).desired_width(330.0))
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(&mut s.desc.text).desired_rows(3).desired_width(330.0))
         });
         if let Some(desc) = s.desc.after(&r) {
             world.land.update(|u| u.desc = desc);
