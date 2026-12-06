@@ -14817,6 +14817,8 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
 | `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
+| `AURORA_RT_POSE_EVERY=<frames>` | The avatars' traced levels built again one frame in that many only, the nearest avatar's included: on the avatar in view, what a group does to a card with no time to pose it whole |
+| `AURORA_RT_LIFT=skin\|late` | Where a traced ray starts, held for this launch: at the skin whatever waits, or as far off everywhere as where an avatar's level is late |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
@@ -14911,6 +14913,26 @@ What the inventory must show with these scenarios:
   `AURORA_PROFILE=1` the `rt shadows:` line gives the skeletons left
   waiting, the longest wait in frames and the budget (`a frame may pose …
   vertices`).
+- **`AURORA_RT_POSE_EVERY=<frames>`** and **`AURORA_RT_LIFT=skin|late`**
+  (`rt_shadows.rs` `pose_every`, `ray_late`; rt_view.wgsl `ray_origin`): a
+  traced ray starts a fraction of a millimetre off the skin, which takes
+  each avatar's traced level to be in the pose drawn. A level that waits
+  its turn within the pose budget is not, and shadows its own skin. From
+  where the nearest such avatar stands, a ray so starts a centimetre off,
+  as it did before, and comes back to the skin over two seconds once none
+  waits; what is nearer the eye keeps its start. The nearest avatar and
+  our own never wait, so `AURORA_RT_POSE_EVERY=60` builds every level one
+  frame in 60 only (1 to 600), to see it on the avatar in view. With
+  `AURORA_DEMO_CLASSIC=1 AURORA_DEMO_EMOTE=open_mouth,3,self
+  AURORA_DEMO_SHAPE=mouth AURORA_DEMO_TOD=2 AURORA_DEMO_SUN=70,35
+  AURORA_RT_SHADOWS=1 AURORA_FPS_LIMIT=60 AURORA_CAPTURE_FRAMES=736`: the
+  face shows no thin dark line along the nose nor beside the mouth. With
+  `AURORA_RT_LIFT=skin` besides, the start is held at the skin and the
+  lines show; `late` holds it a centimetre off everywhere, the levels late
+  or not (the shadow under the chin begins a little under its contact).
+  Compare captures of one batch only: the avatar's eyes and head follow
+  the pointer. With `AURORA_PROFILE=1` the `rt shadows:` line says where
+  the rule stands (`a ray's start … % out from … m`).
 - **`AURORA_RT_POSED_UPDATE=0`** (`rt_shadows.rs` `posed_update`,
   `rt_levels.rs` `blas_update`): a skeleton's traced level is made to be
   updated in place, so each new pose moves the boxes of its tree instead

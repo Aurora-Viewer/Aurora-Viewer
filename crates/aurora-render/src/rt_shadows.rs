@@ -355,6 +355,11 @@ pub struct Faces {
     pub behind: f32,
     /// The frames the one of them that waited longest has waited.
     pub waited: u32,
+    /// How far from the eye the nearest of them that has a level stands
+    /// (m), if any has: the frame traces it in the pose its level was built
+    /// in, and a ray from there on starts further off its surface
+    /// ([`ray_late`]).
+    pub late: Option<f32>,
     /// The times the world's origin changed since the start (a border
     /// crossing, a teleport): every place the frames before it knew is
     /// elsewhere now (the probes of the global illumination start again).
@@ -500,6 +505,73 @@ fn forced_budget() -> Option<u64> {
     *FORCED.get_or_init(|| {
         let millions = std::env::var("AURORA_RT_POSE_BUDGET").ok()?.trim().parse::<f64>().ok()?;
         (millions.is_finite() && millions >= 0.0).then(|| ((millions * 1e6) as u64).clamp(POSED_VERTICES, NEAREST_VERTICES))
+    })
+}
+
+/// `AURORA_RT_POSE_EVERY=<frames>`: the skeletons' levels built again on
+/// one frame in that many only, the nearest avatar's and one's own with the
+/// others, for this launch (1 to 600). It shows on the avatar in view what
+/// a group does to a card with no time to pose it whole: that avatar never
+/// waits otherwise ([`choose_rebuilds`]).
+fn pose_every() -> u64 {
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let frames = std::env::var("AURORA_RT_POSE_EVERY")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        frames.map_or(1, |n| n.clamp(1, 600))
+    })
+}
+
+/// The ceiling [`choose_rebuilds`] is given at `frame` when the levels are
+/// built again one frame in `every` ([`pose_every`]): none on the frames
+/// between, which leaves every skeleton waiting.
+fn ceiling_at(frame: u64, every: u64, ceiling: u64) -> u64 {
+    if frame.is_multiple_of(every.max(1)) { ceiling } else { 0 }
+}
+
+/// Frames a ray's start takes to come back to the skin once no level is
+/// late any more ([`ray_late`]): two seconds at 60 frames a second.
+const LATE_FRAMES: f32 = 120.0;
+
+/// Where a ray starts further off its surface, for the skeletons whose
+/// levels are late (rt_view.wgsl `ray_origin`, `LIFT_LATE`): how much of
+/// the way (0 to 1), and from how far from the eye (m). `nearest`: how far
+/// the nearest skeleton stands that the frame traces in an older pose than
+/// it is drawn in ([`Faces::late`]), if any does.
+/// A ray starts a fraction of a millimetre off the skin, which takes each
+/// level to be in the pose drawn ([`drift_allowed`]). A level that waits
+/// its turn is not (a group, on a card with no time to pose it whole each
+/// frame, [`POSE_BUDGET`]): its old pose stands through the skin by more
+/// than that and shadows it (thin dark lines along a nose and a mouth seen
+/// close, for a level built one frame in sixty). From where the nearest such
+/// skeleton's faces begin ([`JOINT_REACH`] before it), a ray starts where
+/// it did before, a centimetre off, which hid a pose that late; what is
+/// nearer the eye keeps its start at the skin (the avatars nearest the eye
+/// are the first built again, [`choose_rebuilds`]: in a crowd the far ones
+/// wait). It comes back slowly, and no further out while it does: a card
+/// that leaves a skeleton waiting every few frames keeps the centimetre,
+/// and the shadows' contact does not jump between the two.
+fn ray_late(was: [f32; 2], nearest: Option<f32>) -> [f32; 2] {
+    let [late, from] = was;
+    match nearest {
+        Some(distance) => {
+            let begins = (distance - JOINT_REACH).max(0.0);
+            [1.0, if late > 0.0 { from.min(begins) } else { begins }]
+        }
+        None => [(late - 1.0 / LATE_FRAMES).max(0.0), from],
+    }
+}
+
+/// `AURORA_RT_LIFT=skin` or `late`: where a ray starts held for this
+/// launch, at the skin whatever waits or as far off everywhere as where a
+/// level is late ([`ray_late`]), to compare the two.
+fn forced_late() -> Option<[f32; 2]> {
+    static FORCED: OnceLock<Option<[f32; 2]>> = OnceLock::new();
+    *FORCED.get_or_init(|| match std::env::var("AURORA_RT_LIFT").ok()?.trim() {
+        "skin" => Some([0.0, 0.0]),
+        "late" => Some([1.0, 0.0]),
+        _ => None,
     })
 }
 
@@ -2112,6 +2184,7 @@ pub(crate) fn gather(
         }
     }
     let budget = pose_budget(ceiling);
+    let ceiling = ceiling_at(frame, pose_every(), ceiling);
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
@@ -2286,7 +2359,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.waited, out.behind) = (0, 0, 0.0);
+    (out.waiting, out.waited, out.behind, out.late) = (0, 0, 0.0, None);
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -2300,6 +2373,8 @@ fn choose_rebuilds(
         out.waited = out.waited.max(s.waited);
         if s.built {
             out.behind = out.behind.max(s.lag(key, palettes));
+            let distance = s.origin(key, palettes).distance(camera);
+            out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
     for (&key, s) in skeletons.iter_mut() {
@@ -3426,9 +3501,11 @@ pub(crate) struct RtShadows {
     merged_records: wgpu::Buffer,
     merged_list: Vec<u32>,
     merged_faces: usize,
-    /// The texture animations' clock (rt_common.wgsl `tex_clock`,
-    /// `write_texture_clock`).
+    /// The texture animations' clock, then where a ray starts further off
+    /// (rt_common.wgsl `tex_clock`; `write_texture_clock`, [`ray_late`]).
     tex_clock: wgpu::Buffer,
+    /// [`ray_late`] of the last frame traced.
+    late: [f32; 2],
     /// The geometries of `still` with no bottom level yet, the next one
     /// last.
     queue: Vec<Key>,
@@ -3761,6 +3838,7 @@ impl RtShadows {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            late: [0.0; 2],
             queue: Vec::new(),
             stale: true,
             built_at: 0,
@@ -4646,6 +4724,9 @@ impl RtShadows {
         let frame = self.frame;
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
         self.waited = self.waited.max(faces.waited);
+        self.late = ray_late(self.late, faces.late);
+        let late = forced_late().unwrap_or(self.late);
+        queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&late));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
             let last = std::mem::replace(&mut self.paced.0, started);
@@ -4676,7 +4757,7 @@ impl RtShadows {
                 let left_waiting = std::mem::take(&mut self.left_waiting);
                 let waited = std::mem::take(&mut self.waited);
                 log::info!(
-                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, for {} frames at most, {:.2} m behind at most; a frame may pose {} vertices); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
+                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, for {} frames at most, {:.2} m behind at most; a frame may pose {} vertices; a ray's start {:.0} % out from {:.1} m); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
                     ms[0],
                     ms[1],
                     ms[2],
@@ -4701,6 +4782,8 @@ impl RtShadows {
                     waited,
                     left_waiting.1,
                     pose_budget(self.poser.ceiling),
+                    late[0] * 100.0,
+                    late[1],
                     main[0] as f64 / 1000.0 / frames.max(1) as f64,
                     main[2] / frames.max(1) as u64,
                     main[1] as f64 / 1000.0 / sets.max(1) as f64,
@@ -7482,9 +7565,10 @@ impl RtShadows {
 impl RtShadows {
     /// The texture animations' time of this frame (renderer.rs `anim_now`
     /// zw, the shading's): the rays read an animated face's texture at the
-    /// frame the eye sees (rt_common.wgsl `diffuse_uv`).
+    /// frame the eye sees (rt_common.wgsl `diffuse_uv`). (The words after
+    /// them are `encode`'s.)
     pub fn write_texture_clock(&self, queue: &wgpu::Queue, clock: [u32; 2]) {
-        queue.write_buffer(&self.tex_clock, 0, bytemuck::cast_slice(&[clock[0], clock[1], 0, 0]));
+        queue.write_buffer(&self.tex_clock, 0, bytemuck::cast_slice(&clock));
     }
 
     /// The scene's tables for the ray-traced passes (rt_common.wgsl group
@@ -8744,13 +8828,8 @@ mod tests {
         assert_eq!(drift_allowed(JOINT_REACH), DRIFT_LEAST);
         // the lift of a ray's start, whose part along the normal is at
         // least cos 45° of it (the start leans to the eye by half)
-        let lift = |name: &str| -> f32 {
-            let line = format!("const {name}: f32 = ");
-            let from = RT_VIEW.find(&line).expect("the lift's constant") + line.len();
-            RT_VIEW[from..].split(';').next().and_then(|n| n.parse().ok()).expect("a number")
-        };
         let (lift_least, lift_far) = (lift("LIFT_LEAST"), lift("LIFT_FAR"));
-        assert!(RT_VIEW.contains("world + off * (LIFT_LEAST + LIFT_FAR * dist)"));
+        assert!(RT_VIEW.contains("var lift = LIFT_LEAST + LIFT_FAR * dist;") && RT_VIEW.contains("return world + off * lift;"));
         // and no more than it takes: a shadow begins that far from what
         // casts it
         assert!(lift_least < 2.0 * DRIFT_LEAST && lift_far < 2.0 * DRIFT_FAR);
@@ -8797,6 +8876,79 @@ mod tests {
         // then 4 cm more: the far one too
         palettes[stride + 3][3][0] = 0.042;
         assert_eq!(choose(&palettes), [false, true]);
+    }
+
+    /// A constant of the lift of a ray's start (rt_view.wgsl).
+    fn lift(name: &str) -> f32 {
+        let line = format!("const {name}: f32 = ");
+        let from = RT_VIEW.find(&line).expect("the lift's constant") + line.len();
+        RT_VIEW[from..].split(';').next().and_then(|n| n.parse().ok()).expect("a number")
+    }
+
+    /// A level that waits its turn is traced in an older pose than its
+    /// skeleton is drawn in, and a ray that starts at the skin takes its
+    /// shadow: while one waits, a ray starts as far off as it did before
+    /// the skin was its start, and comes back slowly ([`ray_late`]). A
+    /// skeleton with no level yet has no old pose to hide.
+    #[test]
+    fn rt_shadows_a_ray_starts_further_off_while_a_level_is_late() {
+        // `AURORA_RT_POSE_EVERY=4`: the frames between leave every
+        // skeleton waiting, the nearest with the others
+        assert_eq!(ceiling_at(8, 4, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(ceiling_at(9, 4, NEAREST_VERTICES), 0);
+        assert_eq!(ceiling_at(9, 1, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(ceiling_at(9, 0, NEAREST_VERTICES), NEAREST_VERTICES);
+        let mut t = BTreeMap::new();
+        let mut choose = |x: f32, frame: u64| {
+            read(&mut t, 0, &[1], 300, x);
+            let mut out = Faces::default();
+            let ceiling = ceiling_at(frame, 4, NEAREST_VERTICES);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, POSED_VERTICES, &mut t, &mut out);
+            (out.groups[0].rebuild, out.waiting, out.late)
+        };
+        // never built: it waits, with nothing to hide
+        assert_eq!(choose(3.0, 1), (false, 1, None));
+        assert_eq!(choose(3.0, 4), (true, 0, None));
+        // it walks on: late until its turn, that far from the eye
+        assert_eq!(choose(3.5, 5), (false, 1, Some(3.5)));
+        assert_eq!(choose(4.0, 7), (false, 1, Some(4.0)));
+        assert_eq!(choose(4.0, 8), (true, 0, None));
+        // it stands: nothing to build again, nothing late
+        assert_eq!(choose(4.0, 9), (false, 0, None));
+
+        // the start goes out at once, from where the late skeleton's faces
+        // begin, and nearer when a nearer one is late
+        let mut late = ray_late([0.0; 2], Some(6.0));
+        assert_eq!(late, [1.0, 6.0 - JOINT_REACH]);
+        late = ray_late(late, Some(3.0));
+        assert_eq!(late, [1.0, 3.0 - JOINT_REACH]);
+        // it comes back over `LATE_FRAMES`, no further out meanwhile
+        late = ray_late(late, Some(9.0));
+        assert_eq!(late, [1.0, 3.0 - JOINT_REACH]);
+        for _ in 0..LATE_FRAMES as usize / 2 {
+            late = ray_late(late, None);
+        }
+        assert!((late[0] - 0.5).abs() < 1e-3 && late[1] == 3.0 - JOINT_REACH, "{late:?}");
+        for _ in 0..=LATE_FRAMES as usize / 2 {
+            late = ray_late(late, None);
+        }
+        assert_eq!(late[0], 0.0);
+        // then starts from the next one that is late, wherever it stands
+        late = ray_late(late, Some(9.0));
+        assert_eq!(late, [1.0, 9.0 - JOINT_REACH]);
+        // (one within reach of the eye: everywhere)
+        assert_eq!(ray_late([0.0; 2], Some(0.4)), [1.0, 0.0]);
+        // a level late one frame in six keeps it out
+        for frame in 0..60 {
+            late = ray_late(late, (frame % 6 == 0).then_some(9.0));
+            assert!(late[0] > 0.95, "frame {frame}: {late:?}");
+        }
+
+        // out there a ray starts where it did before the skin was its
+        // start: what a card that leaves levels waiting showed then
+        assert_eq!((lift("LIFT_LATE"), lift("LIFT_LATE_FAR")), (0.01, 0.002));
+        assert!(RT_VIEW.contains("let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));"));
+        assert!(RT_VIEW.contains("lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);"));
     }
 
     #[test]
