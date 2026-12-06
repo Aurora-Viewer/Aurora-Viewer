@@ -12572,10 +12572,16 @@ impl Backend {
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
         let Some(surface_tex) = surface_tex else {
+            if let Some(faces) = &rt_faces {
+                faces.hand_back();
+            }
             let spent = Spent { writes, lists: draw_lists };
             return self.skip(index, stats, upload_cmds, frame_uploads, spent);
         };
         if self.oom.targets {
+            if let Some(faces) = &rt_faces {
+                faces.hand_back();
+            }
             let ui = egui_frame.map(EguiFrame::tessellate);
             let mut cmds = self.interface_alone(surface_tex.texture(), ui);
             // (a capture gets what the window shows)
@@ -15221,6 +15227,10 @@ impl Backend {
                     );
                 }
             }
+        } else if let Some(faces) = &rt_faces {
+            // a frame not traced (its shadows off, the pipelines compiling,
+            // no targets): the skeletons its faces build again, `Faces::hand_back`
+            faces.hand_back();
         }
         mark(&mut encoder, MARK_CONTACT_END);
         // ---- soft sun shadows: the shadow of each pixel of the prepass (or
