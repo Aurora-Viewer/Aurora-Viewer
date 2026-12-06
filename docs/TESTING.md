@@ -194,6 +194,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
+| `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
@@ -1593,7 +1594,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1669,6 +1670,17 @@ when unfocused") is ignored during a screenshot.
   the camera; the system head, red skull/Jaw attachments and linked skull child
   are absent from the direct view. With the preference off, the whole own body
   and its 3D attachments disappear. Other avatars and HUDs remain visible.
+  `ml-floor` enters first person at 600, looks down at the floor at the
+  avatar's feet from 620 to 659 and stays there, the body not drawn (the
+  preference's default); the avatar walks on from 1500 to 1560. It is the
+  view of what the traced indirect light makes of a body the view does not
+  draw: with `AURORA_RT_GI=1`, `AURORA_DEMO_POS=80,100` and
+  `AURORA_DEMO_SUN=150,75` (and `AURORA_RT_GI_DIAG=light` for that light
+  alone), capture at 700, 1499, 1530 and 1700. The floor under the body is
+  darker than the open ground and about as dark as the shadow beside it
+  (in the light's view a mean level of 41, against 59 and 50; before
+  rt_gi.wgsl `other_side` it was the palest of the three, 84), darkest
+  under the feet, and nothing paler stays where the avatar stood.
   `sit-ml-body-on|sit-ml-body-off` and
   `sit-ml-reclined-body-on|sit-ml-reclined-body-off` exercise the same rules while
   seated (the same frame numbers as the seated camera scenarios). Returning to
@@ -5958,11 +5970,13 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
+| `AURORA_DEMO_LAMP_WALK=1` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
+| `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -6626,6 +6640,18 @@ both open states and the selection count. Capture at frame 620.
   candidates and carried over from last frame did that, the history could
   not average it out). A fine grain that changes every frame and is gone
   in the average stays, more where more lamps meet at a soft edge.
+- **`AURORA_DEMO_LAMP_WALK=1`** (`demo_lamp_walk.rs`): along the 8 m
+  `AURORA_DEMO_RT_WALK=1` walks from frame 700 (use
+  `AURORA_DEMO_POS="80,100"`, open land), a pale wall 12 m long and 3.5 m
+  high, 2 m to the walk's left, three lamps 2 m up, 2.5 m to its right, and
+  between them four posts that stand still. The view is held from behind
+  the lamps, at the wall (`AURORA_DEMO_CAM` replaces it). With
+  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1`, at night (`AURORA_DEMO_TOD=4`)
+  and `AURORA_CAPTURE_FRAMES=820,880,940,1100`: each lamp throws the
+  avatar's shadow on the wall, three shadows that follow it with nothing
+  left behind them, and the posts' shadows cross on the wall and the
+  ground, each as dark as the lamp it hides gives light, with no grain
+  that crawls (rt_lights.wgsl `LAMP_MOVING_KEPT`).
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
   11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
   it), a pale matte plate level whatever the terrain, on it a slab of
@@ -6647,6 +6673,54 @@ both open states and the selection count. Capture at frame 620.
   - `up`: the view is level, the mirror under the screen. The pillar's own
     colour must be the one of `1`: its indirect light comes from the
     mirror and the plate, which the view shows in `1` and not here.
+- **`AURORA_DEMO_THIN_SHADOWS=1|turn|slit`** (`demo_thin_shadows.rs`): 7 m
+  ahead of the start view, a pale slab of 9 × 12 m level whatever the
+  terrain, with dark parts over it: four rods 12 cm up, 2, 4, 8 and 16 mm
+  thick (sharp shadows, the thinnest well under a pixel), four rods 80 cm
+  up, 4 to 32 mm thick (their penumbra wider than they are), two rods
+  along the view, and two flat wire loops 25 cm up, their wires 2.5 to
+  9 mm. The camera looks down along the slab from 1.2 m over its near edge
+  (held until the capture; `AURORA_DEMO_CAM` replaces it). `turn` turns the
+  view from side to side over the parts from frame 600 on, four to five
+  pixels a frame, a sweep every 180 frames. For the sun's ray-traced
+  shadows of parts thinner than a pixel: with `AURORA_RT_SHADOWS=1`,
+  `AURORA_DEMO_POS="80,100"` (open land), `AURORA_DEMO_SUN="207,60"` (the
+  shadows clear of their parts) and `AURORA_CONTACT_SHADOWS=0`, with
+  `AURORA_AA=6` then `5`:
+  - still (`AURORA_CAPTURE_FRAMES=1410,1411`): the shadow of every rod and
+    of both loops is a whole line, fainter as the part is thinner, the
+    same in both frames; before, the thinnest came out as dashes and dots
+    where the line passed a pixel's centre, and the loops' slanted sides
+    were missing;
+  - `turn` (`AURORA_CAPTURE_FRAMES=1400,1401`): the same lines, a little
+    softer, in both frames; before, all but the thickest rods' shadows
+    were gone while the view moved, with a dot here and there on one frame
+    and not the next.
+
+  `slit` replaces the rods with two sheets 2 mm thick, 1 m over the slab
+  and 2 mm apart across the view, seen from under them, low along the
+  slab: with `AURORA_DEMO_SUN="207,60"` about 1 mm of sunlight passes, and
+  its line on the slab, 2 m on, covers a few hundredths of each pixel it
+  crosses. The view is still until frame 600, then drifts on and to the
+  side and back. With `AURORA_AA=5` and
+  `AURORA_CAPTURE_FRAMES=590,591,650,651`: a faint, even line across the
+  sheets' shade, the same in frames 590 and 591, and whole in the drifting
+  ones, a little grainy there; before, no line at all. (Bright dots with
+  gaps between them, or a line with a part missing, is the history given
+  up between the rays that meet the line: rt_lights.wgsl `SHARP_DOUBT`.)
+
+  The shadow of something that moves is left out of all this: check it
+  with `AURORA_DEMO_RT_WALK=1`, `AURORA_DEMO_POS="80,100"` and
+  `AURORA_DEMO_SUN="150,40"` (the avatar's shadow ahead of it, to the
+  right), `AURORA_CAPTURE_FRAMES=780,781`: a clean shadow with a soft
+  edge while it walks, no streaks across it and nothing left behind it.
+
+  `AURORA_DEBUG_SHADOWS=1` shows the shadows alone. Under a classic sky
+  with a low sun (`AURORA_DEMO_SUN="207,25"`) the lit image shows a
+  shadow only where it is darker than the sun's slant on the slab (the
+  Legacy `min(N.L, shadow)`): the faint ones are then in the shadows' view
+  only. With `AURORA_PROFILE=1` and `AURORA_FPS_LIMIT=0`, the `rt lights:`
+  line's `reuse` is the pass that sends the further rays.
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
@@ -7410,6 +7484,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics profile dialog/list |
+| `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else in the ring under the top bars |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
 | `AURORA_DEMO_OUTSIDE=still\|busy[,sync][,click]\|conversations\|build` | A test window of the interface outside the viewer's window (its cost, its pointer and its keyboard), or the Conversations or the Build window sent outside |
@@ -9456,6 +9531,17 @@ failure. Grid validation and any paid upload are performed by the human.
   open over the login screen, as its top right cogwheel does: every page
   works before login, and Chat › History says that the folder
   belongs to an account.
+- **`AURORA_DEMO_SHADER_NOTICE=compiling`** or **`loading`**: the notice of
+  `ui/shader_notice.rs`, which a change of the graphics settings shows while
+  the renderer's workers compile its pipelines ("Compiling shader") or load
+  them from the pipeline cache ("Loading shader"), stays up for the whole
+  demo. With `AURORA_DEMO_OPTIONS=graphics` it is beside the page's title,
+  " - Compiling shader" and a spinner; without it, a ring with the two-line
+  text, on a round glass disc, is centred under the top bars. Without the variable, change the
+  anti-aliasing between MSAA levels in Preferences › Graphics: the first time
+  says "Compiling shader", going back to a level already made says "Loading
+  shader" for a little under a second (the log's `pipelines for … ready in …
+  ms, from the pipeline cache`).
 - **`AURORA_DEMO_COLORBLIND=protan|deutan|tritan|mono[:strength]`**: the
   interface adapted to a colour vision deficiency for this run, as
   Preferences › Accessibility › Color blindness does, without touching the
@@ -14598,10 +14684,12 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
+| `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
 | `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
+| `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -14628,6 +14716,8 @@ What the inventory must show with these scenarios:
 | `AURORA_OIT=0`, `1` or `alt` | The stochastic transparency off or on for this launch, whatever the setting "Order of transparent surfaces" says (`stochastic` is the same as `1`); `alt`: on two seconds in three, the setting's order the third |
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
+| `AURORA_SHADER_PRUNE=off`, `paths`, `alt` or `alt:all` | The scene's shader modules given to the drivers with the code that cannot run, as before `shader_prune.rs`; or without the code of the compiled-out paths only, the folded sets of `AURORA_PIPELINE_FOLD` made from the generic module; or those sets with and without a fragment module of their own, five seconds each; or everything against nothing, the folded sets with their own module against the generic pipelines of the plain shaders: same image, to measure what the removal gives |
+| `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE` and `AURORA_SHADER_PRUNE` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
@@ -14636,6 +14726,8 @@ What the inventory must show with these scenarios:
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -14650,6 +14742,23 @@ What the inventory must show with these scenarios:
   difference is what a reflection changes by when its object leaves the
   screen (`AURORA_DEMO_REFLECT_EDGE`). The image costs more rays and has
   none of the screen's detail in the reflections.
+- **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
+  the viewer's own; a pass after the traced ones measures, on a pixel of
+  four a frame, how far each light's value stands from the middle of its
+  neighbours along the four lines through it, and keeps the least: a dot
+  that stands alone differs along all four, a shadow's edge or a gradient
+  does not. Every 30 frames a line `rt noise` gives, for the sun's shadow,
+  the lamps' share, the bounced light and the sky's share, the dots (a
+  pixel away) and the blotches (three pixels away) in percent of the
+  light, on the pixels whose history has just begun, is young and has
+  settled, with the share of the pixels in each and the light's mean. The
+  end of the line is the sun's dark end, where under a tenth of the sun
+  arrives: the same dots in percent of what the pixel shows there (that
+  little and the shade), for soft shadows and for sharp ones. A ray that
+  arrives where one in a hundred does is a thousandth of the sun and many
+  times the shade: this is the number that tells a clean shade from a
+  speckled one. Read it with the view still, then while it moves; two
+  runs of a scene agree to about a tenth of a number.
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
   the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
@@ -15156,7 +15265,9 @@ What the inventory must show with these scenarios:
     leave trails when they move.
   - `AURORA_FSR_BLEND_MOTION=0` drops the depth and motion the blended
     faces covered from 10 % give FSR: the edges of a glass panel turn
-    jagged.
+    jagged. DLSS frame generation with Ray Reconstruction reads the same
+    depth and motion: with the switch at 0, a hair's fringe moves with
+    the scene behind it in the generated frames.
   - `AURORA_FSR_COMPOSITION=0` drops the transparency and composition
     mask, which marks the faces with a running texture animation
     (llSetTextureAnim): with `AURORA_DEMO_TEXANIM=1` and
@@ -15346,7 +15457,10 @@ What the inventory must show with these scenarios:
   and turned on again they start from nothing). **`AURORA_GI=0`** leaves
   the probes out whatever that setting says, to compare: the hits take
   the sky's hemisphere, and the sky's ambient reaches every place, as
-  before them. **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
+  before them. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
+  for the launch without writing the shared settings (types.rs
+  `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
+  wide soft shadows). **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
   traced indirect light's quality for the launch (types.rs
   `GI_QUALITIES`): `high` traces one pixel of each 2 x 2 and updates 2,048
   probes a frame; `medium` one of each 3 x 3 and 1,024 probes; `low` one
@@ -15478,7 +15592,24 @@ What the inventory must show with these scenarios:
   under it whose bars uncover the floor as it moves
   (`solid,frame,clearance=0.7`, with `AURORA_DEMO_CAMERA=swing`). `,round`
   makes the wheels cylinders, resting on the slab along a line as a tyre
-  does. With
+  does. `,lamps` gives the body a vehicle's own lights and two street
+  lamps: one at each of its corners and at the middle of each side, low,
+  and one 3 m up on either side. Several reach each point of the slab and
+  the body hides some of them from it: the floor's light must be still
+  (`solid,frame,lamps,clearance=0.5`, `AURORA_RT_LIGHTS=1`; with
+  `AURORA_RT_NOISE=1` the lamps' settled dots stay under 0.1 %). `,sheet`
+  leaves the slab without its underside, as a floor
+  modelled to be seen from above: from under the ground
+  (`AURORA_CAMERA_LIMITS=0`) the view passes through it. With
+  `AURORA_DEMO_PARKED=balls,sheet,clearance=0.05`,
+  `AURORA_DEMO_POS=80,100`, `AURORA_DEMO_SUN=150,75`, `AURORA_RT_GI=1` and
+  `AURORA_DEMO_CAMERA=swing,690,470,40,0,-9` (the camera goes under the
+  slab from frame 3001), capture at frames 3045, 3400 and 3700: the box's
+  underside, 5 cm from a floor the screen does not show, stays as dark at
+  the last as at the first (a mean level of 11 to 12). Before the fix it
+  lit up by itself, from 19 to 185 over those frames: its rays took, for the
+  floor they hit, the colour the screen showed there, the underside's
+  own (rt_gi.wgsl `seen_before`). With
   `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`,
   `AURORA_DEMO_SUN=207,25` and `AURORA_DEMO_CAMERA=close,800,425,50` (the
   camera low, looking under the body), capture at frame 4000: the slab
@@ -16048,6 +16179,92 @@ What the inventory must show with these scenarios:
   five seconds each, `off` while the seconds of the clock, divided by
   five, are even: nothing may change on screen. Main view only: the
   reflections and the probes' captures always take the shortcuts.
+- **`AURORA_PIPELINE_FOLD=off|alt`**: what a frame turns on or off (the
+  ambient occlusion in use, the contact and soft shadows, the probes'
+  walk, the traced passes, the water's reflection...) reaches the scene's
+  shaders as uniforms, tested at every fragment. By default the main
+  view's heaviest pipelines (scene pass A's sky, terrain, opaque and
+  masked faces, and the exact blend order's `blend once`) are compiled
+  again, on worker threads, with those switches as constants of their
+  fragment stage, and drawn in the place of the generic ones while the
+  frame's switches are the ones they were made for (`pipeline_fold.rs`;
+  #5563: NVIDIA's driver does the same by itself, for a while, which gave
+  the same frame two speeds). A set is compiled once its switches have
+  held 15 frames (the log says `pipeline fold: a set made for the frame's
+  switches`, after pipeline_batch's line with the time it took); until
+  then, and in every other view, the generic pipelines draw. The image is
+  the same. `off`: the generic pipelines only, as before. `alt`: five
+  seconds each, generic while the seconds of the clock, divided by five,
+  are even: nothing may change on screen, and with `AURORA_PROFILE=1` the
+  `g_objects`, `g_terrain_sky` and `g_transparent` of the `perf summary`
+  lines go up and down with them (the lines whose second lies whole in
+  one state give both figures from one session, one place). Measure with
+  a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
+  comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
+  pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
+  switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
+  `MORE_*`); the mask, in hexadecimal, is the sum of the groups folded:
+  `1` the other mode words (`light_mode.y` and `.z`: the light list's
+  check, the debug view, the shadow filter, the tangents, the blended
+  faces' screen terms, the traced lights...), `2` the sun's shadows on or
+  off (`params.z`), `4` the emissive buffer and the rain shelter map
+  (`features.x`, `.y`), `8` the weather fog's mode (`fog_look[2].w`),
+  `10` the coloured sky ambient and the mip bias (`sky_obj_light.w`,
+  `tex_lod.x`), `20` a mirror in the frame or none, `40` the probes on or
+  off (`probe_set.enabled`). Default: all of them (`7f`). `off`: none,
+  the first folding alone. `alt`: none while the seconds of the clock,
+  divided by five, are even (the seconds `AURORA_PIPELINE_FOLD=alt` draws
+  generic), the groups asked for otherwise; `alt:41` alternates the
+  groups `1` and `40` only. Two sets are then compiled and kept, and the
+  `perf summary` lines whose second lies whole in one state give both
+  figures from one session, as for `AURORA_PIPELINE_FOLD=alt`. Nothing
+  may change on screen. A group whose value cannot be folded that frame
+  (a number that is not one, a mirror's normal that is neither zero nor
+  of length one) is read from the uniforms, as without it. Three switches
+  are never folded, each measured to slow the exact blend order's `blend
+  once` down when it is (common.wgsl, above `MORE_MODES`): the light
+  list's narrowing (`light_mode.x`), `local_traced`'s test of the traced
+  lights, and the water effects in use (`water_fx.counts.z`).
+- **`AURORA_SHADER_PRUNE=off|paths|alt`**: the scene's shader modules
+  reach the device without the code that cannot run (`shader_prune.rs`),
+  taken out on naga's form of the module, for every backend alike. Two
+  kinds of code go: the code of the paths compiled out of the shaders (ray
+  tracing, the sun's shadows, the soft shadows), in the modules made at
+  each pipeline set; and the code the frame's switches turn off, in the
+  fragment module each folded set of `AURORA_PIPELINE_FOLD` is given for
+  its own constants (two when its `blend once` pipelines have other
+  constants than the rest; the vertex stages keep the generic module). The
+  log says `shader prune: scene: … branches, … calls…` for the first and
+  `shader prune: scene folded: …` for the second, with the time the pass
+  took. The image is the same: nothing is computed in the shader's place.
+  `off`: the plain WGSL, as before. `paths`: the first kind only, the
+  folded sets made from the generic module. `alt`: the folded sets with
+  the generic module while the seconds of the clock, divided by five, are
+  even, with their own module otherwise: two sets are compiled and kept,
+  nothing may change on screen, and with `AURORA_PROFILE=1` the `perf
+  summary` lines whose second lies whole in one state give both figures
+  from one session (`g_transparent`, `g_objects`), as for
+  `AURORA_PIPELINE_FOLD=alt`; leave that one unset, the two alternate on
+  the same seconds. `alt:all`: everything against nothing in one session.
+  The scene's modules go to the device as the plain shaders, and on the
+  even stretches the generic pipelines made from them draw, as before
+  `shader_prune.rs` and `pipeline_fold.rs`; on the others the main view's
+  folded sets draw, their fragment stages from their own module (both
+  kinds of code gone). Only those sets' pipelines differ between the two
+  halves: the pipelines that are not folded (the depth prepass, the
+  shadows, the effects, the other views) are the plain shaders' in both.
+  The start's compile is compared between two launches (`off` against the
+  default), Aurora's pipeline cache and the driver's emptied before each.
+- **`AURORA_ALT_SECONDS=<n>`**: the length, in seconds, of each half of
+  the alternations of `AURORA_PIPELINE_FOLD=alt`,
+  `AURORA_PIPELINE_FOLD_MORE=alt` and `AURORA_SHADER_PRUNE=alt` or
+  `alt:all` (a whole number from 1 to 3600; five without it): a half is
+  the seconds of the clock, divided by that length, being even or odd.
+  With `30`, a measure can leave out the ten seconds that follow each
+  change and keep the twenty before the next, so that the change itself
+  (a set swapped in, the driver's own variants coming and going) is not
+  in the figures.
 - **`AURORA_DEMO_HALO=1`**: a wide translucent pane (35 % opaque) 3 m
   ahead of the start position (`AURORA_DEMO_POS`), facing the camera, so
   that our avatar stands between the camera and the pane. With

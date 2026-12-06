@@ -2159,7 +2159,12 @@ const CATCH_UP: u64 = 8;
 /// How far a ray goes (m).
 const REACH: f32 = 512.0;
 
-const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The masks' format (the sun's shadow and the lights' share, the sun's ray
+/// image and the glass's): 16-bit floats. The dark end of a soft shadow
+/// holds a few thousandths of the sun, over a shade that is itself a few
+/// thousandths of it, and 8 bits' steps of 1/255 showed there as dots as
+/// bright as the shade itself.
+const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The posed vertices (one per index) every card poses in a frame, and the
 /// most where its time is not measured or has none to spare
@@ -3193,6 +3198,8 @@ pub(crate) struct RtShadows {
     reflect: Option<Reflect>,
     gi: Option<Gi>,
     lights: Option<Lights>,
+    /// `AURORA_RT_NOISE=1`: the traced lights' speckle measured (rt_noise.rs).
+    noise: Option<crate::rt_noise::NoiseMeter>,
     /// The posed top level holds a skeleton this frame.
     posed_live: bool,
 }
@@ -3499,6 +3506,7 @@ impl RtShadows {
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
             lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights)),
+            noise: crate::rt_noise::asked().then(|| crate::rt_noise::NoiseMeter::new(device)),
             posed_live: false,
             scene_layout,
             warned: false,
@@ -5773,6 +5781,8 @@ impl Lights {
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 lights_entry,
                 texture_entry(7, unfiltered),
+                tlas_entry(5),
+                tlas_entry(6),
                 storage_texture_entry(8, SHARE_FORMAT),
                 texture_entry(10, unfiltered),
                 texture_entry(12, unfiltered),
@@ -5821,13 +5831,18 @@ impl Lights {
             &[Some(&trace_layout), Some(scene_layout), Some(textures)],
             "cs_lights",
         );
-        // (the reuse traces nothing: no scene, rt_lights.wgsl)
         let layer = pipeline(
             "rt translucent direct light",
             &[Some(&layer_layout), Some(scene_layout), Some(textures)],
             "cs_layer_direct",
         );
-        let reuse = pipeline("rt lights reuse", &[Some(&reuse_layout)], "cs_lights_reuse");
+        // the reuse traces the sun's further rays at a sharp shadow's edge
+        // (rt_lights.wgsl `sun_more`)
+        let reuse = pipeline(
+            "rt lights reuse",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse",
+        );
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt lights"),
@@ -6245,6 +6260,14 @@ impl RtShadows {
                     binding: 2,
                     resource: self.lamps.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                },
                 view(7, &lt.share[read]),
                 view(8, &lt.share[write]),
                 view(10, &lt.sun),
@@ -6289,6 +6312,8 @@ impl RtShadows {
             });
             pass.set_pipeline(&l.reuse);
             pass.set_bind_group(0, &reuse_group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
         l.denoise.passes = LampQuality::of(tuning).denoise as usize;
@@ -6809,6 +6834,38 @@ impl RtShadows {
 }
 
 impl RtShadows {
+    /// `AURORA_RT_NOISE=1`: measures the speckle of what this frame's traced
+    /// passes left for the shading (rt_noise.rs), after them.
+    pub(crate) fn encode_noise(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        t: &Targets,
+        black: &wgpu::TextureView,
+    ) {
+        let (Some(meter), Some(l), Some(lt)) = (self.noise.as_mut(), self.lights.as_ref(), t.lights.as_ref()) else {
+            return;
+        };
+        let gi = match (self.gi.as_ref(), t.gi.as_ref()) {
+            (Some(g), Some(gt)) => Some((&gt.result, &gt.color[g.last], &gt.sky_kept[g.last], gt.step)),
+            _ => None,
+        };
+        meter.encode(
+            device,
+            queue,
+            encoder,
+            t.size,
+            crate::rt_noise::NoiseViews {
+                mask: &t.result,
+                share: &lt.share[l.last],
+                guide: &lt.guide[l.last],
+                gi,
+                black,
+            },
+        );
+    }
+
     /// Whether the traced reflections can take SSR's place this frame:
     /// they are on and the frame traced.
     pub(crate) fn reflects(&self) -> bool {
@@ -7487,6 +7544,36 @@ mod tests {
         assert_eq!(vec4("RECORD_ANIM") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim));
         assert_eq!(vec4("RECORD_ANIM_XF") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim_xf));
         assert_eq!(vec4("RECORD_FLAGS") * 16, std::mem::offset_of!(crate::types::DrawRecord, flags));
+    }
+
+    /// The traced light tells a face drawn on both sides as the culling's
+    /// passes and the records' flags do (`sides_of`): rt_common.wgsl
+    /// `two_sided` reads them with its own copies of their constants.
+    #[test]
+    fn rt_two_sided_faces_are_the_cullings() {
+        let rt = include_str!("shaders/rt_common.wgsl");
+        for (name, value) in [
+            ("PASS_BITS", pass::BITS),
+            ("PASS_OPAQUE_2S", pass::OPAQUE_2S),
+            ("PASS_MASK_2S", pass::MASK_2S),
+            ("FLAG_DOUBLE_SIDED", flags::DOUBLE_SIDED),
+        ] {
+            assert!(rt.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+    }
+
+    /// A pick let go with no weight is stored as `-LEFT_WEIGHT` in a 16-bit
+    /// float and read back as none (rt_gi.wgsl `unpack_pick`): the constant
+    /// is a number such a float holds exactly.
+    #[test]
+    fn rt_gi_a_pick_let_go_without_weight_is_read_back_as_none() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        assert!(gi.contains("const LEFT_WEIGHT: f32 = 1.0 / 8192.0;"));
+        assert!(gi.contains("abs(light.a) <= LEFT_WEIGHT"));
+        let left = 1.0f32 / 8192.0;
+        // a power of two among a 16-bit float's normal numbers (2^-14 and up)
+        assert_eq!(left.to_bits() & 0x007f_ffff, 0);
+        assert!(left >= 2.0f32.powi(-14));
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
@@ -9430,6 +9517,44 @@ mod tests {
         };
         let kept = LampQuality::of(asked);
         assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
+    }
+
+    /// The share's history keeps, with its frames, the frames left to the
+    /// shadow of something that moves (rt_lights.wgsl `share_frames_kept`,
+    /// `share_history`): both come back from a 16-bit float as they went
+    /// in, and what rt_denoise.wgsl reads as the frames stays the frames.
+    #[test]
+    fn rt_shadows_the_share_keeps_its_frames_and_the_moving_shadows() {
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        // the shader's own numbers and arithmetic, mirrored below
+        assert!(lights.contains("const HISTORY: f32 = 12.0;"));
+        assert!(lights.contains("const LAMP_MOVING_KEPT: f32 = 6.0;"));
+        assert!(lights.contains("floor(clamp(frames, 1.0, 15.0) * 8.0) / 8.0 + clamp(round(moving), 0.0, LAMP_MOVING_KEPT) / 64.0"));
+        assert!(lights.contains("let eighths = was.a * 8.0 + 1.0 / 64.0;"));
+        assert!(lights.contains("round(fract(eighths) * 8.0 - 0.125)"));
+        assert!(lights.contains("floor(eighths) / 8.0"));
+        // a 16-bit float's eleven bits
+        let half = |v: f32| {
+            let step = 2f32.powi(v.log2().floor() as i32 - 10);
+            (v / step).round() * step
+        };
+        let kept = |frames: f32, moving: f32| (frames.clamp(1.0, 15.0) * 8.0).floor() / 8.0 + moving.round().clamp(0.0, 6.0) / 64.0;
+        let read = |stored: f32| {
+            let eighths = stored * 8.0 + 1.0 / 64.0;
+            (eighths.floor() / 8.0, (eighths.fract() * 8.0 - 0.125).round())
+        };
+        for eighth in 8..=120 {
+            let frames = eighth as f32 / 8.0;
+            for moving in 0..=6 {
+                let stored = half(kept(frames, moving as f32));
+                assert_eq!(read(stored), (frames, moving as f32), "{frames} frames, {moving} moving");
+                assert!((stored - frames).abs() < 0.1, "{frames} frames, {moving} moving");
+            }
+        }
+        // between two eighths the frames go down to the lower, and never under one
+        assert_eq!(read(half(kept(3.3, 2.0))), (3.25, 2.0));
+        assert_eq!(read(half(kept(0.2, 0.0))), (1.0, 0.0));
+        assert_eq!(read(half(kept(40.0, 9.0))), (15.0, 6.0));
     }
 
     #[test]

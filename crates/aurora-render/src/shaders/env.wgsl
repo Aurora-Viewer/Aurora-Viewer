@@ -628,7 +628,7 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
     // no water pass, so this stands in for the open sea around the terrain: the
     // sky in the mirror, by a Fresnel term. Haze here lit the sides of everything
     // outdoors; black left a band the Legacy Viewer does not have.
-    if ((frame.light_mode.z & PROBE_CAPTURE_DOME) != 0u) {
+    if ((frame_light_mode_z() & PROBE_CAPTURE_DOME) != 0u) {
         let rim_up = 0.92387953 - frame.sky_misc.x;
         let d = normalize(dir);
         if (d.z < rim_up / sqrt(0.14644661 + rim_up * rim_up)) {
@@ -998,7 +998,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         // pbrterrainF.glsl writes the material's ORM unchanged. Broadening its
         // roughness from normal derivatives washes out terrain relief.
         let rough = clamp(material.orm.g, 0.03, 1.0);
-        let ao = select(1.0, material.orm.r, frame.sky_ll.z > 0.5);
+        let ao = select(1.0, material.orm.r, frame_sky_ll().z > 0.5);
         // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
@@ -1367,7 +1367,7 @@ fn water_underside(surface:vec3<f32>,level:f32,incident:vec3<f32>,normal:vec3<f3
         let direction=refract(incident,-normal,eta);
         transmitted=sky_full(direction);
         var hit=vec4<f32>(0.0);
-        if(frame.water_air.x>0.5){hit=water_exterior(surface,direction);}
+        if(frame_water_air().x>0.5){hit=water_exterior(surface,direction);}
         else {hit=water_scene_ray(surface+direction*0.025,direction,level,true);}
         transmitted=mix(transmitted,hit.rgb,hit.a);
     }
@@ -1625,7 +1625,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         sky_dir = r;
     }
     var radiance = vec3<f32>(0.0);
-    if (frame.misc.z > 0.5) {
+    if (frame_misc().z > 0.5) {
         // the planar reflection stands for the sky and the probes: neither
         // is read under it
         let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
@@ -1643,7 +1643,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = s.rgb;
             }
         }
-        if (frame.misc.y > 0.5) {
+        if (frame_misc().y > 0.5) {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
@@ -1676,7 +1676,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     let atm = ll_atmos(in.world_pos - frame.camera_pos.xyz);
     // calcAtmosphericVarsLinear: sunlit made linear only on a sky with a
     // probe ambiance, then x sky_sunlight_scale (1.5)
-    let sunlit_linear = select(srgb_to_linear(atm.sunlit), atm.sunlit, frame.sky_ll.x > 0.5) * 1.5;
+    let sunlit_linear = select(srgb_to_linear(atm.sunlit), atm.sunlit, frame_sky_ll().x > 0.5) * 1.5;
     let glint_lit = legacy_water_punctual(gn, vv, l, perceptual, spec_color) * sunlit_linear * atm.atten;
     // The sun's shadow, the costliest lookup of the surface, only where
     // something shows it: the glint, a narrow lobe that is next to nothing
@@ -2122,12 +2122,12 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 // The shelter map is drawn this frame, in the projector map past the
 // projectors' (renderer.rs `rain_shelter_map`, features.y its slot + 1).
 fn rain_shelter_on() -> bool {
-    return frame.features.y != 0u;
+    return frame_features_y() != 0u;
 }
 
 // Its slot among the projector maps.
 fn rain_shelter_slot() -> u32 {
-    return frame.features.y - 1u;
+    return frame_features_y() - 1u;
 }
 
 // Its view-projection.

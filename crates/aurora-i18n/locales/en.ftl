@@ -5800,6 +5800,14 @@ ui-options-gpu-recovery = Reopen after a graphics card reset
 ui-options-gpu-recovery-tip = When the graphics card's driver is reset (often by another program that keeps the card busy), Aurora reopens its window on the card and you stay logged in, instead of closing. A second reset within a few minutes reopens with the safe graphics, a third closes. Turned off, Aurora closes with "the graphics card was lost". Enabled by default
 busy-pause-window-title = { $title } — Paused
 video-memory-full-notice = Video memory is full and the world cannot be drawn. Close programs that use the graphics card: it comes back on its own.
+shader-notice-compiling = Compiling shader
+shader-notice-loading = Loading shader
+shader-notice-compiling-lines =
+    Compiling
+    shader
+shader-notice-loading-lines =
+    Loading
+    shader
 video-memory-full-window-title = { $title } — Video memory full
 busy-pause-forced-notice = Render paused from the Dev Toolbox (R13). Press R13 again to resume.
 toolbar-command-gaming-mode = Gaming mode

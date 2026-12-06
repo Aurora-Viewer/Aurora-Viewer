@@ -130,10 +130,12 @@ mod rt_gi_probes;
 mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
 mod setup_work;
+pub mod shader_prune;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
@@ -1115,6 +1117,7 @@ var<private> frame:FogFrame;
 {}
 {}
 {}
+{}
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     frame.camera_pos=vec4<f32>(0.0,0.0,-2.0,0.0);
@@ -1162,6 +1165,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     result[id.x*2u+1u]=vec4<f32>(fog.color,water_dielectric(sin(angles[min(id.x,6u)]*0.01745329252)));
 }}
 "#,
+            crate::blend_tests::frame_accessors(common, &["frame_water_air"]),
             &function[..end],
             &common[common.find("fn water_fogs_source(").unwrap()..common.find("// Density of that fog").unwrap()],
             dielectric
