@@ -3129,7 +3129,7 @@ fn list(
             // matches, as LLOpenFilteredFolders does (TreeState::prepare). The
             // arrival is recorded either way, so turning that option off keeps the
             // choice instead of closing every folder once.
-            let searching = !st.search.trim().is_empty() || st.filters.smart.is_some();
+            let searching = !st.search.trim().is_empty() || st.filters.smart.as_ref().is_some_and(|q| !q.is_empty());
             if searching {
                 let search = st.recent_search.get_or_insert_with(|| RecentSearch {
                     saved: st.result_tree.closed_folders(RECENT_TAB),
@@ -7290,6 +7290,26 @@ mod tests {
         assert_eq!(open(&st, gifts), Some(false), "clearing the search brings Gifts back closed");
         assert!(!st.result_tree.order.contains(&hat));
         assert_eq!(open(&st, arrived), Some(false), "a folder closed before the search is closed again");
+
+        // Advanced search with no rules is not a search: folders stay closed
+        // and a new folder still arrives closed (#5606).
+        st.filters.smart = Some(Default::default());
+        frame(&mut inv, &mut st);
+        frame(&mut inv, &mut st);
+        assert_eq!(open(&st, gifts), Some(false), "Advanced search with no rules leaves Gifts closed");
+        let extra = Uuid::from_u128(30);
+        let gloves = Uuid::from_u128(31);
+        inv.created_folders(vec![folder(extra, root, "Extra box")]);
+        inv.add_items(vec![thing(gloves, extra, "Gloves")]);
+        frame(&mut inv, &mut st);
+        frame(&mut inv, &mut st);
+        assert_eq!(
+            open(&st, extra),
+            Some(false),
+            "a new folder arrives closed while Advanced search has no rules"
+        );
+        assert!(!st.result_tree.order.contains(&gloves));
+        st.filters.smart = None;
 
         // My Inventory is not part of the arrival rule: a search there still
         // opens the folder that holds the match.
