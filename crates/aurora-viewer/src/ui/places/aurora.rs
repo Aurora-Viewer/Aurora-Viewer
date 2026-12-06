@@ -1851,7 +1851,7 @@ pub(super) fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &s
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(320.0);
-        ui.label(egui::RichText::new(prompt).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(prompt).size(12.5).color(p.ink));
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
         r.request_focus();

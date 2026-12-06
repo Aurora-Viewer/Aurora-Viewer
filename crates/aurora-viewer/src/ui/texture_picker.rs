@@ -1346,7 +1346,11 @@ impl TexturePicker {
             } else {
                 aurora_i18n::tr!("ui-texture-picker-live-preview-texture")
             };
-            ui.add(egui::Label::new(RichText::new(text).size(13.0).color(p.ink)).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(text).size(13.0).color(p.ink))
+                    .wrap()
+                    .selectable(true),
+            );
             ui.add_space(8.0);
             widgets::checkbox(
                 ui,

@@ -1024,7 +1024,7 @@ impl SnapshotUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            ui.label(aurora_i18n::tr!("photo-quality-warning-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = aurora_i18n::tr!("photo-quality-warning-ok");
@@ -1055,7 +1055,7 @@ impl SnapshotUi {
                 ui.set_width(350.0);
                 ui.label(RichText::new(aurora_i18n::tr!("photo-confirm-title")).size(17.0).color(p.ink));
                 ui.add_space(8.0);
-                ui.label(aurora_i18n::tr!("photo-confirm-text", cost = cost));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-confirm-text", cost = cost));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = aurora_i18n::tr!("photo-confirm-ok", cost = cost);

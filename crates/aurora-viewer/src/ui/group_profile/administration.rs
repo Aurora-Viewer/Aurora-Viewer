@@ -796,7 +796,7 @@ fn dialog(st: &mut GroupWindow, ctx: &egui::Context, p: &Palette, v: &View, d: &
     let mut done: Option<bool> = None;
     let modal = widgets::Modal::new(egui::Id::unique("group_admin_dialog")).show(ctx, |ui| {
         ui.set_width(400.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
