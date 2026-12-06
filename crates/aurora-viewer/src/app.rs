@@ -15827,6 +15827,8 @@ impl App {
                         "rename"
                             | "rename-focus"
                             | "aurora-rename-focus"
+                            | "multi-rename"
+                            | "aurora-multi-rename"
                             | "rename-window"
                             | "aurora-rename-window"
                             | "landmark"
@@ -28660,7 +28662,7 @@ impl ApplicationHandler for App {
                         self.inventory_ui
                             .configure_menu_demo(&self.world.inventory, &mut self.settings.inventory, id, &view);
                     }
-                    if view.contains("rename-focus") || view.contains("rename-window") {
+                    if view.contains("rename-focus") || view.contains("rename-window") || view.contains("multi-rename") {
                         self.settings.inventory = ui::inventory::InventoryPreferences::default();
                         self.inventory_ui.expand_all = Some(true);
                         if view.ends_with("rename-window") {
