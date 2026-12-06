@@ -14464,10 +14464,24 @@ What the inventory must show with these scenarios:
   a closed grey box. From the start the middle and right ones are dull and
   quieter (low-pass and gain cut), the left one clear; walk past the end of
   the wall and the middle one opens up over a tenth of a second, without a
-  click; the box stays muffled from every side. Preferences › Sound, "Muffle
+  click; the box stays muffled from every side, a little less from where
+  the sound can go around it. An object smaller than the zone the sound
+  goes through (a post, a chair) muffles little: the rays spread over a
+  ring around the middle of the way, wider the farther the sound. A
+  source in sight is muffled at most 0.2, whatever stands beside the way.
+  Leaves, fences and grates (faces drawn with the holes of their texture)
+  let the sound through; tinted glass does not.
+  The sound also comes over the top or round the end of what is in the
+  way (when that edge is within 8 m of where the straight way meets it,
+  for a sound within 16 m; no way around under a hill): the middle one is a little less muffled than a wall
+  alone would make it (it comes over the wall), and a sound on a roof is
+  heard from the street below over the roof's edge. Preferences › Sound, "Muffle
   sounds behind walls" off: all three clear at once. The log gives each
   sound's amount when it changes (`sound occlusion: voice <n> <amount>
-  (<layers> layers) from <object>`; 0 clear, 0.5 one layer, 1 two or more),
+  (<layers> layers, straight <amount>) from <object>`; 0 clear, 0.5 one
+  layer, 1 two or more; `straight` is the straight way's alone, the amount
+  lower when a way around through a doorway or a window, or over an
+  edge, was found),
   at info level in this scenario (debug otherwise); with `AURORA_PROFILE=1`,
   a `sound occlusion summary` line every ten seconds gives the measures'
   cost on the main thread and in their job. Sounds play without
@@ -14525,7 +14539,8 @@ What the inventory must show with these scenarios:
   through a doorway changes the reverb over a second or two, without a
   click; the setting off makes every clap dry again, fading the tail out.
   The log gives the estimate and the parameters when they change
-  (`sound reverb: enclosure <0..1>, open <0..1>, mean <m> (measured ...):
+  (`sound reverb: enclosure <0..1>, open <0..1>, clutter <0..1>, mean <m>
+  (measured ...):
   level <0..1>, decay <s>, pre-delay <ms>, damping <0..1>, path <m>`), at
   info level in this scenario (debug otherwise); with `AURORA_PROFILE=1`, a
   `sound reverb summary` line every ten seconds gives the measures' cost on
