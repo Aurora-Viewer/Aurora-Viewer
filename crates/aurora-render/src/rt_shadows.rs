@@ -2890,9 +2890,11 @@ pub(crate) struct RtShadows {
     /// waited, in frames.
     left_waiting: (u32, f32),
     waited: u32,
-    /// Since the timer's last report: when it was, the frames since and
-    /// the vertices they posed ([`next_budget`]).
-    paced: (std::time::Instant, u32, u64),
+    /// The last frame's start, and since the timer's last report: the
+    /// frames, the vertices they posed and their time (ms, each frame's up
+    /// to [`POSE_FRAME_MS`]: a pause or a load is no slow frame), for
+    /// [`next_budget`].
+    paced: (std::time::Instant, u32, u64, f64),
     /// The still faces by size, for the log: how many have up to 64, 256,
     /// 1024 and 4096 triangles or more, and their triangles.
     still_sizes: [(u32, u64); 5],
@@ -3223,7 +3225,7 @@ impl RtShadows {
             lamps_still: Vec::new(),
             stats: RtStats::default(),
             timer: Timer::pacing(device, queue, 4),
-            paced: (std::time::Instant::now(), 0, 0),
+            paced: (std::time::Instant::now(), 0, 0, 0.0),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -4062,12 +4064,14 @@ impl RtShadows {
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
         self.waited = self.waited.max(faces.waited);
         if let Some(timer) = &mut self.timer {
+            let last = std::mem::replace(&mut self.paced.0, started);
             self.paced.1 += 1;
+            self.paced.3 += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
             let report = timer.harvest();
             if let Some((ms, _)) = &report {
-                let (since, frames, posed) = std::mem::replace(&mut self.paced, (started, 0, 0));
+                let (_, frames, posed, spent) = std::mem::replace(&mut self.paced, (started, 0, 0, 0.0));
                 let frames = frames.max(1) as f64;
-                let frame_ms = started.duration_since(since).as_secs_f64() * 1000.0 / frames;
+                let frame_ms = spent / frames;
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
                 let next = next_budget(budget, posed as f64 / frames, ms[0] + ms[1], frame_ms, self.poser.ceiling);
                 POSE_BUDGET.store(next, std::sync::atomic::Ordering::Relaxed);
