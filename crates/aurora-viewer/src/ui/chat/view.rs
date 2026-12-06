@@ -520,7 +520,13 @@ impl View {
 
     pub(super) fn remember_reading_position(&mut self) {
         if self.below > 1.0 {
-            self.reading_position = self.positions.first().copied();
+            // A send can evict rows between the last frame and this sync.
+            let first = self.next - self.len as u64;
+            self.reading_position = self
+                .positions
+                .iter()
+                .copied()
+                .find(|&(seq, _)| self.row_for_seq(first, seq).is_some());
         }
     }
 
@@ -604,6 +610,7 @@ impl View {
         if layout_changed {
             let same_lines = self.token == s.clock.token;
             if !same_lines {
+                self.positions.clear();
                 self.reading_position = None;
                 self.return_to_reading = false;
             }
@@ -1285,6 +1292,60 @@ mod tests {
         assert_eq!(tails, [false, true, true, true, true, true]);
         // after the system line the same sender starts a new group
         assert!(looks[3].header);
+    }
+
+    #[test]
+    fn a_send_after_history_eviction_saves_only_a_surviving_reading_row() {
+        let sync = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock| {
+            view.sync(
+                &Source {
+                    lines,
+                    clock,
+                    filter: "",
+                    find: "",
+                    layout: Layout::Classic,
+                    first_unread: None,
+                    blocked: Blocked::default(),
+                },
+                300.0,
+            );
+        };
+
+        for (evicted, keep_visible_row) in [(1, true), (2, false)] {
+            let mut lines: VecDeque<_> = (0..3).map(|i| line("Jane", "older line", i)).collect();
+            let mut clock = LineClock::default();
+            let first = clock.first;
+            let mut view = View::default();
+            sync(&mut view, &lines, clock);
+            view.positions = vec![(first, -8.0), (first + 1, 12.0)];
+            view.below = 100.0;
+
+            let mut sent = line("You", "reply", 4);
+            sent.kind = ChatKind::OWN;
+            sent.origin = Origin::Live;
+            lines.push_back(sent);
+            clock.pushed_back();
+            for _ in 0..evicted {
+                lines.pop_front();
+                clock.popped_front();
+            }
+
+            view.observe_own_send(&lines, clock);
+            sync(&mut view, &lines, clock);
+            assert!(view.follow_own_send(true), "the send still jumps to latest");
+            view.below = 0.0;
+            assert_eq!(view.can_return_to_reading(), keep_visible_row);
+            assert_eq!(view.reading_position, keep_visible_row.then_some((first + 1, 12.0)));
+            if keep_visible_row {
+                clock.renumbered();
+                sync(&mut view, &lines, clock);
+                assert!(!view.can_return_to_reading());
+                assert!(
+                    view.positions.is_empty(),
+                    "a replacement cannot reuse the old visible row identities"
+                );
+            }
+        }
     }
 
     #[test]
