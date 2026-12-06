@@ -69,8 +69,8 @@ const DETAILS_W: f32 = 372.0;
 
 /// The order of the sections of "All" and of their chips, from the saved
 /// names (`SearchSettings::aurora_order`): those it knows, once each, then
-/// the sections it lacks at their default place. Aurora's own: the Legacy
-/// Viewer's tabs have a fixed order.
+/// the sections it lacks at their default place. Aurora's own:
+/// Firestorm's tabs have a fixed order.
 fn section_order(saved: &[String]) -> [Tab; 5] {
     // read every frame: no allocation
     let mut out = SECTIONS;
