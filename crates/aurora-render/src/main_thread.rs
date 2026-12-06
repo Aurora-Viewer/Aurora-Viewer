@@ -103,6 +103,9 @@ pub struct GpuInfo {
     /// The folder DLSS looks in for the user's files; None without the
     /// `dlss` feature.
     pub dlss_folder: Option<String>,
+    /// Whether Apple MetalFX can draw (Preferences › Graphics ›
+    /// Anti-aliasing), on a Mac.
+    pub metalfx: crate::MetalFxSupport,
 }
 
 impl GpuInfo {
@@ -724,6 +727,7 @@ impl Renderer {
             // a VR headset's opened without the DLSS extensions)
             dlss: crate::dlss::support_on(&device),
             dlss_folder: crate::dlss::folder_named(),
+            metalfx: crate::metalfx::support_on(&device),
         };
 
         // ---- the scene's stores; what they write at creation is replayed

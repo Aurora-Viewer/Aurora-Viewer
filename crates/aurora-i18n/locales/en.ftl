@@ -2493,6 +2493,10 @@ ui-options-dlss-fallback = DLSS cannot start, so FSR draws instead: { $why }
 ui-options-dlss-no-device = The DLSS files are installed, but this graphics card or its driver did not open DLSS. The log says why.
 ui-options-dlss-failed = NVIDIA's library refused DLSS on this graphics card while the viewer was running. The log says why.
 ui-options-dlss-off = DLSS is off for this run (AURORA_DLSS=0).
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-fallback = MetalFX cannot draw, so FSR draws instead: { $why }
+ui-options-metalfx-no-device = This Mac's graphics or its version of macOS has no MetalFX upscaler.
+ui-options-metalfx-failed = MetalFX could not upscale at this window size or quality mode. The log says why.
 ui-options-dlss-model = DLSS model
 ui-options-dlss-model-help = The neural network DLSS draws with. Automatic lets NVIDIA pick the one for each mode, and a driver update may change it. K is the lightest. L and M give a sharper, steadier image at a higher cost, best on RTX 40 cards and later.
 ui-options-dlss-model-auto = Automatic (NVIDIA's choice)

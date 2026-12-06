@@ -584,6 +584,8 @@ pub struct OptionsUi {
     /// files; set by the app with the GPUs.
     pub dlss: aurora_render::DlssSupport,
     pub dlss_folder: Option<String>,
+    /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
+    pub metalfx: aurora_render::MetalFxSupport,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
     pub dlss_install: crate::dlss_install::Installer,
@@ -701,6 +703,7 @@ impl OptionsUi {
         // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);
+        self.metalfx = from.metalfx;
     }
 
     pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {

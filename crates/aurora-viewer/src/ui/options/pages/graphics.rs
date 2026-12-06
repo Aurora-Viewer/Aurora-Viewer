@@ -393,6 +393,62 @@ fn dlss_blocked(cx: &Cx) -> Option<Option<String>> {
     })
 }
 
+/// Why Apple MetalFX (aurora-render's metalfx.rs) does not draw on this Mac:
+/// `None` when it draws or can be chosen.
+fn metalfx_blocked(cx: &Cx) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::MetalFxSupport as Support;
+    match cx.st.metalfx {
+        Support::Ready | Support::NotMacOs => None,
+        Support::NoDevice => Some(tr!("ui-options-metalfx-no-device").to_string()),
+        Support::Failed => Some(tr!("ui-options-metalfx-failed").to_string()),
+    }
+}
+
+/// MetalFX chosen and able to draw here: the CAS sharpens after it, and
+/// FSR's sharpening is hidden, as under DLSS.
+fn metalfx_draws(cx: &Cx) -> bool {
+    cx.s.antialiasing == 7 && aurora_render::metalfx_wanted(cx.s.metalfx) && cx.st.metalfx == aurora_render::MetalFxSupport::Ready
+}
+
+/// The anti-aliasing list on a Mac: Apple MetalFX is its own choice, kept
+/// in the settings file as FSR (7) with `metalfx` on, as DLSS is elsewhere
+/// (`anti_aliasing`). Greyed on a Mac without it; while it cannot draw at
+/// the window's size, it stays chosen, FSR draws and the note says why.
+fn anti_aliasing_metalfx(cx: &mut Cx, label: &str, hint: &str, base: &[(u8, &str)]) {
+    use aurora_i18n::tr;
+    const METALFX: u8 = 9;
+    let blocked = metalfx_blocked(cx);
+    let greyed = (cx.st.metalfx == aurora_render::MetalFxSupport::NoDevice)
+        .then_some(blocked.as_deref())
+        .flatten();
+    let mut choices: Vec<(u8, &str, Option<&str>)> = base.iter().map(|&(v, l)| (v, l, None)).collect();
+    choices.push((METALFX, tr!("ui-options-metalfx"), greyed));
+    let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
+    cx.keywords(&words.join(" "));
+    cx.row(label, hint, &fields!(antialiasing, dlss, metalfx), |ui, s| {
+        // (`AURORA_METALFX` for a test overrides the setting: the list
+        // shows what draws, aurora_render::metalfx_wanted)
+        let mut v = if s.antialiasing == 7 && aurora_render::metalfx_wanted(s.metalfx) {
+            METALFX
+        } else {
+            s.antialiasing
+        };
+        let changed = crate::ui::options::combo_blocked(ui, &mut v, &choices);
+        if changed {
+            (s.antialiasing, s.metalfx) = if v == METALFX { (7, true) } else { (v, false) };
+            s.dlss = false;
+        }
+        changed
+    });
+    if let Some(why) = &blocked
+        && cx.s.antialiasing == 7
+        && aurora_render::metalfx_wanted(cx.s.metalfx)
+    {
+        cx.note(&tr!("ui-options-metalfx-fallback", why = why.as_str()));
+    }
+}
+
 /// DLSS can be chosen: the device was opened for it. After NVIDIA's
 /// library refused it, it stays chosen while FSR draws, the note says why,
 /// and the button under the note tries again (`anti_aliasing`).
@@ -420,6 +476,10 @@ fn anti_aliasing(cx: &mut Cx) {
         (6, "SMAA"),
         (7, "FSR 3.1"),
     ];
+    if cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs {
+        anti_aliasing_metalfx(cx, label, hint, &base);
+        return;
+    }
     let Some(blocked) = dlss_blocked(cx) else {
         // (a build without DLSS: an anti-aliasing chosen here ends the
         // DLSS a DLSS build saved as FSR with `dlss` on, which that build
@@ -1366,6 +1426,7 @@ fn image(cx: &mut Cx) {
     // CAS below asks whether DLSS really draws)
     let dlss = cx.s.antialiasing == 7 && aurora_render::dlss_wanted(cx.s.dlss) && dlss_choosable(cx);
     let dlss_draws = dlss && matches!(dlss_blocked(cx), Some(None));
+    let metalfx_drawing = metalfx_draws(cx);
     let title = if dlss { tr!("ui-options-dlss") } else { tr!("ui-options-fsr") };
     cx.group(title, |cx| {
         cx.note(if dlss {
@@ -1625,9 +1686,9 @@ fn image(cx: &mut Cx) {
                 None => {}
             }
         });
-        // FSR's sharpening, hidden under DLSS, which the CAS below
-        // sharpens instead
-        cx.conditional(!dlss, |cx| {
+        // FSR's sharpening, hidden under DLSS and MetalFX, which the CAS
+        // below sharpens instead
+        cx.conditional(!dlss && !metalfx_drawing, |cx| {
             cx.slider(
                 tr!("ui-options-fsr-sharpness"),
                 tr!("ui-options-fsr-sharpness-help"),
@@ -1711,8 +1772,8 @@ fn image(cx: &mut Cx) {
             |ui, s| {
                 // FSR's RCAS takes its place: both on top of each other
                 // turn FSR's faint sub-pixel pattern into a visible one.
-                // DLSS has no sharpening of its own: CAS stays
-                let fsr = s.antialiasing == 7 && !dlss_draws;
+                // DLSS and MetalFX have no sharpening of their own: CAS stays
+                let fsr = s.antialiasing == 7 && !dlss_draws && !metalfx_drawing;
                 let r = ui.add_enabled_ui(hdr && !fsr, |ui| {
                     ui.add(
                         egui::Slider::new(&mut s.sharpen, 0.0..=1.0)

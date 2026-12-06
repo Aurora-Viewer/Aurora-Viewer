@@ -62,6 +62,17 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
+/// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
+pub fn metalfx_support() -> MetalFxSupport {
+    metalfx::support()
+}
+/// MetalFX draws in FSR's place: the setting (`RenderSettings::metalfx`),
+/// unless `AURORA_METALFX` overrides it for this launch (metalfx.rs), and
+/// only on macOS. Preferences asks it too, so that its page names what draws.
+pub fn metalfx_wanted(setting: bool) -> bool {
+    metalfx::wanted(setting)
+}
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
 /// asks), so that Preferences shows its status when the variable turns it on.
@@ -101,6 +112,7 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+mod metalfx;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
