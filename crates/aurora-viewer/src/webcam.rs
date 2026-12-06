@@ -321,6 +321,11 @@ impl Capture {
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         self.child.as_mut().expect("active webcam process").try_wait()
     }
+
+    fn pause_source(&mut self) {
+        *self.latest.lock().unwrap() = Latest::default();
+        let _ = self.send(serde_json::json!({"stop": true}));
+    }
 }
 
 impl Drop for Capture {
@@ -529,7 +534,7 @@ impl Webcam {
         self.transport.clock = None;
         self.clip_audio = None;
         if let Some(capture) = &mut self.capture {
-            capture.stop();
+            capture.pause_source();
         }
     }
 
