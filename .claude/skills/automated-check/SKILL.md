@@ -99,7 +99,8 @@ the review threads, `issues/<n>/comments` the conversation.
 - **Ported code**: open the header of each Second Life viewer, Firestorm or
   Alchemy source the PR follows, in the tree its notices block names
   (`[Second Life viewer]`, `[Firestorm]`, `[Alchemy]`; an untagged older
-  entry is Firestorm's), next to the main repository when it is there
+  entry is Firestorm's unless it names another viewer, as "(Alchemy
+  viewer)"), next to the main repository when it is there
   (`../secondlife-viewer`, `../phoenix-firestorm`, `../alchemy-viewer`),
   otherwise on GitHub (`secondlife/viewer` at its latest release tag,
   `FirestormViewer/phoenix-firestorm` branch `master`,
@@ -232,11 +233,12 @@ or reuses someone's asset or its id.
   `FULL`, `asset_uuid_shown`, `world::inventory::asset_ids`,
   `build::texture_copy`, `build::contents_drop::worn_refused`); reading
   `owner_mask`, `everyone_mask` or another mask to decide by hand is ❌. A
-  rule none of them gives is added there, with its tests. The Firestorm check
-  followed is named in the comment (`getPermissionMask`, `allowOperationBy`,
-  `get_can_copy_texture`, `canSaveAs`, `willObjectAcceptInventory`…).
-  Never looser than Firestorm; stricter is said in the comment, TASKS.md and
-  the PR.
+  rule none of them gives is added there, with its tests. The reference
+  viewers' check followed is named in the comment (`getPermissionMask`,
+  `allowOperationBy`, `get_can_copy_texture`, `canSaveAs`,
+  `willObjectAcceptInventory`…). Never looser than any of the Second Life
+  viewer, Firestorm and Alchemy (the strictest wins, AGENTS.md section 2);
+  stricter is said in the comment, TASKS.md and the PR.
 - **P2 Asset ids**: never shown, copied to the clipboard, sent in chat or a
   message, or written to an exported or shared file unless the rule allows it
   (full permissions, a built-in texture, one of the user's own local
@@ -271,10 +273,11 @@ or reuses someone's asset or its id.
   licence is the header's ("only" only when the header says it, "or later",
   BSD, Boost, MIT, Beer-Ware; two notices when the header holds two). Compare
   with the headers themselves (section 2).
-- **A3 Port comment**: a new ported module or function names its source
-  (`Port of … (indra/…, originally …)`); a change that follows a behaviour
-  without porting code names the class and its file. ➖ when nothing follows
-  those viewers.
+- **A3 Port comment**: a new ported module or function names its viewer and
+  its source (`Port of … (Second Life viewer, indra/…, originally …)`); a
+  feature that follows Firestorm or Alchemy says which and why, where the two
+  differ; a change that follows a behaviour without porting code names the
+  class and its file. ➖ when nothing follows those viewers.
 - **A4 NOTICE.md**: an author other than Linden Research or The Phoenix
   Firestorm Project is in "Authors of the ported code" with the Aurora files
   that follow them; code under another licence has its section and its notice;
@@ -403,8 +406,9 @@ counts as an attacker for the updater, the signing and the workflows. The
 comment of a public PR would hand the recipe to whoever wants to take other
 residents' content.
 
-- **Looser is not yet a flaw**: a step looser than Firestorm (a control left
-  enabled, a check made later than Firestorm makes it) whose next step still
+- **Looser is not yet a flaw**: a step looser than the strictest reference
+  viewer (a control left enabled, a check made later than that viewer makes
+  it) whose next step still
   refuses before anything is shown, sent or written is the P or L row's ❌,
   said plainly: the rule, and the step that still catches it. It is a flaw of
   this section only when the trace of section 2 reaches what is shown, sent

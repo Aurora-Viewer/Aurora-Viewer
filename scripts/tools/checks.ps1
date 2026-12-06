@@ -7,9 +7,9 @@ $RepoUrl = 'https://github.com/Aurora-Viewer/Aurora-Viewer'
 # (AGENTS.md section 2). Ref 'release': the tag of the repository's latest
 # GitHub release that is not a prerelease (for the Second Life viewer, the
 # default release viewer, whose protocol the grid expects); 'newest': the tag
-# of its newest published release, prereleases included (Alchemy publishes
-# only project prereleases: what it released, never its unreleased work);
-# 'head': the latest commit of the default branch.
+# of its newest published release, prereleases included (Alchemy currently
+# publishes only project prereleases: what it released, never its unreleased
+# work); 'head': the latest commit of the default branch.
 $ReferenceSources = @(
     @{ Id = 'slviewer'; Name = 'Second Life viewer sources'; Folder = 'secondlife-viewer'; Repo = 'secondlife/viewer'; Ref = 'release' }
     @{ Id = 'firestorm'; Name = 'Firestorm sources'; Folder = 'phoenix-firestorm'; Repo = 'FirestormViewer/phoenix-firestorm'; Ref = 'head' }
@@ -52,22 +52,31 @@ function Get-CommonScript($P) {
 # Folder of a reference viewer's sources, in the project folder.
 function Get-ReferencePath($P, $Src) { Join-Path $P.Root $Src.Folder }
 
-# What a reference source follows: 'HEAD', or the tag of a release, asked
-# once per run (the state table and the repair both need it); $null when
-# GitHub does not answer. The release list is newest first, drafts left out.
+# What a reference source follows: 'HEAD', or the tag of a release; $null
+# when GitHub does not answer. The release list is newest first, drafts left
+# out. The REST API without a login allows 60 calls an hour per address: gh
+# (logged in) is asked when it refuses. A tag found is kept for the run (the
+# state table and the repair both need it); a failure is asked again.
 $script:ReferenceTargets = @{}
 function Get-ReferenceTarget($Src) {
     if ($Src.Ref -eq 'head') { return 'HEAD' }
-    if (-not $script:ReferenceTargets.ContainsKey($Src.Repo)) {
-        $tag = $null
-        $api = "https://api.github.com/repos/$($Src.Repo)/releases"
-        try {
-            if ($Src.Ref -eq 'release') { $tag = (Invoke-RestMethod "$api/latest" -TimeoutSec 20).tag_name }
-            else { $tag = @(Invoke-RestMethod "$api`?per_page=1" -TimeoutSec 20)[0].tag_name }
-        } catch { }
+    if ($script:ReferenceTargets.ContainsKey($Src.Repo)) { return $script:ReferenceTargets[$Src.Repo] }
+    $tag = $null
+    $path = if ($Src.Ref -eq 'release') { 'releases/latest' } else { 'releases?per_page=1' }
+    try {
+        $answer = @(Invoke-RestMethod "https://api.github.com/repos/$($Src.Repo)/$path" -TimeoutSec 20)
+        $tag = @($answer | ForEach-Object { $_ } | Select-Object -First 1).tag_name
+    } catch { }
+    if (-not $tag -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+        $jq = if ($Src.Ref -eq 'release') { '.tag_name' } else { '.[0].tag_name' }
+        $tag = gh api "repos/$($Src.Repo)/$path" --jq $jq 2>$null
+        if ($LASTEXITCODE -ne 0) { $tag = $null }
+    }
+    if ($tag) {
+        $tag = "$tag".Trim()
         $script:ReferenceTargets[$Src.Repo] = $tag
     }
-    $script:ReferenceTargets[$Src.Repo]
+    $tag
 }
 
 # Commit the remote has for HEAD or for a tag; an annotated tag is listed
@@ -78,35 +87,49 @@ function Get-ReferenceRemoteCommit([string]$Dir, [string]$Target) {
     if ($lines.Count) { ($lines[-1] -split '\s+')[0] }
 }
 
-# Release tag a copy is at, for the state table.
+# Release tag a copy is at, for the state table: the tag of HEAD the
+# repair fetched (it deletes the others).
 function Get-ReferenceTag([string]$Dir) {
-    $tag = git -C $Dir describe --tags --exact-match 2>$null
-    if ($LASTEXITCODE -eq 0 -and $tag) { $tag.Trim() } else { 'not at a release' }
+    $tag = @(git -C $Dir tag --points-at HEAD 2>$null) | Select-Object -First 1
+    if ($tag) { "$tag".Trim() } else { 'not at a release' }
 }
 
-# Clones or updates one reference copy. Read-only and never edited: it is
-# reset to its target as is.
+# Why a folder is not ours to reset, or $null: another remote (a person's own
+# checkout or fork) or local changes are left as they are.
+function Get-ReferenceForeign([string]$Dir, $Src) {
+    $url = "$(git -C $Dir remote get-url origin 2>$null)".Trim() -replace '\.git$', '' -replace '/$', ''
+    if ($url -ne "https://github.com/$($Src.Repo)") { return "its remote is $url, not $($Src.Repo)" }
+    if (git -C $Dir status --porcelain 2>$null) { return 'it has local changes' }
+}
+
+# Clones or updates one reference copy, read-only and never edited: it is
+# reset to its target as is. A reference tree is not needed to build, so a
+# failure is reported and the repair goes on.
 function Update-ReferenceSource($P, $Src) {
     $dir = Get-ReferencePath $P $Src
     $cloned = Test-Path (Join-Path $dir '.git')
-    $target = Get-ReferenceTarget $Src
-    if (-not $target) {
-        if ($cloned) { Write-Color '  Latest release unknown (GitHub did not answer): left as is.' warn; return }
-        throw "finding the latest release of $($Src.Repo)."
+    if ($cloned) {
+        $foreign = Get-ReferenceForeign $dir $Src
+        if ($foreign) { Write-Color "  $($dir): $foreign; left as is." warn; return }
     }
+    $target = Get-ReferenceTarget $Src
+    if (-not $target) { Write-Color "  Release of $($Src.Repo) unknown (GitHub did not answer): left as is." warn; return }
     $at = if ($target -ne 'HEAD') { " ($target)" } else { '' }
     if ($cloned) {
         if ($target -eq 'HEAD') { git -C $dir fetch --depth 1 --quiet origin HEAD }
-        else { git -C $dir fetch --depth 1 --quiet origin tag $target }
+        # forced: a tag upstream moved replaces ours
+        else { git -C $dir fetch --depth 1 --quiet origin "+refs/tags/$($target):refs/tags/$target" }
         if ($LASTEXITCODE -eq 0) { git -C $dir reset --hard --quiet FETCH_HEAD }
-        if ($LASTEXITCODE -ne 0) { Write-Color '  Not updated: left as is.' warn }
-        else { Write-Color "  $($dir): up to date$at." success }
+        if ($LASTEXITCODE -ne 0) { Write-Color '  Not updated: left as is.' warn; return }
+        # the earlier releases' tags would keep their commits
+        @(git -C $dir tag 2>$null) | Where-Object { $_ -and $_ -ne $target } | ForEach-Object { git -C $dir tag -d $_ *> $null }
+        Write-Color "  $($dir): up to date$at." success
     } else {
         # one commit only; long paths: some files of these trees go past 260 characters
         $clone = @('clone', '--depth', '1', '-c', 'core.longpaths=true', '-c', 'advice.detachedHead=false')
         if ($target -ne 'HEAD') { $clone += @('--branch', $target) }
         git @clone "https://github.com/$($Src.Repo)" $dir
-        if ($LASTEXITCODE -ne 0) { throw "cloning the $($Src.Name)." }
+        if ($LASTEXITCODE -ne 0) { Write-Color "  Cloning the $($Src.Name) failed: run the repair again later." warn }
     }
 }
 
@@ -211,7 +234,7 @@ function Get-MsvcName {
 }
 
 # Everything the environment needs. -Offline skips the network checks (are
-# main or the Legacy Viewer sources behind?), which take a few seconds.
+# main or the reference viewers' sources behind?), which take a few seconds.
 function Get-Checks($P, [switch]$Offline) {
     $rows = New-Object System.Collections.ArrayList
     $add = { param($r) [void]$rows.Add($r) }
@@ -273,15 +296,15 @@ function Get-Checks($P, [switch]$Offline) {
             & $add (New-Check $src.Id $src.Name $null todo "cloned ($what)")
             continue
         }
-        $stale = $false
-        if (-not $Offline) {
-            $target = Get-ReferenceTarget $src
-            $remote = if ($target) { Get-ReferenceRemoteCommit $dir $target }
-            $stale = $remote -and $remote -ne (git -C $dir rev-parse HEAD).Trim()
-        }
         $date = (git -C $dir log -1 --format=%cs 2>$null)
         $found = if ($src.Ref -ne 'head') { "$(Get-ReferenceTag $dir), from $date" } else { "from $date" }
-        if ($stale) { & $add (New-Check $src.Id $src.Name "$found, behind" stale 'updated') }
+        $foreign = Get-ReferenceForeign $dir $src
+        if ($foreign) { & $add (New-Check $src.Id $src.Name $foreign info 'left as is (not a reference copy)'); continue }
+        if ($Offline) { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do'); continue }
+        $target = Get-ReferenceTarget $src
+        $remote = if ($target) { Get-ReferenceRemoteCommit $dir $target }
+        if (-not $remote) { & $add (New-Check $src.Id $src.Name "$found, not checked (GitHub did not answer)" info 'updated if GitHub answers') }
+        elseif ($remote -ne (git -C $dir rev-parse HEAD).Trim()) { & $add (New-Check $src.Id $src.Name "$found, not at $(if ($target -eq 'HEAD') { 'the latest commit' } else { $target })" stale 'updated') }
         else { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do') }
     }
 

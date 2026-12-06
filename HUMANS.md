@@ -141,7 +141,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   <n>" (`.claude/skills/automated-check`) and it fills a fixed table for that
   PR: security, Linden Lab's Third-Party Viewer policy and Terms of Service,
   the Second Life rules (shared places, creators' permissions), attributions
-  and licences, quality and Second Life viewer / Firestorm parity, each row
+  and licences, quality and parity with the reference viewers, each row
   ✅, ⚠️, ❌ or ➖. It reads the PR through GitHub and never runs its code.
   By default it only shows you the table; told to post, it posts one
   `## Automated check` comment, updated at each run, and calls the
@@ -445,7 +445,7 @@ minimum asks for that period: 12 hours usually, 24, 72 or 6 hours, or none
 for a release that cannot wait.
 
 When it opens, the tool checks the environment: tools, repository behind
-GitHub, outdated Legacy Viewer sources, Rust not up to date, font, GitHub
+GitHub, outdated reference viewers' sources, Rust not up to date, font, GitHub
 login… If something is missing or outdated, the first choice is **Repair /
 update** (the same installation as the one-line command: what is there is
 updated, nothing is reinstalled). If that update changes the Aurora Tools
@@ -483,7 +483,7 @@ there (`scripts/test-tools-console.py`, Python 3).
 | Shortcuts | "Aurora Tools" and "Aurora PR" (the PR panel directly) on the Desktop and in the Start menu, with the logo |
 | Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`, `review-claim.ps1`, `review-queue.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
 | Check again | The full table of the environment |
-| Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the Legacy Viewer sources are kept |
+| Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the reference viewers' sources are kept |
 
 **Live PRs.** As long as the tools are open, the bottom banner sums up the
 PRs ("PR: 3 to review · 2 waiting · 1 CI · 1 queued · 1 red", then the

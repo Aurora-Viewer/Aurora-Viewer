@@ -85,12 +85,28 @@ and what the server receives, not for how it is done:
 "Latest release" is the Second Life viewer's latest GitHub release that is
 not a prerelease: the default release viewer, whose protocol the grid is
 tuned for. Never its `develop` branch nor a release candidate: they can send
-what the grid does not run yet. Alchemy publishes only project prereleases:
-follow its newest published release, prereleases included, never its
-unreleased `develop`.
+what the grid does not run yet. Alchemy currently publishes only project
+prereleases: follow its newest published release, prereleases included,
+never its unreleased `develop`.
 
 Where older text says "Legacy Viewer", or names Firestorm as the reference,
 read the reference of this table for that part.
+
+- **A default belongs to the part it changes.** The default value of a
+  setting that changes what is sent or how fast (bandwidth, throttles, fetch
+  concurrency, inventory and asset fetching) is the Second Life viewer's, as
+  is the default of a rendering setting the Second Life viewer has. A
+  setting only Firestorm or Alchemy has is a feature: its default is theirs.
+- **Code the three share.** Where Firestorm and Alchemy left the Second Life
+  viewer's code as it is (much of the animation, the inventory model, the
+  appearance), follow it as one source: the Second Life viewer's release.
+  Where one of them changed it, that change is a feature choice like any
+  other.
+- **Existing code** ported from Firestorm stays as it is until its part is
+  checked against its reference: network and rendering code is checked
+  against the Second Life viewer's release (TASKS.md, "Three reference
+  viewers"), and a change you make to it for another reason follows the new
+  reference.
 
 - **The protocol follows the Second Life viewer to the letter**: the server
   expects it. Where Firestorm or Alchemy sends something else, follow the
@@ -126,7 +142,7 @@ choose the best implementation for Aurora.
   - `../alchemy-viewer`: Alchemy, at its newest published release
     (prereleases included).
 - **If a folder is missing, or one is behind**
-  (`./scripts/tools/aurora-tools.ps1 -Action diagnose` shows both), suggest
+  (`pwsh ./scripts/tools/aurora-tools.ps1 -Action diagnose` shows both), suggest
   that the human opens `aurora-tools.cmd` and chooses "Repair / update" (it
   clones and updates them with the rest), or clones the missing one alone:
 
@@ -171,7 +187,11 @@ choose the best implementation for Aurora.
   `chatbar_as_cmdline.cpp`), the Boost Software License
   (`fspanelcontactsets.cpp`), the Beer-Ware Licence (the pose stand), MIT
   (parts of some shaders), or the LGPL 2.1 "or (at your option) any later
-  version" (`daeexport.cpp`: `originally LGPL 2.1 or later`). A file with
+  version" (`daeexport.cpp`: `originally LGPL 2.1 or later`). Alchemy's
+  own files vary the most: Cinder Roxley's and some others are under the
+  Boost Software License (`alfloatergenerictext.cpp`,
+  `alfloaterlightbox.cpp`), some say "version 2.1" without "only"
+  (`alderenderlist.cpp`), some have no licence in their header. A file with
   no licence in its header falls under the sources' `LICENSE` (LGPL 2.1).
 - **The copyright notices travel with the code.** Attributions must be
   beyond reproach: a ported file names who wrote what it follows, in the file
@@ -205,8 +225,9 @@ choose the best implementation for Aurora.
     the viewers the file follows. The "changes" line of Firestorm or Alchemy
     is there only when the file follows that viewer's version of a source.
     Blocks written before this rule have no such tag: their entries were
-    read from Firestorm's tree, and they stay as they are until the file
-    changes its sources for another reason.
+    read from Firestorm's tree unless they name another viewer ("(Alchemy
+    viewer)"), and they stay as they are until the file changes its sources
+    for another reason.
 
   - **Every source**, not only the one the module comment names: the files
     behind a class, a function or a shader you follow, the XUI, settings and
@@ -817,7 +838,9 @@ in English and must be **readable by a human in two minutes**:
 - **Issues**: every issue the PR addresses, one line each, at the top of the
   body (rules below, "Link the PR and its issues").
 - **What it is for**: 2–3 simple sentences, from the user's point of view.
-- **Legacy Viewer origin**: yes/no; if yes, the files and functions followed.
+- **Legacy Viewer origin**: yes/no; if yes, the reference viewer, the files
+  and functions followed, and for a feature where Firestorm and Alchemy
+  differ, which one and why (section 2).
 - **What changes**: by area (interface, rendering, network…), in short
   bullets; options added with their default value.
 - **Screenshots**: demo mode images (section 12).
