@@ -301,6 +301,16 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     return Sent(lit + glow, mirror);
 }
 
+// The least a mirror's normal faces the eye. On a rim a smooth normal
+// turns away from it: the faces of a rounded edge still show where the
+// normal they share with the next ones has gone past the outline. Its
+// mirror ray left into the surface, `kept_above` sent it back out, and it
+// showed the sky in specks along the rim (the moulding of a vehicle where
+// it meets the body: a bright line a pixel high that sparkled). Such a
+// normal is brought round to face the eye by this much, and the ray goes
+// on past the rim to what stands behind it, as a mirror seen edge on shows.
+const FACING_MIN: f32 = 0.02;
+
 // The mirror ray `r` of the pixel, kept on its own side of its surface.
 // The G-buffer's normal has the normal map in it: seen at a slant, the far
 // slope of a bump sends the ray into the face it leaves. It went through
@@ -475,7 +485,8 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));
         return;
     }
-    let r = kept_above(pixel, depth, reflect(-v, n));
+    let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
+    let r = kept_above(pixel, depth, reflect(-v, facing));
     textureStore(out_tex, pixel, traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES));
 }
 
