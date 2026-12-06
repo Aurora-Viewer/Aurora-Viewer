@@ -234,6 +234,7 @@ fn demo_delivery_copies_a_copyable_item_and_removes_only_the_no_copy_original() 
                 local_id: key.local_id,
                 item_id: task.item_id,
                 folder_id: world.inventory.root,
+                progress: None,
             },
         );
         for event in events {
