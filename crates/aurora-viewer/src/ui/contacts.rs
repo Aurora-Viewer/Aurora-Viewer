@@ -25,6 +25,7 @@
 //   llrender/llfontgl.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgrouplist.cpp, newview/llgrouplist.h, llui/llmultifloater.cpp,
 //   llui/llmultifloater.h, llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
 //   newview/roles_constants.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -1766,6 +1767,30 @@ fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contac
             world.groups.toggle_favorite(id);
         }
     }
+    // Our settings in the group, which Firestorm only offers in the group
+    // profile (LLPanelGroupGeneral's "My Group Settings"): the same switches
+    // as Aurora's People sheet, so that the Legacy list (Legacy People, the
+    // Bubbles and Lines conversations) reaches them too.
+    if let Some((notices, profile)) = world.groups.group(&id).map(|g| (g.accept_notices, g.list_in_profile)) {
+        menu::separator(ui, p);
+        if menu::check(ui, p, "id-filled", aurora_i18n::tr!("people-groups-in-profile"), profile, true) {
+            world.groups.set_flags(id, notices, !profile);
+        }
+        if menu::check(
+            ui,
+            p,
+            "bell-filled",
+            aurora_i18n::tr!("people-groups-receive-notices"),
+            notices,
+            true,
+        ) {
+            world.groups.set_flags(id, !notices, profile);
+        }
+        let chat = !world.mutes.group_chat_muted(&id);
+        if menu::check(ui, p, "messages-filled", aurora_i18n::tr!("people-groups-receive-chat"), chat, true) {
+            context::request(ui.ctx(), CtxAction::GroupChatBlocked(id, chat));
+        }
+    }
     menu::separator(ui, p);
     if menu::item_if(
         ui,
@@ -2697,6 +2722,93 @@ mod tests {
         };
         assert_eq!(to.len(), MAX_LURES);
         assert_eq!(message.chars().count(), LURE_MESSAGE_MAX);
+    }
+
+    /// The Legacy list's group menu (Legacy People, the Bubbles and Lines
+    /// conversations) switches "Show in my profile" and the notices of a
+    /// group we are in, each keeping the other flag; "none" has no switch.
+    #[test]
+    fn the_group_menu_switches_profile_listing_and_notices() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let group = id(40);
+        world.apply(aurora_net::NetEvent::Groups(vec![aurora_net::GroupMembership {
+            id: group,
+            name: "Builders".into(),
+            insignia: Uuid::nil(),
+            powers: 0,
+            accept_notices: true,
+            list_in_profile: true,
+            contribution: 0,
+        }]));
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut st = ContactsUi::default();
+        world.groups.take_commands();
+        // draws the menu of `of` with the input `events`: the texts drawn,
+        // with their centres
+        let mut frame = |world: &mut World, of: Uuid, events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let out = crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Area::new(egui::Id::unique("test_group_menu")).show(ui.ctx(), |ui| {
+                        ui.set_width(260.0);
+                        group_menu(ui, &p, world, &mut st, of, &mut actions);
+                    });
+                },
+            ));
+            let mut texts = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    texts.push((t.galley.text().to_owned(), t.pos + t.galley.rect.center().to_vec2()));
+                }
+            }
+            texts
+        };
+        let label = |key: &'static str| aurora_i18n::text(key);
+        let click = |at: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let none = frame(&mut world, Uuid::nil(), Vec::new());
+        assert!(!none.iter().any(|(t, _)| *t == label("people-groups-in-profile")), "{none:?}");
+
+        for (key, notices, profile) in [
+            ("people-groups-in-profile", true, false),
+            ("people-groups-receive-notices", false, false),
+        ] {
+            let texts = frame(&mut world, group, Vec::new());
+            let want = label(key);
+            let at = texts.iter().find(|(t, _)| *t == want).map(|(_, at)| *at);
+            let at = at.unwrap_or_else(|| panic!("{key} in {texts:?}"));
+            frame(&mut world, group, click(at));
+            let g = world.groups.group(&group).expect("still a member");
+            assert_eq!((g.accept_notices, g.list_in_profile), (notices, profile), "{key}");
+            let sent = world.groups.take_commands();
+            assert!(
+                matches!(sent[..], [NetCommand::SetGroupFlags { group: g, accept_notices, list_in_profile }]
+                    if g == group && accept_notices == notices && list_in_profile == profile),
+                "{key}: {sent:?}"
+            );
+        }
     }
 
     #[test]
