@@ -990,8 +990,10 @@ pub struct Settings {
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
     /// Stops at the left, right and bottom edges of the viewer are off by
-    /// default. Windows may cross those edges with their title bars within
-    /// reach (`ui::layout::Edges`). The top edge always stops them.
+    /// default, as in Firestorm (LLFloaterView::adjustToFitScreen lets a
+    /// floater dragged by the user go partly off screen). Windows may cross
+    /// those edges with their title bars within reach (`ui::layout::Edges`).
+    /// The top edge always stops them. A file keeps the stops it holds.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
@@ -1001,6 +1003,14 @@ pub struct Settings {
     /// every button shown, as in Firestorm, whose FSHideHelpButtons (off)
     /// hides the help button alone. The close cross is never hidden.
     pub title_buttons: crate::ui::widgets::title_buttons::TitleButtons,
+    /// A window whose title bar is dragged past the viewer's edge becomes a
+    /// window of its own, outside the viewer's (`outside.rs`); off, it
+    /// slides off the screen as in Firestorm, where a floater never leaves
+    /// the viewer. Aurora's own, on: what a drag past the edge always did
+    /// before the switch (human request of 2026-12-03, Firestorm's way is
+    /// the user's choice). The title bar's button sends a window outside
+    /// either way.
+    pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -2874,6 +2884,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
+            windows_tear_off: true,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -6557,6 +6568,29 @@ mod tests {
         };
         lost = lost.sanitized();
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
+    }
+
+    /// The window drag keeps what Aurora did before its switches: a file
+    /// keeps its edge stops, and a drag past the edge still sends a window
+    /// outside, in a file written before the switch too.
+    #[test]
+    fn window_drag_options_keep_the_former_behaviour() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
+        assert!(Settings::default().windows_tear_off);
+        let all = serde_json::json!({
+            "settings_version": 49,
+            "windows_stop_left": true,
+            "windows_stop_right": true,
+            "windows_stop_bottom": true,
+        });
+        let kept = read(all);
+        assert_eq!(stops(&kept), (true, true, true));
+        assert!(kept.windows_tear_off);
+        let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
+        assert_eq!(stops(&read(one)), (false, true, false));
+        let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
+        assert!(!read(off).windows_tear_off);
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice

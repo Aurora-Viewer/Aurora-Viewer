@@ -547,8 +547,13 @@ fn the_image_preview_can_be_dragged_around() {
     for step in 1..=5 {
         frame(&mut f, vec![egui::Event::PointerMoved(grab + (to - grab) * step as f32 / 5.0)]);
     }
+    // while it is dragged the app keeps the cursor in the viewer's window,
+    // as for a window dragged by its title (app/window_drag_cursor.rs)
+    assert!(crate::ui::layout::take_window_dragged(&f.ctx), "the cursor is kept in the viewer");
     frame(&mut f, vec![press(to, false)]);
+    crate::ui::layout::take_window_dragged(&f.ctx);
     let after = frame(&mut f, Vec::new());
+    assert!(!crate::ui::layout::take_window_dragged(&f.ctx), "let go, the cursor is free");
     let moved = after.min - before.min;
     assert!((moved - egui::vec2(-150.0, 60.0)).length() < 1.0, "moved by {moved:?}");
     assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "still open");

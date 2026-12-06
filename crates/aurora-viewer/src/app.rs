@@ -246,6 +246,7 @@ mod hover_pick;
 mod legacy_lists;
 mod texture_picker;
 mod typing_pointer;
+mod window_drag_cursor;
 use folders::bind_chat_log_folder;
 mod admin_status;
 mod avatar_studio;
@@ -816,6 +817,8 @@ pub struct App {
     alt_cursor: cursor_hold::AltCursor,
     /// The pointer hidden while a text field takes typing (#3211).
     typing_pointer: typing_pointer::TypingPointer,
+    /// The cursor confined to the window by a title drag (window_drag_cursor.rs).
+    window_drag_confined: bool,
     numeric_drag: ui::numeric_drag::NumericDrag,
     /// Right-click menu of the text fields (Cut, Copy, Paste…).
     text_menu: ui::text_menu::TextMenu,
@@ -1334,6 +1337,14 @@ pub struct App {
     crash_timeline: crash_state::Timeline,
     /// The window is hidden behind others (`WindowEvent::Occluded`).
     occluded: bool,
+    /// The main window not shown by the compositor, on Wayland, where
+    /// winit tells nothing of it (window_hidden.rs).
+    window_hidden: crate::window_hidden::WindowHidden,
+    /// The session's lock, followed once the window's signal is on and the
+    /// mute when minimised first is (session_lock.rs): only the mute reads
+    /// it, and waits a lock out.
+    #[cfg(target_os = "linux")]
+    session_lock: Option<crate::session_lock::SessionLock>,
     /// The graphics card stopped finishing frames (app/gpu_stall.rs).
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
@@ -2418,6 +2429,7 @@ impl App {
             cursor_hold: Default::default(),
             alt_cursor: Default::default(),
             typing_pointer: Default::default(),
+            window_drag_confined: false,
             numeric_drag: Default::default(),
             text_menu: Default::default(),
             alt: false,
@@ -2714,6 +2726,9 @@ impl App {
             crash_recent: Default::default(),
             crash_timeline: Default::default(),
             occluded: false,
+            window_hidden: Default::default(),
+            #[cfg(target_os = "linux")]
+            session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
@@ -7956,15 +7971,42 @@ impl App {
         self.settings.save();
     }
 
+    /// The session locked (session_lock.rs), followed from the frame after
+    /// the window's signal found Wayland with "Mute when minimised" on, its
+    /// only reader; `None` while the option is off (the follower, once
+    /// started, keeps running), before it starts, and elsewhere.
+    fn session_locked(&mut self) -> Option<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            if !self.settings.audio.mute_when_minimized {
+                return None;
+            }
+            if self.session_lock.is_none() && self.window_hidden.on_wayland() {
+                self.session_lock = Some(crate::session_lock::SessionLock::follow());
+            }
+            self.session_lock.as_ref().map(crate::session_lock::SessionLock::locked)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// MuteWhenMinimized (audio_update_volume): every sound stops while the
     /// window is minimised, losing the focus alone does not. Called each
     /// frame and when the window's size changes, frames being rare while it
-    /// is minimised.
+    /// is minimised. Wayland tells no window that it is minimised: there
+    /// the window counts as minimised while the compositor does not draw it
+    /// and the viewer (its window or a window outside) does not have the
+    /// focus, from a cause that mutes (window_hidden.rs): not a locked
+    /// session, nor its screen asleep or switched off, which keep the
+    /// sound. Firestorm mutes on a minimise only
+    /// (LLViewerWindow::handleActivate): with a lock or the screens asleep
+    /// what it does depends on whether the system minimises its window,
+    /// and on another workspace, where this mutes, it keeps the sound.
     fn sync_minimized_mute(&mut self) {
         let minimized = self
             .gfx
             .as_ref()
-            .and_then(|g| g.window.is_minimized())
+            .and_then(|g| self.window_hidden.minimized_for_mute(&g.window))
             .map(|minimized| effective_window_state(self.focused, minimized, self.vr_camera.is_some()).1);
         if !self.minimized_mute.update(self.settings.audio.mute_when_minimized, minimized) {
             return;
@@ -11673,11 +11715,20 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let locked = self.session_locked();
+        // the window's state on Wayland has two readers, the mute when
+        // minimised and gaming mode's rate out of sight: while both are off
+        // the compositor is asked nothing (window_hidden.rs)
+        let wanted = self.settings.audio.mute_when_minimized || self.gaming_mode.on;
+        let in_front = self.in_front();
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
         if let Some(g) = &mut self.gfx {
             g.renderer.mark_input(Instant::now());
             self.vr_focused = g.renderer.vr_focused();
+            // the compositor's answers, on Wayland (window_hidden.rs); the
+            // focus in a window outside is the viewer's too
+            self.window_hidden.frame(event_loop, &g.window, wanted, in_front, locked);
         }
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)
@@ -15269,6 +15320,7 @@ impl App {
         } else {
             gfx.renderer.render(fp, lists, Some(egui_frame))
         };
+        self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
@@ -15344,7 +15396,7 @@ impl App {
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
-        let hidden = self.occluded || gfx.window.is_minimized().unwrap_or(false);
+        let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`)
@@ -16101,6 +16153,7 @@ impl App {
             return;
         }
         self.release_postponed_cursor();
+        self.update_window_drag_cursor();
         // the clicks whose depth came back with this frame's hand-over
         self.resolve_clicks();
         self.demo_action_steps();
@@ -21211,6 +21264,16 @@ impl App {
                     edges.bottom &= !open.contains('b');
                 }
                 ui::layout::set_window_edges(ui.ctx(), edges);
+                // AURORA_DEMO_WINDOW_TEAR_OFF=1|0: a drag past the edge sends
+                // the window outside, or slides it off the screen, for the
+                // run, nothing saved
+                let demo_tear_off = std::env::var("AURORA_DEMO_WINDOW_TEAR_OFF").ok().filter(|_| self.demo);
+                let tear_off = match demo_tear_off.as_deref() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => self.settings.windows_tear_off,
+                };
+                ui::layout::set_window_tear_off(ui.ctx(), tear_off);
                 ui::layout::frame(ui.ctx(), &p, self.settings.snap_windows);
                 // A press the animation timeline acted on is its alone:
                 // egui holds the same event, and the interface editor's
@@ -27298,6 +27361,7 @@ impl ApplicationHandler for App {
         crate::crash::renderer_dropped();
         // (their surfaces went with the renderer)
         self.outside.exit();
+        self.window_hidden.exit();
         // The voice threads end before the process does, the current
         // session's and those of the sessions left moments ago: still
         // running at the exit, an HTTPS logout found the TLS library's
@@ -27625,6 +27689,7 @@ impl ApplicationHandler for App {
                 self.down.clear();
                 // (the release of a button held when the focus goes never comes)
                 self.alt_cursor.left_button(false);
+                self.confine_window_drag_cursor(false);
                 self.alt = false;
                 self.alt_graph = false;
                 self.ctrl = false;
