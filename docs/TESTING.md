@@ -10582,8 +10582,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Vulkan shows none, #5899), `none` (Vulkan shows no card) and `chosen`
   (the software renderer asked for: no card, only the note). The login
   screen's card ("Got it" hides it for the session), the note under
-  Preferences › Graphics › Graphics card, and, with
-  `AURORA_DEMO_GPU_STALL`, the stall box's own text. A real run on the
+  Preferences › Graphics › Graphics card (`AURORA_DEMO_OPTIONS=graphics:graphics-card`
+  scrolls to it), and, with `AURORA_DEMO_GPU_STALL`, the stall box's own text. A real run on the
   software renderer: `VK_ICD_FILENAMES` naming lavapipe's ICD file alone
   (Linux, the `vulkan-swrast` package), for the `none` case, and with
   `AURORA_GPU=<a card's name>` for `gone`.

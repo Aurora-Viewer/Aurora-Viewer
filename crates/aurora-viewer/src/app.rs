@@ -23970,7 +23970,9 @@ impl ApplicationHandler for App {
         self.login_form.driver_notice = self.driver_notice(&renderer.info);
         // `AURORA_DEMO_SOFTWARE_GPU=<case>` in demo: as if a software
         // renderer drew, for the card, Preferences and the stall box
-        if self.demo
+        // (`self.demo` is not set yet here: the variable, as
+        // `safe_graphics.rs` reads it)
+        if std::env::var_os("AURORA_DEMO").is_some()
             && let Some(s) = std::env::var("AURORA_DEMO_SOFTWARE_GPU")
                 .ok()
                 .and_then(|case| ui::login::software_notice::demo(&case))
