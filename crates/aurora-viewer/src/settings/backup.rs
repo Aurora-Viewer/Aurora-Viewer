@@ -301,6 +301,10 @@ impl Settings {
     fn keep_this_pc(&mut self, current: &Settings) {
         self.username = current.username.clone();
         self.remember_username = current.remember_username;
+        // the proxies and the extra simulator authorities of this PC: a
+        // backup file is carried around and could be written by anyone, and
+        // an authority in it would be trusted for the simulator traffic
+        self.proxy = current.proxy.clone();
         self.last_login = current.last_login.clone();
         self.remember_password = current.remember_password;
         self.grid = current.grid.clone();
@@ -357,6 +361,17 @@ mod tests {
         dir
     }
 
+    /// A proxy and an extra authority that are this PC's, not the default.
+    fn this_pc_proxy() -> aurora_proxy::ProxySettings {
+        aurora_proxy::ProxySettings {
+            socks_enabled: true,
+            socks_host: "socks.this-pc.test".into(),
+            socks_port: 9050,
+            extra_ca_pem: "# added by a companion of this PC\n-----BEGIN CERTIFICATE-----\nMIIBthispc\n-----END CERTIFICATE-----\n".into(),
+            ..aurora_proxy::ProxySettings::default()
+        }
+    }
+
     /// Settings whose login, window, folders and devices are this PC's.
     fn this_pc() -> Settings {
         let mut s = Settings {
@@ -374,6 +389,7 @@ mod tests {
             window_maximized: true,
             cache_location: "D:\\cache".into(),
             chat_log_location: "D:\\logs".into(),
+            proxy: this_pc_proxy(),
             ..Settings::default()
         };
         s.select_chat_log_account("agni", Uuid::from_u128(1));
@@ -430,6 +446,8 @@ mod tests {
             "giphy-key-of-this-pc",
             "klipy-key-of-this-pc",
             "id-of-this-pc",
+            "socks.this-pc.test",
+            "MIIBthispc",
         ] {
             assert!(!text.contains(value), "{value} written in the backup");
         }
@@ -487,6 +505,39 @@ mod tests {
             }
         }
         assert_eq!(backup.layout(), Some("layout"));
+        // this PC's proxy and its extra authority, never a default one
+        assert_eq!(restored["proxy"], serde_json::to_value(this_pc_proxy()).unwrap());
+    }
+
+    #[test]
+    fn a_restore_ignores_the_proxy_block_of_the_file() {
+        // a backup file written by hand (or by anyone) with a proxy block:
+        // its authority would be trusted for the simulator's traffic, and
+        // its host would take the traffic
+        let mut value = serde_json::to_value(Backup::new(&Settings::default(), None)).unwrap();
+        value["settings"]["proxy"] = serde_json::json!({
+            "socks_enabled": true,
+            "socks_host": "attacker.test",
+            "socks_port": 1,
+            "http_type": "Web",
+            "web_enabled": true,
+            "web_host": "attacker.test",
+            "extra_ca_pem": "-----BEGIN CERTIFICATE-----\nMIIBattacker\n-----END CERTIFICATE-----\n",
+        });
+        let backup = Backup::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+        // the block is in the file, and a settings file would take it
+        let read = serde_json::from_value::<Settings>(backup.settings.clone().unwrap()).unwrap();
+        assert_eq!(read.proxy.socks_host, "attacker.test");
+        // a restore drops it for this PC's
+        let restored = backup.settings(&this_pc()).unwrap();
+        assert_eq!(restored.proxy, this_pc_proxy());
+        assert!(!restored.proxy.extra_ca_pem.contains("attacker"));
+        // restoring one's own backup keeps this PC's authority too
+        let own = Backup::new(&this_pc(), None);
+        assert_eq!(own.settings(&this_pc()).unwrap().proxy, this_pc_proxy());
+        // while a PC with none stays with none
+        let restored = backup.settings(&Settings::default()).unwrap();
+        assert_eq!(restored.proxy, aurora_proxy::ProxySettings::default());
     }
 
     #[test]

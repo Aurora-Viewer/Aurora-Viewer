@@ -9330,6 +9330,21 @@ failure. Grid validation and any paid upload are performed by the human.
     the proxy" switches (voice, media) with their warning; turning one on
     asks for a confirmation first. The demo is on loopback, which always
     stays direct: nothing here goes through a proxy.
+    The Proxy group ends with an "Extra simulator authorities" row (the
+    trust anchors a companion program put in `proxy.extra_ca_pem`, and the
+    entries that cannot be used, with a Remove all button) only when the
+    setting holds at least one anchor or one unusable entry: a value of
+    comment lines alone, or an empty one, shows nothing. The demo's settings
+    have none, so it does not show there. The anchors serve the simulator's
+    capability traffic only (capabilities, voice provisioning and
+    signalling, event queue, assets, the LSL bridge, release notes), for the
+    exact host name; the map tiles, the OpenID cookie and the media type
+    probes never take them. A companion program writes `settings.json` while
+    the viewer is closed (the viewer rewrites the whole file when it saves),
+    and its certificates must be valid CA certificates: a basicConstraints
+    extension must say CA:TRUE and a keyUsage one allow keyCertSign (or
+    neither extension at all), the dates must contain the start time, and a
+    chain longer than the authority's pathLenConstraint allows is refused.
   - `alerts` on `confirmations`: reveals its last two groups, the one list
     of every "don't ask / don't show again" answer: the questions of other
     pages (their own rows, still counted on their page) and the warnings

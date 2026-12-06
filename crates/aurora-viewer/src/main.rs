@@ -243,7 +243,13 @@ fn main() -> anyhow::Result<()> {
     open_files::raise();
     // Preferences › Network › Proxy: before the first connection of the
     // viewer (LLStartUp::startLLProxy, at startup)
-    proxy::install(&settings::Settings::load().proxy);
+    let startup_settings = settings::Settings::load();
+    proxy::install(&startup_settings.proxy);
+    // the extra simulator trust anchors, read with the proxy rule and like
+    // it applied at the next start: before the first simulator client
+    // builds its verifier (aurora-net's sim_tls.rs)
+    aurora_net::install_extra_anchors(&startup_settings.proxy.extra_ca_pem);
+    drop(startup_settings);
     // the interface language file, read with the settings before the log
     language_file::report();
     splash::settings();
