@@ -5243,7 +5243,6 @@ ui-options-stream-title-announce = 將標題傳送到頻道
 ui-options-stream-title-announce-help = 同時在此頻道低語標題，供監聽的指令碼使用
 ui-options-stream-title-channel = 頻道
 ui-options-mute-when-minimized = 最小化時靜音
-ui-options-mute-when-minimized-help = 檢視器最小化到工作列時完全靜音（僅失去焦點不算）。Wayland 上不適用，因為該平臺不會告知視窗已最小化
 ui-options-camera-smoothing = 平滑
 build-land-smooth = 平滑
 ui-bars-block-list = 封鎖列表

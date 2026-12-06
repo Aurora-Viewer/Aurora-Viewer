@@ -5254,7 +5254,6 @@ ui-options-stream-title-announce = Send tittelen til en kanal
 ui-options-stream-title-announce-help = Hvisk også tittelen på denne kanalen, for skriptene som lytter på den
 ui-options-stream-title-channel = Kanal
 ui-options-mute-when-minimized = Demp når vinduet er minimert
-ui-options-mute-when-minimized-help = Ingen lyd i det hele tatt mens vieweren er minimert til oppgavelinjen (det holder ikke å miste fokus). Ikke på Wayland, som ikke forteller et vindu at det er minimert
 ui-options-camera-smoothing = Utjevning
 build-land-smooth = Glatt ut
 ui-bars-block-list = Blokkeringsliste

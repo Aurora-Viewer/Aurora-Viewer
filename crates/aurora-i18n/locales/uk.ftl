@@ -5350,7 +5350,6 @@ ui-options-stream-title-announce = Надсилати назву в канал
 ui-options-stream-title-announce-help = Також шепотіти назву в цьому каналі для скриптів, що його слухають
 ui-options-stream-title-channel = Канал
 ui-options-mute-when-minimized = Вимикати звук, коли вікно згорнуто
-ui-options-mute-when-minimized-help = Жодного звуку, поки переглядач згорнуто на панель завдань (втрати фокуса недостатньо). Не працює у Wayland, який не повідомляє вікну, що його згорнуто
 ui-options-camera-smoothing = Згладжування
 build-land-smooth = Згладити
 ui-bars-block-list = Список заблокованих
