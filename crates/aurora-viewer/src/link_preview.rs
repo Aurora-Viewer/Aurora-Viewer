@@ -301,21 +301,29 @@ impl Clip {
         }
     }
 
-    /// The directly playable file, available for a resident-requested save.
     pub fn fallback_title(&self) -> String {
         if let ClipSource::Hosted(hosted::Hosted::TwitchVideo(id)) = &self.0 {
             return aurora_i18n::tr!("ui-chat-preview-twitch-vod", id = id.clone());
         }
-        reqwest::Url::parse(self.source().as_ref())
+        let source = match &self.0 {
+            ClipSource::Hosted(video) => std::borrow::Cow::Owned(video.page()),
+            _ => self.source(),
+        };
+        reqwest::Url::parse(&source)
             .ok()
             .and_then(|url| {
                 let segment = url.path_segments()?.rfind(|segment| !segment.is_empty())?;
+                let segment = match &self.0 {
+                    ClipSource::Hosted(_) => segment.strip_suffix(".html").unwrap_or(segment),
+                    _ => segment,
+                };
                 Some(segment.chars().take(100).collect())
             })
             .filter(|title: &String| !title.is_empty())
             .unwrap_or_else(|| aurora_i18n::tr!("ui-chat-preview-video").to_owned())
     }
 
+    /// The directly playable file, available for a resident-requested save.
     pub fn download_url(&self) -> Option<&str> {
         match &self.0 {
             ClipSource::File(url) => Some(url),
@@ -371,6 +379,16 @@ impl Clip {
             ClipSource::Reddit(id) => format!("https://v.redd.it/{id}/HLSPlaylist.m3u8"),
             ClipSource::Hosted(video) => video.player(),
         }
+    }
+}
+
+#[test]
+fn publisher_embed_fallback_title_identifies_the_video() {
+    for url in [
+        "https://v.qq.com/x/page/f3323m4pu8q.html",
+        "https://v.qq.com/iframe/player.html?vid=f3323m4pu8q&auto=0",
+    ] {
+        assert_eq!(Clip::of(url).unwrap().fallback_title(), "f3323m4pu8q");
     }
 }
 
