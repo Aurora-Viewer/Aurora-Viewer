@@ -93,6 +93,11 @@ mod stage;
 pub mod suggest;
 mod thread;
 pub mod thumbnails;
+#[cfg(feature = "translate")]
+pub mod translation;
+#[cfg(not(feature = "translate"))]
+#[path = "chat/translation_stub.rs"]
+pub mod translation;
 mod typing;
 mod view;
 mod workspace;
@@ -383,6 +388,10 @@ pub struct ChatUi {
     /// The pictures and videos under links (`previews.rs`), their settings
     /// given every frame by the app.
     pub previews: previews::Previews,
+    /// The lines' local translations and the fields' translate button
+    /// (`translation.rs`), followed every frame by the app
+    /// (`crate::translate`).
+    pub translations: translation::Translations,
     /// The duration asked before a group chat's snooze (`snooze.rs`).
     snooze: Option<snooze::Prompt>,
     /// The conversations in their own windows (`popout.rs`).
@@ -3692,6 +3701,12 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         },
         previews: Some(&mut st.previews),
         moderators: st.selected.and_then(|id| w.groups.sessions.get(&id)).map(|s| &s.moderators),
+        #[cfg(feature = "translate")]
+        translations: st
+            .selected
+            .and_then(|id| st.translations.conversations.get(&id))
+            .is_none_or(|c| c.mode != crate::translate::ConversationMode::Never)
+            .then_some(&st.translations),
     };
     let wash = find::wash(p);
     let current = search.find.as_ref().and_then(|f| f.current_line(view));
@@ -3901,6 +3916,11 @@ pub(crate) struct LineEnv<'a> {
     /// conference's), whose lines take their style
     /// (`conversation_options::moderator`); None elsewhere.
     pub moderators: Option<&'a HashSet<uuid::Uuid>>,
+    /// The lines' local translations, drawn under them in the conversations
+    /// (`translation.rs`); None in the History window and the on-screen
+    /// chat.
+    #[cfg(feature = "translate")]
+    pub translations: Option<&'a translation::Translations>,
 }
 
 /// One line of a conversation: the day when it changes, the sender's header
@@ -4115,6 +4135,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
             // Aurora also offers its previews in Lines (#976), extending
             // LLChatHistory::appendMessage (indra/newview/llchathistory.cpp).
             previews::cards(ui, env, line, &text);
+            translation::under_line(ui, env, line, shown_name(line, &name));
         });
 }
 
@@ -4933,6 +4954,11 @@ fn classic_pane(
     let mut gif_btn = None;
     let mut send_clicked = false;
     let mut draft = std::mem::take(st.draft_mut(st.selected));
+    // a translation of the text that came (compose.rs does the same)
+    translation::demo_type(st, &mut draft);
+    if st.translations.follow(st.selected, &mut draft) {
+        st.conv_focus_request = true;
+    }
     // the recent emojis, over the field (under it with the Legacy chat style)
     let over = if st.recent_emojis.above {
         let w = ui.available_width();
@@ -4972,6 +4998,12 @@ fn classic_pane(
                 let b = tool_resp(ui, p, icons, "gif", st.gif_open).on_hover_text(aurora_i18n::tr!("ui-chat-gif"));
                 gif_btn = Some(b.rect);
                 gif_picker::button(&b, p, st);
+            }
+            // the local translation of what is typed (translation.rs)
+            if translation::wanted(st) {
+                let lit = st.translations.lit(st.selected, &draft);
+                let b = tool_resp(ui, p, icons, "language", lit);
+                translation::button(ui, &b, p, st, &mut draft, conv_input);
             }
             // leave exactly the send button + spacing (else the row overflows
             // and the resizable window grows every frame)
@@ -5835,7 +5867,8 @@ fn line_extras(
 /// at frame 700 (its profile opens); `AURORA_DEMO_CONV_MENU`'s right click
 /// on a conversation of the list (`conv_menu`); `AURORA_DEMO_CONV_GIVE`'s
 /// inventory carried to an IM (`workspace`); `AURORA_DEMO_GIFS=menu`'s
-/// right click on the GIF button (`gif_picker`).
+/// right click on the GIF button (`gif_picker`), `AURORA_DEMO_TRANSLATE`'s
+/// on the translate button (`translation`).
 pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let docking = docking::demo_events(ctx, frame);
     if !docking.is_empty() {
@@ -5868,6 +5901,10 @@ pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let gif_menu = gif_picker::demo_events(ctx, frame);
     if !gif_menu.is_empty() {
         return gif_menu;
+    }
+    let translate_menu = translation::demo_events(ctx, frame);
+    if !translate_menu.is_empty() {
+        return translate_menu;
     }
     if !super::bars::demo::get().click_name || !(700..=701).contains(&frame) {
         return Vec::new();
@@ -8977,6 +9014,8 @@ mod tests {
                         bubbles: (renderer == 2).then_some(true),
                         previews: None,
                         moderators: None,
+                        #[cfg(feature = "translate")]
+                        translations: None,
                     };
                     let look = view::Look {
                         header: true,

@@ -323,7 +323,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         let size = env.emoji.message_size(&visible, chat_size(ui.ctx(), TEXT_SIZE));
         // as wide as its widest card, within the bubble's share of the row
         let cards = env.previews.as_ref().map_or(0.0, |pv| pv.width(line, &text));
-        let width = text_width(ui, &visible, size, max_bubble).max(cards.min(max_bubble - 20.0));
+        let width = text_width(ui, &visible, size, max_bubble)
+            .max(cards.min(max_bubble - 20.0))
+            .max(super::translation::width(ui, env, line, &name, max_bubble - 20.0));
         let bubble = egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
             // the width of the text, on the bubble's side of the row
             ui.set_max_width(width);
@@ -371,6 +373,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                     }
                 }
                 super::previews::cards(ui, env, line, &text);
+                super::translation::under_line(ui, env, line, &name);
             });
         });
         let rect = bubble.response.rect;
@@ -584,6 +587,8 @@ mod tests {
                     bubbles: Some(true),
                     previews: None,
                     moderators: None,
+                    #[cfg(feature = "translate")]
+                    translations: None,
                 };
                 draw(ui, &mut env, &line, look, None, true);
             },

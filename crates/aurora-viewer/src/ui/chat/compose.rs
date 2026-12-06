@@ -166,6 +166,12 @@ pub(super) fn show(
                 draft = format!("{q}{draft}");
                 st.conv_focus_request = true;
             }
+            // a translation of the text that came, put in its place (the
+            // caret at its end), or dropped for a text changed meanwhile
+            super::translation::demo_type(st, &mut draft);
+            if st.translations.follow(st.selected, &mut draft) {
+                st.conv_focus_request = true;
+            }
             let mut emoji_btn = None;
             let mut gif_btn = None;
             let mut send_clicked = false;
@@ -215,6 +221,13 @@ pub(super) fn show(
                             let b = box_button(ui, p, "gif", aurora_i18n::tr!("ui-chat-gif"), st.gif_open);
                             gif_btn = Some(b.rect);
                             super::gif_picker::button(&b, p, st);
+                        }
+                        // the local translation of what is typed, once a
+                        // model is set (its tooltip says what a click does)
+                        if super::translation::wanted(st) {
+                            let lit = st.translations.lit(st.selected, &draft);
+                            let b = box_button(ui, p, "language", "", lit);
+                            super::translation::button(ui, &b, p, st, &mut draft, conv_input);
                         }
                         // narrow, only its icon. An IM has no attach button:
                         // inventory is given by dropping it on the
@@ -459,7 +472,8 @@ fn typing_job(ctx: &egui::Context, p: &Palette, text: &str, names: &[String], wi
     job
 }
 
-/// A button of the box: an icon, lit while its picker is open.
+/// A button of the box: an icon, lit while its picker is open; no tooltip
+/// for an empty `tip` (the caller gives its own).
 fn box_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, active: bool) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(BUTTON), egui::Sense::hover());
     let resp = ui.interact(rect, sidebar::control_id(&format!("box-{icon}")), egui::Sense::click());
@@ -473,7 +487,7 @@ fn box_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, active: boo
         egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(19.0)),
         if active || resp.hovered() { p.ink } else { p.muted },
     );
-    resp.on_hover_text(tip)
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
 }
 
 /// The volume of the nearby chat: its icon, its name when `named`, and a

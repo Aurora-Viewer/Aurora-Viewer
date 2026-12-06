@@ -442,6 +442,7 @@ fn roomy_row(
                 }
             }
             super::previews::cards(ui, env, line, &text);
+            super::translation::under_line(ui, env, line, super::shown_name(line, name));
         });
     });
     row.response.rect
@@ -565,6 +566,7 @@ fn compact_row(
                 }
             });
             super::previews::cards(ui, env, line, &text);
+            super::translation::under_line(ui, env, line, super::shown_name(line, name));
         });
     });
     row.response.rect
