@@ -46,6 +46,8 @@ pub mod pointing;
 pub mod pose_stand;
 #[path = "demo_poser.rs"]
 pub mod poser;
+#[path = "demo_vehicle.rs"]
+pub mod vehicle;
 
 #[path = "demo_texture_library.rs"]
 pub mod texture_library;

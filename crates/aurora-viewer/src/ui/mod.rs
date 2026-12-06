@@ -188,6 +188,7 @@ mod theme_guard;
 pub mod toolbar;
 pub mod uninstall;
 pub mod update;
+pub mod vehicle_hud;
 pub mod viewfinder;
 pub mod voice_tag;
 pub mod wearable;
