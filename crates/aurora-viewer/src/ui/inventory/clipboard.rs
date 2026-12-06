@@ -695,6 +695,7 @@ fn demo_mode() -> Option<&'static str> {
                 || mode.starts_with("aurora-explorer-enter")
                 || mode.contains("rename-focus")
                 || mode.contains("rename-window")
+                || mode.contains("multi-rename")
         })
     })
     .as_deref()
@@ -775,6 +776,50 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
     let Some(mode) = demo_mode().filter(|mode| *mode != "clipboard") else {
         return Vec::new();
     };
+    // multi-rename: three rows selected, F2, Home, a prefix typed once;
+    // left editing for the capture (frame 700)
+    if mode == "multi-rename" {
+        if frame == 640 {
+            super::super::widgets::place_floater(ctx, "inventory", egui::pos2(20.0, 56.0), egui::vec2(560.0, 750.0));
+        }
+        let click = |item: u128, pressed: bool, ctrl: bool| {
+            let pos = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("clipboard_demo_row", st.ui_id, Uuid::from_u128(item)))))?;
+            let modifiers = egui::Modifiers {
+                ctrl,
+                command: ctrl,
+                ..Default::default()
+            };
+            Some(vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ])
+        };
+        let events = match frame {
+            650 | 651 => click(8100, frame == 650, false),
+            655 | 656 => click(8102, frame == 655, true),
+            660 | 661 => click(8103, frame == 660, true),
+            662 => Some(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]),
+            670 | 680 => Some(vec![egui::Event::Key {
+                key: if frame == 670 { egui::Key::F2 } else { egui::Key::Home },
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            690 => Some(vec![egui::Event::Text("v2 ".into())]),
+            _ => None,
+        };
+        if frame == 695 {
+            log::info!("demo inventory multi-rename: editing={}", st.multi_rename.is_some());
+        }
+        return events.unwrap_or_default();
+    }
     if matches!(mode, "rename-focus" | "rename-window") {
         if frame == 640 {
             super::super::widgets::place_floater(ctx, "inventory", egui::pos2(20.0, 56.0), egui::vec2(560.0, 750.0));
