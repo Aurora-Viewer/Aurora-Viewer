@@ -2238,7 +2238,15 @@ expansion, following `LLFloater::openFloater`: avatar profiles (both layouts),
 groups, Places/standalone place details, experiences, payments, abuse reports
 and Marketplace. URI commands use the same inventory/search/map openings for
 all text sources. `ui/uri_restore_tests.rs` renders real destination windows
-to check reopening and intentional minimization between requests.
+to check reopening and intentional minimization between requests. Shared
+floater activation in `ui/widgets.rs` also requests the front for a closed
+window opened by the open or toggle helpers. Since egui keeps the relative
+order of layers raised in one pass, the latest explicit activation of an
+ordinary internal floater gets one correction in a discarded root UI pass
+before the frame is presented, within egui's pass budget. No correction is
+carried over to another displayed frame. This does not change layer orders,
+request keyboard focus, or raise a detached window through the internal
+stacking mechanism.
 
 Notification identity names carry typed avatar/group/experience/object targets in
 `world/notifications.rs`, retained by `world/notification_history.rs` across sessions.

@@ -943,6 +943,94 @@ fn a_window_asked_to_the_front_from_outside_goes_up_when_drawn() {
     assert!(floater_above(&ctx, "test front a", "test front b"));
 }
 
+/// The click's source and the explicitly requested destination can both
+/// be raised in one pass. The requested one must win even when egui
+/// remembers the opposite stacking order.
+#[test]
+fn user_activated_floater_wins_a_conflicting_raise() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let names = ["activation destination", "activation source"];
+    let mut open = [true, true];
+    let mut draw = |frames: &mut elide_tests::Frames, request: bool, source_raise: bool, reopen: bool| {
+        frames.run(Vec::new(), |ui| {
+            if ui.ctx().current_pass_index() == 0 {
+                if reopen {
+                    open[0] = false;
+                    open_floater(ui.ctx(), names[0], &mut open[0]);
+                } else if request {
+                    expand_floater(ui.ctx(), names[0]);
+                }
+            }
+            for (n, name) in names.into_iter().enumerate() {
+                Floater::new(name, "Window", egui::pos2(20.0 + 40.0 * n as f32, 20.0), Vec2::new(300.0, 200.0))
+                    .silent()
+                    .show(ui.ctx(), &p, &mut open[n], |ui| {
+                        ui.label("body");
+                    });
+            }
+            if source_raise && ui.ctx().current_pass_index() == 0 {
+                ui.ctx()
+                    .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(names[1])));
+            }
+        });
+    };
+    draw(&mut frames, false, false, false);
+    draw(&mut frames, false, true, false);
+    assert!(floater_above(&ctx, names[1], names[0]));
+    draw(&mut frames, true, true, false);
+    assert!(
+        floater_above(&ctx, names[0], names[1]),
+        "the explicit destination wins on the first displayed frame"
+    );
+    draw(&mut frames, false, true, false);
+    draw(&mut frames, false, false, false);
+    assert!(floater_above(&ctx, names[1], names[0]), "a later raise is not undone");
+    draw(&mut frames, false, true, true);
+    assert!(
+        floater_above(&ctx, names[0], names[1]),
+        "reopening also wins on its first displayed frame"
+    );
+}
+
+/// A modal or other foreground layer remains above an explicitly raised
+/// ordinary floater. A newer activation replaces an older pending retry.
+#[test]
+fn user_activated_floater_respects_newer_requests_and_foreground_order() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let names = ["activation a", "activation b", "activation foreground"];
+    let mut open = [true, true, true];
+    let mut draw = |frames: &mut elide_tests::Frames, requests: &[usize]| {
+        frames.run(Vec::new(), |ui| {
+            if ui.ctx().current_pass_index() == 0 {
+                for &n in requests {
+                    expand_floater(ui.ctx(), names[n]);
+                }
+            }
+            for (n, name) in names.into_iter().enumerate() {
+                let mut floater = window_named(name);
+                if n == 2 {
+                    floater.order = egui::Order::Foreground;
+                }
+                floater.show(ui.ctx(), &p, &mut open[n], |ui| {
+                    ui.label("body");
+                });
+            }
+        });
+    };
+    draw(&mut frames, &[]);
+    draw(&mut frames, &[]);
+    draw(&mut frames, &[1, 0]);
+    assert!(floater_above(&ctx, names[0], names[1]), "the latest request wins");
+    assert!(floater_above(&ctx, names[2], names[0]), "foreground keeps precedence");
+    draw(&mut frames, &[1]);
+    assert!(floater_above(&ctx, names[1], names[0]));
+    assert!(floater_above(&ctx, names[2], names[1]));
+}
+
 /// A window outside expanded by a button is drawn in front in its own
 /// window: the ask to the front among the viewer's layers is not kept to
 /// lift it over the others when it comes back inside.
