@@ -296,6 +296,8 @@ pub enum Action {
     OpenLutFolder,
     /// The session's photos (`ui::photo_reel`).
     Reel(crate::ui::photo_reel::ReelAction),
+    /// Chat over the full-frame view, opened or closed.
+    Chat,
 }
 
 impl SnapshotUi {
@@ -1100,6 +1102,8 @@ impl SnapshotUi {
         fov: &mut f32,
         default_fov: f32,
         photo: (u32, u32),
+        chat_open: bool,
+        chat_key: &str,
     ) -> Vec<Action> {
         let mut out = Vec::new();
         let screen = ctx.content_rect();
@@ -1182,6 +1186,16 @@ impl SnapshotUi {
                         }
                         ui.add_space(4.0);
                         strip_aperture(ui, p, &mut s.dof);
+                        ui.add_space(4.0);
+                        if widgets::icon_toggle(
+                            ui,
+                            p,
+                            "message-filled",
+                            &aurora_i18n::tr!("photo-vf-chat-tip", key = chat_key),
+                            chat_open,
+                        ) {
+                            out.push(Action::Chat);
+                        }
                         ui.add_space(4.0);
                         if widgets::icon_button(ui, p, "minimize", aurora_i18n::tr!("photo-exit-full-frame"), true) {
                             self.full_frame = false;

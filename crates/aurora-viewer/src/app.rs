@@ -3862,6 +3862,122 @@ impl App {
         matches!(self.screen, Screen::World | Screen::Loading { .. })
     }
 
+    /// The Conversations window over photo mode. Sending a line uses the
+    /// same actions as the ordinary window. Closing it, or a torn-off
+    /// nearby chat that was the last one on screen, ends the overlay.
+    fn photo_chat_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette, a: &mut UiActions) {
+        let screen = ctx.content_rect();
+        ui::layout::set_work_area(ctx, screen);
+        ui::layout::set_move_area(ctx, screen);
+        ui::chat::set_over_photo(ctx, true);
+        let mut open = true;
+        let actions = ui::chat::show(
+            ctx,
+            p,
+            &self.skin.icons,
+            &mut self.emoji,
+            &self.avatar_pics,
+            &self.ui_images,
+            &mut self.world,
+            &self.gesture_state.manager,
+            &mut self.chat_ui,
+            &mut self.contacts_ui,
+            &mut self.settings.contacts,
+            false,
+            None,
+            &mut open,
+        );
+        ui::chat::set_over_photo(ctx, false);
+        self.take_photo_chat_actions(actions, a);
+        if let Some((group, minutes)) = ui::chat::snooze::dialog(ctx, p, &self.world, &mut self.chat_ui) {
+            Self::snooze_group_chat(&mut self.world, &mut self.chat_ui, group, minutes.saturating_mul(60));
+        }
+        if !open && !self.chat_ui.detached_shown(ctx) {
+            self.close_photo_chat();
+        }
+    }
+
+    fn take_photo_chat_actions(&mut self, actions: Vec<ui::chat::ConvAction>, a: &mut UiActions) {
+        for c in actions {
+            match c {
+                ui::chat::ConvAction::ColumnCollapsed(collapsed) => {
+                    if self
+                        .chat_ui
+                        .column_collapsed_by_button(&mut self.settings.chat_column_collapsed, collapsed, self.demo)
+                    {
+                        self.settings.save();
+                    }
+                }
+                ui::chat::ConvAction::Local(out) => a.chat = Some(out),
+                ui::chat::ConvAction::Im { to, text } => a.ims.push((to, text)),
+                ui::chat::ConvAction::SendSysinfo(to) => a.sysinfo.push(to),
+                ui::chat::ConvAction::OfferTeleport(id) => a.offer_tp.push(id),
+                ui::chat::ConvAction::ToggleBlock(id) => a.ctx_action = Some(ui::context::CtxAction::ToggleBlock(id)),
+                ui::chat::ConvAction::Close(id) => self.chat_ui.close_im(&mut self.world, id),
+                ui::chat::ConvAction::CloseAll => self.chat_ui.request_close_all(&mut self.world, self.settings.confirm_close_all_ims),
+                ui::chat::ConvAction::Call(id) => a.ctx_action = Some(ui::context::CtxAction::Call(id)),
+                ui::chat::ConvAction::HangUp => self.world.end_call(),
+                ui::chat::ConvAction::ToggleMic => {
+                    if self.speak_denied().is_none() {
+                        self.mic_on = !self.mic_on;
+                    }
+                }
+                ui::chat::ConvAction::AnswerCall { session, answer } => self.world.answer_call_invite(session, answer),
+                ui::chat::ConvAction::PickPeople(conversation) => self.call_invite_ui.pick_for(conversation),
+                ui::chat::ConvAction::AddPeople(conversation, ids) => self.call_invite_ui.add(&mut self.world, conversation, ids),
+                ui::chat::ConvAction::SetVolume(id, v) => {
+                    self.world.calls.set_volume(id, v);
+                    self.volumes_save_at = Some(Instant::now() + std::time::Duration::from_millis(500));
+                }
+                ui::chat::ConvAction::Snooze(id) => {
+                    Self::ask_or_snooze(&self.settings, self.demo, &mut self.world, &mut self.chat_ui, id);
+                }
+                ui::chat::ConvAction::BlockGroupChat(id) => {
+                    self.world.conversation_closed(&id);
+                    self.world.set_group_chat_blocked(id, true);
+                    self.chat_ui.forget(id);
+                    self.chat_ui.selected = None;
+                }
+                ui::chat::ConvAction::OpenPeople(tab) => {
+                    ui::widgets::open_floater(&self.egui_ctx, ui::people::WINDOW, &mut self.panels.people);
+                    self.panels.people_tab = tab;
+                }
+                ui::chat::ConvAction::Profile(id) => self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id),
+                // The contacts tab is not drawn over the photo.
+                ui::chat::ConvAction::Contacts(_) | ui::chat::ConvAction::People(_) => {}
+                ui::chat::ConvAction::OpenIm(id) => self.world.start_text_conference(vec![id]),
+                ui::chat::ConvAction::StartGroupChat(group) => self.world.start_group_chat(group, true),
+                ui::chat::ConvAction::Typing { to, typing } => a.typing.push(NetCommand::SendImDialog {
+                    to,
+                    dialog: if typing {
+                        crate::world::IM_TYPING_START
+                    } else {
+                        crate::world::IM_TYPING_STOP
+                    },
+                    id: uuid::Uuid::from_u128(self.world.agent_id.as_u128() ^ to.as_u128()),
+                    message: "typing".to_owned(),
+                    bucket: Vec::new(),
+                }),
+                ui::chat::ConvAction::GiveItems { to, items } => {
+                    self.log_inventory_give_drop(&items);
+                    self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(items, vec![to]));
+                    self.inventory_ui.share_in_session = Some(to);
+                }
+                ui::chat::ConvAction::OpenInventory => {
+                    ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+                    self.egui_ctx
+                        .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));
+                }
+                ui::chat::ConvAction::SetOutputDevice(device) => {
+                    self.settings.audio.output_device = device;
+                    self.settings.save();
+                }
+                ui::chat::ConvAction::ListOutputDevices => self.device_lister.request(),
+                ui::chat::ConvAction::PopOut(_) | ui::chat::ConvAction::DockBack(_) | ui::chat::ConvAction::PopOutAt(..) => {}
+            }
+        }
+    }
+
     /// The interface's windows are drawn at this frame of the world
     /// (`draw_ui`): not where it shows the world alone, with "UI off", the
     /// Director's playback or the full-frame photo view.
@@ -6269,7 +6385,15 @@ impl App {
             Action::FocusSelection => self.look_at_selection(false),
             Action::ZoomSelection => self.look_at_selection(true),
             Action::LookAtLastChatter => self.look_at_last_chatter(),
-            Action::Chat => self.start_chat(),
+            Action::Chat => {
+                // Full-frame photo view: Enter opens chat there (the viewfinder
+                // keeps Enter for the shutter, unless the field is focused).
+                if self.photo_full_frame() {
+                    self.open_photo_chat();
+                } else {
+                    self.start_chat();
+                }
+            }
             Action::ToggleMic => self.toggle_mic(),
             // the shortcuts of the windows, like their toolbar buttons: a
             // minimized window expands (LLFloaterReg::toggleInstance)
@@ -20256,12 +20380,16 @@ impl App {
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
+                self.settle_photo_chat();
                 if self.photo_full_frame() {
                     if self.context_menu.take().is_some() || self.build.menu_selection {
                         self.build.release_menu_selection(&self.world);
                         self.flush_build();
                     }
                     self.photo_ui(&ctx, &p, projector, renderer);
+                    if !self.photo_full_frame() {
+                        self.close_photo_chat();
+                    }
                     // the poser stays over it (#1389): pose, then shoot
                     if self.ik_editor.open && self.ik_editor.posing() {
                         // no bars here: its room is the whole window, as
@@ -20293,6 +20421,13 @@ impl App {
                         ui::layout::set_move_area(&ctx, screen);
                         let reset = self.personal_lighting(&ctx, &p, true);
                         self.env_actions(reset);
+                    }
+                    // Chat over the photo, above the viewfinder. A capture that
+                    // includes the interface leaves it out (`photo_chat_drawn`).
+                    if self.photo_full_frame()
+                        && viewfinder::photo_chat_drawn(self.snapshots.photo_chat, self.snapshots.capturing.is_some_and(|c| c.interface))
+                    {
+                        self.photo_chat_ui(&ctx, &p, &mut a);
                     }
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
@@ -27873,8 +28008,21 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
+                    // Chat over photo mode (`viewfinder::photo_chat_key`): B,
+                    // when it is free, and the Nearby Chat / Conversations
+                    // shortcuts open and close it. A focused field keeps
+                    // Enter (send) and the viewfinder's letters.
+                    let chat_key = behind.is_none().then(|| self.photo_chat_decision(code, &ke.logical_key, mods));
+                    if chat_key == Some(viewfinder::PhotoChatKey::Toggle) && pressed {
+                        if !ke.repeat {
+                            self.toggle_photo_chat();
+                        }
+                        self.down.remove(&Input::key(code));
+                        return;
+                    }
                     // the photo viewfinder's keys (the shutter, its menu…)
                     if behind.is_none()
+                        && chat_key != Some(viewfinder::PhotoChatKey::Yield)
                         && !self.egui_ctx.egui_wants_keyboard_input()
                         && self.viewfinder_key(code, &ke.logical_key, pressed, ke.repeat)
                     {
