@@ -255,6 +255,8 @@ pub struct DeepProfile {
     probes: ProbeTotals,
     /// The last complete probe sample shown by the monitor.
     last_second: Option<ProbeTotals>,
+    /// A shared profiling interval is visible only if it starts after the monitor opened.
+    monitor_opened: Option<Instant>,
     mesh_cache_base: [u64; 2],
 }
 
@@ -282,6 +284,7 @@ impl DeepProfile {
             second: None,
             probes: ProbeTotals::default(),
             last_second: None,
+            monitor_opened: None,
             mesh_cache_base,
         }
     }
@@ -293,7 +296,10 @@ impl DeepProfile {
             return;
         }
         self.live = live;
-        if !self.enabled {
+        if self.enabled {
+            self.monitor_opened = live.then(Instant::now);
+            self.last_second = None;
+        } else {
             self.reset_probe_window(live, || {
                 ProbeTotals::take(0.0);
             });
@@ -329,7 +335,9 @@ impl DeepProfile {
             if self.enabled {
                 self.probes.merge(&taken);
             }
-            self.last_second = Some(taken);
+            if self.monitor_opened.is_none_or(|opened| second >= opened) {
+                self.last_second = Some(taken);
+            }
         }
     }
 
@@ -557,6 +565,7 @@ mod tests {
             second: None,
             probes: ProbeTotals::default(),
             last_second: None,
+            monitor_opened: None,
             mesh_cache_base: [0; 2],
         };
         for (decoding, rebuilt) in [(10, 0), (30, 2)] {
@@ -668,6 +677,39 @@ mod tests {
             ..ProbeTotals::default()
         });
         assert_eq!(p.last_second().unwrap().secs, 1.0);
+    }
+
+    #[test]
+    fn reopening_while_profiling_rejects_intervals_started_before_opening() {
+        let mut p = DeepProfile::new(false);
+        p.enabled = true;
+        p.set_live(true);
+        let first_open = p.monitor_opened.unwrap() - SECOND * 2;
+        p.monitor_opened = Some(first_open);
+        p.second = Some(first_open);
+        let sample = |bytes| {
+            move |secs| {
+                let mut totals = ProbeTotals {
+                    secs,
+                    ..ProbeTotals::default()
+                };
+                totals.http.kinds[0].bytes = bytes;
+                totals
+            }
+        };
+        p.sample_at(first_open + SECOND, sample(80));
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 80);
+
+        p.set_live(false);
+        p.set_live(true);
+        let reopened = p.monitor_opened.unwrap();
+        assert!(p.last_second().is_none());
+
+        p.sample_at(reopened + Duration::from_millis(500), sample(150));
+        assert!(p.last_second().is_none());
+        p.sample_at(reopened + Duration::from_millis(1500), sample(20));
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 20);
+        assert_eq!(p.probes.http.kinds[0].bytes, 250);
     }
 
     #[test]
