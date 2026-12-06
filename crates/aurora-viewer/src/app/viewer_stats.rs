@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h, llcommon/llsys.cpp,
+//   llcommon/llsys.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The viewer's part of Linden Lab's viewer statistics (aurora_net's
 //! viewer_stats.rs): the frame times, the foreground time, the distance
 //! travelled and the machine, handed to the network side about once a
@@ -125,7 +137,7 @@ impl App {
     pub(super) fn note_viewer_stats(&mut self, paced: Duration, gpu: &aurora_render::GpuInfo) {
         let now = Instant::now();
         let position = self.in_world().then(|| self.world.agent_global()).flatten();
-        let focused = self.focused;
+        let focused = self.in_front();
         let t = &mut self.viewer_stats;
         t.render_start.get_or_insert(now);
         t.frames += 1;
@@ -175,7 +187,7 @@ impl App {
         let inventory = &self.world.inventory;
         ViewerSide {
             version: format!("{} {}", aurora_net::login::CHANNEL, aurora_version::login_version()),
-            language: aurora_i18n::language().to_owned(),
+            language: aurora_i18n::grid_language().to_owned(),
             run_time: now.duration_since(t.started).as_secs_f64(),
             foreground_time: t.foreground_time,
             foreground_frames: t.foreground_frames,

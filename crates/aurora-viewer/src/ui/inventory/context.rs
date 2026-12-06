@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LL{Folder,Item,Animation,Object,Wearable}Bridge::buildContextMenu and
 //! menu_inventory.xml (Firestorm indra/newview, originally LGPL 2.1).
 
@@ -55,7 +68,12 @@ pub(super) fn double_click(
     }
     let original = rules::original(inv, id);
     match original.and_then(|original| inv.items.get(&original)) {
-        Some(it) if matches!(it.asset_type, 5 | 6 | 13) => match wear_toggle(it, facts.worn.contains(&it.id), prefs) {
+        Some(it) if matches!(it.asset_type, 5 | 6 | 13) => match wear_toggle(
+            it,
+            facts.worn.contains(&it.id),
+            prefs,
+            crate::world::appearance::wear_entry(inv, id, it.id),
+        ) {
             Some(Wear::WearItem { item, replace, .. }) if rules::library(inv, item) => {
                 actions.push(InvAction::WearCopy { item, replace });
             }
@@ -78,7 +96,7 @@ pub(super) fn double_click(
 /// not worn is put on, added or replacing as the double-click preferences
 /// say (FSDoubleClickAddInventoryObjects / FSDoubleClickAddInventoryClothing);
 /// physics and body parts always replace.
-pub(super) fn wear_toggle(it: &aurora_net::inventory::InvItem, worn: bool, prefs: &InventoryPreferences) -> Option<Wear> {
+pub(super) fn wear_toggle(it: &aurora_net::inventory::InvItem, worn: bool, prefs: &InventoryPreferences, entry: Uuid) -> Option<Wear> {
     if worn {
         return (it.asset_type != 13).then_some(Wear::Remove(it.id));
     }
@@ -88,7 +106,7 @@ pub(super) fn wear_toggle(it: &aurora_net::inventory::InvItem, worn: bool, prefs
         _ => true,
     };
     Some(Wear::WearItem {
-        item: it.id,
+        item: entry,
         replace,
         point: 0,
     })
@@ -100,11 +118,14 @@ pub(super) fn wear_toggle(it: &aurora_net::inventory::InvItem, worn: bool, prefs
 /// llinventoryfunctions.cpp): nothing wearable is opened, so worn, from the
 /// listings, active or not. The Legacy Viewer checks it on "open" only, and
 /// a double-click there still wears the item: here neither does.
-fn listing_wear(inv: &Inventory, id: Uuid, st: &mut InventoryUi) -> bool {
+pub(super) fn listing_wear(inv: &Inventory, id: Uuid, st: &mut InventoryUi) -> bool {
     let wearable = rules::original(inv, id)
         .and_then(|original| inv.items.get(&original))
-        .is_some_and(|it| matches!(it.asset_type, 5 | 6 | 13));
-    if wearable && crate::world::marketplace::root(inv).is_some_and(|root| rules::under(inv, id, root)) {
+        .filter(|it| matches!(it.asset_type, 5 | 6 | 13));
+    if let Some(item) = wearable
+        && let Some(root) = crate::world::marketplace::root(inv)
+        && (rules::under(inv, id, root) || (item.id != id && rules::under(inv, item.id, root)))
+    {
         st.message = aurora_i18n::tr!("marketplace-alert-cannot-wear").into();
         return true;
     }
@@ -123,7 +144,7 @@ pub(super) fn open(inv: &Inventory, id: Uuid, st: &mut InventoryUi, actions: &mu
     }
     // Resource windows are independent of document editors and their drafts.
     if let Some(item) = crate::ui::texture_library::catalogue::resource(inv, id) {
-        actions.push(InvAction::Preview(item.id));
+        actions.push(InvAction::Preview(item.id, Some(clipboard::focus_id(st))));
         return;
     }
     let Some(original) = rules::original(inv, id) else {
@@ -142,25 +163,57 @@ pub(super) fn open(inv: &Inventory, id: Uuid, st: &mut InventoryUi, actions: &mu
     } else if it.asset_type == 3 && !it.asset_id.is_nil() {
         actions.push(InvAction::TeleportLandmark(it.asset_id));
     } else if it.asset_type == 10 {
-        actions.push(InvAction::Preview(original));
+        actions.push(InvAction::Preview(original, Some(clipboard::focus_id(st))));
     } else if it.asset_type == 56 && crate::world::env_select::SettingsKind::from_flags(it.flags).is_some() {
         // LLSettingsBridgeAction: a sky, water or day cycle opens its editor
         actions.push(InvAction::EditEnvironment(original));
     } else {
-        actions.push(InvAction::Preview(original));
+        actions.push(InvAction::Preview(original, Some(clipboard::focus_id(st))));
     }
 }
+/// Remember the exact folder requested by the toolbar or shortcut. The
+/// Marketplace guard can defer or cancel the edit before submission.
+pub(super) fn new_folder(st: &mut InventoryUi, actions: &mut Vec<InvAction>, parent: Uuid, in_all: bool) {
+    let plan = rules::create_folder(parent, crate::text_validation::default_name("common-new-folder"));
+    if let Ok(change) = &plan
+        && let [aurora_net::inventory::operations::Operation::Folder { id, .. }] = change.operations.as_slice()
+        && in_all
+    {
+        st.new_folder_in_all = Some(*id);
+    }
+    submit_named(st, actions, plan);
+}
+
+/// A change whose first operation creates a folder the user names next
+/// (New Folder, Create folder from selection, New Outfit): once it exists,
+/// its name opens for editing (`InventoryUi::finish_created`). Firestorm
+/// asks for the name of a folder made from the selection in a dialog
+/// before creating it (move_items_to_new_subfolder); Aurora names it in
+/// place, as a New Folder.
+pub(super) fn submit_named(st: &mut InventoryUi, actions: &mut Vec<InvAction>, plan: Result<Mutation, String>) {
+    if let Ok(change) = &plan
+        && let Some(aurora_net::inventory::operations::Operation::Folder { id, .. }) = change.operations.first()
+    {
+        st.new_folders.insert(*id);
+    }
+    submit(st, actions, plan);
+}
+
+/// The "+" menu: what it creates goes in `id`. `in_all`: its new folder is
+/// shown on the All tab, search cleared (`InventoryUi::show_created`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn new_menu(
     ui: &mut egui::Ui,
     p: &Palette,
     id: Uuid,
     enabled: bool,
+    in_all: bool,
     st: &mut InventoryUi,
     prefs: &mut InventoryPreferences,
     actions: &mut Vec<InvAction>,
 ) {
     if menu::item_if(ui, p, "folder-filled", aurora_i18n::tr!("common-new-folder"), enabled) {
-        submit(st, actions, rules::create_folder(id, aurora_i18n::tr!("common-new-folder")));
+        new_folder(st, actions, id, in_all);
     }
     for (kind, icon, name) in [
         (NewItem::Script, "code", aurora_i18n::tr!("common-new-script")),
@@ -325,7 +378,40 @@ pub(super) fn show(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    let mut catalog = super::context_catalog::build(inv, id, st, prefs, facts);
+    let catalog = super::context_catalog::build(inv, id, st, prefs, facts);
+    show_catalog(ui, p, inv, id, catalog, st, prefs, facts, actions);
+}
+
+/// The menu of the explorer's empty space, for the folder it shows
+/// (`context_catalog::build_background`), arranged with the same
+/// customizable layout as the others.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_background(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inv: &Inventory,
+    folder: Uuid,
+    st: &mut InventoryUi,
+    prefs: &mut InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+) {
+    let catalog = super::context_catalog::build_background(inv, folder, st, prefs, facts);
+    show_catalog(ui, p, inv, folder, catalog, st, prefs, facts, actions);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_catalog(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inv: &Inventory,
+    id: Uuid,
+    mut catalog: super::context_catalog::Catalog,
+    st: &mut InventoryUi,
+    prefs: &mut InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+) {
     let scope = super::context_catalog::scope(inv, id);
     prefs.context_menus.unify();
     st.menu_editor
@@ -407,7 +493,7 @@ mod tests {
             }]);
             let mut actions = Vec::new();
             open(&inv, id, &mut st, &mut actions);
-            assert!(matches!(actions.as_slice(), [InvAction::Preview(item)] if *item == id));
+            assert!(matches!(actions.as_slice(), [InvAction::Preview(item, _)] if *item == id));
             assert_eq!(st.preview, Some(document));
             assert!(st.preview_dirty);
             assert_eq!(st.preview_text, Some(Ok("unsaved draft".into())));
@@ -479,9 +565,14 @@ mod tests {
     #[test]
     fn asset_uuid_copy_follows_legacy_types_permissions_and_available_assets() {
         let full_perm = rules::COPY | rules::MODIFY | rules::TRANSFER;
+        let mine = Inventory {
+            owner: Uuid::from_u128(3),
+            ..Default::default()
+        };
         let mut item = aurora_net::inventory::InvItem {
             id: Uuid::from_u128(1),
             asset_id: Uuid::from_u128(2),
+            owner: mine.owner,
             owner_mask: full_perm,
             ..Default::default()
         };
@@ -489,7 +580,7 @@ mod tests {
             item.asset_type = kind;
             let allowed = [0, 1, 3, 5, 7, 13, 20, 21, 56, 57, 58, 59].contains(&kind);
             assert_eq!(
-                copyable_asset_uuid(&Inventory::default(), &item, false),
+                copyable_asset_uuid(&mine, &item, false),
                 allowed.then_some(item.asset_id),
                 "asset type {kind}"
             );
@@ -497,20 +588,12 @@ mod tests {
         item.asset_type = 0;
         for missing in [rules::COPY, rules::MODIFY, rules::TRANSFER] {
             item.owner_mask = full_perm & !missing;
-            assert_eq!(
-                copyable_asset_uuid(&Inventory::default(), &item, false),
-                None,
-                "missing permission {missing:x}"
-            );
-            assert_eq!(
-                copyable_asset_uuid(&Inventory::default(), &item, true),
-                Some(item.asset_id),
-                "a god copies it"
-            );
+            assert_eq!(copyable_asset_uuid(&mine, &item, false), None, "missing permission {missing:x}");
+            assert_eq!(copyable_asset_uuid(&mine, &item, true), Some(item.asset_id), "a god copies it");
         }
         item.owner_mask = full_perm;
         item.asset_id = Uuid::nil();
-        assert_eq!(copyable_asset_uuid(&Inventory::default(), &item, false), None);
+        assert_eq!(copyable_asset_uuid(&mine, &item, false), None);
     }
 
     #[test]

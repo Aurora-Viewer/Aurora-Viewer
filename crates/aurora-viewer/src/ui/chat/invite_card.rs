@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/llimprocessing.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The card of a teleport offer or request in the conversation with its
 //! sender, Firestorm's notification panel in an IM (LLIMToastNotifyPanel,
 //! fschathistory.cpp): what it is, where it leads, the sender's message and
@@ -16,6 +31,7 @@ use crate::ui::context::{CtxAction, request};
 use crate::ui::fonts::chat_size;
 use crate::ui::widgets;
 use crate::world::ChatLine;
+use crate::world::names::NameScope;
 use crate::world::teleport_invites::{Answer, Invite, InviteKind, Place, Rating, rating_note};
 use egui::{RichText, Vec2};
 
@@ -39,7 +55,15 @@ struct Texts {
 }
 
 fn texts(env: &LineEnv, line: &ChatLine, v: &Invite) -> Texts {
-    let name = env.world.person_name(&v.from).unwrap_or_else(|| line.from.clone());
+    // a teleport offer or request names its sender whatever `@shownames`
+    // says (process_improved_im tests nothing for IM_LURE_USER and
+    // IM_TELEPORT_REQUEST, llimprocessing.cpp)
+    let name = env
+        .world
+        .person_name_in(NameScope::Roster, &v.from)
+        .unwrap_or_else(|| line.from.clone());
+    // without the username Preferences › Chat hides
+    let name = env.world.chat_name(&v.from, &name).into_owned();
     match &v.kind {
         InviteKind::Offer { place, .. } => {
             let hidden = env.world.rlva.has("showloc");
@@ -161,6 +185,7 @@ pub(super) fn draw_card(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, i
                 p,
                 env.emoji,
                 world,
+                NameScope::Roster.into(),
                 env.want_names,
                 place,
                 chat_size(ui.ctx(), 12.0),
@@ -176,6 +201,7 @@ pub(super) fn draw_card(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, i
                 p,
                 env.emoji,
                 world,
+                NameScope::Roster.into(),
                 env.want_names,
                 &t.message,
                 chat_size(ui.ctx(), 12.5),
@@ -297,6 +323,7 @@ pub(super) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, i
             p,
             env.emoji,
             world,
+            NameScope::Roster.into(),
             env.want_names,
             &text,
             chat_size(ui.ctx(), 12.5),
@@ -326,6 +353,7 @@ pub(super) fn notice(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine) {
         env.p,
         env.emoji,
         world,
+        NameScope::Roster.into(),
         env.want_names,
         &line.text,
         chat_size(ui.ctx(), 12.5),

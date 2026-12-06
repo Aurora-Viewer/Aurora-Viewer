@@ -1,5 +1,23 @@
-//! People â€º Friends in Aurora's look (the People mock-up v2): the friend
-//! list of Conversations â€º Contacts (FSFloaterContacts, fsfloatercontacts.cpp,
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llavatarlistitem.cpp, newview/llavatarlistitem.h,
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! People › Friends in Aurora's look (the People mock-up v2): the friend
+//! list of Conversations › Contacts (FSFloaterContacts, fsfloatercontacts.cpp,
 //! panel_fs_contacts_friends.xml) as rich rows, online and offline apart.
 //! Each row carries the three rights we grant, clickable as the list's
 //! boxes are (applyRightsToFriends: the map goes with the online status,
@@ -101,14 +119,7 @@ fn lines(c: &Ctx, filter: &str, set: Option<&str>) -> Vec<Line> {
     let world = c.world;
     let names = &world.social.avatar_names;
     let o = names.options;
-    // where the friends around us are (the radar's sightings)
-    // never of a friend RLVa hides around us: the list names them, and their
-    // region would tell which friend the stranger next to us is
-    let regions: HashMap<Uuid, String> = crate::world::radar::sightings(world)
-        .into_iter()
-        .filter(|s| world.rlva_shows_name(NameScope::World, s.id))
-        .filter_map(|s| Some((s.id, world.regions.get(&s.region)?.name.clone())))
-        .collect();
+    let regions = regions_around(world);
     let mut out: Vec<Line> = world
         .social
         .friends
@@ -132,7 +143,7 @@ fn lines(c: &Ctx, filter: &str, set: Option<&str>) -> Vec<Line> {
                 aurora_i18n::tr!("common-offline")
             };
             let status = match (f.online, regions.get(&f.id)) {
-                (true, Some(region)) if status.pill() => format!("{state} Â· {region}"),
+                (true, Some(region)) if status.pill() => format!("{state} · {region}"),
                 (true, Some(region)) => region.clone(),
                 _ => state.to_owned(),
             };
@@ -175,6 +186,34 @@ fn lines(c: &Ctx, filter: &str, set: Option<&str>) -> Vec<Line> {
     let order: HashMap<Uuid, usize> = friends.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
     out.sort_by_key(|l| order.get(&l.friend.id).copied().unwrap_or(usize::MAX));
     out
+}
+
+/// Where the friends around us are (the radar's sightings), for the second
+/// line of their row. A friend RLVa's `@shownames` hides around us has it
+/// like any other: the Legacy Viewer's friends list has no `@shownames` test
+/// (FSFloaterContacts, indra/newview/fsfloatercontacts.cpp), and its menu
+/// tells who stands around. Under `@showloc` the region is the hidden one's
+/// label, as every region name shown (RlvActions::canShowLocation).
+/// Under `@shownearby` the line says nothing: who stands around is what
+/// RlvActions::canShowNearbyAgents (indra/newview/rlvactions.cpp) hides from
+/// the nearby list and the radar, the closest Legacy rule for this line.
+fn regions_around(world: &crate::world::World) -> HashMap<Uuid, String> {
+    if world.rlva.has("shownearby") {
+        return HashMap::new();
+    }
+    let hidden = world.rlva.has("showloc");
+    crate::world::radar::sightings(world)
+        .into_iter()
+        .filter_map(|s| {
+            let region = world.regions.get(&s.region)?;
+            let name = if hidden {
+                aurora_i18n::tr!("rlva-hidden-region").to_owned()
+            } else {
+                region.name.clone()
+            };
+            Some((s.id, name))
+        })
+        .collect()
 }
 
 /// The list side: toolbar, pills, then the friends.
@@ -259,17 +298,31 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut People
         });
 }
 
-/// Search and "Add" (the friendship offer to a resident chosen in the picker).
+/// Search and "Add" (the friendship offer to a resident chosen in the picker),
+/// and in Conversations › Contacts the button that expands the sheet at the
+/// end while the sheet is collapsed or has no room (its head has the one
+/// that collapses it, `sheet::toggle_ui`).
 fn toolbar(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
     let line = Vec2::new(ui.available_width(), rows::TOOLBAR_H);
+    let toggle = c.embedded_contacts && !c.contact_sheet_on_click;
+    let toggle_w = if toggle { rows::TOOLBAR_H + 6.0 } else { 0.0 };
     let add_label = aurora_i18n::tr!("common-add");
-    let add_label = if line.x < widgets::action_button_fit(ui, "user-plus", add_label) + 6.0 + 100.0 {
+    let add_label = if line.x - toggle_w < widgets::action_button_fit(ui, "user-plus", add_label) + 6.0 + 100.0 {
         ""
     } else {
         add_label
     };
     ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        // the toggle's place is kept first and the button drawn last, so that
+        // its coming and going does not shift the automatic ids of the search
+        // field (which would drop its focus when the pane is resized)
+        let slot = toggle.then(|| {
+            let right = ui.max_rect().right();
+            let top = ui.max_rect().center().y - rows::TOOLBAR_H / 2.0;
+            ui.add_space(toggle_w);
+            Rect::from_min_size(Pos2::new(right - rows::TOOLBAR_H, top), Vec2::splat(rows::TOOLBAR_H))
+        });
         let add = widgets::action_button(
             ui,
             c.p,
@@ -284,7 +337,48 @@ fn toolbar(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
         }
         let w = ui.available_width();
         widgets::clearable_search_box(ui, c.p, &mut st.filter, aurora_i18n::tr!("people-friends-filter"), w);
+        if let Some(slot) = slot {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| sheet_toggle(ui, c, false));
+        }
     });
+}
+
+/// The button that collapses and expands the sheet of Conversations ›
+/// Contacts, a friend's or a group's (`groups`), kept with the friends'
+/// options (`FriendsSettings::sheet_collapsed`, one choice for both pills):
+/// in the sheet's head while it is shown, at the end of the list's toolbar
+/// otherwise. An Aurora addition, the right-hand twin of the conversation
+/// list's button (`chat::sidebar::column_toggle`): the Legacy Viewer's
+/// contact list has no sheet. Greyed out in a pane too narrow for the list
+/// and the sheet.
+pub(super) fn sheet_toggle(ui: &mut egui::Ui, c: &mut Ctx, groups: bool) {
+    let collapsed = c.friends.sheet_collapsed;
+    let room = c.contact_sheet_room;
+    let (icon, tip) = match (room, collapsed, groups) {
+        (false, _, false) => (
+            "layout-sidebar-right-expand-filled",
+            aurora_i18n::tr!("people-contact-sheet-no-room"),
+        ),
+        (false, _, true) => ("layout-sidebar-right-expand-filled", aurora_i18n::tr!("people-group-sheet-no-room")),
+        (true, true, false) => (
+            "layout-sidebar-right-expand-filled",
+            aurora_i18n::tr!("people-contact-sheet-expand"),
+        ),
+        (true, true, true) => ("layout-sidebar-right-expand-filled", aurora_i18n::tr!("people-group-sheet-expand")),
+        (true, false, false) => (
+            "layout-sidebar-right-collapse-filled",
+            aurora_i18n::tr!("people-contact-sheet-collapse"),
+        ),
+        (true, false, true) => (
+            "layout-sidebar-right-collapse-filled",
+            aurora_i18n::tr!("people-group-sheet-collapse"),
+        ),
+    };
+    let resp = widgets::action_button_if(ui, c.p, icon, "", widgets::ActionKind::Flat, Vec2::splat(rows::TOOLBAR_H), room);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, room, tip));
+    if resp.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+        c.friends.sheet_collapsed = !collapsed;
+    }
 }
 
 /// "Sort" and its three pills, then "Set" and the contact sets that fit
@@ -437,7 +531,7 @@ fn row(
     );
     navigation.row(ui, &resp, rect, f.id);
     if !ui.is_rect_visible(rect) {
-        rows::person_menu(&resp, p, c.world, &st.sel, f.id);
+        rows::person_menu(&resp, p, c.world, NameScope::Roster, &st.sel, f.id);
         return;
     }
     if !data.pics.contains_key(&f.id) {
@@ -505,17 +599,31 @@ fn row(
     let click_sheet =
         c.contact_sheet_on_click && !clicked_right && resp.clicked() && ui.input(|i| !i.modifiers.command && !i.modifiers.shift);
     if action.sheet || click_sheet {
-        super::nearby::open_sheet(st, f.id);
-        if c.embedded_contacts {
-            st.sheet_grow = false;
-        }
+        show_sheet(c, st, f.id);
     }
     if action.activate {
         c.actions.push(super::PeopleAction::OpenIm(f.id));
     }
-    rows::person_menu(&resp, p, c.world, &st.sel, f.id);
+    rows::person_menu(&resp, p, c.world, NameScope::Roster, &st.sel, f.id);
     let on_names = resp.hover_pos().is_some_and(|at| at.x >= left && at.x <= end.names_right);
-    rows::contact_tip(resp, (on_names && (cut || line.full != line.name)).then_some(line.full.as_str()));
+    rows::contact_tip(
+        resp,
+        (on_names && (cut || line.full != line.name)).then_some(line.full.as_str()),
+        || None,
+    );
+}
+
+/// Show `id`'s contact sheet. In Conversations › Contacts, a sheet the
+/// button collapsed is expanded again when there is room, rather than opened
+/// beside the list without its collapse button.
+fn show_sheet(c: &mut Ctx, st: &mut PeopleUi, id: Uuid) {
+    if c.embedded_contacts && c.contact_sheet_room && c.friends.sheet_collapsed {
+        c.friends.sheet_collapsed = false;
+    }
+    super::nearby::open_sheet(st, id);
+    if c.embedded_contacts {
+        st.sheet_grow = false;
+    }
 }
 
 /// The buttons `quick_actions` gives this friend, known before the row is hot
@@ -554,10 +662,7 @@ fn hover_actions(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, f: &Friend, 
             "info-circle-filled" if resp.clicked() => {
                 st.sel = vec![f.id];
                 st.anchor = Some(f.id);
-                super::nearby::open_sheet(st, f.id);
-                if c.embedded_contacts {
-                    st.sheet_grow = false;
-                }
+                show_sheet(c, st, f.id);
             }
             "dots-filled" => {
                 let (p, world) = (c.p, c.world);
@@ -631,6 +736,46 @@ fn received(ui: &mut egui::Ui, p: &crate::theme::Palette, f: &Friend, slot: Rect
 mod tests {
     use super::*;
 
+    /// The Legacy Viewer's friends list has no `@shownames` test: a friend
+    /// the restriction hides around us keeps the second line of their row.
+    /// `@showloc` hides the region's name there as everywhere.
+    #[test]
+    fn a_friend_around_keeps_their_region_under_shownames_and_loses_its_name_under_showloc() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let near = world
+            .objects
+            .avatars()
+            .find(|(_, o)| o.full_id != world.agent_id)
+            .map(|(_, o)| o.full_id)
+            .unwrap();
+        let region = world.region_name();
+        assert!(!region.is_empty());
+        assert_eq!(regions_around(&world).get(&near), Some(&region));
+        world.rlva.configure(true);
+        let restrict = |world: &mut crate::world::World, command: &str| {
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Friends fixture".into(),
+                source_id: Uuid::from_u128(4),
+                owner_id: world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: command.into(),
+            }));
+            world.refresh_rlva_privacy();
+        };
+        restrict(&mut world, "@shownames=n");
+        assert!(!world.rlva_shows_name(NameScope::World, near));
+        assert_eq!(regions_around(&world).get(&near), Some(&region));
+        restrict(&mut world, "@showloc=n");
+        let shown = regions_around(&world).get(&near).cloned().unwrap();
+        assert_ne!(shown, region);
+    }
+
     /// A click on a friend takes the keyboard, then the first letters of
     /// another name jump to that friend (LLScrollListCtrl::handleUnicodeCharHere).
     #[test]
@@ -687,6 +832,7 @@ mod tests {
                 actions: &mut actions,
                 embedded_contacts: false,
                 contact_sheet_on_click: false,
+                contact_sheet_room: false,
             };
             list(&mut child, &mut c, &data, st, false);
         };
@@ -802,6 +948,7 @@ mod tests {
                                     actions: &mut actions,
                                     embedded_contacts: embedded,
                                     contact_sheet_on_click: embedded,
+                                    contact_sheet_room: embedded,
                                 };
                                 list(&mut child, &mut c, &data, &mut st, true);
                             });
@@ -892,6 +1039,319 @@ mod tests {
         }
     }
 
+    /// Conversations › Contacts: the button in the sheet's head collapses
+    /// the sheet, so the list takes the whole pane, and the one that takes its
+    /// place at the end of the toolbar expands it again on the friend held;
+    /// the setting keeps the choice. In a pane too narrow for both it does
+    /// nothing.
+    #[test]
+    fn the_toolbar_button_collapses_and_expands_the_contact_sheet() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for index in 0..3 {
+            let id = Uuid::from_u128(0xF100 + index);
+            world.social.friends.push(Friend {
+                id,
+                online: true,
+                rights_given: 3,
+                rights_has: 7,
+            });
+            world.social.names.insert(id, format!("Friend {index}"));
+        }
+        let radar = crate::world::radar::Radar::default();
+        let mut radar_settings = super::super::RadarSettings::default();
+        let (voice, pics) = (HashMap::new(), HashMap::new());
+        let data = super::super::RadarData {
+            radar: &radar,
+            settings: &mut radar_settings,
+            voice: &voice,
+            draw_distance: 64.0,
+            second_life: true,
+            now: 0.0,
+            pics: &pics,
+        };
+        let mut contacts = crate::ui::contacts::ContactsUi::default();
+        let mut settings = super::super::FriendsSettings::default();
+        let mut st = PeopleUi::default();
+        let ctx = frames.ctx.clone();
+        // the widgets drawn in the pane, after `events`
+        let mut frame = |width: f32, events: Vec<egui::Event>, settings: &mut super::super::FriendsSettings, st: &mut PeopleUi| {
+            let bounds = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(width, 500.0));
+            let mut layer = None;
+            frames.shapes(events, |ui| {
+                let mut child = super::super::nearby::list_ui(ui, bounds, "friends-pane-test", true);
+                layer = Some(child.layer_id());
+                let pane = super::super::FriendsPane {
+                    st: &mut *st,
+                    data: &data,
+                    settings: &mut *settings,
+                    images: &pics,
+                };
+                super::super::friends_pane(&mut child, &p, &world, pane, &mut contacts);
+            });
+            let rects: Vec<_> = frames
+                .ctx
+                .viewport(|v| v.this_pass.widgets.get_layer(layer.expect("drawn")).cloned().collect());
+            rects
+        };
+        // the toolbar's line, under the Friends | Groups pills
+        let toggle_of = |rects: &[egui::WidgetRect]| {
+            rects
+                .iter()
+                .filter(|w| w.rect.size() == Vec2::splat(rows::TOOLBAR_H) && w.rect.top() < 20.0 + 3.0 * rows::TOOLBAR_H)
+                .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
+                .map(|w| w.rect)
+        };
+        let click = |at: Pos2| {
+            [true, false].map(|pressed| {
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            })
+        };
+        let mut button = None;
+        for _ in 0..3 {
+            button = toggle_of(&frame(640.0, Vec::new(), &mut settings, &mut st));
+        }
+        let button = button.expect("the toggle is drawn");
+        let toolbar = button.top();
+        let first = Some(Uuid::from_u128(0xF100));
+        assert_eq!(st.sheet, first, "a wide pane shows the sheet beside the list");
+        for events in click(button.center()) {
+            frame(640.0, events, &mut settings, &mut st);
+        }
+        let mut expand = None;
+        for _ in 0..2 {
+            expand = toggle_of(&frame(640.0, Vec::new(), &mut settings, &mut st));
+        }
+        assert!(settings.sheet_collapsed, "the click collapses the sheet");
+        assert_eq!(st.sheet, None, "the list takes the whole pane");
+        let expand = expand.expect("the toolbar has the expand button");
+        assert_eq!(expand, button, "the button does not move when it is used");
+        for events in click(button.center()) {
+            frame(640.0, events, &mut settings, &mut st);
+        }
+        for _ in 0..2 {
+            frame(640.0, Vec::new(), &mut settings, &mut st);
+        }
+        assert!(!settings.sheet_collapsed, "a second click expands it");
+        assert_eq!(st.sheet, first, "on the friend held");
+
+        // collapsed again, a friend's "Show contact details" expands the sheet
+        // on that friend rather than opening it beside the list without its
+        // collapse button
+        for events in click(button.center()) {
+            frame(640.0, events, &mut settings, &mut st);
+        }
+        let mut rects = Vec::new();
+        for _ in 0..2 {
+            rects = frame(640.0, Vec::new(), &mut settings, &mut st);
+        }
+        assert!(settings.sheet_collapsed);
+        let mut rows_at: Vec<Rect> = rects
+            .iter()
+            .filter(|w| w.rect.width() > 300.0 && w.rect.top() > toolbar + rows::TOOLBAR_H)
+            .map(|w| w.rect)
+            .collect();
+        rows_at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let second = rows_at.get(1).copied().expect("the second friend's row");
+        for _ in 0..2 {
+            rects = frame(640.0, vec![egui::Event::PointerMoved(second.center())], &mut settings, &mut st);
+        }
+        let mut quick: Vec<Rect> = rects
+            .iter()
+            .filter(|w| w.rect.size() == rows::BUTTON && second.contains(w.rect.center()))
+            .map(|w| w.rect)
+            .collect();
+        quick.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert_eq!(quick.len(), 6, "an online friend's quick actions");
+        for events in click(quick[4].center()) {
+            frame(640.0, events, &mut settings, &mut st);
+        }
+        for _ in 0..2 {
+            frame(640.0, Vec::new(), &mut settings, &mut st);
+        }
+        assert!(!settings.sheet_collapsed, "the contact details expand the sheet");
+        assert_eq!(st.sheet, Some(Uuid::from_u128(0xF101)), "on the friend asked for");
+
+        // the search field keeps its focus when the pane narrows past the
+        // sheet and the expand button appears in the toolbar beside it
+        let search = Pos2::new(100.0, toolbar + rows::TOOLBAR_H / 2.0);
+        for events in click(search) {
+            frame(640.0, events, &mut settings, &mut st);
+        }
+        let focused = ctx.memory(|m| m.focused());
+        assert!(focused.is_some(), "the click focuses the search field");
+        for _ in 0..3 {
+            frame(300.0, Vec::new(), &mut settings, &mut st);
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), focused, "the search field keeps its focus");
+        ctx.memory_mut(|m| m.surrender_focus(focused.expect("focused")));
+
+        let mut narrow = None;
+        for _ in 0..3 {
+            narrow = toggle_of(&frame(300.0, Vec::new(), &mut settings, &mut st));
+        }
+        let narrow = narrow.expect("the toggle is drawn greyed out");
+        for events in click(narrow.center()) {
+            frame(300.0, events, &mut settings, &mut st);
+        }
+        assert!(!settings.sheet_collapsed, "a pane too narrow for both leaves the setting alone");
+    }
+
+    /// Conversations › Contacts under the Groups pill: the same button
+    /// collapses the group sheet and expands it again, with the same setting
+    /// as the contact sheet, and a group's info button expands a collapsed
+    /// sheet on that group.
+    #[test]
+    fn the_toolbar_button_collapses_and_expands_the_group_sheet() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let ids = [Uuid::from_u128(0x6000), Uuid::from_u128(0x6001)];
+        for (id, name) in ids.into_iter().zip(["Builders Guild", "Night Owls"]) {
+            world.groups.groups.push(aurora_net::GroupMembership {
+                id,
+                name: name.to_owned(),
+                insignia: Uuid::nil(),
+                powers: 0,
+                accept_notices: true,
+                list_in_profile: true,
+                contribution: 0,
+            });
+        }
+        let radar = crate::world::radar::Radar::default();
+        let mut radar_settings = super::super::RadarSettings::default();
+        let (voice, pics) = (HashMap::new(), HashMap::new());
+        let data = super::super::RadarData {
+            radar: &radar,
+            settings: &mut radar_settings,
+            voice: &voice,
+            draw_distance: 64.0,
+            second_life: true,
+            now: 0.0,
+            pics: &pics,
+        };
+        let mut contacts = crate::ui::contacts::ContactsUi::default();
+        let mut settings = super::super::FriendsSettings::default();
+        let mut st = PeopleUi {
+            pane_groups: true,
+            ..PeopleUi::default()
+        };
+        // the widgets drawn in the pane, after `events`
+        let mut frame = |events: Vec<egui::Event>, settings: &mut super::super::FriendsSettings, st: &mut PeopleUi| {
+            let bounds = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(640.0, 500.0));
+            let mut layer = None;
+            frames.shapes(events, |ui| {
+                let mut child = super::super::nearby::list_ui(ui, bounds, "groups-pane-test", true);
+                layer = Some(child.layer_id());
+                let pane = super::super::FriendsPane {
+                    st: &mut *st,
+                    data: &data,
+                    settings: &mut *settings,
+                    images: &pics,
+                };
+                super::super::friends_pane(&mut child, &p, &world, pane, &mut contacts);
+            });
+            let rects: Vec<_> = frames
+                .ctx
+                .viewport(|v| v.this_pass.widgets.get_layer(layer.expect("drawn")).cloned().collect());
+            rects
+        };
+        // the toolbar's line, under the Friends | Groups pills
+        let toggle_of = |rects: &[egui::WidgetRect]| {
+            rects
+                .iter()
+                .filter(|w| w.rect.size() == Vec2::splat(rows::TOOLBAR_H) && w.rect.top() < 20.0 + 3.0 * rows::TOOLBAR_H)
+                .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
+                .map(|w| w.rect)
+        };
+        let click = |at: Pos2| {
+            [true, false].map(|pressed| {
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            })
+        };
+        let mut button = None;
+        for _ in 0..3 {
+            button = toggle_of(&frame(Vec::new(), &mut settings, &mut st));
+        }
+        assert!(st.pane_groups, "the Groups pill stays open");
+        let button = button.expect("the group sheet's head has the toggle");
+        for events in click(button.center()) {
+            frame(events, &mut settings, &mut st);
+        }
+        let mut rects = Vec::new();
+        for _ in 0..2 {
+            rects = frame(Vec::new(), &mut settings, &mut st);
+        }
+        assert!(settings.sheet_collapsed, "the click collapses the group sheet");
+        assert_eq!(
+            toggle_of(&rects),
+            Some(button),
+            "the expand button ends the toolbar, in the same place"
+        );
+        for events in click(button.center()) {
+            frame(events, &mut settings, &mut st);
+        }
+        for _ in 0..2 {
+            frame(Vec::new(), &mut settings, &mut st);
+        }
+        assert!(!settings.sheet_collapsed, "a second click expands it");
+
+        // collapsed again, a group's info button expands the sheet on it
+        for events in click(button.center()) {
+            frame(events, &mut settings, &mut st);
+        }
+        for _ in 0..2 {
+            rects = frame(Vec::new(), &mut settings, &mut st);
+        }
+        assert!(settings.sheet_collapsed);
+        let row = rects
+            .iter()
+            .filter(|w| w.rect.height() == RICH_H && w.rect.width() > 300.0)
+            .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+            .map(|w| w.rect)
+            .expect("the last group's row");
+        for _ in 0..2 {
+            rects = frame(vec![egui::Event::PointerMoved(row.center())], &mut settings, &mut st);
+        }
+        let info = rects
+            .iter()
+            .find(|w| w.rect.size() == rows::BUTTON && row.contains(w.rect.center()))
+            .map(|w| w.rect)
+            .expect("the row's info button");
+        for events in click(info.center()) {
+            frame(events, &mut settings, &mut st);
+        }
+        for _ in 0..2 {
+            frame(Vec::new(), &mut settings, &mut st);
+        }
+        assert!(!settings.sheet_collapsed, "the group's info button expands the sheet");
+        assert!(
+            st.sheet_group && st.sheet.is_some_and(|id| ids.contains(&id)),
+            "on the group asked for"
+        );
+    }
+
     /// The right end of a friend's row, at every width, with or without the
     /// rights and the quick actions: nothing overlaps (the generic rule of
     /// `rows::end`, with the friends' own parts).
@@ -949,5 +1409,26 @@ mod tests {
     fn view_settings_default_to_the_mockup() {
         // online first, with the online and offline parts
         assert_eq!(super::super::FriendsSettings::default().sort, SORT_STATUS);
+    }
+    /// The second line tells who stands around: `@shownearby` hides it, as
+    /// RlvActions::canShowNearbyAgents hides the nearby list and the radar.
+    #[test]
+    fn a_friend_around_loses_their_region_under_shownearby() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let near = world
+            .objects
+            .avatars()
+            .find(|(_, o)| o.full_id != world.agent_id)
+            .map(|(_, o)| o.full_id)
+            .unwrap();
+        assert!(regions_around(&world).contains_key(&near));
+        world.rlva.configure(true);
+        world.rlva_console_input("@shownearby=n");
+        assert!(regions_around(&world).is_empty(), "nobody around is told");
+        world.rlva_console_input("@shownearby=y");
+        assert!(regions_around(&world).contains_key(&near));
     }
 }

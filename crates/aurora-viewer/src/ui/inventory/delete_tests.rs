@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A large selection deleted from a large inventory (#1580): the checks of
 //! the Delete command, its menu and its confirmation stay well under a frame.
 
@@ -44,6 +55,7 @@ fn item(inv: &mut Inventory, me: Uuid, parent: Uuid) {
             parent,
             name: format!("Item {}", me.as_u128()),
             asset_type: 6,
+            owner: inv.owner,
             owner_mask: 0x7fff_ffff,
             ..Default::default()
         },
@@ -56,6 +68,7 @@ fn item(inv: &mut Inventory, me: Uuid, parent: Uuid) {
 fn received() -> Inventory {
     let mut inv = Inventory {
         root: id(ROOT),
+        owner: id(4),
         ..Default::default()
     };
     folder(&mut inv, id(ROOT), Uuid::nil(), 8);
@@ -87,7 +100,7 @@ fn received_deliveries_can_be_deleted_without_unlocking_other_edits() {
     }
     let mut actions = Vec::new();
     delete::request(&inv, &mut st, &prefs, &facts, &mut actions);
-    assert!(matches!(&st.dialog, Some(EditDialog::Delete(ids, false)) if ids.len() == 3));
+    assert!(matches!(&st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if ids.len() == 3));
     assert!(actions.is_empty());
     let change = rules::move_selection(&inv, &selected, id(TRASH), &prefs.protected, &facts.worn).expect("trash received deliveries");
     assert!(change.move_only());
@@ -285,7 +298,7 @@ fn measure() {
         let mut actions = Vec::new();
         delete::request(&inv, &mut st, &prefs, &facts, &mut actions);
         let request = ms(t);
-        assert!(matches!(&st.dialog, Some(EditDialog::Delete(d, false)) if d.len() == ids.len()));
+        assert!(matches!(&st.dialog, Some(EditDialog::Delete { ids: d, purge: false, from_places: false }) if d.len() == ids.len()));
         assert!(actions.is_empty());
         let t = Instant::now();
         let change = rules::move_selection(&inv, &ids, id(TRASH), &prefs.protected, &facts.worn).expect("plan");
@@ -367,4 +380,54 @@ fn the_row_after_a_deletion_is_the_next_one_that_stays() {
     st.finish_delete(id(91), true, false);
     assert!(delete::reconcile_selection(&inv, &mut st));
     assert_eq!(st.selected, Some(id(30)), "else after the lowest deleted row");
+}
+
+/// #3507: the trash of the Gestures window asked again at every gesture,
+/// whatever "Do not show again" said.
+#[test]
+fn a_delete_from_another_window_follows_do_not_show_again() {
+    let inv = received();
+    let ids = vec![id(31)];
+    // asked for: the confirmation, and nothing sent yet
+    let (mut st, mut actions) = (InventoryUi::default(), Vec::new());
+    let prefs = InventoryPreferences::default();
+    assert!(prefs.confirm_delete);
+    assert!(delete::request_from_window(
+        &inv,
+        &mut st,
+        &prefs,
+        HashSet::new(),
+        &mut actions,
+        ids.clone()
+    ));
+    assert!(matches!(&st.dialog, Some(EditDialog::Delete { ids: d, purge: false, from_places: false }) if *d == ids));
+    assert!(actions.is_empty());
+    // "Do not show again": straight to the Trash, the inventory stays closed
+    let (mut st, mut actions) = (InventoryUi::default(), Vec::new());
+    let prefs = InventoryPreferences {
+        confirm_delete: false,
+        ..Default::default()
+    };
+    assert!(!delete::request_from_window(
+        &inv,
+        &mut st,
+        &prefs,
+        HashSet::new(),
+        &mut actions,
+        ids.clone()
+    ));
+    assert!(st.dialog.is_none());
+    assert!(matches!(actions.as_slice(), [InvAction::Delete(_)]));
+    // a worn item cannot go without a word: the confirmation states why
+    let (mut st, mut actions) = (InventoryUi::default(), Vec::new());
+    assert!(delete::request_from_window(
+        &inv,
+        &mut st,
+        &prefs,
+        HashSet::from([id(31)]),
+        &mut actions,
+        ids.clone()
+    ));
+    assert!(matches!(&st.dialog, Some(EditDialog::Delete { ids: d, purge: false, from_places: false }) if *d == ids));
+    assert!(actions.is_empty());
 }

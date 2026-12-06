@@ -1,10 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Private HTTPS commands to Aurora's worn LSL bridge. As FSLSLBridge's
 //! viewerToLSL, the request runs off the frame thread; endpoint credentials
 //! never enter a log, cache or saved preference.
 use std::{fmt, sync::OnceLock, time::Duration};
 use uuid::Uuid;
 
-pub mod portal;
 pub mod query;
 
 #[derive(Clone)]
@@ -341,13 +351,13 @@ fn http() -> Result<&'static reqwest::Client, String> {
             // or a public one valid for this host or another Linden name.
             // A public certificate of any other domain is refused.
             let tls = crate::simulator_tls().map_err(|_| ())?;
-            reqwest::Client::builder()
-                .user_agent(aurora_version::user_agent())
-                .redirect(reqwest::redirect::Policy::none())
-                .tls_backend_preconfigured(tls)
-                .timeout(Duration::from_secs(8))
-                .build()
-                .map_err(|_| ())
+            aurora_proxy::http_client(|b| {
+                b.user_agent(aurora_version::user_agent())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .tls_backend_preconfigured(tls)
+                    .timeout(Duration::from_secs(8))
+            })
+            .map_err(|_| ())
         })
         .as_ref()
         .map_err(|_| aurora_i18n::tr!("bridge-request-failed").to_owned())?;
@@ -446,7 +456,7 @@ mod tests {
 
     #[test]
     fn transport_diagnostics_never_include_the_private_url_from_reqwest() {
-        let error = reqwest::Client::new()
+        let error = crate::test_http_client()
             .get("not a URL")
             .build()
             .expect_err("invalid builder")

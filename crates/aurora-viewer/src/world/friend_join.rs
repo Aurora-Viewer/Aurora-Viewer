@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fspanelradar.cpp, newview/fsradar.cpp, newview/fsradar.h,
+//   newview/fsradarentry.cpp
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A map/contact teleport with unknown height gets one local TP To after
 //! arrival. This extends FSRadar::teleportToAvatar (indra/newview/fsradar.cpp)
 //! without changing received lures, coordinate destinations or explicit Z.
@@ -570,7 +595,7 @@ mod tests {
         let mut old = crate::demo::action_avatar(false);
         old.full_id = friend();
         old.position = Vec3::new(60.0, 200.0, 2500.0);
-        w.objects.upsert_at(destination(), old.clone(), None);
+        w.objects.upsert(destination(), old.clone());
         w.coarse.insert(destination(), vec![(friend(), Vec3::new(60.0, 200.0, 2500.0))]);
         arrive(&mut w, destination());
         assert!(w.finish_friend_join(Instant::now(), false).is_none());
@@ -607,9 +632,7 @@ mod tests {
                 0 => w.social.friends[0].rights_has = 0,
                 1 => w.social.friends[0].online = false,
                 2 => {
-                    w.apply(NetEvent::TeleportFailed {
-                        reason: "Offline test".into(),
-                    });
+                    w.apply(NetEvent::viewer_teleport_failed("Offline test"));
                 }
                 3 => w.begin_teleport(false), // includes accepting a lure
                 4 => w.map.clear_track(),
@@ -975,9 +998,7 @@ mod tests {
             w.agent.flying = true;
             w.begin_teleport(false);
             w.defer_friend_join_flight(friend(), true, true);
-            w.apply(NetEvent::TeleportFailed {
-                reason: "Offline test".into(),
-            });
+            w.apply(NetEvent::viewer_teleport_failed("Offline test"));
             assert!(w.map.friend_join_flight.is_none());
             w.begin_teleport(false);
             w.agent.flying = true;
@@ -1087,9 +1108,7 @@ mod tests {
             match cancel {
                 0 => w.begin_teleport(false),
                 1 => {
-                    w.apply(NetEvent::TeleportFailed {
-                        reason: "Offline test".into(),
-                    });
+                    w.apply(NetEvent::viewer_teleport_failed("Offline test"));
                 }
                 2 => w.cancel_friend_join_flight(),
                 3 => {

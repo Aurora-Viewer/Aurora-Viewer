@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Derender temporarily" / "Derender & blacklist" of the menus and the
 //! Asset blacklist window: what is derendered, under which name, and the
 //! requests for what comes back (world/derender.rs, ui/blacklist.rs).
@@ -59,12 +71,17 @@ impl App {
             log::info!("derender {id} refused: our own attachment while RLVa is on");
             return;
         }
-        // derenderObject: under @unsit the object sat on stays in the world,
-        // or hiding it would be a way off the seat. Stricter for one prim of
-        // it alone ("Edit linked"), which the Legacy Viewer only keeps when
-        // it is the root.
-        if idx.is_some_and(|i| w.rlva_locked_seat(i)) {
-            log::info!("derender {id} refused: the seat held by @unsit");
+        // the seat held by @unsit keeps its root prim
+        if let Some(prims) = idx.and_then(|i| w.rlva_seat_derender(i, part))
+            && !(part && prims == [id])
+        {
+            log::info!(
+                "derender {id}: the root of the seat held by @unsit stays, {} linked prim(s) go",
+                prims.len()
+            );
+            for prim in prims {
+                self.derender_one(prim, permanent, true);
+            }
             return;
         }
         let avatar = idx.and_then(|i| w.objects.get(i)).is_none_or(|o| o.is_avatar());

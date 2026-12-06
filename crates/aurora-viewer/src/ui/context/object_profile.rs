@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpathfindingobjects.cpp,
+//   newview/llfloaterpathfindingobjects.h, newview/llsidepaneltaskinfo.cpp,
+//   newview/llsidepaneltaskinfo.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Editable Object.Inspect / task_properties, following LLSidepanelTaskInfo
 //! (indra/newview/llsidepaneltaskinfo.cpp, originally LGPL 2.1). General and
 //! this window share fields, permission rules, native commands and dialogs.
@@ -18,19 +31,25 @@ pub struct ObjectProfileUi {
     editor: Box<BuildTool>,
 }
 
+/// The owner of a pathfinding row. LLFloaterPathfindingObjects and its
+/// linkset and character lists (indra/newview/llfloaterpathfindingobjects.cpp)
+/// write the owner's name with no RLVa test: it is named under @shownames
+/// too, as the windows that name their people whoever is around
+/// (`NameScope::Roster`), and its link opens the profile the same way.
 pub(super) fn person(ui: &mut egui::Ui, p: &Palette, world: &mut World, id: Uuid) {
+    use crate::world::names::NameScope;
     if id.is_nil() {
         ui.label(aurora_i18n::tr!("status-nobody"));
-    } else if !world.rlva_can_name(id) {
-        ui.label(aurora_i18n::tr!("scene-object-hidden-person"));
     } else {
         world.social.want_name(id);
-        let name = world.person_name(&id).unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
+        let name = world
+            .person_name_in(NameScope::Roster, &id)
+            .unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
         if ui
             .add(egui::Label::new(egui::RichText::new(name).color(p.violet_light)).sense(egui::Sense::click()))
             .clicked()
         {
-            super::request(ui.ctx(), super::CtxAction::Profile(id));
+            crate::ui::profile::request_open_in(ui.ctx(), NameScope::Roster, id);
         }
     }
 }
@@ -57,6 +76,7 @@ impl ObjectProfileUi {
             *self = Self::default();
         }
         self.object = Some(id);
+        self.editor.ui.object_profile = true;
         self.editor.selection = vec![key];
         if let Some(props) = props {
             self.on_properties(&[props]);
@@ -90,7 +110,12 @@ impl ObjectProfileUi {
             aurora_i18n::tr!("ui-context-object-profile"),
             egui::pos2(260.0, 100.0),
             egui::vec2(490.0, 760.0),
-        );
+        )
+        // its body is laid out in the window's rect: the General panel's
+        // rows measured a little wider than the room they were given, and
+        // a resize grew the window by that much at every frame until it
+        // filled the screen (#4864)
+        .steady_size();
         floater.min_size = egui::vec2(380.0, 420.0);
         floater.show(ctx, p, &mut open, |ui| {
             ui.push_id(id, |ui| {

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llcharacter/llanimationstates.cpp,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Reset skeleton", "Reset skeleton and animations" and "Stop animations"
 //! (LLAvatarResetSkeleton, LLAvatarResetSkeletonAndAnimations,
 //! LLToolsStopAllAnimations in indra/newview/llviewermenu.cpp,
@@ -16,6 +29,9 @@ use uuid::Uuid;
 
 /// ANIM_AGENT_STAND (llanimationstates.cpp).
 const ANIM_STAND: Uuid = Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f);
+/// ANIM_AGENT_BENTO_IDLE (llanimationstates.cpp): the priority 0 pose of
+/// hands, mouth, wings and tail played under everything else.
+pub(super) const ANIM_BENTO_IDLE: Uuid = Uuid::from_u128(0x0e720142_0d4b_cf1d_cae5_277f58299604);
 /// SCRIPT_PERMISSION_TRIGGER_ANIMATION | SCRIPT_PERMISSION_OVERRIDE_ANIMATIONS,
 /// the only bits the simulator accepts in RevokePermissions.
 const ANIMATION_PERMISSIONS: u32 = 0x10 | 0x8000;
@@ -45,13 +61,14 @@ impl App {
         }
     }
 
-    /// LLAgent::stopCurrentAnimations, with Firestorm's defaults
-    /// (RevokePermsOnStopAnimation on, FSPlayDefaultBentoAnimation off):
+    /// LLAgent::stopCurrentAnimations, with the Legacy Viewer's default
+    /// RevokePermsOnStopAnimation on:
     /// every animation of ours but do-not-disturb and the ground sit stops,
     /// here at once and on the simulator, its animation overrides are
     /// cleared, the scripts of the region lose their animation permissions
     /// (sitting, we stand up: the seat's own permission is revoked too), and
-    /// the stand starts again unless we sat on the ground.
+    /// the stand starts again unless we sat on the ground, and so does the
+    /// Bento idle pose when it is on.
     pub(super) fn stop_current_animations(&mut self) {
         self.stop_animations(true);
     }
@@ -61,6 +78,7 @@ impl App {
     /// Tools.StopAllAnimations "stop"), the scripts keep their animation
     /// permissions and a seated avatar stays seated.
     pub(super) fn stop_animations(&mut self, revoke: bool) {
+        self.stop_preview_animations();
         let me = self.world.agent_id;
         let playing: Vec<Uuid> = self
             .world
@@ -96,6 +114,14 @@ impl App {
                 start: true,
             });
         }
+        // stopped with the rest: the frame's sync starts them again. The
+        // Bento idle pose as LLAgent::stopCurrentAnimations restarts it; the
+        // static eyes (FSStaticEyes) Firestorm does not ask for again here,
+        // only on the next region change (llstartup.cpp update_static_eyes),
+        // so its eyes move until then. We do, so the setting keeps working
+        // after a stop (#1905).
+        self.bento_idle.on_arrival();
+        self.static_eyes.on_arrival();
     }
 }
 

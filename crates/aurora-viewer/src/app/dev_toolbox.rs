@@ -240,7 +240,39 @@ impl App {
             Kind::Toggle => self.flip_toggle(id),
             Kind::Copy | Kind::Live => self.build_result(id, renderer),
             Kind::Window => self.open_tool_window(id),
+            Kind::Action => self.run_tool_action(id),
         }
+    }
+
+    fn run_tool_action(&mut self, id: &'static str) {
+        if id == "T2" && aurora_render::shader_reload::request() {
+            self.world.system_message(tr!("dev-toolbox-shader-reload-started"));
+        }
+    }
+
+    /// The end of a shader reload (T2, AURORA_SHADER_RELOAD=watch), said once.
+    pub(super) fn shader_reload_notice(&mut self) {
+        use aurora_render::shader_reload::Outcome;
+        // AURORA_DEMO_SHADER_RELOAD=<frame>: T2 pressed at that frame
+        if self.demo
+            && std::env::var("AURORA_DEMO_SHADER_RELOAD")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                == Some(self.frame_count)
+        {
+            self.run_tool_action("T2");
+        }
+        let Some(outcome) = aurora_render::shader_reload::take_outcome() else {
+            return;
+        };
+        let text = match outcome {
+            Outcome::Reloaded { changed, ms } => {
+                let files = if changed.is_empty() { "-".to_string() } else { changed.join(", ") };
+                tr!("dev-toolbox-shader-reload-done", files = files, ms = ms)
+            }
+            Outcome::Failed(failure) => tr!("dev-toolbox-shader-reload-failed", error = failure.to_string()),
+        };
+        self.world.system_message(text);
     }
 
     /// Whether a toggle is on.
@@ -266,6 +298,7 @@ impl App {
             "O4" => d.freeze_culling,
             "O5" => d.skeletons,
             "O6" => d.complexity_tags,
+            "O10" => d.avatar_hitboxes,
             "O9" => self.scene.sculpt_watch_target().is_some(),
             "P3" => self.scene.slow_sync().is_some(),
             "P4" => self.scene.still.is_some(),
@@ -305,6 +338,7 @@ impl App {
             "O4" => d.freeze_culling = on,
             "O5" => d.skeletons = on,
             "O6" => d.complexity_tags = on,
+            "O10" => d.avatar_hitboxes = on,
             "O9" => {
                 let target = on.then(|| self.target_avatar()).flatten();
                 if on && target.is_none() {
@@ -429,13 +463,6 @@ impl App {
             "J3" => Some(warnings_text(50, &AssetIds::diagnostics(&self.world))),
             "J4" => Some(self.system_text(renderer)),
             "J5" => Some(tool_output_text(&AssetIds::diagnostics(&self.world))),
-            "J8" => {
-                let edit = self.ik_editor.request();
-                Some(
-                    self.world
-                        .describe_ik(edit.active, edit.suppress_script_ik, edit.goals.len(), Instant::now()),
-                )
-            }
             // #1492: the control skeleton of each animesh the target wears
             "J9" => Some(match self.target_avatar() {
                 Some(avatar) => crate::scene::animesh_report::text(
@@ -445,6 +472,8 @@ impl App {
                 None => tr!("dev-toolbox-no-target").to_string(),
             }),
             "N2" => Some(self.region_text()),
+            "J10" => Some(self.contacts_text()),
+            "N4" => Some(self.world.inventory_loading_report()),
             "L1" => Some(self.cursor_text(renderer)),
             "L2" => Some(self.worn_text()),
             "L3" => Some(warnings_text(20, &AssetIds::diagnostics(&self.world))),
@@ -702,10 +731,7 @@ impl App {
         );
         let (w, h) = renderer.size();
         let _ = writeln!(out, "Screen: {w}×{h} at {:.0} Hz", self.screen_rate.hz());
-        let aa = ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
-            .get(self.settings.antialiasing as usize)
-            .copied()
-            .unwrap_or("?");
+        let aa = super::about::aa_name(self.settings.antialiasing, renderer.dlss_drawing());
         let _ = writeln!(
             out,
             "Graphics: shadows {}, AA {aa}, draw distance {:.0} m, texture budget {} MB",
@@ -716,6 +742,28 @@ impl App {
         let in_world = self.move_complete_at.map_or(0, |t| t.elapsed().as_secs() / 60);
         let _ = writeln!(out, "Language: {} · in world for {in_world} min", aurora_i18n::language());
         out
+    }
+
+    /// J10: the gates that hide the Contacts tab of Conversations, for a
+    /// report where the friends list does not show.
+    fn contacts_text(&self) -> String {
+        let style = self.chat_ui.demo_style.unwrap_or(self.chat_ui.style);
+        let torn_off = self.settings.contacts.torn_off;
+        tools::ContactsReport {
+            shown: self.settings.show_contacts_tab,
+            torn_off,
+            window_open: if torn_off { self.panels.contacts } else { self.panels.chat },
+            pane: if torn_off { self.panels.contacts } else { self.chat_ui.contacts },
+            workspace: style.workspace(),
+            column_collapsed: self.chat_ui.column.collapsed,
+            tab: self.settings.contacts.tab,
+            filter: self.chat_ui.column_filter(),
+            friends: self.world.social.friends.len(),
+            friends_online: self.world.social.friends.iter().filter(|f| f.online).count(),
+            groups: self.world.groups.groups.len(),
+            sets: self.world.contact_sets.set_names().len(),
+        }
+        .text()
     }
 
     /// N2: the region's state, without its name nor any address.

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloatersavecamerapreset.cpp,
+//   newview/llfloatersavecamerapreset.h, newview/llpresetsmanager.cpp,
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Camera presets in the app (`camera::presets`, issue #1164): what a preset
 //! takes when it is saved from the viewfinder or the Controls window, and
 //! what applying it changes. The position follows the Legacy Viewer's
@@ -55,6 +70,7 @@ impl App {
                 fov: self.settings.camera.fov,
                 dof: self.settings.snapshot.dof.clone(),
                 exposure: self.snapshots.ui.light.exposure,
+                tilt: self.camera.roll.to_degrees(),
             });
         }
         if include.looks {
@@ -105,6 +121,7 @@ impl App {
     /// template (LLFloaterCamera::switchToPreset): the Controls window, the
     /// system island's menu.
     pub(super) fn switch_camera_view(&mut self, view: CameraPreset) {
+        self.world.rlva.user_chose_camera_view();
         self.settings.camera.apply_view(view, &self.settings.camera_views);
         self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
         self.settings.save();
@@ -165,8 +182,10 @@ impl App {
             return Ok(());
         };
         log::info!("camera preset applied: {}", shot.name);
+        self.world.rlva.user_chose_camera_view();
         // the lens first: the anchor's view is framed with its field of view
         if let Some(lens) = &shot.lens {
+            self.world.rlva.user_chose_fov();
             self.settings.camera.fov = lens.fov;
             self.settings.snapshot.dof = lens.dof.clone();
             // the photo's own, while the photo mode is open
@@ -186,6 +205,11 @@ impl App {
             Some(anchor) => self.apply_preset_anchor(&shot, anchor),
             None => Ok(()),
         };
+        // the tilt after the anchor: placing the camera on the avatar levels it
+        if let Some(lens) = &shot.lens {
+            let max = crate::snapshot::viewfinder::ROLL_MAX;
+            self.camera.roll = lens.tilt.clamp(-max, max).to_radians();
+        }
         self.snapshots.preview_wanted = true;
         self.settings.save();
         placed

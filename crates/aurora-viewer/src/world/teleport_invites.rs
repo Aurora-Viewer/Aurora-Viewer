@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llnotificationhandlerutil.cpp,
+//   newview/llnotificationofferhandler.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Teleports from other residents: offers (IM_LURE_USER), requests
 //! (IM_TELEPORT_REQUEST), gods' lures and the answers to our own offers, as
 //! process_improved_im handles them (indra/newview/llimprocessing.cpp,
@@ -12,6 +26,7 @@
 //! (`World::answer_teleport_invite`).
 
 use super::notifications::{Data, Kind, im};
+use super::rlva::legacy_strings::{Remote, remote};
 use super::{ChatKind, ChatLine, Origin, UiSound, World};
 use aurora_net::{InstantMessage, NetCommand};
 use glam::Vec3;
@@ -125,6 +140,12 @@ pub struct TeleportInvites {
     out: Vec<NetCommand>,
     /// Grid cells whose region was asked from the map.
     asked: std::collections::HashSet<(u32, u32)>,
+    /// The residents whose teleport request we just accepted: the offer
+    /// that answers it goes through send_lures alone
+    /// (teleport_request_callback, llviewermessage.cpp), without the
+    /// @showloc rule of LLAvatarActions::canOfferTeleport
+    /// (`World::rlva_answers_teleport_request`).
+    pub(crate) request_answers: Vec<Uuid>,
 }
 
 impl TeleportInvites {
@@ -238,7 +259,7 @@ impl World {
     /// IM_LURE_DECLINED (send_simple_im, as Firestorm sends them).
     fn on_lure(&mut self, im: &InstantMessage, from: &str, godlike: bool) {
         if !godlike && !self.rlva_can_accept_teleport(im.from_agent_id, false) {
-            self.rlva_busy_reply(im.from_agent_id, Uuid::nil(), aurora_i18n::tr!("rlva-im-blocked-teleport-remote"));
+            self.rlva_busy_reply(im.from_agent_id, Uuid::nil(), remote(Remote::BlockedTeleport));
             self.rlva_teleport_dnd(im.from_agent_id);
             return;
         }
@@ -287,6 +308,11 @@ impl World {
             None => message.clone(),
         };
         self.add_card(im, ChatKind::Invite(invite), format!("{title}\n{body}"));
+        if !godlike {
+            // the service keeps the offer (a god's lure, dialog 25, it does
+            // not): its copy pairs with the card (#4891)
+            self.direct_offer_received(im, ChatKind::Invite(invite));
+        }
         let data = match rating {
             // TeleportOffered_MaturityBlocked: a notice, nothing to answer
             Rating::Blocked(_) => Data::None,
@@ -319,6 +345,9 @@ impl World {
                 (0, aurora_i18n::tr!("world-teleport-invites-resident-cannot-visit").to_owned()),
                 (im::LURE_DECLINED, String::new()),
             ] {
+                // send_simple_im (llviewermessage.cpp) sends both raw: no
+                // @sendim replacement for an automatic answer
+                self.rlva_send_as_decided(to, dialog, &message);
                 self.teleport_invites.out.push(NetCommand::SendImDialog {
                     to,
                     dialog,
@@ -347,7 +376,7 @@ impl World {
     /// the same sound and log as an offer.
     pub(super) fn on_teleport_request(&mut self, im: &InstantMessage, from: &str) {
         if !self.rlva_can_accept_teleport(im.from_agent_id, true) {
-            self.rlva_busy_reply(im.from_agent_id, Uuid::nil(), aurora_i18n::tr!("rlva-im-blocked-teleport-remote"));
+            self.rlva_busy_reply(im.from_agent_id, Uuid::nil(), remote(Remote::BlockedTeleport));
             self.rlva_teleport_dnd(im.from_agent_id);
             return;
         }
@@ -363,6 +392,8 @@ impl World {
         };
         let title = aurora_i18n::tr!("world-teleport-invites-requests-a-teleport", from = from.to_string());
         self.add_card(im, ChatKind::Invite(invite), format!("{title}\n{message}"));
+        // the service keeps the request: its copy pairs with the card (#4891)
+        self.direct_offer_received(im, ChatKind::Invite(invite));
         let id = self.notifications.push(
             Kind::Teleport,
             title,
@@ -416,15 +447,9 @@ impl World {
     /// TeleportLureRequest, declined IM_LURE_DECLINED (lure_callback). A
     /// request accepted offers a teleport with no text, followed by our
     /// location (teleport_request_callback → send_lures); refused, nothing
-    /// is sent.
+    /// is sent. RLVa is not asked again here: neither callback asks it, the
+    /// invitation was checked when it came (LLIMProcessing::processNewMessage).
     pub fn answer_teleport_invite(&mut self, invite: u64, accept: bool) -> Vec<NetCommand> {
-        if accept && let Some(v) = self.teleport_invites.list.iter().find(|v| v.id == invite) {
-            let request = matches!(v.kind, InviteKind::Request);
-            let godlike = matches!(v.kind, InviteKind::Offer { godlike: true, .. });
-            if !godlike && !self.rlva_can_accept_teleport(v.from, request) {
-                return Vec::new();
-            }
-        }
         let Some(v) = self.teleport_invites.list.iter_mut().find(|v| v.id == invite) else {
             return Vec::new();
         };
@@ -458,7 +483,12 @@ impl World {
                 message: String::new(),
                 bucket: Vec::new(),
             }],
-            (InviteKind::Request, true) => vec![self.offer_teleport(vec![from], "")],
+            (InviteKind::Request, true) => {
+                if self.teleport_invites.request_answers.len() < 16 {
+                    self.teleport_invites.request_answers.push(from);
+                }
+                vec![self.offer_teleport(vec![from], "")]
+            }
             (InviteKind::Request, false) => Vec::new(),
         }
     }
@@ -566,6 +596,8 @@ impl World {
             origin: Origin::Live,
             blocked: false,
             beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         };
         self.conversation_card(from, line);
     }
@@ -586,6 +618,8 @@ impl World {
             origin: Origin::Live,
             blocked: false,
             beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         }
     }
 
@@ -1231,6 +1265,38 @@ mod tests {
         let body = &w.notifications.list[0].body;
         assert!(!body.starts_with('\n'), "{body:?}");
         assert_eq!(body.as_str(), rating_note(w.teleport_invites.list[0].rating).unwrap());
+        clean(&w, &root);
+    }
+
+    /// send_simple_im (llviewermessage.cpp): the automatic answers to a
+    /// region out of reach leave as written, past @sendim.
+    #[test]
+    fn rlva_sendim_leaves_the_automatic_out_of_reach_answers_alone() {
+        let root = temp();
+        let mut w = world(&root);
+        login(&mut w, "M", "M");
+        w.rlva.configure(true);
+        w.rlva_console_input("@sendim=n");
+        w.on_im(im(im::LURE_USER, "Join me", ADULT_REGION));
+        let sent = w.teleport_invites.take_commands();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        for mut command in sent {
+            let before = format!("{command:?}");
+            assert_eq!(w.rlva_send_boundary(&mut command, Uuid::nil()), crate::world::rlva::Boundary::Send);
+            assert_eq!(format!("{command:?}"), before, "sent as written");
+        }
+        // and only once: the same text written by the user is replaced
+        let mut again = NetCommand::SendImDialog {
+            to: JANE,
+            dialog: 0,
+            id: LURE,
+            message: aurora_i18n::tr!("world-teleport-invites-resident-cannot-visit").to_owned(),
+            bucket: Vec::new(),
+        };
+        assert_eq!(w.rlva_send_boundary(&mut again, Uuid::nil()), crate::world::rlva::Boundary::Send);
+        assert!(
+            matches!(&again, NetCommand::SendImDialog { message, .. } if message != aurora_i18n::tr!("world-teleport-invites-resident-cannot-visit"))
+        );
         clean(&w, &root);
     }
 }

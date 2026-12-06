@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llfloaterland.cpp, newview/llfloaterland.h,
+//   newview/llfloatermyscripts.cpp, newview/llfloatermyscripts.h,
+//   newview/llfloaterscriptlimits.cpp, newview/llfloaterscriptlimits.h,
+//   newview/llpanelplaceinfo.cpp, newview/llpanelplaceinfo.h,
+//   newview/llpanelplaces.cpp, newview/llpanelplaces.h,
+//   newview/llremoteparcelrequest.cpp, newview/llremoteparcelrequest.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the About Land floater (land.rs): parcel selection and
 //! properties update, access lists, dwell, object owners and returns,
 //! release / deed / pass, purchase (ParcelBuy / ParcelClaim), the estate covenant (EstateCovenantRequest, then
@@ -623,7 +647,11 @@ impl Session<'_> {
                 EnvVerb::Delete => http.delete(&url),
             };
             let result = match req.header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                Ok(r) if r.status().is_success() => match crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                {
                     // a refused change comes back as success = false with a message
                     Some(v) if v.has("success") && !v["success"].as_bool() => Err(v["message"].to_string_value()),
                     Some(v) => Ok(v["environment"].clone()),
@@ -651,7 +679,11 @@ impl Session<'_> {
             for (url, _) in crate::experience::info_urls(&base, &ids) {
                 match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                     Ok(r) if r.status().is_success() => {
-                        if let Some(v) = r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                        if let Some(v) = crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                        {
                             let list = v["experience_keys"]
                                 .as_array()
                                 .iter()
@@ -690,7 +722,10 @@ impl Session<'_> {
                 .send()
                 .await;
             let answer = match first {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok()),
                 Ok(r) => {
                     log::warn!("LandResources: HTTP {}", r.status().as_u16());
                     None
@@ -709,8 +744,7 @@ impl Session<'_> {
                 let http = http.clone();
                 async move {
                     match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                        Ok(r) if r.status().is_success() => r
-                            .bytes()
+                        Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
                             .await
                             .ok()
                             .and_then(|b| aurora_llsd::from_xml(&b).ok())
@@ -758,8 +792,7 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         tokio::spawn(async move {
             let result = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r
-                    .bytes()
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
                     .await
                     .ok()
                     .and_then(|b| aurora_llsd::from_xml(&b).ok())
@@ -784,14 +817,18 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         tokio::spawn(async move {
             let results = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
-                    v["experience_keys"]
-                        .as_array()
-                        .iter()
-                        .map(land::FoundExperience::from_llsd)
-                        .filter(|e| !e.id.is_nil())
-                        .collect()
-                }),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                    .map(|v| {
+                        v["experience_keys"]
+                            .as_array()
+                            .iter()
+                            .map(land::FoundExperience::from_llsd)
+                            .filter(|e| !e.id.is_nil())
+                            .collect()
+                    }),
                 Ok(r) => {
                     log::warn!("FindExperienceByName: HTTP {}", r.status().as_u16());
                     None
@@ -825,18 +862,22 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             let results = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
-                    v["agents"]
-                        .as_array()
-                        .iter()
-                        .map(|a| land::FoundAvatar {
-                            id: a["id"].as_uuid(),
-                            display_name: a["display_name"].to_string_value(),
-                            username: a["username"].to_string_value(),
-                        })
-                        .filter(|a| !a.id.is_nil())
-                        .collect()
-                }),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                    .map(|v| {
+                        v["agents"]
+                            .as_array()
+                            .iter()
+                            .map(|a| land::FoundAvatar {
+                                id: a["id"].as_uuid(),
+                                display_name: a["display_name"].to_string_value(),
+                                username: a["username"].to_string_value(),
+                            })
+                            .filter(|a| !a.id.is_nil())
+                            .collect()
+                    }),
                 Ok(r) => {
                     log::warn!("AvatarPickerSearch: HTTP {}", r.status().as_u16());
                     None
@@ -1139,7 +1180,7 @@ mod parcel_update_writer_tests {
             bodies
         });
 
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let writers = Arc::new(Mutex::new(HashMap::new()));
         let queue = |writers: &Arc<Mutex<HashMap<(RegionHandle, i32), watch::Sender<ParcelHttpUpdate>>>>, update: land::ParcelUpdate| {
             let body = aurora_llsd::to_xml(&update.to_llsd());
@@ -1156,11 +1197,19 @@ mod parcel_update_writer_tests {
         };
 
         queue(&writers, snapshot("Name A", 1));
-        started_rx.await.expect("first request reached the server");
+        // bounded: a request that never arrives fails the test, it does not hang it
+        let wait = std::time::Duration::from_secs(10);
+        tokio::time::timeout(wait, started_rx)
+            .await
+            .expect("first request within 10 s")
+            .expect("first request reached the server");
         queue(&writers, snapshot("Name B", 1));
         queue(&writers, snapshot("Name B", 2));
 
-        let bodies = server.await.expect("server task");
+        let bodies = tokio::time::timeout(wait, server)
+            .await
+            .expect("both requests within 10 s")
+            .expect("server task");
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             while !writers.lock().is_empty() {
                 tokio::task::yield_now().await;

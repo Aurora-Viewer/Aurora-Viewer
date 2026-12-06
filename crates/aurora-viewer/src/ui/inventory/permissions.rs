@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Compact presentation of the owner and next-owner masks, shared by the
 //! inventory and both object-contents windows. The same C/M/T bits drive
 //! Legacy LLItemBridge::getLabelSuffix and LLTaskInvFVBridge::getDisplayName
@@ -271,12 +282,16 @@ mod tests {
     fn links_use_original_masks_and_missing_or_cyclic_links_remain_unknown() {
         let original = Uuid::from_u128(1);
         let link = Uuid::from_u128(2);
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(3),
+            ..Default::default()
+        };
         inv.items.insert(
             original,
             InvItem {
                 id: original,
                 asset_type: 6,
+                owner: inv.owner,
                 owner_mask: perm::COPY,
                 next_owner_mask: perm::TRANSFER,
                 ..Default::default()
@@ -288,6 +303,7 @@ mod tests {
                 id: link,
                 asset_type: 24,
                 asset_id: original,
+                owner: inv.owner,
                 owner_mask: u32::MAX,
                 ..Default::default()
             },

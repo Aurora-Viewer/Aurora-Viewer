@@ -1,5 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Canonical paired Bento/collision rows. Technical names remain data/tooltips.
 use super::*;
+use aurora_i18n::UiUpper;
 use std::collections::BTreeMap;
 
 fn stem(name: &str) -> (&str, Option<bool>) {
@@ -199,7 +212,7 @@ fn stretched_choice(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, option
 }
 /// A small capitals caption over a group of controls.
 pub(super) fn caption(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    ui.label(egui::RichText::new(text.to_uppercase()).size(10.5).color(p.muted));
+    ui.label(egui::RichText::new(text.ui_upper()).size(10.5).color(p.muted));
 }
 
 impl Editor {
@@ -355,7 +368,7 @@ impl Editor {
                 .collect::<Vec<_>>()
                 .join(" · ");
             if self.joint_row(ui, p, &label(&base), selected, edited, &names) {
-                let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                let add = ui.input(|i| together::adds_to_selection(i.modifiers));
                 self.click_pose_bone(bone, rig, frame, add);
             }
         }
@@ -485,7 +498,7 @@ impl Editor {
                     let label = aurora_i18n::tr!("poser-numbered-bone", name = name, number = joint).to_string();
                     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
                     if response.on_hover_text(&rig.canonical_names[bone]).clicked() {
-                        let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                        let add = ui.input(|i| together::adds_to_selection(i.modifiers));
                         self.click_pose_bone(bone, rig, frame, add);
                     }
                 }

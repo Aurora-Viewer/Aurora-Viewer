@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llimagegl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Disk cache of transcoded textures (`<cache>/tex/<id>.bc7`): the BC7
 //! mip chain a decode job produced, with what the streamer learns from a
 //! decode (alpha class, pick mask, size of the JPEG 2000 image). Back in a
@@ -213,14 +224,18 @@ pub fn read(path: &Path, want: u8) -> Option<Transcoded> {
 
 /// Coarse preview reads stay bounded even before the streamer knows the
 /// texture's dimensions. Select from the cache header before loading blocks.
-pub fn read_preview(path: &Path) -> Option<Transcoded> {
+pub fn read_preview(path: &Path, side: u32) -> Option<Transcoded> {
     read_for(path, |head| {
-        preview_discard(u32_at(head, 12).unwrap_or(0), u32_at(head, 16).unwrap_or(0))
+        discard_for_side(u32_at(head, 12).unwrap_or(0), u32_at(head, 16).unwrap_or(0), side)
     })
 }
-pub fn preview_discard(mut width: u32, mut height: u32) -> u8 {
+pub fn preview_discard(width: u32, height: u32) -> u8 {
+    discard_for_side(width, height, 256)
+}
+
+pub fn discard_for_side(mut width: u32, mut height: u32, side: u32) -> u8 {
     let mut discard = 0;
-    while width.max(height) > 256 && discard < 15 {
+    while width.max(height) > side && discard < 15 {
         (width, height) = (width.div_ceil(2), height.div_ceil(2));
         discard += 1;
     }
@@ -524,7 +539,7 @@ mod tests {
             panic!("a BC7 chain");
         };
         assert_eq!(c.levels, chain[3..]);
-        assert_eq!(read_preview(&sealed), read_preview(&clear));
+        assert_eq!(read_preview(&sealed, 256), read_preview(&clear, 256));
     }
 
     #[test]

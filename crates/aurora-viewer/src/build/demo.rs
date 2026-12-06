@@ -3,23 +3,42 @@
 //!
 //! - mode: move | rotate | stretch | face | align | grab | focus | create |
 //!   land | select | select-join (a simulated multi-parcel selection)
+//!   rect | rect-shift | rect-ctrl | rect-focus | rect-tool
+//!   (`rect,x,y,-,dx,dy` or `rect,object:<id>,-,dx,dy`, then
+//!   `keep:<id>` once per object): a press through the real click path, a
+//!   drag and its release, logged as `demo rect:`. `keep` selects objects
+//!   first; `rect-shift` holds Shift and `rect-ctrl` Ctrl (a deselect
+//!   rectangle, whose box turns red and, with `object:<id>`, surrounds that
+//!   prim); `focus` loses the focus and `tool` changes tool with the button
+//!   down.
 //!   cycle | cycle-linked: nested objects, three CTRL + wheel notches
 //!   (deeper, deeper, nearer), centered on `object:99610`.
 //!   linked-click | linked-click-ready: select a whole object, then switch
 //!   to linked editing and click the requested part (ready stops before switching).
 //!   faces | faces-invisible | faces-ready: plain / Shift face clicks on
 //!   three prims of two objects (ready stops before the face clicks).
+//!   mixed-face,object:<id>,<face>: select one prim, then pick one of its
+//!   faces (AURORA_DEMO_PBR_MIXED, #4467).
 //!   faces-picker | faces-picker-material: select one face and keep its picker open.
 //!   faces-picker-local | faces-picker-material-local: the same, on its Local tab.
 //!   faces-picker-normal-local | faces-picker-specular-local: local legacy maps.
 //!   faces-picker-badges-local | faces-picker-material-badges-local: applied local previews.
 //!   faces-close: close view of one selected face for material readability.
 //!   faces-complex: closed torus and disconnected mesh islands, with holes.
+//!   faces-mapping: one face on each of three textured surfaces (repeats,
+//!   offset and rotation; planar mapping; a PBR base color transform), for
+//!   the face-select pattern.
+//!   `,no-highlight` after any faces-* name turns "Show highlight" off when
+//!   the Edit tool opens, at 600 (faces-mapping,object:99620,no-highlight).
+//!   faces-texgen: frames A closely, selects a side face at 625, then
+//!   switches its mapping Default <-> Planar at 655 with the Texture tab's
+//!   edit (capture at 650 and 690).
 //!   create-delete | create-ready: create and select a basic prim, then
 //!   delete it (ready leaves the new prim for the human).
 //!   contents-copy | contents-move | contents-move-plain | contents-ready:
 //!   take an item into inventory or show the move warning (ready stops).
 //!   contents-properties: open a task item in the shared properties panel.
+//!   contents-properties-multi: open three items at once, one window each.
 //!   contents-multi | contents-rename-ready: show task multi-selection or rename.
 //!   contents-move-many: drop every item into inventory at once (two no-copy
 //!   items share one move warning).
@@ -43,9 +62,13 @@
 //!
 //! `AURORA_DEMO_BUILD_TAB` shows a section: general | rights | object | transform |
 //! shape | features | texture | contents, the texture tab with `:pbr`, `:bp` or
-//! `:media` (e.g. `texture:bp`); `:bp-normal` / `:bp-specular` select empty
+//! `:media` (e.g. `texture:bp`); `:bp-alpha` paints the selection with the
+//! built-in Transparent texture; `:bp-normal` / `:bp-specular` select empty
 //! legacy map channels, and opens `+weights`, `+grid`, `+media`
-//! (e.g. `general+weights+grid`); `contents+permissions` opens bulk rights.
+//! (e.g. `general+weights+grid`); `contents+permissions` opens bulk rights;
+//! `+camera`, `+move`, `+create`, `+land` open those tools' windows (the
+//! Aurora style; the last one is the tool in use), `+edit` gives the tool
+//! back to Edit, their windows staying.
 //! `AURORA_DEMO_BUILD_HANDLES=<percent>` sets the edit handle size.
 //! `AURORA_DEMO_BUILD_FOCUS=off|on` focuses the selected object before the
 //! drag, with edit camera tracking disabled/enabled.
@@ -71,12 +94,18 @@ pub enum Step {
     TexturePicker(super::ui::PickTarget, bool),
     BomPicker(Option<usize>),
     CloseView,
+    /// "Show highlight" (RenderHighlightSelections) on or off.
+    Highlight(bool),
+    /// The selected faces' mapping switched Default <-> Planar, as the
+    /// Texture tab's Mapping control does.
+    TexGenToggle,
     CloseEditor,
     CreateAt(Vec3),
     CreationPreview(usize),
     Delete,
     Contents,
-    ContentsProperties,
+    /// Properties of the first n items, one window each.
+    ContentsProperties(usize),
     ContentsSelection(bool),
     /// "New notecard" then "New script" in the Contents tab.
     ContentsNew,
@@ -86,6 +115,13 @@ pub enum Step {
     Cursor(f32, f32),
     Press,
     Release,
+    /// Shift held for the mouse.
+    Shift(bool),
+    /// Ctrl held for the mouse (a deselect rectangle).
+    Ctrl(bool),
+    /// The window loses the focus with the button down: the release that
+    /// never comes is the app's own (WindowEvent::Focused).
+    FocusLost,
     Focus(bool),
     Linked(bool),
     MeshLod(Option<u8>),
@@ -96,6 +132,8 @@ pub enum Step {
     ReplaceApply,
     /// "Place on surface" on or off.
     Place(bool),
+    /// Paint the selection with the built-in Transparent texture.
+    TransparentDiffuse,
     /// Its Auto rotate, with that side.
     PlaceRotate(super::place::Side),
 }
@@ -119,6 +157,21 @@ fn part_of(s: &str) -> Option<Part> {
         c if c.starts_with('c') => Part::Corner(c[1..].parse().ok()?),
         _ => return None,
     })
+}
+
+/// The screen rectangle around prim `idx` (its box), for a rectangle that
+/// must surround it; none when it is behind the camera.
+fn footprint_px(tool: &BuildTool, world: &World, idx: usize) -> Option<egui::Rect> {
+    let now = Instant::now();
+    let (position, rot, _) = crate::scene::Scene::object_transform(world, idx, now, 0)?;
+    let model = glam::Mat4::from_scale_rotation_translation(world.visual_scale_at(idx, now), rot, position);
+    let mut rect = egui::Rect::NOTHING;
+    for i in 0..8 {
+        let corner = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][(i >> 2) & 1]);
+        let (x, y) = tool.cam.project_px(model.transform_point3(corner))?;
+        rect.extend_with(egui::pos2(x, y));
+    }
+    Some(rect)
 }
 
 /// Screen position (physical pixels) of a handle of the current selection.
@@ -209,6 +262,11 @@ pub fn apply_tab(tool: &mut BuildTool) {
             "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::new(None)),
             "permissions" => tool.ui.bulk_perms_open = true,
             "next-owner" => tool.ui.contents_rights = crate::ui::inventory::permissions::Rights::Both,
+            "camera" => tool.open_build(Tool::Focus),
+            "move" => tool.open_build(Tool::Grab),
+            "create" => tool.open_build(Tool::Create),
+            "land" => tool.open_build(Tool::Land),
+            "edit" => tool.activate(Tool::Edit),
             _ => {}
         }
     }
@@ -225,12 +283,15 @@ pub fn apply_tab(tool: &mut BuildTool) {
     };
     tool.ui.tex_tab = match sub.trim() {
         "pbr" => 1,
-        "bp" | "classic" | "bp-normal" | "bp-specular" => 0,
+        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" => 0,
         "media" => 2,
         _ => tool.ui.tex_tab,
     };
     // The scenario's tab, not the one its selection would open on.
-    if matches!(sub.trim(), "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "media") {
+    if matches!(
+        sub.trim(),
+        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "media"
+    ) {
         tool.keep_texture_tab();
     }
     match sub.trim() {
@@ -321,9 +382,31 @@ pub fn texture_inventory(world: &mut World) {
     }
 }
 
+/// The overlapping sample prims used by the selection-cycle and rectangle demos.
+pub fn uses_cycle_objects(spec: &str) -> bool {
+    let mut parts = spec.split(',').map(str::trim);
+    match parts.next() {
+        Some("cycle" | "cycle-linked") => true,
+        Some(mode) if mode.starts_with("rect") => parts
+            .filter_map(|part| part.strip_prefix("object:").or_else(|| part.strip_prefix("keep:")))
+            .filter_map(|id| id.parse::<u32>().ok())
+            .any(|id| (99610..=99614).contains(&id)),
+        _ => false,
+    }
+}
+
 /// Optional direct object selection, used for animated-shape captures.
 pub fn target_index(spec: &str, world: &World) -> Option<usize> {
-    let id = spec.split(',').nth(1)?.trim().strip_prefix("object:")?.parse::<u32>().ok()?;
+    let target = spec.split(',').nth(1)?.trim().strip_prefix("object:")?;
+    if target == "mirror" {
+        return world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.extra.reflection_probe.is_some_and(|p| p.flags & 0x04 != 0))
+            .min_by_key(|(_, o)| o.key.local_id)
+            .map(|(idx, _)| idx);
+    }
+    let id = target.parse::<u32>().ok()?;
     world.objects.iter().find_map(|(i, o)| (o.key.local_id == id).then_some(i))
 }
 
@@ -391,6 +474,77 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             240 => vec![Step::RenameSelection("Shared edit".into())],
             260 if !objects.is_empty() => vec![Step::SelectMany(vec![objects[0]])],
             270 if objects.len() >= 2 => vec![Step::SelectMany(vec![objects[1]])],
+            _ => Vec::new(),
+        };
+    }
+    if parts[0].starts_with("rect") {
+        let start = match object {
+            Some(idx) => crate::scene::Scene::object_transform(world, idx, Instant::now(), 0).and_then(|(p, _, _)| tool.cam.project_px(p)),
+            None => Some((x, y)),
+        };
+        let shift = parts[0] == "rect-shift";
+        let ctrl = parts[0] == "rect-ctrl";
+        // a deselect box has to surround the prim: from a corner of its
+        // footprint to the other one
+        let surround = if ctrl {
+            object.and_then(|idx| footprint_px(tool, world, idx))
+        } else {
+            None
+        };
+        let start = surround.map_or(start, |r| Some((r.min.x - 12.0, r.min.y - 12.0)));
+        let (dx, dy) = surround.map_or((num(h + 1).unwrap_or(120.0), num(h + 2).unwrap_or(0.0)), |r| {
+            (r.width() + 24.0, r.height() + 24.0)
+        });
+        let log_state = |at: &str| {
+            log::info!(
+                "demo rect: {at} selection={:?} hud={} rect={}",
+                tool.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                tool.hud_selected(world),
+                tool.rect.is_some(),
+            );
+        };
+        return match frame {
+            215 => vec![Step::Open(Tool::Edit, EditMode::Move, 6)],
+            225 => {
+                let keep: Vec<_> = parts
+                    .iter()
+                    .filter_map(|p| p.strip_prefix("keep:"))
+                    .filter_map(|id| id.parse::<u32>().ok())
+                    .filter_map(|id| world.objects.iter().find_map(|(i, o)| (o.key.local_id == id).then_some(i)))
+                    .collect();
+                if keep.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Step::SelectMany(keep)]
+                }
+            }
+            235 => {
+                log_state("before");
+                let mut steps = vec![Step::Shift(shift), Step::Ctrl(ctrl)];
+                steps.extend(start.map(|(x, y)| Step::Cursor(x, y)));
+                steps
+            }
+            240 => vec![Step::Press],
+            246 if parts[0] == "rect-focus" => vec![Step::FocusLost],
+            246 if parts[0] == "rect-tool" => vec![Step::Open(Tool::Grab, EditMode::Move, 6)],
+            250 if !matches!(parts[0], "rect-focus" | "rect-tool") => {
+                log_state("pressed");
+                Vec::new()
+            }
+            251..=270 if !matches!(parts[0], "rect-focus" | "rect-tool") => start
+                .map(|(x, y)| {
+                    let k = (frame - 250) as f32 / 20.0;
+                    vec![Step::Cursor(x + dx * k, y + dy * k)]
+                })
+                .unwrap_or_default(),
+            275 => {
+                log_state("dragged");
+                vec![Step::Release]
+            }
+            285 => {
+                log_state("released");
+                vec![Step::Shift(false), Step::Ctrl(false)]
+            }
             _ => Vec::new(),
         };
     }
@@ -478,7 +632,8 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             215 => vec![Step::Open(Tool::Edit, EditMode::Move, 6)],
             220 => object.into_iter().map(Step::Select).collect(),
             225 => vec![Step::Contents],
-            260 if parts[0] == "contents-properties" => vec![Step::ContentsProperties],
+            260 if parts[0] == "contents-properties" => vec![Step::ContentsProperties(1)],
+            260 if parts[0] == "contents-properties-multi" => vec![Step::ContentsProperties(3)],
             260 if matches!(parts[0], "contents-multi" | "contents-rename-ready") => {
                 vec![Step::ContentsSelection(parts[0] == "contents-rename-ready")]
             }
@@ -529,6 +684,20 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             _ => Vec::new(),
         };
     }
+    if parts[0] == "mixed-face" {
+        // `mixed-face,object:<id>,<face>`: select a whole prim, then pick one
+        // of its faces, for AURORA_DEMO_PBR_MIXED (#4467).
+        let face = parts.get(2).and_then(|part| part.parse::<u8>().ok());
+        return match frame {
+            215 => vec![Step::Open(Tool::Edit, EditMode::Face, 6)],
+            220 => object.into_iter().map(Step::Select).collect(),
+            240 => match (object, face) {
+                (Some(idx), Some(face)) => vec![Step::Face(idx, face, false)],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+    }
     if parts[0].starts_with("faces") {
         let pick = |id, face, shift| {
             world
@@ -556,13 +725,31 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
                 .collect()
         };
         return match frame {
-            215 => vec![Step::Open(Tool::Edit, EditMode::Face, 6), Step::Linked(false)],
+            215 => {
+                let mut steps = vec![Step::Open(Tool::Edit, EditMode::Face, 6), Step::Linked(false)];
+                // `,no-highlight`: "Show highlight" off, the halo hidden
+                if parts.contains(&"no-highlight") {
+                    steps.push(Step::Highlight(false));
+                }
+                steps
+            }
             220 => object.into_iter().map(Step::Select).collect(),
             227 => vec![Step::Focus(false)],
-            235 if matches!(parts[0], "faces-close" | "faces-complex") || parts[0].starts_with("faces-picker") => vec![Step::CloseView],
+            235 if matches!(parts[0], "faces-close" | "faces-complex" | "faces-texgen") || parts[0].starts_with("faces-picker") => {
+                vec![Step::CloseView]
+            }
+            240 if parts[0] == "faces-texgen" => pick(99620, u8::MAX, false),
+            270 if parts[0] == "faces-texgen" => vec![Step::TexGenToggle],
+            _ if parts[0] == "faces-texgen" => Vec::new(),
             _ if parts[0] == "faces-ready" => Vec::new(),
             240 if parts[0] == "faces-complex" => pick(99620, 0, false),
+            240 if parts[0] == "faces-mapping" => pick(99620, u8::MAX, false),
+            260 if parts[0] == "faces-mapping" => pick(99621, u8::MAX, true),
+            280 if parts[0] == "faces-mapping" => pick(99622, u8::MAX, true),
+            _ if parts[0] == "faces-mapping" => Vec::new(),
             240 => pick(99620, u8::MAX, false),
+            // a second face with another texture: the picker opens tentative
+            245 if parts[0].starts_with("faces-picker-multiple") => pick(99621, u8::MAX, true),
             250 if parts[0].starts_with("faces-picker") => vec![Step::TexturePicker(
                 if parts[0].starts_with("faces-picker-material") {
                     super::ui::PickTarget::PbrMaterial
@@ -655,6 +842,7 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
         215 => vec![Step::Open(t, m, land)],
         280 if parts[0] == "material-deselect" => vec![Step::CloseEditor],
         220 if object.is_some() => object.into_iter().map(Step::Select).collect(),
+        230 if bp_alpha_demo() => vec![Step::TransparentDiffuse],
         220 => vec![Step::Cursor(x, y), Step::Press],
         // land brush / selection: held (land: no release), others released
         226 if t != Tool::Land => vec![Step::Release],
@@ -686,6 +874,20 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             }
             None => Vec::new(),
         },
+        // what the drag left, for a restriction arriving during it
+        251 | 275 | 300 if handle.is_some() => {
+            log::info!(
+                "demo build: frame {frame} drag={} selection={} position={:?}",
+                tool.manip.drag.is_some(),
+                tool.selection.len(),
+                object.and_then(|idx| world.objects.get(idx)).map(|o| o.position),
+            );
+            if frame == 300 || tool.manip.drag.is_none() {
+                return Vec::new();
+            }
+            let k = (frame - 250) as f32 / 40.0;
+            vec![Step::Cursor(x_start(tool) + dx * k, y_start(tool) + dy * k)]
+        }
         251..=290 if handle.is_some() && tool.manip.drag.is_some() => {
             let k = (frame - 250) as f32 / 40.0;
             let (ex, ey) = edge.unwrap_or((x_start(tool) + dx, y_start(tool) + dy));
@@ -701,6 +903,18 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
         351 if edge.is_some() => vec![Step::Release],
         _ => Vec::new(),
     }
+}
+
+/// `AURORA_DEMO_BUILD_TAB=texture:bp-alpha`: the texture tab only, as
+/// `apply_tab` reads it.
+fn bp_alpha_demo() -> bool {
+    std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_bp_alpha_tab(&value))
+}
+
+fn is_bp_alpha_tab(value: &str) -> bool {
+    let head = value.split('+').next().unwrap_or("");
+    head.split_once(':')
+        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == "bp-alpha")
 }
 
 fn x_start(tool: &BuildTool) -> f32 {
@@ -741,5 +955,27 @@ pub fn link_setup(world: &mut World, tool: &mut BuildTool, settings: &BuildSetti
         if let Some(index) = world.objects.index_of_uuid(&crate::demo::action_id(id)) {
             tool.click_select(world, settings, Some(index), id == 99751);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cycle_objects_only_join_demos_that_use_them() {
+        use super::uses_cycle_objects;
+        assert!(uses_cycle_objects("cycle-linked,1,2"));
+        assert!(uses_cycle_objects("rect-ctrl,object:99614"));
+        assert!(uses_cycle_objects("rect,1,2, keep:99610"));
+        assert!(!uses_cycle_objects("rect-ctrl,object:996140"));
+        assert!(!uses_cycle_objects("create,object:99614"));
+    }
+
+    #[test]
+    fn bp_alpha_needs_the_texture_tab() {
+        assert!(super::is_bp_alpha_tab("texture:bp-alpha"));
+        assert!(super::is_bp_alpha_tab(" texture : bp-alpha +grid"));
+        assert!(!super::is_bp_alpha_tab("general:bp-alpha"));
+        assert!(!super::is_bp_alpha_tab("texture:bp"));
+        assert!(!super::is_bp_alpha_tab("general+texture:bp-alpha"));
     }
 }

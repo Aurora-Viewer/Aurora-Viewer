@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
+//     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llpanelgroup.cpp, newview/llpanelgroup.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::demo::{DEMO_AGENT, DEMO_GROUP1};
 use aurora_net::NetEvent;
@@ -126,6 +143,11 @@ fn has(texts: &[String], key: &'static str) -> bool {
     texts.iter().any(|t| *t == want || *t == want.to_uppercase())
 }
 
+/// The window opened last.
+fn win(st: &mut GroupProfileUi) -> &mut GroupWindow {
+    st.current().expect("a group window is open")
+}
+
 fn opened(world: &mut World) -> GroupProfileUi {
     let mut st = GroupProfileUi::default();
     st.open(world, DEMO_GROUP1);
@@ -200,12 +222,17 @@ fn managing_members_shows_invite_roles_and_donations() {
     for (abilities, manages) in [(MEMBER, false), (officer, true)] {
         let mut world = world(true, abilities);
         let mut st = opened(&mut world);
-        st.tab = Tab::Members;
+        win(&mut st).tab = Tab::Members;
         let (texts, _) = texts(&mut st, &world, false);
         let column = |key: &'static str| {
             texts
                 .iter()
-                .filter(|t| t.starts_with(&aurora_i18n::text(key).to_uppercase()))
+                // the head, maybe with a sort mark after a space (not
+                // Japanese 役割ごと, "by role", which starts with 役割)
+                .filter(|t| {
+                    t.strip_prefix(&aurora_i18n::text(key).to_uppercase())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                })
                 .count()
         };
         assert!(
@@ -234,6 +261,162 @@ fn the_classic_window_keeps_the_general_pane_and_adds_the_members() {
         assert!(has(&texts, key), "{key} in {texts:?}");
     }
     assert!(!has(&texts, "ui-group-profile-me"), "the cards are the Aurora look's");
+}
+
+#[test]
+fn classic_general_flows_past_its_old_height_without_clipping_fields() {
+    let mut world = world(true, MEMBER);
+    world.social.names.insert(crate::demo::DEMO_LOUP, "Orion Resident".into());
+    world.search.groups.get_mut(&DEMO_GROUP1).unwrap().member_title = "Group builder".into();
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    for width in [320.0, 430.0] {
+        for scale in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, scale);
+            let mut st = opened(&mut world);
+            let images = HashMap::new();
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let (mut names, mut wanted, mut groups) = (HashSet::new(), HashSet::new(), HashSet::new());
+            let env = Env {
+                avatar_pics: &images,
+                classic: true,
+                now: 0.0,
+                group_calls: false,
+            };
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1300.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(width);
+                        ui.set_height(1200.0);
+                        let mut c = Ctx {
+                            p: &p,
+                            world: &world,
+                            images: &images,
+                            emoji: &mut emoji,
+                            want_names: &mut names,
+                            wanted_images: &mut wanted,
+                            want_groups: &mut groups,
+                        };
+                        let view = view::View::of(&world, DEMO_GROUP1);
+                        win(&mut st).classic(ui, &mut c, &env, &view, &mut Vec::new());
+                    },
+                );
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let rect = |label: &str| {
+                shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            let ink = widgets::ink_rect(&text.galley).translate(text.pos.to_vec2());
+                            assert!(
+                                !text.galley.elided && shape.clip_rect.contains_rect(ink),
+                                "clipped {label} at {width}/{scale}"
+                            );
+                            assert!(ink.right() <= width, "too wide: {label} at {width}/{scale}");
+                            Some(ink)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label} at {width}/{scale}"))
+            };
+            assert!(!rect(aurora_i18n::tr!("search-group-founder")).intersects(rect("Orion Resident")));
+            assert!(!rect(aurora_i18n::tr!("search-group-my-title")).intersects(rect("Group builder")));
+            let fee = rect(aurora_i18n::tr!("search-group-fee"));
+            let refresh = rect(aurora_i18n::tr!("search-refresh"));
+            let members = rect(aurora_i18n::tr!("ui-group-profile-members-and-roles"));
+            assert!(fee.bottom() < refresh.top() && refresh.bottom() < members.top());
+        }
+    }
+}
+
+#[test]
+fn classic_requested_section_waits_for_a_late_group_profile() {
+    let mut world = world(true, u64::MAX);
+    let mut profile = world.search.groups.remove(&DEMO_GROUP1).unwrap();
+    profile.charter = "A long group charter.\n".repeat(40);
+    let mut st = opened(&mut world);
+    st.show_member(crate::demo::DEMO_LOUP);
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let images = HashMap::new();
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    let (mut names, mut wanted, mut groups) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let env = Env {
+        avatar_pics: &images,
+        classic: true,
+        now: 0.0,
+        group_calls: false,
+    };
+    let mut frame = 0;
+    let mut draw = |st: &mut GroupProfileUi, world: &World| {
+        frame += 1;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 700.0))),
+                time: Some(f64::from(frame) / 60.0),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(430.0);
+                ui.set_height(600.0);
+                let mut c = Ctx {
+                    p: &p,
+                    world,
+                    images: &images,
+                    emoji: &mut emoji,
+                    want_names: &mut names,
+                    wanted_images: &mut wanted,
+                    want_groups: &mut groups,
+                };
+                let view = view::View::of(world, DEMO_GROUP1);
+                win(st).classic(ui, &mut c, &env, &view, &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    for _ in 0..REVEAL_FRAMES + 5 {
+        draw(&mut st, &world);
+    }
+    assert_eq!(
+        win(&mut st).reveal,
+        REVEAL_FRAMES,
+        "waiting for the profile must not consume the request"
+    );
+    world.search.groups.insert(DEMO_GROUP1, profile);
+    for _ in 0..REVEAL_FRAMES + 30 {
+        draw(&mut st, &world);
+    }
+    assert_eq!(win(&mut st).reveal, 0);
+    let shapes = draw(&mut st, &world);
+    let title = aurora_i18n::tr!("ui-group-profile-members-and-roles");
+    let (rect, clip) = shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.galley.text() == title => {
+                Some((widgets::ink_rect(&text.galley).translate(text.pos.to_vec2()), shape.clip_rect))
+            }
+            _ => None,
+        })
+        .expect("the requested Members header is visible after the late reply");
+    assert!(
+        clip.contains_rect(rect),
+        "the requested header must not be clipped: {rect:?} in {clip:?}"
+    );
+    assert!(
+        rect.top() - clip.top() < 30.0,
+        "the requested section stays at the top: {rect:?} in {clip:?}"
+    );
 }
 
 #[test]
@@ -324,7 +507,7 @@ fn search_groups_join_confirms_without_opening_a_profile() {
             ..
         })
     ));
-    assert!(st.shown().is_none());
+    assert!(!st.is_shown(DEMO_GROUP1));
     let (drawn, actions) = texts(&mut st, &world, false);
     assert!(
         has(&drawn, "ui-group-profile-join-title"),
@@ -450,21 +633,24 @@ fn invitations_skip_members_and_ask_before_making_owners() {
     let mut st = invite::InviteUi::default();
     st.open(DEMO_GROUP1, vec![outsider, crate::demo::DEMO_LOUP]);
     // everyone's role: the member is left out and said so
-    let pairs = st.submit(&v).expect("sent");
+    let w = st.invitation_mut(DEMO_GROUP1).expect("open");
+    let (pairs, notice) = w.submit(&v).expect("sent");
     assert_eq!(pairs, vec![(outsider, Uuid::nil())]);
-    assert_eq!(st.notice, Some(invite::Notice::AlreadyInGroup));
+    assert_eq!(notice, Some(invite::Notice::AlreadyInGroup));
 
     // the owners' role waits for a yes
     st.open(DEMO_GROUP1, vec![outsider]);
-    st.role = owners.expect("owners");
-    assert!(st.submit(&v).is_none(), "asks first");
-    assert_eq!(st.submit(&v).expect("confirmed"), vec![(outsider, st.role)]);
+    let w = st.invitation_mut(DEMO_GROUP1).expect("open again");
+    assert_eq!(w.invitees, [outsider], "a sent invitation's list starts again");
+    w.role = owners.expect("owners");
+    assert!(w.submit(&v).is_none(), "asks first");
+    assert_eq!(w.submit(&v).expect("confirmed"), (vec![(outsider, w.role)], None));
 
     // more than 100 at once: nothing goes
     st.open(DEMO_GROUP1, (0..101u128).map(|i| Uuid::from_u128(0xABC0_0000 + i)).collect());
-    st.role = Uuid::nil();
-    assert_eq!(st.submit(&v), Some(Vec::new()));
-    assert_eq!(st.notice, Some(invite::Notice::TooMany));
+    let w = st.invitation_mut(DEMO_GROUP1).expect("open again");
+    w.role = Uuid::nil();
+    assert_eq!(w.submit(&v), Some((Vec::new(), Some(invite::Notice::TooMany))));
 }
 
 #[test]
@@ -520,6 +706,90 @@ fn a_notice_opens_with_its_attachment_and_is_saved_once() {
     );
     world.save_notice_attachment(DEMO_GROUP1);
     assert!(world.group_data.take_commands().is_empty(), "saved once");
+}
+
+/// A notice just sent is not opened by itself (onClickSendMessage leaves it
+/// unselected) and, chosen, shows what was sent instead of waiting for a
+/// grid that does not know it (#4325).
+#[test]
+fn a_notice_just_sent_is_not_asked_for_and_reads_as_sent() {
+    let mut world = world(true, MEMBER | powers::NOTICES_SEND);
+    let mut st = opened(&mut world);
+    pump(&mut world);
+    let real = world
+        .group_data
+        .get(&DEMO_GROUP1)
+        .and_then(|d| d.notices.as_ref())
+        .and_then(|l| l.first().map(|n| n.id))
+        .expect("notices");
+    world.group_data.add_sent_notice(
+        DEMO_GROUP1,
+        crate::world::group_data::SentNotice {
+            subject: "Party".into(),
+            message: "Tonight at the plaza".into(),
+            from: "Ann Resident".into(),
+            attachment: None,
+        },
+    );
+    let sent = world
+        .group_data
+        .get(&DEMO_GROUP1)
+        .and_then(|d| d.notices.as_ref())
+        .and_then(|l| l.first().map(|n| n.id))
+        .expect("listed first");
+    assert_ne!(sent, real);
+    window_of(&mut st, DEMO_GROUP1).show_tab(Tab::Notices);
+    let (_, actions) = texts(&mut st, &world, false);
+    let asked: Vec<Uuid> = actions
+        .iter()
+        .filter_map(|a| match a {
+            GroupAction::OpenNotice { notice, .. } => Some(*notice),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![real], "the grid's newest notice is read first");
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(real));
+    window_of(&mut st, DEMO_GROUP1).notices.selected = Some(sent);
+    let (texts, _) = texts(&mut st, &world, false);
+    assert!(texts.iter().any(|t| t == "Tonight at the plaza"), "{texts:?}");
+    assert!(!has(&texts, "common-loading-2"), "{texts:?}");
+    // Refresh: the grid's list, the row gone, its newest notice read
+    world.group_data.request_notices(DEMO_GROUP1);
+    pump(&mut world);
+    let (_, actions) = self::texts(&mut st, &world, false);
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(real));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, GroupAction::OpenNotice { notice, .. } if *notice == real))
+    );
+}
+
+/// A notice being read stays chosen while the list comes back a packet at
+/// a time (a Refresh): updateSelected re-selects it once the list is in.
+#[test]
+fn a_chosen_notice_survives_a_list_arriving_in_packets() {
+    let mut world = world(true, MEMBER);
+    let mut st = opened(&mut world);
+    pump(&mut world);
+    let list = world.group_data.get(&DEMO_GROUP1).and_then(|d| d.notices.clone()).expect("notices");
+    let (newest, older) = (list[0].clone(), list[2].id);
+    world.group_data.open_notice(DEMO_GROUP1, older);
+    pump(&mut world);
+    window_of(&mut st, DEMO_GROUP1).show_tab(Tab::Notices);
+    window_of(&mut st, DEMO_GROUP1).notices.selected = Some(older);
+    world.group_data.request_notices(DEMO_GROUP1);
+    let _ = world.group_data.take_commands();
+    world.apply(NetEvent::GroupNotices {
+        group: DEMO_GROUP1,
+        notices: vec![newest],
+    });
+    let (_, actions) = texts(&mut st, &world, false);
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(older));
+    assert!(
+        !actions.iter().any(|a| matches!(a, GroupAction::OpenNotice { .. })),
+        "nothing else is read"
+    );
 }
 
 #[test]
@@ -708,7 +978,7 @@ fn the_land_tab_shows_the_totals_the_parcels_and_this_week() {
     assert!(has(&texts, "ui-group-land-balance"));
 
     // the sales page: both packets of this week
-    st.land.ledger = Ledger::Sales;
+    win(&mut st).land.ledger = Ledger::Sales;
     answer_land(
         &mut world,
         &[GroupAction::LandPage {
@@ -887,7 +1157,7 @@ fn show_group(st: &mut GroupProfileUi, world: &World, ctx: &egui::Context, p: &c
 fn the_invitation_keeps_its_size() {
     let world = world(true, MEMBER | powers::MEMBER_INVITE);
     crate::ui::widgets::steady_tests::assert_window_steady(
-        invite::WINDOW,
+        &invite::window_id(DEMO_GROUP1),
         &[egui::Vec2::new(380.0, 460.0), egui::Vec2::new(320.0, 360.0)],
         aurora_i18n::tr!("ui-group-invite-send"),
         || {
@@ -958,9 +1228,325 @@ fn post_links_ability_follows_the_region() {
         currency_symbol: String::new(),
         export_supported: false,
         group_chat_post_links: enabled,
+        game_control: false,
     };
     world.apply(features(true));
     assert!(view::View::of(&world, DEMO_GROUP1).post_links);
     world.apply(features(false));
     assert!(!view::View::of(&world, DEMO_GROUP1).post_links);
+}
+
+/// The window of `group`.
+fn window_of(st: &mut GroupProfileUi, group: Uuid) -> &mut GroupWindow {
+    st.windows.iter_mut().find(|w| w.group == group).expect("its window is open")
+}
+
+#[test]
+fn each_group_opens_its_own_window() {
+    use crate::demo::DEMO_GROUP2;
+    let mut world = world(true, MEMBER);
+    let mut st = opened(&mut world);
+    win(&mut st).tab = Tab::Members;
+    st.open(&mut world, DEMO_GROUP2);
+    assert!(st.is_shown(DEMO_GROUP1) && st.is_shown(DEMO_GROUP2), "the first one stays open");
+    assert_ne!(st.window_id(DEMO_GROUP1), st.window_id(DEMO_GROUP2));
+    assert_eq!(window_of(&mut st, DEMO_GROUP2).tab, Tab::Home);
+    // FSFloaterGroup::openGroupFloater: the same group raises its window,
+    // as it was
+    st.open(&mut world, DEMO_GROUP1);
+    assert_eq!(st.windows.len(), 2);
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).tab, Tab::Members);
+    assert!(window_of(&mut st, DEMO_GROUP1).raise);
+}
+
+#[test]
+fn a_notice_draft_and_an_identity_edit_stay_with_their_group() {
+    use crate::demo::DEMO_GROUP2;
+    let mut world = world(true, MEMBER | powers::NOTICES_SEND);
+    let mut st = opened(&mut world);
+    st.show_notices(true);
+    win(&mut st).notices.compose.as_mut().expect("a new notice").subject = "Tonight".into();
+    st.open(&mut world, DEMO_GROUP2);
+    assert!(
+        window_of(&mut st, DEMO_GROUP2).notices.compose.is_none(),
+        "the other group starts without it"
+    );
+    assert!(window_of(&mut st, DEMO_GROUP2).admin.identity.is_none());
+    let draft = window_of(&mut st, DEMO_GROUP1).notices.compose.as_ref().map(|d| d.subject.clone());
+    assert_eq!(draft.as_deref(), Some("Tonight"));
+}
+
+#[test]
+fn the_group_data_keeps_the_groups_shown() {
+    use crate::demo::DEMO_GROUP2;
+    let mut world = world(true, MEMBER);
+    let mut st = opened(&mut world);
+    st.open(&mut world, DEMO_GROUP2);
+    // told as the window opens, before its first frame asks for the data
+    // (LLPanelGroup::setGroupID adds the observer first)
+    assert_eq!(world.group_data.observed(), &HashSet::from([DEMO_GROUP1, DEMO_GROUP2]));
+    let observed = |actions: &[GroupAction]| {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                GroupAction::Observe(groups) => Some(groups.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_, actions) = texts(&mut st, &world, false);
+    assert!(observed(&actions).is_empty(), "not told again");
+    // a closed window goes, its group no longer kept
+    window_of(&mut st, DEMO_GROUP2).open = false;
+    let (_, actions) = texts(&mut st, &world, false);
+    assert_eq!(observed(&actions), [HashSet::from([DEMO_GROUP1])]);
+    assert!(!st.is_shown(DEMO_GROUP2));
+    assert_eq!(st.windows.len(), 1);
+}
+
+/// #4964 review: a third copy of 10 put the cache past its 20 groups in the
+/// frame its windows first asked for their data, before they were observed.
+#[test]
+fn a_batch_of_windows_never_evicts_its_own_groups() {
+    let mut world = world(true, MEMBER);
+    let mut st = opened(&mut world);
+    let groups: Vec<Uuid> = (1..=30u128).map(|n| Uuid::from_u128(0x4964_0000 + n)).collect();
+    for g in &groups {
+        st.open(&mut world, *g);
+    }
+    // what each window's first frame asks (`GroupAction::Load`)
+    for g in &groups {
+        world.group_data.open(*g, false);
+    }
+    for g in &groups {
+        assert!(world.group_data.get(g).is_some(), "{g} kept while its window is open");
+    }
+}
+
+#[test]
+fn the_classic_title_names_the_group() {
+    let mut world = world(true, MEMBER);
+    let mut st = opened(&mut world);
+    let _ = texts(&mut st, &world, true);
+    let want = aurora_i18n::tr!("ui-group-profile-title-named", name = "Aurora Builders".to_owned());
+    assert_eq!(win(&mut st).title.1, want);
+}
+
+/// Our groups: (id, name, powers).
+fn memberships(world: &mut World, groups: &[(Uuid, &str, u64)]) {
+    world.apply(NetEvent::Groups(
+        groups
+            .iter()
+            .map(|(id, name, powers)| aurora_net::GroupMembership {
+                id: *id,
+                name: (*name).into(),
+                insignia: Uuid::nil(),
+                powers: *powers,
+                accept_notices: true,
+                list_in_profile: true,
+                contribution: 0,
+            })
+            .collect(),
+    ));
+}
+
+#[test]
+fn a_notice_copies_to_the_other_groups_we_may_send_notices_to() {
+    use crate::demo::DEMO_GROUP2;
+    let send = MEMBER | powers::NOTICES_SEND;
+    let readers = Uuid::from_u128(0x4788_0001);
+    let zebra = Uuid::from_u128(0x4788_0002);
+    let mut world = world(true, send);
+    memberships(
+        &mut world,
+        &[
+            (DEMO_GROUP1, "Aurora Builders", send),
+            (zebra, "zebra club", send),
+            (readers, "Readers", MEMBER),
+            (DEMO_GROUP2, "Northern Wolves", send),
+        ],
+    );
+    let targets: Vec<Uuid> = notices::copy_targets(&world, DEMO_GROUP1).into_iter().map(|t| t.id).collect();
+    assert_eq!(
+        targets,
+        vec![DEMO_GROUP2, zebra],
+        "not this group nor one without the ability, by name"
+    );
+    // a copy opens its windows in the menu's order, the pinned first, not
+    // in id order (#4964 review)
+    world.groups.favorites.insert(zebra);
+    let ticked = std::collections::BTreeSet::from([DEMO_GROUP2, zebra, readers]);
+    assert_eq!(notices::copy_order(&world, DEMO_GROUP1, ticked), vec![zebra, DEMO_GROUP2]);
+}
+
+#[test]
+fn copying_a_draft_opens_each_group_on_it_and_replaces_a_draft_there() {
+    use crate::demo::DEMO_GROUP2;
+    let send = MEMBER | powers::NOTICES_SEND;
+    let third = Uuid::from_u128(0x4788_0003);
+    let readers = Uuid::from_u128(0x4788_0004);
+    let mut world = world(true, send);
+    memberships(
+        &mut world,
+        &[
+            (DEMO_GROUP1, "Aurora Builders", send),
+            (DEMO_GROUP2, "Northern Wolves", send),
+            (third, "Third", send),
+            (readers, "Readers", MEMBER),
+        ],
+    );
+    let mut st = opened(&mut world);
+    st.open(&mut world, DEMO_GROUP2);
+    st.show_notices(true);
+    window_of(&mut st, DEMO_GROUP2).notices.compose.as_mut().expect("a draft").subject = "Old".into();
+    let went: std::collections::BTreeSet<Uuid> = [DEMO_GROUP1, DEMO_GROUP2, third, readers].into();
+    let draft = notices::Compose {
+        subject: "Live at 8".into(),
+        message: "Come and dance".into(),
+        copied_to: went.clone(),
+        ..Default::default()
+    };
+    st.copy_notice(&mut world, draft, vec![DEMO_GROUP2, third, readers]);
+    for group in [DEMO_GROUP2, third] {
+        let w = window_of(&mut st, group);
+        assert_eq!(w.tab, Tab::Notices);
+        let d = w.notices.compose.as_ref().expect("the copy");
+        assert_eq!((d.subject.as_str(), d.message.as_str()), ("Live at 8", "Come and dance"));
+        // the next batch can be ticked from this window
+        assert_eq!(d.copied_to, went);
+    }
+    assert!(!st.is_shown(readers), "no window for a group we may not send notices to");
+    // raised one per frame in the copy's order, the last one in front
+    let order: Vec<u8> = [DEMO_GROUP2, third].iter().map(|g| window_of(&mut st, *g).raise_after).collect();
+    assert_eq!(order, vec![1, 2]);
+    assert!(!window_of(&mut st, third).raise, "not all raised in one frame");
+    assert!(
+        window_of(&mut st, DEMO_GROUP1).notices.compose.is_none(),
+        "the first window is left as it was"
+    );
+}
+
+#[test]
+fn a_copy_carries_the_attachment_only_with_copy_and_transfer() {
+    use crate::world::inventory::actions::{COPY, MODIFY, TRANSFER};
+    use aurora_net::inventory::InvItem;
+    let mut world = world(true, MEMBER | powers::NOTICES_SEND);
+    world.inventory.owner = DEMO_AGENT;
+    let cases = [
+        (COPY | MODIFY | TRANSFER, true),
+        (COPY | TRANSFER, true),
+        (MODIFY | TRANSFER, false),
+        (COPY | MODIFY, false),
+    ];
+    for (i, (mask, kept)) in cases.into_iter().enumerate() {
+        let id = Uuid::from_u128(0x4788_1000 + i as u128);
+        world.inventory.add_items(vec![InvItem {
+            id,
+            name: "Flyer".into(),
+            asset_type: 7,
+            inv_type: 7,
+            owner: DEMO_AGENT,
+            owner_mask: mask,
+            ..Default::default()
+        }]);
+        let draft = notices::Compose {
+            subject: "Flyer".into(),
+            item: Some(id),
+            ..Default::default()
+        };
+        assert_eq!(notices::copied(&draft, &world).item, kept.then_some(id), "mask {mask:#x}");
+    }
+}
+
+#[test]
+fn a_copy_opens_ten_groups_at_most_once_each() {
+    let send = MEMBER | powers::NOTICES_SEND;
+    let mut world = world(true, send);
+    // 150 groups, the most a resident can join
+    let mut groups: Vec<(Uuid, String, u64)> = vec![(DEMO_GROUP1, "Aurora Builders".into(), send)];
+    for i in 0..149u128 {
+        let powers = if i % 3 == 0 { MEMBER } else { send };
+        groups.push((Uuid::from_u128(0x4788_2000 + i), format!("Group {i:03}"), powers));
+    }
+    let named: Vec<(Uuid, &str, u64)> = groups.iter().map(|(id, name, p)| (*id, name.as_str(), *p)).collect();
+    memberships(&mut world, &named);
+    let targets = notices::copy_targets(&world, DEMO_GROUP1);
+    assert_eq!(targets.len(), 99, "only the groups with the ability, not this one");
+    assert!(notices::has_copy_target(&world, DEMO_GROUP1));
+    let mut st = opened(&mut world);
+    let mut asked: Vec<Uuid> = targets.iter().map(|t| t.id).collect();
+    asked.insert(0, asked[0]);
+    st.copy_notice(&mut world, notices::Compose::default(), asked);
+    let copies = st.windows.iter().filter(|w| w.notices.compose.is_some()).count();
+    assert_eq!(copies, notices::MAX_COPY, "the cap, and the group named twice opened once");
+    assert_eq!(st.windows.len(), notices::MAX_COPY + 1);
+}
+
+#[test]
+fn a_group_whose_ability_is_lost_takes_no_copy() {
+    use crate::demo::DEMO_GROUP2;
+    let send = MEMBER | powers::NOTICES_SEND;
+    let mut world = world(true, send);
+    memberships(
+        &mut world,
+        &[(DEMO_GROUP1, "Aurora Builders", send), (DEMO_GROUP2, "Northern Wolves", send)],
+    );
+    assert!(notices::may_send(&world, DEMO_GROUP2));
+    // AgentGroupDataUpdate after a role change: the ability is gone
+    memberships(
+        &mut world,
+        &[(DEMO_GROUP1, "Aurora Builders", send), (DEMO_GROUP2, "Northern Wolves", MEMBER)],
+    );
+    assert!(!notices::may_send(&world, DEMO_GROUP2));
+    assert!(!notices::has_copy_target(&world, DEMO_GROUP1), "the button hides");
+    let mut st = opened(&mut world);
+    st.copy_notice(&mut world, notices::Compose::default(), vec![DEMO_GROUP2]);
+    assert!(!st.is_shown(DEMO_GROUP2));
+    assert!(!notices::may_send(&world, Uuid::nil()));
+}
+
+#[test]
+fn pinned_groups_come_first_in_the_copy_menu_and_tick_at_once() {
+    let send = MEMBER | powers::NOTICES_SEND;
+    let mut world = world(true, send);
+    let mut groups: Vec<(Uuid, String, u64)> = vec![(DEMO_GROUP1, "Aurora Builders".into(), send)];
+    for i in 0..30u128 {
+        groups.push((Uuid::from_u128(0x4788_3000 + i), format!("Group {i:02}"), send));
+    }
+    let named: Vec<(Uuid, &str, u64)> = groups.iter().map(|(id, name, p)| (*id, name.as_str(), *p)).collect();
+    memberships(&mut world, &named);
+    // FSFavoriteGroups: the pins of People's group list, here 12 of them
+    let pinned: Vec<Uuid> = (0..12u128).map(|i| Uuid::from_u128(0x4788_3000 + 29 - i)).collect();
+    world.groups.favorites.extend(pinned.iter().copied());
+    world.groups.favorites.insert(DEMO_GROUP1);
+    let targets = notices::copy_targets(&world, DEMO_GROUP1);
+    assert!(targets[..12].iter().all(|t| t.pinned), "the pinned groups first");
+    assert!(targets[12..].iter().all(|t| !t.pinned));
+    assert_eq!(targets[0].name, "Group 18", "by name among the pinned");
+    assert!(targets.iter().all(|t| t.id != DEMO_GROUP1), "never the group writing the notice");
+    let mut ticked = std::collections::BTreeSet::from([targets[20].id]);
+    notices::tick_pinned(&targets, &mut ticked, &std::collections::BTreeSet::new());
+    assert_eq!(ticked.len(), notices::MAX_COPY, "the limit holds");
+    assert!(ticked.contains(&targets[20].id), "what was ticked stays");
+    assert!(targets[..9].iter().all(|t| ticked.contains(&t.id)), "the first pinned ones by name");
+    // after that copy, the next click takes the pinned groups not copied to
+    let mut next = std::collections::BTreeSet::new();
+    notices::tick_pinned(&targets, &mut next, &ticked);
+    let rest: std::collections::BTreeSet<Uuid> = targets[9..12].iter().map(|t| t.id).collect();
+    assert_eq!(next, rest, "the three pinned groups left, nothing copied again");
+}
+
+#[test]
+fn a_draft_remembers_the_groups_it_was_copied_to() {
+    let draft = notices::Compose {
+        subject: "Live".into(),
+        copied_to: std::collections::BTreeSet::from([Uuid::from_u128(0x4788_4000)]),
+        ..Default::default()
+    };
+    let world = world(true, MEMBER | powers::NOTICES_SEND);
+    let copy = notices::copied(&draft, &world);
+    assert_eq!(copy.copied_to, draft.copied_to, "the copy knows where the notice already went");
+    // the ticks belong to a draft: a copy, like a new notice, starts with none
+    assert!(copy.copy_to.is_empty());
+    assert!(notices::Compose::default().copy_to.is_empty());
 }

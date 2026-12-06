@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsparticipantlist.cpp, newview/fsparticipantlist.h,
+//   newview/llparticipantlist.cpp, newview/llparticipantlist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The members' panel of a group or conference conversation, at the right
 //! of its messages: its moderators, its participants and the residents
 //! invited who have not joined yet, each with their picture and status,
@@ -16,6 +33,7 @@
 use super::{ChatUi, ConvAction, presence};
 use crate::theme::Palette;
 use crate::world::World;
+use aurora_i18n::UiUpper;
 use egui::RichText;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -69,7 +87,7 @@ pub(super) fn show(
         let in_call = call.and_then(|c| c.members.iter().find(|m| m.id == *id));
         Member {
             id: *id,
-            name: world.social.display_name_of(id),
+            name: world.social.display_name_in(crate::world::names::NameScope::Roster, id),
             status: if *id == world.agent_id {
                 presence::Status::Online
             } else {
@@ -153,7 +171,7 @@ pub(super) fn show(
                 }
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new(format!("{} — {}", title.to_uppercase(), list.len()))
+                    RichText::new(format!("{} — {}", title.ui_upper(), list.len()))
                         .font(egui::FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx())))
                         .color(p.muted_dim),
                 );

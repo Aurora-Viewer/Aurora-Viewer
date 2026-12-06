@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llhudtext.cpp, newview/llhudtext.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Guided replacement using LLSelectMgr::sendLink / sendDelink and
 //! LLViewerObject::moveInventory / saveScript (Firestorm, LGPL 2.1).
 //! Object contents go through agent inventory: direct world-to-world drops
@@ -138,14 +152,9 @@ pub fn object_name(tool: &BuildTool, world: &World, id: Uuid) -> String {
         .get(&id)
         .map(|p| p.name.clone())
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            world
-                .objects
-                .index_of_uuid(&id)
-                .and_then(|i| world.objects.get(i))
-                .map(|o| o.text.lines().next().unwrap_or("").to_owned())
-                .filter(|s| !s.is_empty())
-        })
+        // the floating text as it is shown: none under @showhovertext*, the
+        // names and places hidden (LLHUDText::setString, llhudtext.cpp)
+        .or_else(|| crate::ui::hud::hover_text_title(world, id))
         .unwrap_or_else(|| aurora_i18n::tr!("replace-unnamed").into())
 }
 
@@ -225,6 +234,7 @@ impl BuildTool {
         };
         self.manip.cancel();
         self.rect = None;
+        self.press = None;
         self.replacement.job = None;
         self.replacement.message.clear();
         self.replacement.draft = Some(Draft {
@@ -324,6 +334,7 @@ impl BuildTool {
 
     pub fn replacement_task_inventory_error(&mut self, object: Uuid, reason: String) {
         self.bulk_inventory_error(object);
+        self.deep_inventory_error(object);
         if let Some(inv) = self.contents.objects.get_mut(&object) {
             inv.loading = false;
         }

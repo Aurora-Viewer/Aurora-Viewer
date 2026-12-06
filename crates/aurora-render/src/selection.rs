@@ -1,13 +1,46 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llface.cpp, newview/llface.h, newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selected material faces: visible coverage, an exterior halo, and a brief
 //! selection pulse. The mask uses the posed triangles, so closed surfaces,
 //! holes and disconnected mesh islands work without topology reconstruction.
 //! Screen-space passes run after post processing to avoid TAA trails and keep
 //! the material untouched once the pulse ends. No work without selected faces.
+//!
+//! Faces picked with the build tool's Select face mode also get the Legacy
+//! Viewer's face-select pattern (LLPipeline::renderSelectedFaces,
+//! LLFace::renderSelected, indra/newview/pipeline.cpp and llface.cpp,
+//! originally LGPL 2.1): the grid texture IMG_FACE_SELECT, white at half
+//! alpha, laid on the face with the face's own texture coordinates, so it
+//! follows the repeats, offset, rotation and planar mapping of the diffuse
+//! (PBR: base color) map. The world's pattern is blended into the HDR scene
+//! with the debug overlays, before tone mapping, as LL's renderHighlights
+//! (`fs_selection_pattern_hdr` in object.wgsl); the HUDs' over the finished
+//! HUD image (`begin_pattern`, `fs_selection_pattern`).
 
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
+pub(crate) mod outline_batches;
+mod prim_outlines;
+pub(crate) use prim_outlines::PrimOutlines;
 #[cfg(test)]
 mod tests;
+
+/// A selection pass only reads depth. With reversed Z a viewport at depth 1
+/// passes every in-frustum fragment, including through another selected prim.
+/// Clipping, XY projection and the scene depth texture are unchanged.
+pub(crate) fn selection_viewport(pass: &mut wgpu::RenderPass<'_>, size: [u32; 2], occlusion: bool) {
+    let min_depth = if occlusion { 0.0 } else { 1.0 };
+    pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, min_depth, 1.0);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -260,4 +293,33 @@ impl Overlay {
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+/// The HUD face-select pattern's pass: blended over `target` (the finished
+/// HUD image) behind the depth of what was drawn there, which it reads only.
+pub(crate) fn begin_pattern<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("selected face pattern"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }

@@ -27,6 +27,13 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod cases;
+mod cases_cam;
+mod cases_chat;
+mod cases_core;
+mod cases_int;
+mod cases_inv;
+mod cases_move;
+mod cases_privacy;
 mod cases_world;
 mod factory;
 mod guard;
@@ -47,7 +54,7 @@ pub const RELAY_SOURCE: &str = include_str!("bridge/selftest_relay.lsl");
 /// it is kept out of the chat.
 const HELLO: &str = "<aurora-selftest>";
 /// The attachment points the test wears its objects on: rarely used ones.
-/// Hind Right Foot (controller), Hind Left Foot (object A), Tail Tip
+/// Right Hind Foot (controller), Left Hind Foot (object A), Tail Tip
 /// (object B and the forced-wear cases).
 pub const POINT_CONTROLLER: u8 = 55;
 pub const POINT_A: u8 = 54;
@@ -179,6 +186,8 @@ pub(crate) struct Ctx {
     pub free_point: u8,
     pub bridge: Uuid,
     pub flew: bool,
+    /// Where the avatar stood before the run's sit.
+    pub stood: Option<(RegionHandle, Vec3)>,
     /// Why the in-world cases are skipped.
     pub world_skip: Option<String>,
     /// A made-up resident, for the name rules: nobody real is involved.
@@ -212,6 +221,7 @@ impl Ctx {
             free_point: 0,
             bridge,
             flew: false,
+            stood: None,
             world_skip: None,
             other: Uuid::from_u128(0x5e1f_7e57_0000_0000_0000_0000_0000_0001),
         }

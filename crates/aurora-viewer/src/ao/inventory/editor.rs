@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AOEngine::getGroupFolderName / getTrackFolderName and saveGroup / saveTrack
 //! (Firestorm indra/newview/aoengine.cpp, originally LGPL 2.1).
 //! Guided native combinations preserve these folder formats.
@@ -34,7 +49,7 @@ fn name_available(c: Option<&StateConfig>, name: &str, except: Option<Uuid>) -> 
         c.steps.iter().any(|s| s.group && Some(s.id) != except && s.name == name)
             || c.tracks.iter().any(|t| Some(t.id) != except && t.name == name)
     }) {
-        return Err(aurora_i18n::tr!("ao-combine-name-exists").into());
+        return Err(aurora_i18n::tr!("ao-stack-name-exists").into());
     }
     Ok(name)
 }
@@ -51,7 +66,7 @@ pub fn save_track(inv: &Inventory, track: &Track) -> Result<Mutation, String> {
     actions::patch(
         inv,
         track.id,
-        llsd_map! { "name" => format!("{}:TR:OR{}{}", valid_name(&track.name)?, folder_order(inv, track.id), track.cycle.suffix()) },
+        llsd_map! { "name" => super::encoded_name(&valid_name(&track.name)?, &format!(":TR:OR{}{}", folder_order(inv, track.id), track.cycle.suffix())) },
     )
 }
 
@@ -63,7 +78,7 @@ fn append(change: &mut Mutation, part: Mutation) {
 
 fn step_order(inv: &Inventory, change: &mut Mutation, step: &Step, order: usize) -> Result<(), String> {
     let body = if step.group {
-        llsd_map! { "name" => format!("{}:OR{order}", step.name) }
+        llsd_map! { "name" => super::encoded_name(&step.name, &format!(":OR{order}")) }
     } else {
         llsd_map! { "desc" => order.to_string() }
     };
@@ -109,7 +124,7 @@ pub fn combine(
     } else {
         format!(":OR{position}")
     };
-    let id = folder(&mut change, parent, format!("{name}{suffix}"));
+    let id = folder(&mut change, parent, super::encoded_name(&name, &suffix));
     let members: Vec<_> = chosen.iter().flat_map(|s| &s.members).cloned().collect();
     links(&mut change, id, &members);
     // Only obsolete Aurora link items are deleted, after destination creation.
@@ -137,7 +152,7 @@ pub fn rename_container(inv: &Inventory, set: &Set, state: State, id: Uuid, name
     let c = config(inv, set, state)?;
     let name = name_available(Some(c), name, Some(id))?;
     if let Some((order, _)) = c.steps.iter().enumerate().find(|(_, s)| s.group && s.id == id) {
-        actions::patch(inv, id, llsd_map! { "name" => format!("{name}:OR{order}") })
+        actions::patch(inv, id, llsd_map! { "name" => super::encoded_name(&name, &format!(":OR{order}")) })
     } else if let Some(track) = c.tracks.iter().find(|t| t.id == id) {
         let mut track = track.clone();
         track.name = name;
@@ -219,7 +234,7 @@ pub fn reorder(inv: &Inventory, set: &Set, state: State, list: List, source: Uui
                     actions::patch(
                         inv,
                         id,
-                        llsd_map! { "name" => format!("{}:TR:OR{order}{}", t.name, t.cycle.suffix()) },
+                        llsd_map! { "name" => super::encoded_name(&t.name, &format!(":TR:OR{order}{}", t.cycle.suffix())) },
                     )?,
                 );
             }

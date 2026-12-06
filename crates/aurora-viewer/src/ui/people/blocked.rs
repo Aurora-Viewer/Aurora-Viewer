@@ -1,4 +1,20 @@
-//! People â€º Blocked in Aurora's look (the People mock-up v2): the block
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/llblocklist.cpp, newview/llblocklist.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llpanelblockedlist.cpp,
+//   newview/llpanelblockedlist.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! People › Blocked in Aurora's look (the People mock-up v2): the block
 //! list (LLPanelBlockedList, panel_block_list_sidetray.xml, LLMuteList) as
 //! rows, what is blocked of each in pills (everything, or voice, text,
 //! particles, object sounds), each pill a click away from changing it as
@@ -246,7 +262,8 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
         }
         menu::separator(ui, p);
         if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
-            c.actions.push(PeopleAction::Profile(m.id));
+            // LLBlockList names its residents whatever `@shownames`
+            c.actions.push(PeopleAction::RosterProfile(m.id));
         }
     });
 }
@@ -339,6 +356,7 @@ mod tests {
                         actions: &mut actions,
                         embedded_contacts: false,
                         contact_sheet_on_click: false,
+                        contact_sheet_room: false,
                     };
                     tab(&mut child, &mut c, &mut st);
                 });

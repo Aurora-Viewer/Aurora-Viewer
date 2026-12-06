@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_preferences_backup.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Back up the settings to one file and restore them (#683), after the
 //! Legacy Viewer's Backup tab (FSPanelPreferenceBackup::doBackupSettings and
 //! doRestoreSettings, llfloaterpreference.cpp; panel_preferences_backup.xml).
@@ -29,6 +43,8 @@ const VERSION: u32 = 1;
 const THIS_PC: &[&str] = &[
     "username",
     "remember_username",
+    // the proxies of this PC's network (Preferences › Network › Proxy)
+    "proxy",
     "last_login",
     "remember_password",
     "grid",
@@ -39,12 +55,19 @@ const THIS_PC: &[&str] = &[
     "window_height",
     "window_x",
     "window_y",
+    "window_display",
+    "outside_window_placements",
     "window_maximized",
     "cache_location",
     "chat_log_location",
+    "log_legacy_layout",
+    "chat_log_accounts",
+    "chat_log_legacy_default",
+    // a file of this PC (Preferences › Language and updates)
+    "custom_language_file",
 ];
 /// The same inside `audio`: the devices of this PC.
-const THIS_PC_AUDIO: &[&str] = &["output_device", "input_device"];
+const THIS_PC_AUDIO: &[&str] = &["output_device", "voice_output_device", "input_device"];
 /// The same inside `gifs`: the user's own service keys, and this viewer's
 /// random id. A backup file is carried around and shared; keys are not.
 const THIS_PC_GIFS: &[&str] = &["giphy_key", "klipy_key", "customer_id"];
@@ -56,6 +79,8 @@ const THIS_PC_NESTED: &[(&str, &[&str])] = &[("audio", THIS_PC_AUDIO), ("gifs", 
 pub(super) fn is_this_pc(key: &str) -> bool {
     match key.split_once('.') {
         None => THIS_PC.contains(&key),
+        // a section of THIS_PC is this PC's with all its settings
+        Some((section, _)) if THIS_PC.contains(&section) => true,
         Some((section, inner)) => THIS_PC_NESTED.iter().any(|(name, keys)| *name == section && keys.contains(&inner)),
     }
 }
@@ -73,6 +98,7 @@ const ACCOUNT_FILES: &[&str] = &[
     crate::world::hud_lock::FILE,
     crate::world::hover_height::FILE,
     crate::world::tphistory::TELEPORT_HISTORY_FILE,
+    super::autoresponse_account::FILE,
 ];
 
 /// The skin whose files are kept (`ui/skin.rs`), and those files; its icons
@@ -285,10 +311,17 @@ impl Settings {
         self.window_height = current.window_height;
         self.window_x = current.window_x;
         self.window_y = current.window_y;
+        self.window_display = current.window_display.clone();
+        self.outside_window_placements = current.outside_window_placements.clone();
         self.window_maximized = current.window_maximized;
         self.cache_location = current.cache_location.clone();
         self.chat_log_location = current.chat_log_location.clone();
+        self.log_legacy_layout = current.log_legacy_layout;
+        self.chat_log_accounts = current.chat_log_accounts.clone();
+        self.chat_log_legacy_default = current.chat_log_legacy_default.clone();
+        self.custom_language_file = current.custom_language_file.clone();
         self.audio.output_device = current.audio.output_device.clone();
+        self.audio.voice_output_device = current.audio.voice_output_device.clone();
         self.audio.input_device = current.audio.input_device.clone();
         self.gifs.giphy_key = current.gifs.giphy_key.clone();
         self.gifs.klipy_key = current.gifs.klipy_key.clone();
@@ -300,6 +333,17 @@ impl Settings {
         if let Some(account) = current.hover_height_account {
             self.select_hover_account(account);
         }
+        // the backup's settings hold the shared responses; the account logged
+        // in keeps the ones it has now, which those settings do not hold
+        if let Some((file, account)) = current.autoresponse_binding() {
+            let shared = self.autoresponse_shared_part();
+            self.bind_autoresponse(file, shared, account);
+        }
+        // the backup's bars are the ones in place from now on, and the
+        // account logged in keeps its file, which takes them
+        self.interface_account = current.interface_account.clone();
+        self.chat_log_account = current.chat_log_account.clone();
+        self.remember_chat_log_account();
     }
 }
 
@@ -332,7 +376,34 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.select_chat_log_account("agni", Uuid::from_u128(1));
+        s.select_chat_log_account("agni", Uuid::from_u128(2));
+        s.chat_log_location = "D:\\logs-second".into();
+        s.select_chat_log_account("agni", Uuid::from_u128(1));
+        s.window_display = Some(crate::window_display::SavedDisplay {
+            name: Some("monitor-of-this-pc".into()),
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_milli: 1000,
+        });
+        s.outside_window_placements.insert(
+            egui::Id::unique("conversations").value(),
+            crate::window_display::SavedWindowPlacement {
+                position: Some((-1820, 80)),
+                display: Some(crate::window_display::SavedDisplay {
+                    name: Some("detached-monitor-of-this-pc".into()),
+                    x: -1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    scale_milli: 1000,
+                }),
+            },
+        );
         s.audio.output_device = "Speakers".into();
+        s.audio.voice_output_device = "Headset".into();
         s.audio.input_device = "Microphone".into();
         s.gifs.giphy_key = "giphy-key-of-this-pc".into();
         s.gifs.klipy_key = "klipy-key-of-this-pc".into();
@@ -348,9 +419,13 @@ mod tests {
             "someone",
             "grid.test",
             "Somewhere",
+            "monitor-of-this-pc",
+            "detached-monitor-of-this-pc",
             "D:\\\\cache",
             "D:\\\\logs",
+            "D:\\\\logs-second",
             "Speakers",
+            "Headset",
             "Microphone",
             "giphy-key-of-this-pc",
             "klipy-key-of-this-pc",
@@ -391,6 +466,7 @@ mod tests {
         other.colors.chat_direct = [1, 2, 3, 255];
         other.window_width = 640;
         other.audio.output_device = "Elsewhere".into();
+        other.audio.voice_output_device = "Other headset".into();
         other.gifs.giphy_key = "giphy-key-elsewhere".into();
         other.gifs.rating = crate::gif_search::Rating::Strict;
         let backup = Backup::parse(&Backup::new(&other, Some("layout".into())).to_bytes().unwrap()).unwrap();
@@ -430,6 +506,34 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_keeps_this_pcs_chat_log_accounts_and_ignores_backups() {
+        let (account_a, account_b, account_c) = (Uuid::from_u128(10), Uuid::from_u128(20), Uuid::from_u128(30));
+        let mut other = Settings::default();
+        other.select_chat_log_account("agni", account_c);
+        other.chat_log_location = "X:\\elsewhere".into();
+        let backup = Backup::parse(&Backup::new(&other, None).to_bytes().unwrap()).unwrap();
+
+        let mut current = Settings::default();
+        current.select_chat_log_account("agni", account_b);
+        current.chat_log_location = "D:\\logs-b".into();
+        current.select_chat_log_account("agni", account_a);
+        current.chat_log_location = "D:\\logs-a".into();
+
+        let mut restored = backup.settings(&current).unwrap();
+        assert_eq!(
+            restored.chat_log_account,
+            Some(crate::settings::chat_log::account_key("agni", account_a))
+        );
+        assert_eq!(restored.chat_log_location, "D:\\logs-a");
+
+        restored.select_chat_log_account("agni", account_b);
+        assert_eq!(restored.chat_log_location, "D:\\logs-b");
+
+        restored.select_chat_log_account("agni", account_c);
+        assert!(restored.chat_log_location.is_empty());
+    }
+
+    #[test]
     fn another_json_file_is_not_a_backup() {
         assert!(Backup::parse(b"{\"draw_distance\": 128}").is_none());
         assert!(Backup::parse(b"not json").is_none());
@@ -444,6 +548,26 @@ mod tests {
         value["settings"]["a_newer_setting"] = 1.into();
         let backup = Backup::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(backup.settings(&Settings::default()).is_some());
+    }
+
+    #[test]
+    fn the_environments_saved_for_parcels_stay_out_of_settings_and_backups() {
+        // they hold the asset ids of what was applied (`world/parcel_env.rs`)
+        let asset = Uuid::from_u128(0x5E7_A55E7);
+        let from = scratch();
+        let dir = from.join("accounts").join(Uuid::from_u128(1).to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = crate::world::parcel_env::file_name("agni");
+        assert!(!ACCOUNT_FILES.contains(&name.as_str()));
+        std::fs::write(dir.join(&name), format!("[{{\"environment\":\"{{'sky_id':u{asset}}}\"}}]")).unwrap();
+        let mut backup = Backup::new(&Settings::default(), None);
+        backup.read_files(&from);
+        let text = String::from_utf8(backup.to_bytes().unwrap()).unwrap();
+        assert!(!text.contains(&asset.to_string()), "an asset id written in the backup");
+        assert!(!text.contains("parcel_environments"), "the file named in the backup");
+        let settings = serde_json::to_string(&Settings::default().to_saved()).unwrap();
+        assert!(!settings.contains("parcel_environments"), "a settings key");
+        let _ = std::fs::remove_dir_all(from);
     }
 
     #[test]

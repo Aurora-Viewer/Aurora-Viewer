@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The messages of a conversation in Aurora's workspace, as a desktop chat
 //! shows them (the human's choice of 2026-10-15): left
 //! aligned and grouped by author.
@@ -17,11 +33,12 @@
 //! stay in the thread. The texts are the classic lines' (`chat_text_marked`:
 //! links, places, mentions, emoji, find highlights, selection).
 
-use super::{LineEnv, Mark, chat_text_marked, hhmm, history_tone, line_name_menu, sender_name, view};
+use super::{LineEnv, Mark, chat_text_bracketed, chat_text_marked, hhmm, history_tone, line_name_menu, sender_name, view};
 use crate::theme::Palette;
 use crate::ui::fonts::chat_size;
 use crate::world::chat_log::format::Slt;
 use crate::world::{ChatKind, ChatLine, Origin};
+use aurora_i18n::UiUpper;
 use aurora_net::ChatType;
 use egui::{Color32, RichText};
 use std::collections::HashSet;
@@ -204,7 +221,9 @@ impl Who {
     fn of(env: &LineEnv, line: &ChatLine) -> Who {
         let logged = line.origin != Origin::Live;
         let object = matches!(line.kind, ChatKind::Object(_) | ChatKind::ObjectIm);
-        let avatar = if object {
+        // (nor the speaker `@shownames` hid when the line arrived: no
+        // picture, mark nor menu, FSChatHistoryHeader)
+        let avatar = if object || line.anonymous() {
             uuid::Uuid::nil()
         } else if line.kind.is_own() {
             env.world.agent_id
@@ -221,9 +240,10 @@ impl Who {
     }
 }
 
-/// The colour of an author's name: ours in the theme's teal, a moderator's
-/// in light violet, an object's in the colour of objects, a history line's
-/// greyed.
+/// The colour of an author's name: a moderator's in light violet, a
+/// history line's greyed, any other in the senders' colour of Preferences ›
+/// Emitter (Avatars, ours included, or Objects), as FSChatHistory::appendMessage
+/// (indra/newview/fschathistory.cpp) gives every resident ChatNameColor.
 fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32 {
     let p = env.p;
     if let Some(color) = crate::ui::colors::contact_sender_color(line, env.world) {
@@ -232,20 +252,17 @@ fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32
     if let Some(tone) = history_tone(p, line.origin) {
         return tone;
     }
-    if who.object {
-        return crate::ui::colors::sender_color(line);
-    }
-    if line.kind.is_own() {
-        return p.teal;
-    }
-    if th.moderators.is_some_and(|m| m.contains(&line.source)) {
+    if !who.object && th.moderators.is_some_and(|m| m.contains(&line.source)) {
         return p.violet_light;
     }
-    p.ink
+    crate::ui::colors::sender_color(line)
 }
 
-/// The text of a message and how it reads: an emote is the name in violet
-/// italics, a whisper in grey italics; the user's chat colours otherwise.
+/// The text of a message and how it reads: an emote is the name and its
+/// action in italics, a whisper in grey italics; the user's chat colours
+/// for all of them.
+/// The lines drawn pass `shown_name` ("(You)" with the option); a quote
+/// passes the real name, since it is pasted for others to read.
 fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {
     let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");
     let text = if emote {
@@ -286,7 +303,7 @@ pub(super) fn tag(ui: &mut egui::Ui, text: &str, fill: Option<Color32>, color: C
     // beside the names: at the chat's text size
     let k = chat_size(ui.ctx(), 1.0);
     let font = egui::FontId::new(k * if fill.is_some() { 9.5 } else { 10.0 }, crate::ui::fonts::semibold(ui.ctx()));
-    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, color);
+    let galley = ui.painter().layout_no_wrap(text.ui_upper(), font, color);
     let pad = if fill.is_some() { 5.0 } else { 0.0 };
     let size = egui::vec2(galley.size().x + 2.0 * pad, 15.0 * k);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -301,26 +318,26 @@ pub(super) fn tag(ui: &mut egui::Ui, text: &str, fill: Option<Color32>, color: C
 fn name_label(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, color: Color32, who: &Who, max: f32) {
     // "(You)" with the option; a moderator's name style adds its italics
     // (the names are semi-bold already)
-    let mut text = RichText::new(super::shown_name(line, name))
+    let mut text = RichText::new(super::chat_header_name(env.world, line, name, env.usernames))
         .font(egui::FontId::new(chat_size(ui.ctx(), 13.5), crate::ui::fonts::semibold(ui.ctx())))
         .color(color);
     if super::moderator_look(env, line).is_some_and(|(n, _)| n.italics) {
         text = text.italics();
     }
     let r = ui.add(crate::ui::widgets::elided_label(ui, text, max).sense(egui::Sense::click()));
-    if who.object && !line.source.is_nil() {
-        super::object_sender(&r.on_hover_cursor(egui::CursorIcon::PointingHand), env.p, env.world, line);
+    if who.object {
+        super::line_object_sender(r, env.p, env.world, line, env.menu);
         return;
     }
     if who.avatar.is_nil() {
         return;
     }
-    line_name_menu(&r, env.p, env.world, who.avatar, line, env.menu);
+    line_name_menu(&r, env.p, env.world, who.avatar, env.names, line, env.menu);
     if r.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(aurora_i18n::tr!("common-view-profile"))
         .clicked()
     {
-        crate::ui::profile::request_open(ui.ctx(), who.avatar);
+        crate::ui::profile::request_open_in(ui.ctx(), env.names, who.avatar);
     }
 }
 
@@ -382,12 +399,47 @@ fn roomy_row(
                     }
                 });
             }
-            let (text, color, italics) = body(env, line, name);
+            let (text, color, italics) = body(env, line, super::shown_name(line, name));
             let emphasis = super::line_emphasis(env, line, italics);
             let visible = super::previews::text(env.previews.as_deref(), line, &text, ui.available_width());
             if !visible.is_empty() {
                 let size = env.emoji.message_size(&visible, chat_size(ui.ctx(), TEXT));
-                chat_text_marked(ui, p, env.emoji, env.world, env.want_names, &visible, size, color, emphasis, mark);
+                if let Some(action) = super::emote_action(line) {
+                    let action = super::previews::text(env.previews.as_deref(), line, action, ui.available_width());
+                    super::emote_text_marked(
+                        ui,
+                        p,
+                        env.emoji,
+                        env.world,
+                        line.wording(env.names),
+                        env.want_names,
+                        super::EmoteName {
+                            name: super::shown_name(line, name),
+                            line,
+                            names: env.names,
+                            menu: env.menu,
+                        },
+                        &action,
+                        size,
+                        color,
+                        emphasis,
+                        mark,
+                    );
+                } else {
+                    chat_text_marked(
+                        ui,
+                        p,
+                        env.emoji,
+                        env.world,
+                        line.wording(env.names),
+                        env.want_names,
+                        &visible,
+                        size,
+                        color,
+                        emphasis,
+                        mark,
+                    );
+                }
             }
             super::previews::cards(ui, env, line, &text);
         });
@@ -424,26 +476,94 @@ fn compact_row(
             );
         }
         let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");
-        if !emote {
-            ui.add_space(0.0);
-            let color = name_color(env, th, line, who);
-            let max = (ui.available_width() * 0.35).max(60.0);
-            ui.allocate_ui_with_layout(egui::vec2(max, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                name_label(ui, env, line, name, color, who, max);
-                tags(ui, p, th, line, who);
-            });
-        }
-        let (text, color, italics) = body(env, line, name);
+        let (text, color, italics) = body(env, line, super::shown_name(line, name));
         let emphasis = super::line_emphasis(env, line, italics);
-        let visible = super::previews::text(env.previews.as_deref(), line, &text, ui.available_width() - RIGHT);
+        // the text and the cards in one column after the times; the name
+        // and its tags lead the text's first row, and its next rows come back
+        // under the name, using the whole width (#3137; the Legacy Viewer's
+        // plain-text history writes "[time] Name: text" as one paragraph,
+        // FSChatHistory::appendMessage, indra/newview/fschathistory.cpp)
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - RIGHT).max(40.0));
-            ui.add_space(1.0);
-            if !visible.is_empty() {
-                let size = env.emoji.message_size(&visible, chat_size(ui.ctx(), TEXT));
-                chat_text_marked(ui, p, env.emoji, env.world, env.want_names, &visible, size, color, emphasis, mark);
-            }
+            let visible = super::previews::text(env.previews.as_deref(), line, &text, ui.available_width());
+            let text_size = chat_size(ui.ctx(), TEXT);
+            let size = env.emoji.message_size(&visible, text_size);
+            // the first row (the name, its tags and the text) in the middle
+            // of the time's line, where the name's own 20-point block was
+            // before the text went on after it (#3137): left at the top of
+            // the column, the name stood 2.5 points above the time
+            let first_row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text_size)));
+            ui.add_space(((20.0 * chat_size(ui.ctx(), 1.0) - first_row) / 2.0).max(0.0));
+            crate::ui::emoji::text_rows_continued(ui, size, |ui| {
+                if !emote {
+                    let name_color = name_color(env, th, line, who);
+                    let max = (ui.available_width() * 0.35).max(60.0);
+                    // (set here, not in `lead`: the same gap after the name
+                    // and its tags on either path below)
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let lead = |ui: &mut egui::Ui| {
+                        name_label(ui, env, line, name, name_color, who, max);
+                        tags(ui, p, th, line, who);
+                    };
+                    if size > text_size {
+                        // a message of emoji alone has rows as tall as its
+                        // large pictures: the name and its tags keep the
+                        // row of a line of text, at the top with the time,
+                        // instead of the middle of the pictures (9 points
+                        // lower than the time)
+                        let (tall, row) = (ui.spacing().interact_size.y, first_row);
+                        let room = egui::vec2(ui.available_size_before_wrap().x, tall);
+                        ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                            ui.spacing_mut().interact_size.y = row;
+                            let line_room = egui::vec2(ui.available_width(), row);
+                            ui.allocate_ui_with_layout(line_room, egui::Layout::left_to_right(egui::Align::Center), lead);
+                        });
+                    } else {
+                        lead(ui);
+                    }
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(1.0);
+                }
+                if visible.is_empty() {
+                    return;
+                }
+                if let Some(action) = super::emote_action(line) {
+                    let action = super::previews::text(env.previews.as_deref(), line, action, ui.available_width() - RIGHT);
+                    super::emote_text_marked(
+                        ui,
+                        p,
+                        env.emoji,
+                        env.world,
+                        line.wording(env.names),
+                        env.want_names,
+                        super::EmoteName {
+                            name: super::shown_name(line, name),
+                            line,
+                            names: env.names,
+                            menu: env.menu,
+                        },
+                        &action,
+                        size,
+                        color,
+                        emphasis,
+                        mark,
+                    );
+                } else {
+                    chat_text_marked(
+                        ui,
+                        p,
+                        env.emoji,
+                        env.world,
+                        line.wording(env.names),
+                        env.want_names,
+                        &visible,
+                        size,
+                        color,
+                        emphasis,
+                        mark,
+                    );
+                }
+            });
             super::previews::cards(ui, env, line, &text);
         });
     });
@@ -460,6 +580,12 @@ fn picture(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str, wh
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         let (glyph, tint) = super::object_row::object_glyph(line, p, crate::ui::colors::sender_color(line));
         paint_icon(ui.painter(), glyph, rect.shrink(9.0), tint);
+        let cube = ui.interact(
+            rect,
+            ui.scope_id().with(("thread_pic", line.time, line.source)),
+            egui::Sense::click(),
+        );
+        super::line_object_sender(cube.on_hover_text(name), p, env.world, line, env.menu);
         return;
     }
     if !who.avatar.is_nil() {
@@ -474,9 +600,9 @@ fn picture(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str, wh
         ui.scope_id().with(("thread_pic", line.time, line.source)),
         egui::Sense::click(),
     );
-    line_name_menu(&r, p, env.world, who.avatar, line, env.menu);
+    line_name_menu(&r, p, env.world, who.avatar, env.names, line, env.menu);
     if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked() {
-        crate::ui::profile::request_open(ui.ctx(), who.avatar);
+        crate::ui::profile::request_open_in(ui.ctx(), env.names, who.avatar);
     }
 }
 
@@ -546,17 +672,19 @@ fn notice(ui: &mut egui::Ui, env: &mut LineEnv, th: &Thread, line: &ChatLine, ma
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - RIGHT).max(40.0));
             ui.add_space(1.0);
-            chat_text_marked(
+            chat_text_bracketed(
                 ui,
                 p,
                 env.emoji,
                 env.world,
+                line.wording(env.names),
                 env.want_names,
-                &super::system_text(&line.text),
+                &line.text,
                 chat_size(ui.ctx(), 12.0),
                 tone,
                 false,
                 mark,
+                super::system_brackets(env.world, line),
             );
         });
     });
@@ -591,7 +719,7 @@ fn new_separator(ui: &mut egui::Ui, p: &Palette) {
     let k = chat_size(ui.ctx(), 1.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0 * k), egui::Sense::hover());
     let galley = ui.painter().layout_no_wrap(
-        aurora_i18n::tr!("ui-chat-new-messages").to_uppercase(),
+        aurora_i18n::tr!("ui-chat-new-messages").ui_upper(),
         egui::FontId::proportional(10.0 * k),
         p.danger,
     );
@@ -621,7 +749,7 @@ pub(super) fn message_menu(ui: &mut egui::Ui, env: &LineEnv, th: &mut Thread, ta
         // selected text takes priority over the message under the menu.
         let text = target.selected_text.clone().unwrap_or_else(|| {
             let prefix = super::copy_prefix(line, &name);
-            format!("{prefix}{}", super::shown_text(env.world, line, &name))
+            format!("{prefix}{}", super::shown_text(env.world, env.names, line, &name))
         });
         ui.ctx().copy_text(text);
     }
@@ -633,7 +761,10 @@ pub(super) fn message_menu(ui: &mut egui::Ui, env: &LineEnv, th: &mut Thread, ta
     }
     if !who.avatar.is_nil() {
         crate::ui::menu::separator(ui, p);
-        crate::ui::context::chat_sender_menu(ui, p, env.world, who.avatar, line);
+        crate::ui::context::chat_sender_menu(ui, p, env.world, who.avatar, env.names, line);
+    } else if let Some(object) = super::line_object(line) {
+        crate::ui::menu::separator(ui, p);
+        super::sender_menu(ui, p, env.world, object, env.names, line);
     }
 }
 

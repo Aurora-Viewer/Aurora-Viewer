@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoicewebrtc.cpp, llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Second Life voice for Aurora Viewer (WebRTC).
 //!
 //! Second Life regions announce their voice backend in
@@ -20,14 +31,17 @@
 //! `indra/llwebrtc/llwebrtc.cpp`, Copyright (C) Linden Research, Inc. and
 //! The Phoenix Firestorm Project, licensed under the GNU originally LGPL 2.1.
 
+mod ice_report;
 mod link_stats;
 pub mod protocol;
+mod receive_gain;
 mod session;
 mod state;
 mod transmit;
 
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use aurora_audio::{MicCapture, VoiceSink};
 use glam::{DVec3, Quat};
@@ -85,6 +99,62 @@ pub struct VoiceSession {
     shared: Arc<Shared>,
     cmd_tx: mpsc::UnboundedSender<Cmd>,
     agent_id: Uuid,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+/// A session left ([`VoiceSession::disconnect`]): its thread logs out in the
+/// background and ends on its own. Kept until [`Closing::is_finished`], so
+/// that a quit in the meantime waits for it too ([`ExitWait::with`]).
+#[must_use = "the viewer waits for a session still closing before it exits"]
+pub struct Closing {
+    shared: Arc<Shared>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Closing {
+    /// The session's thread has ended: nothing is left to wait for.
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|thread| thread.is_finished())
+    }
+}
+
+/// The sessions closed for the viewer's exit, until their threads have ended
+/// ([`VoiceSession::close_for_exit`], [`ExitWait::with`]).
+#[derive(Default)]
+#[must_use = "the viewer waits for the sessions' threads before it exits"]
+pub struct ExitWait {
+    threads: Vec<thread::JoinHandle<()>>,
+}
+
+impl ExitWait {
+    /// Adds the sessions left earlier that are still closing: they give up
+    /// their logout as the current one does, and are waited for with it.
+    /// LLWebRTCVoiceClient::drainConnections shuts down and waits for every
+    /// session (`sessionState::for_each(predShutdownSession)`).
+    pub fn with(mut self, closing: impl IntoIterator<Item = Closing>) -> Self {
+        for mut session in closing {
+            session.shared.exiting.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.threads.extend(session.thread.take());
+        }
+        self
+    }
+
+    /// Waits up to `timeout`, for all of them together, for the sessions'
+    /// threads to end; false if one is still running. Polled every 10 ms,
+    /// like LLWebRTCVoiceClient::drainConnections.
+    pub fn wait(self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        for thread in self.threads {
+            while !thread.is_finished() {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = thread.join();
+        }
+        true
+    }
 }
 
 /// Largest accepted [`VoiceSession::set_mic_gain`] value.
@@ -100,12 +170,44 @@ impl std::fmt::Debug for VoiceSession {
     }
 }
 
+/// The HTTP client of a voice session and the runtime its requests run on.
+///
+/// A session has a runtime of its own, which ends with it, and the task that
+/// drives an HTTP connection belongs to the runtime that opened it. Opened
+/// from a session and kept by the client for the next request, a connection
+/// would fail under whoever reuses it when that session ends: a poll of the
+/// simulator's event queue for one, whose events are then lost (the agent's
+/// parcel after a region crossing). The requests of a client other code
+/// uses therefore run on a runtime that outlives the sessions.
+#[derive(Clone)]
+pub struct VoiceHttp {
+    client: reqwest::Client,
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+impl VoiceHttp {
+    /// A client other code uses too: the requests run on `runtime`, the one
+    /// that code runs on.
+    pub fn shared(client: reqwest::Client, runtime: tokio::runtime::Handle) -> VoiceHttp {
+        VoiceHttp {
+            client,
+            runtime: Some(runtime),
+        }
+    }
+
+    /// A client of one session alone: the requests run on that session's
+    /// runtime.
+    pub fn of_one_session(client: reqwest::Client) -> VoiceHttp {
+        VoiceHttp { client, runtime: None }
+    }
+}
+
 impl VoiceSession {
     /// Starts connecting in the background (dedicated thread with its own
     /// tokio runtime) and returns immediately. Received voice is pushed into
     /// `sink`. Non-WebRTC regions end up in [`VoiceStatus::Unsupported`]
     /// without any network traffic.
-    pub fn connect(http: reqwest::Client, params: VoiceConnectParams, sink: VoiceSink) -> VoiceSession {
+    pub fn connect(http: VoiceHttp, params: VoiceConnectParams, sink: VoiceSink) -> VoiceSession {
         // rustls' process-wide crypto provider is ambiguous when several
         // backends are compiled in (ring via webrtc, aws-lc-rs via reqwest);
         // webrtc's DTLS takes its own provider, the other rustls users do
@@ -133,10 +235,19 @@ impl VoiceSession {
             rt.block_on(session::run(http, params, sink, thread_shared, cmd_rx));
             rt.shutdown_timeout(std::time::Duration::from_secs(2));
         });
-        if let Err(e) = spawned {
-            *shared.status.lock() = VoiceStatus::Error(format!("cannot start voice thread: {e}"));
+        let thread = match spawned {
+            Ok(thread) => Some(thread),
+            Err(e) => {
+                *shared.status.lock() = VoiceStatus::Error(format!("cannot start voice thread: {e}"));
+                None
+            }
+        };
+        VoiceSession {
+            shared,
+            cmd_tx,
+            agent_id,
+            thread,
         }
-        VoiceSession { shared, cmd_tx, agent_id }
     }
 
     /// Current connection status.
@@ -164,6 +275,11 @@ impl VoiceSession {
     /// even while not transmitting, so it must be the capture's only reader.
     pub fn set_mic(&self, mic: Option<MicCapture>) {
         *self.shared.tx.mic.lock() = mic;
+    }
+
+    /// Whether a microphone is attached ([`VoiceSession::set_mic`]).
+    pub fn has_mic(&self) -> bool {
+        self.shared.tx.mic.lock().is_some()
     }
 
     /// Starts / stops transmitting the microphone (push-to-talk or toggle,
@@ -204,6 +320,25 @@ impl VoiceSession {
         self.own_level() > SPEAKING_AUDIO_LEVEL
     }
 
+    /// Whether this spatial connection is to the agent's own region, the
+    /// primary one (true from the start). Only the primary connection
+    /// carries our voice: a neighbour region's is joined listen-only, so
+    /// that nobody hears us twice. A change is told to the server with the
+    /// join message again (`{"j":{"p":true}}` or `{"j":{}}`) at the next
+    /// update, as LLVoiceWebRTCConnection::connectionStateMachine
+    /// (VOICE_STATE_SESSION_UP) calls sendJoin when `mPrimary` changes; the
+    /// server passes it to the other participants. The application keeps
+    /// the microphone on the primary connection alone
+    /// (LLVoiceWebRTCSpatialConnection::setMuteMic). Unused on a call.
+    pub fn set_primary(&self, primary: bool) {
+        self.shared.primary.store(primary, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the connection is the primary one ([`VoiceSession::set_primary`]).
+    pub fn is_primary(&self) -> bool {
+        self.shared.primary.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Updates the spatial coordinates (global metres; rotations in the
     /// region frame). `avatar_pos` is the avatar's position (1 m is added for
     /// head height, as Firestorm does); `listener_*` is the "ear": the camera,
@@ -225,6 +360,16 @@ impl VoiceSession {
         let _ = self.cmd_tx.send(Cmd::Data(protocol::user_gain_message(id, volume)));
     }
 
+    /// The viewer's own volume on everything received (0..=1, 0.5 = as
+    /// sent, 1 = 200 %), for a private call's channel, where the server
+    /// ignores [`VoiceSession::set_user_volume`] and the received track
+    /// carries the other resident's voice alone (see `receive_gain`). Keep it
+    /// at 0.5 on a channel that mixes several voices. Kept across
+    /// reconnections; changes ramp over 20 ms.
+    pub fn set_receive_volume(&self, volume: f32) {
+        self.shared.rx_gain.set_volume(volume);
+    }
+
     /// Mutes / unmutes a participant for this viewer (mute list).
     pub fn set_user_mute(&self, id: Uuid, mute: bool) {
         {
@@ -238,9 +383,28 @@ impl VoiceSession {
         let _ = self.cmd_tx.send(Cmd::Data(protocol::user_mute_message(id, mute)));
     }
 
-    /// Leaves the channel (logout + close happen in the background).
-    pub fn disconnect(self) {
-        drop(self);
+    /// Leaves the channel (logout + close happen in the background). The
+    /// viewer keeps what is returned while the session closes, to wait for
+    /// it if it quits meanwhile.
+    pub fn disconnect(mut self) -> Closing {
+        Closing {
+            shared: self.shared.clone(),
+            thread: self.thread.take(),
+        }
+    }
+
+    /// Leaves the channel because the viewer is quitting: the connection is
+    /// closed without the logout request, and the viewer waits on the
+    /// returned [`ExitWait`] before it exits, as
+    /// LLWebRTCVoiceClient::terminate (indra/newview/llvoicewebrtc.cpp)
+    /// drains the connections. A thread still running when the process
+    /// exits can abort it on Linux: the exit frees the TLS library's random
+    /// generator, which a new connection then finds gone.
+    pub fn close_for_exit(mut self) -> ExitWait {
+        self.shared.exiting.store(true, std::sync::atomic::Ordering::Relaxed);
+        ExitWait {
+            threads: self.thread.take().into_iter().collect(),
+        }
     }
 }
 
@@ -278,7 +442,7 @@ mod tests {
     #[test]
     fn vivox_regions_are_reported_unsupported() {
         for kind in ["vivox", ""] {
-            let s = VoiceSession::connect(reqwest::Client::new(), params(kind), VoiceSink::null());
+            let s = VoiceSession::connect(VoiceHttp::of_one_session(reqwest::Client::new()), params(kind), VoiceSink::null());
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if let VoiceStatus::Unsupported(msg) = s.status() {
@@ -289,13 +453,23 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(s.participants().is_empty());
-            s.disconnect();
+            // left, the session's thread ends on its own
+            let closing = s.disconnect();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !closing.is_finished() {
+                assert!(Instant::now() < deadline, "the session's thread did not end");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
     #[test]
     fn user_prefs_are_recorded() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         let id = Uuid::from_u128(9);
         s.set_user_volume(id, 2.0);
         s.set_user_mute(id, true);
@@ -310,7 +484,11 @@ mod tests {
 
     #[test]
     fn transmit_controls() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         assert!(!s.is_transmitting());
         assert_eq!(s.mic_gain(), 1.0);
         s.set_mic_gain(3.0);
@@ -333,7 +511,7 @@ mod tests {
         s.shared
             .participants
             .lock()
-            .apply(&updates, &state::LocalPrefs::default(), true, me);
+            .apply(&updates, &state::LocalPrefs::default(), true, true, me);
         s.shared.tx.set_level(0.5);
         let p = &s.participants()[0];
         assert_eq!(p.agent_id, me);
@@ -344,7 +522,11 @@ mod tests {
     /// Leaving a channel (a drop) stops the microphone before the logout.
     #[test]
     fn a_dropped_session_lets_go_of_the_microphone() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         let (_feed, mic) = aurora_audio::MicCapture::virtual_input();
         s.set_mic(Some(mic));
         s.set_transmit(true);

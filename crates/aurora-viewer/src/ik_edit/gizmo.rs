@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsmaniprotatejoint.cpp, newview/fsmaniprotatejoint.h
+//     Copyright (c) 2025 Beq Janus @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
+//   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bone-only manipulators following LLManipTranslate/LLManipRotate's axes,
 //! planes and constrained rings (indra/newview/llmanip{translate,rotate}.cpp).
 //! Reuse the build tools' projection, geometry and theme drawing; no object edits.
@@ -12,7 +27,7 @@ use crate::{
 use egui::Pos2;
 use glam::{Quat, Vec3, Vec4};
 
-pub(super) const DEFAULT_SENSITIVITY: f32 = 0.5;
+pub(crate) const DEFAULT_SENSITIVITY: f32 = 0.5;
 
 pub(super) fn sensitivity_scale(sensitivity: f32) -> f32 {
     if sensitivity.is_finite() {
@@ -22,8 +37,8 @@ pub(super) fn sensitivity_scale(sensitivity: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Tool {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tool {
     #[default]
     Move,
     Rotate,
@@ -48,13 +63,13 @@ enum Part {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Pose {
+pub(crate) struct Pose {
     pub position: Vec3,
     pub rotation: Quat,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Geometry {
+pub(crate) struct Geometry {
     cam: Cam,
     pivot: Vec3,
     basis: Quat,
@@ -268,12 +283,22 @@ enum Motion {
     Edge { origin: Pos2, tangent: egui::Vec2, radius: f32 },
 }
 
+/// How much finer a handle moves while Shift is held during its drag.
+pub(super) const FINE: f32 = 0.1;
+
 struct Drag {
     geometry: Geometry,
     part: Part,
     pose: Pose,
     motion: Motion,
     sensitivity: f32,
+    /// The sensitivity asked for, before Shift's fine factor.
+    base: f32,
+    /// Whether Shift was held at the last update (ten times finer).
+    fine: bool,
+    /// The pose of the last update: a drag that turns fine or coarse
+    /// carries on from there instead of jumping.
+    last: Option<Pose>,
 }
 
 impl Drag {
@@ -323,7 +348,32 @@ impl Drag {
             pose,
             motion,
             sensitivity: sensitivity_scale(sensitivity),
+            base: sensitivity,
+            fine: false,
+            last: None,
         })
+    }
+
+    /// Like `update`, with Shift's fine factor: when it changes during the
+    /// drag, the drag starts again from where the handle is, so the pose
+    /// never jumps.
+    fn update_fine(&mut self, pointer: Pos2, fine: bool) -> Option<Pose> {
+        if fine != self.fine {
+            let at = self.last.unwrap_or(self.pose);
+            let mut geometry = self.geometry;
+            geometry.pivot += at.position - self.pose.position;
+            if let Some(mut restarted) = Drag::new(geometry, self.part, pointer, at, self.base) {
+                restarted.sensitivity *= if fine { FINE } else { 1.0 };
+                restarted.fine = fine;
+                restarted.last = Some(at);
+                *self = restarted;
+            }
+        }
+        let pose = self.update(pointer);
+        if pose.is_some() {
+            self.last = pose;
+        }
+        pose
     }
 
     fn update(&mut self, pointer: Pos2) -> Option<Pose> {
@@ -356,13 +406,21 @@ impl Drag {
 }
 
 #[derive(Default)]
-pub(super) struct Gizmo {
+pub(crate) struct Gizmo {
     drag: Option<Drag>,
+    /// Whether Shift held during a handle drag makes it finer (`FINE`): the
+    /// Poser's and the animation editor's. In IK Edit and on the virtual
+    /// bones a handle follows the pointer one to one, Shift or not.
+    pub shift_fine: bool,
 }
 
 impl Gizmo {
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+    /// The tool of the handle being dragged.
+    pub fn dragging_tool(&self) -> Option<Tool> {
+        self.drag.as_ref().map(|drag| drag.geometry.tool)
     }
     pub fn cancel(&mut self) {
         self.drag = None;
@@ -379,13 +437,14 @@ impl Gizmo {
         allow_hover: bool,
         sensitivity: f32,
     ) -> (bool, Option<(Pose, Tool)>) {
-        let (pointer, pressed, down, released, alt) = ctx.input(|i| {
+        let (pointer, pressed, down, released, alt, fine) = ctx.input(|i| {
             (
                 i.pointer.interact_pos(),
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
                 i.pointer.primary_released(),
                 i.modifiers.alt,
+                i.modifiers.shift,
             )
         });
         if alt {
@@ -411,7 +470,9 @@ impl Gizmo {
             if (down || released)
                 && let Some(pointer) = pointer
             {
-                change = drag.update(pointer).map(|pose| (pose, drag.geometry.tool));
+                change = drag
+                    .update_fine(pointer, fine && self.shift_fine)
+                    .map(|pose| (pose, drag.geometry.tool));
             }
             let mut visual = drag.geometry;
             if let Some((pose, Tool::Move)) = change {

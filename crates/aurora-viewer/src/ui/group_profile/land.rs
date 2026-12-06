@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelgrouplandmoney.cpp, newview/llpanelgrouplandmoney.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Land and L$" tab (LLPanelGroupLandMoney, indra/newview/
 //! llpanelgrouplandmoney.cpp, panel_group_land_money.xml, originally LGPL
 //! 2.1): the land the group uses, has left and was given, with our own
@@ -9,13 +20,14 @@
 //! Firestorm.
 
 use super::view::{self, View};
-use super::{GroupAction, GroupProfileUi};
+use super::{GroupAction, GroupWindow};
 use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::Ctx;
 use crate::ui::{menu, widgets};
 use crate::world::group_money::GroupMoneyData;
 use crate::world::worldmap::WorldMap;
+use aurora_i18n::UiUpper;
 use aurora_net::GroupMembership;
 use aurora_net::group_money::{AccountBody, AccountLine, AccountSummary, GroupParcel, LandTotals, Ledger, Transaction, trans};
 use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
@@ -46,7 +58,7 @@ pub fn visible(v: &View) -> bool {
     v.member.is_some()
 }
 
-pub fn show(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
+pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
     let Some(me) = v.member else { return };
     if st.land.active != Some(v.id) {
         st.land.active = Some(v.id);
@@ -120,7 +132,7 @@ fn figure(ui: &mut egui::Ui, p: &Palette, value: &str, color: Color32, name: &st
 /// Land in use, available, contributed (processGroupLand's totals), and our
 /// contribution.
 fn stats(
-    st: &mut GroupProfileUi,
+    st: &mut GroupWindow,
     ui: &mut egui::Ui,
     c: &mut Ctx,
     v: &View,
@@ -175,7 +187,7 @@ fn stats(
 
 /// Our contribution, applied when the field is left
 /// (LLPanelGroupLandMoney::impl::applyContribution).
-fn contribution(st: &mut GroupProfileUi, ui: &mut egui::Ui, v: &View, me: &GroupMembership, actions: &mut Vec<GroupAction>) {
+fn contribution(st: &mut GroupWindow, ui: &mut egui::Ui, v: &View, me: &GroupMembership, actions: &mut Vec<GroupAction>) {
     let stored = me.contribution;
     let mut text = st.land.contribution.clone().unwrap_or_else(|| stored.to_string());
     let resp = crate::ui::widgets::restricted_text_field(ui, true, &mut text, crate::ui::widgets::TextPolicy::Digits, |b, _| {
@@ -223,7 +235,7 @@ fn head_label(ui: &egui::Ui, p: &Palette, text: &str, cell: Rect, right: bool) {
     let mut job = egui::text::LayoutJob::default();
     let mut format = crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 10.5, p.muted_dim);
     format.extra_letter_spacing = 0.4;
-    job.append(&text.to_uppercase(), 0.0, format);
+    job.append(&text.ui_upper(), 0.0, format);
     let galley = ui.painter().layout_job(job);
     let x = if right {
         cell.right() - 8.0 - galley.size().x
@@ -262,7 +274,7 @@ enum ParcelAct {
 }
 
 /// The group's parcels (group_parcel_list).
-fn parcels(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
+fn parcels(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
     let p = c.p;
     let width = ui.available_width();
     let shares = [1.1_f32, 1.5, 1.1];
@@ -454,7 +466,7 @@ fn chevron(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool)
 }
 
 /// The group's L$: the three pages, the week and its arrows.
-fn money(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
+fn money(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
     let p = c.p;
     let ledger = st.land.ledger;
     let page = data.and_then(|d| d.page(ledger));

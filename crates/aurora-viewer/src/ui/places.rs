@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloatersidepanelcontainer.cpp,
+//   newview/llfloatersidepanelcontainer.h, newview/llpanellandmarks.cpp,
+//   newview/llpanelplaces.cpp, newview/llpanelplaces.h,
+//   newview/llpanelteleporthistory.cpp, newview/llplacesinventorypanel.cpp,
+//   newview/llplacesinventorypanel.h, newview/llslurl.cpp, newview/llslurl.h,
+//   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Places" window, as Firestorm shows it by default (LLFloaterSidePanelContainer
 //! "places" with LLPanelPlaces; FSUseStandalonePlaceDetailsFloater off).
 //! Port of LLPanelPlaces, LLLandmarksPanel / LLFavoritesPanel and
@@ -19,6 +38,7 @@
 
 pub mod aurora;
 pub(crate) mod drag;
+pub mod legacy_inventory;
 pub mod model;
 
 use super::place_details::{self, ButtonLook, Ctx};
@@ -32,6 +52,9 @@ use crate::world::place_details::Source;
 use crate::world::tphistory::{self, HistoryItem};
 use egui::{RichText, Sense, Vec2};
 use glam::DVec3;
+use legacy_inventory::{
+    Action as InventoryAction, Command as InventoryCommand, Env as InventoryEnv, Request as InventoryRequest, Target as InventoryTarget,
+};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -42,9 +65,6 @@ pub const TAB_HISTORY: usize = 2;
 /// FT_FAVORITE / FT_LANDMARK folder types.
 const FOLDER_FAVORITES: i32 = 23;
 pub(crate) const FOLDER_LANDMARKS: i32 = 3;
-/// AT_LANDMARK.
-const ASSET_LANDMARK: i32 = 3;
-
 /// AURORA_DEMO_PLACES and the like: a tab by its name or index (the former
 /// French names are still accepted).
 pub fn tab_from_name(name: &str) -> Option<usize> {
@@ -99,6 +119,8 @@ pub enum PlacesAction {
     /// Aurora's look: an inventory change (a star, a folder, notes, a name,
     /// a deletion), sent as the inventory window sends its own.
     Edit(aurora_net::inventory::operations::Mutation),
+    /// Legacy Places shares the Inventory clipboard and mutation pipeline.
+    Inventory(InventoryRequest),
     /// A favourite was starred: its row is marked as just added.
     ExpectFavorite,
     /// A favourite dropped before the one at that rank of the bar.
@@ -109,6 +131,8 @@ pub enum PlacesAction {
     Sort(model::PlacesSort),
     /// The history's time zone (FSTPHistoryTZ).
     HistoryZone(HistoryZone),
+    ImportLegacyHistory,
+    ChooseLegacyHistoryFolder,
 }
 
 /// One line of a landmarks tab.
@@ -143,8 +167,8 @@ fn has_match(inv: &Inventory, folder: Uuid, filter: &str, depth: usize) -> bool 
         && (f
             .items
             .iter()
-            .filter_map(|i| inv.items.get(i))
-            .any(|i| i.asset_type == ASSET_LANDMARK && matches(&i.name, filter))
+            .filter_map(|i| crate::world::landmarks::inventory_item(inv, *i))
+            .any(|i| matches(&i.name, filter))
             || f.children.iter().any(|c| has_match(inv, *c, filter, depth + 1)))
 }
 
@@ -201,21 +225,22 @@ fn add_rows(
     let mut items: Vec<_> = f
         .items
         .iter()
-        .filter_map(|i| inv.items.get(i))
-        .filter(|i| i.asset_type == ASSET_LANDMARK && matches(&i.name, filter))
+        .filter_map(|id| crate::world::landmarks::inventory_item(inv, *id).map(|item| (*id, item)))
+        .filter(|(_, i)| matches(&i.name, filter))
         .collect();
     if by_date {
-        items.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
+        items.sort_by(|(a_id, a), (b_id, b)| {
+            inv.items[b_id]
+                .created_at
+                .cmp(&inv.items[a_id].created_at)
                 .then_with(|| crate::natural_order::cmp(&a.name, &b.name))
         });
     } else {
-        items.sort_by_key(|i| crate::natural_order::key(&i.name));
+        items.sort_by_key(|(_, i)| crate::natural_order::key(&i.name));
     }
-    rows.extend(items.into_iter().map(|i| Row {
+    rows.extend(items.into_iter().map(|(id, i)| Row {
         depth,
-        id: i.id,
+        id,
         name: i.name.clone(),
         folder: None,
     }));
@@ -241,11 +266,11 @@ pub fn history_sections(items: &[HistoryItem], filter: &str, now: f64, offset: f
 }
 
 /// The region of a SLURL for a global position: the map's, else the region
-/// part of a history title ("Parcel, Region").
+/// part of a history title ("Parcel, Region"). Under @showloc a connected
+/// region is "(Hidden region)" in it (`slurl::make`), as
+/// LLTeleportHistoryPanel::onCopySLURL copies LLSLURL::getSLURLString
+/// (llpanelteleporthistory.cpp, llslurl.cpp) with no RLVa test of its own.
 fn slurl_at(world: &World, global: DVec3, title: &str) -> Option<String> {
-    if world.rlva.has("showloc") {
-        return None;
-    }
     let region = world
         .map
         .sim_at_global(global.x, global.y)
@@ -292,6 +317,19 @@ fn history_zone_menu(ui: &mut egui::Ui, p: &Palette, zone: HistoryZone, actions:
     });
 }
 
+fn legacy_history_menu(ui: &mut egui::Ui, p: &Palette, world: &World, demo_import_menu: bool, actions: &mut Vec<PlacesAction>) {
+    if !demo_import_menu && world.login.is_none() {
+        return;
+    }
+    super::menu::separator(ui, p);
+    if super::menu::item(ui, p, "file-import", aurora_i18n::tr!("ui-places-legacy-history-import")) {
+        actions.push(PlacesAction::ImportLegacyHistory);
+    }
+    if super::menu::item(ui, p, "folder-open-filled", aurora_i18n::tr!("ui-places-legacy-history-folder")) {
+        actions.push(PlacesAction::ChooseLegacyHistoryFolder);
+    }
+}
+
 #[derive(Default)]
 pub struct PlacesUi {
     pub tab: usize,
@@ -302,6 +340,7 @@ pub struct PlacesUi {
     /// History sections closed by the user (isAccordionCollapsedByUser).
     collapsed: HashSet<usize>,
     confirm: Option<Confirm>,
+    legacy_rename: Option<(InventoryTarget, String)>,
     /// The box "Do not show again" of the teleport confirmation on screen.
     dont_ask: bool,
     /// Landmark assets to load / resolve (the app calls Landmarks::resolve).
@@ -331,12 +370,22 @@ pub struct PlacesUi {
     /// AURORA_DEMO_PLACES=…:classic: the Legacy Viewer's tabs for this run,
     /// whatever Preferences › Aurora › Places says (not saved).
     pub demo_classic: bool,
+    /// In the offline demo, show the import menu without looking for real histories.
+    pub demo_import_menu: bool,
 }
 
 impl PlacesUi {
+    pub fn history_reordered(&mut self) {
+        if matches!(self.selected, Some(Sel::History(_))) {
+            self.selected = None;
+        }
+        self.aurora.history_reordered();
+    }
+
     /// The session ended: a question left open ends with it.
     pub fn forget_question(&mut self) {
         self.confirm = None;
+        self.legacy_rename = None;
         self.dont_ask = false;
     }
 
@@ -382,6 +431,7 @@ impl PlacesUi {
     /// "Do not show again" of a teleport confirmation was ticked.
     /// `aurora`: Aurora's look and what it needs, None for the Legacy
     /// Viewer's tabs.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -390,10 +440,13 @@ impl PlacesUi {
         by_date: bool,
         confirm_teleports: bool,
         aurora: Option<&aurora::Env>,
+        legacy: Option<&InventoryEnv>,
     ) -> Vec<PlacesAction> {
         let mut actions = Vec::new();
         self.show_confirm(ctx, c.p, confirm_teleports, &mut actions);
         if !*open {
+            legacy_inventory::release_focus(ctx);
+            self.legacy_rename = None;
             self.aurora.pending_click = None;
             return actions;
         }
@@ -407,6 +460,8 @@ impl PlacesUi {
         let mut floater = Floater::new("places", aurora_i18n::tr!("common-places"), pos, size);
         floater.min_size = Vec2::new(260.0, 300.0);
         if let Some(env) = aurora {
+            legacy_inventory::release_focus(ctx);
+            self.legacy_rename = None;
             // the mockup's panes reach the window's edges
             floater.flush_body = true;
             floater.min_size = Vec2::new(320.0, 360.0);
@@ -443,11 +498,70 @@ impl PlacesUi {
             child.set_clip_rect(body.intersect(ui.clip_rect()));
             let ui = &mut child;
             match c.world.place_details.panel.clone() {
-                Some(place) => self.profile_view(ui, c, &place, false, &mut actions),
-                None => self.list_view(ui, c, by_date, &mut actions),
+                Some(place) => {
+                    legacy_inventory::release_focus(ctx);
+                    self.legacy_rename = None;
+                    self.profile_view(ui, c, &place, false, &mut actions);
+                }
+                None => self.list_view(ui, c, by_date, &mut actions, legacy),
             }
         });
+        if *open && !widgets::floater_minimized(ctx, "places") {
+            self.show_legacy_rename(ctx, c.p, &c.world.inventory, legacy, &mut actions);
+        } else {
+            legacy_inventory::release_focus(ctx);
+            self.legacy_rename = None;
+        }
         actions
+    }
+
+    fn inventory_target(&self) -> Option<InventoryTarget> {
+        InventoryTarget::new(self.tab, self.selected)
+    }
+
+    fn inventory_enabled(&self, inv: &Inventory, env: Option<&InventoryEnv>, command: InventoryCommand) -> bool {
+        self.legacy_rename.is_none()
+            && self
+                .inventory_target()
+                .is_some_and(|target| env.is_some_and(|env| env.enabled(inv, target, command)))
+    }
+
+    fn inventory_action(&self, action: InventoryAction, actions: &mut Vec<PlacesAction>) {
+        if let Some(target) = self.inventory_target() {
+            actions.push(PlacesAction::Inventory(InventoryRequest { target, action }));
+        }
+    }
+
+    fn begin_legacy_rename(&mut self, inv: &Inventory) {
+        if let Some(target) = self.inventory_target()
+            && let Some(id) = target.id(inv)
+        {
+            self.legacy_rename = Some((target, crate::world::inventory::actions::name(inv, id)));
+        }
+    }
+
+    fn show_legacy_rename(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        inv: &Inventory,
+        env: Option<&InventoryEnv>,
+        actions: &mut Vec<PlacesAction>,
+    ) {
+        let Some((target, mut name)) = self.legacy_rename.take() else {
+            return;
+        };
+        if !env.is_some_and(|env| env.enabled(inv, target, InventoryCommand::Rename)) {
+            return;
+        }
+        match aurora::name_dialog(ctx, p, "places_legacy_rename", aurora_i18n::tr!("common-rename"), &mut name) {
+            Some(true) => actions.push(PlacesAction::Inventory(InventoryRequest {
+                target,
+                action: InventoryAction::Rename(name),
+            })),
+            Some(false) => {}
+            None => self.legacy_rename = Some((target, name)),
+        }
     }
 
     fn show_confirm(&mut self, ctx: &egui::Context, p: &Palette, confirm_teleports: bool, actions: &mut Vec<PlacesAction>) {
@@ -517,10 +631,13 @@ impl PlacesUi {
 
     // ---------------------------------------------------------------- lists
 
-    fn list_view(&mut self, ui: &mut egui::Ui, c: &mut Ctx, by_date: bool, actions: &mut Vec<PlacesAction>) {
+    fn list_view(&mut self, ui: &mut egui::Ui, c: &mut Ctx, by_date: bool, actions: &mut Vec<PlacesAction>, legacy: Option<&InventoryEnv>) {
         let p = c.p;
         let world = c.world;
         let history = self.tab == TAB_HISTORY;
+        if history || legacy.is_none() {
+            legacy_inventory::release_focus(ui.ctx());
+        }
         // top_menu_panel: filter, ⚙, sort, + and trash (the last two hidden
         // for the history, which creates and deletes nothing)
         ui.horizontal(|ui| {
@@ -533,8 +650,9 @@ impl PlacesUi {
             widgets::icon_menu(ui, p, "settings-filled", aurora_i18n::tr!("ui-places-show-options"), |ui| {
                 if history {
                     self.history_item_menu(ui, p, world, actions);
+                    legacy_history_menu(ui, p, world, self.demo_import_menu, actions);
                 } else {
-                    self.landmark_gear_menu(ui, p, world, by_date, actions);
+                    self.landmark_gear_menu(ui, p, world, by_date, actions, legacy);
                 }
             });
             widgets::icon_menu(
@@ -558,7 +676,15 @@ impl PlacesUi {
                         actions.push(PlacesAction::CreateLandmark(None));
                     }
                 });
-                widgets::icon_button(ui, p, "trash-filled", super::menu::not_yet(), false);
+                if widgets::icon_button(
+                    ui,
+                    p,
+                    "trash-filled",
+                    aurora_i18n::tr!("common-delete"),
+                    self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Delete),
+                ) {
+                    self.inventory_action(InventoryAction::Delete, actions);
+                }
             }
         });
         ui.add_space(4.0);
@@ -575,13 +701,20 @@ impl PlacesUi {
         );
         if before != self.tab {
             self.selected = None;
+            self.legacy_rename = None;
+            legacy_inventory::release_focus(ui.ctx());
         }
+        let history = self.tab == TAB_HISTORY;
         ui.add_space(4.0);
         // panel_places.xml: button_layout_panel keeps its height at the
         // bottom and places_layout_panel takes what is left above it. A
         // fixed share for the buttons cut them off once the theme's spacing
         // and button height outgrew it (#2641)
         let (mut list, foot) = widgets::above_footer(ui);
+        if !history && legacy.is_some() {
+            let rect = list.available_rect_before_wrap();
+            legacy_inventory::list_focus(&mut list, rect);
+        }
         egui::ScrollArea::vertical()
             .id_salt(("places-list", self.tab))
             .auto_shrink([false, false])
@@ -589,9 +722,23 @@ impl PlacesUi {
                 if history {
                     self.history_list(ui, p, world, actions);
                 } else {
-                    self.landmark_list(ui, p, world, by_date, actions);
+                    self.landmark_list(ui, p, world, by_date, actions, legacy);
                 }
             });
+        if !history
+            && self.legacy_rename.is_none()
+            && legacy.is_some()
+            && !actions.iter().any(|action| matches!(action, PlacesAction::Inventory(_)))
+            && let Some(shortcut) = legacy_inventory::shortcut(&mut list)
+        {
+            match shortcut {
+                legacy_inventory::Shortcut::Rename if self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Rename) => {
+                    self.begin_legacy_rename(&world.inventory);
+                }
+                legacy_inventory::Shortcut::Action(action) => self.inventory_action(action, actions),
+                _ => {}
+            }
+        }
         foot.show(ui, |ui| {
             ui.add_space(6.0);
             self.list_buttons(ui, p, world, actions);
@@ -601,12 +748,20 @@ impl PlacesUi {
     /// The landmark selected, with its asset.
     fn selected_landmark<'w>(&self, world: &'w World) -> Option<&'w aurora_net::inventory::InvItem> {
         match self.selected {
-            Some(Sel::Item(id)) => world.inventory.items.get(&id).filter(|i| i.asset_type == ASSET_LANDMARK),
+            Some(Sel::Item(id)) => crate::world::landmarks::inventory_item(&world.inventory, id),
             _ => None,
         }
     }
 
-    fn landmark_list(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, by_date: bool, actions: &mut Vec<PlacesAction>) {
+    fn landmark_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        by_date: bool,
+        actions: &mut Vec<PlacesAction>,
+        legacy: Option<&InventoryEnv>,
+    ) {
         let kind = if self.tab == TAB_FAVORITES {
             FOLDER_FAVORITES
         } else {
@@ -659,12 +814,20 @@ impl PlacesUi {
                 None => "map-pin-filled",
             };
             // a landmark's region, once its asset is read and the region known
-            let rating = world.inventory.items.get(&row.id).filter(|_| row.folder.is_none()).and_then(|it| {
-                match world.landmarks.peek(it.asset_id) {
+            let rating =
+                crate::world::landmarks::inventory_item(&world.inventory, row.id).and_then(|it| match world.landmarks.peek(it.asset_id) {
                     Resolved::Ready { global, .. } => world.map.sim_at_global(global.x, global.y).map(|(_, s)| s.access),
                     _ => None,
-                }
-            });
+                });
+            let opacity = if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 20.0)))
+                && legacy.is_some_and(|env| {
+                    env.state.cut
+                        && crate::world::inventory::actions::ancestors(&world.inventory, row.id).any(|id| env.state.clipboard.contains(&id))
+                }) {
+                0.5
+            } else {
+                1.0
+            };
             let r = list_row(
                 ui,
                 p,
@@ -675,6 +838,7 @@ impl PlacesUi {
                 &row.name,
                 self.selected == Some(sel),
                 false,
+                opacity,
             );
             if row.folder.is_none() {
                 drag::source(&r.response, || drag::PlaceDrag {
@@ -686,7 +850,10 @@ impl PlacesUi {
             }
             if r.response.clicked() || r.response.secondary_clicked() {
                 self.selected = Some(sel);
-                if let Some(it) = world.inventory.items.get(&row.id) {
+                if legacy.is_some() {
+                    legacy_inventory::request_focus(ui.ctx());
+                }
+                if let Some(it) = crate::world::landmarks::inventory_item(&world.inventory, row.id) {
                     self.want_landmarks.insert(it.asset_id);
                 }
             }
@@ -708,12 +875,12 @@ impl PlacesUi {
                             self.open_folders.insert(row.id);
                         }
                     }
-                    super::menu::context_menu(&r.response, p, |ui| self.folder_menu(ui, p, world, by_date, actions));
+                    super::menu::context_menu(&r.response, p, |ui| self.folder_menu(ui, p, world, by_date, actions, legacy));
                 }
                 None => {
                     // LLLandmarkBridgeAction::doIt: TeleportFromLandmark
                     if r.response.double_clicked()
-                        && let Some(it) = world.inventory.items.get(&row.id)
+                        && let Some(it) = crate::world::landmarks::inventory_item(&world.inventory, row.id)
                     {
                         self.confirm = Some(Confirm::Landmark {
                             asset: it.asset_id,
@@ -721,7 +888,7 @@ impl PlacesUi {
                         });
                     }
                     super::menu::context_menu(&r.response, p, |ui| {
-                        self.landmark_menu(ui, p, world, by_date, actions);
+                        self.landmark_menu(ui, p, world, by_date, actions, legacy);
                     });
                 }
             }
@@ -810,16 +977,32 @@ impl PlacesUi {
 
     /// The ⚙ menu: menu_places_gear_landmark.xml when a landmark is
     /// selected, menu_places_gear_folder.xml otherwise.
-    fn landmark_gear_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, by_date: bool, actions: &mut Vec<PlacesAction>) {
+    fn landmark_gear_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        by_date: bool,
+        actions: &mut Vec<PlacesAction>,
+        legacy: Option<&InventoryEnv>,
+    ) {
         if self.selected_landmark(world).is_some() {
-            self.landmark_menu(ui, p, world, by_date, actions);
+            self.landmark_menu(ui, p, world, by_date, actions, legacy);
         } else {
-            self.folder_menu(ui, p, world, by_date, actions);
+            self.folder_menu(ui, p, world, by_date, actions, legacy);
         }
     }
 
     /// menu_places_gear_landmark.xml.
-    fn landmark_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, by_date: bool, actions: &mut Vec<PlacesAction>) {
+    fn landmark_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        by_date: bool,
+        actions: &mut Vec<PlacesAction>,
+        legacy: Option<&InventoryEnv>,
+    ) {
         let Some(it) = self.selected_landmark(world).cloned() else {
             return;
         };
@@ -857,17 +1040,57 @@ impl PlacesUi {
         }
         super::menu::todo(ui, p, "folder-filled", aurora_i18n::tr!("ui-places-create-folder"));
         super::menu::separator(ui, p);
-        super::menu::todo(ui, p, "cut", aurora_i18n::tr!("common-cut"));
-        super::menu::todo(ui, p, "copy-filled", aurora_i18n::tr!("ui-places-copy-landmark"));
+        if super::menu::item_if(
+            ui,
+            p,
+            "cut",
+            aurora_i18n::tr!("common-cut"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Cut),
+        ) {
+            self.inventory_action(InventoryAction::Cut, actions);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "copy-filled",
+            aurora_i18n::tr!("ui-places-copy-landmark"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Copy),
+        ) {
+            self.inventory_action(InventoryAction::Copy, actions);
+        }
         let slurl = resolved.and_then(|g| slurl_at(world, g, ""));
         if super::menu::item_if(ui, p, "link-filled", aurora_i18n::tr!("common-copy-slurl"), slurl.is_some())
             && let Some(s) = slurl
         {
             ui.ctx().copy_text(s);
         }
-        super::menu::todo(ui, p, "clipboard-text-filled", aurora_i18n::tr!("common-paste"));
-        super::menu::todo(ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"));
-        super::menu::todo(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"));
+        if super::menu::item_if(
+            ui,
+            p,
+            "clipboard-text-filled",
+            aurora_i18n::tr!("common-paste"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Paste),
+        ) {
+            self.inventory_action(InventoryAction::Paste(None), actions);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "pencil-filled",
+            aurora_i18n::tr!("common-rename"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Rename),
+        ) {
+            self.begin_legacy_rename(&world.inventory);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "trash-filled",
+            aurora_i18n::tr!("common-delete"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Delete),
+        ) {
+            self.inventory_action(InventoryAction::Delete, actions);
+        }
         super::menu::separator(ui, p);
         self.expand_collapse_sort(ui, p, world, by_date, actions);
         super::menu::separator(ui, p);
@@ -875,7 +1098,15 @@ impl PlacesUi {
     }
 
     /// menu_places_gear_folder.xml.
-    fn folder_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, by_date: bool, actions: &mut Vec<PlacesAction>) {
+    fn folder_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        by_date: bool,
+        actions: &mut Vec<PlacesAction>,
+        legacy: Option<&InventoryEnv>,
+    ) {
         // "add_landmark": saved in the selected folder
         let folder = match self.selected {
             Some(Sel::Folder(f)) => Some(f),
@@ -892,11 +1123,51 @@ impl PlacesUi {
         }
         super::menu::todo(ui, p, "folder-filled", aurora_i18n::tr!("ui-places-add-folder"));
         super::menu::separator(ui, p);
-        super::menu::todo(ui, p, "cut", aurora_i18n::tr!("common-cut"));
-        super::menu::todo(ui, p, "copy-filled", aurora_i18n::tr!("common-copy-2"));
-        super::menu::todo(ui, p, "clipboard-text-filled", aurora_i18n::tr!("common-paste"));
-        super::menu::todo(ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"));
-        super::menu::todo(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"));
+        if super::menu::item_if(
+            ui,
+            p,
+            "cut",
+            aurora_i18n::tr!("common-cut"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Cut),
+        ) {
+            self.inventory_action(InventoryAction::Cut, actions);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "copy-filled",
+            aurora_i18n::tr!("common-copy-2"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Copy),
+        ) {
+            self.inventory_action(InventoryAction::Copy, actions);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "clipboard-text-filled",
+            aurora_i18n::tr!("common-paste"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Paste),
+        ) {
+            self.inventory_action(InventoryAction::Paste(None), actions);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "pencil-filled",
+            aurora_i18n::tr!("common-rename"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Rename),
+        ) {
+            self.begin_legacy_rename(&world.inventory);
+        }
+        if super::menu::item_if(
+            ui,
+            p,
+            "trash-filled",
+            aurora_i18n::tr!("common-delete"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Delete),
+        ) {
+            self.inventory_action(InventoryAction::Delete, actions);
+        }
         super::menu::separator(ui, p);
         let folder = match self.selected {
             Some(Sel::Folder(f)) => Some(f),
@@ -973,6 +1244,7 @@ impl PlacesUi {
                     &it.title,
                     self.selected == Some(Sel::History(i)),
                     true,
+                    1.0,
                 );
                 drag::source(&r.response, || drag::PlaceDrag {
                     target: drag::Target::History(it.global),
@@ -1273,6 +1545,7 @@ fn list_row(
     name: &str,
     selected: bool,
     info_button: bool,
+    opacity: f32,
 ) -> RowResponse {
     let w = ui.available_width();
     let sense = if folder.is_none() {
@@ -1290,7 +1563,8 @@ fn list_row(
             info: false,
         };
     }
-    let painter = ui.painter();
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(opacity);
     if selected {
         painter.rect_filled(rect, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.28));
     } else if response.hovered() {
@@ -1321,7 +1595,7 @@ fn list_row(
         let side = 13.0;
         let badge = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - side * 0.5), Vec2::splat(side));
         if widgets::paint_maturity_badge(
-            painter,
+            &painter,
             p,
             super::bars::maturity_name(access),
             badge,
@@ -1465,7 +1739,7 @@ mod tests {
                 wanted_images: &mut wanted_images,
                 want_groups: &mut groups,
             };
-            places.show(ui.ctx(), &mut c, &mut true, false, false, None);
+            places.show(ui.ctx(), &mut c, &mut true, false, false, None, None);
         });
         output.textures_delta.clear();
         assert!(!places.aurora.opened);
@@ -1498,7 +1772,7 @@ mod tests {
             wanted_images: &mut wanted,
             want_groups: &mut groups,
         };
-        places.show(ctx, &mut c, &mut true, false, false, None);
+        places.show(ctx, &mut c, &mut true, false, false, None, None);
     }
 
     /// #2641: in the Legacy Viewer's tabs, Teleport / Map / Profile stay
@@ -1750,8 +2024,428 @@ mod tests {
         inv
     }
 
+    fn legacy_inventory_fixture() -> Inventory {
+        let mut inv = inventory();
+        let id = Uuid::from_u128;
+        inv.root = id(1);
+        inv.add_folders(vec![folder(1, 0, "My Inventory", 8)], false);
+        inv.folders.get_mut(&inv.root).expect("root").state = FetchState::Fetched;
+        for (n, kind, name) in [(30, 23, "Favorites"), (40, 14, "Trash"), (50, -1, "Other")] {
+            let info = folder(n, 1, name, kind);
+            inv.folders.insert(
+                info.id,
+                crate::world::inventory::Folder {
+                    info,
+                    children: Vec::new(),
+                    items: Vec::new(),
+                    state: FetchState::Fetched,
+                    library: false,
+                },
+            );
+            inv.folders.get_mut(&id(1)).expect("root").children.push(id(n));
+        }
+        for (n, parent, name) in [(300, 20, "Link"), (400, 30, "Favorite"), (500, 50, "Outside"), (501, 50, "Object")] {
+            let mut item = landmark(n, parent, name, 0);
+            if n == 300 {
+                item.asset_type = 24;
+                item.asset_id = id(100);
+            } else if n == 501 {
+                item.asset_type = 6;
+                item.inv_type = 6;
+            }
+            inv.items.insert(item.id, item);
+            inv.folders.get_mut(&id(parent)).expect("parent").items.push(id(n));
+        }
+        // the agent's own items, as an inventory read from the grid gives them
+        inv.owner = id(2);
+        for n in [100, 101, 102, 200, 300, 400, 500, 501] {
+            let item = inv.items.get_mut(&id(n)).expect("item");
+            item.owner = id(2);
+            item.owner_mask = crate::world::inventory::actions::COPY
+                | crate::world::inventory::actions::MODIFY
+                | crate::world::inventory::actions::TRANSFER;
+        }
+        inv.generation += 1;
+        inv
+    }
+
+    #[test]
+    fn legacy_inventory_targets_the_entry_not_its_link_original() {
+        let mut inv = legacy_inventory_fixture();
+        let id = Uuid::from_u128;
+        let target = |tab, sel| InventoryTarget::new(tab, Some(sel)).unwrap();
+        let link = target(TAB_LANDMARKS, Sel::Item(id(300)));
+        assert_eq!(link.id(&inv), Some(id(300)));
+        assert_eq!(link.destination(&inv), Some(id(20)));
+        assert_eq!(target(TAB_LANDMARKS, Sel::Folder(id(21))).destination(&inv), Some(id(21)));
+        assert_eq!(target(TAB_LANDMARKS, Sel::Item(id(100))).destination(&inv), Some(id(10)));
+        assert_eq!(target(TAB_FAVORITES, Sel::Item(id(400))).destination(&inv), Some(id(30)));
+        assert!(target(TAB_LANDMARKS, Sel::Folder(id(10))).id(&inv).is_none());
+        assert!(target(TAB_FAVORITES, Sel::Folder(id(20))).id(&inv).is_none());
+        assert!(target(TAB_HISTORY, Sel::Item(id(100))).id(&inv).is_none());
+        assert!(InventoryTarget::new(TAB_LANDMARKS, None).is_none());
+        inv.items.get_mut(&id(300)).unwrap().parent = id(40);
+        assert!(link.id(&inv).is_none());
+    }
+
+    #[test]
+    fn legacy_inventory_uses_the_shared_clipboard_and_consumes_a_cut_only_on_success() {
+        use crate::ui::inventory::{Facts, InvAction, InventoryPreferences, InventoryUi};
+        use aurora_net::inventory::operations::Operation;
+        let inv = legacy_inventory_fixture();
+        let id = Uuid::from_u128;
+        let prefs = InventoryPreferences::default();
+        let facts = Facts::default();
+        let mut state = InventoryUi::default();
+        let ctx = egui::Context::default();
+        let run = |state: &mut InventoryUi, sel, action| {
+            let mut actions = Vec::new();
+            let mut action = Some(action);
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {
+                if let Some(action) = action.take() {
+                    actions = legacy_inventory::execute(
+                        &ctx,
+                        &inv,
+                        state,
+                        &prefs,
+                        &facts,
+                        InventoryRequest {
+                            target: InventoryTarget::new(TAB_LANDMARKS, Some(sel)).unwrap(),
+                            action,
+                        },
+                    );
+                }
+            }));
+            actions
+        };
+        assert!(run(&mut state, Sel::Item(id(100)), InventoryAction::Copy).is_empty());
+        assert_eq!(state.clipboard, [id(100)]);
+        assert!(!state.cut);
+        let actions = run(&mut state, Sel::Folder(id(20)), InventoryAction::Paste(None));
+        assert!(matches!(actions.as_slice(), [InvAction::Edit(change)]
+            if change.copies.len() == 1 && change.copies[0].item == id(100) && change.copies[0].parent == id(20)));
+        assert!(!state.consume_clipboard);
+        assert!(run(&mut state, Sel::Item(id(300)), InventoryAction::Cut).is_empty());
+        assert_eq!(state.clipboard, [id(300)]);
+        assert!(state.cut);
+        assert!(
+            run(
+                &mut state,
+                Sel::Folder(id(21)),
+                InventoryAction::Paste(Some("external text".into()))
+            )
+            .is_empty()
+        );
+        assert!(!state.consume_clipboard);
+        let actions = run(&mut state, Sel::Folder(id(21)), InventoryAction::Paste(Some(id(300).to_string())));
+        assert!(matches!(actions.as_slice(), [InvAction::Edit(change)] if change.move_only()
+            && matches!(change.operations.as_slice(), [Operation::Patch { id: entry, body, .. }]
+                if *entry == id(300) && body["parent_id"].as_uuid() == id(21))));
+        assert!(state.consume_clipboard);
+        assert_eq!(state.clipboard, [id(300)]);
+        // A selection supplied by Inventory can be pasted into Places too.
+        state.clipboard = vec![id(500)];
+        state.cut = false;
+        let actions = run(&mut state, Sel::Item(id(200)), InventoryAction::Paste(Some(id(500).to_string())));
+        assert!(matches!(actions.as_slice(), [InvAction::Edit(change)]
+            if change.copies.len() == 1 && change.copies[0].item == id(500) && change.copies[0].parent == id(20)));
+    }
+
+    #[test]
+    fn legacy_inventory_permissions_and_favorites_paste_are_checked() {
+        use crate::ui::inventory::{Facts, InventoryPreferences, InventoryUi};
+        let mut inv = legacy_inventory_fixture();
+        let id = Uuid::from_u128;
+        let mut prefs = InventoryPreferences::default();
+        prefs.protected.insert(id(20));
+        let facts = Facts::default();
+        let mut state = InventoryUi::default();
+        let folder = InventoryTarget::new(TAB_LANDMARKS, Some(Sel::Folder(id(20)))).unwrap();
+        let favorite = InventoryTarget::new(TAB_FAVORITES, Some(Sel::Item(id(400)))).unwrap();
+        let enabled = |inv: &Inventory, state: &InventoryUi, target, command| {
+            InventoryEnv {
+                state,
+                prefs: &prefs,
+                facts: &|| &facts,
+            }
+            .enabled(inv, target, command)
+        };
+        assert!(!enabled(&inv, &state, folder, InventoryCommand::Cut));
+        assert!(!enabled(&inv, &state, folder, InventoryCommand::Delete));
+        assert!(enabled(&inv, &state, folder, InventoryCommand::Rename));
+        assert!(enabled(&inv, &state, favorite, InventoryCommand::Delete));
+        state.clipboard = vec![id(500), id(501)];
+        assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
+        state.clipboard = vec![id(501)];
+        assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
+        state.clipboard = vec![id(21)];
+        assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
+        state.clipboard = vec![id(500)];
+        assert!(enabled(&inv, &state, favorite, InventoryCommand::Paste));
+        inv.items.get_mut(&id(500)).unwrap().owner_mask = 0;
+        assert!(!enabled(&inv, &state, favorite, InventoryCommand::Paste));
+        state.pending = Some(id(999));
+        assert!(!enabled(&inv, &state, favorite, InventoryCommand::Delete));
+    }
+
+    fn legacy_inventory_world() -> World {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.inventory = legacy_inventory_fixture();
+        let fixture_owner = world.inventory.owner;
+        world.inventory.owner = world.agent_id;
+        for item in world.inventory.items.values_mut().filter(|item| item.owner == fixture_owner) {
+            item.owner = world.agent_id;
+        }
+        world.active_gestures.clear();
+        world
+    }
+
+    // Check the menu and the actual command, including commands like Cut
+    // that change the clipboard rather than returning an inventory action.
+    fn assert_legacy_inventory_permission(world: &World, sel: Sel, command: InventoryCommand, clipboard: Option<Uuid>, allowed: bool) {
+        use crate::ui::inventory::{Facts, InvAction, InventoryPreferences, InventoryUi};
+        let inv = &world.inventory;
+        let target = InventoryTarget::new(TAB_LANDMARKS, Some(sel)).unwrap();
+        let prefs = InventoryPreferences {
+            confirm_delete: false,
+            ..Default::default()
+        };
+        let mut state = InventoryUi::default();
+        if let Some(id) = clipboard {
+            state.clipboard = vec![id];
+            state.cut = true;
+        }
+        let light = Facts::permissions_only(world, false);
+        let full = Facts::from_world(world, false);
+        for facts in [&light, &full] {
+            let env = InventoryEnv {
+                state: &state,
+                prefs: &prefs,
+                facts: &|| facts,
+            };
+            assert_eq!(env.enabled(inv, target, command), allowed, "{sel:?} {command:?}");
+        }
+        let ctx = egui::Context::default();
+        let mut action = Some(match command {
+            InventoryCommand::Cut => InventoryAction::Cut,
+            InventoryCommand::Paste => InventoryAction::Paste(None),
+            InventoryCommand::Delete => InventoryAction::Delete,
+            _ => unreachable!("only Cut, Paste and Delete are checked here"),
+        });
+        let mut actions = Vec::new();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {
+            if let Some(action) = action.take() {
+                actions = legacy_inventory::execute(&ctx, inv, &mut state, &prefs, &full, InventoryRequest { target, action });
+            }
+        }));
+        assert!(state.dialog.is_none());
+        if !allowed {
+            assert!(actions.is_empty(), "a disabled command must not mutate inventory");
+            assert_eq!(state.clipboard, clipboard.into_iter().collect::<Vec<_>>());
+            assert_eq!(state.cut, clipboard.is_some());
+            assert!(!state.consume_clipboard);
+        } else {
+            match command {
+                InventoryCommand::Cut => {
+                    assert!(actions.is_empty());
+                    assert_eq!(state.clipboard, [target.id(inv).unwrap()]);
+                    assert!(state.cut);
+                }
+                InventoryCommand::Paste => {
+                    assert!(matches!(actions.as_slice(), [InvAction::Edit(change)] if change.move_only()));
+                    assert!(state.consume_clipboard);
+                }
+                InventoryCommand::Delete => {
+                    assert!(matches!(actions.as_slice(), [InvAction::Delete(request)] if request.change.move_only()));
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_inventory_world_permissions_keep_worn_objects_and_active_gestures() {
+        use crate::ui::inventory::Facts;
+        let mut world = legacy_inventory_world();
+        let id = Uuid::from_u128;
+        // Separate folders isolate the two reasons Delete must be disabled.
+        let mut object = landmark(502, 20, "Worn object", 0);
+        object.asset_type = 6;
+        object.inv_type = 6;
+        let mut gesture = landmark(503, 21, "Active gesture", 0);
+        gesture.asset_type = 21;
+        gesture.inv_type = 20;
+        for item in [object, gesture] {
+            let parent = item.parent;
+            let item_id = item.id;
+            world.inventory.items.insert(item_id, item);
+            world.inventory.folders.get_mut(&parent).unwrap().items.push(item_id);
+        }
+        world.inventory.generation += 1;
+        let worn_folder = Sel::Folder(id(20));
+        let gesture_folder = Sel::Folder(id(21));
+        assert_legacy_inventory_permission(&world, worn_folder, InventoryCommand::Delete, None, true);
+        assert_legacy_inventory_permission(&world, gesture_folder, InventoryCommand::Delete, None, true);
+
+        let attachment = crate::demo::outfit_attachment(&aurora_net::AttachRequest {
+            item_id: id(502),
+            owner_id: world.agent_id,
+            point: 5,
+            add: true,
+            flags: 5,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0,
+            name: "Worn object".into(),
+            desc: String::new(),
+        });
+        world.objects.upsert(world.main_region.unwrap(), attachment);
+        world.active_gestures.insert(id(503));
+        world.god_level = 200;
+        let light = Facts::permissions_only(&world, true);
+        let full = Facts::from_world(&world, true);
+        assert_eq!(light.agent, world.agent_id);
+        assert!(!light.agent.is_nil());
+        assert!(light.god && full.god && light.appearance_busy && full.appearance_busy);
+        assert_eq!(light.god_level, 200);
+        assert_eq!(light.god_level, full.god_level);
+        assert_eq!(light.agent, full.agent);
+        assert!(light.worn.contains(&id(502)));
+        assert!(light.active_gestures.contains(&id(503)));
+        assert_eq!(light.worn, full.worn);
+        assert_eq!(light.active_gestures, full.active_gestures);
+        assert_eq!(full.worn, full.worn_labels.keys().copied().collect::<HashSet<_>>());
+        assert!(light.worn_labels.is_empty() && light.worn_at.is_empty() && light.points.is_empty());
+        assert_legacy_inventory_permission(&world, worn_folder, InventoryCommand::Delete, None, false);
+        assert_legacy_inventory_permission(&world, gesture_folder, InventoryCommand::Delete, None, false);
+        assert_legacy_inventory_permission(&world, Sel::Item(id(100)), InventoryCommand::Delete, None, true);
+        world.active_gestures.remove(&id(503));
+        assert_legacy_inventory_permission(&world, gesture_folder, InventoryCommand::Delete, None, true);
+    }
+
+    #[test]
+    fn legacy_inventory_world_permissions_recheck_rlva_locked_cut_and_paste() {
+        use crate::ui::inventory::Facts;
+        let mut world = legacy_inventory_world();
+        let id = Uuid::from_u128;
+        // A real #RLV folder lock on a landmark supplied by Inventory.
+        // The ordinary Landmarks tree is outside #RLV.
+        world.inventory.folders.insert(
+            id(60),
+            crate::world::inventory::Folder {
+                info: folder(60, 1, "#RLV", -1),
+                children: vec![id(50)],
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let root = world.inventory.folders.get_mut(&id(1)).unwrap();
+        root.children.retain(|child| *child != id(50));
+        root.children.push(id(60));
+        world.inventory.folders.get_mut(&id(50)).unwrap().info.parent = id(60);
+        world.inventory.generation += 1;
+        let destination = Sel::Folder(id(21));
+        let locked = id(500);
+        assert_legacy_inventory_permission(&world, destination, InventoryCommand::Paste, Some(locked), true);
+        world.rlva.configure(true);
+        let restriction = |world: &mut World, message: &str| {
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "RLVa fixture".into(),
+                source_id: id(900),
+                owner_id: world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: message.into(),
+            }));
+        };
+        restriction(&mut world, "@detachthis:Other=n");
+        let light = Facts::permissions_only(&world, false);
+        let full = Facts::from_world(&world, false);
+        assert!(!light.rlva.removable(&world.inventory, locked));
+        assert!(!full.rlva.removable(&world.inventory, locked));
+        assert_legacy_inventory_permission(&world, destination, InventoryCommand::Paste, Some(locked), false);
+        assert_legacy_inventory_permission(&world, Sel::Item(id(100)), InventoryCommand::Cut, None, true);
+        assert_legacy_inventory_permission(&world, destination, InventoryCommand::Paste, Some(id(100)), true);
+
+        // Exercise Cut's locked-target branch with a synthetic inventory
+        // in which the shared root is also the typed Landmarks folder.
+        // A normal grid's separate Landmarks root cannot be under #RLV.
+        world.inventory.folders.get_mut(&id(10)).unwrap().info.type_default = -1;
+        world.inventory.folders.get_mut(&id(60)).unwrap().info.type_default = FOLDER_LANDMARKS;
+        world.inventory.generation += 1;
+        let selected = Sel::Item(locked);
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Cut, None, false);
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Delete, None, false);
+        restriction(&mut world, "@detachthis:Other=y");
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Cut, None, true);
+        assert_legacy_inventory_permission(&world, selected, InventoryCommand::Delete, None, true);
+    }
+
+    #[test]
+    fn legacy_inventory_rename_and_delete_use_inventory_mutations() {
+        use crate::ui::inventory::{EditDialog, Facts, InvAction, InventoryPreferences, InventoryUi};
+        use aurora_net::inventory::operations::Operation;
+        let inv = legacy_inventory_fixture();
+        let id = Uuid::from_u128;
+        let mut prefs = InventoryPreferences::default();
+        let facts = Facts::default();
+        let mut state = InventoryUi::default();
+        let ctx = egui::Context::default();
+        let item = InventoryTarget::new(TAB_LANDMARKS, Some(Sel::Item(id(100)))).unwrap();
+        let link = InventoryTarget::new(TAB_LANDMARKS, Some(Sel::Item(id(300)))).unwrap();
+        let run = |state: &mut InventoryUi, prefs: &InventoryPreferences, target, action| {
+            legacy_inventory::execute(&ctx, &inv, state, prefs, &facts, InventoryRequest { target, action })
+        };
+        let actions = run(&mut state, &prefs, item, InventoryAction::Rename("Renamed".into()));
+        assert!(matches!(actions.as_slice(), [InvAction::Edit(change)]
+            if matches!(change.operations.as_slice(), [Operation::Patch { id: entry, body, .. }]
+                if *entry == id(100) && body["name"].as_str() == "Renamed")));
+        assert!(run(&mut state, &prefs, item, InventoryAction::Rename("Plage".into())).is_empty());
+        prefs.confirm_delete = true;
+        assert!(run(&mut state, &prefs, link, InventoryAction::Delete).is_empty());
+        assert!(matches!(&state.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: true }) if ids == &[id(300)]));
+        state.dialog = None;
+        prefs.confirm_delete = false;
+        let actions = run(&mut state, &prefs, link, InventoryAction::Delete);
+        assert!(
+            matches!(actions.as_slice(), [InvAction::Delete(request)] if request.change.move_only()
+            && request.change.removed.is_empty()
+            && matches!(request.change.operations.as_slice(), [Operation::Patch { id: entry, body, .. }]
+                if *entry == id(300) && body["parent_id"].as_uuid() == id(40)))
+        );
+    }
+
     fn names(rows: &[Row]) -> Vec<&str> {
         rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn landmark_links_are_listed_and_filtered_by_the_original_name() {
+        let mut inv = inventory();
+        let id = Uuid::from_u128;
+        let mut link = landmark(300, 20, "Stale link name", 400);
+        link.asset_type = 24;
+        link.asset_id = id(100);
+        inv.items.insert(link.id, link);
+        inv.folders.get_mut(&id(20)).expect("subfolder").items.push(id(300));
+        let rows = landmark_rows(&inv, id(10), "Plage", true, &HashSet::new(), false);
+        assert!(rows.iter().any(|row| row.id == id(20) && row.folder == Some(true)));
+        assert!(rows.iter().any(|row| row.id == id(300) && row.name == "Plage"));
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory = inv;
+        let ui = PlacesUi {
+            selected: Some(Sel::Item(id(300))),
+            ..Default::default()
+        };
+        let target = ui.selected_landmark(&world).expect("selected link resolves");
+        assert_eq!(target.id, id(100));
+        assert_eq!(target.asset_id, id(1100));
     }
 
     #[test]
@@ -1759,28 +2453,36 @@ mod tests {
         let inv = inventory();
         let root = system_folder(&inv, FOLDER_LANDMARKS).expect("landmarks folder");
         let none = HashSet::new();
-        // folders first by name, then the newest landmark first
+        // folders first by name, then the newest landmark first; the
+        // Shopping folder's name is the catalogue's, so the two folders'
+        // order is derived from their names (ショッピング sorts after Vide)
+        let shopping = aurora_i18n::tr!("common-shopping");
+        let shopping_first = crate::natural_order::key(shopping) < crate::natural_order::key("Vide");
+        let folders = |shops: &[&'static str]| -> Vec<&'static str> {
+            let (mut first, mut second) = (shops.to_vec(), vec!["Vide"]);
+            if !shopping_first {
+                std::mem::swap(&mut first, &mut second);
+            }
+            first.into_iter().chain(second).collect()
+        };
         let rows = landmark_rows(&inv, root, "", true, &none, true);
-        assert_eq!(
-            names(&rows),
-            [aurora_i18n::tr!("common-shopping"), "Vide", "Plage", "Musée", "Arbre"]
-        );
-        assert_eq!(rows[0].folder, Some(false));
+        let expected: Vec<&str> = folders(&[shopping]).into_iter().chain(["Plage", "Musée", "Arbre"]).collect();
+        assert_eq!(names(&rows), expected);
+        let shops_row = rows.iter().position(|r| r.name == shopping).expect("the Shopping folder");
+        assert_eq!(rows[shops_row].folder, Some(false));
         // by name, and an opened folder shows its landmarks one level down
         let open: HashSet<Uuid> = [Uuid::from_u128(20)].into();
         let rows = landmark_rows(&inv, root, "", false, &open, true);
-        assert_eq!(
-            names(&rows),
-            [
-                aurora_i18n::tr!("common-shopping"),
-                "Boutique du Loup",
-                "Vide",
-                "Arbre",
-                "Musée",
-                "Plage"
-            ]
-        );
-        assert_eq!(rows[1].depth, 1);
+        let expected: Vec<&str> = folders(&[shopping, "Boutique du Loup"])
+            .into_iter()
+            .chain(["Arbre", "Musée", "Plage"])
+            .collect();
+        assert_eq!(names(&rows), expected);
+        let shop = rows
+            .iter()
+            .position(|r| r.name == "Boutique du Loup")
+            .expect("the opened folder's landmark");
+        assert_eq!(rows[shop].depth, 1);
         // Favorites-style: empty folders are not shown
         let rows = landmark_rows(&inv, root, "", true, &none, false);
         assert_eq!(names(&rows), [aurora_i18n::tr!("common-shopping"), "Plage", "Musée", "Arbre"]);
@@ -1828,5 +2530,24 @@ mod tests {
         assert_eq!(tab_from_name("reperes"), Some(TAB_LANDMARKS));
         assert_eq!(tab_from_name("historique"), Some(TAB_HISTORY));
         assert_eq!(tab_from_name("autre"), None);
+    }
+
+    /// LLTeleportHistoryPanel::onCopySLURL: under RLVa @showloc the place
+    /// the agent is in copies as "(Hidden region)", it is no longer refused;
+    /// a region the agent is not connected to keeps its address.
+    #[test]
+    fn showloc_copies_the_history_place_here_as_the_hidden_slurl() {
+        let world = crate::world::rlva_location_tests::showloc_world();
+        let here = world.region_name();
+        crate::slurl::set_hidden_regions(world.rlva_slurl_hidden_regions());
+        let global = world.agent_global().expect("arrived");
+        let slurl = slurl_at(&world, global, &format!("Parcel, {here}"));
+        let far = slurl_at(&world, DVec3::new(9_000_000.0, 9_000_000.0, 20.0), "Parcel, Far Away");
+        crate::slurl::set_hidden_regions(None);
+        assert_eq!(
+            slurl.as_deref(),
+            Some(format!("http://maps.secondlife.com/secondlife/{}", aurora_i18n::tr!("rlva-hidden-region")).as_str())
+        );
+        assert!(far.is_some_and(|s| s.contains("/Far%20Away/")));
     }
 }

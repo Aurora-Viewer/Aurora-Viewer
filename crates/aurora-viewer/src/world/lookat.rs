@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/character/attentions.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml,
+//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, llmath/llcoordframe.cpp, llmath/llcoordframe.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llstartup.cpp, newview/llviewercontrol.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Look-at targets (where avatars look), port of `LLHUDEffectLookAt`
 //! (indra/newview/llhudeffectlookat.cpp, Linden Research and Firestorm,
 //! originally LGPL 2.1): our own target with its priorities and timeouts, sent to the
@@ -25,6 +44,41 @@ const NUM: u8 = 11;
 
 /// "Never" (MAX_TIMEOUT = F32_MAX / 2).
 pub const MAX_TIMEOUT: f32 = f32::MAX / 2.0;
+
+/// 1 m directly in front (`1,0,0` in the avatar's own frame): the offset
+/// `LLHUDEffectLookAt::calcTargetPosition` writes back for a look-at on our
+/// own avatar aimed at itself, which the others then receive too.
+pub const SELF_STARE: DVec3 = DVec3::X;
+
+/// The look-at offset a camera focus carries (`LLAgentCamera::setLookAt` +
+/// `calcTargetPosition`): `SELF_STARE` for our own avatar, none (its head)
+/// for another.
+pub fn focus_offset(avatar: Uuid, our_avatar: Uuid) -> DVec3 {
+    if avatar == our_avatar { SELF_STARE } else { DVec3::ZERO }
+}
+
+/// The avatar a camera focus on `object` resolves to, as `LLAgentCamera::setLookAt`
+/// (indra/newview/llagentcamera.cpp) rewrites it: an avatar as it is, and
+/// anything worn by us - at any depth, animated or not - as our own avatar;
+/// anything else (another's attachment, the land…) keeps its raw point: `None`.
+pub fn focus_avatar(objects: &crate::world::objects::ObjectStore, object: Uuid, me: Uuid) -> Option<Uuid> {
+    let mut idx = objects.index_of_uuid(&object)?;
+    if objects.get(idx)?.is_avatar() {
+        return Some(object);
+    }
+    // setLookAt walks the parents of an attachment and rewrites it into our
+    // own avatar when it reaches us, another avatar's attachment staying as it
+    // is. `skeleton_owner` would not do: our animesh attachment is its own
+    // skeleton root, not our avatar.
+    for _ in 0..crate::world::objects::MAX_PARENT_DEPTH {
+        idx = objects.parent_of(objects.get(idx)?)?;
+        let parent = objects.get(idx)?;
+        if parent.is_avatar() {
+            return (parent.full_id == me).then_some(me);
+        }
+    }
+    None
+}
 
 /// Attention table (attentions.xml): priority and timeout per type.
 const PRIORITY: [u8; NUM as usize] = [0, 1, 3, 2, 3, 4, 0, 6, 6, 7, 8];
@@ -69,6 +123,10 @@ pub struct Settings {
     pub private_local: bool,
     /// PrivatePointAtTarget: suppress selection hints and the editing arm.
     pub private_point_at: bool,
+    /// Aurora only: hide our editing/grabbing beam locally and stop sending it;
+    /// selection target hints remain independent. The Legacy Viewer only
+    /// suppresses the beam with PrivatePointAtTarget.
+    pub private_edit_beam: bool,
     /// FSLookAtTargetLimitDistance / FSLookAtTargetMaxDistance (m): a
     /// farther target is brought back to this distance from our head.
     pub limit_distance: bool,
@@ -117,6 +175,7 @@ impl Default for Settings {
             private: false,
             private_local: false,
             private_point_at: false,
+            private_edit_beam: false,
             limit_distance: false,
             max_distance: 1.0,
             head_yaw: 90.0,
@@ -135,18 +194,19 @@ pub const HEAD_RANGE: std::ops::RangeInclusive<f32> = 0.0..=120.0;
 /// FSStaticEyesUUID: the priority 2 animation that holds the eyes still.
 pub const STATIC_EYES: Uuid = uuid::uuid!("592a9fb4-5e02-77bb-e1e5-da4d17d27336");
 
-/// What the simulator was asked about `STATIC_EYES` (update_static_eyes in
-/// llstartup.cpp and its setting's listener in llviewercontrol.cpp). The
-/// animation is the simulator's: a teleport or a crossing lands in a
-/// simulator that does not play it, so every arrival asks again
-/// (gAgent.addRegionChangedCallback(update_static_eyes)), local teleports
-/// too, which may unseat the avatar and reset its animations.
+/// What the simulator was asked about an animation it plays for us while a
+/// setting is on (`STATIC_EYES`: update_static_eyes in llstartup.cpp and its
+/// setting's listener in llviewercontrol.cpp; the Bento idle pose:
+/// LLAgent::setRegion in llagent.cpp). The animation is the simulator's: a
+/// teleport or a crossing lands in a simulator that does not play it, so
+/// every arrival asks again (gAgent.addRegionChangedCallback), local
+/// teleports too, which may unseat the avatar and reset its animations.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct StaticEyes {
+pub struct SimAnimation {
     sent: Option<bool>,
 }
 
-impl StaticEyes {
+impl SimAnimation {
     /// The request to send for the setting `want` (true: start, false:
     /// stop), if any. Nothing is sent to stop what was never started.
     pub fn request(&mut self, want: bool) -> Option<bool> {
@@ -392,6 +452,38 @@ pub struct LookAts {
     /// Our avatar looks straight ahead, head and eyes: no target at all
     /// (PrivateLocalLookAtTarget), set by the app each frame (`gaze`).
     pub own_ahead: bool,
+    /// The photo window's look at the camera, drawn on our viewer only
+    /// (`PhotoLook`), set by the app each frame.
+    pub photo: PhotoLook,
+}
+
+/// The avatars our viewer turns to the camera for a photo ("Look at
+/// camera", "Others look at camera"), whatever they send: their head and
+/// eyes take the camera over every animation (an AO stand), within a
+/// natural reach (`scene::anim::Controller::look_over_animations`). Only
+/// our viewer draws it so; nothing is sent for the others, and what is
+/// sent for us still follows the privacy settings (`own`, `outgoing`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PhotoLook {
+    /// The camera, a global point; None: nobody looks.
+    pub camera: Option<DVec3>,
+    /// Our own avatar looks, even with "no look-at target, even for me":
+    /// the switch is a choice made for the photo.
+    pub own: bool,
+    /// The other avatars that look: those whose owners allowed posing.
+    pub others: std::collections::HashSet<Uuid>,
+    /// How much of the turn is left to the eyes (0 the head faces the
+    /// camera, 1 a side glance): 1 − the photo window's "Look intensity".
+    pub glance: f32,
+}
+
+impl PhotoLook {
+    /// The point `avatar` looks at for the photo, if it does (`me`: our
+    /// own avatar).
+    pub fn at(&self, avatar: Uuid, me: Uuid) -> Option<DVec3> {
+        let looks = if avatar == me { self.own } else { self.others.contains(&avatar) };
+        self.camera.filter(|_| looks)
+    }
 }
 
 impl Default for LookAts {
@@ -402,6 +494,7 @@ impl Default for LookAts {
             requests: Vec::new(),
             last_chatter: None,
             own_ahead: false,
+            photo: PhotoLook::default(),
         }
     }
 }
@@ -437,6 +530,25 @@ pub fn gaze(target: Option<Target>, ahead: bool) -> Gaze {
 }
 
 impl LookAts {
+    /// An avatar's target on our viewer and whether it looks ahead
+    /// (`gaze`; `me`: our own avatar): the photo's camera first
+    /// (`PhotoLook`), even over "no look-at target, even for me"; otherwise
+    /// ours as we send it, or the one its owner sent (None: none yet).
+    pub fn gaze_of(&self, avatar: Uuid, me: Uuid) -> (Option<Target>, bool) {
+        match self.photo.at(avatar, me) {
+            Some(at) => (
+                Some(Target {
+                    kind: FOCUS,
+                    object: None,
+                    offset: at,
+                }),
+                false,
+            ),
+            None if avatar == me => (Some(self.own.target), self.own_ahead),
+            None => (self.remote.get(&avatar).copied(), false),
+        }
+    }
+
     /// A look-at received from the simulator (LLHUDEffectLookAt::unpackData).
     pub fn receive(&mut self, effect: Uuid, source: Uuid, target: Uuid, offset: [f64; 3], kind: u8) {
         if effect == self.own.effect {
@@ -484,7 +596,7 @@ mod tests {
 
     #[test]
     fn static_eyes_are_asked_again_after_every_arrival() {
-        let mut eyes = StaticEyes::default();
+        let mut eyes = SimAnimation::default();
         // the setting off: nothing to stop
         assert_eq!(eyes.request(false), None);
         // on: started once
@@ -499,6 +611,50 @@ mod tests {
         assert_eq!(eyes.request(false), Some(false));
         eyes.on_arrival();
         assert_eq!(eyes.request(false), None);
+    }
+
+    /// The photo's camera turns our head even with "no look-at target, even
+    /// for me", and the heads of those who allowed posing, on our viewer
+    /// only: what is sent stays "none", and nobody else turns.
+    #[test]
+    fn the_photo_camera_wins_on_our_viewer_only() {
+        let t0 = Instant::now();
+        let me = Uuid::from_u128(1);
+        let (friend, stranger) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut l = LookAts {
+            own_ahead: true,
+            ..Default::default()
+        };
+        assert!(l.own.set(NONE, Some(me), DVec3::ZERO, t0));
+        let sent = Target {
+            kind: FREELOOK,
+            object: Some(friend),
+            offset: DVec3::X,
+        };
+        l.remote.insert(friend, sent);
+        let (target, ahead) = l.gaze_of(me, me);
+        assert_eq!(gaze(target, ahead), Gaze::Ahead);
+        let camera = DVec3::new(130.0, 120.0, 25.0);
+        let at_camera =
+            |(t, ahead): (Option<Target>, bool)| !ahead && t.is_some_and(|t| (t.kind, t.object, t.offset) == (FOCUS, None, camera));
+        // a camera alone turns nobody
+        l.photo.camera = Some(camera);
+        assert_eq!(l.gaze_of(friend, me), (Some(sent), false));
+        // ours, even with "no look-at target, even for me"
+        l.photo.own = true;
+        assert!(at_camera(l.gaze_of(me, me)));
+        // those who allowed posing, and nobody else
+        l.photo.others.insert(friend);
+        assert!(at_camera(l.gaze_of(friend, me)));
+        assert_eq!(l.gaze_of(stranger, me), (None, false));
+        // the others still get nothing of ours
+        assert_eq!(outgoing(l.own.target, me, true, true), None);
+        assert_eq!(outgoing(l.own.target, me, false, true).map(|t| t.kind), Some(NONE));
+        // no camera: everyone takes back their own
+        l.photo.camera = None;
+        assert_eq!(l.gaze_of(friend, me), (Some(sent), false));
+        let (target, ahead) = l.gaze_of(me, me);
+        assert_eq!((target.map(|t| t.kind), ahead), (Some(NONE), true));
     }
 
     #[test]
@@ -612,6 +768,23 @@ mod tests {
         };
         assert_eq!(outgoing(listen, me, true, false), Some(listen));
         assert_eq!(outgoing(focus, me, true, true), None);
+        // a private self-focus (FOCUS, us, 1 m ahead) is spoofed the same way,
+        // never leaked to the others
+        let self_focus = Target {
+            kind: FOCUS,
+            object: Some(me),
+            offset: SELF_STARE,
+        };
+        assert_eq!(
+            outgoing(self_focus, me, true, false),
+            Some(Target {
+                kind: AUTO_LISTEN,
+                object: Some(me),
+                offset: DVec3::new(2.5, 0.0, 0.0),
+            })
+        );
+        assert_eq!(outgoing(self_focus, me, true, true), None);
+        assert_eq!(outgoing(self_focus, me, false, false), Some(self_focus));
     }
 
     #[test]
@@ -622,6 +795,81 @@ mod tests {
         let near = DVec3::new(10.5, 10.0, 21.0);
         assert_eq!(within(head, near, 2.0), near);
         assert_eq!(within(head, head, 2.0), head);
+    }
+
+    /// A camera focus on our own avatar stares 1 m in front; on another it
+    /// carries no offset, so that avatar's head is aimed at.
+    #[test]
+    fn a_camera_focus_keeps_the_head_or_stares_in_front() {
+        let (me, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert_eq!(focus_offset(me, me), SELF_STARE);
+        assert_eq!(focus_offset(me, me).as_vec3(), Vec3::X);
+        assert_eq!(focus_offset(other, me), DVec3::ZERO);
+    }
+
+    /// The object a camera focus resolves to, as `LLAgentCamera::setLookAt`
+    /// keeps it: an avatar as itself, anything worn by us (an animated
+    /// attachment included) as our own avatar, and anything else as its point.
+    #[test]
+    fn a_camera_focus_resolves_the_focused_object_like_set_look_at() {
+        use crate::scene::avatar::AvatarLibrary;
+        use crate::world::World;
+        use aurora_prim::extra::EXTENDED_MESH_ANIMATED;
+        use std::sync::Arc;
+
+        // the demo's objects: 0xA0E0.. | local id
+        let demo_uuid = |local: u32| Uuid::from_u128(0xA0E0_0000_0000_0000_0000_0000_0000_0000 | local as u128);
+        let mut w = World::new(Arc::new(AvatarLibrary::load()));
+        for e in crate::demo::events() {
+            w.apply(e);
+        }
+        // the demo's animesh linksets: a ground one (9200), and one worn by
+        // the other avatar (9203, right hand)
+        for e in crate::demo::animesh_events() {
+            w.apply(e);
+        }
+        let me = w.agent_id;
+        let local = |w: &World, id: Uuid| w.objects.index_of_uuid(&id).and_then(|i| w.objects.get(i)).map(|o| o.key.local_id);
+        let me_local = local(&w, me).expect("our avatar");
+        let other = crate::demo::DEMO_LOUP;
+        // an animated (animesh) attachment worn by us: its own skeleton root
+        // must not stop the focus from resolving to our avatar
+        for e in crate::demo::own_rigged_events(me_local) {
+            if let aurora_net::NetEvent::ObjectUpdates { handle, mut objects } = e {
+                for o in &mut objects {
+                    o.extra.extended_mesh_flags = Some(EXTENDED_MESH_ANIMATED);
+                }
+                w.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
+            }
+        }
+        let our_animesh = demo_uuid(crate::demo::OWN_RIGGED);
+        let other_animesh = demo_uuid(9203);
+        let ground_animesh = demo_uuid(9200);
+        let ground = w
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.parent_id == 0)
+            .map(|(_, o)| o.full_id)
+            .expect("a ground object");
+
+        assert_eq!(focus_avatar(&w.objects, me, me), Some(me), "our own avatar");
+        assert_eq!(
+            focus_avatar(&w.objects, our_animesh, me),
+            Some(me),
+            "an animesh attachment worn by us"
+        );
+        assert_eq!(focus_avatar(&w.objects, other, me), Some(other), "another avatar");
+        assert_eq!(
+            focus_avatar(&w.objects, other_animesh, me),
+            None,
+            "an animesh attachment worn by another keeps its point"
+        );
+        assert_eq!(
+            focus_avatar(&w.objects, ground_animesh, me),
+            None,
+            "a ground animesh keeps its point"
+        );
+        assert_eq!(focus_avatar(&w.objects, ground, me), None, "a ground object keeps its point");
     }
 
     #[test]

@@ -1,9 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native animation creation shares IK Edit's pose tools, while keeping its
 //! runtime associations separate. Expensive encoding and file dialogs are jobs.
 use super::*;
 use crate::scene::{anim::BoundAnim, jobs::Jobs};
 use aurora_assets::Animation;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
+mod couple;
 pub(super) mod document;
 pub(super) mod files;
 #[cfg(test)]
@@ -12,9 +27,11 @@ mod picker;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod together;
 mod ui;
 use document::{Document, FPS, MAX_FRAME};
 pub use files::Prepared;
+pub(super) use ui::equal_width;
 
 /// The animation editor's window: its own, narrower than IK contacts'.
 pub(super) const WINDOW: &str = "animation-editor";
@@ -60,7 +77,23 @@ pub(super) struct TimelineTrack {
     pub name: String,
     pub enabled: bool,
     pub authored: bool,
+    /// The frames of every key, the bone's own row.
     pub keys: Vec<u32>,
+    /// The frames of the rotation keys, the bone's Rotation row.
+    pub rotation: Vec<u32>,
+    /// The frames of the location keys, the bone's Location row.
+    pub location: Vec<u32>,
+}
+
+impl TimelineTrack {
+    /// The keys a row of `channel` shows.
+    pub(super) fn keys_of(&self, channel: document::Channel) -> &[u32] {
+        match channel {
+            document::Channel::Both => &self.keys,
+            document::Channel::Rotation => &self.rotation,
+            document::Channel::Location => &self.location,
+        }
+    }
 }
 
 fn wave_demo_bones(rig: &Rig) -> Option<[usize; 8]> {
@@ -81,10 +114,26 @@ pub(super) struct State {
     rig: Option<Arc<Rig>>,
     pub(super) document: Option<Arc<Document>>,
     history: Vec<Arc<Document>>,
+    /// Where the current document stands among the drafts, so that the list
+    /// keeps every draft in its place when another one is opened.
+    pub(super) draft_slot: usize,
     undo: Vec<Arc<Document>>,
     redo: Vec<Arc<Document>>,
     clipboard: Vec<document::Keyframe>,
-    drag_key: Option<(usize, u32, u32)>,
+    /// Keys copied from the timeline with their spacing. Only one of the two
+    /// clipboards holds something: the last copy wins.
+    key_clipboard: Vec<document::CopiedKey>,
+    /// The press of a box: Shift or Ctrl went down over the lanes. The box
+    /// starts once that press becomes a drag, wherever it began.
+    key_box_armed: bool,
+    /// The grabbed key's bone and row, the frame it left and the frame
+    /// under the pointer.
+    drag_key: Option<((usize, document::Channel), u32, u32)>,
+    /// The keys picked in the timeline, as (bone, row, frame): a drag of
+    /// one of them moves them all, Delete removes them all.
+    pub(super) selected_keys: BTreeSet<document::KeyPick>,
+    /// A box drawn over the lanes to pick the keys inside it.
+    key_box: Option<timeline::KeyBox>,
     /// Presses the timeline's shortcuts acted on, until egui's next pass.
     taken_keys: Vec<(egui::Key, egui::Modifiers)>,
     timeline_zoom: f32,
@@ -104,11 +153,22 @@ pub(super) struct State {
     timeline_tracks: Option<(u64, Arc<Vec<TimelineTrack>>)>,
     preview_revision: Option<u64>,
     selection_sync: Option<(usize, u64, u64, Option<u64>)>,
+    /// When the fields of an edited joint were last read from the pose
+    /// (`authoring::sync_authored_selection`).
+    pub(super) authored_sync: Option<((usize, u64, u64, Option<u64>, u64), u8)>,
+    /// Counts the edits of the pose, for `authored_sync`.
+    pub(super) edits: u64,
     building: bool,
     preview: Option<Preview>,
     pub(super) capture: Option<Capture>,
     pub(super) modified: HashSet<usize>,
+    /// The joints that follow the selected one (`together`).
+    pub(super) together: Vec<usize>,
     pub(super) translations: HashSet<usize>,
+    /// What the Key button, K and auto-key record (`document::Keying`).
+    pub(super) keying: document::Keying,
+    /// The bones whose timeline row shows its rotation and location rows.
+    pub(super) expanded: HashSet<usize>,
     clear_after: Option<u64>,
     clear_bones: Vec<usize>,
     saved_goals: Vec<Goal>,
@@ -127,6 +187,12 @@ pub(super) struct State {
     tx: crossbeam_channel::Sender<files::Output>,
     rx: crossbeam_channel::Receiver<files::Output>,
     pub prepared: Vec<Prepared>,
+    /// Couple mode: Person B beside our avatar (`couple`).
+    pub(super) couple: Option<couple::Couple>,
+    /// The pair a couple save or export writes (`prepare_couple_files`).
+    couple_files: Option<files::CoupleFiles>,
+    /// "Mirror yourself" pressed, waiting for the mirror to show.
+    pub(super) mirror_wanted: Option<std::time::Instant>,
     from_avatar_studio: bool,
     pub(super) return_after_upload: bool,
 }
@@ -138,10 +204,15 @@ impl Default for State {
             rig: None,
             document: None,
             history: Vec::new(),
+            draft_slot: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: Vec::new(),
+            key_clipboard: Vec::new(),
+            key_box_armed: false,
             drag_key: None,
+            selected_keys: BTreeSet::new(),
+            key_box: None,
             taken_keys: Vec::new(),
             timeline_zoom: 1.0,
             timeline_start: 0,
@@ -160,11 +231,16 @@ impl Default for State {
             timeline_tracks: None,
             preview_revision: None,
             selection_sync: None,
+            authored_sync: None,
+            edits: 0,
             building: false,
             preview: None,
             capture: None,
             modified: HashSet::new(),
+            together: Vec::new(),
             translations: HashSet::new(),
+            keying: document::Keying::default(),
+            expanded: HashSet::new(),
             clear_after: None,
             clear_bones: Vec::new(),
             saved_goals: Vec::new(),
@@ -181,12 +257,19 @@ impl Default for State {
             tx,
             rx,
             prepared: Vec::new(),
+            couple: None,
+            couple_files: None,
+            mirror_wanted: None,
             from_avatar_studio: false,
             return_after_upload: false,
         }
     }
 }
 impl State {
+    /// Location keying is on: joints move freely (`Keying::frees_joints`).
+    pub(super) fn frees_joints(&self) -> bool {
+        self.active && self.keying.frees_joints()
+    }
     pub(super) fn is_playing(&self) -> bool {
         self.playing
     }
@@ -215,30 +298,7 @@ impl State {
             return Some(tracks.clone());
         }
         let document = self.document.as_ref()?;
-        let fps = document.fps as f32;
-        let tracks: Vec<TimelineTrack> = document
-            .tracks
-            .iter()
-            .map(|track| {
-                let mut keys: Vec<_> = track
-                    .motion
-                    .rot_keys
-                    .iter()
-                    .map(|key| (key.time * fps).round() as u32)
-                    .chain(track.motion.pos_keys.iter().map(|key| (key.time * fps).round() as u32))
-                    .collect();
-                keys.sort_unstable();
-                keys.dedup();
-                TimelineTrack {
-                    bone: track.bone,
-                    name: track.motion.joint_name.clone(),
-                    enabled: track.enabled,
-                    authored: track.authored,
-                    keys,
-                }
-            })
-            .collect();
-        let tracks = Arc::new(tracks);
+        let tracks = Arc::new(couple::lanes_of(document));
         self.timeline_tracks = Some((self.revision, tracks.clone()));
         Some(tracks)
     }
@@ -276,6 +336,8 @@ impl State {
         self.undo.clear();
         self.redo.clear();
         self.drag_key = None;
+        self.selected_keys.clear();
+        self.key_box = None;
     }
     /// Whether another document would push the current one out of the
     /// drafts. With no current document there is nothing to lose.
@@ -348,7 +410,12 @@ impl State {
             }
         }
     }
+    /// What `authoring::sync_authored_selection` reads the fields again on.
+    pub(super) fn authored_sync_key(&self, bone: usize) -> (usize, u64, u64, Option<u64>, u64) {
+        (bone, self.cursor.to_bits(), self.revision, self.preview_revision, self.edits)
+    }
     pub(super) fn mark(&mut self, goal: &Goal) {
+        self.edits = self.edits.wrapping_add(1);
         self.playing = false;
         self.clear_bones.retain(|b| *b != goal.bone);
         if goal.mode == Mode::Direct {
@@ -361,6 +428,42 @@ impl State {
         }
         self.auto_key_pending |= self.document.as_ref().is_some_and(|document| document.auto_keyframe);
     }
+    /// Keep the document that was current among the drafts, in its place;
+    /// the new one comes last.
+    pub(super) fn shelve(&mut self, old: Arc<Document>) {
+        let at = self.draft_slot.min(self.history.len());
+        self.history.insert(at, old);
+        self.draft_slot = self.history.len();
+    }
+    /// Every draft in its place, the current one included (`None`), for
+    /// the drafts list.
+    pub(super) fn draft_order(&self) -> Vec<Option<usize>> {
+        let slot = self.draft_slot.min(self.history.len());
+        let mut order: Vec<_> = (0..self.history.len()).map(Some).collect();
+        if self.document.is_some() {
+            order.insert(slot, None);
+        }
+        order
+    }
+    /// Open the draft at `position` of `draft_order`: the others keep their
+    /// places, the one that was current included.
+    pub(super) fn pick_draft(&mut self, position: usize) -> bool {
+        let Some(Some(index)) = self.draft_order().get(position).copied() else {
+            return false;
+        };
+        match self.document.take() {
+            Some(current) => {
+                let slot = self.draft_slot.min(self.history.len());
+                let mut all = std::mem::take(&mut self.history);
+                all.insert(slot, current);
+                self.document = Some(all.remove(position));
+                self.history = all;
+            }
+            None => self.document = Some(self.history.remove(index)),
+        }
+        self.draft_slot = position;
+        true
+    }
     pub(super) fn waiting_source(&self) -> bool {
         self.active && self.hold_source && self.preview_revision != Some(self.revision)
     }
@@ -370,13 +473,7 @@ impl State {
         }
         self.preview.as_ref().map_or_else(Vec::new, |p| {
             let timeline_fps = self.document.as_ref().map_or(FPS, |document| document.fps as f32);
-            let playhead = self.cursor.clamp(f64::from(p.start), f64::from(p.end));
-            let time_seconds = ((playhead - f64::from(p.start)) / f64::from(timeline_fps)) as f32;
-            vec![ik::animations::Sample {
-                animation: p.bound.clone(),
-                frame: (time_seconds * ik::animations::FPS).round() as u32,
-                time_seconds: Some(time_seconds),
-            }]
+            vec![couple::sample_at(p, timeline_fps, self.cursor)]
         })
     }
     fn tick(&mut self, jobs: &Jobs, ctx: &egui::Context, rig: Arc<Rig>, skeleton: Option<&aurora_assets::Skeleton>) -> Vec<usize> {
@@ -429,7 +526,7 @@ impl State {
                         continue;
                     }
                     if let Some(current) = self.document.replace(Arc::new(document)) {
-                        self.history.push(current);
+                        self.shelve(current);
                     }
                     self.auto_key_retime_from = None;
                     let start = self.document.as_ref().map_or(0, |document| document.start);
@@ -451,10 +548,9 @@ impl State {
             }
         }
         if let Some((action, document)) = self.take_file_action() {
-            let import_skeleton = matches!(action, files::Action::Load)
-                .then(|| skeleton.cloned().map(Arc::new))
-                .flatten();
-            files::start(jobs, ctx, self.tx.clone(), document, action, rig.clone(), import_skeleton);
+            let import_skeleton = action.needs_skeleton().then(|| skeleton.cloned().map(Arc::new)).flatten();
+            let couple = self.couple_files.take();
+            files::start(jobs, ctx, self.tx.clone(), document, action, rig.clone(), import_skeleton, couple);
         }
         if let Some(document) = &self.document {
             if !self.building && self.preview_revision != Some(self.revision) {
@@ -613,19 +709,54 @@ impl Editor {
         }
     }
 
+    /// Copy the picked keys when several are picked, else the pose of the
+    /// frame, as before multi-key selection: a single picked key is the one
+    /// a click on the lanes leaves, and Copy pose must keep working there.
     pub(super) fn studio_copy_clip_keyframe(&mut self) {
         if let Some(document) = &self.clip.document {
-            self.clip.clipboard = document.copy_keyframe(self.clip.frame);
+            // one key picked on a Rotation or Location row is that key, not
+            // the frame's pose: the row is there to take one channel
+            let channel_key = self.clip.selected_keys.len() == 1
+                && self
+                    .clip
+                    .selected_keys
+                    .first()
+                    .is_some_and(|(_, channel, _)| *channel != document::Channel::Both);
+            if self.clip.selected_keys.len() > 1 || channel_key {
+                self.clip.key_clipboard = document.copy_keys(&self.clip.selected_keys);
+                self.clip.clipboard.clear();
+            } else {
+                self.clip.clipboard = document.copy_keyframe(self.clip.frame);
+                self.clip.key_clipboard.clear();
+            }
         }
     }
 
+    pub(super) fn has_clip_clipboard(&self) -> bool {
+        !self.clip.clipboard.is_empty() || !self.clip.key_clipboard.is_empty()
+    }
+
+    /// Paste at the playhead what was copied last: keys keep their spacing
+    /// from there and are picked once pasted.
     pub(super) fn studio_paste_clip_keyframe(&mut self) {
-        if self.clip.clipboard.is_empty() {
+        if !self.has_clip_clipboard() {
             return;
         }
         self.clip.checkpoint();
         if let Some(document) = self.clip.document.as_mut() {
-            Arc::make_mut(document).paste_keyframe(self.clip.frame, &self.clip.clipboard);
+            if self.clip.key_clipboard.is_empty() {
+                Arc::make_mut(document).paste_keyframe(self.clip.frame, &self.clip.clipboard);
+            } else {
+                self.clip.selected_keys = Arc::make_mut(document).paste_keys(self.clip.frame, &self.clip.key_clipboard);
+                // a key copied from a channel row is picked there: show that row
+                self.clip.expanded.extend(
+                    self.clip
+                        .selected_keys
+                        .iter()
+                        .filter(|(_, channel, _)| *channel != document::Channel::Both)
+                        .map(|(bone, _, _)| *bone),
+                );
+            }
             self.clip.changed();
         }
     }
@@ -639,6 +770,31 @@ impl Editor {
         self.clip_seek(self.clip.frame);
     }
 
+    /// Whether Delete has picked keys to remove: at least one of them on a
+    /// track the user authored (the hidden rest keys of a draft stay).
+    pub(super) fn has_deletable_key_selection(&mut self) -> bool {
+        let Some(tracks) = self.clip.timeline_tracks() else { return false };
+        self.clip.selected_keys.iter().any(|(bone, channel, frame)| {
+            tracks
+                .iter()
+                .any(|track| track.bone == *bone && track.authored && track.keys_of(*channel).binary_search(frame).is_ok())
+        })
+    }
+
+    /// Delete every picked key in one step of the undo history.
+    pub(super) fn studio_delete_selected_keys(&mut self) {
+        if !self.has_deletable_key_selection() {
+            return;
+        }
+        self.clip.checkpoint();
+        let keys = std::mem::take(&mut self.clip.selected_keys);
+        if let Some(document) = self.clip.document.as_mut() {
+            Arc::make_mut(document).remove_selected_keys(&keys);
+            self.clip.changed();
+        }
+        self.clip_seek(self.clip.frame);
+    }
+
     pub(super) fn studio_delete_selected_clip_bone_keyframe(&mut self) {
         let Some(bone) = self.selected else { return };
         if !self.clip.has_authored_key(bone, self.clip.frame) {
@@ -646,7 +802,7 @@ impl Editor {
         }
         self.clip.checkpoint();
         if let Some(document) = self.clip.document.as_mut() {
-            Arc::make_mut(document).remove_track_keyframe(bone, self.clip.frame);
+            Arc::make_mut(document).remove_track_keyframe(bone, document::Channel::Both, self.clip.frame);
             self.clip.changed();
         }
         // Drop the staged pose edits like a seek does: the avatar then shows
@@ -801,6 +957,26 @@ impl Editor {
             if mode == "clip-crop" {
                 document.range(15, 45);
             }
+            if mode == "clip-channels" {
+                // the head's location keyed alone at 45, and the pelvis's
+                // rotation alone at 75: each lands on its own row
+                let mut sample = Frame {
+                    model: frame.model,
+                    joints: frame.joints.clone(),
+                    at: frame.at,
+                };
+                sample.joints[head].w_axis += frame.model.transform_vector3(Vec3::new(0.03, 0.0, 0.02)).extend(0.0);
+                let _ = document.record_keying(rig, &sample, 45, &[head], &[], document::Keying::Location, &[head]);
+                let (scale, q, p) = frame.joints[pelvis].to_scale_rotation_translation();
+                let model_q = frame.model.to_scale_rotation_translation().1;
+                sample.joints[pelvis] =
+                    Mat4::from_scale_rotation_translation(scale, model_q * Quat::from_rotation_z(0.5) * model_q.inverse() * q, p);
+                let _ = document.record_keying(rig, &sample, 75, &[pelvis], &[], document::Keying::Rotation, &[pelvis]);
+            }
+        }
+        if mode == "clip-channels" {
+            self.clip.keying = document::Keying::Location;
+            self.clip.expanded = HashSet::from([head, pelvis]);
         }
         self.clip.changed();
         self.clip.frame = if mode == "clip-frame" { 45 } else { 15 };
@@ -821,12 +997,13 @@ impl Editor {
     }
     pub fn take_clip_imports(&mut self) -> Vec<Prepared> {
         let prepared = std::mem::take(&mut self.clip.prepared);
-        if !prepared.is_empty() {
+        // Preparing an upload leaves every Poser subject posed, so another
+        // subject can be exported too. Only the animation editor gives up
+        // its preview while the import window takes over.
+        if !prepared.is_empty() && !self.poser.active {
             self.clip.return_after_upload = self.clip.from_avatar_studio;
-            self.poser.active = false;
             self.leave_clip();
             self.open = false;
-            self.cancel_link_pick();
         }
         prepared
     }
@@ -840,9 +1017,17 @@ impl Editor {
         self.clip.active
     }
     pub fn tick_clip(&mut self, jobs: &Jobs, ctx: &egui::Context, world: &World) {
+        self.prepare_couple_files(world);
         let clear = self
             .clip
             .tick(jobs, ctx, world.avatar_lib.rig.clone(), world.avatar_lib.skeleton.as_ref());
+        self.tick_couple(world);
+        // Location keying keeps the selected joint out of its IK chain,
+        // whatever set it back to IK since (the editor left and entered
+        // again, a pole picked): the IK choice is greyed out meanwhile
+        if self.clip.frees_joints() && !self.poser.active {
+            self.free_joint();
+        }
         if self.clip.active && !clear.is_empty() {
             let baked = self.authoring.baked(&clear);
             self.goals.retain(|g| !clear.contains(&g.bone) && !baked.contains(&g.bone));
@@ -864,12 +1049,19 @@ impl Editor {
     fn authored_frame(&self, rig: &Rig, frame: &Frame, world: &World) -> Option<Frame> {
         let (shaped, scales) = authoring::local_pose(rig, frame)?;
         let base = if !self.clip.active || self.clip.waiting_source() {
-            // without its base an edit cannot be told from it: nothing is recorded
             let base = world
                 .ik_edit_base
                 .clone()
-                .filter(|b| b.pose.rotations.len() == rig.len() && b.pose.positions.len() == rig.len() && b.rest.len() == rig.len())?;
-            Some(base)
+                .filter(|b| b.pose.rotations.len() == rig.len() && b.pose.positions.len() == rig.len() && b.rest.len() == rig.len());
+            // without its base an edit cannot be told from it: nothing is
+            // recorded. With no edit yet there is nothing to tell apart, and
+            // the base only exists once an edit session ran: Avatar Studio's
+            // first Animate came here before any, and its new animation
+            // failed until a second press. It starts from the rest skeleton.
+            if base.is_none() && !self.authoring.request(&self.goals, &self.disabled).is_empty() {
+                return None;
+            }
+            base
         } else {
             None
         };
@@ -934,7 +1126,7 @@ impl Editor {
             track.authored = false;
         }
         if let Some(old) = self.clip.document.replace(Arc::new(document)) {
-            self.clip.history.push(old);
+            self.clip.shelve(old);
         }
         self.clip.clear_undo_history();
         self.clip.seek(0);
@@ -1013,9 +1205,6 @@ impl Editor {
         }
         self.goals.retain(|g| !self.disabled.contains(&g.bone));
         self.disabled.clear();
-        self.graph.selected = None;
-        self.graph.pause();
-        self.cancel_link_pick();
         self.drag = None;
         self.gizmo.cancel();
         self.weight = 1.0;
@@ -1026,12 +1215,14 @@ impl Editor {
         if !self.clip.active {
             return;
         }
+        self.end_couple();
         self.clip.active = false;
         self.clip.playing = false;
         self.clip.capture = None;
         self.clip.drag_key = None;
         self.clip.auto_key_pending = false;
         self.clip.modified.clear();
+        self.clip.together.clear();
         self.clip.translations.clear();
         self.clip.clear_after = None;
         self.clip.clear_bones.clear();
@@ -1058,9 +1249,25 @@ impl Editor {
         }
         let rig = &world.avatar_lib.rig;
         let advance_after_auto_key = matches!(capture, Capture::AutoKeyModified);
+        // the joints the Key button keys and those the user edited: Location
+        // keying keys their location even unmoved; Key pose keys every joint,
+        // and only where Auto would (`Document::record_keying`)
+        let explicit_key = !matches!(capture, Capture::Pose);
         let bones: Vec<_> = match capture {
             Capture::Bone(b) => {
                 let mut selected = vec![b];
+                // the joints selected with it are keyed with it
+                if self.selected == Some(b) {
+                    let followers = self.clip_followers();
+                    for bone in followers {
+                        selected.push(bone);
+                        if self.symmetry
+                            && let Some(other) = self.mirrors.counterpart(bone)
+                        {
+                            selected.push(other);
+                        }
+                    }
+                }
                 if self.symmetry
                     && let Some(other) = self.mirrors.counterpart(b)
                 {
@@ -1078,6 +1285,8 @@ impl Editor {
                         result.push(bone);
                     }
                 }
+                result.sort_unstable();
+                result.dedup();
                 result
             }
             Capture::Modified | Capture::AutoKeyModified => self.clip.modified.iter().copied().collect(),
@@ -1090,15 +1299,22 @@ impl Editor {
         };
         self.clip.checkpoint();
         let Some(document) = self.clip.document.as_mut() else { return };
-        match Arc::make_mut(document).record(rig, &authored, self.clip.frame, &bones, &translations) {
+        let explicit: &[usize] = if explicit_key { &bones } else { &[] };
+        let keying = self.clip.keying;
+        match Arc::make_mut(document).record_keying(rig, &authored, self.clip.frame, &bones, &translations, keying, explicit) {
             Ok(()) => {
                 if advance_after_auto_key && let Some(document) = self.clip.document.as_mut() {
                     let document = Arc::make_mut(document);
                     self.clip.auto_key_advance_to = next_auto_key_frame(document, self.clip.frame);
                 }
                 self.clip.changed();
-                self.clip.clear_after = Some(self.clip.revision);
-                self.clip.clear_bones = bones;
+                // a one-channel key leaves the edit of the other channel on
+                // screen, not keyed, as Blender does, until the playhead moves:
+                // dropping it would undo a turn the Location choice did not key
+                if !matches!(keying, document::Keying::Rotation | document::Keying::Location) {
+                    self.clip.clear_after = Some(self.clip.revision);
+                    self.clip.clear_bones = bones;
+                }
             }
             Err(key) => self.clip.error = Some(aurora_i18n::text(key).to_owned()),
         }

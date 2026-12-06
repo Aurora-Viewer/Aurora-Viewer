@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/cloud.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatars still loading, after LLVOAvatar::updateIsFullyLoaded /
 //! getRezzedStatus / processFullyLoadedChange of the Second Life / Firestorm
 //! viewer (originally LGPL 2.1, Copyright (C) 2001-2024 Linden Research, Inc. and the
@@ -11,6 +26,13 @@
 //! appearance (mSimAttachments): another avatar shows once as many have
 //! come, within the 60 s limit. Ours is not compared with that list
 //! (`!isSelf()`), and neither is an avatar the simulator lists nothing for.
+//!
+//! The limit shows nobody undressed: an avatar of which less than three
+//! quarters of the listed objects came waits past it as long as what is missing is being
+//! asked for (app/worn_complete.rs, `Scene::set_awaited`), then shows once
+//! what came is built ([`AFTER_HOLD`] at most). Firestorm shows it as it is.
+//! And one the simulator lists nothing for, of which nothing came, waits a
+//! moment for another list ([`LIST_WAIT`]), where Firestorm shows it.
 //!
 //! What cannot come is not waited for, as in Firestorm: an invisible bake is
 //! a defined bake with nothing to download (LLVOAvatar::isTextureDefined,
@@ -36,6 +58,12 @@ const LOADED_DELAY: f32 = 1.0;
 const FIRST_MIN_DELAY: f32 = 3.0;
 /// MAX_TEXTURE_WAIT_TIME_SEC / MAX_ATTACHMENT_WAIT_TIME_SEC: shown anyway.
 const MAX_WAIT: f32 = 60.0;
+/// An avatar that waited past it undressed shows this long at most after
+/// three quarters of what it wears came (or was given up): the time to build it.
+const AFTER_HOLD: f32 = 15.0;
+/// The first list of an avatar that arrives is often empty, the real one
+/// coming 1 to 4 s later (28 of 30 times on the grid, 2026-12-01).
+const LIST_WAIT: f32 = 5.0;
 /// Still a cloud after this long: what is missing goes to the log, once.
 const REPORT_AFTER: f32 = 20.0;
 /// Weights of the progress bar under a loading avatar's name
@@ -122,12 +150,19 @@ struct State {
     /// ...and as many came once: not compared again
     /// (mLastCloudAttachmentCount reaching the list size).
     all_came: bool,
+    /// Last time it was undressed and what it misses awaited.
+    held: Option<Instant>,
+    /// When its appearance was first there with nothing listed nor worn.
+    unlisted: Option<Instant>,
     /// "Still loading" already logged.
     reported: bool,
     /// Progress shown so far (it never goes back when more parts arrive).
     shown: f32,
     /// When each part was last complete (the `shown after` log line).
     timeline: Timeline,
+    /// A copy of an avatar already loaded (the animation editor's mirror):
+    /// shown once its parts are there, with no settling delay.
+    copy: bool,
 }
 
 /// When each kind of part of a loading avatar became complete, in seconds
@@ -203,9 +238,12 @@ impl State {
             shown_once: false,
             announced: 0,
             all_came: false,
+            held: None,
+            unlisted: None,
             reported: false,
             shown: 0.0,
             timeline: Timeline::default(),
+            copy: false,
         }
     }
 
@@ -226,6 +264,14 @@ impl State {
         !self.all_came
     }
 
+    /// Less than three quarters of the listed objects came, and the others
+    /// may still (`awaited`): the time limit waits.
+    fn hold(&mut self, now: Instant, awaited: bool, worn: usize, announced: usize) {
+        if awaited && worn * 4 < announced * 3 {
+            self.held = Some(now);
+        }
+    }
+
     /// processFullyLoadedChange: once nothing is missing (`complete`) and
     /// the worn objects the simulator lists have come, 1 s to settle (late
     /// prims of a linkset, the first LODs); LL's 3..15 s delay (x1.25 for
@@ -242,15 +288,20 @@ impl State {
     fn tick(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool) -> Tick {
         let waiting = self.waiting_for_worn(worn, announced);
         let waited = now.duration_since(self.first_seen).as_secs_f32();
-        let expecting = !complete || waiting;
-        let still = expecting && waited < MAX_WAIT;
+        let within = |t: Option<Instant>, wait: f32| t.is_some_and(|t| now.duration_since(t).as_secs_f32() < wait);
+        let listless = worn == 0 && announced == 0 && !self.shown_once && within(self.unlisted, LIST_WAIT);
+        let expecting = !complete || waiting || listless;
+        // (`hold`: the limit counts again from there)
+        let held = within(self.held, AFTER_HOLD);
+        let limit = waited >= MAX_WAIT && !held;
+        let still = expecting && !limit;
         if still {
             self.loading_at = now;
         }
         let delay = if self.shown_once { LOADED_DELAY } else { FIRST_MIN_DELAY };
         let since = now.duration_since(self.loading_at).as_secs_f32();
-        let settled = since > delay || (!self.shown_once && textures && since > LOADED_DELAY);
-        let loaded = !still && (settled || waited > MAX_WAIT);
+        let settled = self.copy || since > delay || (!self.shown_once && textures && since > LOADED_DELAY);
+        let loaded = !still && (settled || limit);
         let first_show = loaded && !self.shown_once;
         if loaded {
             self.shown_once = true;
@@ -274,6 +325,8 @@ pub struct Loading {
     pub progress: HashMap<Uuid, f32>,
     /// Their object indices.
     pub indices: std::collections::HashSet<usize>,
+    /// Avatars whose missing worn objects are being asked for.
+    awaited: std::collections::HashSet<Uuid>,
 }
 
 impl Scene {
@@ -517,6 +570,11 @@ impl Scene {
             let id = o.full_id;
             seen.push(id);
             let s = loading.states.entry(id).or_insert_with(|| State::new(now));
+            // the animation editor's mirror of us (or a Fit lab mannequin) is
+            // made of what is already
+            // loaded: it shows as soon as its copies are built, with no
+            // settling delay
+            s.copy = world.is_local_copy(&id);
             // shown once, an avatar is never a cloud again: nothing below
             // would be used, and what it wears was looked up here every
             // frame (a club crowd wears hundreds of prims each)
@@ -524,9 +582,24 @@ impl Scene {
                 continue;
             }
             let own = id == world.agent_id;
-            let worn = world.objects.children_of(&o.key).len();
-            // (ours is not compared with the simulator's list: `!isSelf()`)
-            let announced = if own { 0 } else { world.announced_attachments(&id) };
+            // the region's objects, and the copies drawn from the cache for
+            // those not there yet, each once (world/avatar_cache): an avatar
+            // whose objects were kept shows with their copies, where the
+            // Legacy Viewer keeps it a cloud until the region sends them
+            let worn = world
+                .objects
+                .children_of(&o.key)
+                .iter()
+                .filter(|&&i| world.objects.get(i).is_some_and(|c| !c.is_client_preview()))
+                .count()
+                + world.avatar_cache.standing_in(&id);
+            // (ours is not compared with the simulator's list: `!isSelf()`,
+            // nor the copies of us, mirror and mannequins, which have no HUDs)
+            let announced = if own || world.is_local_copy(&id) {
+                0
+            } else {
+                world.announced_attachments(&id)
+            };
             // its missing bakes rank with the meshes it wears (`wait_px`),
             // the textures on what it wears just behind them: the geometry
             // is what it waits for, the textures only shorten the delay
@@ -540,6 +613,10 @@ impl Scene {
             // what has come of its parts, weighted, and of the textures on
             // what it wears (the first time, it shows once they are there)
             let (parts, tex, tex_total) = self.avatar_load_progress(world, idx, announced);
+            s.hold(now, loading.awaited.contains(&id), worn, announced);
+            if !own && !s.copy && worn == 0 && announced == 0 && !missing.contains(&Missing::Appearance) {
+                s.unlisted.get_or_insert(now);
+            }
             let t = s.tick(now, worn, announced, missing.is_empty(), tex == tex_total);
             let appearance = !missing.contains(&Missing::Appearance);
             let tl = &mut s.timeline;
@@ -568,7 +645,7 @@ impl Scene {
                 // shown by the time limit: what it was waiting for is the
                 // cause to look at
                 log::warn!(
-                    "avatar {id}{own} shown by the {MAX_WAIT:.0} s limit after {:.1} s: {done}/{total} parts, worn objects {worn}{} (waited for: {}), still missing [{}]; {}",
+                    "avatar {id}{own} shown by the time limit after {:.1} s: {done}/{total} parts, worn objects {worn}{} (waited for: {}), still missing [{}]; {}",
                     t.waited,
                     listed(),
                     t.waiting,
@@ -627,6 +704,12 @@ impl Scene {
         };
         let (centre, _) = g.sphere();
         (2.0 * view.pixel_size(centre, super::sync_plan::AVATAR_LOD_RADIUS)).max(HURRY_PX)
+    }
+
+    /// Avatars whose missing worn objects are being asked for
+    /// (app/worn_complete.rs): not shown undressed meanwhile.
+    pub fn set_awaited(&mut self, avatars: std::collections::HashSet<Uuid>) {
+        self.loading.awaited = avatars;
     }
 
     /// Avatars to show as clouds (not fully loaded yet).
@@ -732,6 +815,15 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_a_loaded_avatar_shows_once_its_parts_are_there() {
+        let t0 = Instant::now();
+        let mut s = State::new(t0);
+        s.copy = true;
+        assert!(!s.tick(t0, 2, 0, false, true).loaded, "its copies are being built");
+        assert!(s.tick(t0 + secs(0.03), 2, 0, true, true).loaded);
+    }
+
+    #[test]
     fn a_missing_part_restarts_the_delay() {
         let t0 = Instant::now();
         let mut s = State::new(t0);
@@ -830,6 +922,70 @@ mod tests {
         // reported once
         let t = s.tick(t0 + secs(60.2), 0, 0, false, false);
         assert!(t.loaded && !t.first_show && !t.timed_out);
+    }
+
+    /// Crowds shown without clothes by the limit (issue #1858).
+    #[test]
+    fn an_undressed_avatar_waits_past_the_limit_while_its_objects_are_asked_for() {
+        let t0 = Instant::now();
+        let mut s = State::new(t0);
+        let at = |s: &mut State, t: f32, awaited: bool, worn: usize, complete: bool| {
+            let now = t0 + secs(t);
+            s.hold(now, awaited, worn, 20);
+            s.tick(now, worn, 20, complete, false)
+        };
+        assert!(at(&mut s, 0.0, true, 0, true).still);
+        for t in [59.0, 61.0, 100.0] {
+            assert!(!at(&mut s, t, true, 1, true).loaded, "{t} s");
+        }
+        assert!(!at(&mut s, 100.5, true, 14, true).loaded);
+        // three quarters came, being built: shown with the rest
+        assert!(!at(&mut s, 101.0, true, 15, false).loaded);
+        assert!(!at(&mut s, 110.0, true, 20, false).loaded);
+        assert!(!at(&mut s, 111.0, true, 20, true).loaded);
+        let t = at(&mut s, 113.5, true, 20, true);
+        assert!(t.loaded && t.first_show && !t.timed_out);
+        // the rest or the meshes do not come: shown anyway
+        let mut s = State::new(t0);
+        at(&mut s, 100.0, true, 14, true);
+        assert!(!at(&mut s, 114.9, true, 15, false).loaded);
+        assert!(at(&mut s, 115.1, true, 15, false).timed_out);
+        // given up: shown as it is
+        let mut s = State::new(t0);
+        at(&mut s, 170.0, true, 0, true);
+        assert!(!at(&mut s, 171.0, false, 0, true).loaded);
+        assert!(at(&mut s, 185.1, false, 0, true).timed_out);
+        // dressed for the most part at the limit, or not awaited: as before
+        for (awaited, worn) in [(true, 15), (false, 0)] {
+            let mut s = State::new(t0);
+            assert!(!at(&mut s, 59.0, awaited, worn, true).loaded);
+            assert!(at(&mut s, 60.1, awaited, worn, true).timed_out);
+        }
+    }
+
+    #[test]
+    fn an_avatar_listed_with_nothing_waits_a_moment_for_its_list() {
+        let t0 = Instant::now();
+        let at = |s: &mut State, t: f32, worn: usize, announced: usize| s.tick(t0 + secs(t), worn, announced, true, true);
+        let empty = || {
+            let mut s = State::new(t0);
+            s.unlisted = Some(t0);
+            s
+        };
+        // the real list comes: its objects are waited for
+        let mut s = empty();
+        assert!(!at(&mut s, 2.0, 0, 0).loaded);
+        assert!(at(&mut s, 4.0, 0, 12).waiting);
+        assert!(!at(&mut s, 12.0, 11, 12).loaded);
+        // it wears nothing: shown
+        let mut s = empty();
+        assert!(!at(&mut s, 4.9, 0, 0).loaded);
+        assert!(at(&mut s, 6.0, 0, 0).loaded);
+        // something came, listed or not: as before
+        let mut s = empty();
+        assert!(at(&mut s, 1.1, 1, 0).loaded);
+        let mut s = State::new(t0);
+        assert!(at(&mut s, 1.1, 0, 0).loaded, "ours");
     }
 
     #[test]
@@ -1017,6 +1173,29 @@ mod tests {
         scene.update_loading(&world, t0 + secs(6.0));
         assert!(!scene.loading_avatars().contains_key(&id));
         assert!(!scene.loading.indices.contains(&own));
+    }
+
+    #[test]
+    fn an_awaited_avatar_stays_a_cloud_past_the_limit() {
+        let (mut world, mut scene, _, _) = cloud_self();
+        let loup = crate::demo::DEMO_LOUP;
+        let Some(aurora_net::NetEvent::Appearance(mut look)) =
+            crate::demo::classic_events(&world.avatar_lib.shape_params).into_iter().nth(1)
+        else {
+            panic!("the wolf's appearance");
+        };
+        look.attachments = (0..20).map(|n| (Uuid::from_u128(0xA77A + n), 5)).collect();
+        assert_eq!(look.avatar_id, loup);
+        world.apply(aurora_net::NetEvent::Appearance(look));
+        let t0 = Instant::now();
+        scene.set_awaited([loup].into());
+        for t in [0.0, 30.0, 61.0, 120.0] {
+            scene.update_loading(&world, t0 + secs(t));
+            assert!(scene.loading_avatars().contains_key(&loup), "{t} s");
+        }
+        scene.set_awaited(Default::default());
+        scene.update_loading(&world, t0 + secs(140.0));
+        assert!(!scene.loading_avatars().contains_key(&loup), "given up");
     }
 
     #[test]

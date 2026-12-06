@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerdisplay.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's per-HUD visual zoom. Simulator transforms remain untouched.
 //! Inventory item UUIDs survive reattachment; object name + creator identify copies
 //! and temporary experience attachments even when there is no inventory item.
@@ -463,7 +475,7 @@ impl World {
 
     /// Only attachments of the local avatar can carry a local zoom.
     pub fn hud_root(&self, mut idx: usize) -> Option<usize> {
-        for _ in 0..16 {
+        for _ in 0..super::objects::MAX_PARENT_DEPTH {
             let o = self.objects.get(idx)?;
             let parent = self.objects.parent_of(o)?;
             let p = self.objects.get(parent)?;
@@ -615,11 +627,21 @@ mod tests {
         prim.parent_id = 0;
         prim.state = 0;
         prim.scale = Vec3::ONE;
-        let idx = world.objects.upsert_at(1, prim.clone(), Some(now));
+        let idx = world.objects.upsert_at(1, prim.clone(), Some(now), now);
         world.objects.get_mut(idx).expect("prim").render.local_scale = Some(Vec3::splat(9.0));
         prim.scale = Vec3::splat(2.0);
-        world.objects.upsert_at(1, prim, Some(now));
+        world.objects.upsert_at(1, prim, Some(now), now);
         let half = now + Duration::from_millis(60);
+        world.objects.damp_drawables(
+            0.06,
+            |_| false,
+            |_| {
+                Some(crate::world::motion::DampingView {
+                    distance_squared: 4.0,
+                    visible: true,
+                })
+            },
+        );
         world.objects.expire_corrections(half);
         // The existing world helpers retain network dimensions, while the
         // renderer's object overlay keeps its previous preview behavior.

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llpreviewscript.cpp,
+//   newview/llscripteditor.cpp, newview/llscripteditor.h,
+//   llui/lltexteditor.cpp, llui/lltexteditor.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLScriptEdCore menus / button bar and LLScriptEditor gutter (Firestorm,
 //! LGPL 2.1). Aurora keeps its flat widgets and always-visible experience list.
 
@@ -39,10 +52,18 @@ pub(super) struct Tools {
     pub file_job: Option<files::Job>,
     pub file_snapshot: String,
     pub external: Option<files::Watch>,
+    /// The external editor is being launched: the script stays followed
+    /// by the editor sync while its watch is replaced.
+    pub external_starting: bool,
     pub external_snapshot: String,
     pub incoming: Option<String>,
     incoming_external: bool,
     pub diagnostics_processed: bool,
+    /// Where each line of the last preprocessed upload came from.
+    pub origins: Vec<Option<super::preprocessor::Origin>>,
+    /// The errors (by index) moved to a line of the script itself: their
+    /// click opens the source, not the preprocessed text.
+    pub error_in_source: Vec<bool>,
     pub reset_history: bool,
     footer_height: f32,
     can_undo: bool,
@@ -63,6 +84,7 @@ impl Tools {
 enum Command {
     #[default]
     Save,
+    Recompile,
     Reload,
     Revert,
     Open,
@@ -103,6 +125,7 @@ fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
     let selection = !editing::cursor(ctx, visible_id(id, e.tools.processed)).is_empty();
     match command {
         Command::Save => e.can_save(),
+        Command::Recompile => e.can_compile(),
         Command::Reload => e.can_read && !e.dirty() && e.saving.is_none() && e.loading.is_none(),
         Command::Revert => editable && e.dirty(),
         Command::Open | Command::External => editable && e.tools.file_job.is_none(),
@@ -142,6 +165,7 @@ fn run(
                 actions.push(action);
             }
         }
+        Command::Recompile => actions.extend(e.recompile()),
         Command::Reload => {
             let request = uuid::Uuid::new_v4();
             e.loading = Some(request);
@@ -155,11 +179,17 @@ fn run(
             e.tools.file_job = Some(files::open(settings.convert_tabs));
         }
         Command::Export => e.tools.file_job = Some(files::save(e.name.clone(), e.source.clone(), e.lua())),
-        Command::Preferences => prefs.preferences.open = true,
+        // shown again, a minimized window expands (LLFloaterReg::showInstance)
+        Command::Preferences => crate::ui::widgets::open_floater(ctx, super::dialogs::Preferences::WINDOW, &mut prefs.preferences.open),
         Command::External => {
             e.tools.file_snapshot.clone_from(&e.source);
+            // the script takes the same file again: the watch of the last
+            // launch ends now, not once the new one has written it
+            e.tools.external = None;
+            e.tools.external_starting = true;
             e.tools.file_job = Some(files::external(
                 e.name.clone(),
+                aurora_editor_sync::subscriptions::script_id(e.target.object, e.target.item),
                 e.source.clone(),
                 settings.external_editor.clone(),
                 settings.convert_tabs,
@@ -178,7 +208,9 @@ fn run(
                 editing::replace(ctx, id, &mut e.source, a.index.0..b.index.0, "");
             }
         }
-        Command::Paste => actions.push(Action::Paste(e.target)),
+        // LLTextEditor::paste (indra/llui/lltexteditor.cpp): the same paste
+        // as Ctrl+V, played into the source by the shared text menu
+        Command::Paste => actions.push(Action::Paste(id)),
         Command::SelectAll => editing::select(ctx, id, 0..text(e).chars().count(), true),
         Command::Deselect => {
             let at = editing::cursor(ctx, id).primary.index.0;
@@ -306,6 +338,7 @@ fn header(
             super::focus::claim(&ctx, ui.layer_id(), id);
             for (command, icon, label) in [
                 (Command::Save, "device-floppy-filled", aurora_i18n::tr!("common-save")),
+                (Command::Recompile, "hammer", aurora_i18n::tr!("script-recompile")),
                 (Command::Revert, "restore", aurora_i18n::tr!("script-menu-revert")),
                 (Command::Reload, "refresh", aurora_i18n::tr!("build-ui-contents-refresh")),
                 (Command::Open, "folder-open-filled", aurora_i18n::tr!("script-menu-open")),
@@ -435,6 +468,14 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
             {
                 actions.extend(e.save());
             }
+            if ui
+                .add_enabled_ui(e.can_compile(), |ui| flat_button(ui, p, aurora_i18n::tr!("script-recompile")))
+                .inner
+                .on_hover_text(aurora_i18n::tr!("script-recompile-hint"))
+                .clicked()
+            {
+                actions.extend(e.recompile());
+            }
         });
     });
     ui.horizontal(|ui| {
@@ -482,14 +523,15 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
         .id_salt((id, "errors"))
         .max_height(65.0)
         .show(ui, |ui| {
-            for error in &e.errors {
+            for (index, error) in e.errors.iter().enumerate() {
                 let location = editing::error_location(error);
                 if ui
                     .selectable_label(false, RichText::new(error).monospace().color(p.danger))
                     .clicked()
                     && let Some((line, column)) = location
                 {
-                    e.tools.processed = e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                    let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                    e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
                     let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                     // LLScriptEdCore::onErrorList: a Lua error's line counts from 1
                     let at = editing::line_cursor(text, line.saturating_sub(e.first_line()), column);
@@ -562,6 +604,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                     String::new()
                 };
                 let insensitive = search.insensitive;
+                let whole_words = search.whole_words;
                 let color_editable = e.loaded && e.can_edit && e.saving.is_none() && e.loading.is_none() && !e.tools.processed;
                 let editable = color_editable && !e.colors.active();
                 let mut scroll = egui::ScrollArea::new([!settings.word_wrap, true]);
@@ -578,9 +621,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                             let interactive = e.loaded && (e.can_read || !e.source.is_empty());
                             let lua = e.lua();
                             let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-                                let mut job = e
-                                    .highlighter
-                                    .custom(text.as_str(), p, font.clone(), settings, &query, insensitive, lua);
+                                let mut job =
+                                    e.highlighter
+                                        .custom(text.as_str(), p, font.clone(), settings, &query, insensitive, whole_words, lua);
                                 // panel_script_ed.xml enables wrapping; only the visual rows change.
                                 job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
                                 e.folding.sync(text.as_str());
@@ -624,6 +667,29 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                 e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
                             }
                             e.colors.draw(ui, p, text, &output, &e.highlighter.colors, color_editable);
+                            // The script highlighter already paints every result a subtle amber.
+                            // Make only the active Find result prominent, even while the Find
+                            // floater owns the keyboard focus. Match notecard search styling.
+                            if search.owns(base_id)
+                                && !ui.memory(|m| m.has_focus(id))
+                                && let Some(matches) = e.highlighter.matches_for(text, &query, insensitive, whole_words)
+                                && let Some(range) = search.active_range_from_matches(ui.ctx(), id, matches)
+                            {
+                                let mut shapes = Vec::new();
+                                for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, range) {
+                                    if !rect.intersects(output.text_clip_rect) {
+                                        continue;
+                                    }
+                                    let rect = rect.intersect(output.text_clip_rect);
+                                    shapes.push(egui::Shape::rect_stroke(
+                                        rect,
+                                        ui.visuals().widgets.inactive.corner_radius,
+                                        egui::Stroke::new(1.5, p.amber),
+                                        egui::StrokeKind::Outside,
+                                    ));
+                                }
+                                ui.painter().with_clip_rect(output.text_clip_rect).add(egui::Shape::Vec(shapes));
+                            }
                             if editable
                                 && (output.response.changed()
                                     || e.tools.history_cursor != output.cursor_range
@@ -650,6 +716,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                 ui.scroll_to_rect(rect, Some(egui::Align::Center));
                             }
                             let left = gutter.left() + viewport.min.x;
+                            let visible = ui.clip_rect().intersect(egui::Rect::everything_right_of(left + 56.0));
+                            let content = egui::Rect::from_min_size(output.galley_pos, output.galley.size());
+                            editing::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
                             let clip = egui::Rect::from_min_max(
                                 egui::pos2(left, ui.clip_rect().top()),
                                 egui::pos2(left + 56.0, ui.clip_rect().bottom()),
@@ -946,17 +1015,19 @@ pub(super) fn search(
         e.tools.scroll_to_cursor |= cursor != editing::cursor(ctx, id);
         return;
     }
-    let (pos, overlap) = Search::placement(ctx, parent, e.tools.body_top, prefer_left);
-    if overlap {
-        let owner = egui::LayerId::new(egui::Order::Middle, parent_id);
-        let child = egui::LayerId::new(egui::Order::Middle, Id::unique(Search::WINDOW));
-        // Dependent ordering, as LLFloater::addDependentFloater: clicking
-        // the script keeps its search above it without covering other windows.
-        ctx.set_sublayer(owner, child);
-        let pressed = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
-        if search.focus || pressed.is_some_and(|at| ctx.layer_id_at(at) == Some(child)) || ctx.is_being_dragged(child.id.with("move")) {
-            ctx.move_to_top(owner);
-        }
+    let (pos, _overlap) = Search::placement(ctx, parent, e.tools.body_top, prefer_left);
+    // Dependent Find follows its active script parent whether overlapping or
+    // beside it. Do not force Find over unrelated windows when the editor is inactive.
+    let owner = egui::LayerId::new(egui::Order::Middle, parent_id);
+    let child = egui::LayerId::new(egui::Order::Middle, Id::unique(Search::WINDOW));
+    ctx.set_sublayer(owner, child);
+    // A keyboard-focused Find field can remain focused while another window
+    // is explicitly raised. Only an actual interaction with this editor/find
+    // pair (or the initial Find opening) should raise the pair again.
+    let pressed = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+    let pressed_here = pressed.is_some_and(|at| matches!(ctx.layer_id_at(at), Some(layer) if layer == owner || layer == child));
+    if (search.focus && pressed.is_none()) || pressed_here || ctx.is_being_dragged(child.id.with("move")) {
+        ctx.move_to_top(owner);
     }
     search.show(
         ctx,
@@ -976,6 +1047,7 @@ pub(super) fn search(
 fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSettings, actions: &mut Vec<Action>) {
     if let Some(done) = e.tools.file_job.as_ref().and_then(|j| j.0.try_recv().ok()) {
         e.tools.file_job = None;
+        e.tools.external_starting = false;
         match done {
             files::Done::Opened(source) if e.can_edit && e.loaded && e.saving.is_none() && e.source == e.tools.file_snapshot => {
                 let end = e.source.chars().count();
@@ -1311,6 +1383,11 @@ mod tests {
         assert!(actions.is_empty());
         e.can_edit = true;
         assert!(enabled(Command::Export, e, &ctx, id), "an editable script saves to a file");
+        // #5040: Paste is played into the editable source by the shared text
+        // menu, as Ctrl+V, never read from the clipboard during the click
+        run(Command::Paste, e, &ctx, id, &settings, &mut prefs, &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Paste(field)] if *field == id));
+        actions.clear();
         e.tools.processed = true;
         e.tools.processed_source = "generated source with different length".into();
         run(Command::SelectAll, e, &ctx, id, &settings, &mut prefs, &mut actions);
@@ -1322,5 +1399,91 @@ mod tests {
         assert!(!enabled(Command::Paste, e, &ctx, id));
         assert!(!enabled(Command::Cut, e, &ctx, id));
         assert_eq!(e.source, "éあ original");
+    }
+
+    #[test]
+    fn a_drag_selection_held_past_the_view_scrolls_the_source_like_the_legacy_viewer() {
+        use crate::theme::Theme;
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let original: String = (0..300).map(|i| format!("llOwnerSay(\"line {i}\");\n")).collect();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(10),
+        };
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Drag".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok(original.clone()));
+        let e = &mut editors.documents[0];
+        e.tools.reset_history = false;
+        e.tools.focus_start = false;
+        let id = Id::unique("drag_autoscroll_source");
+        let settings = ScriptSettings::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, e: &mut Editor| {
+            time += 1.0 / 60.0;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                    focused: true,
+                    time: Some(time),
+                    predicted_dt: 1.0 / 60.0,
+                    events,
+                    ..Default::default()
+                },
+                |ui| source(ui, &p, e, id, &settings, 200.0, &Search::default()),
+            )
+            .textures_delta
+            .clear();
+        };
+        let line = |ctx: &egui::Context| editing::position(&original, editing::cursor(ctx, id).primary.index.0).0;
+        for _ in 0..3 {
+            frame(Vec::new(), e);
+        }
+        let start = egui::pos2(150.0, 20.0);
+        frame(vec![egui::Event::PointerMoved(start)], e);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![press(true)], e);
+        let anchor = editing::cursor(&ctx, id).primary.index;
+        // Inside the view, the selection follows the pointer and nothing scrolls.
+        frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, 100.0))], e);
+        let inside = line(&ctx);
+        for _ in 0..10 {
+            frame(Vec::new(), e);
+        }
+        assert_eq!(line(&ctx), inside, "no scroll away from the edges");
+        // Below the view, held still: the source scrolls and the selection grows.
+        frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, 300.0))], e);
+        let past = line(&ctx);
+        for _ in 0..60 {
+            frame(Vec::new(), e);
+        }
+        let after_one_second = line(&ctx);
+        assert!(after_one_second > past + 3, "{past} -> {after_one_second}");
+        for _ in 0..600 {
+            frame(Vec::new(), e);
+        }
+        assert_eq!(line(&ctx), 300, "the selection reaches the end of the script");
+        // Back above the view: it scrolls up again, still selecting from the start.
+        frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, -20.0))], e);
+        let top = line(&ctx);
+        for _ in 0..60 {
+            frame(Vec::new(), e);
+        }
+        assert!(line(&ctx) < top, "{top} -> {}", line(&ctx));
+        frame(vec![press(false)], e);
+        let selection = editing::cursor(&ctx, id);
+        assert_eq!(selection.secondary.index, anchor, "the selection still starts where the drag began");
+        assert_eq!(e.source, original);
     }
 }

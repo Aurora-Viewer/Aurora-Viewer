@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The lines of a conversation as a messenger shows them: bubbles on either
 //! side, grouped by sender, the day between days and the notices of the
 //! viewer in a pill of their own.
@@ -11,7 +26,7 @@
 //! - Same texts as the classic lines (`draw_line`): links, mentions, emoji,
 //!   find highlights, history greyed and looked up for nothing.
 
-use super::{LineEnv, Mark, chat_text_marked, hhmm, history_tone, line_name_menu, presence, view};
+use super::{LineEnv, Mark, chat_text_bracketed, chat_text_marked, hhmm, history_tone, line_name_menu, presence, view};
 use crate::theme::Palette;
 use crate::ui::fonts::chat_size;
 use crate::world::chat_log::format::Slt;
@@ -116,8 +131,18 @@ fn text_width(ui: &egui::Ui, text: &str, size: f32, max: f32) -> f32 {
 fn system_pill(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::ChatLine, mark: Option<Mark>) {
     let (p, world) = (env.p, env.world);
     let tone = if env.plain_history { None } else { history_tone(p, line.origin) };
-    let text = super::system_text(&line.text);
-    let width = text_width(ui, &text, chat_size(ui.ctx(), TEXT_SIZE), ui.available_width() * 0.86);
+    let brackets = super::system_brackets(world, line);
+    // the brackets are drawn with the text: the pill takes their room too
+    let width = if brackets {
+        text_width(
+            ui,
+            &format!("[{}]", line.text),
+            chat_size(ui.ctx(), TEXT_SIZE),
+            ui.available_width() * 0.86,
+        )
+    } else {
+        text_width(ui, &line.text, chat_size(ui.ctx(), TEXT_SIZE), ui.available_width() * 0.86)
+    };
     ui.add_space(3.0);
     ui.vertical_centered(|ui| {
         egui::Frame::new()
@@ -127,17 +152,19 @@ fn system_pill(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::ChatLi
             .show(ui, |ui| {
                 ui.set_max_width(width);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    chat_text_marked(
+                    chat_text_bracketed(
                         ui,
                         p,
                         env.emoji,
                         world,
+                        line.wording(env.names),
                         env.want_names,
-                        &text,
+                        &line.text,
                         chat_size(ui.ctx(), 12.0),
                         tone.unwrap_or(p.muted),
                         true,
                         mark,
+                        brackets,
                     );
                 });
             });
@@ -197,7 +224,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
     let name = super::sender_name(world, env.own_name, line);
     // a history line's sender is known when its name was cached
     // (world/transcripts.rs): its picture shows, dimmed
-    let avatar = if object {
+    let avatar = if object || line.anonymous() {
         uuid::Uuid::nil()
     } else if own {
         world.agent_id
@@ -232,20 +259,27 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
             let r = ui.add(
                 super::super::widgets::elided_label(
                     ui,
-                    emphasis.rich_text(ui.ctx(), &name, chat_size(ui.ctx(), 11.5), col).strong(),
+                    emphasis
+                        .rich_text(
+                            ui.ctx(),
+                            super::chat_header_name(world, line, &name, env.usernames),
+                            chat_size(ui.ctx(), 11.5),
+                            col,
+                        )
+                        .strong(),
                     max_bubble,
                 )
                 .sense(egui::Sense::click()),
             );
-            if object && !line.source.is_nil() {
-                super::object_sender(&r.on_hover_cursor(egui::CursorIcon::PointingHand), p, world, line);
+            if object {
+                super::line_object_sender(r, p, world, line, env.menu);
             } else if !avatar.is_nil() {
-                line_name_menu(&r, p, world, avatar, line, env.menu);
+                line_name_menu(&r, p, world, avatar, env.names, line, env.menu);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(aurora_i18n::tr!("common-view-profile"))
                     .clicked()
                 {
-                    super::super::profile::request_open(ui.ctx(), avatar);
+                    super::super::profile::request_open_in(ui.ctx(), env.names, avatar);
                 }
                 crate::ui::staff::after_name(ui, p, crate::world::staff::mark(world, &avatar), 9.0);
             }
@@ -258,7 +292,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
     // the text: an emote is the name in italics, a shout or a whisper says so
     let (text, italics) = super::line_body(line, &name);
     let emphasis = super::line_emphasis(env, line, italics);
-    let text = world.rlva_filter_text(&text).into_owned();
+    let text = world.rlva_filter_text_in(line.wording(env.names), &text).into_owned();
     let visible = super::previews::text(env.previews.as_deref(), line, &text, max_bubble - 20.0);
     let text_color = match (own, tone) {
         (true, None) => p.on_accent,
@@ -267,11 +301,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         // an object keeps the color of objects; a resident's text reads on
         // the bubble like any text of the interface
         (false, None) if object => super::super::colors::chat_color(line, world),
-        // a keyword's colour shows on any bubble (Preferences › Chat)
-        (false, None) => super::super::colors::keyword_color(line).unwrap_or(p.ink),
+        // a keyword's colour shows on any bubble (Preferences › Chat): the
+        // override below applies it
+        (false, None) => p.ink,
     };
 
-    let text_color = super::super::colors::contact_chat_color(line, world).unwrap_or(text_color);
+    // a contact set's colour, unless a keyword's wins (getChatColor applies
+    // it last); a history line keeps its tone over a keyword
+    let text_color = super::super::colors::keyword_or_contact_color_toned(line, world, tone.is_some()).unwrap_or(text_color);
 
     // top-aligned rows: a row aligned to its bottom would take the whole
     // height it is given; the picture is placed against the bubble after it
@@ -296,7 +333,42 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
             }
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 if !visible.is_empty() {
-                    chat_text_marked(ui, p, env.emoji, world, env.want_names, &visible, size, text_color, emphasis, mark);
+                    if let Some(action) = super::emote_action(line) {
+                        let action = super::previews::text(env.previews.as_deref(), line, action, width);
+                        super::emote_text_marked(
+                            ui,
+                            p,
+                            env.emoji,
+                            world,
+                            line.wording(env.names),
+                            env.want_names,
+                            super::EmoteName {
+                                name: &name,
+                                line,
+                                names: env.names,
+                                menu: env.menu,
+                            },
+                            &action,
+                            size,
+                            text_color,
+                            emphasis,
+                            mark,
+                        );
+                    } else {
+                        chat_text_marked(
+                            ui,
+                            p,
+                            env.emoji,
+                            world,
+                            line.wording(env.names),
+                            env.want_names,
+                            &visible,
+                            size,
+                            text_color,
+                            emphasis,
+                            mark,
+                        );
+                    }
                 }
                 super::previews::cards(ui, env, line, &text);
             });
@@ -326,15 +398,18 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         if !own && look.tail {
             let pic = egui::Rect::from_min_size(egui::pos2(rect.left() - PIC_GAP - PIC, rect.bottom() - PIC), egui::Vec2::splat(PIC));
             sender_picture(ui, env, line, pic, &name, avatar, object, logged);
-            if !avatar.is_nil() {
+            if object {
+                let cube = ui.interact(pic, ui.scope_id().with("sender"), egui::Sense::click());
+                super::line_object_sender(cube.on_hover_text(name.as_str()), p, world, line, env.menu);
+            } else if !avatar.is_nil() {
                 let resp = ui.interact(pic, ui.scope_id().with("sender"), egui::Sense::click());
-                line_name_menu(&resp, p, world, avatar, line, env.menu);
+                line_name_menu(&resp, p, world, avatar, env.names, line, env.menu);
                 if resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(name.as_str())
                     .clicked()
                 {
-                    super::super::profile::request_open(ui.ctx(), avatar);
+                    super::super::profile::request_open_in(ui.ctx(), env.names, avatar);
                 }
             }
         }
@@ -429,6 +504,8 @@ mod tests {
             origin: Origin::Live,
             blocked: false,
             beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         };
         let day = 86_400;
         // yesterday's two lines, then today's
@@ -478,6 +555,8 @@ mod tests {
             origin: Origin::Live,
             blocked: false,
             beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         };
         let mut list_top = 0.0;
         let mut output = ctx.run_ui(
@@ -493,12 +572,14 @@ mod tests {
                     emoji: &mut emoji,
                     pics: &pics,
                     world: &world,
+                    names: crate::world::names::NameScope::World,
                     want_names: &mut names,
                     wanted: &mut wanted,
                     own_name: "Aurora Demo",
                     plain_history: false,
                     compact_automated: false,
                     compact_notices: false,
+                    usernames: true,
                     menu: None,
                     bubbles: Some(true),
                     previews: None,
@@ -509,7 +590,9 @@ mod tests {
         );
         output.textures_delta.clear();
         let shapes: Vec<&egui::Shape> = output.shapes.iter().map(|c| &c.shape).collect();
-        // the ink of each text, glyph by glyph as the tessellator places them
+        // the ink of each text, glyph by glyph as the tessellator places them;
+        // Latin letters and digits only, as a kanji's ink rises above a
+        // capital's (a Japanese date marker reads 2020年1月1日)
         let texts = shapes
             .iter()
             .filter_map(|s| match s {
@@ -522,7 +605,7 @@ mod tests {
                     .rows
                     .iter()
                     .flat_map(|row| row.row.glyphs.iter().map(move |g| (row.pos.y, g)))
-                    .filter(|(_, g)| !g.uv_rect.is_nothing())
+                    .filter(|(_, g)| !g.uv_rect.is_nothing() && g.chr.is_ascii())
                     .map(|(row_y, g)| {
                         let top = t.pos.y + row_y + (g.pos.y + g.uv_rect.offset.y).round();
                         (top, top + g.uv_rect.size.y)

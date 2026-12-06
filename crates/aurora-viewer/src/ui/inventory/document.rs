@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLPreviewNotecard document lifecycle (Firestorm, originally LGPL 2.1).
 //! Keep the draft until its own upload is acknowledged, including on close.
 
@@ -16,7 +29,15 @@ pub fn document_demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryU
     };
     if matches!(
         mode.as_str(),
-        "note-markdown" | "note-source" | "note-classic" | "note-format" | "note-remember" | "note-lsl" | "note-lsl-markdown"
+        "note-markdown"
+            | "note-source"
+            | "note-classic"
+            | "note-format"
+            | "note-remember"
+            | "note-lsl"
+            | "note-lsl-markdown"
+            | "note-find"
+            | "note-replace"
     ) {
         if frame < 600 && mode != "note-remember" {
             st.notecard_view = Some(match mode.as_str() {
@@ -66,6 +87,26 @@ pub fn document_demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryU
                         modifiers: egui::Modifiers::NONE,
                     },
                 ];
+            }
+        }
+        // note-find: the find bar opens at frame 650 on "female" and goes to
+        // its first match; note-replace then replaces all of them at 690
+        if matches!(mode.as_str(), "note-find" | "note-replace")
+            && let Some(item) = st.preview
+            && let Some(Ok(text)) = &mut st.preview_text
+        {
+            let id = egui::Id::unique(("inventory_document_text", st.ui_id, item));
+            let mut changed = false;
+            if frame == 650 {
+                st.notecard_find.begin(ctx, id, text);
+                st.notecard_find.demo_texts("female", "woman");
+                st.notecard_find.find(ctx, id, text);
+            }
+            if frame == 690 && mode == "note-replace" {
+                changed = st.notecard_find.replace_all(ctx, id, text);
+            }
+            if changed {
+                st.document_changed();
             }
         }
         return Vec::new();
@@ -226,28 +267,39 @@ impl InventoryUi {
             .or_else(|| inv.items.values().find(|item| matches(item)))
             .map(|item| item.id);
         if let Some(item) = item {
-            self.open_document(ctx, item, 20);
+            self.open_document(ctx, item, 20, None);
         }
     }
 
     /// LLFloaterReg::showInstance: each item owns its document. Opening an
     /// existing item raises/restores it without replacing an unsaved draft.
-    pub fn open_document(&mut self, ctx: &egui::Context, item: Uuid, kind: i32) -> bool {
+    pub fn open_document(&mut self, ctx: &egui::Context, item: Uuid, kind: i32, owner: Option<egui::Id>) -> bool {
         let existing = if self.preview == Some(item) {
+            self.document_owner = owner;
             Some((self.ui_id, self.preview_text.is_none()))
         } else {
-            self.windows
-                .iter()
-                .find(|w| w.state.preview == Some(item))
-                .map(|w| (w.state.ui_id, w.state.preview_text.is_none()))
+            self.windows.iter_mut().find(|w| w.state.preview == Some(item)).map(|w| {
+                w.state.document_owner = owner;
+                (w.state.ui_id, w.state.preview_text.is_none())
+            })
         };
         if let Some((editor, loading)) = existing {
+            // Reopening an existing document should activate it too, even if
+            // another application field currently holds keyboard focus.
+            if kind == 7 {
+                if self.ui_id == editor {
+                    self.notecard_focus_pending = true;
+                } else if let Some(window) = self.windows.iter_mut().find(|w| w.state.ui_id == editor) {
+                    window.state.notecard_focus_pending = true;
+                }
+            }
             let id = preview_window_id(editor, item, kind);
             super::super::widgets::open_floater(ctx, &id, &mut true);
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
             return loading;
         }
-        let state = Self::document(item);
+        let mut state = Self::document(item);
+        state.document_owner = owner;
         self.windows.push(InventoryWindow {
             id: state.ui_id,
             root: Uuid::nil(),
@@ -271,7 +323,9 @@ impl InventoryUi {
         self.preview_can_edit = false;
         self.preview_source = None;
         self.notecard_view = Default::default();
+        self.notecard_focus_pending = false;
         self.notecard_markdown = Default::default();
+        self.notecard_find.hide();
         self.attachment_preview = None;
         self.preview_original.clear();
         self.preview_description = None;
@@ -293,6 +347,9 @@ impl InventoryUi {
             self.preview_message.clone_from(reason);
             return;
         }
+        // A newly loaded document is ready to take focus on its first
+        // interactive frame, not while an egui floater is sizing itself.
+        let was_loaded = self.preview_text.as_ref().is_some_and(Result::is_ok);
         self.preview_source = None;
         self.preview_can_edit = false;
         let result = result.as_ref().map_err(Clone::clone).and_then(|data| {
@@ -310,6 +367,9 @@ impl InventoryUi {
         });
         if let Ok(text) = &result {
             self.preview_original.clone_from(text);
+        }
+        if kind == 7 && result.is_ok() && !was_loaded {
+            self.notecard_focus_pending = true;
         }
         self.preview_text = Some(result);
     }
@@ -410,7 +470,7 @@ mod tests {
         );
         for item in items {
             let mut state = draft("Unsaved note");
-            state.open_document(&ctx, item, 20);
+            state.open_document(&ctx, item, 20, None);
             let editor = state.windows[0].id;
             state.windows[0].state.animation_description = Some((item, "Edited description".into()));
             for _ in 0..3 {
@@ -474,7 +534,7 @@ mod tests {
         let mut state = InventoryUi::default();
         let mut frame = 0;
         for (n, item) in items.into_iter().enumerate() {
-            assert!(state.open_document(&ctx, item, 7));
+            assert!(state.open_document(&ctx, item, 7, None));
             state.windows[n].state.load_document(7, true, &Ok(b"Original".to_vec()));
             for _ in 0..8 {
                 frame += 1;
@@ -517,7 +577,7 @@ mod tests {
             .collect();
         assert!(((rects[1].min - rects[0].min) - egui::Vec2::splat(32.0)).length() < 1.0);
         crate::ui::widgets::minimize_floater(&ctx, &ids[0]);
-        assert!(!state.open_document(&ctx, items[0], 7));
+        assert!(!state.open_document(&ctx, items[0], 7, None));
         assert_eq!(state.windows.len(), 2);
         assert!(state.windows.iter().all(|w| w.root.is_nil() && !w.open && w.state.preview_dirty));
         assert_eq!(state.windows[0].state.preview_text, Some(Ok("Draft 0".into())));

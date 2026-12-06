@@ -20,11 +20,13 @@ pub enum Look {
     Legacy,
 }
 
-/// Every choice of the page set to one look (the colored sky ambient
-/// included), and Aurora's water with it;
+/// Every choice of the page set to one look;
 /// the avatar plates' own settings and the filing of received items are
 /// left as they are, and so is a gaze on the point under the cursor: the
 /// Aurora look does not choose to show others what the cursor is over.
+/// Nor does it turn on the Instant movement, Aurora's water or the colored
+/// sky ambient, still experimental: only their own rows do; the Legacy look
+/// turns them off.
 pub fn set_all(s: &mut Settings, look: Look) {
     let aurora = look == Look::Aurora;
     s.chat_style = if aurora { ChatStyle::Aurora } else { ChatStyle::Legacy };
@@ -65,12 +67,18 @@ pub fn set_all(s: &mut Settings, look: Look) {
     s.classic_controls = !aurora;
     s.classic_restart_alert = !aurora;
     s.classic_chat_lines = !aurora;
+    // Preferences › Chat's usernames: Firestorm's chat headers name them
+    // (FSChatHistoryHeader, fschathistory.cpp), the Aurora look leaves the
+    // display name alone (the human's decision of 2026-12-03)
+    s.chat_show_usernames = !aurora;
     s.classic_rez_effect = !aurora;
     s.classic_hover_tips = !aurora;
-    s.predict_own_motion = aurora;
-    s.water_effects.enabled = aurora;
+    if !aurora {
+        s.predict_own_motion = false;
+        s.water_effects.enabled = false;
+        s.colored_sky_ambient = false;
+    }
     s.synchronize_animations = aurora;
-    s.colored_sky_ambient = aurora;
 }
 
 /// The aurora gradient at `t` (0 at its start, 1 at its end): the brand's
@@ -337,6 +345,14 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 tr!("ui-options-aurora-pay-classic"),
                 &field!(classic_pay_window),
             );
+            let classic_pay = cx.s.classic_pay_window;
+            cx.subs(classic_pay, |cx| {
+                cx.toggle(
+                    tr!("ui-options-aurora-pay-contactless"),
+                    tr!("ui-options-aurora-pay-contactless-help"),
+                    &field!(pay_contactless),
+                );
+            });
             look(
                 cx,
                 tr!("money-tracker-title"),
@@ -353,6 +369,25 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 tr!("ui-options-aurora-controls-classic"),
                 &field!(classic_controls),
             );
+            // the compact camera is both styles' (the Classic style's small
+            // camera window, the Legacy Viewer's FSUseSmallCameraFloater);
+            // the compact Movement tab is Aurora's: greyed in the Classic
+            // style, whose movement window is small already
+            let classic_controls = cx.s.classic_controls;
+            cx.subs(false, |cx| {
+                cx.toggle(
+                    tr!("ui-options-aurora-controls-compact"),
+                    tr!("ui-options-aurora-controls-compact-help"),
+                    &field!(compact_controls),
+                );
+                cx.greyed(classic_controls);
+                cx.toggle(
+                    tr!("ui-options-aurora-controls-compact-movement"),
+                    tr!("ui-options-aurora-controls-compact-movement-help"),
+                    &field!(compact_movement_controls),
+                );
+                cx.greyed(false);
+            });
         }),
         1 => {
             cx.group(tr!("ui-options-aurora-in-the-world"), |cx| {
@@ -405,6 +440,18 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     &field!(colored_sky_ambient),
                     &[(true, aurora, true), (false, tr!("ui-options-aurora-classic"), false)],
                 );
+                // the Legacy Viewer's flat layer until tried on modest GPUs;
+                // the two buttons leave it alone
+                let help = warned(tr!("ui-options-aurora-clouds-help"), tr!("ui-options-aurora-clouds-experimental"));
+                cx.wide().experimental().choice(
+                    tr!("ui-options-aurora-clouds"),
+                    &help,
+                    &field!(volumetric_clouds),
+                    &[
+                        (true, tr!("ui-options-aurora-clouds-volumetric"), true),
+                        (false, tr!("ui-options-aurora-clouds-flat"), false),
+                    ],
+                );
             });
             cx.group(tr!("common-interface"), |cx| {
                 cx.wide().choice(
@@ -452,18 +499,6 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-aurora-use-bridge"),
                     tr!("ui-options-aurora-use-bridge-help"),
                     &field!(use_bridge),
-                );
-                use crate::world::portals::Sources;
-                cx.combo(
-                    tr!("ui-options-aurora-portal-sources"),
-                    tr!("ui-options-aurora-portal-sources-help"),
-                    &field!(portal_sources),
-                    &[
-                        (Sources::Friends, tr!("ui-options-aurora-portal-sources-friends")),
-                        (Sources::FriendsAndGroups, tr!("ui-options-aurora-portal-sources-groups")),
-                        (Sources::Everyone, tr!("ui-options-aurora-portal-sources-everyone")),
-                        (Sources::Nobody, tr!("ui-options-aurora-portal-sources-nobody")),
-                    ],
                 );
             });
             cx.group(tr!("ui-options-aurora-gaze"), |cx| {
@@ -528,13 +563,41 @@ mod tests {
     }
 
     #[test]
-    fn the_two_buttons_set_the_colored_sky_ambient_too() {
+    fn the_aurora_button_never_turns_on_the_experimental_rendering() {
         let mut s = Settings::default();
-        assert!(!s.colored_sky_ambient, "off by default");
         set_all(&mut s, Look::Aurora);
-        assert!(s.colored_sky_ambient);
+        assert!(!s.water_effects.enabled, "only its own row turns Aurora's water on");
+        assert!(!s.colored_sky_ambient, "only its own row turns the colored ambient on");
+        s.water_effects.enabled = true;
+        s.colored_sky_ambient = true;
+        set_all(&mut s, Look::Aurora);
+        assert!(s.water_effects.enabled, "a water chosen on its own row stays");
+        assert!(s.colored_sky_ambient, "a colored ambient chosen on its own row stays");
         set_all(&mut s, Look::Legacy);
+        assert!(!s.water_effects.enabled);
         assert!(!s.colored_sky_ambient);
+    }
+
+    #[test]
+    fn the_two_buttons_leave_the_volumetric_clouds_as_set() {
+        let mut s = Settings::default();
+        assert!(!s.volumetric_clouds, "the Legacy Viewer's layer by default");
+        set_all(&mut s, Look::Aurora);
+        assert!(!s.volumetric_clouds, "never switched on by the Aurora button");
+        s.volumetric_clouds = true;
+        set_all(&mut s, Look::Legacy);
+        assert!(s.volumetric_clouds, "nor off by the Legacy one");
+        set_all(&mut s, Look::Aurora);
+        assert!(s.volumetric_clouds);
+    }
+
+    #[test]
+    fn the_looks_set_the_chat_usernames() {
+        let mut s = Settings::default();
+        set_all(&mut s, Look::Legacy);
+        assert!(s.chat_show_usernames, "Firestorm's chat headers name the username");
+        set_all(&mut s, Look::Aurora);
+        assert!(!s.chat_show_usernames, "the Aurora look shows the display name alone");
     }
 
     #[test]
@@ -629,10 +692,13 @@ mod tests {
         assert!(!s.classic_chat_lines && !fresh.classic_chat_lines, "the cards are the default");
         assert!(!s.classic_rez_effect && !fresh.classic_rez_effect, "the rez effect is the default");
         assert!(!s.classic_hover_tips && !fresh.classic_hover_tips, "Aurora's tips are the default");
-        assert!(s.predict_own_motion, "Aurora's movement");
+        assert!(!s.predict_own_motion, "the experimental movement is never a bulk choice");
         assert!(!fresh.predict_own_motion, "the Legacy movement until tried on the grid");
+        s.predict_own_motion = true;
+        set_all(&mut s, Look::Aurora);
+        assert!(s.predict_own_motion, "a movement chosen on its own row stays");
         assert!(s.synchronize_animations, "the Aurora bulk choice enables receipt clocks");
-        assert!(s.water_effects.enabled, "the explicit Aurora bulk choice enables water effects");
+        assert!(!s.water_effects.enabled, "the experimental water is never a bulk choice");
         assert!(!fresh.water_effects.enabled, "enhanced water is disabled by default");
         assert!(!fresh.synchronize_animations, "Legacy animation timing is the default");
         assert!(s.plates_friends_only_full);

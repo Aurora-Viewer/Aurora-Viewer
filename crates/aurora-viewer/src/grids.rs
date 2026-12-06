@@ -1,3 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatersearch.cpp
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/fsslurl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llteleporthistory.cpp,
+//   newview/llteleporthistory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Grid catalogue and `get_grid_info`, following LLGridManager::gridInfoResponderCB
 //! (indra/newview/fsgridhandler.cpp) and LLSLURL (fsslurl.cpp, originally LGPL 2.1).
 //! Network discovery is explicit and asynchronous; the catalogue contains no accounts.
@@ -197,11 +224,11 @@ pub fn parse_info(address: &str, bytes: &[u8]) -> Result<Grid, Error> {
 
 pub async fn discover(address: &str) -> Result<Grid, Error> {
     let grid = Grid::manual(address)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent(aurora_version::user_agent())
-        .build()
-        .map_err(|_| Error::Network)?;
+    let client = aurora_proxy::http_client(|b| {
+        b.timeout(std::time::Duration::from_secs(15))
+            .user_agent(aurora_version::user_agent())
+    })
+    .map_err(|_| Error::Network)?;
     let mut response = client
         .get(format!("{}/get_grid_info", grid.service))
         .send()

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llfloaterregionrestarting.cpp,
+//   newview/llfloaterregionrestarting.h, llinventory/llfoldertype.cpp,
+//   llinventory/llfoldertype.h, newview/llviewermessage.cpp,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   llwindow/llwindow.cpp, llwindow/llwindow.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The region restart of the agent's region, from the simulator's notice to
 //! the end of the alert: the rules of `world/region_restart.rs`, the alert
 //! of `ui/region_restart.rs` (or Firestorm's box), the sound, the shakes,
@@ -10,8 +26,8 @@ use crate::ui::region_restart::{self as alert, Action, BellInfo, Destinations, L
 use crate::ui_sound::UiSound;
 use crate::world::notifications::{Data, Kind, Response};
 use crate::world::region_restart::{Cue, Level, Phase, Shake, view_shake};
+use aurora_net::NetCommand;
 use aurora_net::region_restart::Notice;
-use aurora_net::{ChatType, NetCommand};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -257,13 +273,11 @@ impl App {
     /// cancellation) whispered on FSRegionRestartAnnounceChannel.
     fn announce_restart(&mut self, seconds: Option<i32>) {
         let s = &self.settings.region_restart;
-        if s.show_alert && s.announce && s.channel != 0 {
+        // fs_report_region_restart_to_channel (indra/newview/llviewermessage.cpp)
+        // builds its ChatFromViewer itself, past RLVa
+        if s.show_alert && s.announce {
             let channel = s.channel;
-            self.send(NetCommand::Chat {
-                message: aurora_net::region_restart::announcement(seconds),
-                channel,
-                chat_type: ChatType::Whisper,
-            });
+            self.send_to_script_channel(&aurora_net::region_restart::announcement(seconds), channel);
         }
     }
 
@@ -531,7 +545,7 @@ impl App {
             Action::AllLandmarks => {
                 self.world.place_details.close_panel();
                 self.places_ui.open_tab(crate::ui::places::TAB_LANDMARKS);
-                self.panels.places = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "places", &mut self.panels.places);
             }
             Action::Minimize => self.world.region_restart.minimize(true),
             Action::Expand => self.world.region_restart.minimize(false),

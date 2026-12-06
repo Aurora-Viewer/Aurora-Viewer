@@ -1,8 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolplacer.cpp, newview/lltoolplacer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Render-only placement hologram (#854). Geometry is prepared once per
 //! shape on rayon; pointer motion only updates one GPU placement record.
 //! Uses the loading shader's own HOLOGRAM mode, independently of Rez::enabled.
 
-use crate::build::{BuildSettings, shapes};
+use crate::build::BuildSettings;
 use crate::world::World;
 use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, Renderer, rez_mode};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -12,7 +23,8 @@ use std::time::Instant;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Placement {
-    shape: usize,
+    /// The shape's geometry, prepared once (`shape_key`).
+    shape: aurora_prim::RawShape,
     position: Vec3,
     rotation: Quat,
     scale: Vec3,
@@ -21,9 +33,11 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// LLToolPlacer's shape, orientation and size; the simulator still
-    /// decides the final placement from ObjectAdd's unchanged surface ray.
-    pub fn new(world: &World, settings: &BuildSettings, point: Vec3) -> Option<Self> {
+    /// LLToolPlacer's shape, orientation and size, for the click `hit`
+    /// (`BuildSettings::creation_pose`: the Aurora window's Center and
+    /// Rotate).
+    pub fn new(world: &World, settings: &BuildSettings, hit: crate::build::CreationHit) -> Option<Self> {
+        let point = hit.point;
         if !point.is_finite()
             || settings
                 .select_limit()
@@ -32,17 +46,19 @@ impl Placement {
             return None;
         }
         crate::build::BuildTool::region_at(world, point)?;
-        let shape = shapes::shapes().into_iter().nth(settings.create_shape)?;
-        let scale = world.prim_limits().clamp3(Vec3::from_array(settings.new_prim_size));
-        let rotation = shape.rotation();
+        let (shape, rotation, own_size) = settings.create_volume()?;
+        let scale = world
+            .prim_limits()
+            .clamp3(own_size.unwrap_or(Vec3::from_array(settings.new_prim_size)));
+        let (position, rotation) = settings.creation_pose(rotation, scale, hit);
         let axes = glam::Mat3::from_quat(rotation);
         let half_height = Vec3::new(axes.x_axis.z, axes.y_axis.z, axes.z_axis.z).abs().dot(scale) * 0.5;
         Some(Self {
-            shape: settings.create_shape,
-            position: point + Vec3::Z * half_height,
+            shape,
+            position,
             rotation,
             scale,
-            bottom: point.z,
+            bottom: position.z - half_height,
             height: half_height * 2.0,
         })
     }
@@ -61,6 +77,25 @@ impl Placement {
 
 type Prepared = Vec<super::jobs::FaceGeom>;
 
+/// The key of a shape's prepared geometry: its quantized fields, the same
+/// for every choice that rezzes the same shape (a captured one included).
+fn shape_key(shape: &aurora_prim::RawShape) -> [u32; 6] {
+    let s = shape;
+    [
+        u32::from_le_bytes([s.path_curve, s.profile_curve, s.path_scale_x, s.path_scale_y]),
+        u32::from_le_bytes([s.path_shear_x, s.path_shear_y, s.path_twist as u8, s.path_twist_begin as u8]),
+        u32::from_le_bytes([
+            s.path_radius_offset as u8,
+            s.path_taper_x as u8,
+            s.path_taper_y as u8,
+            s.path_revolutions,
+        ]),
+        u32::from(s.path_skew as u8) | u32::from(s.profile_hollow) << 8,
+        u32::from(s.path_begin) | u32::from(s.path_end) << 16,
+        u32::from(s.profile_begin) | u32::from(s.profile_end) << 16,
+    ]
+}
+
 enum Geometry {
     Pending(Receiver<Prepared>),
     Ready(Vec<MeshAlloc>),
@@ -68,10 +103,10 @@ enum Geometry {
 
 #[derive(Default)]
 pub struct CreationPreview {
-    shapes: HashMap<usize, Geometry>,
+    shapes: HashMap<[u32; 6], Geometry>,
     record: Option<u32>,
     start: Option<u32>,
-    active: Option<usize>,
+    active: Option<[u32; 6]>,
     pub candidates: Vec<usize>,
 }
 
@@ -83,8 +118,9 @@ impl CreationPreview {
             return;
         };
         let start = *self.start.get_or_insert_with(|| renderer.anim_clock().ms(Instant::now()));
-        let geometry = self.shapes.entry(placement.shape).or_insert_with(|| {
-            let params = shapes::shapes()[placement.shape].params();
+        let key = shape_key(&placement.shape);
+        let geometry = self.shapes.entry(key).or_insert_with(|| {
+            let params = placement.shape.to_params();
             let (send, receive) = crossbeam_channel::bounded(1);
             rayon::spawn(move || {
                 let mesh = aurora_prim::generate_volume(&params, aurora_prim::volume::DETAIL_SCALES[2]);
@@ -121,7 +157,7 @@ impl CreationPreview {
         } else {
             self.record = Some(renderer.records.alloc(record));
         }
-        self.active = Some(placement.shape);
+        self.active = Some(key);
     }
 
     pub fn append(&self, lists: &mut DrawLists) {
@@ -158,10 +194,19 @@ impl CreationPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::shapes;
     use std::sync::Arc;
 
+    fn flat(point: Vec3) -> crate::build::CreationHit {
+        crate::build::CreationHit {
+            point,
+            normal: Vec3::Z,
+            prim: None,
+        }
+    }
+
     #[test]
-    fn invisible_mesh_selection_requests_and_releases_its_wireframe_records() {
+    fn invisible_mesh_selection_shares_records_between_wireframe_and_contour() {
         let (mut world, mut scene, idx, _) = super::super::picking::tests::scene_with_two_objects();
         let object = world.objects.get_mut(idx).unwrap();
         for face in &mut Arc::make_mut(object.te.as_mut().unwrap()).faces {
@@ -169,7 +214,7 @@ mod tests {
         }
         object.material_dirty = false;
         object.render.needs_records = false;
-        scene.set_wire_selection(&mut world, [(idx, true)].into_iter().collect());
+        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "A selected invisible mesh needs wireframe draw records"
@@ -177,15 +222,39 @@ mod tests {
         let object = world.objects.get_mut(idx).unwrap();
         object.material_dirty = false;
         object.render.needs_records = false;
-        scene.set_wire_selection(&mut world, [(idx, true)].into_iter().collect());
+        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default(), true);
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "Steady selection must not rebuild each frame"
         );
-        scene.set_wire_selection(&mut world, HashMap::new());
+        let contours = HashMap::from([(idx, true)]);
+        scene.set_object_selection(&mut world, HashMap::new(), contours.clone(), true);
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "Switching styles reuses the records"
+        );
+        assert_eq!(scene.selection_pulse(Instant::now(), false), 0.0, "A contour has no fill");
+        scene.set_object_selection(&mut world, HashMap::new(), Default::default(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "Deselection removes temporary invisible records"
+        );
+        world.objects.get_mut(idx).unwrap().render.needs_records = false;
+        scene.set_object_selection(&mut world, HashMap::new(), contours.clone(), true);
+        assert!(
+            world.objects.get(idx).unwrap().render.needs_records,
+            "Contour alone requests invisible records"
+        );
+        world.objects.get_mut(idx).unwrap().render.needs_records = false;
+        scene.set_object_selection(&mut world, HashMap::new(), contours, true);
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "A steady contour reuses its records"
+        );
+        scene.set_object_selection(&mut world, HashMap::new(), [(idx, false)].into(), true);
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "Changing the outline color reuses the same prim identity"
         );
     }
 
@@ -202,7 +271,7 @@ mod tests {
                 new_prim_size: [1.0, 2.0, 3.0],
                 ..Default::default()
             };
-            let placement = Placement::new(&world, &settings, point).expect("valid demo surface");
+            let placement = Placement::new(&world, &settings, flat(point)).expect("valid demo surface");
             assert_eq!(placement.rotation, shape.rotation());
             assert_eq!(placement.scale, Vec3::new(1.0, 2.0, 3.0));
             let record = placement.record(123);
@@ -222,21 +291,46 @@ mod tests {
             assert!((lowest - point.z).abs() < 1e-4);
         }
         let settings = BuildSettings::default();
-        assert!(Placement::new(&world, &settings, Vec3::NAN).is_none());
+        assert!(Placement::new(&world, &settings, flat(Vec3::NAN)).is_none());
         // LimitSelectDistance refuses a far surface
         let far = point + Vec3::X * (crate::build::MAX_SELECT_DISTANCE + 10.0);
         let limited = BuildSettings {
             limit_select_distance: true,
             ..settings.clone()
         };
-        assert!(Placement::new(&world, &limited, far).is_none());
+        assert!(Placement::new(&world, &limited, flat(far)).is_none());
         let settings = BuildSettings {
             create_shape: shapes::shapes().len(),
             ..settings
         };
         assert!(
-            Placement::new(&world, &settings, point).is_none(),
+            Placement::new(&world, &settings, flat(point)).is_none(),
             "Plants have no primitive hologram"
+        );
+        // a captured shape: its own shape and size, upright
+        let torus = shapes::shapes()[10].raw();
+        let captured = BuildSettings {
+            create_shape: shapes::shapes().len() + 2,
+            captured_shapes: vec![shapes::CapturedShape {
+                shape: torus,
+                scale: [0.5, 1.5, 2.5],
+            }],
+            new_prim_size: [1.0; 3],
+            ..settings.clone()
+        };
+        let placement = Placement::new(&world, &captured, flat(point)).expect("valid demo surface");
+        assert_eq!(placement.shape, torus);
+        assert_eq!(placement.rotation, Quat::IDENTITY);
+        assert_eq!(placement.scale, Vec3::new(0.5, 1.5, 2.5));
+        assert!((placement.position.z - (point.z + 1.25)).abs() < 1e-4);
+        assert_ne!(shape_key(&torus), shape_key(&shapes::shapes()[0].raw()));
+        let gone = BuildSettings {
+            create_shape: shapes::shapes().len() + 3,
+            ..captured
+        };
+        assert!(
+            Placement::new(&world, &gone, flat(point)).is_none(),
+            "a captured shape no longer there"
         );
     }
 }
