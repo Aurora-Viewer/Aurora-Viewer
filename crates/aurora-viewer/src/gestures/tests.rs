@@ -425,7 +425,7 @@ fn letter_shortcuts_are_upper_case_in_the_menu_and_on_a_key_press() {
         assert_eq!(pressed, Some(letter.to_ascii_uppercase()));
         assert!(choices.contains(&letter.to_ascii_uppercase()), "{}", char::from(letter));
     }
-    for symbol in [b' ', b'0', b'9', b'`', b'{', b'|', b'}', b'~'] {
+    for symbol in *b" 09`{|}~" {
         assert!(choices.contains(&symbol), "{}", char::from(symbol));
     }
 
