@@ -1078,7 +1078,8 @@ impl WorldMapUi {
             // asked by id before the field is drawn, so that it has the
             // keyboard in the very frame it takes it; not in the window's
             // sizing pass (its first frame), whose widgets cannot keep it
-            if self.focus_search && !ui.is_sizing_pass() {
+            let focus_now = self.focus_search && !ui.is_sizing_pass();
+            if focus_now {
                 self.focus_search = false;
                 ui.memory_mut(|m| m.request_focus(side_search_id()));
             }
@@ -1088,6 +1089,13 @@ impl WorldMapUi {
                     .hint_text(aurora_i18n::tr!("ui-worldmap-regions-by-name"))
                     .desired_width(width)
             });
+            // Firestorm's panel is tall enough to show its location field
+            // under the landmarks; ours scrolls above the Position footer,
+            // and in a short window the field that takes the keyboard sat
+            // below the fold, unseen (#5823): bring it into view with it.
+            if focus_now {
+                r.scroll_to_me(Some(egui::Align::Center));
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }

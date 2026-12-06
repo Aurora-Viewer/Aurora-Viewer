@@ -151,7 +151,18 @@ fn layout(target: &Target, entries: &[Entry]) -> Vec<Entry> {
             vec![profile, groups, remove, sit, scripts, blank(), appearance, textures]
         }
         Target::Attachment { .. } => {
-            let profile = take_icon(&mut rest, "info-circle-filled");
+            // menu_pie_attachment_self.xml: "Profile..." opens our own
+            // profile (ShowAgentProfile agent), not the attachment's; the
+            // Object profile goes with Aurora's other extras into More.
+            let community = take_icon(&mut rest, "users-group");
+            let mut community = match community.kind {
+                Kind::Submenu(e) => e,
+                _ => Vec::new(),
+            };
+            let profile = take_action(&mut community, |a| matches!(a, CtxAction::Profile(_)));
+            if !community.is_empty() {
+                rest.push(submenu("users-group", aurora_i18n::tr!("ui-context-community"), community));
+            }
             let drop = take_action(&mut rest, |a| matches!(a, CtxAction::Drop(_)));
             let sit = seated(&mut rest);
             let detach = take_action(&mut rest, |a| matches!(a, CtxAction::Detach(_)));
@@ -867,6 +878,24 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// menu_pie_attachment_self.xml: our own profile on the right, Drop
+    /// above it; the attachment's Object profile stays in More.
+    #[test]
+    fn own_attachment_pie_opens_our_profile_on_the_right() {
+        let me = uuid::Uuid::from_u128(7);
+        let facts = Facts { me, ..Default::default() };
+        let target = Target::Attachment {
+            key: crate::world::objects::ObjKey { region: 1, local_id: 2 },
+        };
+        let radial = layout(&target, &super::super::entries::world_menu(&target, &facts, Vec3::ZERO));
+        assert!(matches!(&radial[0].kind, Kind::Action(CtxAction::Profile(id)) if *id == me));
+        assert!(matches!(&radial[1].kind, Kind::Action(CtxAction::Drop(_))));
+        let mut more = Vec::new();
+        actions(std::slice::from_ref(&radial[2]), &mut more);
+        assert!(more.iter().any(|a| a.starts_with("ObjectProfile(")), "{more:?}");
+        assert!(more.iter().any(|a| a.starts_with("OpenPeople(2)")), "{more:?}");
     }
 
     #[test]
