@@ -1058,19 +1058,23 @@ fn configure_requests(trusted_only: bool, https_only: bool, builder: reqwest::Cl
 
 /// Save a direct video without using the browser's cookies or keeping the file in memory.
 pub async fn save_video(url: &str, path: &std::path::Path) -> anyhow::Result<()> {
-    use std::io::Write;
-    const LIMIT: u64 = 512 * 1024 * 1024;
     let clip = Clip::of(url)
         .or_else(|| Clip::configured_file(url))
         .ok_or_else(|| anyhow::anyhow!("unrecognized video link"))?;
     let direct = clip.download_url().ok_or_else(|| anyhow::anyhow!("not a direct video file"))?;
     let client = aurora_proxy::http_client(|builder| configure_requests(true, true, builder))?;
-    let mut response = client
+    let response = client
         .get(direct)
         .timeout(Duration::from_secs(600))
         .send()
         .await?
         .error_for_status()?;
+    save_video_response(response, path).await
+}
+
+async fn save_video_response(mut response: reqwest::Response, path: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write;
+    const LIMIT: u64 = 512 * 1024 * 1024;
     let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
     anyhow::ensure!(
         response.status() == reqwest::StatusCode::OK
@@ -1078,24 +1082,80 @@ pub async fn save_video(url: &str, path: &std::path::Path) -> anyhow::Result<()>
             && response.content_length().is_none_or(|size| (1..=LIMIT).contains(&size)),
         "unsupported or oversized video response"
     );
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    let result = async {
-        let mut written = 0_u64;
-        while let Some(chunk) = response.chunk().await? {
-            written += chunk.len() as u64;
-            anyhow::ensure!(written <= LIMIT, "video exceeds the download limit");
-            file.write_all(&chunk)?;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let mut written = 0_u64;
+    while let Some(chunk) = response.chunk().await? {
+        written += chunk.len() as u64;
+        anyhow::ensure!(written <= LIMIT, "video exceeds the download limit");
+        file.write_all(&chunk)?;
+    }
+    anyhow::ensure!(written > 0, "empty video response");
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
+}
+
+#[test]
+fn saving_video_publishes_only_complete_files_and_never_overwrites() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(check_video_download_publication());
+}
+
+#[cfg(test)]
+async fn check_video_download_publication() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    for (body, expected, compete) in [
+        ("video", Some("video"), false),
+        ("vid", None, false),
+        ("video", Some("other"), true),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("video.mp4");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (finish, held) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = tokio::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            held.await.unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+        });
+        let response = reqwest::Client::new().get(format!("http://{address}")).send().await.unwrap();
+        let destination = path.clone();
+        let save = tokio::spawn(async move { save_video_response(response, &destination).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while directory.path().read_dir().unwrap().next().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the download should start before the body is complete");
+        assert!(!path.exists(), "a partial download must not occupy the final filename");
+        if compete {
+            std::fs::write(&path, "other").unwrap();
         }
-        anyhow::ensure!(written > 0, "empty video response");
-        file.sync_all()?;
-        Ok(())
+        finish.send(()).unwrap();
+        server.await.unwrap();
+        assert_eq!(save.await.unwrap().is_ok(), expected == Some("video"));
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), expected);
+        assert_eq!(directory.path().read_dir().unwrap().count(), usize::from(expected.is_some()));
     }
-    .await;
-    drop(file);
-    if result.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    result
 }
 
 /// The `PublicOnly` resolver, when the names are resolved here: behind a

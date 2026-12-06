@@ -543,6 +543,7 @@ The other components (ported code, native libraries, assets) are in
 | tar 0.4.46 | MIT OR Apache-2.0 |
 | tempfile 3.27.0 | MIT OR Apache-2.0 |
 | tendril 0.5.1 | MIT OR Apache-2.0 |
+| termcolor 1.4.1 | Unlicense OR MIT |
 | thiserror 1.0.69 | MIT OR Apache-2.0 |
 | thiserror 2.0.21 | MIT OR Apache-2.0 |
 | thiserror-impl 1.0.69 | MIT OR Apache-2.0 |
@@ -634,6 +635,7 @@ The other components (ported code, native libraries, assets) are in
 | wgpu-types 30.0.2 | MIT OR Apache-2.0 |
 | wide 1.7.1 | Zlib OR Apache-2.0 OR MIT |
 | winapi 0.3.9 | MIT OR Apache-2.0 |
+| winapi-util 0.1.11 | Unlicense OR MIT |
 | windows 0.62.2 | MIT OR Apache-2.0 |
 | windows-collections 0.3.2 | MIT OR Apache-2.0 |
 | windows-core 0.62.2 | MIT OR Apache-2.0 |
@@ -16656,7 +16658,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, byteorder 1.5.0, jiff-core 0.1.1, jiff 0.2.38, memchr 2.8.3
+Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, byteorder 1.5.0, jiff-core 0.1.1, jiff 0.2.38, memchr 2.8.3, termcolor 1.4.1
 
 ````text
 The MIT License (MIT)
@@ -16886,6 +16888,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+````
+
+### MIT License
+
+Used by: winapi-util 0.1.11
+
+````text
+The MIT License (MIT)
+
+Copyright (c) 2017 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ````
 
@@ -17543,7 +17574,7 @@ Mozilla Public License Version 2.0
     means any form of the work other than Source Code Form.
 
 1.7. "Larger Work"
-    means a work that combines Covered Software with other material, in 
+    means a work that combines Covered Software with other material, in
     a separate file or files, that is not Covered Software.
 
 1.8. "License"
@@ -18304,7 +18335,7 @@ Mozilla Public License Version 2.0
     means any form of the work other than Source Code Form.
 
 1.7. "Larger Work"
-    means a work that combines Covered Software with other material, in 
+    means a work that combines Covered Software with other material, in
     a separate file or files, that is not Covered Software.
 
 1.8. "License"
@@ -18686,7 +18717,7 @@ Mozilla Public License Version 2.0
     means any form of the work other than Source Code Form.
 
 1.7. "Larger Work"
-    means a work that combines Covered Software with other material, in 
+    means a work that combines Covered Software with other material, in
     a separate file or files, that is not Covered Software.
 
 1.8. "License"
