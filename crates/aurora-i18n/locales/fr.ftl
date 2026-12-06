@@ -15623,6 +15623,13 @@ scene-menu-baked-textures = Textures compositées de l’avatar
 inventory-copy-name = Copier le nom
 inventory-copy-folder-uuid = Copier l’UUID du dossier
 inventory-new-outfit = Nouvelle tenue
+inventory-duplicate-outfit = Dupliquer la tenue
+inventory-duplicate-outfit-name = { $name } copie
+inventory-duplicate-outfit-confirm = Tous les objets de la tenue seront dupliqués : modifier ceux de la nouvelle tenue ne changera pas les originaux. La tenue d’origine reste telle quelle.
+inventory-duplicate-outfit-no-copy = { $count ->
+    [one] 1 objet non copiable ne peut pas être dupliqué : la nouvelle tenue y renvoie par un lien, il reste partagé.
+   *[other] { $count } objets non copiables ne peuvent pas être dupliqués : la nouvelle tenue y renvoie par des liens, ils restent partagés.
+}
 inventory-listing-refresh = Actualiser la fiche
 inventory-recover-folder = Déplacer vers les objets perdus et trouvés
 inventory-show-main = Afficher dans la vue principale

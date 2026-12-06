@@ -13210,6 +13210,13 @@ separate searches enabled and disabled; that preference controls only the text.
   does not answer that network request. Capture at frame 700. On a grid,
   log in without opening Appearance and replace an outfit from Inventory;
   after its contents arrive, the entry must activate in the same open menu.
+- `outfit-duplicate`: the "Duplicate outfit" confirmation of the Neurolab
+  outfit, whose "Spare attachment" is made no-copy: the dialog says the
+  items are copied and that this one stays linked. Capture at frame 700.
+  Confirming adds "Neurolab copy" to My Outfits, holding copies of the
+  other items and a link to the no-copy one. On a grid, duplicate an
+  outfit, edit an item of the copy (rename, or modify a worn attachment)
+  and check that the original outfit's item is unchanged.
 - `favorites`, `aurora-favorites`: the Favorites tab with three objects of
   the same type, added through the batch planner. `favorites-multi` and
   `aurora-favorites-multi` show their selected rows and Add to Favorites
