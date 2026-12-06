@@ -3555,7 +3555,6 @@ ui-environment-blue-density = Densidade azul
 ui-environment-haze-density = Densidade de neblina
 build-ui-features-density-in-100-kg-m-3 = { "Densidade em\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Desde o último logout
-ui-login-latest = Mais recente
 ui-land-covenant-last-modified = Última modificação: { $when }
 ui-login-last-location = Último local
 ui-login-favorites = Favoritos
@@ -4851,7 +4850,6 @@ inspect-creator-profile-tip = Perfil do criador original do objeto destacado
 inspect-totals-visible = Faces visíveis
 inspect-totals-complexity = Complexidade
 inspect-totals-textures = Texturas
-ui-login-installed = Instalada
 world-inventory-demo-instructions = Instruções
 build-ui-features-intensity = Intensidade
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensidade dos efeitos de iluminação, como céus brilhantes realistas e exposição dinâmica. O padrão é 1,0; 0 desativa; valores entre 0 e 1 combinam iluminação ambiente e HDR.
@@ -7742,7 +7740,6 @@ build-ui-features-glass = Vidro
 build-ui-object-locked = Bloqueado
 ui-options-commands-to-an-avatar = Para um avatar
 ui-options-commands-to-a-region = Para uma região
-ui-login-version = Versão
 ui-perf-compact-version = Versão compacta
 ui-login-development-version = Versão de desenvolvimento
 ui-minimap-green = Verde
@@ -9984,13 +9981,7 @@ update-title = Uma atualização está disponível
 update-downloading-title = Baixando a atualização
 update-ready-title = Pronto para atualizar
 update-intro = Uma nova versão do Aurora está esperando por você.
-update-current = VERSÃO ATUAL
-update-new = NOVA VERSÃO
 update-release-notes = Novidades
-update-demo-notes =
-    • Uma interface mais acolhedora, em inglês e francês.
-    • Melhorias de estabilidade e desempenho.
-    • Instalação verificada, com restauração da versão anterior se a inicialização falhar.
 update-downloading = Download em andamento…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = O download foi concluído.

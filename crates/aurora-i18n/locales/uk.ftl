@@ -3590,7 +3590,6 @@ ui-environment-blue-density = Щільність синього
 ui-environment-haze-density = Щільність серпанку
 build-ui-features-density-in-100-kg-m-3 = { "Щільність у\u000A100 кг/м^3" }
 ui-inventory-controls-since-last-logout = Від останнього виходу
-ui-login-latest = Останнє
 ui-land-covenant-last-modified = Востаннє змінено: { $when }
 ui-login-last-location = Останнє місце
 ui-login-favorites = Обране
@@ -4899,7 +4898,6 @@ inspect-creator-profile-tip = Профіль первісного автора �
 inspect-totals-visible = Видимі грані
 inspect-totals-complexity = Складність
 inspect-totals-textures = Текстури
-ui-login-installed = Встановлено
 world-inventory-demo-instructions = Інструкції
 build-ui-features-intensity = Інтенсивність
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Інтенсивність ефектів освітлення, як-от реалістичного яскравого неба та динамічної експозиції. За замовчуванням 1,0; 0 вимикає її; значення між 0 і 1 змішують навколишнє та HDR-освітлення.
@@ -7810,7 +7808,6 @@ build-ui-features-glass = Скло
 build-ui-object-locked = Заблоковано
 ui-options-commands-to-an-avatar = До аватара
 ui-options-commands-to-a-region = До регіону
-ui-login-version = Версія
 ui-perf-compact-version = Компактна версія
 ui-login-development-version = Версія для розробки
 ui-minimap-green = Зелений
@@ -10068,13 +10065,7 @@ update-title = Доступне оновлення
 update-downloading-title = Завантаження оновлення
 update-ready-title = Усе готово до оновлення
 update-intro = На вас чекає нова версія Aurora.
-update-current = ПОТОЧНА ВЕРСІЯ
-update-new = НОВА ВЕРСІЯ
 update-release-notes = Що нового
-update-demo-notes =
-    • Привітніший інтерфейс англійською та французькою.
-    • Поліпшення стабільності й продуктивності.
-    • Перевірене встановлення з відкатом, якщо запуск не вдасться.
 update-downloading = Триває завантаження…
 update-transfer = { $downloaded } / { $total } МБ
 update-ready = Завантаження завершено.
