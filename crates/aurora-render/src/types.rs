@@ -317,9 +317,15 @@ pub const SKELETON_ANCHOR: u32 = 208;
 /// First matrix of the weights of a skeleton's live morphs, after its 48
 /// anchors: column `k` is `palettes[base + LIVE_MORPH_WEIGHTS + k / 16][k / 4 % 4][k % 4]`.
 pub const LIVE_MORPH_WEIGHTS: u32 = 256;
-/// The palette entry after a skeleton's live morph weights (four matrices)
-/// holding how much snow is on the avatar (Aurora Weather).
+/// The first palette entry after a skeleton's live morph weights (four
+/// matrices): the block holding the snow on the avatar (Aurora Weather;
+/// the viewer's `scene/avatar_snow.rs` says what each part holds).
 pub const AVATAR_SNOW: u32 = 260;
+/// Matrices of that block: a header, the regions' leading joints, the
+/// region of each palette entry, then six amounts per region.
+pub const AVATAR_SNOW_ENTRIES: u32 = 16;
+/// Regions of an avatar's snow, the first (0) taking none.
+pub const AVATAR_SNOW_REGIONS: u32 = 26;
 /// What the snow entry holds in its last element (w of its last column)
 /// when the viewer wrote it: anything else there (the identity a palette
 /// starts with, a joint's matrix, nothing written yet) is no snow. Read
@@ -327,7 +333,7 @@ pub const AVATAR_SNOW: u32 = 260;
 /// whose entry had not reached the GPU, whatever the weather.
 pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
-pub const PALETTE_STRIDE: u32 = 261;
+pub const PALETTE_STRIDE: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
 
 /// Per-face GPU record (must match `DrawRecord` in common.wgsl).
 #[repr(C)]
@@ -3585,6 +3591,10 @@ mod tests {
         // skeleton's
         assert!(wgsl.contains(&format!("const SKELETON_ANCHOR: u32 = {SKELETON_ANCHOR}u;")));
         assert!(wgsl.contains(&format!("const LIVE_MORPH_WEIGHTS: u32 = {LIVE_MORPH_WEIGHTS}u;")));
+        // the snow block's place and size, as the shaders read it
+        assert!(wgsl.contains(&format!("const AVATAR_SNOW: u32 = {AVATAR_SNOW}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
+        assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
         let mut skinned = DrawRecord {
             flags: [flags::SKINNED, 208, 7, 0],
             ..Default::default()

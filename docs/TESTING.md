@@ -5113,6 +5113,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_AFTER=<s>` | `AURORA_SNOW` starts this many seconds after the weather is first drawn, `AURORA_RAIN` falling until then |
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
+| `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
@@ -5225,6 +5226,15 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_SNOW_DEEP`, `AURORA_SNOW_DEEP_REACH` (metres) and `AURORA_WEATHER_QUALITY` set deep snow, its reach and the
   quality the same way, to measure each with `AURORA_PROFILE`. The wind,
   the puddles and the thunder come from the settings.
+  `AURORA_AVATAR_SNOW_RATE=<x>` (with `AURORA_SNOW`) runs the snow on
+  avatars x times as fast: with `20` an avatar standing in the open is
+  white on its head, shoulders and the tops of its feet within a few
+  seconds (about a minute at its own pace), never on its face (a Bento
+  head's `mFace…` joints: warm skin melts it). Each body part remembers
+  its own snow: a pose that turns the back up for a moment (bending over,
+  sitting) leaves it clean, lying down lets the front or back gather from
+  nothing, and standing up again lets what faced the sky slide off over
+  some seconds instead of vanishing at once.
   `AURORA_DEMO_SNOW_ROOF=1` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`)
   sets four canopies 3 m above the plaza, north of the arrival, and looks
   at them from the side: a plain one (snow on it, bare ground under it),

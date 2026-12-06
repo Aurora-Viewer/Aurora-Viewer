@@ -1327,14 +1327,18 @@ impl Skeleton {
     /// skinned skeleton's joints and live morphs (its anchors, the
     /// attachment points', place none of its vertices); none for a worn
     /// rigid object, whose models are read with its faces. A skeleton
-    /// placed in the world reads them all.
+    /// placed in the world reads them all but the snow on it (Aurora
+    /// Weather's block, `AVATAR_SNOW` on: it moves no vertex, and its
+    /// header turns with the avatar, which rebuilt a snowy avatar's shadow
+    /// at every frame it turned).
     fn posing(&self, len: usize) -> [std::ops::Range<usize>; 2] {
         let anchor = crate::types::SKELETON_ANCHOR as usize;
         let morphs = crate::types::LIVE_MORPH_WEIGHTS as usize;
+        let end = len.min(crate::types::AVATAR_SNOW as usize);
         match (self.first & flags::ANCHORED != 0, self.first & flags::SKINNED != 0) {
-            (true, true) => [0..anchor.min(len), morphs.min(len)..len],
+            (true, true) => [0..anchor.min(end), morphs.min(end)..end],
             (true, false) => [0..0, 0..0],
-            _ => [0..len, len..len],
+            _ => [0..end, end..end],
         }
     }
 
@@ -1850,7 +1854,7 @@ struct Unit {
 /// built, and counted as waiting, and the next nearest takes its place.
 /// `written` is the palettes' entries written since the last frame, in
 /// order and apart ([`merge`]): only those are read, the other joints are
-/// as they were last measured (a skeleton's are 261 matrices, a crowd's
+/// as they were last measured (a skeleton's are 276 matrices, a crowd's
 /// megabytes, and each skeleton's anchor is written every frame).
 fn choose_rebuilds(
     palettes: &[[[f32; 4]; 4]],

@@ -564,13 +564,15 @@ const FLAG_LIP_SYNC: u32 = 8192u;
 const SKELETON_ANCHOR: u32 = 208u;
 // the weights of a skeleton's live morphs, after its anchors (object.wgsl)
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
-// the snow on an avatar (x of its first column), and the entries per
-// skeleton (types.rs AVATAR_SNOW, PALETTE_STRIDE)
+// the block of the snow on an avatar (object.wgsl avatar_snow), its
+// regions, and the entries per skeleton (types.rs AVATAR_SNOW,
+// AVATAR_SNOW_REGIONS, PALETTE_STRIDE)
 const AVATAR_SNOW: u32 = 260u;
-// written by the viewer with this as its last element (types.rs
-// AVATAR_SNOW_MARK): anything else in the entry is no snow
+const AVATAR_SNOW_REGIONS: u32 = 26u;
+// its header written by the viewer with this as its last element (types.rs
+// AVATAR_SNOW_MARK): anything else there is no snow
 const AVATAR_SNOW_MARK: f32 = -2.0;
-const PALETTE_STRIDE: u32 = 261u;
+const PALETTE_STRIDE: u32 = 276u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)
