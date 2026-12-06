@@ -1430,9 +1430,14 @@ complete. Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 
-Behaviour follows the Legacy Viewer: its sources are expected next to the repository
-(`../phoenix-firestorm`, cloned from
-[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm)).
+Aurora follows three reference viewers, whose sources are expected next to the
+repository (AGENTS.md, section 2): the network protocol and the rendering follow
+the latest release of the Second Life viewer (`../secondlife-viewer`, from
+[secondlife/viewer](https://github.com/secondlife/viewer)); the features follow
+the better of Firestorm (`../phoenix-firestorm`, from
+[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm))
+and the newest release of Alchemy (`../alchemy-viewer`, from
+[AlchemyViewer/Alchemy](https://github.com/AlchemyViewer/Alchemy)).
 
 Questions and ideas are welcome on [Discord](https://discord.gg/TK4nbMGmKt).
 

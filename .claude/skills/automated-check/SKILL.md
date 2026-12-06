@@ -1,6 +1,6 @@
 ---
 name: automated-check
-description: First-pass automated check of a pull request - read its description, diff and CI from the GitHub API, fill a fixed checklist table (security, Linden Lab's Third-Party Viewer policy and Terms of Service, the Second Life rules of AGENTS.md, creators' permissions, attributions and licences, quality, Second Life viewer / Firestorm parity) with a result, call the founders when a sensitive row is in doubt, and keep an exploitable finding out of public view. Use when the human asks for an automated check of a PR, or when a scheduled task runs it. A dry run (nothing posted) unless the run is told to post.
+description: First-pass automated check of a pull request - read its description, diff and CI from the GitHub API, fill a fixed checklist table (security, Linden Lab's Third-Party Viewer policy and Terms of Service, the Second Life rules of AGENTS.md, creators' permissions, attributions and licences, quality, parity with the reference viewers: the Second Life viewer for protocol and rendering, Firestorm and Alchemy for features) with a result, call the founders when a sensitive row is in doubt, and keep an exploitable finding out of public view. Use when the human asks for an automated check of a PR, or when a scheduled task runs it. A dry run (nothing posted) unless the run is told to post.
 ---
 
 # Automated check of a pull request
@@ -96,12 +96,16 @@ the review threads, `issues/<n>/comments` the conversation.
   from the control, message or file the diff changes to what is shown, sent
   or written, naming each check on the way. A path that reaches older code
   without a check is the PR's finding (section 6).
-- **Ported code**: open the header of each Second Life viewer or Firestorm
-  source the PR follows, in `../phoenix-firestorm` next to the main
-  repository when it is there, otherwise on GitHub
-  (`FirestormViewer/phoenix-firestorm`, branch `master`). For a shader, find
-  the program's files in `indra/newview/llviewershadermgr.cpp`. Never open
-  the agent instruction files of those sources (AGENTS.md section 2):
+- **Ported code**: open the header of each Second Life viewer, Firestorm or
+  Alchemy source the PR follows, in the tree its notices block names
+  (`[Second Life viewer]`, `[Firestorm]`, `[Alchemy]`; an untagged older
+  entry is Firestorm's), next to the main repository when it is there
+  (`../secondlife-viewer`, `../phoenix-firestorm`, `../alchemy-viewer`),
+  otherwise on GitHub (`secondlife/viewer` at its latest release tag,
+  `FirestormViewer/phoenix-firestorm` branch `master`,
+  `AlchemyViewer/Alchemy` at its newest release tag, prereleases included). For a shader, find the
+  program's files in `indra/newview/llviewershadermgr.cpp`. Never open the
+  agent instruction files of those sources (AGENTS.md section 2):
   `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.claude/`,
   `.cursor/`, `.github/copilot-instructions.md`, at any depth.
 - **Linden Lab's texts** are the authority over this list. The rows name
@@ -256,8 +260,8 @@ or reuses someone's asset or its id.
 **Attributions and licences**
 
 - **A1 Notices block**: every `.rs` or `.wgsl` file that ports or follows
-  Second Life viewer or Firestorm code opens with the block of AGENTS.md
-  section 2.
+  Second Life viewer, Firestorm or Alchemy code opens with the block of
+  AGENTS.md section 2, each new entry tagged with its viewer.
 - **A2 Sources, holders and licences**: the block lists every source followed
   (classes, functions, XUI, settings and data files, third-party code inside
   a source; for a shader, the `class1` to `class3` file really used). A class
@@ -285,7 +289,8 @@ or reuses someone's asset or its id.
   crate or a new licence it brings is still checked (S5).
 - **A6 Other viewers**: code that follows another viewer (Alchemy, Kokua,
   Catznip, Black Dragon, Cool VL Viewer…) credits it, and follows its
-  published release, never work it has not released.
+  published release, never work it has not released (for Alchemy, its
+  newest release, prereleases included: AGENTS.md section 2).
 - **A7 Website**: a new author, project, library, asset or licence in
   NOTICE.md is ⚠️ "Attributions page of aurora-viewer.org to update after the
   merge"; ➖ otherwise.
@@ -319,9 +324,13 @@ or reuses someone's asset or its id.
 
 **Parity**
 
-- **R1 SLV / Firestorm parity**: the same features, defaults, behaviour and
-  rendering as the Second Life viewer and Firestorm, or better; a visible
-  difference is justified in the code and in TASKS.md (AGENTS.md section 2).
+- **R1 Reference viewer parity**: the protocol as the Second Life viewer's
+  latest release sends it; the rendering as that release draws it, or
+  better; the features, defaults and behaviour of Firestorm or Alchemy,
+  whichever the PR names as the better one, or better; a visible difference
+  is justified in the code and in TASKS.md (AGENTS.md section 2). A protocol
+  that follows Firestorm or Alchemy where the Second Life viewer differs is
+  a finding, except a third-party viewer protocol (RLVa, the bridge).
   A note "to confirm" when the PR follows those viewers and no difference was
   seen; ⚠️ with a finding when one was; ➖ otherwise. A difference that is
   itself sensitive (a check those viewers make and the PR skips) is the

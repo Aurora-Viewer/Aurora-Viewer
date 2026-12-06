@@ -2,7 +2,19 @@
 # out of date, and how to fix it (dot-sourced by aurora-tools.ps1).
 
 $RepoUrl = 'https://github.com/Aurora-Viewer/Aurora-Viewer'
-$FirestormUrl = 'https://github.com/FirestormViewer/phoenix-firestorm'
+
+# The reference viewers' sources, read-only copies in the project folder
+# (AGENTS.md section 2). Ref 'release': the tag of the repository's latest
+# GitHub release that is not a prerelease (for the Second Life viewer, the
+# default release viewer, whose protocol the grid expects); 'newest': the tag
+# of its newest published release, prereleases included (Alchemy publishes
+# only project prereleases: what it released, never its unreleased work);
+# 'head': the latest commit of the default branch.
+$ReferenceSources = @(
+    @{ Id = 'slviewer'; Name = 'Second Life viewer sources'; Folder = 'secondlife-viewer'; Repo = 'secondlife/viewer'; Ref = 'release' }
+    @{ Id = 'firestorm'; Name = 'Firestorm sources'; Folder = 'phoenix-firestorm'; Repo = 'FirestormViewer/phoenix-firestorm'; Ref = 'head' }
+    @{ Id = 'alchemy'; Name = 'Alchemy sources'; Folder = 'alchemy-viewer'; Repo = 'AlchemyViewer/Alchemy'; Ref = 'newest' }
+)
 
 # The command-line tools the agents search with (AGENTS.md section 5,
 # "Tools"): winget package, program that must answer, name shown. Optional:
@@ -18,7 +30,6 @@ function Get-Paths([string]$Root) {
     [pscustomobject]@{
         Root = $Root
         Repo = Join-Path $Root 'aurora-viewer'
-        Firestorm = Join-Path $Root 'phoenix-firestorm'
         Work = Join-Path $Root 'work'
         Release = Join-Path $Root 'RELEASE'
     }
@@ -35,6 +46,67 @@ function New-Check([string]$Id, [string]$Item, [string]$Found, [string]$State, [
 function Get-CommonScript($P) {
     foreach ($c in (Join-Path (Split-Path $PSScriptRoot -Parent) 'common.ps1'), (Join-Path $P.Repo 'scripts\common.ps1')) {
         if (Test-Path $c) { return $c }
+    }
+}
+
+# Folder of a reference viewer's sources, in the project folder.
+function Get-ReferencePath($P, $Src) { Join-Path $P.Root $Src.Folder }
+
+# What a reference source follows: 'HEAD', or the tag of a release, asked
+# once per run (the state table and the repair both need it); $null when
+# GitHub does not answer. The release list is newest first, drafts left out.
+$script:ReferenceTargets = @{}
+function Get-ReferenceTarget($Src) {
+    if ($Src.Ref -eq 'head') { return 'HEAD' }
+    if (-not $script:ReferenceTargets.ContainsKey($Src.Repo)) {
+        $tag = $null
+        $api = "https://api.github.com/repos/$($Src.Repo)/releases"
+        try {
+            if ($Src.Ref -eq 'release') { $tag = (Invoke-RestMethod "$api/latest" -TimeoutSec 20).tag_name }
+            else { $tag = @(Invoke-RestMethod "$api`?per_page=1" -TimeoutSec 20)[0].tag_name }
+        } catch { }
+        $script:ReferenceTargets[$Src.Repo] = $tag
+    }
+    $script:ReferenceTargets[$Src.Repo]
+}
+
+# Commit the remote has for HEAD or for a tag; an annotated tag is listed
+# twice, its peeled line (^{}, the commit) last.
+function Get-ReferenceRemoteCommit([string]$Dir, [string]$Target) {
+    $ref = if ($Target -eq 'HEAD') { 'HEAD' } else { "refs/tags/$Target" }
+    $lines = @(git -C $Dir ls-remote origin $ref "$ref^{}" 2>$null)
+    if ($lines.Count) { ($lines[-1] -split '\s+')[0] }
+}
+
+# Release tag a copy is at, for the state table.
+function Get-ReferenceTag([string]$Dir) {
+    $tag = git -C $Dir describe --tags --exact-match 2>$null
+    if ($LASTEXITCODE -eq 0 -and $tag) { $tag.Trim() } else { 'not at a release' }
+}
+
+# Clones or updates one reference copy. Read-only and never edited: it is
+# reset to its target as is.
+function Update-ReferenceSource($P, $Src) {
+    $dir = Get-ReferencePath $P $Src
+    $cloned = Test-Path (Join-Path $dir '.git')
+    $target = Get-ReferenceTarget $Src
+    if (-not $target) {
+        if ($cloned) { Write-Color '  Latest release unknown (GitHub did not answer): left as is.' warn; return }
+        throw "finding the latest release of $($Src.Repo)."
+    }
+    $at = if ($target -ne 'HEAD') { " ($target)" } else { '' }
+    if ($cloned) {
+        if ($target -eq 'HEAD') { git -C $dir fetch --depth 1 --quiet origin HEAD }
+        else { git -C $dir fetch --depth 1 --quiet origin tag $target }
+        if ($LASTEXITCODE -eq 0) { git -C $dir reset --hard --quiet FETCH_HEAD }
+        if ($LASTEXITCODE -ne 0) { Write-Color '  Not updated: left as is.' warn }
+        else { Write-Color "  $($dir): up to date$at." success }
+    } else {
+        # one commit only; long paths: some files of these trees go past 260 characters
+        $clone = @('clone', '--depth', '1', '-c', 'core.longpaths=true', '-c', 'advice.detachedHead=false')
+        if ($target -ne 'HEAD') { $clone += @('--branch', $target) }
+        git @clone "https://github.com/$($Src.Repo)" $dir
+        if ($LASTEXITCODE -ne 0) { throw "cloning the $($Src.Name)." }
     }
 }
 
@@ -194,17 +266,23 @@ function Get-Checks($P, [switch]$Offline) {
         }
     }
 
-    if (-not (Test-Path (Join-Path $P.Firestorm '.git'))) {
-        & $add (New-Check firestorm 'Firestorm sources' $null todo 'cloned (latest commit only)')
-    } else {
+    foreach ($src in $ReferenceSources) {
+        $dir = Get-ReferencePath $P $src
+        $what = if ($src.Ref -ne 'head') { 'latest release only' } else { 'latest commit only' }
+        if (-not (Test-Path (Join-Path $dir '.git'))) {
+            & $add (New-Check $src.Id $src.Name $null todo "cloned ($what)")
+            continue
+        }
         $stale = $false
         if (-not $Offline) {
-            $remote = (git -C $P.Firestorm ls-remote origin HEAD 2>$null) -split '\s+' | Select-Object -First 1
-            $stale = $remote -and $remote -ne (git -C $P.Firestorm rev-parse HEAD).Trim()
+            $target = Get-ReferenceTarget $src
+            $remote = if ($target) { Get-ReferenceRemoteCommit $dir $target }
+            $stale = $remote -and $remote -ne (git -C $dir rev-parse HEAD).Trim()
         }
-        $date = (git -C $P.Firestorm log -1 --format=%cs 2>$null)
-        if ($stale) { & $add (New-Check firestorm 'Firestorm sources' "from $date, behind" stale 'updated') }
-        else { & $add (New-Check firestorm 'Firestorm sources' "from $date" ok 'nothing to do') }
+        $date = (git -C $dir log -1 --format=%cs 2>$null)
+        $found = if ($src.Ref -ne 'head') { "$(Get-ReferenceTag $dir), from $date" } else { "from $date" }
+        if ($stale) { & $add (New-Check $src.Id $src.Name "$found, behind" stale 'updated') }
+        else { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do') }
     }
 
     $work = Test-Path $P.Work
@@ -336,17 +414,9 @@ function Invoke-Repair($P) {
     }
     New-Item -ItemType Directory -Force -Path $P.Work | Out-Null
 
-    Write-Title 'Firestorm sources (reference for the agents)'
-    if (Test-Path (Join-Path $P.Firestorm '.git')) {
-        # a read-only reference copy, never edited: take the latest commit as is
-        git -C $P.Firestorm fetch --depth 1 --quiet origin HEAD
-        if ($LASTEXITCODE -eq 0) { git -C $P.Firestorm reset --hard --quiet FETCH_HEAD }
-        if ($LASTEXITCODE -ne 0) { Write-Color '  Not updated: left as is.' warn }
-        else { Write-Color "  $($P.Firestorm): up to date." success }
-    } else {
-        # latest commit only; long paths: some Firestorm files go past 260 characters
-        git clone --depth 1 -c core.longpaths=true $FirestormUrl $P.Firestorm
-        if ($LASTEXITCODE -ne 0) { throw 'cloning the Firestorm sources.' }
+    foreach ($src in $ReferenceSources) {
+        Write-Title "$($src.Name) (reference for the agents)"
+        Update-ReferenceSource $P $src
     }
 
     Write-Title 'Rust toolchain and crates'

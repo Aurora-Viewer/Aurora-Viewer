@@ -387,8 +387,11 @@ see the news item in the viewer **before** merging, launch it with
      machine), the Visual Studio C++ tools that Rust needs to build (several
      GB), and Rust (rustup, for your account, as Rust wants on Windows);
      Windows permission prompts may open;
-   - they clone the Legacy Viewer sources into `phoenix-firestorm\`, next to the
-     repository;
+   - they clone the reference viewers' sources next to the repository
+     ([AGENTS.md](AGENTS.md), section 2): `secondlife-viewer\` (the Second Life
+     viewer at its latest release: protocol and rendering), `phoenix-firestorm\`
+     and `alchemy-viewer\` (Firestorm's latest commit and Alchemy's newest
+     release: features);
    - they download the Rust toolchain and all the crates;
    - they install sccache with winget (for your account), the compiler cache
      shared by the repository and the agents' tasks (see
@@ -410,7 +413,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$f = Join-Path $env:TEMP
 ```
 
 From here on, **the project folder** is the one of the installation: it
-contains `aurora-viewer\`, `phoenix-firestorm\`, `work\` (the agents' tasks)
+contains `aurora-viewer\`, `secondlife-viewer\`, `phoenix-firestorm\`,
+`alchemy-viewer\`, `work\` (the agents' tasks)
 and, later, `RELEASE\`.
 
 ## The Aurora tools: `aurora-tools.cmd`
@@ -655,7 +659,7 @@ for the format of the packages and their policy.
 | Viewer code | `crates/` (see [ARCHITECTURE.md](ARCHITECTURE.md)) |
 | Task tracking | [TASKS.md](TASKS.md) (open work and what was finished since the last release); older finished tasks in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
-| Legacy Viewer sources (reference) | `phoenix-firestorm\`, in the project folder |
+| Reference viewers' sources (Second Life viewer, Firestorm, Alchemy) | `secondlife-viewer\`, `phoenix-firestorm\`, `alchemy-viewer\`, in the project folder |
 | Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |
 | Conversation history (text files, per account and per grid; Preferences › Chat to open it, turn it off or erase it) | `%APPDATA%\Aurora\AuroraViewer\config\accounts\<account uuid>\chat_logs\<grid>\` |
 | Cache (textures, mesh…) — can be deleted safely | `%LOCALAPPDATA%\Aurora\AuroraViewer\cache\` |
