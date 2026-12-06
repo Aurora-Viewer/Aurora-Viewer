@@ -140,7 +140,7 @@ struct Params {
 const HISTORY: f32 = 12.0;
 const HISTORY_MOVING: f32 = 4.0;
 // The least cosine between a pixel's normal and its history's
-// (`history_pixel`): a curve's turn over a frame of motion stays above it,
+// (`history_taps`): a curve's turn over a frame of motion stays above it,
 // the other wall of a corner does not.
 const HISTORY_FACING: f32 = 0.7;
 const MAX_LIGHTS: u32 = 64u;
@@ -593,23 +593,94 @@ fn unpack_normal(e: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
-// Last frame's pixel of the same surface, or -1: as far from last frame's
-// eye as this point was, and turned the same way as `n`. On distance
-// alone, the pixel by a room's corner took the other wall's history, which
-// is as far: its light slid along the corner as the view moved (2026-11-22,
-// grid report), and the anti-aliasing's history spread it further.
-fn history_pixel(pixel: vec2<i32>, world: vec3<f32>, dist: f32, n: vec3<f32>) -> vec3<i32> {
+// Last frame's pixels of the same surface about where `pixel`'s stood
+// (rt_history.wgsl `back_of`), and what each counts for in its history.
+struct Taps {
+    // the first of the four pixels about that place: the others are one
+    // to its right, one below it, and both
+    at: vec2<i32>,
+    // what each counts for, 1 in all; 0 for all where the surface has no
+    // history
+    weight: vec4<f32>,
+    // the surface moved on its own
+    moving: bool,
+    // the share's second moment there (`prev_guide.w`)
+    moment: f32,
+};
+
+// The four pixels about the place the surface had on last frame's screen,
+// by their nearness to it (bilinear), of those that were the same surface:
+// as far from last frame's eye as this point was, and turned the same way
+// as `n`. On distance alone, the pixel by a room's corner took the other
+// wall's history, which is as far: its light slid along the corner as the
+// view moved (2026-11-22, grid report), and the anti-aliasing's history
+// spread it further.
+//
+// The history was read at the nearest pixel alone. A view that turns moves
+// a surface by a part of a pixel each frame, which the nearest pixel drops:
+// the same part at each frame of a steady turn, so the history fell behind
+// by that much a frame, up to the two or three pixels at which this frame's
+// rays take it back (`SUN_RANGE`), and by another amount a few pixels
+// further on, where the part rounds the other way. The edge of a shadow
+// waved and stood in steps for as long as the view moved, and was straight
+// again once it stopped (2026-12-02, grid report: the shadows of a pillar
+// and of spheres over a floor, panning in mouselook; the shadow maps do not
+// do it). Between the four pixels the history stays on its surface, to a
+// little softening while the view moves. While it is still the place is the
+// pixel's own centre (rt_shadows.rs `history_projection`), and the history
+// is its own, to the bit.
+fn history_taps(pixel: vec2<i32>, world: vec3<f32>, dist: f32, n: vec3<f32>) -> Taps {
+    var t = Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
     let came = back_of(pixel, world, dist);
-    if (params.mode.w > 0.5 && came.at.x >= 0.0) {
-        let b = clamp(vec2<i32>(came.at), vec2<i32>(0), vec2<i32>(params.screen.xy) - vec2<i32>(1));
-        let guide = textureLoad(prev_guide, b, 0);
-        let was = guide.z;
-        if (was > 0.0 && abs(was - came.expected) < came.tolerance
-            && dot(unpack_normal(guide.xy), n) > HISTORY_FACING) {
-            return vec3<i32>(b, select(0, 1, came.moving));
+    if (params.mode.w < 0.5 || came.at.x < 0.0) {
+        return t;
+    }
+    let p = came.at - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    var weight = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var total = 0.0;
+    var moment = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let q = base + o;
+        if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
+            continue;
+        }
+        let guide = textureLoad(prev_guide, q, 0);
+        if (guide.z <= 0.0 || abs(guide.z - came.expected) >= came.tolerance
+            || dot(unpack_normal(guide.xy), n) <= HISTORY_FACING) {
+            continue;
+        }
+        let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        weight[k] = w;
+        moment += guide.w * w;
+        total += w;
+    }
+    if (total < 1e-3) {
+        return t;
+    }
+    t.at = base;
+    t.weight = vec4<f32>(weight[0], weight[1], weight[2], weight[3]) / total;
+    t.moving = came.moving;
+    t.moment = moment / total;
+    return t;
+}
+
+fn has_history(t: Taps) -> bool {
+    return t.weight.x + t.weight.y + t.weight.z + t.weight.w > 0.0;
+}
+
+// Last frame's `history` where the surface stood: its four pixels by their
+// weights (`history_taps`).
+fn history_at(history: texture_2d<f32>, t: Taps) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        if (t.weight[k] > 0.0) {
+            sum += textureLoad(history, t.at + vec2<i32>(k & 1, k >> 1u), 0) * t.weight[k];
         }
     }
-    return vec3<i32>(-1);
+    return sum;
 }
 
 @group(0) @binding(27) var layer_surface: texture_2d<f32>;
@@ -976,10 +1047,10 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var sun_frames = 1.0;
     // and the colour the glass gives it, the same way (`glass_history`)
     var glass = vec4<f32>(textureLoad(sun_glass_now, pixel, 0).rgb, sun_now);
-    let back = history_pixel(pixel, world, dist, n);
-    if (back.x >= 0) {
-        let h = textureLoad(prev_share, back.xy, 0);
-        let longest = select(HISTORY, HISTORY_MOVING, back.z > 0);
+    let back = history_taps(pixel, world, dist, n);
+    if (has_history(back)) {
+        let h = history_at(prev_share, back);
+        let longest = select(HISTORY, HISTORY_MOVING, back.moving);
         var kept = longest;
         if (total > 0.0) {
             kept = min(kept, total / fresh);
@@ -994,7 +1065,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         var was_share = h.r;
         var was_tint = vec3<f32>(0.0);
         if (tinted) {
-            was_tint = textureLoad(prev_tint, back.xy, 0).rgb;
+            was_tint = history_at(prev_tint, back).rgb;
         }
         if (total > 0.0 && abs(was_share - sample) > 0.002) {
             // a history this frame's rays disagree with, as the sun's below:
@@ -1013,7 +1084,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         share = mix(was_share, sample, 1.0 / frames);
-        moment = mix(textureLoad(prev_guide, back.xy, 0).w, moment, 1.0 / frames);
+        moment = mix(back.moment, moment, 1.0 / frames);
         if (tinted) {
             tint = mix(was_tint, tint, 1.0 / frames);
         }
@@ -1047,7 +1118,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         sun = mix(was, sun_now, 1.0 / sun_frames);
         // (the mask has 8 bits: nearer than that to lit or dark is it)
         sun = select(sun, round(sun), abs(sun - round(sun)) < 0.002);
-        glass = glass_history(pixel, size, glass_back(pixel, world, dist), glass, sun_frames);
+        glass = glass_history(pixel, size, history_at(prev_glass, back), glass, sun_frames);
     }
     textureStore(out_share, pixel, vec4<f32>(share, sun, sun_frames, frames));
     textureStore(out_glass_history, pixel, glass);
@@ -1092,41 +1163,6 @@ fn lamp_range(pixel: vec2<i32>, size: vec2<i32>) -> LampRange {
     return LampRange(lo, hi);
 }
 
-// Last frame's glass history where `pixel`'s surface stood, read between
-// the four pixels about that point (bilinear) of those that were of the
-// same surface (`history_pixel`'s test): the nearest pixel's alone, as the
-// share's, would draw a pane's coloured edge in steps where the view
-// moves. -1 where none was.
-fn glass_back(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> vec4<f32> {
-    let came = back_of(pixel, world, dist);
-    if (params.mode.w < 0.5 || came.at.x < 0.0) {
-        return vec4<f32>(-1.0);
-    }
-    let p = came.at - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(p));
-    let f = p - floor(p);
-    var sum = vec4<f32>(0.0);
-    var weight = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let o = vec2<i32>(k & 1, k >> 1u);
-        let q = base + o;
-        if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
-            continue;
-        }
-        let was = textureLoad(prev_guide, q, 0).z;
-        if (was <= 0.0 || abs(was - came.expected) >= came.tolerance) {
-            continue;
-        }
-        let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
-        sum += textureLoad(prev_glass, q, 0) * w;
-        weight += w;
-    }
-    if (weight < 1e-3) {
-        return vec4<f32>(-1.0);
-    }
-    return sum / weight;
-}
-
 // The colour the glass gives the sun at `pixel` times its light (a stopped
 // ray's is 0, rt_shadows.wgsl), and that light (a), averaged over the
 // frames as the sun's shadow is (cs_lights_reuse, `frames` its length):
@@ -1134,12 +1170,9 @@ fn glass_back(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> vec4<f32> {
 // edge is a penumbra of colour. Both are averaged alike, so that their
 // ratio is the colour of the rays that arrived (`glass_of`). A history
 // this frame's rays around the pixel disagree with (a pane carried off)
-// comes to them at once, its length down by as much. `was` is
-// `glass_back`'s, `now` this frame's ray.
+// comes to them at once, its length down by as much. `back` is last
+// frame's where the surface stood (`history_at`), `now` this frame's ray.
 fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f32>, frames_in: f32) -> vec4<f32> {
-    if (back.a < 0.0) {
-        return now;
-    }
     var was = back;
     var frames = frames_in;
     let d = abs(was - now);
