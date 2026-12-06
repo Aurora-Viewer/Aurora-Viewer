@@ -7543,6 +7543,33 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
         });
         return ev;
     }
+    // `emoji` (#5418): color pictures in the message and in the fixed
+    // button grid, with a variation selector, a blank line and a web link.
+    if menu == "emoji" {
+        let labels = [
+            format!("🌸 {}", aurora_i18n::tr!("demo-purple")),
+            format!("❤️ {}", aurora_i18n::tr!("demo-turquoise")),
+            format!("🎵 {}", aurora_i18n::tr!("demo-amber")),
+            format!("🔥 {}", aurora_i18n::tr!("common-yes")),
+            format!("💀 {}", aurora_i18n::tr!("common-no")),
+            aurora_i18n::tr!("common-cancel").to_owned(),
+        ];
+        ev.push(NetEvent::ScriptDialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object_id: Uuid::from_u128(0xF0),
+            object_name: aurora_i18n::tr!("demo-fountain").into(),
+            owner_name: aurora_i18n::tr!("demo-violet-wolf").into(),
+            owner_id: Uuid::nil(),
+            message: format!(
+                "{}\n\n{}\n🦋 https://x.invalid",
+                aurora_i18n::tr!("demo-choose-a-color-for-the-water"),
+                labels[..5].join("\n")
+            ),
+            channel: -4242,
+            buttons: labels.to_vec(),
+        });
+        return ev;
+    }
     // `repeat`: a fountain's menu clicked three times on one channel, then
     // once on another, and a game table's menu on the first channel
     // (Preferences › Chat › Notifications › Script dialogs per object): one
@@ -7736,6 +7763,9 @@ mod notification_tests {
                 matches!(events.as_slice(), [NetEvent::ScriptDialog { buttons, .. }] if buttons.len() == if mode == "4" { 4 } else { 12 })
             );
         }
+        let events = notification_samples(false, false, Some("emoji"));
+        assert!(matches!(events.as_slice(), [NetEvent::ScriptDialog { message, buttons, .. }]
+                if buttons.len() == 6 && buttons[1].starts_with("❤️") && message.contains("❤️") && message.contains("\n\n")));
         let events = notification_samples(false, true, None);
         assert!(matches!(events.as_slice(), [NetEvent::InstantMessage(im)] if im.dialog == 4));
         // every scripted window, then the information after them
