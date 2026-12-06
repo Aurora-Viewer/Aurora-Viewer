@@ -2,9 +2,9 @@
 //! region (`group_spam`), to watch the filter (on for every group this
 //! run, `off` left off; `App`): every 5 s, in turn, spam into the open
 //! Aurora Builders chat, a plain message there, and spam inviting into the
-//! closed Northern Wolves chat.
+//! closed Plaza Market chat (Northern Wolves' chat is blocked in the demo).
 
-use super::{DEMO_GROUP1, DEMO_GROUP2, DEMO_TESS};
+use super::{DEMO_GROUP1, DEMO_GROUP3, DEMO_TESS};
 use aurora_net::NetEvent;
 use uuid::Uuid;
 
@@ -42,11 +42,11 @@ pub fn events(frame: u64, agent: Uuid) -> Option<NetEvent> {
         0 => im(aurora_i18n::tr!("group-spam-demo-spam").into()),
         1 => im(aurora_i18n::tr!("group-spam-demo-plain").into()),
         _ => NetEvent::SessionInvite(aurora_net::SessionInvite {
-            session: DEMO_GROUP2,
+            session: DEMO_GROUP3,
             from: DEMO_TESS,
             from_name: tess(),
             message: aurora_i18n::tr!("group-spam-demo-invite").into(),
-            session_name: aurora_i18n::tr!("demo-northern-wolves").into(),
+            session_name: aurora_i18n::tr!("common-plaza-market").into(),
             offline: false,
             timestamp: 0,
         }),
