@@ -676,7 +676,7 @@ impl PlacesUi {
         egui::ScrollArea::vertical()
             .id_salt("places-rail")
             .auto_shrink([false, false])
-            .show(&mut r, |ui| self.rail(ui, p, c.world, cat, env));
+            .show(&mut r, |ui| self.rail(ui, p, c.world, cat));
 
         let mut l = ui.new_child(egui::UiBuilder::new().max_rect(list));
         l.set_clip_rect(list);
@@ -761,9 +761,9 @@ impl PlacesUi {
     }
 
     /// The rail: the three sources, then the landmark folders.
-    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, cat: &Catalog, env: &Env) {
+    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, cat: &Catalog) {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let favorites = model::favorites(cat, env.favorites).len();
+        let favorites = cat.landmarks.iter().filter(|place| place.favorite.is_some()).count();
         let sources = [
             (
                 Source::All,
@@ -955,7 +955,10 @@ impl PlacesUi {
                 Line::Place(k, place) => (*k, place),
             };
             let selected = self.aurora.selected == Some(key);
-            let spot = if place.thumbnail.is_nil() {
+            let size = if wide { RowSize::PLACES_WIDE } else { RowSize::PLACES_NARROW };
+            let row_size = Vec2::new(ui.available_width(), size.height);
+            let in_view = ui.is_rect_visible(Rect::from_min_size(ui.next_widget_position(), row_size));
+            let spot = if in_view && place.thumbnail.is_nil() {
                 snapshot_spot(place, &world.landmarks)
             } else {
                 None
@@ -964,17 +967,24 @@ impl PlacesUi {
                 Some((s, ..)) => world.place_snapshots.snapshot(s, &world.profiles.parcels).unwrap_or_default(),
                 None => place.thumbnail,
             };
-            let out = place_row(
-                ui,
-                p,
-                c,
-                place,
-                selected,
-                snapshot,
-                self.aurora.source == Source::Favorites,
-                wide,
-                self.history_zone,
-            );
+            let out = if in_view {
+                place_row(
+                    ui,
+                    p,
+                    c,
+                    place,
+                    selected,
+                    snapshot,
+                    self.aurora.source == Source::Favorites,
+                    wide,
+                    self.history_zone,
+                )
+            } else {
+                // Keep the row's response and layout for selection, context
+                // menus, and favorite reorder ranks without preparing its card.
+                let (_, resp) = ui.allocate_exact_size(row_size, Sense::click_and_drag());
+                RowOut { resp, star: false }
+            };
             widgets::reveal_search_selection(ui, &out.resp, selected);
             let visible = ui.is_rect_visible(out.resp.rect);
             let target = match key {
@@ -1659,7 +1669,7 @@ impl PlacesUi {
         });
         ui.add_space(8.0);
         // the three tabs
-        let favorites = model::favorites(cat, env.favorites).len();
+        let favorites = cat.landmarks.iter().filter(|place| place.favorite.is_some()).count();
         let tabs = [
             (Source::Favorites, aurora_i18n::tr!("common-favorites"), favorites),
             (Source::All, aurora_i18n::tr!("common-landmarks"), cat.landmarks.len()),
@@ -2435,10 +2445,6 @@ mod tests {
             }]);
         }
         let cat = model::catalog(&world.inventory, &world.landmarks, &world.map, &[], false);
-        let env = Env {
-            sort: PlacesSort::default(),
-            favorites: &[],
-        };
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let mut places = PlacesUi {
@@ -2458,7 +2464,7 @@ mod tests {
                 },
                 |ui| {
                     ids = [111, 126, 150].map(|n| ui.make_persistent_id(("places-folder", id(n))));
-                    places.rail(ui, &p, &world, &cat, &env);
+                    places.rail(ui, &p, &world, &cat);
                 },
             );
             output.textures_delta.clear();
