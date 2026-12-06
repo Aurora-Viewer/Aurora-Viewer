@@ -711,6 +711,7 @@ impl Job {
                         local_id: self.members[self.number - 1].key.local_id,
                         item_id: item.item_id,
                         folder_id: folder,
+                        progress: None,
                     });
                     self.poll_at = now;
                 }
