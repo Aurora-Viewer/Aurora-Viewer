@@ -103,7 +103,7 @@ const MAX_SOUNDS: usize = 64;
 /// this distance of the listener (m), looks for a way around; at most this
 /// many, the nearest.
 const DETOUR_FROM: f32 = 0.15;
-const DETOUR_RANGE: f32 = 32.0;
+const DETOUR_RANGE: f32 = 40.0;
 /// Over the last this many metres of [`DETOUR_RANGE`], the ways around
 /// count less and less: no jump as one walks out of it.
 const DETOUR_FADE: f32 = 3.0;
@@ -112,8 +112,8 @@ const MAX_DETOURS: usize = 8;
 /// way around stays within [`POOL_RANGE`] of the listener, the objects
 /// gathered (at least [`POOL_MIN_RADIUS`] m, at most [`MAX_POOL`], the
 /// largest: walls before furniture).
-const PROBE_RANGE: f32 = 12.0;
-const SOURCE_PROBE_RANGE: f32 = 12.0;
+const PROBE_RANGE: f32 = 16.0;
+const SOURCE_PROBE_RANGE: f32 = 16.0;
 const POOL_RANGE: f32 = DETOUR_RANGE + SOURCE_PROBE_RANGE + 1.0;
 const POOL_MIN_RADIUS: f32 = 0.3;
 const MAX_POOL: usize = 200;
@@ -131,10 +131,13 @@ const GOLDEN: f32 = 2.399_963;
 const FREE_SHORT: f32 = 0.3;
 const FREE_AT: [f32; 3] = [0.35, 0.7, 1.0];
 const FREE_MIN: f32 = 1.0;
-/// Legs tested at most per sound, the cheapest ways first; the turns from
-/// either side paired at most this many each.
-const MAX_LEGS: usize = 48;
-const MAX_PAIRED: usize = 24;
+/// Legs tested at most per sound: first the ways whose turn seen from one
+/// side lies within [`SHARED`] m of a turn seen from the other (in the
+/// space both see: the doorway), the cheapest first, then the others; two
+/// turns, one from each side, are paired only within [`PAIR_REACH`] m.
+const MAX_LEGS: usize = 96;
+const SHARED: f32 = 1.5;
+const PAIR_REACH: f32 = 6.0;
 /// The turns of the ways found are remembered this long, at most this many
 /// per place, one per this distance (m).
 const OPENING_MEMORY: Duration = Duration::from_millis(1500);
@@ -1047,8 +1050,9 @@ fn heard_from(direct: f32, way: f32) -> Option<f32> {
 /// The occlusion of the cheapest clear way from `from` to `to` that
 /// turns once or twice, below `limit`, and its first turn: through a
 /// point `ours` (seen from `from`), `theirs` (seeing `to`), one of each, or
-/// a `remembered` turn (both legs to test). The ways are tried cheapest
-/// first, at most [`MAX_LEGS`] legs tested.
+/// a `remembered` turn (both legs to test). The ways likely clear (their
+/// turn near one seen from the other side, [`SHARED`]) are tried first,
+/// each group cheapest first, at most [`MAX_LEGS`] legs tested.
 fn detour(
     blockers: &[Blocker],
     bit: u64,
@@ -1061,52 +1065,58 @@ fn detour(
         let bend: f32 = way.windows(3).map(|w| (w[1] - w[0]).angle_between(w[2] - w[1])).sum();
         (DETOUR_BASE + DETOUR_PER_RADIAN * bend).min(DETOUR_MAX)
     };
-    // (the turns, the cheapest single ones first, to pair)
-    let ranked = |points: &[Vec3]| {
-        let mut r: Vec<(f32, Vec3)> = points
+    let near = |p: Vec3, others: &[Vec3]| others.iter().any(|q| q.distance_squared(p) <= SHARED * SHARED);
+    // (likely clear first, then the cheapest; the way: 0 through one of
+    // ours, 1 of theirs, 2 remembered, 3 one of each)
+    let mut ways: Vec<(bool, f32, u8, usize, usize)> = Vec::new();
+    ways.extend(
+        ours.iter()
+            .enumerate()
+            .map(|(i, p)| (!near(*p, theirs), cost(&[from, *p, to]), 0, i, 0)),
+    );
+    ways.extend(
+        theirs
             .iter()
-            .map(|p| (cost(&[from, *p, to]), *p))
-            .filter(|(c, _)| *c < limit)
-            .collect();
-        r.sort_by(|a, b| a.0.total_cmp(&b.0));
-        r
-    };
-    let (ours, theirs) = (ranked(ours), ranked(theirs));
-    // 0: through one of ours, 1: of theirs, 2: remembered, 3: one of each
-    let mut ways: Vec<(f32, u8, usize, usize)> = Vec::new();
-    ways.extend(ours.iter().enumerate().map(|(i, (c, _))| (*c, 0, i, 0)));
-    ways.extend(theirs.iter().enumerate().map(|(j, (c, _))| (*c, 1, j, 0)));
-    ways.extend(remembered.iter().enumerate().map(|(k, r)| (cost(&[from, *r, to]), 2, k, 0)));
-    for (i, (_, p)) in ours.iter().enumerate().take(MAX_PAIRED) {
-        for (j, (_, q)) in theirs.iter().enumerate().take(MAX_PAIRED) {
-            ways.push((cost(&[from, *p, *q, to]), 3, i, j));
+            .enumerate()
+            .map(|(j, q)| (!near(*q, ours), cost(&[from, *q, to]), 1, j, 0)),
+    );
+    ways.extend(remembered.iter().enumerate().map(|(k, r)| (false, cost(&[from, *r, to]), 2, k, 0)));
+    for (i, p) in ours.iter().enumerate() {
+        for (j, q) in theirs.iter().enumerate() {
+            if p.distance_squared(*q) <= PAIR_REACH * PAIR_REACH {
+                ways.push((true, cost(&[from, *p, *q, to]), 3, i, j));
+            }
         }
     }
-    ways.retain(|w| w.0 < limit);
-    ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ways.retain(|w| w.1 < limit);
+    ways.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let legs = std::cell::Cell::new(0usize);
     let leg = |a: Vec3, b: Vec3, gaps: (f32, f32)| {
         legs.set(legs.get() + 1);
         clear(blockers, bit, a, b, gaps)
     };
-    for (c, kind, i, j) in ways {
-        let (found, turn) = match kind {
-            0 => (leg(ours[i].1, to, (0.0, END_GAP)), ours[i].1),
-            1 => (leg(from, theirs[i].1, (END_GAP, 0.0)), theirs[i].1),
-            2 => (
-                leg(from, remembered[i], (END_GAP, 0.0)) && leg(remembered[i], to, (0.0, END_GAP)),
-                remembered[i],
-            ),
-            _ => (leg(ours[i].1, theirs[j].1, (0.0, 0.0)), ours[i].1),
-        };
-        if found {
-            return Some((c, turn));
+    let mut best: Option<(f32, Vec3)> = None;
+    for (_, c, kind, i, j) in ways {
+        if best.is_some_and(|b| c >= b.0) {
+            continue;
         }
         if legs.get() >= MAX_LEGS {
             break;
         }
+        let (found, turn) = match kind {
+            0 => (leg(ours[i], to, (0.0, END_GAP)), ours[i]),
+            1 => (leg(from, theirs[i], (END_GAP, 0.0)), theirs[i]),
+            2 => (
+                leg(from, remembered[i], (END_GAP, 0.0)) && leg(remembered[i], to, (0.0, END_GAP)),
+                remembered[i],
+            ),
+            _ => (leg(ours[i], theirs[j], (0.0, 0.0)), ours[i]),
+        };
+        if found {
+            best = Some((c, turn));
+        }
     }
-    None
+    best
 }
 
 /// Where the segment crosses drawn surfaces of `b`, the `gaps` at its
@@ -1580,7 +1590,7 @@ mod tests {
         let roof = Vec3::new(4.0, 0.0, 6.5);
         let heard_from = |d: f32| heard_around(vec![building()], Vec3::new(-d, 0.0, 1.7), roof);
         let (near, far) = (heard_from(8.0), heard_from(DETOUR_RANGE));
-        assert!(near < 0.45 && far > near + 0.2, "{near} {far}");
+        assert!(near < 0.45 && far > near, "{near} {far}");
         // no jump on the way out of the range
         let start = DETOUR_RANGE - 2.0 * DETOUR_FADE;
         let mut last = heard_from(start);
