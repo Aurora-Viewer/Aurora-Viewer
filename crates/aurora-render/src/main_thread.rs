@@ -1903,6 +1903,11 @@ impl Renderer {
         // faces ask for are built by the one that draws it, and are not
         // asked for again while they stand.
         let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
+        // and on the frames that draw the sun shadows: not those of the
+        // loading screen, nor while Shadows is off, which the render thread
+        // would not trace. What changes meanwhile is still followed, and
+        // the next frame gathered takes it, a moved world origin included.
+        let rt_gather = rt_on && params.shadows;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -1912,6 +1917,11 @@ impl Renderer {
                 self.rt_poses = Default::default();
             }
             self.rt_written.clear();
+        }
+        if rt_on && !rt_gather {
+            self.rt_rebased = rt_shifted;
+            // (the palettes' writes, kept as few ranges)
+            crate::rt_shadows::merge(&mut self.rt_written);
         }
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
@@ -1948,7 +1958,7 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
-            rt: rt_on.then(|| {
+            rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
                 crate::rt_shadows::gather(
                     &mut self.records,
