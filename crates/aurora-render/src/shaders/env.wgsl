@@ -4142,6 +4142,22 @@ fn rain_surface_height(xy: vec2<f32>, near_z: f32) -> f32 {
     return (d - m[3].z) / m[2].z;
 }
 
+// The highest surface at `xy`, the terrain's where nothing stands there: x
+// its height, y 1 where it is known (in the shelter map's square).
+fn snow_floor_at(xy: vec2<f32>) -> vec2<f32> {
+    if (!rain_shelter_on()) { return vec2<f32>(0.0); }
+    let m = rain_shelter_vp();
+    let lp = m * vec4<f32>(xy, frame.camera_pos.z, 1.0);
+    if (lp.w < 0.5) { return vec2<f32>(0.0); }
+    let ndc = lp.xyz / lp.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return vec2<f32>(0.0); }
+    let ground = rain_terrain(xy);
+    let held = rain_surface_height(xy, frame.camera_pos.z);
+    if (ground < -1e8 && held < -1e8) { return vec2<f32>(0.0); }
+    return vec2<f32>(max(ground, held), 1.0);
+}
+
 // Snow: a flake that lands lies on the surface and melts away in one to
 // two and a half seconds, as rain splashes: as many as the snow brings
 // down (renderer.rs: about two a square metre in heavy snow). None in the
@@ -5336,7 +5352,11 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
         keep = mix(1.0, snow_shoulder(inset, clamp(1.6 * deep, 0.08, SNOW_BASE_NEAR * 0.95)).x, open);
         if (inset >= SNOW_BASE_NEAR * 0.95) { keep = 1.0; }
     } else if (mine_on) {
-        fill = select(0.0, max(rise - max(-inset, 0.0) * SNOW_FILL_SLOPE, 0.0) * (1.0 - open), rise < 100.0);
+        // (down to nothing before the map stops knowing the step, 30 cm out:
+        // under a blanket hung off a seat, the fill stopped there in a ledge
+        // 16 cm up, a strip in the air)
+        let fill_slope = max(SNOW_FILL_SLOPE, rise / (SNOW_BASE_NEAR * 0.85));
+        fill = select(0.0, max(rise - max(-inset, 0.0) * fill_slope, 0.0) * (1.0 - open), rise < 100.0);
     } else if (high) {
         // (past it, on down: the edge is where it meets its surface)
         keep = mix(1.0, max(min(inset, 0.0) / max(deep, 0.05), -0.6), open);
@@ -5850,6 +5870,19 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     if (high) {
         let own = snow_base_own(edge_at);
         if (edge_at.w < -0.5 || own < in.base - 0.1) { discard; }
+    }
+    // and nothing hung in the air: a triangle between a high surface and a
+    // low one (a chair's back and the ground in front, metres off, its cells
+    // wide) stood over the open ground between them, a strip from top to
+    // bottom. What stands higher over what is under this very pixel than the
+    // snow does (with its fill against a low step) is left out
+    let floor_at = snow_floor_at(in.world.xy);
+    if (floor_at.y > 0.5) {
+        let rise = select(0.0, edge_at.x - edge_at.y, edge_at.x > -1e8 && edge_at.y > -1e8);
+        let fill_slope = max(SNOW_FILL_SLOPE, rise / (SNOW_BASE_NEAR * 0.85));
+        let fill = max(rise - max(-edge_at.z, 0.0) * fill_slope, 0.0) * (1.0 - snow_step_open(rise, SNOW_FILL_STEP));
+        let off = distance(in.world, frame.camera_pos.xyz);
+        if (in.world.z - floor_at.x > max(in.stand, 0.0) + fill + 0.15 + 0.01 * off) { discard; }
     }
     // seen from under it (the camera low, inside the snow's height): its
     // underside was drawn as its top, a band of black over the ground (by
