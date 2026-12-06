@@ -3787,28 +3787,9 @@ mod tests {
             }
             tool.click_select(&mut world, &settings, Some(root), false);
             let now = Instant::now();
-            let bounds = bounds_of(&world, &tool.selection, false, now).unwrap();
-            let center = bounds.center;
-            let eye = center + Vec3::new(4.0, -6.0, 3.0);
-            let fov = 60f32.to_radians();
-            let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
-            let cam = Cam::new(
-                eye,
-                center,
-                projection * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z),
-                fov,
-                1280.0,
-                720.0,
-                1.0,
-            );
-            let start = cam.project_px(center + Vec3::X * cam.meters_for_pixels(center, 45.0)).unwrap();
-            let mut manip = Manip::default();
-            assert!(manip.try_grab(&mut world, &settings, &cam, &tool.selection, false, EditMode::Move, start, now));
-            let mut drag = manip.drag.take().unwrap();
-            drag.mode = EditMode::Stretch;
-            drag.part = Part::Face(0, true);
-            drag.anchor = drag.bounds.center - drag.bounds.rotation * unit(0) * drag.bounds.half[0];
-            drag.factor = Vec3::new(2.0, 1.0, 1.0);
+            let sel = tool.selection.clone();
+            let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+            let drag = manip.drag.take().unwrap();
             assert_eq!(drag.movers.len(), 1);
             let (saved_pos, saved_scale, saved_rot) = {
                 let c = &drag.movers[0].children[0];
@@ -3869,29 +3850,9 @@ mod tests {
         let (root_id, child_id) = (world.objects.get(root).unwrap().full_id, world.objects.get(child).unwrap().full_id);
         tool.click_select(&mut world, &settings, Some(root), false);
         let now = Instant::now();
-        let bounds = bounds_of(&world, &tool.selection, false, now).unwrap();
-        let center = bounds.center;
-        let eye = center + Vec3::new(4.0, -6.0, 3.0);
-        let fov = 60f32.to_radians();
-        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
-        let cam = Cam::new(
-            eye,
-            center,
-            projection * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z),
-            fov,
-            1280.0,
-            720.0,
-            1.0,
-        );
-        let start = cam.project_px(center + Vec3::X * cam.meters_for_pixels(center, 45.0)).unwrap();
-        let mut manip = Manip::default();
-        assert!(manip.try_grab(&mut world, &settings, &cam, &tool.selection, false, EditMode::Move, start, now));
-        let mut drag = manip.drag.take().unwrap();
-        drag.mode = EditMode::Stretch;
-        drag.part = Part::Face(0, true);
-        drag.factor = Vec3::new(2.0, 1.0, 1.0);
-        drag.started = true;
-        drag.changed = true;
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.take().unwrap();
         let children: Vec<ObjKey> = drag
             .movers
             .iter()
@@ -4066,28 +4027,8 @@ mod tests {
         let sel = tool.selection.clone();
         settings.stretch_linksets = false;
         assert!(!frame(&world, &settings, &sel, false, now, None).unwrap().faces);
-        let bounds = bounds_of(&world, &sel, false, now).unwrap();
-        let center = bounds.center;
-        let eye = center + Vec3::new(4.0, -6.0, 3.0);
-        let fov = 60f32.to_radians();
-        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
-        let cam = Cam::new(
-            eye,
-            center,
-            projection * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z),
-            fov,
-            1280.0,
-            720.0,
-            1.0,
-        );
-        let start = cam.project_px(center + Vec3::X * cam.meters_for_pixels(center, 45.0)).unwrap();
-        let mut manip = Manip::default();
-        assert!(manip.try_grab(&mut world, &settings, &cam, &sel, false, EditMode::Move, start, now));
-        let mut drag = manip.drag.take().unwrap();
-        drag.mode = EditMode::Stretch;
-        drag.part = Part::Face(0, true);
-        drag.started = true;
-        drag.changed = true;
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::ONE, now);
+        let drag = manip.drag.take().unwrap();
         let mut out = Vec::new();
         send_updates(&world, &drag, false, &mut out);
         assert!(
@@ -4114,5 +4055,155 @@ mod tests {
         assert!(super::super::family(&world, root).len() > 1, "a HUD linkset");
         let sel = [world.objects.get(root).unwrap().key];
         assert!(!frame(&world, &settings, &sel, false, now, None).unwrap().faces);
+    }
+
+    /// A Move grab forced into a one-axis face stretch, as the face handles
+    /// would start it once the setting made them appear (the tests above
+    /// repeat these same steps).
+    fn stretch_face_drag(
+        world: &mut World,
+        settings: &BuildSettings,
+        sel: &[ObjKey],
+        linked: bool,
+        factor: Vec3,
+        now: Instant,
+    ) -> Manip {
+        let bounds = bounds_of(world, sel, linked, now).unwrap();
+        let center = bounds.center;
+        let eye = center + Vec3::new(4.0, -6.0, 3.0);
+        let fov = 60f32.to_radians();
+        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
+        let cam = Cam::new(
+            eye,
+            center,
+            projection * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z),
+            fov,
+            1280.0,
+            720.0,
+            1.0,
+        );
+        let start = cam.project_px(center + Vec3::X * cam.meters_for_pixels(center, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(world, settings, &cam, sel, linked, EditMode::Move, start, now));
+        let mut drag = manip.drag.take().unwrap();
+        drag.mode = EditMode::Stretch;
+        drag.part = Part::Face(0, true);
+        drag.anchor = drag.bounds.center - drag.bounds.rotation * unit(0) * drag.bounds.half[0];
+        drag.factor = factor;
+        drag.started = true;
+        drag.changed = true;
+        manip.drag = Some(drag);
+        manip
+    }
+
+    /// Ctrl+Z names nothing once the rights are gone, the stretch children
+    /// included: the undo filter reads on the roots, and only a selected
+    /// root it accepts brings its stretched children along.
+    #[test]
+    fn a_linkset_stretch_undo_sends_nothing_without_modify_or_move_rights() {
+        use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        let (root_id, child_id) = (world.objects.get(root).unwrap().full_id, world.objects.get(child).unwrap().full_id);
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        tool.manip = manip;
+        tool.out.clear();
+        tool.mouse_up(&mut world, &settings, None, (0.0, 0.0), Mods::default());
+        assert_eq!(tool.stretch_prims().len(), 2, "the stretch batch is recorded");
+        // the rights go away: Undo needs Modify, or Move on a permanent object
+        world.objects.get_mut(root).unwrap().update_flags = 0;
+        for redo in [false, true] {
+            assert!(!tool.can_undo(&world, redo));
+            tool.out.clear();
+            tool.undo(&world, redo);
+            assert!(tool.out.is_empty(), "no prim of the stretch is named without rights");
+        }
+        // the batch itself survives: rights back, the children are named again
+        world.objects.get_mut(root).unwrap().update_flags = OBJECT_MODIFY | OBJECT_MOVE;
+        tool.out.clear();
+        tool.undo(&world, false);
+        assert!(matches!(tool.out.as_slice(),
+            [aurora_net::NetCommand::Build(BuildCmd::Undo { ids, .. })] if ids == &[root_id, child_id]));
+    }
+
+    /// The one-axis handles never appear on what we wear: a worn linkset
+    /// gets no face handles even with the setting on (never a HUD either,
+    /// as the test above shows for the HUD).
+    #[test]
+    fn the_face_handles_skip_a_worn_linkset_when_asked() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == crate::demo::worn::ROOT).unwrap().0;
+        assert_eq!(super::super::select_type(&world, root), super::super::SelectType::Attachment);
+        assert_eq!(super::super::family(&world, root).len(), 2, "a worn linkset");
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        assert!(!frame(&world, &settings, &sel, false, now, None).unwrap().faces);
+    }
+
+    /// A one-axis stretch stops every prim at the region's size limits: a
+    /// root and a child that would grow past them stay at the maximum, and
+    /// both still go out in one update.
+    #[test]
+    fn a_linkset_stretch_clamps_every_prim_to_the_size_limits() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        // grow the child so the stretch would take it past the limits
+        world.objects.get_mut(child).unwrap().scale = Vec3::new(30.0, 0.1, 0.1);
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(1000.0, 1.0, 1.0), now);
+        let drag = manip.drag.take().unwrap();
+        assert_eq!(drag.movers.len(), 1);
+        let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
+        apply(&mut world, &drag, &targets);
+        assert_eq!(world.objects.get(root).unwrap().scale, Vec3::new(super::super::MAX_PRIM_SCALE, 1.0, 0.4));
+        assert_eq!(
+            world.objects.get(child).unwrap().scale,
+            Vec3::new(super::super::MAX_PRIM_SCALE, 0.1, 0.1),
+            "the child stops at the limits too"
+        );
+        let mut out = Vec::new();
+        send_updates(&world, &drag, false, &mut out);
+        assert!(matches!(&out[..], [BuildCmd::Transform { updates, .. }] if updates.len() == 2));
+    }
+
+    /// With Edit linked parts and the setting on, a stretch looks as there:
+    /// each prim goes out on its own with neither carrying the linkset flag,
+    /// and no stretched children are recorded for undo.
+    #[test]
+    fn a_linkset_stretch_with_edit_linked_sends_one_update_per_prim() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        tool.click_select(&mut world, &settings, Some(root), false);
+        tool.set_edit_linked(&mut world, &mut settings, true);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        assert_eq!(sel.len(), 2, "each prim selected on its own");
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, true, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.take().unwrap();
+        assert!(!linkset_stretch(&drag), "linked parts stretch one by one, never as a linkset");
+        let mut out = Vec::new();
+        send_updates(&world, &drag, true, &mut out);
+        let [BuildCmd::Transform { updates, .. }] = &out[..] else {
+            panic!("one update per prim, no linkset flag: {out:?}");
+        };
+        assert_eq!(updates.len(), 2);
+        assert!(updates.iter().all(|u| !u.linked));
+        let ids: std::collections::HashSet<u32> = updates.iter().map(|u| u.local_id).collect();
+        assert_eq!(ids, std::collections::HashSet::from([950, 951]));
     }
 }
