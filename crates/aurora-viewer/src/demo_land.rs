@@ -33,7 +33,7 @@ const XP_BEACH: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0004
 const XP_CLUB: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0005);
 const XP_GRID: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0006);
 /// Placeholder parcel music (also `AURORA_DEMO_MUSIC=1`).
-pub const MUSIC_URL: &str = "http://flux.exemple.org:8000/";
+pub const MUSIC_URL: &str = "http://radio.demo.invalid:8000/";
 
 /// The demo parcel as the "simulator" keeps it (updates are applied).
 static PARCEL: Mutex<Option<ParcelInfo>> = Mutex::new(None);

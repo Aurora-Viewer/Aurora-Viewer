@@ -886,8 +886,8 @@ mod tests {
     fn small_texts() {
         let id = Uuid::from_u128(0x1214_B5B2_7C42_D6C4_8741_B182_4390_8089);
         assert_eq!(short_id(&id), "1214b5b2-…-b18243908089");
-        assert_eq!(stream_host("http://flux.exemple.org:8000/"), "flux.exemple.org:8000");
-        assert_eq!(stream_host("flux.exemple.org"), "flux.exemple.org");
+        assert_eq!(stream_host("http://radio.demo.invalid:8000/"), "radio.demo.invalid:8000");
+        assert_eq!(stream_host("radio.demo.invalid"), "radio.demo.invalid");
         // 2025-03-12 18:00 UTC = 11:00 PDT
         assert_eq!(
             day(1_741_802_400),

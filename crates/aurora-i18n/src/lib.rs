@@ -15,7 +15,8 @@
 // The currency symbol follows Firestorm's llcommon/tea.cpp and tea.h, which are
 // under the Boost Software License. Their notice:
 //
-// Copyright (C) 2012 arminweatherwax
+// Copyright (C) 2012 arminweatherwax (at) lavabit.com
+// You can use it under the following license:
 //
 // Boost Software License - Version 1.0 - August 17th, 2003
 //

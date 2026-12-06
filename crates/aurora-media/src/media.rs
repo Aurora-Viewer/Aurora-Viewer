@@ -786,7 +786,8 @@ impl MediaPlugin {
     }
 
     /// Linux native key data, as LLWindowSDL::getNativeKeyData of the SDL2
-    /// build (indra/llwindow/llwindowsdl2.cpp): the SDL keycode (or the typed
+    /// build (indra/llwindow/llwindowsdl.cpp, llwindowsdl2.cpp before
+    /// Firestorm's SDL rename): the SDL keycode (or the typed
     /// UTF-16 unit), its Windows virtual key, the GDK-like modifier mask
     /// (shift 1, control 4, alt 8) and the kind of input.
     pub fn native_key_data_sdl(virtual_key: u32, virtual_key_win: u32, modifiers: u32, input_type: &str) -> Llsd {
