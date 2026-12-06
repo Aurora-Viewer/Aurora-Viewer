@@ -24,22 +24,30 @@
 //!
 //! Sound also goes around through openings: for a muffled sound within
 //! [`DETOUR_RANGE`], rays near the horizon leave the listener and the
-//! source ([`PROBE_AZIMUTHS`], turned at each measure, remembered for
-//! [`OPENING_MEMORY`]) and find the openings of the rooms they are in (a
-//! ray that goes on much farther than its neighbours, which met a wall: a
-//! doorway, a window). A way from the listener to the source through one
-//! opening or two that crosses nothing muffles as much as it bends
-//! ([`DETOUR_BASE`], [`DETOUR_PER_RADIAN`]), less than a wall: the sound of
-//! the street comes in through the open door. It also goes over or round
+//! source ([`PROBE_AZIMUTHS`], turned at each measure), and the points
+//! along their free length are the turns a way around may take ([`FREE_AT`]:
+//! a ray that went out through a doorway offers points past it). A way from
+//! the listener to the source turning at one point or two that crosses
+//! nothing muffles as much as it bends ([`DETOUR_BASE`],
+//! [`DETOUR_PER_RADIAN`]), less than a wall: the sound of the street comes
+//! in through the open door. The cheapest ways are tried first, and the
+//! turns of those found are remembered ([`OPENING_MEMORY`]). It also goes over or round
 //! the edge of what stands in the way ([`over_the_edge`]): the buzz of a
-//! billboard on a roof reaches the street below over the roof's edge. The
-//! sound takes the smallest of these.
+//! billboard on a roof reaches the street below over the roof's edge, a
+//! sound behind a hill comes over its crest. It also bounces off a surface
+//! both ends see (a wall, a cliff, a hillside: where a probe stopped), which
+//! muffles as much as the surface takes and the way is longer
+//! ([`REFLECT_BASE`]): a sound hidden behind a corner is heard off the wall
+//! across from it. The ways around and the probes
+//! stop at the terrain ([`Ground`], sampled round the listener). The sound
+//! takes the smallest of these.
 //!
 //! What blocks: the faces the scene draws (opaque, masked or blended; a face
 //! at alpha 0 gets no draw record), except those whose texture's holes are
 //! drawn (leaves, fences: [`see_through`]), of objects that are neither
 //! avatars, nor worn, nor rigged, nor trees or grass, nor of the linkset
-//! playing the sound. The reverb's reflectors are the same faces.
+//! playing the sound, nor a small object it plays inside ([`SHELL_RADIUS`]).
+//! The reverb's reflectors are the same faces.
 //!
 //! The main thread only gathers: one pass over the pick index's spheres for
 //! the objects near the rays (`PickIndex::segment_candidates`), and while a
@@ -57,6 +65,7 @@ use super::sounds::Audible;
 use super::*;
 use crate::media::pick::ray_triangle;
 use crossbeam_channel::{Receiver, Sender};
+use glam::Vec2;
 use std::time::Duration;
 
 /// Time between two measures.
@@ -83,6 +92,11 @@ const FULL_LAYERS: u32 = 2;
 /// objects (a wall and its trim, the prims a wall is built of).
 const LAYER_GAP: f32 = 2.5;
 const OBJECT_GAP: f32 = 0.6;
+/// An object at most this large (its bounding sphere's radius, m) with a
+/// sound playing inside it is that sound's own: a sound prim hidden in a
+/// decorative ball, a speaker's box. A larger one (a box one could stand
+/// in) shuts it in.
+const SHELL_RADIUS: f32 = 0.9;
 /// The most a sound in sight is muffled (about 6 dB at a grazing edge).
 const IN_SIGHT_MAX: f32 = 0.2;
 /// Spacing and margin of the terrain samples under a ray (m), and the most
@@ -90,48 +104,77 @@ const IN_SIGHT_MAX: f32 = 0.2;
 const TERRAIN_STEP: f32 = 2.0;
 const TERRAIN_MARGIN: f32 = 0.3;
 const TERRAIN_SAMPLES: usize = 128;
+/// The spacing of the terrain's samples for the ways around (m); they are
+/// kept while the listener stays within half of it, at most this long.
+const GROUND_STEP: f32 = 4.0;
+const GROUND_EVERY: Duration = Duration::from_secs(2);
 /// Sounds measured at most (one bit each in the candidates' masks).
 const MAX_SOUNDS: usize = 64;
 /// A sound this muffled by the straight way (its last measure), within
 /// this distance of the listener (m), looks for a way around; at most this
 /// many, the nearest.
 const DETOUR_FROM: f32 = 0.15;
-const DETOUR_RANGE: f32 = 16.0;
+const DETOUR_RANGE: f32 = 40.0;
 /// Over the last this many metres of [`DETOUR_RANGE`], the ways around
 /// count less and less: no jump as one walks out of it.
 const DETOUR_FADE: f32 = 3.0;
-const MAX_DETOURS: usize = 6;
-/// How far the openings are looked for from the listener and from a
-/// source (m): every way around stays within [`POOL_RANGE`] of the
-/// listener, the objects gathered (at least [`POOL_MIN_RADIUS`] m, at most
-/// [`MAX_POOL`], the largest: walls before furniture).
-const PROBE_RANGE: f32 = 12.0;
-const SOURCE_PROBE_RANGE: f32 = 8.0;
+const MAX_DETOURS: usize = 8;
+/// How far the probes look from the listener and from a source (m): every
+/// way around stays within [`POOL_RANGE`] of the listener, the objects
+/// gathered (at least [`POOL_MIN_RADIUS`] m, at most [`MAX_POOL`]: all
+/// those within the probes' reach of the listener and of the sounds looking
+/// for a way first, then the largest).
+const PROBE_RANGE: f32 = 16.0;
+const SOURCE_PROBE_RANGE: f32 = 16.0;
 const POOL_RANGE: f32 = DETOUR_RANGE + SOURCE_PROBE_RANGE + 1.0;
 const POOL_MIN_RADIUS: f32 = 0.3;
 const MAX_POOL: usize = 200;
 /// The probes: this many directions round the horizon, at these heights
-/// (the sine: a doorway, a window), turned by a golden angle each measure.
-const PROBE_AZIMUTHS: usize = 12;
-const PROBE_HEIGHTS: [f32; 2] = [0.0, 0.2];
+/// (the sine: a doorway, a window, the top of a wall), turned by a golden
+/// angle each measure.
+const PROBE_AZIMUTHS: usize = 16;
+const PROBE_HEIGHTS: [f32; 3] = [0.0, 0.2, 0.45];
 const GOLDEN: f32 = 2.399_963;
-/// A probe that goes on this many times farther than a neighbour that met
-/// a wall (and this much, m), within [`OPENING_WALL`] m, went through an
-/// opening; the way goes through it this far past that wall (m).
-const OPENING_RATIO: f32 = 1.5;
-const OPENING_GAP: f32 = 1.0;
-const OPENING_WALL: f32 = 8.0;
-const OPENING_PAST: f32 = 0.3;
-/// Openings are remembered this long, at most this many per place, one per
-/// this distance (m).
+/// The turns a way around may take: points along each probe's free length
+/// (up to this far short of what it met, m), at these shares of it, when
+/// it is at least [`FREE_MIN`] m. Seen from the probe's origin by
+/// construction: a probe that went out through a doorway offers points
+/// past it.
+const FREE_SHORT: f32 = 0.3;
+const FREE_AT: [f32; 3] = [0.35, 0.7, 1.0];
+const FREE_MIN: f32 = 1.0;
+/// Legs tested at most per sound: first the ways whose turn seen from one
+/// side lies within [`SHARED`] m of a turn seen from the other (in the
+/// space both see: the doorway), the cheapest first, then the others; two
+/// turns, one from each side, are paired only within [`PAIR_REACH`] m.
+const MAX_LEGS: usize = 96;
+const SHARED: f32 = 1.5;
+const PAIR_REACH: f32 = 6.0;
+/// The turns of the ways found are remembered this long, at most this many
+/// per place, one per this distance (m).
 const OPENING_MEMORY: Duration = Duration::from_millis(1500);
 const MAX_OPENINGS: usize = 8;
 const OPENING_APART: f32 = 0.4;
+/// A sound comes from the first turn of its way around, not from where it
+/// is, as much as that way is clearer than the straight one: from
+/// [`HEARD_MARGIN`] clearer, wholly at [`HEARD_MARGIN`] + [`HEARD_SPAN`]
+/// (behind a wall, through an open door beside it: an opening lets through
+/// far more than a wall). The ear takes a sound's
+/// direction from what reaches it first (the precedence effect): a
+/// straight way only shaded still wins.
+const HEARD_MARGIN: f32 = 0.05;
+const HEARD_SPAN: f32 = 0.15;
 /// The occlusion of a way around: this much, and this much more per radian
 /// it bends, at most [`DETOUR_MAX`] (one wall: 0.5).
 const DETOUR_BASE: f32 = 0.1;
 const DETOUR_PER_RADIAN: f32 = 0.2;
 const DETOUR_MAX: f32 = 0.45;
+/// The occlusion of a bounce off a surface seen from both ends (a wall, a
+/// cliff, a hillside): this much, and this much more per share the way is
+/// longer than the straight one, at most [`DETOUR_MAX`]. The sound is heard
+/// from the surface (the beacon whose signal comes off a ridge).
+const REFLECT_BASE: f32 = 0.3;
+const REFLECT_PER_LENGTH: f32 = 0.1;
 /// The way over or round an edge ([`over_the_edge`]) starts this far
 /// before the first crossing (and past the last, m), and tries points this
 /// far from there (m).
@@ -200,6 +243,7 @@ struct SoundRays {
 }
 
 /// What the job needs, gathered by the main thread.
+#[derive(Default)]
 struct Request {
     sounds: Vec<SoundRays>,
     blockers: Vec<Blocker>,
@@ -207,6 +251,99 @@ struct Request {
     /// this measure (none: no sound looks for a way around).
     openings: Vec<Vec3>,
     probes: Vec<Vec3>,
+    /// The terrain round the listener, for the ways around.
+    ground: Arc<Ground>,
+}
+
+/// The terrain's heights round the listener on a grid of [`GROUND_STEP`]
+/// m, sampled by the main thread while a sound looks for a way around (the
+/// job cannot read the world): the ways around and the probes stop at it,
+/// and a way may go over a hill's crest. Empty: no terrain known.
+#[derive(Default)]
+struct Ground {
+    origin: Vec2,
+    n: usize,
+    heights: Vec<f32>,
+}
+
+impl Ground {
+    /// The heights `height` gives within `radius` of `center`.
+    fn sample(center: Vec3, radius: f32, height: impl Fn(Vec3) -> Option<f32>) -> Ground {
+        // (on fixed points: the samples do not move with the listener)
+        let n = (2.0 * radius / GROUND_STEP).ceil() as usize + 2;
+        let origin = ((center.truncate() - Vec2::splat(radius)) / GROUND_STEP).floor() * GROUND_STEP;
+        let heights = (0..n * n)
+            .map(|k| {
+                let p = origin + Vec2::new((k % n) as f32, (k / n) as f32) * GROUND_STEP;
+                height(p.extend(0.0)).unwrap_or(f32::NAN)
+            })
+            .collect();
+        Ground { origin, n, heights }
+    }
+
+    /// The terrain's height under `p` (between the samples), if known.
+    fn at(&self, p: Vec3) -> Option<f32> {
+        let f = (p.truncate() - self.origin) / GROUND_STEP;
+        if self.n < 2 || f.x < 0.0 || f.y < 0.0 {
+            return None;
+        }
+        let (i, j) = (f.x as usize, f.y as usize);
+        if i + 1 >= self.n || j + 1 >= self.n {
+            return None;
+        }
+        let h = |i: usize, j: usize| self.heights[j * self.n + i];
+        let (tx, ty) = (f.x - i as f32, f.y - j as f32);
+        let low = h(i, j) + (h(i + 1, j) - h(i, j)) * tx;
+        let high = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * tx;
+        let z = low + (high - low) * ty;
+        z.is_finite().then_some(z)
+    }
+
+    /// The terrain rises above the segment `a`..`b`.
+    fn blocks(&self, a: Vec3, b: Vec3) -> bool {
+        !self.heights.is_empty() && terrain_blocks(a, b, |p| self.at(p))
+    }
+
+    /// How far along `dir` from `from` the terrain is met, within `range`.
+    fn hit(&self, from: Vec3, dir: Vec3, range: f32) -> Option<f32> {
+        if self.heights.is_empty() {
+            return None;
+        }
+        let step = GROUND_STEP * 0.5;
+        let under = |t: f32| self.at(from + dir * t).is_some_and(|z| z > from.z + dir.z * t);
+        let t = (1..=(range / step) as usize).map(|k| k as f32 * step).find(|t| under(*t))?;
+        // (where it goes under, to a few centimetres)
+        let (mut above, mut below) = (t - step, t);
+        for _ in 0..6 {
+            let mid = 0.5 * (above + below);
+            if under(mid) {
+                below = mid;
+            } else {
+                above = mid;
+            }
+        }
+        Some(above)
+    }
+
+    /// The point of the segment `a`..`b` the terrain rises highest above,
+    /// if it rises above it: where a way goes over the hill.
+    fn crest(&self, a: Vec3, b: Vec3) -> Option<Vec3> {
+        if self.heights.is_empty() {
+            return None;
+        }
+        // (not at either end: the ground a source stands on)
+        let (len, edge) = (a.distance(b), 1.5);
+        if len <= 2.0 * edge {
+            return None;
+        }
+        let steps = ((len / TERRAIN_STEP).ceil() as usize).clamp(1, TERRAIN_SAMPLES);
+        (0..=steps)
+            .map(|i| a.lerp(b, (edge + (len - 2.0 * edge) * i as f32 / steps as f32) / len))
+            .filter_map(|p| Some((self.at(p)? - p.z, p)))
+            .filter(|(rise, _)| *rise > TERRAIN_MARGIN)
+            .max_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, p)| p)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -219,8 +356,49 @@ struct Answer {
     direct: f32,
     /// Mean layers of the rays (log).
     layers: f32,
-    /// The openings found round the source.
+    /// The turn of the way found through a free point or a bounce, to
+    /// remember for this sound.
     openings: Vec<Vec3>,
+    /// Where the sound is heard from: the first turn of its way around
+    /// (render space), and how far its direction goes there (0..1).
+    heard: Option<(Vec3, f32)>,
+    /// From the listener (m), and what the search for a way around did
+    /// (log).
+    distance: f32,
+    search: Search,
+    /// Where the sound is, and the listener (render space, log).
+    at: Vec3,
+    ear: Vec3,
+}
+
+/// What the search for a way around a sound did (log).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Search {
+    /// Beyond [`DETOUR_RANGE`], not among the [`MAX_DETOURS`] nearest, or
+    /// clear at its last measure.
+    NotNear,
+    /// Hardly muffled ([`DETOUR_FROM`]).
+    Clear,
+    /// The terrain rises over the way.
+    UnderHill,
+    /// The turns seen from the listener and from the source, and whether
+    /// a clear way was found (through them, by a bounce or over an edge).
+    Looked { ours: u8, theirs: u8, found: bool },
+}
+
+impl std::fmt::Display for Search {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Search::NotNear => write!(f, "not looked for: too far, not among the nearest, or clear before"),
+            Search::Clear => write!(f, "not looked for: hardly muffled"),
+            Search::UnderHill => write!(f, "not looked for: under a hill, the terrain unknown"),
+            Search::Looked { ours, theirs, found } => write!(
+                f,
+                "{ours} turns seen from the listener, {theirs} from the source, {}",
+                if *found { "a way found" } else { "none clear" }
+            ),
+        }
+    }
 }
 
 /// What a measure found.
@@ -258,12 +436,17 @@ pub struct SoundOcclusion {
     /// source, and when.
     openings: Vec<(Vec3, Instant)>,
     source_openings: HashMap<u64, Vec<(Vec3, Instant)>>,
+    /// Where the sounds of the last answers are heard from, with their
+    /// emitters, for the sound manager (`sounds::heard`).
+    heard: Vec<(u64, Uuid, Option<(Vec3, f32)>)>,
     /// How far the probes are turned.
     turn: f32,
+    /// The terrain last sampled: where, when.
+    ground: Option<(Vec3, Instant, Arc<Ground>)>,
     /// The last amount of each emitting object, and when.
     by_emitter: HashMap<Uuid, (f32, Instant)>,
-    /// The amount last logged per voice, and when.
-    logged: HashMap<u64, (f32, Instant)>,
+    /// The amount and the search last logged per voice, and when.
+    logged: HashMap<u64, (f32, Search, Instant)>,
     /// Log lines at info level (AURORA_DEMO_SOUND_OCCLUSION), else debug.
     verbose: bool,
     /// A summary every ten seconds (AURORA_PROFILE).
@@ -284,7 +467,9 @@ impl Default for SoundOcclusion {
             direct: HashMap::new(),
             openings: Vec::new(),
             source_openings: HashMap::new(),
+            heard: Vec::new(),
             turn: 0.0,
+            ground: None,
             by_emitter: HashMap::new(),
             logged: HashMap::new(),
             verbose: crate::demo::sound_occlusion::active(),
@@ -305,6 +490,7 @@ impl SoundOcclusion {
                 continue;
             }
             self.direct.insert(a.voice, a.direct);
+            self.heard.push((a.voice, a.emitter, a.heard));
             if !a.openings.is_empty() {
                 remember(self.source_openings.entry(a.voice).or_default(), a.openings, now);
             }
@@ -320,22 +506,27 @@ impl SoundOcclusion {
             } else if sent.is_none() {
                 self.sent.insert(a.voice, prev);
             }
-            let due = self
-                .logged
-                .get(&a.voice)
-                .is_none_or(|(logged, at)| (a.amount - logged).abs() >= LOG_STEP && now.saturating_duration_since(*at) >= LOG_EVERY);
+            let due = self.logged.get(&a.voice).is_none_or(|(logged, search, at)| {
+                ((a.amount - logged).abs() >= LOG_STEP || *search != a.search) && now.saturating_duration_since(*at) >= LOG_EVERY
+            });
             if due {
                 let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
                 log::log!(
                     level,
-                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}) from {}",
+                    "sound occlusion: voice {} {:.2} ({:.1} layers, straight {:.2}, heard {:.2} from its way around{}; {:.1} m, {}) from {} at {:.1}, listener at {:.1}",
                     a.voice,
                     a.amount,
                     a.layers,
                     a.direct,
-                    a.emitter
+                    a.heard.map_or(0.0, |h| h.1),
+                    a.heard.map_or(String::new(), |h| format!(" turning at {:.1}", h.0)),
+                    a.distance,
+                    a.search,
+                    a.emitter,
+                    a.at,
+                    a.ear
                 );
-                self.logged.insert(a.voice, (a.amount, now));
+                self.logged.insert(a.voice, (a.amount, a.search, now));
             }
         }
     }
@@ -380,6 +571,22 @@ impl Scene {
         let Some(engine) = engine else {
             return;
         };
+        // where the muffled sounds are heard from (the last answers'),
+        // or every sound from where it is
+        if enabled {
+            for (voice, emitter, heard) in self.sound_occlusion.heard.drain(..) {
+                self.sounds.heard.set(voice, emitter, heard, now);
+            }
+            // (the sounds that ended)
+            if !self.sounds.heard.is_empty() {
+                let sounds = &mut self.sounds;
+                let playing: Vec<u64> = sounds.audible().iter().map(|a| a.voice).collect();
+                sounds.heard.retain(|v| playing.contains(&v));
+            }
+        } else {
+            self.sound_occlusion.heard.clear();
+            self.sounds.heard.clear();
+        }
         let occ = &mut self.sound_occlusion;
         let audible = self.sounds.audible();
         while let Ok((measured, job)) = occ.rx.try_recv() {
@@ -401,10 +608,12 @@ impl Scene {
             occ.direct.clear();
             occ.openings.clear();
             occ.source_openings.clear();
+            occ.ground = None;
             return;
         }
-        // a sound an object starts again: muffled from its first sample;
-        // a sound never measured: measured at once
+        // a sound an object starts again: muffled from its first sample
+        // (and heard from where it was: `sounds::heard`); a sound never
+        // measured: measured at once
         for a in audible {
             if occ.sent.contains_key(&a.voice) {
                 continue;
@@ -443,6 +652,9 @@ impl Scene {
         let request = self.occlusion_request(world, listener, &audible, now, &mut candidates);
         let occ = &mut self.sound_occlusion;
         occ.candidates = candidates;
+        if !request.ground.heights.is_empty() && occ.ground.as_ref().is_none_or(|g| !Arc::ptr_eq(&g.2, &request.ground)) {
+            occ.ground = Some((listener, now, request.ground.clone()));
+        }
         let main = started.elapsed();
         occ.stats.measures += 1;
         occ.stats.sounds += request.sounds.len() as u32;
@@ -529,29 +741,43 @@ impl Scene {
             if bits == 0 {
                 continue;
             }
-            if let Some(b) = self.blocker(world, idx, now, bits, own) {
+            if let Some(mut b) = self.blocker(world, idx, now, bits, own) {
+                let shell = shells(&b, audible);
+                b.own |= shell;
+                b.sounds &= !shell;
                 blockers.push(b);
                 taken.insert(idx);
             }
         }
-        let (mut openings, mut probes) = (Vec::new(), Vec::new());
+        let (mut openings, mut probes, mut ground) = (Vec::new(), Vec::new(), Arc::new(Ground::default()));
         if !near.is_empty() {
             // what stands round the listener, for the ways around
             let mut pool = Vec::new();
             self.pick.sphere_candidates(listener, POOL_RANGE, POOL_MIN_RADIUS, &mut pool);
             if pool.len() > MAX_POOL {
-                // (by size, not by how large they look: the walls of a
-                // source's room before the chairs round the listener)
+                // (first all those the probes reach, round the listener and
+                // round the sounds that look for a way: a door is small;
+                // then the largest farther away, walls before chairs)
+                let reach = |c: Vec3, r: f32| {
+                    c.distance(listener) - r <= PROBE_RANGE + 1.0
+                        || near
+                            .iter()
+                            .any(|(k, _)| c.distance(audible[*k].pos) - r <= SOURCE_PROBE_RANGE + 1.0)
+                };
                 for c in pool.iter_mut() {
-                    c.1 = self.gpu.get(c.0).map_or(0.0, |g| g.radius);
+                    c.1 = self
+                        .gpu
+                        .get(c.0)
+                        .map_or(0.0, |g| g.radius + if reach(g.center, g.radius) { POOL_RANGE } else { 0.0 });
                 }
                 pool.select_nth_unstable_by(MAX_POOL - 1, |a, b| b.1.total_cmp(&a.1));
                 pool.truncate(MAX_POOL);
             }
             for (idx, _) in pool {
                 if !taken.contains(&idx)
-                    && let Some(b) = self.blocker(world, idx, now, 0, own(idx))
+                    && let Some(mut b) = self.blocker(world, idx, now, 0, own(idx))
                 {
+                    b.own |= shells(&b, audible);
                     blockers.push(b);
                 }
             }
@@ -564,12 +790,23 @@ impl Scene {
                 .take(MAX_OPENINGS)
                 .collect();
             probes = probe_dirs(occ.turn);
+            // (sampled again once the listener moved, or now and then: the
+            // terrain may change)
+            let fresh = occ
+                .ground
+                .as_ref()
+                .filter(|(at, when, _)| at.distance(listener) <= GROUND_STEP * 0.5 && now.saturating_duration_since(*when) < GROUND_EVERY);
+            ground = match fresh {
+                Some((_, _, g)) => g.clone(),
+                None => Arc::new(Ground::sample(listener, POOL_RANGE, |p| world.ground_height(p))),
+            };
         }
         Request {
             sounds,
             blockers,
             openings,
             probes,
+            ground,
         }
     }
 
@@ -602,12 +839,12 @@ impl Scene {
         {
             return None;
         }
-        let alpha = &self.textures.alpha_by_slot;
+        let masks = &self.textures.pick_masks;
         let faces = g
             .faces
             .iter()
             .filter(|f| f.pass != Pass::Hidden && f.te_index < 64)
-            .filter(|f| !see_through(f.pass, alpha.get(f.base_slot as usize).copied().unwrap_or_default()))
+            .filter(|f| !see_through(f.pass, masks.get(&f.tex_id).map(|m| m.open())))
             .fold(0u64, |m, f| m | (1 << f.te_index));
         if faces == 0 {
             return None;
@@ -625,13 +862,37 @@ impl Scene {
     }
 }
 
-/// A face drawn in `pass` with a texture of alpha `kind` lets sound
-/// through: it is drawn with its texture's transparency and that texture
-/// has transparent texels (leaves, a fence, a grate, a net), the holes the
-/// sound goes through. A face only tinted see-through over a solid texture
-/// (glass) still stops it, and one drawn opaque ignores its texture's alpha.
-fn see_through(pass: Pass, kind: super::jobs::AlphaKind) -> bool {
-    matches!(pass, Pass::Mask | Pass::MaskTwoSided | Pass::Blend) && kind != super::jobs::AlphaKind::Opaque
+/// A face drawn in `pass` with a texture whose share of holes is `open`
+/// (its pick mask's; none: no transparent texel, or not loaded yet) lets
+/// sound through: it is drawn with its texture's transparency and at least
+/// [`SEE_THROUGH_OPEN`] of that texture is holes (leaves, a fence, a grate,
+/// a net). A stone texture with a stray alpha channel, a face only tinted
+/// see-through over a solid texture (glass), or one drawn opaque still stops
+/// it.
+fn see_through(pass: Pass, open: Option<f32>) -> bool {
+    matches!(pass, Pass::Mask | Pass::MaskTwoSided | Pass::Blend) && open.is_some_and(|o| o >= SEE_THROUGH_OPEN)
+}
+
+/// The share of holes from which a texture drawn with them lets sound
+/// through.
+const SEE_THROUGH_OPEN: f32 = 0.1;
+
+/// The sounds of `audible` playing inside `b`, when it is small
+/// ([`SHELL_RADIUS`]): inside its box, not only its bounding sphere (a wall
+/// block with a radio before it still muffles it).
+fn shells(b: &Blocker, audible: &[Audible]) -> u64 {
+    if b.radius > SHELL_RADIUS {
+        return 0;
+    }
+    let (min, max) = (b.surface.geom.min, b.surface.geom.max);
+    audible.iter().take(64).enumerate().fold(0u64, |m, (k, a)| {
+        let q = b.surface.inv.transform_point3(a.pos);
+        if q.cmpge(min).all() && q.cmple(max).all() {
+            m | (1 << k)
+        } else {
+            m
+        }
+    })
 }
 
 /// The root of the linkset of object `idx`.
@@ -716,12 +977,15 @@ fn remember(list: &mut Vec<(Vec3, Instant)>, found: Vec<Vec3>, now: Instant) {
 
 /// The occlusion of every sound of `request` (in the job).
 fn measure(request: &Request) -> Measured {
-    // the openings round the listener: found now, then remembered
-    let found = match request.sounds.first() {
-        Some(s) if !request.probes.is_empty() => openings(&request.blockers, 0, s.from, &request.probes, PROBE_RANGE),
-        _ => Vec::new(),
+    // the turns seen from the listener (its free probes), and those of the
+    // ways found lately
+    let ours = match request.sounds.first() {
+        Some(s) if !request.probes.is_empty() && request.sounds.iter().any(|s| s.detour.is_some()) => {
+            free_points(&request.blockers, &request.ground, 0, s.from, &request.probes, PROBE_RANGE)
+        }
+        _ => Turns::default(),
     };
-    let ours: Vec<Vec3> = found.iter().chain(&request.openings).copied().take(MAX_OPENINGS).collect();
+    let mut found = Vec::new();
     let answers = request
         .sounds
         .iter()
@@ -739,22 +1003,56 @@ fn measure(request: &Request) -> Measured {
                 direct = direct.min(IN_SIGHT_MAX);
             }
             let mut amount = direct;
+            let mut heard = None;
             let mut theirs_found = Vec::new();
-            // (not under a hill: the ways around do not see the terrain)
+            let mut search = match &s.detour {
+                None => Search::NotNear,
+                Some(_) if direct < DETOUR_FROM => Search::Clear,
+                Some(_) if s.terrain && request.ground.heights.is_empty() => Search::UnderHill,
+                Some(_) => Search::Looked {
+                    ours: 0,
+                    theirs: 0,
+                    found: false,
+                },
+            };
+            // (under a hill, only with the terrain known: the ways around
+            // must not go through it)
             if let Some(remembered) = &s.detour
                 && direct >= DETOUR_FROM
-                && !s.terrain
+                && !(s.terrain && request.ground.heights.is_empty())
             {
-                if !request.probes.is_empty() {
-                    theirs_found = openings(&request.blockers, bit, s.to, &request.probes, SOURCE_PROBE_RANGE);
+                let theirs = if request.probes.is_empty() {
+                    Turns::default()
+                } else {
+                    free_points(&request.blockers, &request.ground, bit, s.to, &request.probes, SOURCE_PROBE_RANGE)
+                };
+                let remembered: Vec<Vec3> = remembered.iter().chain(&request.openings).copied().take(MAX_OPENINGS).collect();
+                let through = detour(
+                    &request.blockers,
+                    &request.ground,
+                    bit,
+                    s.from,
+                    s.to,
+                    (&ours, &theirs, &remembered),
+                    direct,
+                );
+                if let Some((_, turn)) = through {
+                    // (remembered for this sound and round the listener)
+                    theirs_found.push(turn);
+                    found.push(turn);
                 }
-                let theirs: Vec<Vec3> = theirs_found.iter().chain(remembered).copied().take(MAX_OPENINGS).collect();
-                let through = detour(&request.blockers, bit, s.from, s.to, &ours, &theirs);
-                let limit = through.map_or(direct, |t| t.min(direct));
-                let over = over_the_edge(&request.blockers, bit, s.from, s.to, &straight, limit);
-                if let Some(around) = over.or(through) {
+                let limit = through.map_or(direct, |t| t.0.min(direct));
+                let over = over_the_edge(&request.blockers, &request.ground, bit, s.from, s.to, &straight, limit);
+                search = Search::Looked {
+                    ours: ours.len().min(255) as u8,
+                    theirs: theirs.len().min(255) as u8,
+                    found: over.or(through).is_some(),
+                };
+                if let Some((around, turn)) = over.or(through) {
                     let reach = ((DETOUR_RANGE - s.from.distance(s.to)) / DETOUR_FADE).clamp(0.0, 1.0);
-                    amount = amount.min(direct + (around - direct) * reach);
+                    let way = direct + (around - direct) * reach;
+                    amount = amount.min(way);
+                    heard = heard_from(direct, way).map(|pull| (turn, pull));
                 }
             }
             Answer {
@@ -764,6 +1062,11 @@ fn measure(request: &Request) -> Measured {
                 direct,
                 layers,
                 openings: theirs_found,
+                heard,
+                distance: s.from.distance(s.to),
+                search,
+                at: s.to,
+                ear: s.from,
             }
         })
         .collect();
@@ -821,30 +1124,46 @@ fn ray_hits(blockers: &[Blocker], bit: u64, from: Vec3, bend: Option<Vec3>, to: 
 /// ([`EDGE_STEPS`]), until one sees both ends. The sound of a billboard on
 /// a roof, heard from the street below, comes over the roof's edge.
 /// Only a way that muffles less than `limit` is looked for.
-fn over_the_edge(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, hits: &[(f32, u32)], limit: f32) -> Option<f32> {
-    let (Some(first), Some(last)) = (hits.iter().map(|h| h.0).reduce(f32::min), hits.iter().map(|h| h.0).reduce(f32::max)) else {
-        return None;
-    };
+fn over_the_edge(
+    blockers: &[Blocker],
+    ground: &Ground,
+    bit: u64,
+    from: Vec3,
+    to: Vec3,
+    hits: &[(f32, u32)],
+    limit: f32,
+) -> Option<(f32, Vec3)> {
     let axis = (to - from).normalize_or(Vec3::X);
     let side = axis.cross(Vec3::Z).normalize_or(axis.any_orthonormal_vector());
-    let bases = [from + axis * (first - EDGE_BEFORE), from + axis * (last + EDGE_BEFORE)];
-    let mut best = limit;
-    for base in bases {
-        for dir in [Vec3::Z, side, -side] {
+    // (before the first crossing and past the last, up and to either
+    // side; over a hill's crest, up)
+    let mut bases: Vec<(Vec3, &[Vec3])> = Vec::new();
+    let round = [Vec3::Z, side, -side];
+    if let (Some(first), Some(last)) = (hits.iter().map(|h| h.0).reduce(f32::min), hits.iter().map(|h| h.0).reduce(f32::max)) {
+        bases.push((from + axis * (first - EDGE_BEFORE), &round));
+        bases.push((from + axis * (last + EDGE_BEFORE), &round));
+    }
+    if let Some(crest) = ground.crest(from, to) {
+        bases.push((crest, &round[..1]));
+    }
+    let mut best: Option<(f32, Vec3)> = None;
+    for (base, dirs) in bases {
+        for dir in dirs {
             for h in EDGE_STEPS {
-                let p = base + dir * h;
+                let p = base + *dir * h;
                 let c = (DETOUR_BASE + DETOUR_PER_RADIAN * (p - from).angle_between(to - p)).min(DETOUR_MAX);
-                if c >= best {
+                if c >= best.map_or(limit, |b| b.0) {
                     continue;
                 }
-                if clear(blockers, bit, from, p, (END_GAP, 0.0)) && clear(blockers, bit, p, to, (0.0, END_GAP)) {
-                    best = c;
+                let clear_of = |a: Vec3, b: Vec3, gaps| !ground.blocks(a, b) && clear(blockers, bit, a, b, gaps);
+                if clear_of(from, p, (END_GAP, 0.0)) && clear_of(p, to, (0.0, END_GAP)) {
+                    best = Some((c, p));
                     break;
                 }
             }
         }
     }
-    (best < limit).then_some(best)
+    best
 }
 
 /// The segment `a`..`b` comes within the bounding sphere of `x`.
@@ -889,69 +1208,177 @@ fn first_hit(blockers: &[Blocker], bit: u64, from: Vec3, dir: Vec3, range: f32) 
     (best < range).then_some(best)
 }
 
-/// The openings round `origin`: the probes along `dirs` ([`probe_dirs`])
-/// that go on much farther than a neighbour that met a wall, the point of
-/// each just past that wall.
-fn openings(blockers: &[Blocker], bit: u64, origin: Vec3, dirs: &[Vec3], range: f32) -> Vec<Vec3> {
-    let hits: Vec<Option<f32>> = dirs.iter().map(|d| first_hit(blockers, bit, origin, *d, range)).collect();
-    let mut out = Vec::new();
-    for (row, ring) in hits.chunks(PROBE_AZIMUTHS).enumerate() {
-        let n = ring.len();
-        for i in 0..n {
-            let wall = [ring[(i + n - 1) % n], ring[(i + 1) % n]]
-                .into_iter()
-                .flatten()
-                .filter(|w| *w <= OPENING_WALL)
-                .fold(f32::INFINITY, f32::min);
-            let reach = ring[i].unwrap_or(range);
-            if wall.is_finite() && reach > wall * OPENING_RATIO && reach > wall + OPENING_GAP {
-                out.push(origin + dirs[row * PROBE_AZIMUTHS + i] * (wall + OPENING_PAST));
-            }
+/// The turns a way around may take from `origin`, by its probes along
+/// `dirs` ([`probe_dirs`]) within `range`.
+#[derive(Default)]
+struct Turns {
+    /// Points along the probes' free length, each seen from `origin` (not
+    /// at the face of what a probe met: that is a bounce).
+    free: Vec<Vec3>,
+    /// Points just before what a probe met (a wall, a cliff, a hillside):
+    /// where the sound may bounce.
+    bounces: Vec<Vec3>,
+    /// The free points by cell of [`SHARED`] m.
+    cells: HashMap<(i32, i32, i32), Vec<Vec3>>,
+}
+
+impl Turns {
+    fn len(&self) -> usize {
+        self.free.len() + self.bounces.len()
+    }
+
+    fn cell(p: Vec3) -> (i32, i32, i32) {
+        let c = (p / SHARED).floor();
+        (c.x as i32, c.y as i32, c.z as i32)
+    }
+
+    /// One of the free points lies within [`SHARED`] m of `p`: `p` is in
+    /// the space both sides see (bounces left out: the two faces of a thin
+    /// wall are close and see nothing in common).
+    fn near(&self, p: Vec3) -> bool {
+        let (x, y, z) = Self::cell(p);
+        (-1..=1).any(|i| {
+            (-1..=1).any(|j| {
+                (-1..=1).any(|k| {
+                    self.cells
+                        .get(&(x + i, y + j, z + k))
+                        .is_some_and(|v| v.iter().any(|q| q.distance_squared(p) <= SHARED * SHARED))
+                })
+            })
+        })
+    }
+}
+
+/// The turns of the probes from `origin` along `dirs`, within `range`,
+/// stopping at the blockers (sound `bit`'s own left out) and the terrain.
+fn free_points(blockers: &[Blocker], ground: &Ground, bit: u64, origin: Vec3, dirs: &[Vec3], range: f32) -> Turns {
+    let mut out = Turns {
+        free: Vec::with_capacity(dirs.len() * FREE_AT.len()),
+        bounces: Vec::with_capacity(dirs.len()),
+        cells: HashMap::new(),
+    };
+    for d in dirs {
+        let object = first_hit(blockers, bit, origin, *d, range);
+        let reach = object.unwrap_or(range);
+        let met = ground.hit(origin, *d, reach).or(object);
+        let free = met.unwrap_or(reach) - FREE_SHORT;
+        if free >= FREE_MIN {
+            // (the last share at what it met is its bounce)
+            let shares = if met.is_some() {
+                &FREE_AT[..FREE_AT.len() - 1]
+            } else {
+                &FREE_AT[..]
+            };
+            out.free.extend(shares.iter().map(|share| origin + *d * (free * share)));
         }
+        if met.is_some() && free > 0.0 {
+            out.bounces.push(origin + *d * free);
+        }
+    }
+    for p in &out.free {
+        out.cells.entry(Turns::cell(*p)).or_default().push(*p);
     }
     out
 }
 
-/// The occlusion of the best way from `from` to `to` through an opening of
-/// the listener's (`ours`), of the source's (`theirs`), or one of each,
-/// that crosses nothing: by how much it bends.
-fn detour(blockers: &[Blocker], bit: u64, from: Vec3, to: Vec3, ours: &[Vec3], theirs: &[Vec3]) -> Option<f32> {
+/// How far a sound muffled `direct` by its straight way and `way` by its
+/// way around is heard from the way's first turn (0..1), if at all.
+fn heard_from(direct: f32, way: f32) -> Option<f32> {
+    let pull = ((direct - way - HEARD_MARGIN) / HEARD_SPAN).clamp(0.0, 1.0);
+    // (a rounding error's pull is none)
+    (pull > 0.01).then_some(pull)
+}
+
+/// The occlusion of the cheapest clear way from `from` to `to` that
+/// turns once or twice, below `limit`, and its first turn: through a
+/// point `ours` (seen from `from`), `theirs` (seeing `to`), one of each, or
+/// a `remembered` turn (both legs to test). The ways likely clear (their
+/// turn near one seen from the other side, [`SHARED`]) are tried first,
+/// each group cheapest first, at most [`MAX_LEGS`] legs tested.
+fn detour(
+    blockers: &[Blocker],
+    ground: &Ground,
+    bit: u64,
+    from: Vec3,
+    to: Vec3,
+    (turns_ours, turns_theirs, remembered): (&Turns, &Turns, &[Vec3]),
+    limit: f32,
+) -> Option<(f32, Vec3)> {
     let cost = |way: &[Vec3]| {
         let bend: f32 = way.windows(3).map(|w| (w[1] - w[0]).angle_between(w[2] - w[1])).sum();
         (DETOUR_BASE + DETOUR_PER_RADIAN * bend).min(DETOUR_MAX)
     };
-    let mut best: Option<f32> = None;
-    let mut consider = |way: &[Vec3], legs: &mut dyn FnMut() -> bool| {
-        let c = cost(way);
-        if best.is_none_or(|b| c < b) && legs() {
-            best = Some(c);
-        }
+    // (a bounce: what the surface takes, and the longer way)
+    let straight = from.distance(to).max(0.1);
+    let bounce = |r: Vec3| {
+        let longer = (from.distance(r) + r.distance(to)) / straight - 1.0;
+        (REFLECT_BASE + REFLECT_PER_LENGTH * longer).min(DETOUR_MAX)
     };
-    // each leg tested at most once
-    let leg = |a: Vec3, b: Vec3, gaps: (f32, f32)| clear(blockers, bit, a, b, gaps);
-    let mut memo: HashMap<(u8, u8), bool> = HashMap::new();
-    let mut known = |key: (u8, u8), test: &dyn Fn() -> bool| *memo.entry(key).or_insert_with(test);
-    // (keys: 0 the listener, 1 the source, 2.. ours, 100.. theirs)
-    for (i, p) in ours.iter().enumerate() {
-        let pi = 2 + i as u8;
-        consider(&[from, *p, to], &mut || {
-            known((0, pi), &|| leg(from, *p, (END_GAP, 0.0))) && known((pi, 1), &|| leg(*p, to, (0.0, END_GAP)))
-        });
-    }
-    for (j, q) in theirs.iter().enumerate() {
-        let qj = 100 + j as u8;
-        consider(&[from, *q, to], &mut || {
-            known((0, qj), &|| leg(from, *q, (END_GAP, 0.0))) && known((qj, 1), &|| leg(*q, to, (0.0, END_GAP)))
-        });
-    }
+    let (ours, theirs) = (&turns_ours.free, &turns_theirs.free);
+    let (our_bounces, their_bounces) = (&turns_ours.bounces, &turns_theirs.bounces);
+    // (likely clear first, then the cheapest; the way: 0 through one of
+    // ours, 1 of theirs, 2 remembered, 3 one of each, 4 a bounce seen from
+    // `from`, 5 one seeing `to`)
+    let mut ways: Vec<(bool, f32, u8, usize, usize)> = Vec::new();
+    ways.extend(
+        ours.iter()
+            .enumerate()
+            .map(|(i, p)| (!turns_theirs.near(*p), cost(&[from, *p, to]), 0, i, 0)),
+    );
+    ways.extend(
+        theirs
+            .iter()
+            .enumerate()
+            .map(|(j, q)| (!turns_ours.near(*q), cost(&[from, *q, to]), 1, j, 0)),
+    );
+    ways.extend(remembered.iter().enumerate().map(|(k, r)| (false, cost(&[from, *r, to]), 2, k, 0)));
+    ways.extend(
+        our_bounces
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (!turns_theirs.near(*r), bounce(*r), 4, i, 0)),
+    );
+    ways.extend(
+        their_bounces
+            .iter()
+            .enumerate()
+            .map(|(j, r)| (!turns_ours.near(*r), bounce(*r), 5, j, 0)),
+    );
     for (i, p) in ours.iter().enumerate() {
         for (j, q) in theirs.iter().enumerate() {
-            let (pi, qj) = (2 + i as u8, 100 + j as u8);
-            consider(&[from, *p, *q, to], &mut || {
-                known((0, pi), &|| leg(from, *p, (END_GAP, 0.0)))
-                    && known((qj, 1), &|| leg(*q, to, (0.0, END_GAP)))
-                    && known((pi, qj), &|| leg(*p, *q, (0.0, 0.0)))
-            });
+            if p.distance_squared(*q) <= PAIR_REACH * PAIR_REACH {
+                ways.push((true, cost(&[from, *p, *q, to]), 3, i, j));
+            }
+        }
+    }
+    ways.retain(|w| w.1 < limit);
+    ways.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let legs = std::cell::Cell::new(0usize);
+    let leg = |a: Vec3, b: Vec3, gaps: (f32, f32)| {
+        legs.set(legs.get() + 1);
+        !ground.blocks(a, b) && clear(blockers, bit, a, b, gaps)
+    };
+    let mut best: Option<(f32, Vec3)> = None;
+    for (_, c, kind, i, j) in ways {
+        if best.is_some_and(|b| c >= b.0) {
+            continue;
+        }
+        if legs.get() >= MAX_LEGS {
+            break;
+        }
+        let (found, turn) = match kind {
+            0 => (leg(ours[i], to, (0.0, END_GAP)), ours[i]),
+            1 => (leg(from, theirs[i], (END_GAP, 0.0)), theirs[i]),
+            2 => (
+                leg(from, remembered[i], (END_GAP, 0.0)) && leg(remembered[i], to, (0.0, END_GAP)),
+                remembered[i],
+            ),
+            3 => (leg(ours[i], theirs[j], (0.0, 0.0)), ours[i]),
+            4 => (leg(our_bounces[i], to, (0.0, END_GAP)), our_bounces[i]),
+            _ => (leg(from, their_bounces[i], (END_GAP, 0.0)), their_bounces[i]),
+        };
+        if found {
+            best = Some((c, turn));
         }
     }
     best
@@ -1104,26 +1531,27 @@ mod tests {
 
     #[test]
     fn leaves_and_fences_let_sound_through_and_glass_does_not() {
-        use super::super::jobs::AlphaKind;
         // a texture with holes, drawn with them: the sound goes through
         for pass in [Pass::Mask, Pass::MaskTwoSided, Pass::Blend] {
-            assert!(see_through(pass, AlphaKind::Mask));
-            assert!(see_through(pass, AlphaKind::Blend));
+            assert!(see_through(pass, Some(0.5)));
+            assert!(see_through(pass, Some(SEE_THROUGH_OPEN)));
         }
-        // tinted glass over a solid texture, or a face drawn opaque: not
-        assert!(!see_through(Pass::Blend, AlphaKind::Opaque));
-        assert!(!see_through(Pass::Opaque, AlphaKind::Mask));
-        assert!(!see_through(Pass::OpaqueTwoSided, AlphaKind::Blend));
+        // a stray alpha channel, tinted glass over a solid texture (no
+        // mask), or a face drawn opaque: not
+        assert!(!see_through(Pass::Blend, Some(0.01)));
+        assert!(!see_through(Pass::Blend, None));
+        assert!(!see_through(Pass::Opaque, Some(0.5)));
+        assert!(!see_through(Pass::OpaqueTwoSided, Some(0.5)));
         // the near wall drawn as foliage: only the far one is left
         let (world, mut scene, front, _) = indexed();
-        let slot = 7;
-        if scene.textures.alpha_by_slot.len() <= slot {
-            scene.textures.alpha_by_slot.resize(slot + 1, AlphaKind::Opaque);
-        }
-        scene.textures.alpha_by_slot[slot] = AlphaKind::Mask;
+        let leaves = Uuid::from_u128(0x1eaf);
+        // (half of its texels holes)
+        let rgba: Vec<u8> = (0..16).flat_map(|i| [0, 0, 0, if i % 2 == 0 { 255 } else { 0 }]).collect();
+        let mask = super::super::textures::PickMask::from_rgba(4, 4, &rgba).unwrap();
+        scene.textures.pick_masks.insert(leaves, mask);
         for f in &mut scene.gpu[front].faces {
             f.pass = Pass::MaskTwoSided;
-            f.base_slot = slot as u32;
+            f.tex_id = leaves;
         }
         let nobody = Uuid::from_u128(0x5);
         assert_eq!(amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody), 0.0);
@@ -1208,6 +1636,17 @@ mod tests {
         // the box's own sound is not muffled by itself
         let box_id = world.objects.get(back).unwrap().full_id;
         assert_eq!(amount(&world, &scene, inside, box_id), 0.0);
+        // a sound prim hidden in a small ball of another object: the ball
+        // is the sound's own, neither muffling it nor stopping its probes
+        world.objects.get_mut(back).unwrap().scale = Vec3::ONE;
+        scene.gpu[back].radius = 3f32.sqrt() * 0.5;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        let center = scene.gpu[back].center;
+        assert_eq!(amount(&world, &scene, center, Uuid::nil()), 0.0);
+        // a sound just past it, inside its bounding sphere but not its box
+        // (a radio before a wall block): it still muffles it
+        let past = center + Vec3::X * 0.7;
+        assert!(amount(&world, &scene, past, Uuid::nil()) > 0.0);
     }
 
     #[test]
@@ -1235,6 +1674,7 @@ mod tests {
             blockers: Vec::new(),
             openings: Vec::new(),
             probes: Vec::new(),
+            ground: Default::default(),
         };
         assert_eq!(measure(&request).answers[0].amount, 0.5);
     }
@@ -1324,6 +1764,7 @@ mod tests {
             blockers,
             openings: Vec::new(),
             probes: Vec::new(),
+            ground: Default::default(),
         };
         measure(&request).answers[0].amount
     }
@@ -1360,6 +1801,7 @@ mod tests {
             blockers,
             openings: Vec::new(),
             probes: Vec::new(),
+            ground: Default::default(),
         };
         measure(&request).answers[0].amount
     }
@@ -1404,8 +1846,192 @@ mod tests {
             blockers: vec![fence],
             openings: Vec::new(),
             probes: Vec::new(),
+            ground: Default::default(),
         };
         assert_eq!(measure(&request).answers[0].amount, 1.0);
+    }
+
+    #[test]
+    fn a_sound_bounces_off_a_wall_both_see() {
+        // a partition between the listener and the source, a long wall
+        // behind both: the bounce off the wall goes over the partition's
+        // end
+        let partition = || {
+            let mut b = slab(Vec3::new(5.0, -4.0, 0.0), Vec3::new(0.3, 16.0, 6.0));
+            b.radius = 10.0;
+            b
+        };
+        let (from, to) = (Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        let wall = Vec3::new(5.0, 6.0, 0.0);
+        let ours = Turns {
+            free: Vec::new(),
+            bounces: vec![wall],
+            ..Default::default()
+        };
+        let (c, turn) = detour(
+            &[partition()],
+            &Ground::default(),
+            1,
+            from,
+            to,
+            (&ours, &Turns::default(), &[]),
+            1.0,
+        )
+        .expect("a bounce off the wall");
+        assert_eq!(turn, wall);
+        // what the wall takes, and a little for the longer way: more than
+        // a doorway, less than the partition
+        let longer = (from.distance(wall) + wall.distance(to)) / 10.0 - 1.0;
+        assert!((c - (REFLECT_BASE + REFLECT_PER_LENGTH * longer)).abs() < 1e-5, "{c}");
+        assert!(c < 0.5, "{c}");
+        // a wall behind the partition seen from the listener's side only:
+        // the bounce does not reach the source
+        let hidden = Vec3::new(4.0, -6.0, 0.0);
+        let only = Turns {
+            free: Vec::new(),
+            bounces: vec![hidden],
+            ..Default::default()
+        };
+        assert!(
+            detour(
+                &[partition()],
+                &Ground::default(),
+                1,
+                from,
+                to,
+                (&only, &Turns::default(), &[]),
+                1.0
+            )
+            .is_none()
+        );
+        // probes that meet something offer bounces just before it
+        let turns = free_points(&room(false), &Ground::default(), 0, Vec3::ZERO, &probe_dirs(0.0), PROBE_RANGE);
+        assert_eq!(turns.bounces.len(), probe_dirs(0.0).len());
+        assert!(
+            turns.bounces.iter().all(|b| b.x.abs() < 3.0 && b.y.abs() < 3.0),
+            "{:?}",
+            turns.bounces
+        );
+    }
+
+    #[test]
+    fn a_sound_shut_in_a_closed_box_finds_no_way_out() {
+        let at = Vec3::new(11.0, 0.0, 0.0);
+        let shut = || {
+            let mut b = slab(at, Vec3::splat(1.6));
+            b.radius = 1.4;
+            b
+        };
+        let now = Instant::now();
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        for k in 0..12 {
+            let request = Request {
+                sounds: vec![SoundRays {
+                    voice: 1,
+                    emitter: Uuid::nil(),
+                    from: Vec3::ZERO,
+                    to: at,
+                    bends: bends(Vec3::ZERO, at),
+                    terrain: false,
+                    detour: Some(theirs.iter().map(|(p, _)| *p).collect()),
+                }],
+                blockers: {
+                    // (and the emitter's own cube inside it)
+                    let mut cube = slab(at, Vec3::splat(0.4));
+                    cube.own = 1;
+                    cube.sounds = 0;
+                    vec![shut(), cube]
+                },
+                openings: ours.iter().map(|(p, _)| *p).collect(),
+                probes: probe_dirs(k as f32 * GOLDEN),
+                ground: Arc::new(Ground::sample(Vec3::ZERO, POOL_RANGE, |p| Some(-1.0 + 0.05 * p.x))),
+            };
+            let mut m = measure(&request);
+            remember(&mut ours, m.openings, now);
+            let a = m.answers.remove(0);
+            remember(&mut theirs, a.openings.clone(), now);
+            assert_eq!(a.amount, 0.5, "measure {k}: {a:?}");
+        }
+    }
+
+    #[test]
+    fn a_leg_into_a_turned_box_is_not_clear() {
+        let c = Vec3::new(116.3, 149.1, 28.2);
+        let turn = Quat::from_rotation_z(0.4f32.atan2(0.8));
+        let mut b = slab(c, Vec3::splat(1.6));
+        b.surface.inv = (Mat4::from_translation(c) * Mat4::from_quat(turn) * Mat4::from_scale(Vec3::splat(1.6))).inverse();
+        b.radius = 1.39;
+        let (from, inside) = (Vec3::new(105.3, 148.7, 28.4), Vec3::new(115.78, 148.90, 28.46));
+        assert!(nearest_hit(&b.surface, from, inside - from, true).is_some());
+        assert!(!clear(&[b], 1, from, inside, (END_GAP, 0.0)));
+    }
+
+    #[test]
+    fn the_terrain_grid_knows_only_what_it_sampled() {
+        // a region only where x >= 0, flat at 10 m
+        let ground = Ground::sample(Vec3::new(0.0, 0.0, 20.0), 20.0, |p| (p.x >= 0.0).then_some(10.0));
+        assert_eq!(ground.at(Vec3::new(5.0, 5.0, 0.0)), Some(10.0));
+        // no region, or past the grid: unknown, and nothing blocks there
+        assert_eq!(ground.at(Vec3::new(-6.0, 5.0, 0.0)), None);
+        assert_eq!(ground.at(Vec3::new(500.0, 5.0, 0.0)), None);
+        assert!(!ground.blocks(Vec3::new(-15.0, 0.0, 5.0), Vec3::new(-5.0, 0.0, 5.0)));
+        // the ground met along a ray, to a few centimetres
+        let t = ground.hit(Vec3::new(5.0, 0.0, 12.0), Vec3::new(0.0, 0.6, -0.8), 10.0).unwrap();
+        assert!((t - 2.5).abs() < 0.1, "{t}");
+        // the samples sit on fixed points: a listener a little elsewhere
+        // reads the same heights
+        let moved = Ground::sample(Vec3::new(0.7, 1.3, 20.0), 20.0, |p| (p.x >= 0.0).then_some(10.0 + 0.1 * p.y));
+        let again = Ground::sample(Vec3::new(0.2, 0.4, 20.0), 20.0, |p| (p.x >= 0.0).then_some(10.0 + 0.1 * p.y));
+        assert_eq!(moved.origin, again.origin);
+    }
+
+    #[test]
+    fn a_sound_behind_a_hill_comes_over_its_crest() {
+        // a ridge 6 m high along y at x = 8 (on a sample of the grid), the
+        // listener and the source on either side of it
+        let ridge = |p: Vec3| Some(6.0 * (-(p.x - 8.0).powi(2) / 16.0).exp());
+        let (from, to) = (Vec3::new(0.0, 0.0, 1.7), Vec3::new(16.0, 0.0, 1.0));
+        let ground = Ground::sample(from, 30.0, ridge);
+        assert!(ground.blocks(from, to));
+        assert!(!ground.blocks(from, Vec3::new(0.0, 10.0, 1.7)));
+        // the terrain's height between the samples
+        assert!((ground.at(Vec3::new(8.0, 0.0, 0.0)).unwrap() - 6.0).abs() < 0.1);
+        let crest = ground.crest(from, to).unwrap();
+        assert!((crest.x - 8.0).abs() < 1.5, "{crest}");
+        let request = Request {
+            sounds: vec![SoundRays {
+                voice: 1,
+                emitter: Uuid::nil(),
+                from,
+                to,
+                bends: bends(from, to),
+                terrain: true,
+                detour: Some(Vec::new()),
+            }],
+            ground: Arc::new(ground),
+            ..Default::default()
+        };
+        let a = measure(&request).answers.remove(0);
+        // through the hill: one layer; over its crest: less, and from above it
+        assert_eq!(a.direct, 0.5);
+        assert!(a.amount < 0.5, "{a:?}");
+        let (turn, _) = a.heard.expect("heard from the crest");
+        let top = ridge(turn).unwrap();
+        assert!(turn.z >= top - 0.1 && top > 5.0 && (turn.x - 8.0).abs() < 2.0, "{turn} {top}");
+        // the terrain unknown: no way around (it could go through the hill)
+        let request = Request {
+            sounds: vec![SoundRays {
+                voice: 1,
+                emitter: Uuid::nil(),
+                from,
+                to,
+                bends: bends(from, to),
+                terrain: true,
+                detour: Some(Vec::new()),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(measure(&request).answers[0].amount, 0.5);
     }
 
     #[test]
@@ -1419,12 +2045,13 @@ mod tests {
         };
         let roof = Vec3::new(4.0, 0.0, 6.5);
         let heard_from = |d: f32| heard_around(vec![building()], Vec3::new(-d, 0.0, 1.7), roof);
-        let (near, far) = (heard_from(8.0), heard_from(20.0));
-        assert!(near < 0.45 && far > near + 0.3, "{near} {far}");
-        // no jump on the way
-        let mut last = heard_from(8.0);
+        let (near, far) = (heard_from(8.0), heard_from(DETOUR_RANGE));
+        assert!(near < 0.45 && far > near, "{near} {far}");
+        // no jump on the way out of the range
+        let start = DETOUR_RANGE - 2.0 * DETOUR_FADE;
+        let mut last = heard_from(start);
         for k in 1..=24 {
-            let a = heard_from(8.0 + 0.5 * k as f32);
+            let a = heard_from(start + 0.5 * k as f32);
             assert!((a - last).abs() < 0.2, "{last} then {a}");
             last = a;
         }
@@ -1495,6 +2122,7 @@ mod tests {
                     blockers: room(open),
                     openings: ours.iter().map(|(p, _)| *p).collect(),
                     probes: probe_dirs(k as f32 * GOLDEN),
+                    ground: Default::default(),
                 };
                 let mut m = measure(&request);
                 remember(&mut ours, m.openings, now);
@@ -1522,21 +2150,107 @@ mod tests {
     }
 
     #[test]
-    fn a_doorway_is_an_opening_and_a_corner_is_not() {
-        let blockers = room(true);
-        let mut found = Vec::new();
+    fn a_sound_is_heard_from_where_its_way_around_turns() {
+        // only shaded, or a straight way about as clear: from where it is
+        assert_eq!(heard_from(0.2, 0.15), None);
+        assert_eq!(heard_from(0.5, 0.45), None);
+        // behind two walls, or one with an open door beside it: from the
+        // doorway
+        assert_eq!(heard_from(1.0, 0.3), Some(1.0));
+        assert!(heard_from(0.5, 0.3).is_some_and(|p| p > 0.99));
+        // behind one wall, the door a little clearer: partly
+        let partly = heard_from(0.5, 0.38).unwrap();
+        assert!(partly > 0.0 && partly < 1.0, "{partly}");
+        // the street outside the room's open door: heard from the doorway
+        let now = Instant::now();
+        let street = Vec3::new(6.0, 4.5, 0.0);
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        let mut last = None;
+        for k in 0..8 {
+            let request = Request {
+                sounds: vec![SoundRays {
+                    voice: 1,
+                    emitter: Uuid::nil(),
+                    from: Vec3::ZERO,
+                    to: street,
+                    bends: bends(Vec3::ZERO, street),
+                    terrain: false,
+                    detour: Some(theirs.iter().map(|(p, _)| *p).collect()),
+                }],
+                blockers: room(true),
+                openings: ours.iter().map(|(p, _)| *p).collect(),
+                probes: probe_dirs(k as f32 * GOLDEN),
+                ground: Default::default(),
+            };
+            let mut m = measure(&request);
+            remember(&mut ours, m.openings, now);
+            let a = m.answers.remove(0);
+            remember(&mut theirs, a.openings, now);
+            last = a.heard;
+        }
+        let (turn, pull) = last.expect("heard from the doorway");
+        assert!(pull > 0.3, "{pull}");
+        // from the doorway: the way to the turn goes out through it (the
+        // east wall, x = 3.1, its opening 1.2 m wide)
+        let at_wall = turn * (3.1 / turn.x);
+        assert!(turn.x > 2.5 && at_wall.y.abs() < 0.6, "{turn}");
+        // the door shut: no way around, heard from where it is
+        let request = Request {
+            sounds: vec![SoundRays {
+                voice: 1,
+                emitter: Uuid::nil(),
+                from: Vec3::ZERO,
+                to: street,
+                bends: bends(Vec3::ZERO, street),
+                terrain: false,
+                detour: Some(Vec::new()),
+            }],
+            blockers: room(false),
+            openings: Vec::new(),
+            probes: probe_dirs(0.0),
+            ground: Default::default(),
+        };
+        assert_eq!(measure(&request).answers[0].heard, None);
+    }
+
+    #[test]
+    fn the_free_probes_reach_out_through_a_doorway_and_not_through_walls() {
+        let inside = |p: &Vec3| p.x.abs() < 3.0 && p.y.abs() < 3.0;
+        let open = room(true);
+        let mut out = Vec::new();
         for k in 0..6 {
-            found.extend(openings(&blockers, 0, Vec3::ZERO, &probe_dirs(k as f32 * GOLDEN), PROBE_RANGE));
+            out.extend(
+                free_points(
+                    &open,
+                    &Ground::default(),
+                    0,
+                    Vec3::ZERO,
+                    &probe_dirs(k as f32 * GOLDEN),
+                    PROBE_RANGE,
+                )
+                .free,
+            );
         }
-        assert!(!found.is_empty());
-        // all in the doorway, just past the wall
-        for p in &found {
-            assert!(p.x > 3.0 && p.x < 3.8 && p.y.abs() < 0.9, "{p}");
+        // some past the doorway, each seen through it
+        let past: Vec<&Vec3> = out.iter().filter(|p| !inside(p)).collect();
+        assert!(!past.is_empty());
+        for p in past {
+            let at_wall = *p * (3.1 / p.x);
+            assert!(p.x > 3.0 && at_wall.y.abs() < 0.6 && at_wall.z < 0.6, "{p}");
         }
+        // the door shut: all inside
         let shut = room(false);
         for k in 0..6 {
-            let none = openings(&shut, 0, Vec3::ZERO, &probe_dirs(k as f32 * GOLDEN), PROBE_RANGE);
-            assert!(none.is_empty(), "{none:?}");
+            let pts = free_points(
+                &shut,
+                &Ground::default(),
+                0,
+                Vec3::ZERO,
+                &probe_dirs(k as f32 * GOLDEN),
+                PROBE_RANGE,
+            )
+            .free;
+            assert!(pts.iter().all(inside), "{pts:?}");
         }
     }
 }
