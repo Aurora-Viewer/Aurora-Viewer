@@ -35,9 +35,7 @@
 //! none, the probes. `AURORA_PIPELINE_FOLD_MORE` chooses the groups, or
 //! alternates them with the first folding alone ([`More`]). Three switches
 //! stay uniforms: folded, each was measured to slow `blend once` down
-//! (common.wgsl, above `MORE_MODES`). One group folds nothing and keeps
-//! code instead ([`more::LOCAL_KEPT`]), in `blend once` alone, and only
-//! when asked for.
+//! (common.wgsl, above `MORE_MODES`).
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
@@ -149,59 +147,31 @@ pub(super) mod more {
     pub const MIRROR: u32 = 32;
     /// The probes' set: `probe_set.enabled`.
     pub const PROBES: u32 = 64;
-    /// No switch: where the scene's shaders are compiled without the ray
-    /// tracer's path (common.wgsl `TRACE_PATH` false), the folded `blend
-    /// once` keeps `local_traced`'s test of its uniform, never set then, and
-    /// the code it guards. Without them the pass is slower in the demo
-    /// (common.wgsl `MORE_LOCAL_KEPT`); the set's other pipelines, slower
-    /// with them, never take it ([`super::Switches::elsewhere`]). Not one of
-    /// [`DEFAULT`]: no gain was measured in a scene of the grid, and what
-    /// it costs an integrated GPU is not known.
-    pub const LOCAL_KEPT: u32 = 128;
-    pub const ALL: u32 = 255;
-    /// The groups folded when none is asked for: every one that folds.
-    pub const DEFAULT: u32 = ALL & !LOCAL_KEPT;
+    pub const ALL: u32 = 127;
 }
 
 /// `AURORA_PIPELINE_FOLD_MORE`: the groups of [`more`] that are folded.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct More {
     groups: u32,
-    /// `alt`: [`Self::base`] alone on the seconds [`Mode::Alternate`] draws
-    /// generic, to measure the groups against it in one session.
+    /// `alt`: none of them on the seconds [`Mode::Alternate`] draws generic,
+    /// to measure them against the first folding in one session.
     alternate: bool,
-    /// The groups of the other half of an alternation: none, the first
-    /// folding alone, unless `alt:<mask>:<base>` names some.
-    base: u32,
 }
 
 impl More {
-    /// `off`, a mask of groups in hexadecimal, `alt`, `alt:` and a mask, or
-    /// `alt:`, a mask, `:` and the mask of the other half. No mask, or one
-    /// that cannot be read: [`more::DEFAULT`].
+    /// `off`, a mask of groups in hexadecimal, `alt`, or `alt:` and a mask.
     fn parse(value: Option<&str>) -> Self {
         let value = value.map_or("", str::trim);
-        let (alternate, masks) = match value.strip_prefix("alt") {
+        let (alternate, mask) = match value.strip_prefix("alt") {
             Some(rest) => (true, rest.strip_prefix(':').unwrap_or(rest)),
             None => (false, value),
         };
-        let (mask, base) = match masks.split_once(':') {
-            Some((mask, base)) if alternate => (mask, Self::mask(base, 0)),
-            _ => (masks, 0),
-        };
-        Self {
-            groups: Self::mask(mask, more::DEFAULT),
-            alternate,
-            base,
-        }
-    }
-
-    /// The groups `text` names, `unread` for one that is not a mask.
-    fn mask(text: &str, unread: u32) -> u32 {
-        match text {
+        let groups = match mask {
             "off" => 0,
-            text => u32::from_str_radix(text.trim_start_matches("0x"), 16).map_or(unread, |m| m & more::ALL),
-        }
+            mask => u32::from_str_radix(mask.trim_start_matches("0x"), 16).map_or(more::ALL, |m| m & more::ALL),
+        };
+        Self { groups, alternate }
     }
 
     fn from_env() -> Self {
@@ -211,7 +181,7 @@ impl More {
 
     /// The groups a frame drawn at `now` folds.
     fn groups(self, now: SystemTime) -> u32 {
-        if self.alternate && even_five(now) { self.base } else { self.groups }
+        if self.alternate && even_five(now) { 0 } else { self.groups }
     }
 }
 
@@ -391,15 +361,6 @@ impl Switches {
         );
         constants
     }
-
-    /// These switches for the set's pipelines that are not a `blend once`:
-    /// without [`more::LOCAL_KEPT`], which they are slower with.
-    fn elsewhere(self) -> Self {
-        Self {
-            more: self.more & !more::LOCAL_KEPT,
-            ..self
-        }
-    }
 }
 
 /// The pipelines that are folded, in the order of a [`Set`]'s making.
@@ -417,13 +378,6 @@ pub(super) enum Slot {
 }
 
 const SLOTS: usize = 9;
-
-impl Slot {
-    /// Whether the pipeline at place `n` of a set is a `blend once`.
-    fn blends(n: usize) -> bool {
-        n >= Self::BlendOnce as usize
-    }
-}
 
 /// How a generic pipeline was described, to make it again folded.
 struct Source {
@@ -484,33 +438,19 @@ pub(super) struct Set {
 
 /// On a worker: the set of `switches`, or none when the device refused one
 /// of its pipelines.
-/// `read`: the scene's module, to make the set's fragment modules from.
+/// `read`: the scene's module, to make the set's fragment module from.
 fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga::Module>, switches: Switches) -> Option<Set> {
-    let blend = switches.constants();
-    let elsewhere = switches.elsewhere().constants();
+    let constants = switches.constants();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
-        // the fragment stages' modules, each for the constants of the
-        // pipelines that take it and no others; none: the generic module
-        let own = |constants: &[(&'static str, f64)]| {
-            let read = read.filter(|_| switches.pruned)?;
-            crate::shader_prune::folded_module(device, "scene folded", read, constants)
-        };
-        let blend_module = own(&blend);
-        let elsewhere_module = if elsewhere == blend {
-            blend_module.clone()
-        } else {
-            own(&elsewhere)
-        };
+        // the fragment stages' module, for the set's constants and no
+        // others; none: the generic module
+        let fragment = read
+            .filter(|_| switches.pruned)
+            .and_then(|read| crate::shader_prune::folded_module(device, "scene folded", read, &constants));
         let batch = pipeline_batch::Batch::default();
-        let slots = std::array::from_fn::<_, SLOTS, _>(|n| {
-            let s = &sources[n];
-            let (constants, fragment) = if Slot::blends(n) {
-                (&blend, blend_module.as_ref())
-            } else {
-                (&elsewhere, elsewhere_module.as_ref())
-            };
-            batch.add_folded(&s.module, fragment, &s.layout, &s.desc, constants)
-        });
+        let slots = sources
+            .each_ref()
+            .map(|s| batch.add_folded(&s.module, fragment.as_ref(), &s.layout, &s.desc, &constants));
         let mut done = batch.run(device);
         slots.resolve(&mut done)
     });
@@ -891,88 +831,25 @@ mod tests {
 
     #[test]
     fn the_other_switches_are_asked_for_by_groups() {
-        // unasked: every group that folds, not the one that keeps code
-        assert_eq!(more::DEFAULT, 0x7f);
-        assert_eq!(more::DEFAULT, more::ALL & !more::LOCAL_KEPT);
-        assert_eq!(More::parse(None).groups, more::DEFAULT);
+        assert_eq!(More::parse(None).groups, more::ALL);
         assert_eq!(More::parse(Some(" off ")).groups, 0);
         assert_eq!(More::parse(Some("41")).groups, more::MODES | more::PROBES);
         assert_eq!(More::parse(Some("0x1ff")).groups, more::ALL);
         assert_eq!(More::parse(Some("ff")).groups, more::ALL);
-        assert_eq!(More::parse(Some("what")).groups, more::DEFAULT);
+        assert_eq!(More::parse(Some("what")).groups, more::ALL);
         let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
         assert!(!More::parse(Some("3")).alternate && More::parse(Some("3")).groups(at(10)) == 3);
         // the alternation: the first folding alone on the seconds
         // `AURORA_PIPELINE_FOLD=alt` draws generic
-        for (text, groups, base) in [
-            ("alt", more::DEFAULT, 0),
-            ("alt:22", 0x22, 0),
-            ("alt:off", 0, 0),
-            // against other groups than none: the code kept, all else folded
-            ("alt:ff:7f", more::ALL, more::ALL & !more::LOCAL_KEPT),
-            ("alt:c0:0x40", more::LOCAL_KEPT | more::PROBES, more::PROBES),
-            ("alt:3:what", 3, 0),
-        ] {
+        for (text, groups) in [("alt", more::ALL), ("alt:22", 0x22), ("alt:off", 0)] {
             let asked = More::parse(Some(text));
             assert!(asked.alternate, "{text}");
-            assert!((10..15).all(|s| asked.groups(at(s)) == base), "{text}");
+            assert!((10..15).all(|s| asked.groups(at(s)) == 0), "{text}");
             assert!((15..20).all(|s| asked.groups(at(s)) == groups), "{text}");
         }
-        // (a second mask is of an alternation only)
-        assert_eq!(More::parse(Some("3:1")), More::parse(Some("what")));
-        // every group but the one that folds nothing has constants, and no
-        // constant is of a group unknown
+        // every group has constants, and no constant is of a group unknown
         let named = EXTRA.iter().fold(0, |all, (_, group, _)| all | group);
-        assert_eq!(named, more::DEFAULT);
-    }
-
-    #[test]
-    fn the_local_traced_test_is_kept_in_blend_once_alone() {
-        let all = Switches::of(&words(), more::ALL).expect("folds");
-        assert_eq!(all.more, more::ALL);
-        let more_of = |s: Switches| s.constants().iter().find(|(name, _)| *name == "FOLD_MORE").map(|(_, v)| *v);
-        assert_eq!(more_of(all), Some(f64::from(more::ALL)));
-        // the other pipelines of the set: every folded value, without it
-        let elsewhere = all.elsewhere();
-        assert_eq!(more_of(elsewhere), Some(f64::from(more::ALL & !more::LOCAL_KEPT)));
-        assert_eq!(elsewhere, Switches::of(&words(), more::ALL & !more::LOCAL_KEPT).expect("folds"));
-        let rest = |s: Switches| {
-            s.constants()
-                .into_iter()
-                .filter(|(name, _)| *name != "FOLD_MORE")
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(rest(elsewhere), rest(all));
-        // a set asked without it is one set for all its pipelines
-        let without = Switches::of(&words(), more::ALL & !more::LOCAL_KEPT).expect("folds");
-        assert_eq!(without.elsewhere(), without);
-        // and it is another set than with it
-        assert_ne!(without, all);
-        let places = [
-            (Slot::Sky, false),
-            (Slot::Terrain, false),
-            (Slot::TerrainPbr, false),
-            (Slot::Opaque, false),
-            (Slot::Opaque2s, false),
-            (Slot::Mask, false),
-            (Slot::Mask2s, false),
-            (Slot::BlendOnce, true),
-            (Slot::BlendOnce2s, true),
-        ];
-        assert_eq!(places.len(), SLOTS);
-        for (slot, blends) in places {
-            assert_eq!(Slot::blends(slot as usize), blends, "{slot:?}");
-        }
-        // the shader's side: the test reads its uniform with the path
-        // compiled out only where the group is given
-        let common = include_str!("shaders/common.wgsl");
-        assert!(common.contains("const MORE_LOCAL_KEPT: u32 = 128u;"));
-        assert!(
-            common.contains(
-                "return (TRACE_PATH || (FOLD_MORE & MORE_LOCAL_KEPT) != 0u) && (frame_light_mode_z_uniform() & LOCAL_TRACED) != 0u"
-            )
-        );
-        assert_eq!(common.matches("MORE_LOCAL_KEPT) != 0u").count(), 1);
+        assert_eq!(named, more::ALL);
     }
 
     #[test]
@@ -1087,7 +964,7 @@ mod tests {
     /// A set's own fragment module (`shader_prune::folded_module`) on the
     /// scene's shader: the generic module less the code the set's switches
     /// turn off, each fragment entry point still translated with the set's
-    /// constants, for the `blend once` pipelines and for the others.
+    /// constants.
     #[test]
     fn a_sets_own_fragment_module_is_the_generic_one_less_its_dead_code() {
         use crate::shader_prune::{prune, prune_given, staged};
@@ -1106,31 +983,26 @@ mod tests {
             check(&generic);
             prune(&mut generic);
             let generic_info = check(&generic);
-            let set = switches(0x0903);
-            assert_ne!(set.elsewhere(), set);
-            for (which, constants) in [("blend", set.constants()), ("elsewhere", set.elsewhere().constants())] {
-                let mut folded = generic.clone();
-                let started = std::time::Instant::now();
-                let stats = prune_given(&mut folded, &constants);
-                let took = started.elapsed();
-                assert!(stats.branches > 0, "{name}, {which}: {stats:?}");
-                let info = check(&folded);
-                assert_eq!(folded.overrides.len(), generic.overrides.len());
-                let (mut was_total, mut now_total, mut entries) = (0, 0, 0);
-                for entry in generic.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
-                    let was = staged(&generic, &generic_info, entry.stage, &entry.name, &constants);
-                    let now = staged(&folded, &info, entry.stage, &entry.name, &constants);
-                    assert!(now.0 <= was.0, "{}: functions {} -> {}", entry.name, was.0, now.0);
-                    assert!(now.1 <= was.1, "{}: words {} -> {}", entry.name, was.1, now.1);
-                    was_total += was.1;
-                    now_total += now.1;
-                    entries += 1;
-                }
-                eprintln!(
-                    "scene, {name}, {which}: {stats:?} in {took:?}; {entries} fragment entry points, words {was_total} -> {now_total}"
-                );
-                assert!(now_total < was_total, "{name}, {which}: {was_total} -> {now_total} words");
+            let constants = switches(0x0903).constants();
+            let mut folded = generic.clone();
+            let started = std::time::Instant::now();
+            let stats = prune_given(&mut folded, &constants);
+            let took = started.elapsed();
+            assert!(stats.branches > 0, "{name}: {stats:?}");
+            let info = check(&folded);
+            assert_eq!(folded.overrides.len(), generic.overrides.len());
+            let (mut was_total, mut now_total, mut entries) = (0, 0, 0);
+            for entry in generic.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
+                let was = staged(&generic, &generic_info, entry.stage, &entry.name, &constants);
+                let now = staged(&folded, &info, entry.stage, &entry.name, &constants);
+                assert!(now.0 <= was.0, "{}: functions {} -> {}", entry.name, was.0, now.0);
+                assert!(now.1 <= was.1, "{}: words {} -> {}", entry.name, was.1, now.1);
+                was_total += was.1;
+                now_total += now.1;
+                entries += 1;
             }
+            eprintln!("scene, {name}: {stats:?} in {took:?}; {entries} fragment entry points, words {was_total} -> {now_total}");
+            assert!(now_total < was_total, "{name}: {was_total} -> {now_total} words");
         }
     }
 

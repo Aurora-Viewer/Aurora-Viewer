@@ -19036,9 +19036,7 @@ mod tests {
     /// The traced bits of the frame are read through the switch only: a
     /// test of `light_mode.w`'s traced bits or of LOCAL_TRACED left outside
     /// `traced_mode`, `local_traced` or a `TRACE_PATH &&` would keep the ray
-    /// tracer's path in the shaders compiled without it. (`local_traced`
-    /// keeps its own in the folded `blend once` when that group is asked
-    /// for, on purpose: common.wgsl `MORE_LOCAL_KEPT`.)
+    /// tracer's path in the shaders compiled without it.
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [

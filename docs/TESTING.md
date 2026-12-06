@@ -14625,7 +14625,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
-| `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt`, `alt:` and a mask, or `alt:<mask>:<base>` | Which groups of the frame's other switches the folded pipelines take as constants too (all that fold by default, `7f`), or five seconds in ten: same image, to compare each group with the first folding alone, or with the groups of `<base>` |
+| `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -16025,7 +16025,7 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
-- **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>|alt:<mask>:<base>`**: the folded
+- **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
   pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
   switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
   `MORE_*`); the mask, in hexadecimal, is the sum of the groups folded:
@@ -16036,20 +16036,11 @@ What the inventory must show with these scenarios:
   (`features.x`, `.y`), `8` the weather fog's mode (`fog_look[2].w`),
   `10` the coloured sky ambient and the mip bias (`sky_obj_light.w`,
   `tex_lod.x`), `20` a mirror in the frame or none, `40` the probes on or
-  off (`probe_set.enabled`). One group folds nothing: `80` keeps, in the
-  folded `blend once` alone, the local lights' traced test and the code
-  it guards (`local_traced`) while ray tracing is off and the scene's
-  shaders are compiled without its path; without that code the pass is
-  12 % slower in the demo on an RTX 3090 and the same in a busy place of
-  the grid, and nothing differs with ray tracing on.
-  Default: every group that folds, without `80` (`7f`); `ff` adds it. `off`: none,
+  off (`probe_set.enabled`). Default: all of them (`7f`). `off`: none,
   the first folding alone. `alt`: none while the seconds of the clock,
   divided by five, are even (the seconds `AURORA_PIPELINE_FOLD=alt` draws
   generic), the groups asked for otherwise; `alt:41` alternates the
-  groups `1` and `40` only, and `alt:ff:7f` alternates all the groups
-  with all but `80`: the figure to send from an integrated GPU or a Mac,
-  ray tracing off, a scene with blended faces in the exact blend order
-  (`g_transparent` of the `perf summary` lines, `AURORA_PROFILE=1`). Two sets are then compiled and kept, and the
+  groups `1` and `40` only. Two sets are then compiled and kept, and the
   `perf summary` lines whose second lies whole in one state give both
   figures from one session, as for `AURORA_PIPELINE_FOLD=alt`. Nothing
   may change on screen. A group whose value cannot be folded that frame
