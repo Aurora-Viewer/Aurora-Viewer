@@ -1968,6 +1968,8 @@ impl Renderer {
             input_at: self.input_at.take(),
             rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
+                let free = self.video_memory.read(&self.device);
+                crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
                 crate::rt_shadows::gather(
                     &mut self.records,
                     &mut self.cull,

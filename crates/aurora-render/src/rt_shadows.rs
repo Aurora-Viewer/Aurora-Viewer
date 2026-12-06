@@ -266,6 +266,8 @@ pub struct Faces {
     /// shadow is.
     pub waiting: u32,
     pub behind: f32,
+    /// The frames the one of them that waited longest has waited.
+    pub waited: u32,
     /// The times the world's origin changed since the start (a border
     /// crossing, a teleport): every place the frames before it knew is
     /// elsewhere now (the probes of the global illumination start again).
@@ -360,8 +362,149 @@ impl Faces {
 /// which is always built: the most pressing avatars first ([`pressing`]),
 /// and the first of them whatever its size that the frame can pose with
 /// the nearest ([`POSED_VERTICES`]); the others keep an earlier frame's
-/// pose.
+/// pose. The least a frame builds: a card with time to spare builds more
+/// ([`pose_budget`]).
 const REBUILD_TRIANGLES: u64 = 1 << 19;
+
+/// The share of a frame's time the card may spend on the avatars' new
+/// poses (their pose pass and their levels' builds). Five detailed avatars
+/// dancing in a room took 2.7 ms of a 13.9 ms frame to be built whole at
+/// every frame (RTX 5090, 10.5 million vertices). A fifth of the frame
+/// cost a crowd of six heavy avatars 4.5 to 9 % of its frame rate, the cap
+/// off and everything traced, and 0.15 about 2.5 %, with three skeletons
+/// left waiting a frame or two against four or five for three or four at
+/// the fixed count. On the grid among 190 avatars at 52 frames a second
+/// (2026-12-06) it gave 10.3 million vertices a frame: the far ones waited
+/// 5 to 14 frames, and nothing of it was seen.
+const POSE_SHARE: f64 = 0.15;
+
+/// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
+/// compare (1 to 50).
+fn pose_share() -> f64 {
+    static SHARE: OnceLock<f64> = OnceLock::new();
+    *SHARE.get_or_init(|| {
+        let percent = std::env::var("AURORA_RT_POSE_SHARE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok());
+        percent.filter(|p| p.is_finite()).map_or(POSE_SHARE, |p| p.clamp(1.0, 50.0) / 100.0)
+    })
+}
+/// The longest frame [`POSE_SHARE`] is taken of (ms): a window that stood
+/// still, or was loading, gives no time away.
+const POSE_FRAME_MS: f64 = 50.0;
+
+/// The posed vertices a frame may build again ([`choose_rebuilds`]):
+/// [`POSED_VERTICES`] at the least, which is what every card was given, and
+/// more where the card is measured to pose and build them within
+/// [`POSE_SHARE`] of a frame ([`next_budget`]). At the fixed count, in a
+/// room of six detailed avatars dancing, two to four of 44 skeletons were
+/// built at a frame and five or six waited at every frame (on the grid,
+/// 2026-12-05): each was drawn in its pose and traced in an earlier one, so
+/// its skin took the shadow of its own stale level, in hard patches that
+/// changed at every frame between the thighs and on a raised arm, and at
+/// times over a whole face and chest; the card spent 1 ms on it.
+/// A card without timestamps keeps the least.
+static POSE_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(POSED_VERTICES);
+
+/// `AURORA_RT_POSE_BUDGET=<millions of vertices>`: the budget held there,
+/// for a comparison (`4`: the fixed count of before).
+fn forced_budget() -> Option<u64> {
+    static FORCED: OnceLock<Option<u64>> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let millions = std::env::var("AURORA_RT_POSE_BUDGET").ok()?.trim().parse::<f64>().ok()?;
+        (millions.is_finite() && millions >= 0.0).then(|| ((millions * 1e6) as u64).clamp(POSED_VERTICES, NEAREST_VERTICES))
+    })
+}
+
+/// The video memory that must be free, past the margin every growth ahead
+/// of need leaves ([`crate::gpu_alloc::ahead_allowance`]), for a budget
+/// past the least: twice what the posed buffer then adds at the most (16
+/// bytes a vertex; the scratch memory of the builds grows with it).
+const POSE_MEMORY: u64 = 2 * (NEAREST_VERTICES - POSED_VERTICES) * POSED_BYTES;
+
+/// Whether the budget is held at the least for the video memory
+/// ([`budget_memory`]): 0 before any reading, 1 free, 2 held.
+static POSE_HELD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the budget is held at the least, `allowance` bytes of video
+/// memory being free past the margin: from the reading that leaves none
+/// (the viewer is past what the driver gives it) until one leaves
+/// [`POSE_MEMORY`], which the first reading must leave too. One threshold
+/// alone would let the budget go: the posed buffer it gives back is the
+/// room the next reading finds.
+fn memory_holds(held: Option<bool>, allowance: u64) -> bool {
+    match held {
+        Some(false) => allowance == 0,
+        _ => allowance < POSE_MEMORY,
+    }
+}
+
+/// What the video memory leaves free past the margin, at each frame that
+/// gathers (the main thread; None without a reading, which changes
+/// nothing: a driver that gives none keeps the budget its time gives).
+pub(crate) fn budget_memory(allowance: Option<u64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(allowance) = allowance else {
+        return;
+    };
+    let was = match POSE_HELD.load(Relaxed) {
+        0 => None,
+        state => Some(state == 2),
+    };
+    let held = memory_holds(was, allowance);
+    if was == Some(held) {
+        return;
+    }
+    POSE_HELD.store(if held { 2 } else { 1 }, Relaxed);
+    if held {
+        log::info!(
+            "rt shadows: {} MB of video memory free past the margin, a frame poses the least ({POSED_VERTICES} vertices)",
+            allowance >> 20
+        );
+    } else if was == Some(true) {
+        log::info!("rt shadows: video memory free again, a frame poses what the card has the time for");
+    }
+}
+
+/// The posed vertices a frame may build again, within `ceiling`
+/// ([`posed_ceiling`]): the least while the video memory is short
+/// ([`budget_memory`]).
+fn pose_budget(ceiling: u64) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let timed = || {
+        if POSE_HELD.load(Relaxed) == 2 {
+            POSED_VERTICES
+        } else {
+            POSE_BUDGET.load(Relaxed)
+        }
+    };
+    forced_budget()
+        .unwrap_or_else(timed)
+        .clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
+}
+
+/// The budget after a measure: the frames posed `posed` vertices each and
+/// the card took `ms` to pose and build them, in frames of `frame_ms`, of
+/// which `share` is theirs ([`POSE_SHARE`]).
+/// Within its share the budget goes up to what the card would pose in that
+/// share at the same pace, four times as much at most (a small load's time
+/// is mostly the top level's, and promises less than the card does); past
+/// its share it comes down to what fits, by half at most (the builds of an
+/// arrival are in the same time). A measure of nothing posed changes
+/// nothing: a budget is not taken back because the avatars stood.
+fn next_budget(budget: u64, posed: f64, ms: f64, frame_ms: f64, share: f64, ceiling: u64) -> u64 {
+    if !(posed >= 1.0 && ms > 0.0 && frame_ms > 0.0 && ms.is_finite() && frame_ms.is_finite()) {
+        return budget;
+    }
+    let share = frame_ms.min(POSE_FRAME_MS) * share;
+    let fits = posed * share / ms;
+    let next = if ms <= share {
+        fits.clamp(budget as f64, budget as f64 * 4.0)
+    } else {
+        fits.clamp(budget as f64 / 2.0, budget as f64)
+    };
+    (next as u64).clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
+}
 /// How far from its joint a vertex is taken to be when a joint turns (m).
 const JOINT_REACH: f32 = 1.0;
 
@@ -1725,7 +1868,7 @@ pub(crate) fn gather(
                     record: id as u32,
                     base_vertex: face.base_vertex as u32,
                     first_index: face.first_index,
-                    index_count: face.index_count - face.index_count % 3,
+                    index_count: whole_triangles(face.index_count),
                     opaque,
                 },
             });
@@ -1760,7 +1903,7 @@ pub(crate) fn gather(
                 record: id,
                 base_vertex: face.base_vertex as u32,
                 first_index: face.first_index,
-                index_count: face.index_count - face.index_count % 3,
+                index_count: whole_triangles(face.index_count),
                 opaque: rf & flags::ALPHA_MASK == 0,
             };
             Some((face, record.model, rf))
@@ -1779,7 +1922,8 @@ pub(crate) fn gather(
             }
         }
     }
-    choose_rebuilds(palettes, written, camera, tracker.own, ceiling, &mut tracker.skeletons, out);
+    let budget = pose_budget(ceiling);
+    choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -1858,6 +2002,7 @@ fn choose_rebuilds(
     camera: glam::Vec3,
     own: Option<u32>,
     ceiling: u64,
+    budget: u64,
     skeletons: &mut BTreeMap<u32, Skeleton>,
     out: &mut Faces,
 ) {
@@ -1933,10 +2078,13 @@ fn choose_rebuilds(
         rest.sort_by(|a, b| pressing(b.distance, b.waited).total_cmp(&pressing(a.distance, a.waited)));
         // (what the render thread poses in a frame, `Poser::pose`: a level
         // past it would not be built, nor asked for again)
-        let room = (POSED_VERTICES / 3).saturating_sub(nearest.triangles);
+        let budget = budget.max(POSED_VERTICES);
+        let room = (budget / 3).saturating_sub(nearest.triangles);
+        // (what the budget holds past the least goes to the others)
+        let others = REBUILD_TRIANGLES + (budget - POSED_VERTICES) / 3;
         let mut triangles = 0u64;
         for u in rest.iter() {
-            if triangles + u.triangles > room || (triangles > 0 && triangles + u.triangles > REBUILD_TRIANGLES) {
+            if triangles + u.triangles > room || (triangles > 0 && triangles + u.triangles > others) {
                 continue;
             }
             triangles += u.triangles;
@@ -1949,7 +2097,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.behind) = (0, 0.0);
+    (out.waiting, out.waited, out.behind) = (0, 0, 0.0);
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -1960,6 +2108,7 @@ fn choose_rebuilds(
         }
         s.waited += 1;
         out.waiting += 1;
+        out.waited = out.waited.max(s.waited);
         if s.built {
             out.behind = out.behind.max(s.lag(key, palettes));
         }
@@ -2088,9 +2237,10 @@ const REACH: f32 = 512.0;
 /// bright as the shade itself.
 const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The most posed vertices (one per index) a frame traces: the faces past
-/// it are left out. The nearest avatar alone may pass it
-/// ([`posed_ceiling`]).
+/// The posed vertices (one per index) every card poses in a frame, and the
+/// most where its time is not measured or has none to spare
+/// ([`pose_budget`]): the faces past the frame's budget are left out. The
+/// nearest avatar alone may pass it ([`posed_ceiling`]).
 const POSED_VERTICES: u64 = 1 << 22;
 /// The most posed vertices of the nearest avatar when it alone passes
 /// [`POSED_VERTICES`]: 5.6 million triangles, a posed buffer of 256 MB.
@@ -2133,10 +2283,17 @@ pub(crate) fn posed_ceiling(limits: &wgpu::Limits) -> u64 {
         .clamp(POSED_VERTICES, NEAREST_VERTICES)
 }
 
+/// The indices of a face's whole triangles. Every posed face has that many
+/// posed vertices, so each starts on a triangle among them: the pose pass
+/// writes a triangle a thread, from its first vertex (rt_pose.wgsl).
+fn whole_triangles(index_count: u32) -> u32 {
+    index_count - index_count % 3
+}
+
 /// Where each skeleton built again this frame starts in the posed vertices
 /// (`offsets`) and its faces (`table`): every one `choose_rebuilds` chose,
-/// which holds a frame's within [`POSED_VERTICES`] but for the nearest
-/// avatar, whole up to `ceiling`. Returns the vertices posed.
+/// which holds a frame's within its budget ([`pose_budget`]) but for the
+/// nearest avatar, whole up to `ceiling`. Returns the vertices posed.
 fn place_groups(faces: &Faces, ceiling: u64, offsets: &mut Vec<(usize, u32)>, table: &mut Vec<PoseFace>) -> u64 {
     let mut total = 0u64;
     for (g, group) in faces.groups.iter().enumerate() {
@@ -3081,8 +3238,15 @@ pub(crate) struct RtShadows {
     scene_instances: usize,
     scene_builds: u32,
     /// The most skeletons left waiting in a frame, and the farthest one's
-    /// level stood behind it, since the last log line.
+    /// level stood behind it, since the last log line; and the longest any
+    /// waited, in frames.
     left_waiting: (u32, f32),
+    waited: u32,
+    /// The last frame's start, and since the timer's last report: the
+    /// frames, the vertices they posed and their time (ms, each frame's up
+    /// to [`POSE_FRAME_MS`]: a pause or a load is no slow frame), for
+    /// [`next_budget`].
+    paced: (std::time::Instant, u32, u64, f64),
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
@@ -3156,8 +3320,18 @@ impl Timer {
 
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<Self> {
         // the timings are the profile's: nothing is measured, read back or
-        // logged in a run without AURORA_PROFILE
-        if !crate::renderer::profile() || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        // logged in a run without AURORA_PROFILE (but the shadows' own:
+        // `Timer::pacing`)
+        if !crate::renderer::profile() {
+            return None;
+        }
+        Self::pacing(device, queue, count)
+    }
+
+    /// A timer in every run, on a device with timestamps: the shadows',
+    /// whose pose and build times set what a frame poses ([`next_budget`]).
+    fn pacing(device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -3262,6 +3436,9 @@ impl RtShadows {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, textures: &wgpu::BindGroupLayout, options: crate::RayTracing) -> Self {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
+        // (a renderer made again, after a device lost, measures its card
+        // anew)
+        POSE_BUDGET.store(POSED_VERTICES, std::sync::atomic::Ordering::Relaxed);
         let cull = Override::from_env().cull;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
@@ -3388,6 +3565,7 @@ impl RtShadows {
             scene_instances: 0,
             scene_builds: 0,
             left_waiting: (0, 0.0),
+            waited: 0,
             fibers: Vec::new(),
             still_sizes: [(0, 0); 5],
             why: [0; 10],
@@ -3407,7 +3585,8 @@ impl RtShadows {
             sun: ParamsU::zeroed(),
             lamps_still: Vec::new(),
             stats: RtStats::default(),
-            timer: Timer::new(device, queue, 4),
+            timer: Timer::pacing(device, queue, 4),
+            paced: (std::time::Instant::now(), 0, 0, 0.0),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -3487,8 +3666,8 @@ impl Poser {
 
     /// Poses the faces of the skeletons built again this frame into the
     /// posed buffer ([`place_groups`]), then those of `cells` in their
-    /// order (`baked`: the ones that fit), up to [`POSED_VERTICES`] in all:
-    /// the skeletons' faces and vertices posed.
+    /// order (`baked`: the ones that fit), up to the frame's budget in all
+    /// ([`pose_budget`]): the skeletons' faces and vertices posed.
     fn pose(
         &mut self,
         device: &wgpu::Device,
@@ -3507,8 +3686,10 @@ impl Poser {
             self.heavy = self.frame;
         }
         let skeletons = (self.table.len(), total as u32);
+        // (the cells in what the skeletons left of the frame's budget)
+        let budget = pose_budget(self.ceiling);
         for cell in cells {
-            if total + cell.vertices as u64 > POSED_VERTICES {
+            if total + cell.vertices as u64 > budget {
                 break;
             }
             self.baked.push(total as u32);
@@ -3559,7 +3740,8 @@ impl Poser {
             return (0, 0);
         };
         queue.write_buffer(table, 0, bytemuck::cast_slice(&self.table));
-        let workgroups = (total as u32).div_ceil(64);
+        // (a thread a triangle, rt_pose.wgsl)
+        let workgroups = (total as u32 / 3).div_ceil(64).max(1);
         let x = workgroups.min(65_535);
         let y = workgroups.div_ceil(x);
         let params = PoseParams {
@@ -3626,6 +3808,7 @@ impl Poser {
                 device,
                 "rt shadows skeleton",
                 posed_build_flags(),
+                posed_update(),
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
@@ -4248,17 +4431,38 @@ impl RtShadows {
         self.frame += 1;
         let frame = self.frame;
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
+        self.waited = self.waited.max(faces.waited);
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
-            if let Some((ms, frames)) = timer.harvest() {
+            let last = std::mem::replace(&mut self.paced.0, started);
+            self.paced.1 += 1;
+            self.paced.3 += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
+            let report = timer.harvest();
+            if let Some((ms, _)) = &report {
+                let (_, frames, posed, spent) = std::mem::replace(&mut self.paced, (started, 0, 0, 0.0));
+                let frames = frames.max(1) as f64;
+                let frame_ms = spent / frames;
+                let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+                let next = next_budget(
+                    budget,
+                    posed as f64 / frames,
+                    ms[0] + ms[1],
+                    frame_ms,
+                    pose_share(),
+                    self.poser.ceiling,
+                );
+                POSE_BUDGET.store(next, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some((ms, frames)) = report.filter(|_| crate::renderer::profile()) {
                 let st = &self.stats;
                 let main: [u64; 3] =
                     std::array::from_fn(|i| faces.spent[i].saturating_sub(std::mem::replace(&mut self.spent[i], faces.spent[i])));
                 let sets = faces.set.saturating_sub(std::mem::replace(&mut self.logged_set, faces.set));
                 let cpu = std::mem::take(&mut self.cpu);
                 let left_waiting = std::mem::take(&mut self.left_waiting);
+                let waited = std::mem::take(&mut self.waited);
                 log::info!(
-                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, {:.2} m behind at most); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
+                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, for {} frames at most, {:.2} m behind at most; a frame may pose {} vertices); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
                     ms[0],
                     ms[1],
                     ms[2],
@@ -4280,7 +4484,9 @@ impl RtShadows {
                     st.posed_faces,
                     st.posed_vertices,
                     left_waiting.0,
+                    waited,
                     left_waiting.1,
+                    pose_budget(self.poser.ceiling),
                     main[0] as f64 / 1000.0 / frames.max(1) as f64,
                     main[2] / frames.max(1) as u64,
                     main[1] as f64 / 1000.0 / sets.max(1) as f64,
@@ -4389,6 +4595,7 @@ impl RtShadows {
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
+        self.paced.2 += posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>();
         if let Some(timer) = &self.timer {
             drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows posed"),
@@ -4492,6 +4699,7 @@ impl RtShadows {
                 device,
                 "rt shadows face",
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                false,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: vec![size.clone()],
                 },
@@ -4516,6 +4724,7 @@ impl RtShadows {
                 device,
                 "rt shadows cell",
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                false,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
@@ -5850,6 +6059,29 @@ pub(crate) fn forced_tuning(tuning: crate::RtTuning) -> crate::RtTuning {
 fn posed_build_flags() -> wgpu::AccelerationStructureFlags {
     static FLAGS: OnceLock<wgpu::AccelerationStructureFlags> = OnceLock::new();
     *FLAGS.get_or_init(|| posed_build_named(std::env::var("AURORA_RT_POSED_BUILD").ok().as_deref()))
+}
+
+/// Whether the skeletons' bottom levels are updated in place when they are
+/// built again ([`crate::rt_levels::Making::blas`]): they are, unless
+/// `AURORA_RT_POSED_UPDATE=0` asks for a build from scratch each time, as
+/// before, to compare. A level keeps the faces it was made for, so every
+/// build of it after the first is an update: its tree is the first
+/// build's, with its boxes moved to where the pose put the triangles. Six
+/// avatars of 250,000 triangles posed at every frame took 1.22 ms of the
+/// card's time built from scratch and 0.33 ms updated (RTX 5090); a ray
+/// through such a level costs a little more (the shadows' trace went from
+/// 0.29 to 0.36 ms there), and a full build now and then gave nothing
+/// back. The pose pass writes every triangle at every build
+/// (rt_pose.wgsl), which an update needs.
+fn posed_update() -> bool {
+    static UPDATE: OnceLock<bool> = OnceLock::new();
+    *UPDATE.get_or_init(|| posed_update_named(std::env::var("AURORA_RT_POSED_UPDATE").ok().as_deref()))
+}
+
+/// [`posed_update`] from the variable's value: `0` builds from scratch,
+/// anything else (unset) updates.
+fn posed_update_named(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
 }
 
 /// [`posed_build_flags`] from the variable's value: `trace` the fast
@@ -7738,7 +7970,7 @@ mod tests {
 
     fn choose(t: &mut BTreeMap<u32, Skeleton>) -> Vec<(u32, bool)> {
         let mut out = Faces::default();
-        choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+        choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
         out.groups.iter().map(|g| (g.key, g.rebuild)).collect()
     }
 
@@ -7817,7 +8049,7 @@ mod tests {
         let (large, larger) = ((POSED_VERTICES / 2) as u32, (POSED_VERTICES * 3 / 4) as u32);
         let choose_waiting = |t: &mut BTreeMap<u32, Skeleton>| {
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
             let posed: u64 = out.groups.iter().filter(|g| g.rebuild).map(|g| g.vertices as u64).sum();
             assert!(posed <= POSED_VERTICES, "{posed} vertices to pose");
             (out.groups.iter().map(|g| (g.key, g.rebuild)).collect::<Vec<_>>(), out.waiting)
@@ -7830,6 +8062,100 @@ mod tests {
         }
         read(&mut t, far, &[2], large, 11.0);
         assert_eq!(choose_waiting(&mut t), (vec![(near, false), (far, true)], 0));
+    }
+
+    /// Six detailed avatars that all move: at the least budget two are
+    /// built at a frame and four wait, each in turn; with the budget of a
+    /// card that has the time, all six are built at every frame and none
+    /// waits (their skin took the shadow of their own stale level).
+    #[test]
+    fn rt_shadows_a_budget_past_the_least_builds_the_whole_group() {
+        let stride = crate::types::PALETTE_STRIDE;
+        let each = (POSED_VERTICES * 3 / 8) as u32;
+        let run = |budget: u64| {
+            let mut t = BTreeMap::new();
+            let mut built = [0u32; 6];
+            let (mut waiting, mut waited) = (0, 0);
+            for step in 0..12 {
+                for k in 0..6u32 {
+                    read(&mut t, (k + 1) * stride, &[k + 1], each, 3.0 * (k + 1) as f32 + step as f32 * 0.5);
+                }
+                let mut out = Faces::default();
+                choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, budget, &mut t, &mut out);
+                let posed: u64 = out.groups.iter().filter(|g| g.rebuild).map(|g| g.vertices as u64).sum();
+                assert!(posed <= budget, "{posed} vertices to pose in {budget}");
+                for g in out.groups.iter().filter(|g| g.rebuild) {
+                    built[(g.key / stride - 1) as usize] += 1;
+                }
+                waiting = waiting.max(out.waiting);
+                waited = waited.max(out.waited);
+            }
+            (built, waiting, waited)
+        };
+        let (built, waiting, waited) = run(POSED_VERTICES);
+        assert_eq!(waiting, 4);
+        assert!(waited >= 2, "the longest wait: {waited} frames");
+        assert!(built.iter().all(|&n| n >= 1), "each has its turn: {built:?}");
+        assert_eq!(built.iter().sum::<u32>(), 24);
+        assert_eq!(run(POSED_VERTICES * 4), ([12; 6], 0, 0));
+    }
+
+    /// The budget follows what the card is measured to pose and build in
+    /// its share of a frame, between the least and the device's ceiling.
+    #[test]
+    fn rt_shadows_the_pose_budget_follows_the_cards_time() {
+        let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        // within its share (3.2 million vertices in 1.06 ms of a 13.3 ms
+        // frame): what fits in the share at that pace
+        let fits = next_budget(least, 3.2e6, 1.06, 13.3, POSE_SHARE, ceiling);
+        assert!((5_900_000..6_100_000).contains(&fits), "{fits}");
+        // ... four times as much at most, and no more than the device holds
+        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), least * 4);
+        assert_eq!(next_budget(least * 2, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), ceiling);
+        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, least * 2), least * 2);
+        // past its share: down to what fits, by half at most, never under
+        // the least
+        let down = next_budget(ceiling, 10.5e6, 2.25, 13.3, POSE_SHARE, ceiling);
+        assert!((9_200_000..9_400_000).contains(&down), "{down}");
+        assert_eq!(next_budget(ceiling, 10.5e6, 12.0, 13.3, POSE_SHARE, ceiling), ceiling / 2);
+        assert_eq!(next_budget(least, 3.2e6, 12.0, 13.3, POSE_SHARE, ceiling), least);
+        // a card slower than the least needs keeps the least
+        assert_eq!(next_budget(least, 4.0e6, 9.0, 33.3, POSE_SHARE, ceiling), least);
+        // within its share a budget is never taken back, however little
+        // was posed
+        assert_eq!(next_budget(ceiling, 3000.0, 0.3, 13.3, POSE_SHARE, ceiling), ceiling);
+        // a frame that stood still gives the share of POSE_FRAME_MS
+        assert_eq!(next_budget(least, 4.0e6, 12.0, 5000.0, POSE_SHARE, ceiling), least);
+        let slow = next_budget(least, 4.0e6, 6.0, 5000.0, POSE_SHARE, ceiling);
+        assert!((4_900_000..5_100_000).contains(&slow), "{slow}");
+        // half the share of a frame twice as long: as much
+        let half = next_budget(least, 3.2e6, 1.06, 26.6, POSE_SHARE / 2.0, ceiling);
+        assert!((5_900_000..6_100_000).contains(&half), "{half}");
+        // nothing posed, or no measure: as it was
+        for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
+            assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
+        }
+    }
+
+    /// The budget stays at the least while the video memory is short: from
+    /// a reading with nothing free past the margin until one with room for
+    /// what the budget adds, and so at the first reading (the budget gave
+    /// its buffer back, and the next reading found that room).
+    #[test]
+    fn rt_shadows_the_pose_budget_waits_for_video_memory() {
+        // (12.6 million vertices of 16 bytes, twice)
+        assert_eq!(POSE_MEMORY >> 20, 384);
+        for (held, allowance, holds) in [
+            (None, 0, true),
+            (None, POSE_MEMORY - 1, true),
+            (None, POSE_MEMORY, false),
+            (Some(false), 1, false),
+            (Some(false), 0, true),
+            (Some(true), POSE_MEMORY - 1, true),
+            (Some(true), POSE_MEMORY, false),
+        ] {
+            assert_eq!(memory_holds(held, allowance), holds, "{held:?} {allowance}");
+        }
     }
 
     /// The nearest avatar holds more vertices than a frame poses: it is
@@ -7848,7 +8174,7 @@ mod tests {
             read(&mut t, hat, &[2], 300, 3.0 + walked);
             read(&mut t, other, &[3], 300, 9.0 + walked);
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, &mut t, &mut out);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, &mut t, &mut out);
             let chosen: Vec<_> = out.groups.iter().map(|g| (g.key, g.rebuild)).collect();
             assert_eq!(chosen, vec![(body, true), (hat, true), (other, false)], "frame {step}");
             assert_eq!(out.waiting, 1, "frame {step}");
@@ -7878,7 +8204,7 @@ mod tests {
             read(&mut t, next, &[2], heavy, 6.0 + walked);
             read(&mut t, far, &[3], 300, 9.0 + walked);
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, &mut t, &mut out);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, POSED_VERTICES, &mut t, &mut out);
             let chosen: Vec<_> = out.groups.iter().map(|g| (g.key, g.rebuild)).collect();
             assert_eq!(chosen, vec![(giant, false), (next, true), (far, true)], "frame {step}");
             assert_eq!(out.waiting, 1, "frame {step}");
@@ -7951,7 +8277,16 @@ mod tests {
         read(&mut t, stride as u32, &[2], 300, 5.0);
         let mut choose = |palettes: &[[[f32; 4]; 4]], written: &[std::ops::Range<usize>]| {
             let mut out = Faces::default();
-            choose_rebuilds(palettes, written, glam::Vec3::ZERO, None, NEAREST_VERTICES, &mut t, &mut out);
+            choose_rebuilds(
+                palettes,
+                written,
+                glam::Vec3::ZERO,
+                None,
+                NEAREST_VERTICES,
+                POSED_VERTICES,
+                &mut t,
+                &mut out,
+            );
             out.groups.iter().map(|g| g.rebuild).collect::<Vec<_>>()
         };
         assert_eq!(choose(&palettes, &[]), [true, true]);
@@ -8010,7 +8345,16 @@ mod tests {
     ) -> Vec<(u32, bool, [f32; 12])> {
         let mut out = Faces::default();
         let written: Vec<_> = written.into_iter().collect();
-        choose_rebuilds(palettes, &written, glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+        choose_rebuilds(
+            palettes,
+            &written,
+            glam::Vec3::ZERO,
+            None,
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            t,
+            &mut out,
+        );
         out.groups.iter().map(|g| (g.key, g.rebuild, g.place)).collect()
     }
 
@@ -8096,7 +8440,16 @@ mod tests {
             read(&mut t, other, &[1], heavy, 3.0 + walked);
             read(&mut t, ours, &[2], heavy, 5.0 + walked);
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, Some(ours), NEAREST_VERTICES, &mut t, &mut out);
+            choose_rebuilds(
+                &[],
+                &[],
+                glam::Vec3::ZERO,
+                Some(ours),
+                NEAREST_VERTICES,
+                POSED_VERTICES,
+                &mut t,
+                &mut out,
+            );
             let built: Vec<_> = out.groups.iter().map(|g| (g.key, g.rebuild)).collect();
             assert_eq!(built, [(other, false), (ours, true)], "frame {step}");
         }
@@ -9329,6 +9682,203 @@ mod tests {
         assert_eq!(posed_build_named(Some(" Trace ")), F::PREFER_FAST_TRACE);
         assert_eq!(posed_build_named(Some("")), F::PREFER_FAST_BUILD);
         assert_eq!(posed_build_named(Some("fast")), F::PREFER_FAST_BUILD);
+    }
+
+    /// `AURORA_RT_POSED_UPDATE`: `0` alone asks a build from scratch.
+    #[test]
+    fn rt_shadows_posed_levels_are_updated_unless_asked_not_to() {
+        assert!(posed_update_named(None));
+        assert!(posed_update_named(Some("1")));
+        assert!(posed_update_named(Some("")));
+        assert!(!posed_update_named(Some("0")));
+        assert!(!posed_update_named(Some(" 0 ")));
+    }
+
+    /// The pose pass writes a triangle whole, a thread each (rt_pose.wgsl):
+    /// every posed face's count of indices is a multiple of three, so that
+    /// each face starts on a triangle.
+    #[test]
+    fn rt_shadows_a_posed_face_starts_on_a_triangle() {
+        assert_eq!([0, 2, 3, 7, 9].map(whole_triangles), [0, 0, 3, 6, 9]);
+        let face = |index_count: u32| Posed {
+            record: 0,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: whole_triangles(index_count),
+            opaque: true,
+        };
+        let faces = Faces {
+            posed: vec![face(7), face(2), face(9), face(5)],
+            groups: vec![
+                PosedGroup {
+                    key: 0,
+                    first: 0,
+                    count: 3,
+                    vertices: 15,
+                    faces: 1,
+                    rebuild: true,
+                    place: IDENTITY,
+                },
+                PosedGroup {
+                    key: 300,
+                    first: 3,
+                    count: 1,
+                    vertices: 3,
+                    faces: 2,
+                    rebuild: true,
+                    place: IDENTITY,
+                },
+            ],
+            ..Default::default()
+        };
+        let (mut offsets, mut table) = (Vec::new(), Vec::new());
+        let total = place_groups(&faces, 1 << 20, &mut offsets, &mut table);
+        assert_eq!(total, 18);
+        assert_eq!(table.iter().map(|f| f.out_offset).collect::<Vec<_>>(), [0, 6, 6, 15]);
+        assert!(table.iter().all(|f| f.out_offset % 3 == 0 && f.index_count % 3 == 0));
+        // the shader's text: three corners a thread, written together and
+        // through its guard
+        let shader = include_str!("shaders/rt_pose.wgsl").replace("\r\n", "\n");
+        assert!(shader.contains("let n = (id.x + id.y * params.counts.w) * 3u;"));
+        assert!(shader.contains("let t = sound(mat3x3<f32>(posed_at(face, i), posed_at(face, i + 1u), posed_at(face, i + 2u)));"));
+        for (n, corner) in [
+            "posed[n] = vec4<f32>(t[0], 1.0);",
+            "posed[n + 1u] = vec4<f32>(t[1], 1.0);",
+            "posed[n + 2u] = vec4<f32>(t[2], 1.0);",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(shader.matches(corner).count(), 1, "corner {n}");
+        }
+        assert_eq!(shader.matches("posed[").count(), 3, "nothing else writes a posed vertex");
+    }
+
+    /// The pose pass's guard on a GPU (rt_pose.wgsl `sound`, `finite`): a
+    /// triangle of finite corners comes out as it went in, and one with a
+    /// corner that is not a number, or not finite, as a point, so that an
+    /// update in place is given the triangles of the build it updates. The
+    /// corners are read from a buffer: no compiler can fold the test away.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_pose_pass_writes_no_triangle_that_a_build_leaves_out() {
+        use crate::pipeline_cache::CachedPipelines;
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        eprintln!("the pose pass's guard, on {}", adapter.get_info().name);
+        // the guard's own text, with an entry point that hands it corners
+        let shader = include_str!("shaders/rt_pose.wgsl").replace("\r\n", "\n");
+        let (start, end) = (
+            shader.find("fn finite(").expect("finite"),
+            shader.find("fn posed_at(").expect("posed_at"),
+        );
+        let source = format!(
+            "{}{}",
+            r#"
+@group(0) @binding(0) var<storage, read> corners: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> written: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = id.x * 3u;
+    let t = sound(mat3x3<f32>(corners[n].xyz, corners[n + 1u].xyz, corners[n + 2u].xyz));
+    written[n] = vec4<f32>(t[0], 1.0);
+    written[n + 1u] = vec4<f32>(t[1], 1.0);
+    written[n + 2u] = vec4<f32>(t[2], 1.0);
+}
+"#,
+            &shader[start..end]
+        );
+        let (nan, inf) = (f32::NAN, f32::INFINITY);
+        // (a NaN with its sign and other bits set, as a driver may make one)
+        let odd = f32::from_bits(0xffc0_0001);
+        let (a, b, c) = ([1.0, 2.0, 3.0], [-4.0, 5.0, f32::MAX], [7.0, f32::MIN_POSITIVE, -9.0]);
+        let point = |p: [f32; 3]| [p, p, p];
+        let cases: [([[f32; 3]; 3], [[f32; 3]; 3]); 8] = [
+            ([a, b, c], [a, b, c]),
+            ([[nan, 2.0, 3.0], b, c], point(b)),
+            ([a, [-4.0, inf, 0.0], c], point(a)),
+            ([[1.0, 2.0, odd], [-inf, 5.0, 6.0], c], point(c)),
+            ([a, b, [7.0, 8.0, nan]], point(a)),
+            ([[nan, nan, nan], [inf, 0.0, 0.0], [0.0, 0.0, -inf]], point([0.0; 3])),
+            ([[odd, 0.0, 0.0], b, [nan, 0.0, 0.0]], point(b)),
+            ([c, a, b], [c, a, b]),
+        ];
+        let input: Vec<[f32; 4]> = cases.iter().flat_map(|(t, _)| t.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
+        let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("test pose corners"),
+            contents: bytemuck::cast_slice(&input),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bytes = (input.len() * 16) as u64;
+        let written = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test pose written"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test pose read"),
+            size: crate::readback::readback_size(bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test pose guard"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("test pose guard"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test pose guard"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: corners.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: written.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(cases.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&written, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+        let got: &[[f32; 4]] = bytemuck::cast_slice(&data);
+        for (n, (_, expected)) in cases.iter().enumerate() {
+            for (k, corner) in expected.iter().enumerate() {
+                let seen = got[n * 3 + k];
+                // (compared as bits: a number that is none equals nothing)
+                assert_eq!(
+                    [seen[0], seen[1], seen[2]].map(f32::to_bits),
+                    corner.map(f32::to_bits),
+                    "case {n}, corner {k}: {seen:?} for {corner:?}"
+                );
+                assert_eq!(seen[3], 1.0, "case {n}, corner {k}");
+            }
+        }
     }
 
     /// High is the lamps' pass as it was: the defaults, and the shader's
