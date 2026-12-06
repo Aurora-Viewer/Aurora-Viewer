@@ -97,6 +97,16 @@ fn offers_from_objects_not_paid_keep_their_folder() {
 }
 
 #[test]
+fn each_vendor_paid_keeps_its_own_window() {
+    let mut w = world();
+    let now = Instant::now();
+    w.purchases.paid(MERCHANT, w.agent_id, now);
+    w.purchases.paid(STRANGER, w.agent_id, now);
+    assert_eq!(answer(&mut w, object_offer(MERCHANT, 6), Response::Accept), Some(PURCHASES));
+    assert_eq!(answer(&mut w, object_offer(STRANGER, 6), Response::Accept), Some(PURCHASES));
+}
+
+#[test]
 fn a_payment_counts_for_a_while_only() {
     let mut w = world();
     let Some(long_ago) = Instant::now().checked_sub(WINDOW + Duration::from_secs(1)) else {
