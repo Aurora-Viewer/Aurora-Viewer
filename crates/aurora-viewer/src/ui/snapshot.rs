@@ -1122,7 +1122,7 @@ impl SnapshotUi {
                     widgets::overlay(ui, p, egui::Margin::symmetric(8, 4), |ui| {
                         ui.horizontal(|ui| {
                             icon_image(ui, icon, 14.0, p.teal);
-                            crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.0).color(p.ink));
+                            ui.label(RichText::new(text).size(12.0).color(p.ink));
                         });
                     });
                 });

@@ -167,7 +167,10 @@ impl Selection {
             let part: String = text.chars().skip(from).take(to - from).collect();
             if from == 0 && self.all {
                 out.push(format!("{prefix}{part}"));
-            } else if !part.is_empty() {
+            } else if from == 0 || !part.is_empty() {
+                // a line crossed from its start is a line of the copy, even
+                // an empty one (the blank line between a notice's
+                // paragraphs)
                 out.push(part);
             }
         }
@@ -804,6 +807,19 @@ mod tests {
         assert_eq!(copy(&sel, &[LINES[0], LINES[3]]), "[12:00] Jane: hello there\n[12:03] Bob: bye");
         sel.clear();
         assert_eq!(copy(&sel, &LINES), "");
+    }
+
+    /// A drag over a notice's paragraphs keeps the empty line between them,
+    /// as Ctrl+A does: each line it crosses whole is a line of the copy.
+    #[test]
+    fn a_drag_keeps_the_empty_lines_it_crosses() {
+        let lines = [(0, "", "first paragraph"), (1, "", ""), (2, "", "second one")];
+        let mut sel = Selection::default();
+        sel.start_at(Point { seq: 0, at: 6 }, "first paragraph");
+        sel.extend_to(Point { seq: 2, at: 6 }, "second one");
+        assert_eq!(copy(&sel, &lines), "paragraph\n\nsecond");
+        sel.select_all(0, 2);
+        assert_eq!(copy(&sel, &lines), "first paragraph\n\nsecond one");
     }
 
     #[test]
