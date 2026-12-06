@@ -1655,6 +1655,23 @@ impl DlssReflex {
     }
 }
 
+/// Whether Apple MetalFX can draw (metalfx.rs): what Preferences › Graphics ›
+/// Anti-aliasing shows of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MetalFxSupport {
+    /// The device has MetalFX's temporal upscaler: the setting applies at once.
+    Ready,
+    /// This Mac's GPU or macOS version has no MetalFX temporal upscaler.
+    NoDevice,
+    /// MetalFX would not make a scaler for the window's size, or the video
+    /// memory refused its textures: FSR draws, and the log says why. Ready
+    /// again once a scaler is made (a new size, a new quality mode).
+    Failed,
+    /// Not macOS: MetalFX is Apple's.
+    #[default]
+    NotMacOs,
+}
+
 /// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
 /// DLSS is in builds with the `dlss` feature only, from files the user
 /// adds (`dlss.rs`).
@@ -1728,6 +1745,8 @@ pub enum DlssDrawing {
     /// DLSS Ray Reconstruction, at any render size: it also denoises the
     /// traced lighting.
     Rr,
+    /// Apple MetalFX's temporal upscaler, on macOS (metalfx.rs).
+    MetalFx,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1745,6 +1764,10 @@ pub struct RenderSettings {
     /// With FSR: NVIDIA DLSS draws the upscaled frame in FSR's place, when
     /// the device was opened for it (`DlssSupport::Ready`).
     pub dlss: bool,
+    /// With FSR, on macOS: Apple MetalFX's temporal upscaler draws the
+    /// upscaled frame in FSR's place, where the device has it
+    /// (`MetalFxSupport::Ready`).
+    pub metalfx: bool,
     /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
@@ -1872,6 +1895,7 @@ impl Default for RenderSettings {
             aa: AntiAliasing::Msaa(4),
             fsr_sharpness: Some(0.8),
             dlss: false,
+            metalfx: false,
             dlss_rr: false,
             dlss_fg: false,
             dlss_reflex: DlssReflex::Off,

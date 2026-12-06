@@ -40,6 +40,7 @@ ash = "0.38"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLCommandQueue", "MTLTexture", "MTLPixelFormat"] }
+objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std", "MTLFXTemporalScaler"] }
 # OpenXR's Metal path (xr_metal.rs) loads the installed loader
 # (`AURORA_OPENXR_LOADER`): not validated yet, the built-in loader comes with
 # that.

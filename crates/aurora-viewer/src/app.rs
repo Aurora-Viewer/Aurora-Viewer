@@ -13845,6 +13845,14 @@ impl App {
         ) {
             self.options_ui.dlss = aurora_render::dlss_support();
         }
+        // MetalFX refused a scaler at this size (or made one again): FSR
+        // draws meanwhile, and Preferences says so
+        if matches!(
+            self.options_ui.metalfx,
+            aurora_render::MetalFxSupport::Ready | aurora_render::MetalFxSupport::Failed
+        ) {
+            self.options_ui.metalfx = aurora_render::metalfx_support();
+        }
         if in_world {
             // what the sky source is: region, day cycle, altitude track, preset
             let key = {
