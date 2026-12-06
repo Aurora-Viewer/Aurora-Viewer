@@ -544,7 +544,14 @@ impl Scene {
             return depth;
         }
         let wearer = self.gpu.get(idx).and_then(|g| g.owner_avatar);
-        let limit = if wearer.is_some() { at + UNDER_WORN } else { far };
+        // A mesh drawn past the draw distance still has a surface to search
+        // from. The sky (no depth, and the face not past it) keeps `far`.
+        let limit = if wearer.is_some() {
+            at + UNDER_WORN
+        } else {
+            let depth_t = depth.map(|p| (p - ray.0).dot(ray.1)).filter(|t| t.is_finite());
+            far.max(depth_t.unwrap_or(far)).max(at)
+        };
         // (the drawn face is a frame younger than the CPU's poses)
         self.point_behind_rigged(world, ray, at - 0.05, limit, wearer, among).or(depth)
     }
