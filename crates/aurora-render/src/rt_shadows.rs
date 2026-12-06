@@ -8734,16 +8734,16 @@ mod tests {
     fn the_shares_lack_the_same_rays_in_both_shaders() {
         // rt_gi.wgsl's sky pass marks the tiles whose pixels rt_denoise.wgsl
         // `cs_atrous_shares` pools: one rule for both
-        let gi = include_str!("shaders/rt_gi.wgsl");
-        let denoise = include_str!("shaders/rt_denoise.wgsl");
-        let function = |src: &'static str| {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let denoise = include_str!("shaders/rt_denoise.wgsl").replace("\r\n", "\n");
+        let function = |src: &str| {
             let start = src.find("fn share_lack(").expect("share_lack");
-            &src[start..start + src[start..].find("\n}\n").expect("the function's end")]
+            src[start..start + src[start..].find("\n}\n").expect("the function's end")].to_owned()
         };
-        assert_eq!(function(gi), function(denoise));
+        assert_eq!(function(&gi), function(&denoise));
         for constant in ["const SHARE_SURE: f32 =", "const SHARE_LEAST: f32 ="] {
-            let line = |src: &'static str| src.lines().find(|l| l.starts_with(constant)).expect(constant);
-            assert_eq!(line(gi), line(denoise));
+            let line = |src: &str| src.lines().find(|l| l.starts_with(constant)).expect(constant).to_owned();
+            assert_eq!(line(&gi), line(&denoise));
         }
     }
 
