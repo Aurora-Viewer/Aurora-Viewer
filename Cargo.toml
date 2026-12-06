@@ -94,10 +94,13 @@ unsafe_op_in_unsafe_fn = "warn"
 too_many_arguments = "allow"
 type_complexity = "allow"
 
-# wgpu 30.0.2 with three commits on top, from the organisation's fork
+# wgpu 30.0.2 with four commits on top, from the organisation's fork
 # `Aurora-Viewer/wgpu`, branch `aurora/v30.0.2-acquire-fence`, pinned by
 # `rev` (never delete or rewrite it, nor the older `aurora/v30.0.1-*`
-# branches that earlier builds pin):
+# branches that earlier builds pin). For now from `circuskid/wgpu`, branch
+# `aurora/v30.0.2-outside-swapchain`, the organisation's branch and the
+# fourth, for a Windows test of PR #5714 before it goes to the
+# organisation's fork:
 # - gfx-rs/wgpu#10124, merged upstream, in no release yet: a Vulkan
 #   descriptor pool with `poolSizeCount = 0` that the Intel driver of 6th to
 #   9th generation integrated GPUs (`igvk64`) reads past and crashes on at
@@ -111,18 +114,23 @@ type_complexity = "allow"
 #   In `Mailbox` and `Immediate` (vsync off) it only added latency to
 #   `get_current_texture` (about 4.8 ms on average, 20 ms spikes, measured
 #   upstream on AMD).
+# - a Vulkan surface that makes its swapchains through another instance's
+#   functions (`vulkan::Surface::set_swapchain_instance`): on Windows a
+#   window outside the viewer's makes them through the system's loader,
+#   past Streamline's interposer, whose frame generation supports one
+#   swapchain (dlss.rs `swapchains_past_streamline`, #5344); not upstream.
 # The whole family comes from it, so the crates keep sharing one
 # `wgpu-types` and one `naga`. Drop each commit with the release that
 # carries it, and this section once none is left.
 [patch.crates-io]
-naga = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-naga-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-apple = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-emscripten = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-wasm = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
+naga = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+naga-types = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-core = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-core-deps-apple = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-core-deps-emscripten = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-core-deps-wasm = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-hal = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-naga-bridge = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }
+wgpu-types = { git = "https://github.com/circuskid/wgpu", rev = "730f923fc0d50a342b1f03150645ee29853e7475" }

@@ -3188,6 +3188,94 @@ mod imp {
         INSTANCE.store(false, Ordering::Relaxed);
     }
 
+    /// Windows: `surface`, a window outside the viewer's (outside.rs), makes
+    /// its swapchains past Streamline, when `instance` was made through its
+    /// interposer ([`made`]): with automatic hooking the interposer hooks
+    /// every swapchain the device makes, and frame generation supports one,
+    /// the main window's (DLSS-G programming guide §4.0, *Handle multiple
+    /// swap-chains*; ProgrammingGuide §2.16; #5344). The surface's swapchain
+    /// functions (make, images, acquire, present, destroy) are loaded for the
+    /// same `VkInstance` through the system's loader, `vulkan-1.dll`, which the
+    /// interposer itself passes the calls on to: the interposer wraps no
+    /// handle, so the device, its queue and the surface are the same, and
+    /// Streamline never sees those swapchains. Its plugins stay loaded: the
+    /// main window keeps frame generation and Reflex, and nothing is let go
+    /// of. wgpu's waits for the device (before a swapchain is made again or
+    /// destroyed) still go through the interposer, as the device's do.
+    ///
+    /// Ok(true): the surface makes its swapchains past Streamline; Ok(false):
+    /// Streamline is not loaded, or the instance is not the interposer's
+    /// (logged), nothing to keep apart.
+    /// Err when it is and the swapchain cannot be kept from it (the system's
+    /// loader cannot be loaded, the surface takes no other functions): frame
+    /// generation would take the swapchain, so the window must not be opened
+    /// outside. Before the surface is first configured.
+    #[cfg(windows)]
+    pub(crate) fn swapchains_past_streamline(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<bool, String> {
+        use wgpu::hal::api::Vulkan;
+        let Some(lib) = sl::loaded() else {
+            return Ok(false);
+        };
+        // SAFETY: read only, the instance lives through the call
+        let Some(hal) = (unsafe { instance.as_hal::<Vulkan>() }) else {
+            log::warn!("DLSS frame generation: window outside: not a Vulkan instance, its swapchain made as usual");
+            return Ok(false);
+        };
+        let shared = hal.shared_instance();
+        // (the entry `interposer_entry` gives is the interposer's own
+        // vkGetInstanceProcAddr, compared by address)
+        if shared.entry().static_fn().get_instance_proc_addr as usize != lib.get_instance_proc_addr as usize {
+            log::info!("DLSS frame generation: window outside: the instance is not Streamline's, its swapchain made as usual");
+            return Ok(false);
+        }
+        let Some(entry) = system_loader() else {
+            return Err(String::from(
+                "the system's Vulkan loader (vulkan-1.dll) could not be loaded to keep its swapchain from DLSS frame generation",
+            ));
+        };
+        // SAFETY: the interposer made this `VkInstance` through the system's
+        // loader and hands its handle on unwrapped, so that loader's
+        // functions take it, and its device's handles
+        let functions = unsafe { ash::Instance::load(entry.static_fn(), shared.raw_instance().handle()) };
+        // SAFETY: read only, the surface lives through the call
+        let Some(hal_surface) = (unsafe { surface.as_hal::<Vulkan>() }) else {
+            return Err(String::from(
+                "its surface is not a Vulkan one, frame generation would take its swapchain",
+            ));
+        };
+        // SAFETY: `functions` is loaded for the instance the surface was
+        // made from (`instance`'s), and the caller has not configured it yet
+        if unsafe { hal_surface.set_swapchain_instance(functions) } {
+            Ok(true)
+        } else {
+            Err(String::from(
+                "its surface takes no other swapchain functions, frame generation would take its swapchain",
+            ))
+        }
+    }
+
+    /// Windows: the system's Vulkan loader, loaded once and kept for the
+    /// process (the swapchains [`swapchains_past_streamline`] gives it
+    /// call its functions until they go). The interposer loaded it already:
+    /// a module of that name already in the process is the one Windows
+    /// gives back.
+    #[cfg(windows)]
+    fn system_loader() -> Option<&'static ash::Entry> {
+        static LOADER: std::sync::OnceLock<Option<ash::Entry>> = std::sync::OnceLock::new();
+        LOADER
+            .get_or_init(|| {
+                // SAFETY: the system's loader, as wgpu-hal loads it, kept loaded
+                match unsafe { ash::Entry::load() } {
+                    Ok(entry) => Some(entry),
+                    Err(e) => {
+                        log::error!("DLSS frame generation: vulkan-1.dll: {e}");
+                        None
+                    }
+                }
+            })
+            .as_ref()
+    }
+
     /// A Vulkan instance with the DLSS extensions, when DLSS is wanted.
     pub(crate) fn instance(desc: &wgpu::InstanceDescriptor) -> Option<wgpu::Instance> {
         INSTANCE.store(false, Ordering::Relaxed);
@@ -7261,6 +7349,11 @@ mod imp {
     #[cfg(windows)]
     pub(crate) fn forget_instance() {}
 
+    #[cfg(windows)]
+    pub(crate) fn swapchains_past_streamline(_: &wgpu::Instance, _: &wgpu::Surface<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+
     pub(crate) fn request_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor, _: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
         None
     }
@@ -7504,7 +7597,7 @@ pub(crate) use imp::{
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
+pub(crate) use imp::{forget_instance, reflex_rest, swapchains_past_streamline, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 
