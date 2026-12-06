@@ -5449,7 +5449,8 @@ both open states and the selection count. Capture at frame 620.
   Before the choice went by avatar (rt_shadows.rs `choose_rebuilds`), the
   hat took the frame's budget and the same run said 239 of them, 5.33 m.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
-  skeleton (`… left waiting at most, … m behind at most`).
+  skeleton (`… left waiting at most, for … frames at most, … m behind at
+  most; a frame may pose … vertices`).
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -14478,6 +14479,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
+| `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
@@ -14518,6 +14520,20 @@ What the inventory must show with these scenarios:
   Look at the speckle and the smear of the traced shadows and the
   indirect light in a dim interior with many lights while the camera
   turns.
+- **`AURORA_RT_POSE_BUDGET=<millions of vertices>`** (`rt_shadows.rs`
+  `pose_budget`): the avatars the ray tracer poses and builds again in a
+  frame fit in a budget of vertices, 4.2 million at the least and up to
+  16.8 million where the card is measured to pose and build them in a
+  fifth of a frame (`next_budget`, every 240 frames; a card without
+  timestamps keeps the least). The variable holds the budget at a count:
+  `4` is the fixed count of before, `16` the most. In a group of detailed
+  avatars that all animate, look at the others' skin (between the thighs,
+  a raised arm, a face and chest going dark): with `4`, hard dark patches
+  that change at every frame; without it, none once the budget has grown
+  (a few seconds after the group comes into view). With
+  `AURORA_PROFILE=1` the `rt shadows:` line gives the skeletons left
+  waiting, the longest wait in frames and the budget (`a frame may pose …
+  vertices`).
 - **Ray Reconstruction debugging** (`dlss` feature, docs/DLSS.md):
   `AURORA_DLSS_RR_SHOW=diffuse`, `specular`, `normals`, `roughness` or
   `albedo` draws that guide over the image (the specular one times
