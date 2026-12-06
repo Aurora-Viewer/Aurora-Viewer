@@ -6322,7 +6322,7 @@ mod tests {
         let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32| {
             let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
             let mut offset = 0.0;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     events,
                     focused,
@@ -6343,6 +6343,7 @@ mod tests {
                     offset = out.state.unclamped_offset().y;
                 },
             );
+            output.textures_delta.clear();
             offset
         };
         let frame = |focus, keys: &[Key], modifiers, focused| frame_with_correction(focus, keys, modifiers, focused, 0.0);
@@ -6385,7 +6386,7 @@ mod tests {
         let mut frame = |events, seed_focus| {
             let mut offset = 0.0;
             let mut other_pos = egui::Pos2::ZERO;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     events,
                     focused: true,
@@ -6409,6 +6410,7 @@ mod tests {
                     other_pos = ui.add(TextEdit::singleline(&mut outside).id(other)).rect.center();
                 },
             );
+            output.textures_delta.clear();
             (offset, other_pos)
         };
         frame(vec![], true);
