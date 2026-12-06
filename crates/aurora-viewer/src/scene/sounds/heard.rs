@@ -38,8 +38,9 @@ struct Toward {
 
 impl Heard {
     /// The turn and pull of `voice` reported by the occlusion (none: heard
-    /// from where it is again).
-    pub fn set(&mut self, voice: u64, target: Option<(Vec3, f32)>) {
+    /// from where it is again); `at_once`, a new sound starts there (its
+    /// object played it again: it was heard from there a moment ago).
+    pub fn set(&mut self, voice: u64, target: Option<(Vec3, f32)>, at_once: bool) {
         match (self.voices.get_mut(&voice), target) {
             (Some(t), target) => t.target = target,
             (None, Some((point, pull))) => {
@@ -48,7 +49,7 @@ impl Heard {
                     Toward {
                         target: Some((point, pull)),
                         point,
-                        pull: 0.0,
+                        pull: if at_once { pull } else { 0.0 },
                     },
                 );
             }
@@ -133,7 +134,7 @@ mod tests {
         let start = Instant::now();
         // never reported: where it is
         assert_eq!(heard.apparent(1, ear, radio, 1.0), radio);
-        heard.set(1, Some((door, 1.0)));
+        heard.set(1, Some((door, 1.0)), false);
         heard.step(start);
         // the first frame starts where it is, then it swings to the door
         let mut angles = Vec::new();
@@ -146,7 +147,7 @@ mod tests {
         assert!(angles.windows(2).all(|w| w[1] >= w[0] - 1e-5), "{angles:?}");
         assert!(*angles.last().unwrap() > 1.2, "{angles:?}");
         // the straight way clears: back to the radio, then forgotten
-        heard.set(1, None);
+        heard.set(1, None, false);
         for i in 31..=240 {
             let k = heard.step(start + Duration::from_millis(16 * i));
             heard.apparent(1, ear, radio, k);
@@ -158,14 +159,18 @@ mod tests {
     #[test]
     fn turned_off_or_ended_sounds_go_back_and_are_dropped() {
         let mut heard = Heard::default();
-        heard.set(1, Some((Vec3::X, 1.0)));
-        heard.set(2, Some((Vec3::X, 1.0)));
+        heard.set(1, Some((Vec3::X, 1.0)), false);
+        heard.set(2, Some((Vec3::X, 1.0)), false);
         heard.retain(|v| v == 2);
         assert_eq!(heard.voices.len(), 1);
         heard.clear();
         assert!(heard.voices.values().all(|t| t.target.is_none()));
         // a sound reported clear that was never pulled: nothing kept
-        heard.set(3, None);
+        heard.set(3, None, false);
         assert!(!heard.voices.contains_key(&3));
+        // a sound its object starts again: from the turn at once
+        let (ear, radio, door) = (Vec3::ZERO, Vec3::new(0.0, 10.0, 0.0), Vec3::new(3.0, 0.0, 0.0));
+        heard.set(4, Some((door, 1.0)), true);
+        assert!(heard.apparent(4, ear, radio, 0.0).distance(Vec3::new(10.0, 0.0, 0.0)) < 1e-4);
     }
 }

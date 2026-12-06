@@ -299,6 +299,10 @@ pub struct PickMask {
     width: u32,
     height: u32,
     bits: Vec<u8>,
+    /// The share of its texels at or below the cutoff (0..1): how much of
+    /// the texture is a hole (sound occlusion: leaves, not a stray alpha
+    /// channel).
+    open: f32,
 }
 
 impl PickMask {
@@ -310,7 +314,27 @@ impl PickMask {
     /// A mask read back from the transcoded cache, if its bits fit its size.
     fn from_parts((width, height, bits): texture_cache::MaskParts) -> Option<Self> {
         let fits = width > 0 && height > 0 && Some(bits.len()) == texture_cache::pick_mask_bytes(width, height);
-        fits.then_some(Self { width, height, bits })
+        fits.then(|| {
+            let open = Self::open_share(width, height, &bits);
+            Self { width, height, bits, open }
+        })
+    }
+
+    /// The share of the full-resolution plane's texels that are holes.
+    fn open_share(width: u32, height: u32, bits: &[u8]) -> f32 {
+        let pixels = width as usize * height as usize;
+        let coarse = (width.div_ceil(2) as usize * height.div_ceil(2) as usize).div_ceil(8);
+        let solid: u32 = bits.get(coarse..).unwrap_or_default().iter().map(|b| b.count_ones()).sum();
+        if pixels == 0 {
+            1.0
+        } else {
+            (1.0 - solid as f32 / pixels as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    /// The share of the texture that is a hole (0..1).
+    pub fn open(&self) -> f32 {
+        self.open
     }
 
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
@@ -338,7 +362,8 @@ impl PickMask {
                 }
             }
         }
-        Some(Self { width, height, bits })
+        let open = Self::open_share(width, height, &bits);
+        Some(Self { width, height, bits, open })
     }
 
     pub fn hits(&self, uv: glam::Vec2) -> bool {
@@ -1606,6 +1631,7 @@ impl TextureStreamer {
                     width: 1,
                     height: 1,
                     bits: vec![0; 2],
+                    open: 1.0,
                 };
                 (id, mask)
             })
@@ -4803,6 +4829,10 @@ mod tests {
         rgba[(3 * 4 + 2) * 4 + 3] = 33;
         rgba[4 * 4 + 3] = 255;
         let mask = PickMask::from_rgba(4, 4, &rgba).unwrap();
+        // (its share of holes, as read back from the cache too)
+        assert!((0.0..=1.0).contains(&mask.open()));
+        let back = PickMask::from_parts((mask.width, mask.height, mask.bits.clone())).unwrap();
+        assert_eq!(back.open(), mask.open());
         assert!(!mask.hits(glam::Vec2::new(0.2, 0.3)));
         assert!(mask.hits(glam::Vec2::new(0.7, 0.3)));
         assert!(mask.hits(glam::Vec2::new(-0.3, 2.3)));
