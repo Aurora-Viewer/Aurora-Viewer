@@ -296,6 +296,10 @@ pub mod omnifilter;
 /// region that puts part of it back by itself.
 #[path = "demo_outfit_restore.rs"]
 pub mod outfit_restore;
+/// A wide body low over a floor, for the light under it
+/// (AURORA_DEMO_PARKED).
+#[path = "demo_parked.rs"]
+pub mod parked;
 #[path = "demo_people.rs"]
 pub mod people;
 /// Avatar body physics: a physics layer and balls on the body (AURORA_DEMO_PHYSICS).
@@ -310,6 +314,10 @@ pub mod plants;
 /// (AURORA_DEMO_PRESENCE).
 #[path = "demo_presence.rs"]
 pub mod presence;
+/// A matte pillar and a cube before a mirror laid on the ground, for the
+/// reflections of what the view shows in part (AURORA_DEMO_REFLECT_EDGE).
+#[path = "demo_reflect_edge.rs"]
+pub mod reflect_edge;
 /// Region / Estate answers (AURORA_DEMO_REGION).
 #[path = "demo_region.rs"]
 pub mod region;
@@ -7448,6 +7456,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
+    ev.extend(reflect_edge::events());
     ev.extend(veils::events());
     ev.extend(alpha_mask_ab::events());
     ev.extend(oit_column::events());
@@ -7455,6 +7464,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(bom_rezzed::events());
     ev.extend(land_beside_events());
     ev.extend(object_snap::events());
+    ev.extend(parked::events());
     ev
 }
 
@@ -10744,6 +10754,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
         list.push((legacy_bump::PBR_MATERIAL, legacy_bump::pbr_material()));
     }
     list.extend(neon_room::materials());
+    list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {
         list.push((
             mat,
