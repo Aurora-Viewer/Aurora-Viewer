@@ -121,6 +121,10 @@ pub struct MapTiles {
     composed_tx: crossbeam_channel::Sender<Composed>,
     composed_rx: crossbeam_channel::Receiver<Composed>,
     disk: PathBuf,
+    /// AURORA_DEMO_MAP=…,globe: with no map server, a tile never asked
+    /// stays pending rather than missing, so that the made-up coarse tiles
+    /// keep showing under the finer levels.
+    demo_pending: bool,
 }
 
 impl MapTiles {
@@ -141,6 +145,7 @@ impl MapTiles {
             composed_tx,
             composed_rx,
             disk: crate::settings::cache_dir().join("maptiles"),
+            demo_pending: false,
         }
     }
 
@@ -166,6 +171,23 @@ impl MapTiles {
 
     pub fn enabled(&self) -> bool {
         !self.base_url.is_empty() && self.rt.is_some()
+    }
+
+    /// AURORA_DEMO_MAP=…,globe: a made-up tile, ready as if downloaded (the
+    /// offline demo has no map server).
+    pub fn insert_ready(&mut self, level: u32, x: u32, y: u32, tex: egui::TextureHandle) {
+        self.demo_pending = true;
+        let now = Instant::now();
+        self.tiles.insert(
+            (level, x, y),
+            Entry {
+                tile: Tile::Ready(tex, None),
+                used: now,
+                keep: false,
+                kept: now,
+                refetch_failed: None,
+            },
+        );
     }
 
     /// Tile texture at a level and tile corner (region units), queued for
@@ -269,7 +291,7 @@ impl MapTiles {
             };
         }
         if !load || !self.enabled() {
-            return Err(!self.enabled());
+            return Err(!self.enabled() && !self.demo_pending);
         }
         self.tiles.insert(
             key,
