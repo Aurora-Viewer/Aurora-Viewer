@@ -395,9 +395,6 @@ pub struct Bridge {
     pub motion: Motion,
     last_send: Option<Instant>,
     capture_sent: Option<Instant>,
-    /// A pause, resume or standing command the worn attachment sent since the
-    /// app last took it (`take_scripted_ao`).
-    scripted_ao: Option<ScriptedAo>,
     firestorm_poll: Option<Instant>,
     firestorm_detached: HashSet<Uuid>,
     /// Preferences › Aurora "Use the Aurora bridge" is off.
@@ -430,9 +427,10 @@ impl Bridge {
     pub fn folder(&self) -> Uuid {
         self.folder
     }
-    /// The AO state the worn attachment asked for since the last call.
-    pub fn take_scripted_ao(&mut self) -> Option<ScriptedAo> {
-        self.scripted_ao.take()
+    /// Whether `source` is the exact worn root whose private replies the
+    /// bridge accepts (the only one whose `<auroraAO>` state is applied).
+    pub fn owns_scripted_ao(&self, source: Uuid) -> bool {
+        !self.object.is_nil() && source == self.object
     }
     /// Whether the bridge makes `#Aurora` when it is missing: it runs for
     /// this account, on, worn, still looking for its folder, and the grid
@@ -1578,7 +1576,6 @@ impl Bridge {
                         }
                         if let Some(state) = scripted_ao_tag(&chat.message) {
                             log::info!("Aurora bridge: scripted AO {state:?}");
-                            self.scripted_ao = Some(state);
                         }
                         if let Some(boot) = boot_status(&chat.message, self.folder)
                             && world
@@ -1809,7 +1806,7 @@ impl Bridge {
 
 /// The AO state of a worn bridge's `<auroraAO>on|off|standon|standoff</auroraAO>`
 /// reply (FSLSLBridge's `<clientAO state=…>`, indra/newview/fslslbridge.cpp).
-fn scripted_ao_tag(text: &str) -> Option<ScriptedAo> {
+pub(crate) fn scripted_ao_tag(text: &str) -> Option<ScriptedAo> {
     match text.strip_prefix("<auroraAO>").and_then(|text| text.strip_suffix("</auroraAO>"))? {
         "on" => Some(ScriptedAo::On),
         "off" => Some(ScriptedAo::Off),

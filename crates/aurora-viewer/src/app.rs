@@ -4408,7 +4408,10 @@ impl App {
             return;
         }
         if self.bridge_runtime.event(&mut self.world, &ev, Instant::now()) {
-            if let Some(state) = self.bridge_runtime.take_scripted_ao() {
+            if let NetEvent::Chat(chat) = &ev
+                && self.bridge_runtime.owns_scripted_ao(chat.source_id)
+                && let Some(state) = crate::world::bridge::scripted_ao_tag(&chat.message)
+            {
                 self.apply_scripted_ao(state);
             }
             return;

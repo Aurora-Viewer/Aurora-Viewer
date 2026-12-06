@@ -243,9 +243,11 @@ impl App {
             self.ao_ui.state = crate::ao::State::UnderwaterFloating;
         }
         if self.demo && self.frame_count == 600 && matches!(self.ao_demo.as_deref(), Some("scripted" | "scripted-stands")) {
-            // Close the manager and the map so the toast is not behind them.
+            // Close the manager, the map and the minimap so the card is not
+            // behind them.
             self.panels.ao = false;
             self.panels.world_map = false;
+            self.panels.minimap = false;
             self.apply_scripted_ao(if self.ao_demo.as_deref() == Some("scripted-stands") {
                 crate::world::bridge::ScriptedAo::StandOff
             } else {
@@ -318,6 +320,11 @@ impl App {
             .accounts
             .get(&self.world.agent_id)
             .is_some_and(|account| account.enabled);
+        log::info!(
+            "Animation Overrider: scripted {state:?} enabled={enabled} paused={} stands={}",
+            self.ao_runtime.paused,
+            self.ao_runtime.stands
+        );
         if !enabled {
             log::info!("Animation Overrider: scripted {state:?} ignored (AO off)");
             return;
@@ -349,17 +356,16 @@ impl App {
             } else {
                 aurora_i18n::tr!("ao-scripted-stands-paused")
             };
-            let id = self.world.notifications.push(
+            // Firestorm's FSAOScriptedNotification is a notify tip. Aurora's
+            // notification center hides transient information, so this stays
+            // a normal information card: it unrolls under the bell, then waits
+            // there, which also tells the resident later why the AO paused.
+            self.world.notifications.push(
                 crate::world::notifications::Kind::Info,
                 aurora_i18n::tr!("ao-title"),
                 message,
                 crate::world::notifications::Data::None,
             );
-            // Firestorm's FSAOScriptedNotification is a notify tip
-            // (llnotificationtiphandler.cpp): a toast, never kept in the bell.
-            if let Some(notice) = self.world.notifications.list.iter_mut().find(|notice| notice.id == id) {
-                notice.transient = true;
-            }
         }
     }
 
