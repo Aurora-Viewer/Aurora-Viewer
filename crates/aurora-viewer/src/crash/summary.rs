@@ -1180,9 +1180,9 @@ fn label(value: &str, max: usize) -> String {
     value.trim().to_owned()
 }
 
-/// The CPU row: `label`'s characters, the "@" of a brand such as "CPU @
-/// 3.60GHz" turned into a space (an "@" would mention someone on GitHub),
-/// and every run of spaces made one.
+/// The CPU row: `label`'s characters, with the "@" of a brand such as
+/// "CPU @ 3.60GHz" turned into a space first (`label` drops it, which would
+/// glue "KX-U6780A@2.7GHz" together), and every run of spaces made one.
 fn cpu_label(cpu: &str) -> String {
     label(&cpu.replace('@', " "), 120).split_whitespace().collect::<Vec<_>>().join(" ")
 }

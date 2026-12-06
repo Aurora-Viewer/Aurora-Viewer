@@ -106,8 +106,9 @@ pub struct AtStart {
     pub ram_mb: u64,
 }
 
-/// Read `AtStart`: only the list of processors, not their load (on Windows
-/// the load counters are the slow part of sysinfo), and the RAM total.
+/// Read `AtStart`: the list of processors without their usage or frequency
+/// (on Windows the usage counters are the slow part of sysinfo), and the RAM
+/// total.
 pub fn at_start() -> AtStart {
     use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
     let system = System::new_with_specifics(
