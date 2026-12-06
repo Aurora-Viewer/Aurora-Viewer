@@ -12682,6 +12682,9 @@ saving still requests the server's normal bake. Capture `skin:preview`,
 restores the pinned server textures. `AURORA_DEMO_INVENTORY=aurora-menu-folder-uuid`
 shows the UUID command in the unlocked menu's hidden shelf;
 `aurora-menu-folder-uuid-restored` shows it after the user exposes it.
+`AURORA_DEMO_INVENTORY=aurora-menu-folder-organize` opens a folder's menu
+with its Organize group open: "Upload images here…" is there while
+Preferences › Inventory › "Upload images here" is on.
 `AURORA_DEMO_INVENTORY=aurora-menu-textures-export` selects a texture and a
 snapshot and opens the context menu's export format group. Check both PNG and
 TGA choices; each keeps the whole selection and uses one destination folder.
