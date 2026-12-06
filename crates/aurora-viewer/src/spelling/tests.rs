@@ -100,8 +100,18 @@ fn the_chunk_found_once_gives_the_same_words() {
         "été.où’est-ce:que l'été,déjà\u{2028}fini",
         "(www.exemple.org) [mailto:me@exemple.org] {plain.words.here}",
     ];
+    // the same words, and each one's characters counted to where its bytes are
+    // (an address skipped whole still counts its characters)
+    let same = |text: &str| {
+        let found = words(text);
+        assert_eq!(self::texts(text, &found), words_chunk_by_word(text), "{text:?}");
+        for word in &found {
+            let chars = text[..word.bytes.start].chars().count()..text[..word.bytes.end].chars().count();
+            assert_eq!(word.chars, chars, "{text:?}");
+        }
+    };
     for text in texts {
-        assert_eq!(self::texts(text, &words(text)), words_chunk_by_word(text), "{text:?}");
+        same(text);
     }
     // every text made of a few of these pieces, glued in every order
     let pieces = ["ab.cde", " ", "\n", "fgh@ij.kl", "://", "www.", ",mno", "pqr's", ":stu", "é’vwx"];
@@ -109,8 +119,7 @@ fn the_chunk_found_once_gives_the_same_words() {
         for b in pieces {
             for c in pieces {
                 for d in pieces {
-                    let text = format!("{a}{b}{c}{d}");
-                    assert_eq!(self::texts(&text, &words(&text)), words_chunk_by_word(&text), "{text:?}");
+                    same(&format!("{a}{b}{c}{d}"));
                 }
             }
         }
