@@ -4080,6 +4080,9 @@ impl Settings {
             // regions set the weather)
             self.weather.upgrade_to_switches();
         }
+        // (a migration of the weather that changes what a saved one means
+        // must also run on `weather.saved`)
+        self.weather.tidy_saved();
         // only the migration above reads the former region switch
         self.weather.former_region_weather = None;
         if self.settings_version < 44 {
