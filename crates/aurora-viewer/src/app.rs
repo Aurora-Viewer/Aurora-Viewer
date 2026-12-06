@@ -17892,6 +17892,21 @@ impl App {
             self.ask_sysinfo(to, true);
         }
         for (to, mut text) in a.ims {
+            // FIRE-24133 (FSFloaterIM::sendMsgFromInputEditor): "/1 text" is
+            // said on channel 1 in nearby chat, not sent to the conversation;
+            // sendChatFromViewer with animate off, so no talk animation, and
+            // no gesture or chat bar command either
+            if let Some((channel, message)) = ui::chat::im_channel_redirect(&text) {
+                log::info!("conversation line said on channel {channel} instead (FIRE-24133)");
+                let message = ui::emoji::expand_shortcodes(&message);
+                self.chat_ui.recent_emojis.note(&message);
+                self.send(NetCommand::Chat {
+                    message,
+                    channel,
+                    chat_type: aurora_net::ChatType::Normal,
+                });
+                continue;
+            }
             // FSFloaterIM::sendMsg: "/sysinfo" in a 1:1 conversation sends
             // the system information instead of the line
             if text.starts_with("/sysinfo") && !self.world.is_group_session(&to) {
