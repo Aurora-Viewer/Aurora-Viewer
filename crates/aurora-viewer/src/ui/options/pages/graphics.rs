@@ -698,11 +698,11 @@ fn quality(cx: &mut Cx) {
         );
         cx.row(
             tr!("ui-options-level-of-detail-lod"),
-            tr!("ui-options-lod-factor-for-sl-objects-and-meshes-2-by"),
+            tr!("ui-options-lod-factor-hint"),
             &field!(lod_factor),
             |ui, s| {
                 ui.add(
-                    egui::Slider::new(&mut s.lod_factor, 0.5..=4.0)
+                    egui::Slider::new(&mut s.lod_factor, crate::settings::LOD_FACTOR_MIN..=crate::settings::LOD_FACTOR_MAX)
                         .custom_parser(aurora_i18n::parse_number)
                         .step_by(0.125)
                         .trailing_fill(true),
