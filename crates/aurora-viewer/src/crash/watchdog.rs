@@ -568,14 +568,26 @@ fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) {
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main);
 }
 
+/// `gpu-stall.txt`'s line when the renderer drawing at the stall was a
+/// software one: the CPU drew, no GPU hung (#3740). Written from the
+/// renderer of that moment, which a reset may have changed since the start.
+pub const STALL_SOFTWARE: &str = "Renderer: software (the CPU draws)";
+
 /// `gpu-stall.txt`'s header: the stall's length on the first line, the one
 /// the crash summary parses, then the render thread's setup inside it when
-/// there was some (`aurora_render::Renderer::stall_setup`).
-pub fn stall_header(seconds: u64, setup: Option<&str>) -> String {
-    match setup {
-        Some(setup) => format!("GPU stall: no frame for {seconds} s\nIn setup: {setup}"),
-        None => format!("GPU stall: no frame for {seconds} s"),
+/// there was some (`aurora_render::Renderer::stall_setup`), then
+/// [`STALL_SOFTWARE`] when the CPU was drawing.
+pub fn stall_header(seconds: u64, setup: Option<&str>, software: bool) -> String {
+    let mut header = format!("GPU stall: no frame for {seconds} s");
+    if let Some(setup) = setup {
+        header.push_str("\nIn setup: ");
+        header.push_str(setup);
     }
+    if software {
+        header.push('\n');
+        header.push_str(STALL_SOFTWARE);
+    }
+    header
 }
 
 /// The render thread kept a frame in the GPU (the window still answers,

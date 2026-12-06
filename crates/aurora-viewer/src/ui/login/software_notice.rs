@@ -48,6 +48,14 @@ pub(crate) fn shown(s: &Software) -> bool {
     *s != Software::Chosen
 }
 
+/// The login card once the renderer reopened (a reset, `gpu_recovery.rs`):
+/// a software renderer that took over shows its card, a graphics card that
+/// came back takes it away, and an unchanged state keeps the card as it was,
+/// "Got it" included.
+pub(crate) fn after_reset(before: &Option<Software>, now: &Option<Software>, card: Option<Software>) -> Option<Software> {
+    if before == now { card } else { now.clone().filter(shown) }
+}
+
 /// `AURORA_DEMO_SOFTWARE_GPU`'s cases, with #3740's and #5899's cards.
 pub(crate) fn demo(case: &str) -> Option<Software> {
     Some(match case.trim() {
@@ -131,6 +139,23 @@ mod tests {
             assert_eq!(reason(&s), None);
         }
         assert!(shown(&failed) && !shown(&Software::Chosen));
+    }
+
+    #[test]
+    fn a_reset_shows_takes_away_or_keeps_the_card() {
+        let none = Software::NoGpu { asked: None };
+        // a graphics card lost, the software renderer took over: the card shows
+        assert_eq!(after_reset(&None, &Some(none.clone()), None), Some(none.clone()));
+        // the graphics card came back: the card goes
+        assert_eq!(after_reset(&Some(none.clone()), &None, Some(none.clone())), None);
+        // nothing changed: dismissed stays dismissed, shown stays shown
+        assert_eq!(after_reset(&Some(none.clone()), &Some(none.clone()), None), None);
+        assert_eq!(
+            after_reset(&Some(none.clone()), &Some(none.clone()), Some(none.clone())),
+            Some(none)
+        );
+        // the software renderer asked for: no card, as at start
+        assert_eq!(after_reset(&None, &Some(Software::Chosen), None), None);
     }
 
     #[test]

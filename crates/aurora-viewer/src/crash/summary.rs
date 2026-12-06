@@ -174,8 +174,8 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("GPU", gpu.clone()));
     }
     let notice = gpu_notice_in(&head);
-    // no GPU drew: the CPU did, and a busy scene takes it seconds (#3740);
-    // its line names the card and the error, longer than the other notices
+    // no GPU drew at the start: the CPU did (#3740); its line names the card
+    // and the error, longer than the other notices
     let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
     if let Some(notice) = notice {
         rows.push(("GPU notice", label(notice, if software { 320 } else { 160 })));
@@ -236,16 +236,19 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             .parse::<u64>()
             .ok()
     }) {
+        // the header's lines, before the stacks
+        let header = || stall_text.lines().skip(1).take_while(|line| !line.starts_with("Thread: "));
         // the render thread's setup inside the hold (DLSS's start after a
-        // driver update), from the header's second line; plain words only,
-        // the session folder being local data and the summary published
-        let setup = stall_text
-            .lines()
-            .nth(1)
-            .and_then(|line| line.strip_prefix("In setup: "))
+        // driver update); plain words only, the session folder being local
+        // data and the summary published
+        let setup = header()
+            .find_map(|line| line.strip_prefix("In setup: "))
             .filter(|setup| setup.len() <= 120 && setup.chars().all(|c| c.is_ascii_alphanumeric() || " ',()_.-".contains(c)))
             .map(|setup| format!("; the render thread's setup: {setup}"))
             .unwrap_or_default();
+        // the renderer drawing at the stall, not the start's: a reset may
+        // have moved it to or from the CPU (#3740)
+        let software = header().any(|line| line == super::watchdog::STALL_SOFTWARE);
         rows.push((
             "GPU not responding",
             if software {
@@ -1615,7 +1618,7 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None)).unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, true)).unwrap();
         let body = build_at(&record, &dir, None).body;
         for expected in [
             "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
@@ -1624,6 +1627,30 @@ mod tests {
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
+        // a reset gave the viewer a graphics card back before the stall: the
+        // stall's own line says who drew, not the start's notice
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, false)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stall_after_a_reset_to_the_software_renderer_says_the_cpu_drew() {
+        // the start had a graphics card (no notice); a reset fell back to
+        // the software renderer, and the stall came after; the setup line
+        // and the stacks around the renderer's line change nothing
+        let (dir, record) = session();
+        let header = super::super::watchdog::stall_header(9, Some("2 s of it, all over"), true);
+        std::fs::write(dir.join("gpu-stall.txt"), format!("{header}\nThread: render\n  0x0\n")).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s, the window still answering; the render thread's setup: 2 s of it, all over; no GPU hung: the CPU was drawing the frames (software renderer) |"),
+            "{body}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2070,7 +2097,7 @@ mod tests {
     fn a_stall_names_the_render_threads_setup_in_it_in_plain_words_only() {
         let (dir, record) = session();
         let stall = |setup: Option<&str>| {
-            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup)).unwrap();
+            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup, false)).unwrap();
             build_at(&record, &dir, None).body
         };
         let body = stall(Some("7 s of it, DLSS's start still running"));

@@ -179,7 +179,7 @@ impl App {
                         stalled.as_secs(),
                         if notice { "notice shown" } else { "recorded, no notice in setup" }
                     );
-                    crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref());
+                    crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref(), renderer.info.software.is_some());
                 }
                 if box_due {
                     let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.is_some());
