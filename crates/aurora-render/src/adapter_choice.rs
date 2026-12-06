@@ -215,6 +215,70 @@ pub fn hint(candidates: &[Candidate]) -> Option<Notice> {
 /// crash report looks for it (aurora-viewer's crash/summary.rs).
 pub const SOFTWARE_LOG: &str = "drawing on the CPU (software renderer)";
 
+/// What a card lacks that Aurora needs, Aurora's own reasons for not
+/// opening it (`main_thread.rs` `open_device`): written in its error, and
+/// found again there by the login card, which translates it, and by the
+/// crash report, which publishes it and no other error text (#3740).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lack {
+    DescriptorIndexing,
+    FirstInstance,
+    StorageBuffers { found: u32, needed: u32 },
+}
+
+const LACKS_DESCRIPTOR_INDEXING: &str = "the GPU driver lacks descriptor indexing (texture binding arrays)";
+const LACKS_FIRST_INSTANCE: &str = "INDIRECT_FIRST_INSTANCE unsupported";
+const STORAGE_BUFFERS: (&str, &str, &str) = ("the GPU driver allows ", " storage buffers per shader stage, ", " are needed");
+
+impl Lack {
+    /// The error's words, in English, as the log has them.
+    pub fn message(self) -> String {
+        match self {
+            Lack::DescriptorIndexing => LACKS_DESCRIPTOR_INDEXING.into(),
+            Lack::FirstInstance => LACKS_FIRST_INSTANCE.into(),
+            Lack::StorageBuffers { found, needed } => {
+                let (a, b, c) = STORAGE_BUFFERS;
+                format!("{a}{found}{b}{needed}{c}")
+            }
+        }
+    }
+
+    /// The reason inside an error's text (`device request failed: …`), when
+    /// it is one of Aurora's.
+    pub fn find(why: &str) -> Option<Lack> {
+        if why.contains(LACKS_DESCRIPTOR_INDEXING) {
+            return Some(Lack::DescriptorIndexing);
+        }
+        if why.contains(LACKS_FIRST_INSTANCE) {
+            return Some(Lack::FirstInstance);
+        }
+        let (a, b, c) = STORAGE_BUFFERS;
+        let rest = &why[why.find(a)? + a.len()..];
+        let (found, rest) = rest.split_once(b)?;
+        let needed = rest.split_once(c)?.0;
+        Some(Lack::StorageBuffers {
+            found: found.parse().ok()?,
+            needed: needed.parse().ok()?,
+        })
+    }
+}
+
+/// The software renderer's warning (`Software::log_line`) as a public
+/// crash report may give it: the card's name and Aurora's own reason, never
+/// a driver's error text nor the name asked for (`AURORA_GPU` is the
+/// user's free text), which stay in the session log.
+pub fn public_line(line: &str) -> Option<String> {
+    let rest = line.strip_prefix(SOFTWARE_LOG)?;
+    Some(if let Some((gpu, why)) = rest.split_once(" could not be opened: ") {
+        let why = Lack::find(why).map_or_else(|| "a driver error, in the session log".to_owned(), Lack::message);
+        format!("{SOFTWARE_LOG}{gpu} could not be opened: {why}")
+    } else if rest.starts_with(": \"") {
+        format!("{SOFTWARE_LOG}: the GPU asked for not found, and no GPU visible to Vulkan (its driver missing or not loaded?)")
+    } else {
+        line.to_owned()
+    })
+}
+
 /// Why the adapter that opened is a software renderer (Mesa's llvmpipe,
 /// #3740): the viewer still runs, drawing every frame on the CPU, so a busy
 /// scene takes long enough for the "not responding" box, and the user was
@@ -531,5 +595,39 @@ mod tests {
                 why: "lost".into()
             })
         );
+    }
+
+    #[test]
+    fn aurora_s_own_reasons_are_found_again_and_only_they_are_published() {
+        for lack in [
+            Lack::DescriptorIndexing,
+            Lack::FirstInstance,
+            Lack::StorageBuffers { found: 4, needed: 5 },
+        ] {
+            assert_eq!(Lack::find(&format!("device request failed: {}", lack.message())), Some(lack));
+        }
+        assert_eq!(Lack::find("device request failed: Failed to load /usr/lib/libvulkan_x.so"), None);
+        let failed = Software::Failed {
+            gpu: "Intel(R) HD Graphics 5500".into(),
+            why: format!("device request failed: {}", Lack::DescriptorIndexing.message()),
+        };
+        assert_eq!(
+            public_line(&failed.log_line()).as_deref(),
+            Some(
+                "drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 could not be opened: the GPU driver lacks descriptor indexing (texture binding arrays)"
+            )
+        );
+        let private = Software::Failed {
+            gpu: "GPU".into(),
+            why: "device request failed: /home/someone/icd.json".into(),
+        };
+        assert!(!public_line(&private.log_line()).unwrap().contains("someone"));
+        let asked = Software::NoGpu {
+            asked: Some("my own words".into()),
+        };
+        assert!(!public_line(&asked.log_line()).unwrap().contains("my own words"));
+        let none = Software::NoGpu { asked: None }.log_line();
+        assert_eq!(public_line(&none), Some(none));
+        assert_eq!(public_line("no discrete GPU visible to Vulkan"), None);
     }
 }

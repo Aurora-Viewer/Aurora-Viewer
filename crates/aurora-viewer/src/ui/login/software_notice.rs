@@ -11,7 +11,7 @@ use crate::ui::{
     icons::Icons,
     widgets::{self, ActionKind},
 };
-use aurora_render::adapter_choice::Software;
+use aurora_render::adapter_choice::{Lack, Software};
 use egui::{RichText, Sense, Vec2};
 
 /// The longest reason shown: Vulkan's errors can run to several lines.
@@ -28,12 +28,23 @@ pub(crate) fn text(s: &Software) -> String {
     }
 }
 
-/// The error the card gave when it could not be opened, as Vulkan wrote it
-/// (in English), on one line and cut short.
+/// The error the card gave when it could not be opened: Aurora's own
+/// reasons in the user's language, a driver's as it wrote it (in English),
+/// on one line and cut short.
 pub(crate) fn reason(s: &Software) -> Option<String> {
     let Software::Failed { why, .. } = s else {
         return None;
     };
+    if let Some(lack) = Lack::find(why) {
+        let why = match lack {
+            Lack::DescriptorIndexing => aurora_i18n::tr!("app-gpu-software-lacks-descriptor-indexing").to_string(),
+            Lack::FirstInstance => aurora_i18n::tr!("app-gpu-software-lacks-first-instance").to_string(),
+            Lack::StorageBuffers { found, needed } => {
+                aurora_i18n::tr!("app-gpu-software-lacks-storage-buffers", found = found, needed = needed).to_string()
+            }
+        };
+        return Some(aurora_i18n::tr!("app-gpu-software-reason", why = why).to_string());
+    }
     let line = why.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut short: String = line.chars().take(REASON_CHARS).collect();
     if short.len() < line.len() {

@@ -178,7 +178,13 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // and the error, longer than the other notices
     let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
     if let Some(notice) = notice {
-        rows.push(("GPU notice", label(notice, if software { 320 } else { 160 })));
+        // the software renderer's line without a driver's error text nor
+        // the name asked for, which stay in the session log
+        let public = aurora_render::adapter_choice::public_line(notice);
+        rows.push((
+            "GPU notice",
+            label(public.as_deref().unwrap_or(notice), if software { 320 } else { 160 }),
+        ));
     }
     if let Some(descriptors) = logged(&head, "] GPU descriptors: ") {
         rows.push(("GPU descriptors", label(descriptors, 160)));
@@ -1622,7 +1628,7 @@ mod tests {
         let body = build_at(&record, &dir, None).body;
         for expected in [
             "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
-            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened device request failed the GPU driver lacks descriptor indexing (texture binding arrays) |",
+            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened the GPU driver lacks descriptor indexing (texture binding arrays) |",
             "| GPU not responding | noticed after 9 s, the window still answering; no GPU hung: the CPU was drawing the frames (software renderer) |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
