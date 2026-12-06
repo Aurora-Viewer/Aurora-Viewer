@@ -54,7 +54,7 @@ impl Machine {
                 std::env::consts::ARCH
             ),
             cpu: brand(&system).unwrap_or("unknown").to_owned(),
-            threads: system.cpus().len(),
+            threads: threads(&system),
             memory_mb: system.total_memory() / MIB,
             viewer_mb,
         }
@@ -75,6 +75,23 @@ const MIB: u64 = 1024 * 1024;
 /// The CPU's brand as the system names it, if it does.
 fn brand(system: &sysinfo::System) -> Option<&str> {
     system.cpus().first().map(|c| c.brand().trim()).filter(|b| !b.is_empty())
+}
+
+/// The logical processors of the whole PC. On Windows sysinfo counts only
+/// the current processor group (GetSystemInfo's dwNumberOfProcessors, 64 at
+/// most), and a PC with more threads has several groups:
+/// GetActiveProcessorCount counts them all.
+fn threads(system: &sysinfo::System) -> usize {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+        // SAFETY: a group number by value, no pointer, no state changed.
+        let all = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        if all > 0 {
+            return all as usize;
+        }
+    }
+    system.cpus().len()
 }
 
 /// The machine as a crash report names it, read once at the start, as
@@ -99,7 +116,7 @@ pub fn at_start() -> AtStart {
             .with_memory(MemoryRefreshKind::nothing().with_ram()),
     );
     AtStart {
-        cpu: cpu_text(brand(&system), system.cpus().len()),
+        cpu: cpu_text(brand(&system), threads(&system)),
         ram_mb: system.total_memory() / MIB,
     }
 }

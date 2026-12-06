@@ -159,7 +159,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("System", label(&record.os, 120)));
     }
     if !record.cpu.is_empty() {
-        rows.push(("CPU", label(&record.cpu, 120)));
+        rows.push(("CPU", cpu_label(&record.cpu)));
     }
     if record.pc_ram_mb > 0 {
         rows.push(("PC memory total (MB)", record.pc_ram_mb.to_string()));
@@ -1180,6 +1180,13 @@ fn label(value: &str, max: usize) -> String {
     value.trim().to_owned()
 }
 
+/// The CPU row: `label`'s characters, the "@" of a brand such as "CPU @
+/// 3.60GHz" turned into a space (an "@" would mention someone on GitHub),
+/// and every run of spaces made one.
+fn cpu_label(cpu: &str) -> String {
+    label(&cpu.replace('@', " "), 120).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The overlay hooks that came into the process (`overlay-hooks.txt`, one
 /// file name per line), each checked again against the fixed list of
 /// overlay_hooks.rs: only its names are published.
@@ -1439,6 +1446,20 @@ fn log(path: &Path) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_cpu_row_keeps_a_brand_readable_without_an_at_sign() {
+        assert_eq!(
+            cpu_label("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (8 threads)"),
+            "Intel(R) Core(TM) i7-9700K CPU 3.60GHz (8 threads)"
+        );
+        assert_eq!(cpu_label("KX-U6780A@2.7GHz (8 threads)"), "KX-U6780A 2.7GHz (8 threads)");
+        assert_eq!(
+            cpu_label("AMD Ryzen 9 9950X3D 16-Core Processor (32 threads)"),
+            "AMD Ryzen 9 9950X3D 16-Core Processor (32 threads)"
+        );
+        assert_eq!(cpu_label("Intel(R) Xeon(R) CPU      E5-2670 | x"), "Intel(R) Xeon(R) CPU E5-2670 x");
+    }
+
     #[test]
     fn the_open_files_row_is_rebuilt_from_the_census_s_own_line() {
         const OPEN: &str = "1024 of 1024 (sockets 812, sync files 3, files 209)";
