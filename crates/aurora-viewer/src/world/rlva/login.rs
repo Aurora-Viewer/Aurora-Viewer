@@ -20,7 +20,11 @@
 //! flags persist. Ordered, coalesced writes run off the frame thread. Only a
 //! running RLVa changes them, as in Firestorm, where RlvHandler alone calls
 //! updateLoginLastLocation: they are kept, unread, while it does not run.
-//! Session restrictions are never serialized.
+//! Only a stored true forces the last location. Firestorm's
+//! RLVaLoginLastLocation defaults to true, and 0.9.14 emptied this catalogue
+//! on the login screen, so that default replaced Home, a favourite and a
+//! region whenever RLVa was enabled. Session restrictions are never
+//! serialized.
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use std::{collections::BTreeMap, path::PathBuf, thread::JoinHandle};
 use uuid::Uuid;
@@ -115,8 +119,21 @@ impl State {
         }
     }
 
+    /// Whether this login must use the last location. RLVa being enabled is
+    /// not enough: the account needs a flag stored `true`.
+    ///
+    /// Firestorm's `RLVaLoginLastLocation` defaults to true
+    /// (`settings_per_account.xml`; `RlvSettings::getLoginLastLocation` in
+    /// rlvcommon.h), and `LLStartUp::idle_startup` (llstartup.cpp) then
+    /// forces `SIM_LOCATION_LAST`. Aurora leaves the chosen start until a
+    /// session stores a lock: 0.9.14 cleared this catalogue on the login
+    /// screen, so Firestorm's default sent Home, a favourite and a region to
+    /// the last location with no `@tploc` and no sit under `@unsit` (#5469).
+    /// `update` stores true only after the avatar
+    /// has arrived with RLVa running and `@tploc` set, or while sitting under
+    /// `@unsit` (`RlvSettings::updateLoginLastLocation`).
     pub fn requires_last(&self, enabled: bool, agent: Option<Uuid>) -> bool {
-        enabled && agent.and_then(|agent| self.flags.get(&agent)).copied().unwrap_or(true)
+        enabled && agent.is_some_and(|agent| self.flags.get(&agent).copied() == Some(true))
     }
 
     /// Called every frame, on the login screen too, where RLVa does not run
@@ -145,16 +162,29 @@ impl State {
 mod tests {
     use super::*;
     #[test]
-    fn rlva_next_login_policy_keeps_native_initial_last_location_and_account_isolation() {
+    fn rlva_next_login_forces_last_only_when_a_lock_was_stored() {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
         let mut state = State::default();
         assert!(!state.requires_last(false, None));
-        assert!(state.requires_last(true, None), "the native per-account flag defaults to true");
-        assert!(state.requires_last(true, Some(a)));
+        // A missing flag is not a lock. Firestorm's RLVaLoginLastLocation
+        // defaults to true, and 0.9.14 had emptied this catalogue, so that
+        // default sent Home (and a favourite, and a region) to the last
+        // location whenever RLVa was enabled (#5469).
+        assert!(
+            !state.requires_last(true, None),
+            "RLVa enabled, with no account yet, keeps the chosen start location"
+        );
+        assert!(
+            !state.requires_last(true, Some(a)),
+            "a missing per-account flag is not a teleport lock"
+        );
         state.update(true, a, true, false);
         assert!(!state.requires_last(true, Some(a)));
-        assert!(state.requires_last(true, Some(b)));
+        assert!(
+            !state.requires_last(true, Some(b)),
+            "another account with no stored lock keeps its chosen start"
+        );
         state.update(true, a, true, true);
         assert!(state.requires_last(true, Some(a)));
         state.update(true, a, false, false);
