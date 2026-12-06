@@ -4289,6 +4289,7 @@ To check with these scenarios:
 | `AURORA_DEMO_ANIM_SPEED=0.1..2` | Starting session animation speed (Advanced › Animation Speed) for every avatar and animesh; combine with `AURORA_DEMO_ANIM_LOOP` |
 | `AURORA_DEMO_PELVIS_CONSTRAINT=1` | An animation constraint carrying the avatar's body out of sight, 4 s out of 8 |
 | `AURORA_DEMO_GROUNDING=slope\|steps\|landing` | Standard standing feet on uneven support and landing recovery; append `-off` for original poses |
+| `AURORA_DEMO_GROUND_SIT=float\|sink\|kneel\|squat` | A custom ground sit baked too high or too low; append `-off` for the uncorrected pose |
 | `AURORA_DEMO_AO=<mode>` | Offline AO manager, compact toolbar controls and movement scenarios |
 | `AURORA_DEMO_ANIMESH=1` | Animated objects (animesh); `points`: a bar rigged to an attachment point the animation turns; `far`: an animesh carried far by its animation and one worn far from its point |
 | `AURORA_DEMO_BLENDER_LIVE=1\|objects\|static\|static-hud\|static-attached\|static-detached\|static-linked\|static-linked-child\|static-linked-hud\|static-linked-attached\|static-linked-detached\|static-derez-closed\|static-repaint\|warnings\|static-linked-menu\|static-linked-hud-menu\|upload\|lods\|sleeves\|fit-lab\|fit-lab-walk\|fit-lab-sit\|fit-lab-sit-stand\|fit-lab-clip\|fit-lab-range\|fit-lab-pose-<name>\|shape\|shape-readonly\|shape-apply\|plugins\|installer-choose\|installer-check\|installer-install\|installer-done\|installer-error` | Local Blender bridge, static object placement, LOD import, shape transfer and installer feedback |
@@ -4699,6 +4700,16 @@ upright. Toggle Preferences › Avatars › Animations › Use Aurora foot place
 without restarting: corrections enter and leave smoothly, and should behave
 alike at 30, 60 and 144 fps. Imported animation previews and higher-priority AO poses
 of priority 5/6 must retain control. These fixtures never connect to a grid.
+
+`AURORA_DEMO_GROUND_SIT` seats our avatar on the ground at frame 600 with a
+custom sit over the simulator's `sit_ground_constrained`, its pelvis baked
+for another body size: `float` and `sink` (legs straight ahead, 12 cm too
+high or 8 cm too low), `kneel` (on the shins, 10 cm too high) and `squat`
+(on the soles, 10 cm too high). Aurora foot placement and "Dynamic ground
+sit" are switched on; append `-off` to keep the correction off. After
+about a second the seat, shins or soles should rest on the plaza floor;
+`squat` brings its soles to the floor, then hands them to foot placement. Both
+settings stay free in Preferences › Avatars to compare live.
 
 AO quick controls: `AURORA_DEMO_AO=quick` opens the compact panel above the
 bottom AO button with a complete swimming set. `quick-missing` and
