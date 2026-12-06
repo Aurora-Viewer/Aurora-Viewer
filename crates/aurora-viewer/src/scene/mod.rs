@@ -5547,14 +5547,27 @@ impl Scene {
                 continue;
             }
             let (rx, ry) = aurora_net::handle_to_origin(o.key.region);
+            let region = world.regions.get(&o.key.region);
+            // (its own region's land, `along` from its centre)
+            let land = |along: (f32, f32)| {
+                region.map(|r| {
+                    let x = g.center.x + along.0 + (f64::from(ox) - f64::from(rx)) as f32;
+                    let y = g.center.y + along.1 + (f64::from(oy) - f64::from(ry)) as f32;
+                    r.heightmap.sample(x, y)
+                })
+            };
             // (over its own region's land and water, a lake's included)
-            let ground = world.regions.get(&o.key.region).map_or(0.0, |r| {
-                let x = g.center.x + (f64::from(ox) - f64::from(rx)) as f32;
-                let y = g.center.y + (f64::from(oy) - f64::from(ry)) as f32;
+            let ground = region.map_or(0.0, |r| {
                 let water = r.info.as_ref().map_or(world.main_water_height(), |i| i.water_height);
-                r.heightmap.height(x as i32, y as i32).max(water)
+                land((0.0, 0.0)).unwrap_or(0.0).max(water)
             });
             if center.z - g.radius > ground + far_objects::CEILING {
+                continue;
+            }
+            // (all of it under the land: nothing of it shows)
+            let r = g.radius;
+            let around = [(0.0, 0.0), (r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)];
+            if far_objects::buried(g.center.z, r, around.into_iter().filter_map(land)) {
                 continue;
             }
             let id = far_objects::number(o.full_id);

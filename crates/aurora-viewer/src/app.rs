@@ -1281,6 +1281,8 @@ pub struct App {
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
     /// How much of its light objects this machine is given.
     far_limits: Option<crate::far_terrain::objects::Limits>,
+    /// The Saved regions window (ui/far_regions.rs).
+    far_regions_ui: ui::far_regions::FarRegionsUi,
     options_ui: ui::options::OptionsUi,
     grids_ui: ui::grids::Manager,
     audio_ui: ui::audio::AudioUi,
@@ -2704,6 +2706,7 @@ impl App {
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
+            far_regions_ui: Default::default(),
             options_ui: Default::default(),
             grids_ui: Default::default(),
             audio_ui: Default::default(),
@@ -19851,6 +19854,10 @@ impl App {
         if res.open_world_look {
             ui::widgets::open_floater(&self.egui_ctx, ui::world_look::WINDOW, &mut self.panels.world_look);
         }
+        if res.open_far_regions {
+            self.far_regions_ui.listing.refresh();
+            ui::widgets::open_floater(&self.egui_ctx, ui::far_regions::WINDOW, &mut self.panels.far_regions);
+        }
         if res.clear_cache {
             self.disk_cache.clear();
             self.net.send(NetCommand::ClearObjectCache);
@@ -23097,6 +23104,7 @@ impl App {
                 self.blacklist_window(&ctx, &p);
                 self.group_titles_window(&ctx, &p);
                 self.world_look_window(&ctx, &p);
+                self.far_regions_window(&ctx, &p);
                 self.area_search_window(&ctx, &p);
                 self.sound_explorer_window(&ctx, &p);
                 self.animation_explorer_window(&ctx, &p);

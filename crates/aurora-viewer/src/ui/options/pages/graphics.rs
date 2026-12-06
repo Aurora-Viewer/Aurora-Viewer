@@ -156,6 +156,28 @@ fn environment(cx: &mut Cx) {
                 &field!(far_objects),
             );
         });
+        let p = cx.p;
+        cx.row_with(
+            tr!("ui-options-far-regions"),
+            tr!("ui-options-far-regions-help"),
+            &Nothing,
+            |ui, _, _, r| {
+                use crate::ui::widgets::{ActionKind, action_button};
+                if action_button(
+                    ui,
+                    &p,
+                    "map",
+                    tr!("ui-options-far-regions-open"),
+                    ActionKind::Flat,
+                    egui::Vec2::new(0.0, 24.0),
+                )
+                .clicked()
+                {
+                    r.open_far_regions = true;
+                }
+                false
+            },
+        );
         cx.toggle(
             tr!("ui-options-keep-environment"),
             tr!("ui-options-restore-the-local-environment-selected-sky-water-and-day"),

@@ -2610,6 +2610,23 @@ ui-options-far-terrain-distance = Far terrain distance
 ui-options-far-terrain-distance-help = How far the distant land goes, in kilometers. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
 ui-options-far-objects = Objects on the far terrain
 ui-options-far-objects-help = Shows simple copies of the buildings and other large objects of the regions you have visited, up to about 2.5 km away, and no farther than the far terrain distance. They are saved on this PC while you are there, so they can be out of date. They cannot be clicked. Differs from Firestorm
+ui-options-far-regions = Saved regions
+ui-options-far-regions-help = The regions whose land and objects this PC keeps for the far terrain, on the grid you are on: when each was seen and how much room it takes. Forget one to delete it; it is saved again at your next visit
+ui-options-far-regions-open = Show
+far-regions-title = Saved regions
+far-regions-help = The regions this PC keeps for the far terrain on this grid, the latest seen first. Forget deletes what is kept of a region, for example one saved while it was still loading; it is saved again when you next visit it.
+far-regions-offline = Log in to see the regions saved for that grid.
+far-regions-reading = Reading the saved regions…
+far-regions-none = Nothing is saved for { $grid } yet. Regions are saved as you visit them with the far terrain on.
+far-regions-summary = { $count ->
+    [one] 1 region, { $size }
+   *[other] { $count } regions, { $size }
+    }
+far-regions-search = Search by region name
+far-regions-land = Land
+far-regions-land-objects = Land and objects
+far-regions-forget = Forget
+far-regions-forget-sure = Delete?
 ui-profile-preview-with-links = Preview with links
 build-land-flatten = Flatten
 common-appearance = Appearance

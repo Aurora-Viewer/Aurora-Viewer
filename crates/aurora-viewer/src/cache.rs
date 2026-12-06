@@ -129,6 +129,41 @@ pub fn exists(path: impl AsRef<Path>) -> bool {
     path.exists() || (RENAMES.now(path) && path.exists())
 }
 
+/// A cache file's size on disk, without reading it.
+pub fn size(path: impl AsRef<Path>) -> Option<u64> {
+    let path = path.as_ref();
+    let len = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
+    len(path).or_else(|| RENAMES.now(path).then(|| len(path)).flatten())
+}
+
+/// The files of `folder` (one of [`DIRS`]) of the store `dir` that end in
+/// `.ext`, with their sizes, without reading them (the far terrain's saved
+/// regions window).
+pub fn files(dir: &Path, folder: &str, ext: &str) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == ext))
+        .filter_map(|e| Some((e.path(), e.metadata().ok().filter(|m| m.is_file())?.len())))
+        .collect()
+}
+
+/// Delete one cache file (the far terrain's Forget): a missing one is not an
+/// error. The size limit counts it out at its next walk.
+pub fn remove(path: impl AsRef<Path>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
 /// Read a cache file and mark it as used.
 pub fn read_touch(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     let d = read(path.as_ref())?;

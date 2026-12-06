@@ -2616,6 +2616,23 @@ ui-options-far-terrain-distance = Distance du terrain lointain
 ui-options-far-terrain-distance-help = Jusqu’où vont les terres lointaines, en kilomètres. 0,25 km complète environ une région autour de vous. Avec la courbure de la planète, elles s’arrêtent à l’horizon
 ui-options-far-objects = Objets sur le terrain lointain
 ui-options-far-objects-help = Montre des copies simplifiées des bâtiments et autres grands objets des régions que vous avez visitées, jusqu’à environ 2,5 km, et pas plus loin que la distance des terres lointaines. Elles sont enregistrées sur ce PC pendant que vous y êtes et peuvent donc ne plus être à jour. Elles ne sont pas cliquables. Diffère de Firestorm
+ui-options-far-regions = Régions enregistrées
+ui-options-far-regions-help = Les régions dont ce PC garde le terrain et les objets pour les terres lointaines, sur la grille où vous êtes : quand chacune a été vue et la place qu’elle prend. Oubliez-en une pour la supprimer ; elle est enregistrée de nouveau à votre prochaine visite
+ui-options-far-regions-open = Afficher
+far-regions-title = Régions enregistrées
+far-regions-help = Les régions que ce PC garde pour les terres lointaines sur cette grille, la dernière vue en premier. Oublier supprime ce qui est gardé d’une région, par exemple une région enregistrée avant la fin de son chargement ; elle est enregistrée de nouveau à votre prochaine visite.
+far-regions-offline = Connectez-vous pour voir les régions enregistrées pour cette grille.
+far-regions-reading = Lecture des régions enregistrées…
+far-regions-none = Rien n’est encore enregistré pour { $grid }. Les régions sont enregistrées à mesure que vous les visitez avec les terres lointaines activées.
+far-regions-summary = { $count ->
+    [one] 1 région, { $size }
+   *[other] { $count } régions, { $size }
+    }
+far-regions-search = Rechercher par nom de région
+far-regions-land = Terrain
+far-regions-land-objects = Terrain et objets
+far-regions-forget = Oublier
+far-regions-forget-sure = Supprimer ?
 ui-profile-preview-with-links = Aperçu avec les liens
 build-land-flatten = Aplatir
 common-appearance = Apparence

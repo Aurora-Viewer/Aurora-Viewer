@@ -905,6 +905,8 @@ pub struct OptionsResult {
     pub open_chat_logs: bool,
     /// Open the World filters window (Graphics › Image).
     pub open_world_look: bool,
+    /// Open the far terrain's Saved regions window (Graphics).
+    pub open_far_regions: bool,
     /// Choose another folder for the cache or the transcripts, or go back
     /// to the default one (the app asks for the folder and moves the files).
     pub folder: Option<(Folder, FolderChoice)>,

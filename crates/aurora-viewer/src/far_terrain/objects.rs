@@ -28,6 +28,33 @@ pub const SMALLEST: f32 = 1.5;
 pub const CEILING: f32 = 120.0;
 /// FLAGS_TEMPORARY_ON_REZ.
 pub const TEMPORARY: u32 = 1 << 29;
+/// An object is under the land when all of it is that much under (m).
+const BURIED: f32 = 0.05;
+/// An object hides what it holds when it is of the size of a building
+/// (radius, m), with that much room inside at least (m³, a shed), and every
+/// face of it opaque. Bigger ones are left alone: a mesh island's box holds
+/// what stands on its hills.
+const SHELL: std::ops::RangeInclusive<f32> = 3.0..=32.0;
+const SHELL_ROOM: f32 = 48.0;
+
+/// Whether an object (its centre's height and its radius) is all under the
+/// land around it (`land`: the heights at its centre and on its sides). From
+/// afar nothing of it shows.
+pub fn buried(center_z: f32, radius: f32, land: impl IntoIterator<Item = f32>) -> bool {
+    let lowest = land.into_iter().fold(f32::MAX, f32::min);
+    lowest < f32::MAX && center_z + radius < lowest - BURIED
+}
+
+/// Whether a ball (centre, radius) is all inside the box that `model` makes
+/// of the unit box (an object's: its scale, turn and place).
+pub fn inside(model: Mat4, center: Vec3, radius: f32) -> bool {
+    let from = center - model.w_axis.truncate();
+    [model.x_axis, model.y_axis, model.z_axis].iter().all(|axis| {
+        let axis = axis.truncate();
+        let side = axis.length();
+        side > 0.0 && (from.dot(axis) / side).abs() + radius <= side * 0.5
+    })
+}
 /// How much of the light objects a machine is given to draw and to make.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
@@ -335,6 +362,46 @@ pub struct Part {
     pub faces: Vec<Face>,
 }
 
+impl Part {
+    /// Its box, when it hides what it holds (`SHELL`).
+    fn shell(&self) -> Option<Mat4> {
+        let first = self.faces.first()?;
+        if !SHELL.contains(&self.radius) || self.faces.iter().any(|f| f.see_through) {
+            return None;
+        }
+        let m = first.model;
+        let room = m.x_axis.truncate().length() * m.y_axis.truncate().length() * m.z_axis.truncate().length();
+        (room >= SHELL_ROOM).then_some(m)
+    }
+}
+
+/// The parts inside a closed building (another part's `shell`), which no
+/// one sees from afar: their copies would only take room.
+fn enclosed(parts: &[Part]) -> HashSet<u64> {
+    let shells: Vec<(u64, Vec3, f32, Mat4)> = parts.iter().filter_map(|p| Some((p.id, p.center, p.radius, p.shell()?))).collect();
+    parts
+        .iter()
+        .filter(|p| {
+            shells.iter().any(|&(id, center, radius, model)| {
+                id != p.id && p.radius < radius && center.distance(p.center) + p.radius <= radius && inside(model, p.center, p.radius)
+            })
+        })
+        .map(|p| p.id)
+        .collect()
+}
+
+/// The colour of a face whose texture has not come: a grey (the next look
+/// has it), or magenta with `AURORA_FAR_OBJECTS_MISSING=1`, to tell it from
+/// a grey that is one.
+fn missing() -> [f32; 4] {
+    static TINT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TINT.get_or_init(|| std::env::var("AURORA_FAR_OBJECTS_MISSING").is_ok_and(|v| v.trim() == "1")) {
+        [1.0, 0.0, 1.0, 1.0]
+    } else {
+        [0.35, 0.35, 0.35, 1.0]
+    }
+}
+
 /// What was found of a region (`Scene::far_objects`).
 #[derive(Default)]
 pub struct Found {
@@ -428,7 +495,10 @@ impl Found {
         let mut parts = self.parts;
         parts.sort_by(|a, b| b.radius.total_cmp(&a.radius));
         let before: HashMap<u64, &Light> = old.iter().flat_map(|o| &o.objects).map(|o| (o.id, o)).collect();
+        // (what is inside a building is there, but not kept)
         let there: HashSet<u64> = parts.iter().map(|p| p.id).collect();
+        let enclosed = enclosed(&parts);
+        parts.retain(|p| !enclosed.contains(&p.id));
         let mut objects: Vec<Light> = parts
             .iter()
             .take(OBJECTS)
@@ -558,8 +628,7 @@ impl Part {
         let whole: usize = faces.iter().map(|(_, g)| g.indices.len()).sum();
         for (face, geometry) in faces {
             let swatch = swatches.get(&face.texture).and_then(Option::as_ref);
-            // (a texture that did not come: a grey, the next look has it)
-            let mean = swatch.map_or([0.35, 0.35, 0.35, 1.0], |s| s.mean);
+            let mean = swatch.map_or_else(missing, |s| s.mean);
             let there = if face.see_through { mean[3] * face.color[3].min(1.0) } else { 1.0 };
             if there < THIN {
                 continue;
@@ -1063,5 +1132,49 @@ mod tests {
         assert_eq!(Limits::of(false, Some(24_000), 4), Limits::LOW);
         assert_eq!(Limits::named("low"), Some(Limits::LOW));
         assert_eq!(Limits::named("x"), None);
+    }
+
+    #[test]
+    fn what_is_all_under_the_land_is_left_out() {
+        assert!(buried(10.0, 2.0, [20.0, 19.0, 21.0]), "under every height around");
+        assert!(!buried(10.0, 2.0, [20.0, 11.5, 21.0]), "out of the slope on one side");
+        assert!(!buried(30.0, 2.0, [20.0]), "on the land");
+        assert!(!buried(10.0, 2.0, []), "no land known");
+    }
+
+    #[test]
+    fn what_stands_inside_a_closed_building_is_left_out() {
+        // a house of 12 x 10 x 6 m, turned
+        let turn = glam::Quat::from_rotation_z(0.6);
+        let at = Vec3::new(100.0, 100.0, 25.0);
+        let house = Mat4::from_scale_rotation_translation(Vec3::new(12.0, 10.0, 6.0), turn, at);
+        assert!(inside(house, at + turn * Vec3::new(3.0, 2.0, 0.0), 1.5));
+        assert!(!inside(house, at + turn * Vec3::new(5.0, 0.0, 0.0), 1.5), "through a wall");
+        assert!(!inside(house, at + Vec3::new(0.0, 0.0, 4.0), 1.5), "on the roof");
+
+        let with = |id: u64, center: Vec3, radius: f32, model: Mat4, see_through: bool| {
+            let mut p = part(id, center, radius, Uuid::nil());
+            p.faces[0].model = model;
+            p.faces[0].see_through = see_through;
+            p
+        };
+        let sofa = |id: u64| part(id, at + turn * Vec3::new(2.0, 1.0, -1.0), 1.6, Uuid::nil());
+        let radius = Vec3::new(6.0, 5.0, 3.0).length();
+        let found = enclosed(&[with(1, at, radius, house, false), sofa(2)]);
+        assert_eq!(found, HashSet::from([2]), "the sofa, not the house");
+        assert!(
+            enclosed(&[with(1, at, radius, house, true), sofa(2)]).is_empty(),
+            "behind glass it shows"
+        );
+        let island = Mat4::from_scale_rotation_translation(Vec3::new(120.0, 120.0, 40.0), glam::Quat::IDENTITY, at);
+        assert!(
+            enclosed(&[with(1, at, 85.0, island, false), sofa(2)]).is_empty(),
+            "an island's box holds what stands on it"
+        );
+        let shed = Mat4::from_scale_rotation_translation(Vec3::new(3.0, 3.0, 3.0), glam::Quat::IDENTITY, at);
+        assert!(
+            enclosed(&[with(1, at, 2.6, shed, false), part(2, at, 0.5, Uuid::nil())]).is_empty(),
+            "too small a room"
+        );
     }
 }

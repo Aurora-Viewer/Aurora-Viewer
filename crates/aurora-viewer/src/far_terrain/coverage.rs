@@ -71,6 +71,13 @@ pub fn wrote(grid: &str, dir: &std::path::Path, cell: Cell, extension: &str) {
     }
 }
 
+/// A region forgotten (Saved regions › Forget): the map shows it as not
+/// kept at once.
+pub fn forget(cell: Cell) {
+    let mut s = state().lock();
+    s.known.insert(cell, (0, Instant::now()));
+}
+
 fn note(grid: &str, dir: &std::path::Path, cell: Cell, extension: &str) {
     let bit = match extension {
         "far" => HEIGHTS,

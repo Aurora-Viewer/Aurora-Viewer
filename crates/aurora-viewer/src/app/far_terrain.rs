@@ -16,6 +16,28 @@ impl App {
         }
     }
 
+    /// The Saved regions window: the list of the grid we are on, and each
+    /// region forgotten taken from the far terrain and the map's tint at once.
+    pub(super) fn far_regions_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        if !self.panels.far_regions {
+            return;
+        }
+        let place = self.far_grid().filter(|_| self.in_world());
+        if let Some(grid) = &place {
+            self.far_regions_ui.listing.update(grid, &crate::settings::asset_cache_dir());
+        }
+        let mut open = true;
+        let forgot = ui::far_regions::show(ctx, p, &mut open, &mut self.far_regions_ui, &self.world.map.sims, place.as_deref());
+        self.panels.far_regions = open;
+        for cell in forgot {
+            if let Some(far) = &mut self.far_terrain {
+                far.forget(cell);
+            }
+            far_terrain::coverage::forget(cell);
+            log::info!("far terrain: saved region {cell:?} forgotten");
+        }
+    }
+
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
     pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {

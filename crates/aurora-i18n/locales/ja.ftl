@@ -2544,6 +2544,23 @@ ui-options-far-terrain-distance = 遠景の地形の距離
 ui-options-far-terrain-distance-help = 遠くの陸地を表示する距離（キロメートル）。0.25 kmでは周囲のおよそ1リージョン分を補います。惑星の曲率がオンのときは水平線で終わります
 ui-options-far-objects = 遠景の地形のオブジェクト
 ui-options-far-objects-help = 訪れたことのあるリージョンの建物などの大きなオブジェクトを、約2.5 km先まで（遠景の地形の距離を超えない範囲で）簡略化して表示します。訪問中にこのPCへ保存されるため、最新でないことがあります。クリックはできません。Firestormとは異なる表示になります
+ui-options-far-regions = 保存済みのリージョン
+ui-options-far-regions-help = 遠景の地形のためにこのPCが保存している、現在のグリッドのリージョンの地形とオブジェクトです。それぞれを最後に見た日と使用容量を表示します。削除したリージョンは、次に訪れたときに再び保存されます
+ui-options-far-regions-open = 表示
+far-regions-title = 保存済みのリージョン
+far-regions-help = 遠景の地形のためにこのPCがこのグリッドで保存しているリージョンです（最近見たものから順に表示）。「削除」はリージョンの保存内容を消去します。読み込みの途中で保存されたリージョンなどに使います。次に訪れたときに再び保存されます。
+far-regions-offline = そのグリッドで保存されたリージョンを見るには、ログインしてください。
+far-regions-reading = 保存済みのリージョンを読み込んでいます…
+far-regions-none = { $grid }ではまだ何も保存されていません。遠景の地形をオンにして訪れたリージョンが保存されます。
+far-regions-summary = { $count ->
+    [one] { $count }件のリージョン、{ $size }
+   *[other] { $count }件のリージョン、{ $size }
+    }
+far-regions-search = リージョン名で検索
+far-regions-land = 地形
+far-regions-land-objects = 地形とオブジェクト
+far-regions-forget = 削除
+far-regions-forget-sure = 削除しますか？
 ui-profile-preview-with-links = リンク付きでプレビュー
 build-land-flatten = 平坦にする
 common-appearance = 外観

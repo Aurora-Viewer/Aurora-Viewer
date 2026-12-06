@@ -195,8 +195,25 @@ impl Kept for RegionHeights {
     }
 }
 
-fn handle(cell: Cell) -> u64 {
+pub(super) fn handle(cell: Cell) -> u64 {
     aurora_net::origin_to_handle(cell.0 * 256, cell.1 * 256)
+}
+
+/// The grid's mark in its files.
+pub(super) fn grid_key(grid: &str) -> u64 {
+    hash(grid.as_bytes(), 0)
+}
+
+/// Whose a heights file is, without the rest of it: the grid's mark, the
+/// region and when its land was seen. None for another version or a file
+/// too short.
+pub(super) fn heights_header(data: &[u8]) -> Option<(u64, Cell, u64)> {
+    let u64_at = |at: usize| Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?));
+    if data.get(..4)? != MAGIC || data.get(4..6)? != VERSION.to_le_bytes() || data.len() < HEADER {
+        return None;
+    }
+    let (x, y) = aurora_net::handle_to_origin(u64_at(16)?);
+    Some((u64_at(8)?, (x / 256, y / 256), u64_at(24)?))
 }
 
 /// FNV-1a.
@@ -317,6 +334,15 @@ impl<T: Kept> Store<T> {
                 .collect();
             let _ = tx.send((epoch, read));
         });
+    }
+
+    /// A region whose files were deleted (Saved regions › Forget): nothing
+    /// is kept of it from now on, until it is seen again.
+    pub fn forget(&mut self, cell: Cell) {
+        self.wanted.retain(|c| *c != cell);
+        if !matches!(self.cells.insert(cell, Entry::Loaded(None)), Some(Entry::Loaded(None))) {
+            self.generation += 1;
+        }
     }
 
     /// A region as it is now: kept, and written in the background.

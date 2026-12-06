@@ -14,6 +14,7 @@ mod build;
 pub mod coverage;
 mod heights;
 pub mod objects;
+pub mod saved;
 pub mod survey;
 pub mod tiles;
 pub mod tree;
@@ -647,6 +648,14 @@ impl FarTerrain {
     }
 
     /// Once a frame while on. None: nothing to draw yet.
+    /// A region forgotten (Saved regions › Forget): its files are being
+    /// deleted, and what was read of them goes too.
+    pub fn forget(&mut self, cell: Cell) {
+        self.store.forget(cell);
+        self.surveys.forget(cell);
+        self.objects.forget(cell);
+    }
+
     pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {
         let origin = world.main_origin()?;
         let now = Instant::now();
