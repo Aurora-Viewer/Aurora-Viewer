@@ -15423,6 +15423,9 @@ What the inventory must show with these scenarios:
   `MetalFX_Temporal_PostProcessing` 0.85 to 1.10 ms), and the plaza, its
   fountain and `AURORA_DEMO_CROWD=200` showed no difference with it off.
   FSR's own mask and `AURORA_FSR_REACTIVE` are not concerned.
+  `AURORA_DEMO_OPTIONS=graphics:metalfx-reactive`, with MetalFX chosen
+  (`AURORA_METALFX=1`, `AURORA_AA=7`), opens Preferences on its switch,
+  with the experimental mark.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR
   (`AURORA_AA=5` or `7`) on Vulkan,
