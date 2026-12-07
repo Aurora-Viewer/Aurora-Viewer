@@ -5963,6 +5963,11 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
         let fill = max(rise - max(-edge_at.z, 0.0) * fill_slope, 0.0) * (1.0 - snow_step_open(rise, SNOW_FILL_STEP));
         let off = distance(in.world, frame.camera_pos.xyz);
         if (in.world.z - floor_at.x > max(in.stand, 0.0) + fill + 0.15 + 0.01 * off) { discard; }
+        // (and what lies on a surface carried on past its edge, over the
+        // rounded sides of a rock, a hat, an umbrella: the base map carries
+        // the surface 30 cm on, the real one under it falls away. The
+        // snow's own surface over the real one there, by 10 cm, is left out)
+        if (in.base - floor_at.x > 0.1 + 0.01 * off) { discard; }
     }
     // seen from under it (the camera low, inside the snow's height): its
     // underside was drawn as its top, a band of black over the ground (by
