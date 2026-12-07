@@ -44,6 +44,7 @@ mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
+pub(crate) use ui::load_demo_events;
 #[cfg(test)]
 mod tests;
 
@@ -230,6 +231,8 @@ pub(super) struct State {
     close_dont_ask: bool,
     /// How the compact window's Load list loads a pose.
     load_mode: document::LoadMode,
+    /// The joints the Load menus' loads change (both windows).
+    load_part: document::Part,
     /// A demo scenario's window mode, for the session only: the saved
     /// `compact` is never written by a scenario. The title bar's button
     /// drops it.
@@ -687,13 +690,13 @@ impl Editor {
                         time_seconds: None,
                     };
                     ik::animations::apply(&world.avatar_lib.rig, &mut pose, Vec3::ZERO, &[sample]);
-                    let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
-                    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
+                    let selective = matches!(mode.mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
+                    let rotations = matches!(mode.mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
                     let edited: Vec<_> = (0..world.avatar_lib.rig.len()).map(|b| session.edited(b)).collect();
                     session.checkpoint();
                     let current = Arc::make_mut(&mut session.pose);
                     for (bone, edited) in edited.iter().enumerate() {
-                        if selective && *edited {
+                        if !mode.covers(bone) || (selective && *edited) {
                             continue;
                         }
                         // a joint the file drives is the file's, not the capture's
@@ -735,6 +738,10 @@ impl Editor {
             // compact-options: the gear's popover open
             self.poser.options_open = mode == "poser-compact-options";
             self.pose_layers(world);
+        }
+        // compact-load: Load's list loads the face only (opened by the app)
+        if mode == "poser-compact-load" && frame == 480 {
+            self.poser.load_part = document::Part::Face;
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {
