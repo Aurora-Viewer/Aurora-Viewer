@@ -1,12 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
-// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
-// is distributed here under GPL-3.0-or-later.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
 // See NOTICE.md.
 
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -24,7 +23,9 @@
 //! the viewer's thread answers them between two frames only, and the mouse
 //! pointer freezes for 50 to 380 ms at each click into or between fields.
 //!
-//! Like `LLWindowWin32::allowLanguageTextInput` (indra/llwindow/
+//! Like the Second Life viewer, Firestorm and Alchemy, whose
+//! `LLWindowWin32::allowLanguageTextInput` is the same code in all three
+//! (followed here from the Second Life viewer, indra/llwindow/
 //! llwindowwin32.cpp, originally LGPL 2.1), the window keeps its context:
 //! winit is told to allow the IME from the first field on, and when no
 //! field has the keyboard an IME keyboard layout is closed instead
@@ -34,13 +35,13 @@
 //! nothing is called. egui's interrupt reaches winit only while a
 //! composition is in progress, where it still cancels it.
 //!
-//! Two deliberate differences, both stricter than Firestorm so that WASD
-//! and the arrows always move the avatar, as when the IME was detached:
+//! Two deliberate differences, both stricter than all three viewers so that
+//! WASD and the arrows always move the avatar, as when the IME was detached:
 //! while no field has the keyboard, an IME found open at any frame is
 //! closed again (an IME layout chosen with Win+Space, the Korean IME's own
-//! on/off key), where Firestorm closes it only when the field lets go; and
-//! a composition in progress when the field lets go is cancelled, as the
-//! detached IME did, where Firestorm completes it (`interruptLanguageTextInput`).
+//! on/off key), where they close it only when the field lets go; and a
+//! composition in progress when the field lets go is cancelled, as the
+//! detached IME did, where they complete it (`interruptLanguageTextInput`).
 //! An IME layout that opens while no field has the keyboard is kept as the
 //! state to give the next field, when none was kept on leaving.
 //!

@@ -1,12 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
-// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
-// is distributed here under GPL-3.0-or-later.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! Messages other threads and programs send the viewer's windows, answered
@@ -19,10 +18,11 @@
 //! prediction on, asks the focused window a run of accessibility questions
 //! (`WM_GETOBJECT`, eight one after the other) at each layout switch and
 //! each change of the window's IME context, and the mouse pointer froze for
-//! as long as it waited: about 140 ms each time. Firestorm reads its window's
-//! messages on a thread of its own, always waiting in `GetMessage`
-//! (`LLWindowWin32::LLWindowWin32Thread`, indra/llwindow/llwindowwin32.cpp,
-//! originally LGPL 2.1), and answers at once.
+//! as long as it waited: about 140 ms each time. The Second Life viewer,
+//! Firestorm and Alchemy read their window's messages on a thread of its own,
+//! always waiting in `GetMessage` (`LLWindowWin32::LLWindowWin32Thread::run`,
+//! the same in all three for this; followed here from the Second Life viewer,
+//! indra/llwindow/llwindowwin32.cpp, originally LGPL 2.1), and answer at once.
 //!
 //! Here the main thread, while the limiter waits for the next frame, waits
 //! for sent messages instead of sleeping (`MsgWaitForMultipleObjectsEx`,
