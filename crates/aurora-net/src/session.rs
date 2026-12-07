@@ -8146,6 +8146,105 @@ mod script_dialog_tests {
         }
     }
 
+    #[tokio::test]
+    async fn ais_folder_reads_keep_a_successful_sibling_when_the_previous_region_refuses_one() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_addr = server.local_addr().unwrap();
+        let mut old_sim = Sim::new(old_addr, 10);
+        old_sim.caps = Arc::new([("InventoryAPIv3".into(), format!("http://{old_addr}/inventory"))].into());
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let new_addr = neighbour.local_addr().unwrap();
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(old_addr, old_sim), (new_addr, Sim::new(new_addr, 20))].into();
+        let mut session = test_session(&sh, sock, sims, old_addr);
+        let owner = Uuid::from_u128(1);
+        let good = Uuid::from_u128(3);
+        let refused = Uuid::from_u128(4);
+        session.fetch_inventory(vec![good, refused], owner, false);
+
+        let mut reads = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut reads = HashMap::new();
+            for _ in 0..2 {
+                let (stream, _) = server.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request).await.unwrap();
+                let id = [good, refused]
+                    .into_iter()
+                    .find(|id| request.starts_with(&format!("GET /inventory/category/{id}/children?depth=0 ")))
+                    .expect("single-folder AIS request");
+                assert!(reads.insert(id, stream.into_inner()).is_none());
+            }
+            reads
+        })
+        .await
+        .expect("both folder reads reached the old capability");
+
+        session.set_main(new_addr, String::new());
+        let mut failure_stream = reads.remove(&refused).unwrap();
+        failure_stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        crate::test_http::finish(failure_stream);
+
+        let body = aurora_llsd::to_xml(&aurora_llsd::llsd_map! {
+            "category_id" => good, "agent_id" => owner, "version" => 3,
+            "_embedded" => aurora_llsd::llsd_map! {
+                "categories" => Llsd::new_map(), "items" => Llsd::new_map(), "links" => Llsd::new_map()
+            }
+        });
+        let mut good_stream = reads.remove(&good).unwrap();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        good_stream.write_all(header.as_bytes()).await.unwrap();
+        good_stream.write_all(&body).await.unwrap();
+        crate::test_http::finish(good_stream);
+
+        let outcomes = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut reported_good = false;
+            let mut reported_refusal = false;
+            while let Ok((_, event)) = received.recv_deadline(deadline) {
+                match event {
+                    NetEvent::InventoryContents(contents) => {
+                        assert_eq!(contents.len(), 1);
+                        assert_eq!(contents[0].folder_id, good);
+                        reported_good = true;
+                    }
+                    NetEvent::InventoryFetchFailed {
+                        folders,
+                        too_big,
+                        status,
+                        read_scope,
+                    } => {
+                        assert_eq!(folders, [refused]);
+                        assert!(too_big);
+                        assert_eq!(status, Some(403));
+                        assert_eq!(read_scope.expect("source capability lifetime").strong_count(), 0);
+                        reported_refusal = true;
+                    }
+                    _ => {}
+                }
+                if reported_good && reported_refusal {
+                    return true;
+                }
+            }
+            false
+        });
+
+        tokio::select! {
+            next = server.accept() => panic!("the expired AIS capability received another request: {}", next.is_ok()),
+            result = outcomes => assert!(result.unwrap(), "both folder outcomes must be delivered"),
+        }
+    }
+
     pub(in crate::session) fn test_session<'a>(
         sh: &'a Shared,
         sock: Arc<UdpSocket>,
