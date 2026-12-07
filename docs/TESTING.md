@@ -5114,7 +5114,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza (160, 152), its sides past 45°: the snow on a steep hill (with `AURORA_DEMO_POS=160,141`) |
-| `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not) |
+| `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not; `=deep`: deep snow tinted) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
@@ -5292,7 +5292,13 @@ both open states and the selection count. Capture at frame 620.
   memory there; yellow, too steep by the surface's facing; blue, off the
   surface the shelter map has there (under cover, or not in the map),
   purple the same beyond the near map; green, lying (darker beyond the
-  near map). `AURORA_THUNDER_AT=<s>` makes one strike
+  near map). `AURORA_RAIN_DEBUG=deep` tints deep snow instead, leaving
+  the rest as it is drawn: green where it lies on its surface, red its
+  lower surface's snow carried on into what stands over it at an edge,
+  yellow its upper surface's snow at that edge (cut pixel by pixel where
+  the surface ends); white snow is the flat snow on an object's own
+  surface. Yellow or green hanging in the air means deep snow took
+  something for ground that is not. `AURORA_THUNDER_AT=<s>` makes one strike
   1 km away, `s` seconds after the start, whether Thunder is on or not: its
   flash at once and, for most strikes, a bolt in the sky in its direction,
   then its thunder as sound travels, about 3 s later (heard only with
