@@ -53,7 +53,7 @@
 //   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp, newview/llworld.cpp,
 //   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
 //   llmessage/net.cpp, llmessage/message.cpp,
-//   llmessage/lltemplatemessagereader.cpp
+//   llmessage/llmessagetemplate.cpp, llmessage/lltemplatemessagereader.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
@@ -383,20 +383,29 @@ struct DefaultPerms {
     sent: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// apply_udp_blacklist (indra/newview/llstartup.cpp) and
-/// LLMessageSystem::banUdpMessage (indra/llmessage/message.cpp): the login
-/// reply's `udp_blacklist`, message names separated by commas. A name the
-/// template does not know is logged and skipped.
+/// apply_udp_blacklist (indra/newview/llstartup.cpp),
+/// LLMessageSystem::banUdpMessage (indra/llmessage/message.cpp) and
+/// LLMessageTemplate::banUdp (indra/llmessage/llmessagetemplate.cpp): the
+/// login reply's `udp_blacklist`, message names separated by commas. A name
+/// the template does not know is logged and skipped, and a message the
+/// template marks Deprecated stays as it is.
 fn udp_banned(csv: &str) -> std::collections::HashSet<aurora_msg::MsgId> {
+    if !csv.trim().is_empty() {
+        log::info!("udp_blacklist: {csv}");
+    }
     csv.split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .filter_map(|name| {
-            let id = aurora_msg::message_id(name);
-            if id.is_none() {
+            let Some(id) = aurora_msg::message_id(name) else {
                 log::warn!("udp_blacklist names an unknown message: {name}");
+                return None;
+            };
+            if aurora_msg::message_info(id).is_some_and(|i| i.deprecated) {
+                log::info!("udp_blacklist: {name} is already Deprecated, left as it is");
+                return None;
             }
-            id
+            Some(id)
         })
         .collect()
 }
@@ -8124,7 +8133,8 @@ mod event_queue_tests {
     /// by commas; LLMessageSystem::banUdpMessage skips unknown names.
     #[test]
     fn the_login_udp_list_is_read_by_name() {
-        let banned = udp_banned("ChatFromSimulator, NoSuchMessage,,ImprovedInstantMessage");
+        let banned = udp_banned("ChatFromSimulator, NoSuchMessage,,ImprovedInstantMessage,ObjectScale");
+        // ObjectScale is Deprecated in the template: LLMessageTemplate::banUdp leaves it
         assert_eq!(banned.len(), 2);
         assert!(banned.contains(&ChatFromSimulator::ID));
         assert!(banned.contains(&ImprovedInstantMessage::ID));
@@ -8149,16 +8159,34 @@ mod event_queue_tests {
         chat.chat_data.message = b"hello\0".to_vec();
         let mut bytes = Vec::new();
 
+        let acks = |session: &Session<'_>| session.sims[&main_addr].circuit.pending_ack_count();
+        assert_eq!(acks(&session), 0);
+
+        // named by the login reply: not read, not acked, and its resend neither
         session.udp_banned = udp_banned("ChatFromSimulator");
         aurora_msg::build_packet(&chat, 1, true, false, &[], &mut bytes);
         session.on_datagram(&bytes, main_addr);
-        assert!(received.try_iter().next().is_none());
-
-        session.udp_banned.clear();
         bytes.clear();
-        aurora_msg::build_packet(&chat, 2, true, false, &[], &mut bytes);
+        aurora_msg::build_packet(&chat, 1, true, true, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_none());
+        assert_eq!(acks(&session), 0);
+
+        // marked UDPBlackListed in the template: the same, with no login list
+        session.udp_banned.clear();
+        let finish = TeleportFinish::default();
+        bytes.clear();
+        aurora_msg::build_packet(&finish, 2, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(acks(&session), 0);
+
+        // allowed: read and acked
+        bytes.clear();
+        aurora_msg::build_packet(&chat, 3, true, false, &[], &mut bytes);
         session.on_datagram(&bytes, main_addr);
         assert!(received.try_iter().next().is_some());
+        assert_eq!(acks(&session), 1);
     }
 
     /// process_teleport_finish sends UseCircuitCode to the destination
