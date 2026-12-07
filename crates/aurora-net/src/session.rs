@@ -52,9 +52,13 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
 //   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp, newview/llworld.cpp,
 //   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
-//   llmessage/net.cpp, llmessage/message.cpp,
-//   llmessage/llmessagetemplate.cpp, llmessage/lltemplatemessagereader.cpp
+//   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llmessagetemplate.cpp,
+//   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
+//   newview/llstartup.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
