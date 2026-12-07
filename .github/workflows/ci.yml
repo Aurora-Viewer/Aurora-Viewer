@@ -1,7 +1,8 @@
 name: CI
 
 # Two stages. A pull request gets the quick checks (formatting, clippy,
-# secrets, the translation catalogues' tests) while its author reviews it.
+# secrets, the translation catalogues' tests, the tests of the optional
+# translate feature) while its author reviews it.
 # The full run (every test) happens in the merge queue, on the PR combined
 # with the latest main: what lands on main is exactly what was tested, and
 # nobody has to update a branch.
@@ -109,6 +110,13 @@ jobs:
       - name: Clippy (warnings are errors)
         if: steps.changes.outputs.code == 'true' && (github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true')
         run: cargo clippy --profile ci --workspace --all-targets --locked -- -D warnings
+      # the local chat translation, behind the optional `translate` feature
+      # of aurora-viewer (off by default, and in the packages): its code
+      # builds only with the feature, so a pass of its own keeps it linted.
+      # Same condition as the pass above
+      - name: Clippy, translate feature (warnings are errors)
+        if: steps.changes.outputs.code == 'true' && (github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true')
+        run: cargo clippy --profile ci --workspace --all-targets --locked --features aurora-viewer/translate -- -D warnings
       # pull requests: the tests of the translation catalogues, which build
       # aurora-i18n and its few dependencies only (seconds, not the viewer).
       # A catalogue can break without its own change: a reworded or removed
@@ -177,6 +185,11 @@ jobs:
       - name: Clippy (warnings are errors)
         if: steps.changes.outputs.needed == 'true' && github.event_name != 'merge_group'
         run: cargo clippy --profile ci --workspace --all-targets --locked -- -D warnings -A dead-code
+      # the optional `translate` feature's Linux build (as in lint, the
+      # Windows job)
+      - name: Clippy, translate feature (warnings are errors)
+        if: steps.changes.outputs.needed == 'true' && github.event_name != 'merge_group'
+        run: cargo clippy --profile ci --workspace --all-targets --locked --features aurora-viewer/translate -- -D warnings -A dead-code
       # pull requests: the quick tests of the media host and the updater
       - name: Tests of the media host and the updater
         if: steps.changes.outputs.needed == 'true' && github.event_name == 'pull_request'
@@ -203,6 +216,38 @@ jobs:
       - name: Tests
         if: steps.changes.outputs.needed == 'true' && github.event_name != 'pull_request'
         run: cargo test --profile ci --workspace --locked
+
+  translate-tests:
+    # The tests of the optional `translate` feature of aurora-viewer (off by
+    # default, and in the packages), whose names hold "translat": the tests
+    # job below builds the workspace without it. Pull requests and the
+    # queue. A job of its own, as it builds the viewer's tests: the lint
+    # job's cache holds clippy's output only. It reads the tests job's
+    # cache (written by main), where aurora-translate and its dependencies
+    # already are, and writes none: only the viewer is built again.
+    name: tests (Windows, translate feature)
+    if: github.event_name != 'push'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Code changed?
+        id: changes
+        uses: ./.github/actions/code-changed
+      - name: Rust stable
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+      - uses: ./.github/actions/rust-cache
+        if: steps.changes.outputs.code == 'true'
+        with:
+          name: tests
+      - name: Tests of the translate feature
+        if: steps.changes.outputs.code == 'true'
+        run: cargo test --profile ci --workspace --locked --features aurora-viewer/translate -- translat
 
   windows-runner:
     # The runner of the interface part below, in the merge queue only: the
@@ -237,7 +282,8 @@ jobs:
   tests:
     # Not on pull requests: the agent ran them locally (check.ps1) and the
     # merge queue runs them on the combined code before anything lands. A
-    # pull request runs the catalogues' tests alone (lint, above).
+    # pull request runs the catalogues' tests alone (lint, above), and those
+    # of the translate feature (translate-tests, above).
     #
     # The run is split in three parts on three runners, each building the
     # tests itself in 4 to 7 minutes, by the processor GitHub's runner

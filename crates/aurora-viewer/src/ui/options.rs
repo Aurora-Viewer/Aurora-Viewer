@@ -26,6 +26,9 @@ pub(crate) use pages::aurora::{aurora_color, aurora_word};
 pub use phototools::{PhotoLayer, PhotoState, Section as PhotoSection};
 mod saved_graphics;
 mod scale;
+/// The download of a translation model (Chat › Translation).
+#[cfg(feature = "translate")]
+pub mod translate_download;
 
 pub(crate) use pages::aurora::{Look, set_all as set_look};
 pub(crate) use pages::graphics::dlss_update_line;
@@ -358,6 +361,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "spelling" => row(Page::Chat, 6, tr!("ui-options-spelling-on")),
         "auto-replace" => row(Page::Chat, 6, tr!("ui-options-auto-replace-on")),
         "gifs" => row(Page::Chat, 0, tr!("ui-options-gifs-show")),
+        #[cfg(feature = "translate")]
+        "translation" => row(Page::Chat, 0, tr!("ui-options-translate-incoming")),
         // the conversation options (AURORA_DEMO_CONV_OPTIONS)
         "conversation-options" => row(Page::Chat, 0, tr!("ui-options-im-tab-order")),
         "history-fade" => row(Page::Chat, 3, tr!("ui-options-history-fade")),
@@ -635,6 +640,18 @@ pub struct OptionsUi {
     /// Folder of the conversation transcripts of the account logged in
     /// (set by the app; none on the login screen).
     pub chat_log_dir: Option<std::path::PathBuf>,
+    /// The local translation's model, as the app sees it (Chat ›
+    /// Translation), and the file `AURORA_TRANSLATE_MODEL` gives this run.
+    #[cfg(feature = "translate")]
+    pub translate_status: crate::ui::chat::translation::Status,
+    #[cfg(feature = "translate")]
+    pub translate_model_env: Option<String>,
+    /// The model downloaded in this demo run, used for the run alone.
+    #[cfg(feature = "translate")]
+    pub translate_model_session: Option<String>,
+    /// The download of a model of the catalogue.
+    #[cfg(feature = "translate")]
+    pub translate_download: translate_download::DownloadUi,
     /// What the last folder pick, move or erasing of the transcripts did
     /// (set by the app).
     pub chat_log_status: String,
@@ -807,6 +824,23 @@ impl OptionsUi {
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
+    /// Opens Preferences › Chat on the local translation (the field's
+    /// translate button's menu).
+    #[cfg(feature = "translate")]
+    pub fn open_translation(&mut self) {
+        self.open(Page::Chat, 0);
+        self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-translate-incoming")));
+    }
+
+    /// Opens Preferences › Chat on the translation model, its download's
+    /// choice open on the recommended model (the offer's card).
+    #[cfg(feature = "translate")]
+    pub fn open_translation_download(&mut self) {
+        self.open(Page::Chat, 0);
+        self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-translate-model")));
+        self.translate_download.open_choice();
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);
@@ -968,6 +1002,9 @@ pub enum Folder {
     /// The interface language file (Language and updates): a file, asked
     /// for the same way.
     LanguageFile,
+    /// The local translation's model (Chat › Translation): a GGUF file.
+    #[cfg(feature = "translate")]
+    TranslateModel,
 }
 
 /// The window that shows what will be imported.
@@ -1773,6 +1810,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     saved_graphics::confirm(ctx, p, s, st, &mut r, *open);
     #[cfg(any(windows, target_os = "linux"))]
     pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);
+    #[cfg(feature = "translate")]
+    translate_download::license_modal(ctx, p, &mut st.translate_download);
     st.defaults = Some(d);
     r
 }

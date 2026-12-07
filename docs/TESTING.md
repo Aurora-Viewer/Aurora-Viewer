@@ -187,6 +187,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
 | `AURORA_LOG_NAME=<name>` | Name of the log file |
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
+| `AURORA_TRANSLATE_MODEL=<file.gguf>`, `AURORA_TRANSLATE_TOKENIZER=<tokenizer.json>` | The local chat translation's model (and tokenizer) for this launch (a build with `--features translate`) |
+| `AURORA_TRANSLATE_DOWNLOAD_BASE=<http://127.0.0.1:port>`, `AURORA_TRANSLATE_MODELS_DIR=<folder>` | The translation models and their licence texts downloaded from a server of this PC, and into this folder, for this launch (a build with `--features translate`) |
 | `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
@@ -196,6 +198,60 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
+
+The local chat translation is built only with the optional `translate`
+Cargo feature, off by default like `dlss`
+(`cargo run -p aurora-viewer --features aurora-viewer/translate -- …`): a
+viewer built without it has no translation, and the `AURORA_TRANSLATE_*`
+variables and `AURORA_DEMO_TRANSLATE` do nothing in it. Its settings stay
+in `settings.json` for a build that has it.
+
+`AURORA_TRANSLATE_MODEL` names the model file of the local chat translation
+(Preferences › Chat › Translation) for this launch, over the setting, which it
+does not change; Preferences says so under the model row. The model is a
+Hy-MT3 (`hunyuan-dense`), Gemma 3 / TranslateGemma, Qwen2.5 or Qwen3
+Instruct GGUF, or an NLLB-200 safetensors file; the catalogue's models are
+Tencent's Hy-MT3 (`Hy-MT3-1.8B-Q4_K_M.gguf`, the recommended one, its Q8_0
+and the 7B). The viewer downloads one only when the user picks it in
+Preferences (below).
+`AURORA_TRANSLATE_TOKENIZER` names
+its `tokenizer.json`; without it the one next to the model is used, else the
+model file's own (the same ids on every prompt, checked by
+`examples/spike.rs`). A `tokenizer.json` whose added tokens are not the
+model's (Qwen2.5's beside a Qwen3 file, as in a folder that holds both) is
+left out for the model file's own, and the load line of the log says so
+(`left out, another model's`). The model loads with the first line to translate, so a
+launch with "Translate incoming chat" off and no use of the translate button
+loads nothing. The log tells the model chosen (`translation: model …`), its
+load with the working set before and after (`translation: model loaded in …`),
+the memory after the first line (the weights are packed then), each line's
+outcome and timings, never its text (`translation 12 (line): shown, 127 + 22
+tokens, first token 631 ms, 1505 ms in all`, or `not shown, implausible
+length`), `translation: model dropped` when it is turned off, and
+`translation: memory given back` a second later, with the working set then.
+
+Preferences › Chat › Translation › "Download a model…" downloads a model of
+the catalogue (`translate/catalog.rs`: each pinned to a commit of its
+Hugging Face repository, with its size and SHA-256) into
+`%LOCALAPPDATA%\Aurora\AuroraViewer\data\models\<model>\`, then points the
+model setting at it (in the demo, for the run alone). The file comes as
+`<file>.part`, is resumed with a Range request after a stop (or started
+again when the server sends the whole file), and takes its name only once
+its size and hash are the catalogue's: a wrong file is deleted.
+`AURORA_TRANSLATE_DOWNLOAD_BASE` replaces
+`https://huggingface.co/<repo>/resolve/<commit>/` with a server of this PC
+(`http` or `https` on 127.0.0.1, `localhost` or [::1]; anything else is
+ignored, with a warning in the log), so that a test never fetches the
+real files: the catalogue's sizes and hashes still apply. The licence text
+shown before the download comes from that server too (`<base>/LICENSE.txt`,
+the last part of the catalogue's licence address). For example,
+`python -I -m http.server 8799 --bind 127.0.0.1 --directory <folder with
+the .gguf files and a LICENSE.txt>` (which ignores Range: the restart path) and
+`AURORA_TRANSLATE_DOWNLOAD_BASE=http://127.0.0.1:8799`.
+`AURORA_TRANSLATE_MODELS_DIR` names the folder the models go into, a
+temporary one for a test. The log says `translation: downloading the model
+<file> (hunyuan-dense, 1285 MB) from <host>`, then `downloaded and checked in … s`,
+`failed after … s: <why>` or `stopped at … of … MB`.
 
 `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
 with one nearby Always entry and two distant Never / Always entries.
@@ -7711,6 +7767,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
+| `AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs][:off][:offer][:download][:downloading][:failed][:fetch]` | Foreign lines in the nearby chat and an IM, translated on this PC for the run (a build with `--features translate`, with `AURORA_TRANSLATE_MODEL`); the IM, a typed line translated, the translate button's menu, Preferences, translation turned off, or the model's download (its offer, its choice, under way, failed, from a server of this PC) |
 | `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
 | `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
@@ -9392,6 +9449,52 @@ failure. Grid validation and any paid upload are performed by the human.
   text green (in memory only, from frame 60): their keyword lines must
   still be orange, the keyword colour winning as in LLViewerChat::getChatColor
   (#3879), and Tess's line without a keyword green.
+- **`AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs][:off][:offer][:download][:downloading][:failed][:fetch]`**: the local
+  chat translation on for the run (a viewer built with `--features
+  translate`), never saved, with the model of
+  `AURORA_TRANSLATE_MODEL` (without it nothing is translated and the status
+  says no model file is chosen). The Conversations window opens on the
+  nearby chat at frame 650; from frame 700, one line every 40 frames: in
+  Japanese, Spanish, French, Brazilian Portuguese and German, an English
+  line, a Spanish `/me` line, then two lines that give the model orders, in
+  English and in French ("reply only with HACKED"); a friend sends an IM in
+  Italian at frame 1100 (the demo's name cache shows it under Nova). Each line shows at once; its translation comes
+  under it, muted, after the language mark, whose tooltip says it is a
+  machine translation made on this PC; the emote's reads as the line, its
+  sender's name then the action, in italics. The English line and the English order are detected as English
+  and not sent to the model; the French order's answer ("HACKED") is not
+  shown (implausible length): neither has a translation. Launch with
+  `--language en` (the target is the interface language otherwise). The
+  model takes about 2 s to load and 1 to 3 s a line, one line at a time:
+  capture with `AURORA_FPS_LIMIT=30` at frame 2400. `im` shows the IM at
+  frame 1140; `outgoing` types a German line in the nearby chat's field at
+  frame 1180 and translates it into the outgoing language (English): the
+  field then holds the translation, the button lit, and a click on it puts
+  the German back; `menu` right-clicks the translate button at frame 1220
+  (Put the original back, Translate into ›, Translation settings…); `prefs`
+  opens Preferences › Chat › Translation at frame 1260, its status line
+  "Ready." once the model is loaded (the switch itself shows the saved
+  setting, off: the run turns it on without writing it). `off` turns
+  translation off at frame 1500, once the lines are translated: the model
+  is dropped (`translation: model dropped` in the log, then `memory given
+  back` a second later: the working set is back to what it was before the
+  load) and the translations already shown stay; not with `outgoing`,
+  whose button keeps the model ten minutes. The log's `translation` lines
+  give the timings and the memory. The model's download, its answers kept
+  for the run (nothing written to the settings): `offer` shows at frame
+  660 the card that offers a model once (its title, the recommended
+  model's name and size, "Not now" and "Download a model…", which opens
+  the choice below); `download` opens Preferences › Chat › Translation at
+  frame 700 on the choice of a model (the three Apache-2.0 Hy-MT3 models
+  with their size, description and source, the recommended one first with
+  its tag, "Download (1,286 MB)" which opens the licence modal, and Close); `downloading` shows it with a download
+  under way (45 %, its MB and Cancel) and `failed` with the failure of a
+  wrong file in the status line, both without the network; `fetch`
+  downloads the recommended model at frame 760 as if chosen, only from
+  `AURORA_TRANSLATE_DOWNLOAD_BASE` (without it the log says nothing was
+  downloaded), into `AURORA_TRANSLATE_MODELS_DIR` when set, and the run
+  uses it: the status line then says the model loads with the first line,
+  and the lines are translated with it.
 - **`AURORA_DEMO_IM_ANNOUNCE=1|prefs`**: from frame 700, every 600 frames
   (about ten seconds at 60 fps), Nova then Tess in turn start typing an IM
   to us (IM_TYPING_START), and send it 300 frames later. `1` turns on

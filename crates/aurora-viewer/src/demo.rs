@@ -463,6 +463,11 @@ pub mod thin_shadows;
 pub mod toasts;
 #[path = "demo_tortured_prims.rs"]
 pub mod tortured_prims;
+/// Foreign lines in the nearby chat and an IM, translated on this PC
+/// (AURORA_DEMO_TRANSLATE).
+#[cfg(feature = "translate")]
+#[path = "demo_translate.rs"]
+pub mod translate;
 /// Fast camera turns (AURORA_DEMO_TURN).
 #[path = "demo_turn.rs"]
 pub mod turn;

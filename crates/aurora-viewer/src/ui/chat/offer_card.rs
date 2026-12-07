@@ -262,6 +262,8 @@ mod tests {
                     bubbles: Some(false),
                     previews: None,
                     moderators: None,
+                    #[cfg(feature = "translate")]
+                    translations: None,
                 };
                 if bubbles {
                     draw_card(ui, &mut env, line, offer, 0.0);

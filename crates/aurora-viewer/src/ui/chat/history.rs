@@ -609,6 +609,8 @@ impl HistoryUi {
             bubbles: None,
             previews: None,
             moderators: None,
+            #[cfg(feature = "translate")]
+            translations: None,
         };
         let wash = find::wash(p);
         let (lines, clock, view, selection) = (&self.lines, self.clock, &mut self.view, &mut self.selection);
