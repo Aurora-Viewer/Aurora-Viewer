@@ -1822,6 +1822,9 @@ fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
     };
     if resp.on_hover_text(tip).clicked() {
         let path = TEAR.with_borrow(|t| t.as_ref().map(|t| t.path.clone()).unwrap_or_default());
+        // on the screen, where the window opens: the menu of scaled bars
+        // has its own points (`bar_scale`)
+        let rect = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
         ui.ctx().data_mut(|d| d.insert_temp(tear_request_id(), TearRequest { path, rect }));
         ui.close();
     }
