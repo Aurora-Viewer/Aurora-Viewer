@@ -6197,7 +6197,7 @@ impl Backend {
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
         lost_at_start(&lost, &surface)?;
-        let water_effects = crate::water_effects::WaterGpu::new(&device, 1);
+        let water_effects = crate::water_effects::WaterGpu::new(&device, 1, false);
         let contact = crate::contact_shadows::ContactShadows::new(&device, &adapter.get_info());
         // (made when the settings turn ray tracing on: `follow_ray_tracing`)
         let rt = None;

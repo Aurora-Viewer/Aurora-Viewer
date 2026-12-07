@@ -837,6 +837,8 @@ pub(crate) struct WaterGpu {
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
     size: u32,
+    /// Whether the bathymetry texture has the sea's rows (enhanced water on).
+    sea_rows: bool,
     origin: Vec2,
     last_time: Option<f32>,
     region: u64,
@@ -1137,7 +1139,11 @@ impl WaterGpu {
         self.rain_wet_size = size;
     }
 
-    pub fn new(device: &wgpu::Device, size: u32) -> Self {
+    /// `sea_rows`: the bathymetry texture with the sea grids' and the
+    /// spectrum's rows (some 3.3 MB), only while enhanced water is on:
+    /// nothing writes them otherwise (`prepare`), and the texel or so of the
+    /// texture made in their place reads as that never written, zero.
+    pub fn new(device: &wgpu::Device, size: u32, sea_rows: bool) -> Self {
         let textures = std::array::from_fn(|index| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("water ripple/foam field"),
@@ -1167,10 +1173,18 @@ impl WaterGpu {
             // maps (water_fft.rs, OCEAN_N wide: per cascade its displacement,
             // its slopes, then its lingering foam), then the sea grid's
             // differences (`sea_diffs`)
-            size: wgpu::Extent3d {
-                width: SEA_GRID as u32,
-                height: SEA_DIFF_ROW + SEA_GRID as u32,
-                depth_or_array_layers: 1,
+            size: if sea_rows {
+                wgpu::Extent3d {
+                    width: SEA_GRID as u32,
+                    height: SEA_DIFF_ROW + SEA_GRID as u32,
+                    depth_or_array_layers: 1,
+                }
+            } else {
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                }
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -1302,6 +1316,7 @@ impl WaterGpu {
             group,
             pipeline,
             size,
+            sea_rows,
             origin: Vec2::ZERO,
             last_time: None,
             region: 0,
@@ -1329,9 +1344,15 @@ impl WaterGpu {
     ) -> bool {
         let valid_ground = ground.heights.len() == (WATER_GROUND_SIZE * WATER_GROUND_SIZE) as usize && ground.extent > 0.0;
         let resolution = if valid_ground { settings.resolution() } else { 1 };
-        let resized = self.size != resolution;
+        // (the sea's rows of the bathymetry texture while it is on: `new`)
+        let sea_rows = settings.flags() != 0;
+        let resized = self.size != resolution || self.sea_rows != sea_rows;
         if resized {
-            *self = Self::new(device, resolution);
+            // the finer sea maps are not sized by these: kept while it is
+            // on, not made again with their five pipelines; freed when off
+            let ocean = self.ocean_gpu.take().filter(|_| sea_rows);
+            *self = Self::new(device, resolution, sea_rows);
+            self.ocean_gpu = ocean;
         }
         let origin = Vec2::from_array(ground.origin);
         let extent = ground.extent.max(1.0);
@@ -1877,7 +1898,7 @@ mod tests {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let mut gpu = WaterGpu::new(&device, 256);
+        let mut gpu = WaterGpu::new(&device, 256, true);
         let mut settings = WaterEffects {
             waves: false,
             shore_foam: false,
