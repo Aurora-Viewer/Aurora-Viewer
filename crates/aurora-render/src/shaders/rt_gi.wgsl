@@ -159,6 +159,8 @@ const PICK_RAYS_MOVING: f32 = 8.0;
 const AB_STILL: u32 = 1u;
 const AB_FACING: u32 = 2u;
 const AB_TWIN: u32 = 4u;
+// (not #5720's: the upsample's facing weight, `cs_gi_filter`)
+const AB_CREASE: u32 = 8u;
 fn ab_without(part: u32) -> bool {
     return (u32(params.jitter_back.z) & part) != 0u;
 }
@@ -1886,6 +1888,7 @@ const GI_TILE: u32 = 8u;
 var<workgroup> gi_tile_dist: array<f32, 64>;
 var<workgroup> gi_tile_light: array<vec3<f32>, 64>;
 var<workgroup> gi_tile_sky: array<vec2<f32>, 64>;
+var<workgroup> gi_tile_normal: array<vec2<f32>, 64>;
 
 @compute @workgroup_size(8, 8)
 fn cs_gi_filter(
@@ -1899,7 +1902,9 @@ fn cs_gi_filter(
     let first = vec2<i32>(floor(vec2<f32>(group.xy * GI_TILE) * params.grid.y)) - vec2<i32>(1);
     {
         let q = clamp(first + vec2<i32>(i32(local % GI_TILE), i32(local / GI_TILE)), vec2<i32>(0), last);
-        gi_tile_dist[local] = textureLoad(gi_guide, q, 0).z;
+        let guide = textureLoad(gi_guide, q, 0);
+        gi_tile_dist[local] = guide.z;
+        gi_tile_normal[local] = guide.xy;
         gi_tile_light[local] = textureLoad(gi_color, q, 0).rgb;
         gi_tile_sky[local] = textureLoad(sky_tex, q, 0).rg;
     }
@@ -1917,12 +1922,24 @@ fn cs_gi_filter(
         return;
     }
     let dist = distance(unproject(pixel, depth), params.camera.xyz);
+    let n = smooth_normal(pixel, normal_at(pixel, depth));
+    let creases = !ab_without(AB_CREASE);
     // a half resolution pixel is the first of its 2×2
     let centre = vec2<f32>(pixel) * params.grid.y;
     let base = vec2<i32>(floor(centre));
+    // The traced pixels of this one's own face weigh more: nearer, of the
+    // same depth and facing the same way. Depth alone tells an outline,
+    // not the crease between two faces of one thing, where it runs on:
+    // each block there took the light of whichever face its traced pixel
+    // was on, a sawtooth along the crease that crawled as the view moved.
+    // A pixel with none of its own face around it (a face a pixel or two
+    // wide) takes the others' by depth alone, as before.
     var sum = vec3<f32>(0.0);
     var sky_sum = vec2<f32>(0.0);
     var weight = 0.0;
+    var sum_any = vec3<f32>(0.0);
+    var sky_any = vec2<f32>(0.0);
+    var weight_any = 0.0;
     for (var y = -1; y <= 2; y++) {
         for (var x = -1; x <= 2; x++) {
             let at = base + vec2<i32>(x, y);
@@ -1936,11 +1953,21 @@ fn cs_gi_filter(
             // nearer and of the same depth weigh more
             let w_space = exp(-dot(off, off));
             let w_depth = exp(-abs(qd - dist) / (0.01 + 0.02 * dist));
-            let w = w_space * w_depth;
+            let w_any = w_space * w_depth;
+            let facing = max(dot(n, unpack_normal(gi_tile_normal[k])), 0.0);
+            let w = select(w_any, w_any * pow(facing, 16.0), creases);
             sum += gi_tile_light[k] * w;
             sky_sum += gi_tile_sky[k] * w;
             weight += w;
+            sum_any += gi_tile_light[k] * w_any;
+            sky_any += gi_tile_sky[k] * w_any;
+            weight_any += w_any;
         }
+    }
+    if (weight <= 1e-4) {
+        sum = sum_any;
+        sky_sum = sky_any;
+        weight = weight_any;
     }
     let gi = select(vec3<f32>(0.0), sum / max(weight, 1e-6), weight > 1e-4);
     // a: the share of the sky's ambient the traced probes let through

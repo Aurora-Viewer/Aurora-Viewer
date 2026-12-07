@@ -2807,7 +2807,7 @@ fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
             "both" => (true, true),
             // (the ray's start alone: `ab_lift`; #5720's glow parts alone:
             // `ab_glow`)
-            "lift" | "glow" | "still" | "facing" | "twin" => (false, false),
+            "lift" | "glow" | "still" | "facing" | "twin" | "crease" => (false, false),
             _ => return None,
         };
         let seconds = parts
@@ -2831,7 +2831,8 @@ fn ab_lift() -> Option<bool> {
     if ab_named("lift") { ab_is_off() } else { None }
 }
 
-// SCRATCH-AB: the parts of #5720 (rt_gi.wgsl `AB_*`) the alternation
+// SCRATCH-AB: the parts of #5720, and the upsample's facing weight
+// (rt_gi.wgsl `AB_*`), the alternation
 // leaves out in its second half, 0 in its first or with another mode.
 fn ab_glow() -> u32 {
     if ab_is_off() != Some(true) {
@@ -2843,6 +2844,7 @@ fn ab_glow() -> u32 {
         Some("still") => 1,
         Some("facing") => 2,
         Some("twin") => 4,
+        Some("crease") => 8,
         _ => 0,
     }
 }
@@ -6210,6 +6212,8 @@ impl Gi {
                 texture_entry(9, unfiltered),
                 texture_entry(10, unfiltered),
                 storage_texture_entry(11, GI_FORMAT),
+                // (the smooth normal: the upsample's facing weight)
+                texture_entry(12, unfiltered),
                 texture_entry(22, unfiltered),
                 storage_texture_entry(24, GI_OPEN_FORMAT),
             ],
@@ -7506,6 +7510,7 @@ impl RtShadows {
                 view(9, denoised),
                 view(10, &gt.guide[write]),
                 view(11, &gt.result),
+                view(12, motion),
                 view(22, shares),
                 view(24, &gt.open),
             ],

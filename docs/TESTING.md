@@ -14928,7 +14928,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
 | `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
-| `AURORA_RT_AB=height\|new\|both\|lift\|glow\|still\|facing\|twin[,<seconds>]` | Diagnosis, temporary: alternates a traced shadow fix on and off in one launch, to compare both at one place (see Details) |
+| `AURORA_RT_AB=height\|new\|both\|lift\|glow\|still\|facing\|twin\|crease[,<seconds>]` | Diagnosis, temporary: alternates a traced shadow fix on and off in one launch, to compare both at one place (see Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -15017,7 +15017,7 @@ What the inventory must show with these scenarios:
   image. With `AURORA_DEMO_RT_WALK=1`, a still camera and a capture at
   frame 1100: green everywhere, a pale line along each shadow's edge, red
   only on the walking avatar's outline, magenta where its shadow falls.
-- **`AURORA_RT_AB=height|new|both|lift|glow|still|facing|twin[,<seconds>]`** (`rt_shadows.rs`
+- **`AURORA_RT_AB=height|new|both|lift|glow|still|facing|twin|crease[,<seconds>]`** (`rt_shadows.rs`
   `ab`; temporary, for the grid comparison of the fixes it switches, and
   removed with it): the launch alternates between two states every
   `<seconds>` (5 by default), the first one first, so that one place is
@@ -15031,7 +15031,9 @@ What the inventory must show with these scenarios:
   (`AURORA_RT_LIFT`). `glow`: the three changes of #5720 to the traced
   indirect light, then none of them; `still`, `facing` and `twin` one of
   them alone (rt_gi.wgsl `still_there`, the facing test of `seen_before`,
-  `other_side`). With `AURORA_RT_LIGHTS_DIAG`, a bar at the right
+  `other_side`). `crease`: the bounced light brought up to full resolution
+  from the traced pixels of the same face (same depth and facing), then
+  by depth alone (rt_gi.wgsl `cs_gi_filter`). With `AURORA_RT_LIGHTS_DIAG`, a bar at the right
   edge of the image is green in the first state and red in the second;
   the `rt noise` line of `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2`
   (`ab 0` without the alternation).
