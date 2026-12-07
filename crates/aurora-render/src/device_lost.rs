@@ -23,8 +23,8 @@ thread_local! {
 }
 
 /// True while [`poll_guarded`] waits on this thread: a panic now whose
-/// message is the loss ([`is_loss_panic`]) is wgpu's answer to a device
-/// lost during the wait, caught there.
+/// message is the loss ([`is_poll_loss_panic`]) is wgpu's answer to a
+/// device lost during the wait, caught there.
 pub fn in_guarded_poll() -> bool {
     GUARDED.with(Cell::get)
 }
@@ -35,6 +35,16 @@ pub fn in_guarded_poll() -> bool {
 pub fn is_loss_panic(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("device is lost") || message.contains("device lost")
+}
+
+/// wgpu's panic for a wait that found the device lost: the loss itself
+/// ([`is_loss_panic`]), or the wait running out of memory, which wgpu-core
+/// reports after losing the device (`Device::maintain` takes every error of
+/// the fence through `handle_hal_error`, which loses the device on out of
+/// memory too) and `Device::poll` then panics on ("Not enough memory
+/// left."). Any other panic during a guarded wait is a bug.
+pub fn is_poll_loss_panic(message: &str) -> bool {
+    is_loss_panic(message) || (message.starts_with("Error in Device::poll:") && message.contains("Not enough memory left."))
 }
 
 /// `device.poll`, `None` when wgpu found the device lost during it
@@ -67,7 +77,7 @@ fn guarded<T>(wait: impl FnOnce() -> T) -> Option<T> {
                 .downcast_ref::<String>()
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied());
-            if message.is_some_and(is_loss_panic) {
+            if message.is_some_and(is_poll_loss_panic) {
                 None
             } else {
                 std::panic::resume_unwind(payload)
@@ -606,9 +616,51 @@ mod tests {
     /// test runner runs them in parallel.
     static DETAILS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     /// The tests that panic, or swap the process's panic hook to watch one,
-    /// take turns: the hook is the process's, and a panic on another
-    /// test's thread would reach it.
+    /// take turns: the hook is the process's.
     static PANICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Runs `body` with `watch` as the panic hook for the panics of this
+    /// thread alone. A test elsewhere in the binary that panics on purpose
+    /// on a thread of its own, without [`PANICS`] (dlss.rs's poisoned lock),
+    /// reaches the hook too: its panic goes to the hook in place before, as
+    /// without this one, instead of being taken for this test's (the flaky
+    /// "the hook knew the panic was the guarded drop's" on macOS).
+    fn watching_panics<T>(watch: impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static, body: impl FnOnce() -> T) -> T {
+        let me = std::thread::current().id();
+        let before = Arc::new(std::panic::take_hook());
+        let others = Arc::clone(&before);
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == me {
+                watch(info)
+            } else {
+                others(info)
+            }
+        }));
+        let done = body();
+        // drops this hook, and with it `others`
+        drop(std::panic::take_hook());
+        std::panic::set_hook(Arc::into_inner(before).expect("the hook held the only other reference"));
+        done
+    }
+
+    /// A panic on another thread while a test watches its own goes past the
+    /// watch: it can neither clear nor set what the test records.
+    #[test]
+    fn a_panic_on_another_thread_does_not_reach_the_watch() {
+        let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
+        static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        watching_panics(
+            |_| {
+                SEEN.fetch_add(1, Ordering::Relaxed);
+            },
+            || {
+                let other = std::thread::spawn(|| panic!("another test's thread"));
+                assert!(other.join().is_err());
+                assert!(std::panic::catch_unwind(|| panic!("this test's")).is_err());
+            },
+        );
+        assert_eq!(SEEN.load(Ordering::Relaxed), 1, "only this thread's panic was watched");
+    }
 
     #[test]
     fn a_panic_while_starting_comes_back_as_its_message() {
@@ -643,18 +695,20 @@ mod tests {
             }
         }
         let owned = Owned(dropped.clone());
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|info| {
-            SEEN.store(
-                in_guarded_drop() && info.payload_as_str().is_some_and(is_drop_loss_panic),
-                Ordering::Relaxed,
-            )
-        }));
-        drop_guarded(true, move || {
-            let _owned = owned;
-            panic!("Unexpected error while waiting for queue idle on drop: {:?}", "Unexpected")
-        });
-        std::panic::set_hook(before);
+        watching_panics(
+            |info| {
+                SEEN.store(
+                    in_guarded_drop() && info.payload_as_str().is_some_and(is_drop_loss_panic),
+                    Ordering::Relaxed,
+                )
+            },
+            || {
+                drop_guarded(true, move || {
+                    let _owned = owned;
+                    panic!("Unexpected error while waiting for queue idle on drop: {:?}", "Unexpected")
+                })
+            },
+        );
         assert!(SEEN.load(Ordering::Relaxed), "the hook knew the panic was the guarded drop's");
         assert!(dropped.load(Ordering::Relaxed), "what the drop held is dropped while it unwinds");
         assert!(!in_guarded_drop(), "the guard is reset after the panic");
@@ -667,15 +721,20 @@ mod tests {
     #[test]
     fn another_panic_dropping_a_renderer_goes_on() {
         let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let not_lost = std::panic::catch_unwind(|| {
-            drop_guarded(false, || {
-                panic!("Unexpected error while waiting for queue idle on drop: Unexpected")
-            })
-        });
-        let bug = std::panic::catch_unwind(|| drop_guarded(true, || panic!("index out of bounds")));
-        std::panic::set_hook(before);
+        let (not_lost, bug) = watching_panics(
+            |_| {},
+            || {
+                let not_lost = std::panic::catch_unwind(|| {
+                    drop_guarded(false, || {
+                        panic!("Unexpected error while waiting for queue idle on drop: Unexpected")
+                    })
+                });
+                (
+                    not_lost,
+                    std::panic::catch_unwind(|| drop_guarded(true, || panic!("index out of bounds"))),
+                )
+            },
+        );
         assert!(not_lost.is_err(), "a device not lost is not guarded");
         let payload = bug.expect_err("not taken as the loss");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"index out of bounds"));
@@ -760,21 +819,41 @@ mod tests {
     fn a_panic_during_a_guarded_wait_is_the_loss() {
         let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
         static SEEN: AtomicBool = AtomicBool::new(false);
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| SEEN.store(in_guarded_poll(), Ordering::Relaxed)));
-        let lost: Option<u32> = guarded(|| panic!("Device::poll: Validation Error: Parent device is lost"));
-        std::panic::set_hook(before);
+        let lost: Option<u32> = watching_panics(
+            |_| SEEN.store(in_guarded_poll(), Ordering::Relaxed),
+            || guarded(|| panic!("Device::poll: Validation Error: Parent device is lost")),
+        );
         assert_eq!(lost, None);
         assert!(SEEN.load(Ordering::Relaxed), "the hook knew the panic was the guarded wait's");
         assert!(!in_guarded_poll(), "the guard is reset after the panic");
         assert_eq!(guarded(|| 7), Some(7));
         assert!(!in_guarded_poll());
         // any other panic is not the loss: it goes on
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let bug = std::panic::catch_unwind(|| guarded(|| -> u32 { panic!("index out of bounds") }));
-        std::panic::set_hook(before);
+        let bug = watching_panics(
+            |_| {},
+            || std::panic::catch_unwind(|| guarded(|| -> u32 { panic!("index out of bounds") })),
+        );
         assert!(bug.is_err());
+        assert!(!in_guarded_poll());
+    }
+
+    /// A wait that ran out of memory lost the device in wgpu-core before
+    /// `Device::poll` panicked on it: the guard takes it as the loss, and
+    /// takes no other out-of-memory panic.
+    #[test]
+    fn an_out_of_memory_wait_is_the_loss() {
+        let oom = "Error in Device::poll: Validation Error\n\nCaused by:\n  Not enough memory left.\n";
+        assert!(is_poll_loss_panic(oom));
+        assert!(is_poll_loss_panic(
+            "Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost\n"
+        ));
+        assert!(!is_poll_loss_panic(
+            "Error in Queue::submit: Validation Error\n\nCaused by:\n  Not enough memory left.\n"
+        ));
+        assert!(!is_poll_loss_panic("index out of bounds"));
+        let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
+        let lost: Option<u32> = watching_panics(|_| {}, || guarded(|| panic!("{oom}")));
+        assert_eq!(lost, None);
         assert!(!in_guarded_poll());
     }
 
@@ -787,14 +866,16 @@ mod tests {
         let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
         static SEEN: AtomicBool = AtomicBool::new(false);
         let lost = DeviceLost::default();
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| SEEN.store(in_guarded_ui_upload(), Ordering::Relaxed)));
-        let skipped: Option<u32> = ui_upload_guarded(&lost, || {
-            // as wgpu does: the loss marked first, then egui-wgpu panics
-            lost.lost.store(true, Ordering::Release);
-            panic!("Failed to create staging buffer for index data. Index count: 26523.")
-        });
-        std::panic::set_hook(before);
+        let skipped: Option<u32> = watching_panics(
+            |_| SEEN.store(in_guarded_ui_upload(), Ordering::Relaxed),
+            || {
+                ui_upload_guarded(&lost, || {
+                    // as wgpu does: the loss marked first, then egui-wgpu panics
+                    lost.lost.store(true, Ordering::Release);
+                    panic!("Failed to create staging buffer for index data. Index count: 26523.")
+                })
+            },
+        );
         assert_eq!(skipped, None);
         assert!(SEEN.load(Ordering::Relaxed), "the hook knew the panic was the lost device's");
         assert!(!in_guarded_ui_upload(), "the guard is reset after the panic");
@@ -802,10 +883,10 @@ mod tests {
         let working = DeviceLost::default();
         assert_eq!(ui_upload_guarded(&working, || 7), Some(7));
         SEEN.store(true, Ordering::Relaxed);
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| SEEN.store(in_guarded_ui_upload(), Ordering::Relaxed)));
-        let bug = std::panic::catch_unwind(|| ui_upload_guarded(&working, || -> u32 { panic!("Failed to create staging buffer") }));
-        std::panic::set_hook(before);
+        let bug = watching_panics(
+            |_| SEEN.store(in_guarded_ui_upload(), Ordering::Relaxed),
+            || std::panic::catch_unwind(|| ui_upload_guarded(&working, || -> u32 { panic!("Failed to create staging buffer") })),
+        );
         assert!(bug.is_err());
         assert!(!SEEN.load(Ordering::Relaxed), "a panic with the device working is reported");
         assert!(!in_guarded_ui_upload());

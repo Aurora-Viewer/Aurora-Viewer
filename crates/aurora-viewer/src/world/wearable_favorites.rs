@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterwearablefavorites.cpp,
+//   newview/fsfloaterwearablefavorites.h
+//     Copyright (c) 2018 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llinventoryfunctions.h, newview/llinventorylistitem.cpp,
+//   newview/llviewerinventory.cpp, newview/llwearableitemslist.cpp,
+//   newview/llwearableitemslist.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Favorite Wearables: a folder of links to wearables and attachments,
 //! with subfolders, listed by its own window (`ui/appearance/wearable_favorites.rs`).
 //! Port of FSFloaterWearableFavorites::{getWearableFavoritesFolderID,
@@ -579,6 +596,10 @@ pub fn delete_folder(inv: &Inventory, id: Uuid) -> Option<Mutation> {
 /// (`appearance::seed_demo`): worn and spare clothing, attachments and body
 /// parts, and an "Evening" folder holding two of them.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     use super::inventory::{FetchState, Folder};
     let folder = |inv: &mut Inventory, id: Uuid, parent: Uuid, name: &str| {
         inv.folders.insert(
@@ -669,6 +690,10 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
 /// one it lacks, a broken link, an "Evening" subfolder (ours exists) and a
 /// "Party" one (ours does not).
 pub fn seed_demo_legacy(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     use super::inventory::{FetchState, Folder};
     let root = inv.root;
     let folder = |inv: &mut Inventory, id: u128, parent: Uuid, name: &str| {

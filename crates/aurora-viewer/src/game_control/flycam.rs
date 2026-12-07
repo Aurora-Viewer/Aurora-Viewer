@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h, llmath/llcamera.h,
+//   newview/llflycam.cpp, newview/llflycam.h
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The flycam a game controller flies. Port of LLFlycam
 //! (indra/newview/llflycam.cpp) and of the input assembly of
 //! LLAgentCamera::updateFlycam (indra/newview/llagentcamera.cpp), LL viewer

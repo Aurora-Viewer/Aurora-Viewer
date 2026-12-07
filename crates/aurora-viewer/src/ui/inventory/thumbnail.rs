@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h,
+//   newview/llfloatersimplesnapshot.cpp, newview/llfloatersimplesnapshot.h,
+//   newview/llinspecttexture.cpp, newview/llinspecttexture.h,
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llthumbnailctrl.cpp, newview/llthumbnailctrl.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Item image editor, picker and scene snapshot (LLFloaterChangeItemThumbnail).
 
 use super::*;
@@ -779,6 +795,7 @@ mod tests {
             let theme = crate::theme::Theme::default();
             theme.apply(&ctx, 1.0);
             let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.inventory.owner = Uuid::from_u128(2);
             let root = Uuid::from_u128(1);
             let target = Uuid::from_u128(500);
             let asset = Uuid::from_u128(1001);
@@ -806,6 +823,7 @@ mod tests {
                         name: if i == 100 { "Needle".into() } else { format!("A texture {i:03}") },
                         asset_type: 0,
                         inv_type: 0,
+                        owner: Uuid::from_u128(2),
                         owner_mask: rules::COPY | rules::TRANSFER,
                         ..Default::default()
                     })
@@ -920,7 +938,10 @@ mod tests {
 
     #[test]
     fn an_item_image_comes_from_a_copy_and_transfer_texture_built_in_local_or_demo() {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(2),
+            ..Default::default()
+        };
         let root = Uuid::from_u128(1);
         inv.root = root;
         let (open, no_transfer, unknown) = (Uuid::from_u128(0x61), Uuid::from_u128(0x62), Uuid::from_u128(0x63));
@@ -930,6 +951,7 @@ mod tests {
                 parent: root,
                 asset_id: open,
                 asset_type: 0,
+                owner: inv.owner,
                 owner_mask: rules::COPY | rules::TRANSFER,
                 ..Default::default()
             },
@@ -938,6 +960,7 @@ mod tests {
                 parent: root,
                 asset_id: no_transfer,
                 asset_type: 0,
+                owner: inv.owner,
                 owner_mask: rules::COPY,
                 ..Default::default()
             },
@@ -955,6 +978,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory.owner = Uuid::from_u128(2);
         let root = Uuid::from_u128(1);
         world.inventory.root = root;
         world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
@@ -976,6 +1000,7 @@ mod tests {
                     created_at: date,
                     asset_type: 0,
                     inv_type: 0,
+                    owner: Uuid::from_u128(2),
                     owner_mask: rules::COPY | rules::TRANSFER,
                     ..Default::default()
                 })

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsearchableui.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The engine of the preferences' pages. Every setting is one row declared
 //! through [`Cx`]: the same declaration lays the row out in the page's two
 //! columns, marks it when it differs from its default (a dot that puts it
@@ -466,6 +477,12 @@ impl<'a> Cx<'a> {
         self.greyed = off;
     }
 
+    /// Greys the rows that follow when `off` too, on top of what greys them
+    /// already (a branch hidden on its page, shown greyed in search).
+    pub fn also_greyed(&mut self, off: bool) {
+        self.greyed |= off;
+    }
+
     /// Hide an inactive branch on its page, while retaining its settings
     /// in search, modified views, reset and declaration passes.
     pub fn conditional(&mut self, visible: bool, body: impl FnOnce(&mut Self)) {
@@ -802,6 +819,21 @@ impl<'a> Cx<'a> {
     pub fn slider_whole(&mut self, label: &str, hint: &str, f: &F<f32>, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
         let get = f.get_mut;
         self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
+    }
+
+    /// A slider moving by `step`, its value shown with no more decimals than
+    /// the step has.
+    pub fn slider_step(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<f32>,
+        range: std::ops::RangeInclusive<f32>,
+        step: f64,
+        suffix: &str,
+    ) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
     }
 
     /// A slider of named levels.

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelgroupbulkban.cpp, newview/llpanelgroupbulkban.h,
+//   newview/llpanelgroupcreate.cpp, newview/llpanelgroupcreate.h,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
+//   newview/llpanelgrouproles.cpp, newview/roles_constants.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Administration tab: everything that changes the group, each section
 //! shown with its abilities (Firestorm's "Members & Roles" › Roles,
 //! Abilities and Banned Residents sub-tabs and the editable "General"
@@ -401,7 +415,7 @@ fn field(ui: &mut egui::Ui, p: &Palette, label: &str, text: &mut String, enabled
             } else {
                 egui::TextEdit::singleline(text)
             };
-            changed = ui.add(edit.char_limit(limit).desired_width(f32::INFINITY)).changed();
+            changed = crate::ui::widgets::text_edit(ui, edit.char_limit(limit).desired_width(f32::INFINITY)).changed();
         });
     });
     changed
@@ -782,7 +796,7 @@ fn dialog(st: &mut GroupWindow, ctx: &egui::Context, p: &Palette, v: &View, d: &
     let mut done: Option<bool> = None;
     let modal = widgets::Modal::new(egui::Id::unique("group_admin_dialog")).show(ctx, |ui| {
         ui.set_width(400.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
@@ -959,7 +973,8 @@ pub(super) fn identity_cards(
         None,
         |ui| {
             ui.add_enabled_ui(ident, |ui| {
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(&mut info.charter)
                         .char_limit(charter_limit)
                         .desired_rows(6)

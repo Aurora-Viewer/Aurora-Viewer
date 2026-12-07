@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Guided group/track edits; immutable selection is revalidated before sending.
 use super::*;
 use std::collections::HashSet;
@@ -141,7 +156,10 @@ pub(super) fn show(
         {
             let title = aurora_i18n::tr!("ao-combine-existing", state = dialog.state.label());
             widgets::collapsing(ui, p, "ao_combine_existing", &title, !dialog.selected.is_empty(), |ui| {
-                ui.label(RichText::new(aurora_i18n::tr!("ao-combine-existing-help")).small().color(p.muted));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    RichText::new(aurora_i18n::tr!("ao-combine-existing-help")).small().color(p.muted),
+                );
                 egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                     for step in c.steps.iter().filter(|s| !s.group && s.members.len() == 1) {
                         let mut checked = dialog.selected.contains(&step.id);

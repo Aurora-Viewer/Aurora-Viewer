@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsdata.cpp
+//     Copyright (C) 2011-2013 Techwolf Lupindo
+//     Portions Copyright (C) 2011 Wolfspirit Magic
+//     Portions Copyright (C) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsdata.h
+//     Copyright (C) 2011-2013 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llappviewer.cpp,
+//   newview/llappviewer.h, newview/llfloaterabout.cpp,
+//   newview/llfloaterabout.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The app's side of Help › About Aurora Viewer (`ui/about.rs`): the
 //! information LLFloaterAbout::getInfo gathers (indra/newview/
 //! llfloaterabout.cpp, originally LGPL 2.1) — the viewer, the computer,
@@ -179,7 +203,8 @@ impl App {
                 ),
                 Row::text("about-language", aurora_i18n::language()),
                 Row::text("about-window-size", format!("{w} × {h} px")),
-                Row::text("about-ui-scale", format!("{:.0} %", s.ui_scale * 100.0)),
+                Row::text("about-window-scale", format!("{:.0} %", s.ui_scale * 100.0)),
+                Row::text("about-bar-scale", format!("{:.0} %", s.bar_scale * 100.0)),
                 // (RlvHandler::isEnabled: what runs, not the preference)
                 if self.rlva_switch.running() {
                     Row::text("about-rlva", crate::world::rlva::VERSION)
@@ -295,12 +320,14 @@ impl App {
 /// The anti-aliasing a frame is drawn with, for Help › About and the
 /// Dev Toolbox: the setting's, except FSR 3.1's place taken by DLSS, which
 /// the setting cannot tell from the FSR that stands in for a DLSS that
-/// failed or is still being made (`Renderer::dlss_drawing`).
+/// failed or is still being made (`Renderer::dlss_drawing`); Apple MetalFX
+/// on a Mac likewise.
 pub(super) fn aa_name(antialiasing: u8, dlss: Option<aurora_render::DlssDrawing>) -> &'static str {
     match (antialiasing, dlss) {
         (7, Some(aurora_render::DlssDrawing::Dlss)) => "NVIDIA DLSS",
         (7, Some(aurora_render::DlssDrawing::Dlaa)) => "NVIDIA DLAA",
         (7, Some(aurora_render::DlssDrawing::Rr)) => "NVIDIA DLSS Ray Reconstruction",
+        (7, Some(aurora_render::DlssDrawing::MetalFx)) => "Apple MetalFX",
         _ => ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
             .get(antialiasing as usize)
             .copied()

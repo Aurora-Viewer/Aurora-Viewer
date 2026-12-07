@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cloudsF.glsl
+//     Copyright (C) 2005, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Volumetric clouds: a sky-attached layer raymarched in compute and
 //! composited into the sky pass (shaders/clouds.wgsl), an Aurora choice
 //! beside the Legacy Viewer's flat cloud layer (the Legacy path is the one

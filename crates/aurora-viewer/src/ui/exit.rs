@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Explicit quit / logout choice. LogoutRequest and the six-second fallback
 //! follow LLAppViewer::requestQuit/sendLogoutRequest (llappviewer.cpp,
 //! originally LGPL 2.1); the three-way prompt is Aurora's requested behavior.
@@ -106,7 +117,8 @@ impl ExitPrompt {
                     .size(13.0)
                     .color(p.muted),
                 )
-                .wrap(),
+                .wrap()
+                .selectable(true),
             );
             ui.add_space(6.0);
             ui.add_enabled_ui(!busy, |ui| {
