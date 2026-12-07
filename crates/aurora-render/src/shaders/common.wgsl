@@ -134,7 +134,8 @@ struct Frame {
     water_normal: vec4<f32>,    // normal scale xyz, w underwater fog density
     water_air_vp: mat4x4<f32>,
     water_air_inv_vp: mat4x4<f32>,
-    water_air: vec4<f32>,       // x: exterior capture available, y: water rendering type hidden
+    water_air: vec4<f32>,       // x: exterior capture available, y: water rendering type hidden, z: the water's height past water_void
+    water_void: vec4<f32>,      // the connected regions' water (min x, min y, max x, max y), past it water_air.z
     mirror_plane: vec4<f32>,    // n.xyz, d (0 normal = no mirror)
     mirror_box: mat4x4<f32>,    // world -> mirror probe box ([-0.5, 0.5]^3)
     mirror_view_proj: mat4x4<f32>, // the mirror pass's camera (mirror_tex)
@@ -226,7 +227,55 @@ struct Frame {
     // [5] its cells (main view); [6] the ground map's corner (xy, m) and
     // side (z; 0: none)
     fog_look: array<vec4<f32>, 7>,
+    // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
+    // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
+    // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
+    // [3] x how fast what falls falls, y how far flakes swing (scales)
+    weather_tint: array<vec4<f32>, 4>,
+    // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
+    // leaves', [2..4] the paper's (debris.wgsl)
+    debris_pictures: array<vec4<u32>, 4>,
 };
+
+// How fast what falls falls, and how far flakes swing (1: as before).
+fn fall_speed_scale() -> f32 {
+    if (frame.weather_tint[2].z < 0.5) { return 1.0; }
+    return frame.weather_tint[3].x;
+}
+fn flutter_scale() -> f32 {
+    if (frame.weather_tint[2].z < 0.5) { return 1.0; }
+    return frame.weather_tint[3].y;
+}
+
+// The rain's colour and opacity: white and 1 when no tint is set.
+fn rain_tint() -> vec4<f32> {
+    if (frame.weather_tint[2].z < 0.5) { return vec4<f32>(1.0); }
+    return frame.weather_tint[0];
+}
+
+// The snow's colour and opacity: white and 1 when no tint is set.
+fn snow_tint() -> vec4<f32> {
+    if (frame.weather_tint[2].z < 0.5) { return vec4<f32>(1.0); }
+    return frame.weather_tint[1];
+}
+
+// How thick the rain's liquid is: 0 (clear water) when no tint is set.
+fn liquid_thickness() -> f32 {
+    return frame.weather_tint[2].x;
+}
+
+// Where the wind stands between its lulls (0) and its gusts (1).
+fn weather_gust() -> f32 {
+    return frame.weather_tint[2].y;
+}
+
+// How much sand blows (the debris' sand, 0..1): its drifts and snakes.
+fn sand_level() -> f32 {
+    return frame.weather_tint[2].w;
+}
+
+// Sand's colour (linear), its streaks, drifts and snakes alike.
+const SAND_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.49, 0.32);
 
 // frame.features.x: "HDR and Emissive" off, the Legacy Viewer's G-buffer has
 // no emissive target (RenderEnableEmissiveBuffer, HAS_EMISSIVE): the PBR
@@ -473,7 +522,7 @@ struct DrawRecord {
     anim_xf: vec4<f32>,       // texture animation: texture entry parts it leaves alone (tex_anim.rs)
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
-    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z, w spare
+    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w spare
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;
@@ -488,6 +537,7 @@ const LAYER_RANK_MAX: u32 = 7u;
 const LAYER_DEPTH_STEP: f32 = 9.5367431640625e-7; // 2^-20
 const FLAG_STUDIO_STAGE: u32 = 536870912u; // flags.w bit 29, local scenery, not the avatar reveal
 const FLAG_PICK_IGNORES_ALPHA: u32 = 268435456u; // flags.w bit 28, Alt-focus keeps clear texels (emissive mask mode)
+const FOLIAGE_MARK: u32 = 1u; // identity.z bit 0, Aurora Weather's foliage (fs_canopy)
 const PORTAL_HALF_WIDTH: f32 = 1.0;
 const PORTAL_HALF_HEIGHT: f32 = 1.5;
 const PORTAL_SURFACE_SCALE: f32 = 1.16;
@@ -515,13 +565,15 @@ const FLAG_LIP_SYNC: u32 = 8192u;
 const SKELETON_ANCHOR: u32 = 208u;
 // the weights of a skeleton's live morphs, after its anchors (object.wgsl)
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
-// the snow on an avatar (x of its first column), and the entries per
-// skeleton (types.rs AVATAR_SNOW, PALETTE_STRIDE)
+// the block of the snow on an avatar (object.wgsl avatar_snow), its
+// regions, and the entries per skeleton (types.rs AVATAR_SNOW,
+// AVATAR_SNOW_REGIONS, PALETTE_STRIDE)
 const AVATAR_SNOW: u32 = 260u;
-// written by the viewer with this as its last element (types.rs
-// AVATAR_SNOW_MARK): anything else in the entry is no snow
+const AVATAR_SNOW_REGIONS: u32 = 26u;
+// its header written by the viewer with this as its last element (types.rs
+// AVATAR_SNOW_MARK): anything else there is no snow
 const AVATAR_SNOW_MARK: f32 = -2.0;
-const PALETTE_STRIDE: u32 = 261u;
+const PALETTE_STRIDE: u32 = 276u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)
@@ -1562,6 +1614,16 @@ fn camera_water_level() -> f32 {
     return level;
 }
 
+// Over the connected regions the water is the agent region's (params.y);
+// past them, with the far terrain, the void water lies at the area's sea
+// level (water_air.z, Aurora's own: the same height without it).
+fn in_water_area(p: vec2<f32>) -> bool {
+    return all(p >= frame.water_void.xy) && all(p <= frame.water_void.zw);
+}
+fn water_level_over(p: vec2<f32>) -> f32 {
+    return select(frame_water_air().z, frame.params.y, in_water_area(p));
+}
+
 // A submerged optical interval. Callers with an actual interface hit pass
 // that segment directly; only opaque source shading needs an air-plane clip.
 fn legacy_water_fog_segment(delta:vec3<f32>,kd:f32,depth:f32)->vec4<f32> {
@@ -1657,7 +1719,7 @@ fn water_scene_light(world_pos:vec3<f32>) -> vec3<f32> {
     if(!camera_underwater() && water_excluded(world_pos)){return vec3<f32>(1.0);}
     // Attenuate environmental lighting, leaving emissive/fullbright sources
     // to lose their wavelengths along the view path only.
-    let depth = max(frame.params.y-world_pos.z,0.0);
+    let depth = max(water_level_over(world_pos.xy)-world_pos.z,0.0);
     return exp(-vec3<f32>(0.06,0.025,0.012)*depth*frame.water_normal.w);
 }
 
@@ -1960,7 +2022,7 @@ fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // it: where a faint blended face lay just under the surface, the bed behind
 // it lost its fog, and a sheet crossing the water plane showed its triangles.
 fn water_fogs_source(world_pos: vec3<f32>) -> bool {
-    return frame_water_air().y < 0.5 && (camera_underwater() || world_pos.z < camera_water_level());
+    return frame_water_air().y < 0.5 && (camera_underwater() || world_pos.z < select(frame_water_air().z, camera_water_level(), in_water_area(world_pos.xy)));
 }
 
 // Density of that fog: the under-water one from below (and for the enhanced
