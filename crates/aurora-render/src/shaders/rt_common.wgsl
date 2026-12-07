@@ -19,8 +19,8 @@
 // What the ray-traced passes share (rt_shadows.rs): the scene's tables as
 // a ray's hit reads them, the placement of a vertex as the vertex shaders
 // place it (object.wgsl `placed_model`: palette times inverse bind, blended
-// over four joints; a worn prim placed by its anchor; without the live
-// morphs), and the surface under a hit (its record, normal, texture
+// over four joints; a worn prim placed by its anchor; `live_delta` its
+// live morphs), and the surface under a hit (its record, normal, texture
 // coordinates and base colour). Prepended to each ray-traced shader.
 //
 // Group 1 is the scene, group 2 the renderer's bindless textures.
@@ -41,12 +41,9 @@ const FLAG_LEGACY_MAT: u32 = 256u;
 const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
-const FLAG_DOUBLE_SIDED: u32 = 2048u;
-// (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
-const PASS_BITS: u32 = 7u;
-const PASS_OPAQUE_2S: u32 = 2u;
-const PASS_MASK_2S: u32 = 4u;
+const FLAG_LIP_SYNC: u32 = 8192u;
 const SKELETON_ANCHOR: u32 = 208u;
+const LIVE_MORPH_WEIGHTS: u32 = 256u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 19u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -113,7 +110,10 @@ fn cull_face(record: u32) -> CullFace {
 @group(1) @binding(8) var<storage, read> merged_records: array<u32>;
 // The texture animations' clock, the shading's (renderer.rs `anim_now`
 // zw, object.wgsl `tex_anim_st`'s `clock`): milliseconds, then the bits of
-// their fraction (rt_shadows.rs `write_texture_clock`).
+// their fraction (rt_shadows.rs `write_texture_clock`). Then, as floats'
+// bits, how much further off its surface a ray starts where a skeleton's
+// level is late (0 to 1), and from how far from the eye (m; rt_shadows.rs
+// `ray_late`, rt_view.wgsl `ray_origin`).
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
@@ -204,11 +204,37 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
     return record_model(record);
 }
 
-// Whether the view draws a face of `record` from both sides: its pass, or
-// its glTF material (rt_shadows.rs `sides_of`).
-fn two_sided(record: u32) -> bool {
-    let drawn = cull_face(record).bits & PASS_BITS;
-    return drawn == PASS_OPAQUE_2S || drawn == PASS_MASK_2S || (record_vec(record, RECORD_FLAGS).x & FLAG_DOUBLE_SIDED) != 0u;
+// How far its live morphs move vertex `v` of `record` before it is placed
+// (object.wgsl `lip_delta`'s position: the system avatar's lip sync, body
+// physics, facial expressions and hand poses, from the sparse bank of the
+// palette buffer and the skeleton's weights). A part at rest costs one read.
+fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }
+
+fn live_weight(flags: vec4<u32>, k: u32) -> f32 {
+    return palettes[flags.y + LIVE_MORPH_WEIGHTS + (k >> 4u)][(k >> 2u) & 3u][k & 3u];
+}
+
+fn live_delta(record: u32, v: u32) -> vec3<f32> {
+    let flags = record_vec(record, RECORD_FLAGS);
+    var delta = vec3<f32>(0.0);
+    if ((flags.x & FLAG_LIP_SYNC) == 0u) {
+        return delta;
+    }
+    let anim = record_vec(record, RECORD_ANIM);
+    if (v >= anim.x && v - anim.x < anim.z && live_weight(flags, anim.w) != 0.0) {
+        let head = palette_vector(anim.y + v - anim.x);
+        let first = u32(head.x);
+        // (a bound on the bank's own data: no part has more live morphs)
+        let count = min(u32(head.y), 64u);
+        for (var i = 0u; i < count; i++) {
+            let entry = palette_vector(first + 2u * i);
+            let w = live_weight(flags, u32(entry.w));
+            if (w != 0.0) {
+                delta += entry.xyz * w;
+            }
+        }
+    }
+    return delta;
 }
 
 // The surface under a hit.
@@ -270,6 +296,35 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
     return uv_of(record, base + index_at(first), base + index_at(first + 1u), base + index_at(first + 2u), w);
 }
 
+// The words before the records of each instance of the posed top level
+// (rt_shadows.rs `MOTION_WORDS`): three rows that give, from a point of it
+// now (x, y, z, 1), how far that point came since last frame as its level
+// was placed (m), then how far its pose moves its points a frame, lately
+// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`).
+const MOTION_WORDS: u32 = 13u;
+
+// How far the point `at` of the posed top level's instance `custom` moved
+// since last frame (m): 0 for one that stands (a pose that holds, a face
+// that waits among the moving ones for the next still set). What its
+// shadow does on a surface that stands still: a traced pass keeps the
+// history of such a shadow for as long as it takes to cross its own
+// softness (rt_sun_ray.wgsl `shadow_haste`).
+fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
+    let base = custom - MOTION_WORDS;
+    let p = vec4<f32>(at, 1.0);
+    let came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
+    return length(came) + bitcast<f32>(posed_records[base + 12u]);
+}
+
+fn motion_row(w: u32) -> vec4<f32> {
+    return vec4<f32>(
+        bitcast<f32>(posed_records[w]),
+        bitcast<f32>(posed_records[w + 1u]),
+        bitcast<f32>(posed_records[w + 2u]),
+        bitcast<f32>(posed_records[w + 3u]),
+    );
+}
+
 // The face of a hit, and the hit's triangle in that face.
 struct Hit {
     record: u32,
@@ -278,7 +333,8 @@ struct Hit {
 
 // The face of triangle `primitive` of an instance's geometry `geometry`. A
 // placed face's instance carries its record. A posed skeleton's carries
-// where its faces' records start, its geometries being its faces in order.
+// where its faces' records start (after its motion, `MOTION_WORDS`), its
+// geometries being its faces in order.
 // A merged cell's carries where its table starts in `merged_records`: the
 // number of its opaque faces and of its alpha-masked ones, then for each
 // face, in that order, its first triangle in its geometry and its record
