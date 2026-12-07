@@ -1372,6 +1372,12 @@ fn snapchat_uses_the_public_mp4_and_its_publisher_dimensions() {
         Some("https://bolt-gcdn.sc-cdn.net/bp/Clip.27.ID?token=abc&v=2")
     );
     assert_eq!(result.size, Some((540.0, 960.0)));
+    let media = result.clip.download_url().unwrap();
+    assert_eq!(crate::link_trust::classify(media), crate::link_trust::Trust::Unknown);
+    assert!(matches!(
+        super::decide(&super::Settings::default(), super::Place::Im, super::Sender::Resident, media),
+        Some((super::Target::Clip(_), super::Start::Ask))
+    ));
     assert!(snapchat_clip(page, &html.replace("sc-cdn.net", "sc-cdn.net.example.org")).is_none());
     assert!(snapchat_clip(page, &html.replace("video/mp4", "text/html")).is_none());
 }

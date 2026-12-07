@@ -448,7 +448,7 @@ fn close_accelerator_dismisses_the_image_before_its_conversation() {
 fn hosted_video_rearms_after_autoplay_is_enabled() {
     let ctx = Context::default();
     let p = crate::theme::Theme::default().palette();
-    let url = "https://streamable.com/Demo42";
+    let url = "https://vimeo.com/123456789";
     let (target, start) = lp::decide(&lp::Settings::default(), lp::Place::Im, lp::Sender::Resident, url).unwrap();
     let lp::Target::Clip(clip) = &target else {
         panic!("a hosted video should resolve to a clip");

@@ -1850,7 +1850,10 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         && pv.playing.is_none()
         && !stopped
         && video.is_none()
-        && crate::link_trust::classify(url) == crate::link_trust::Trust::Trusted;
+        && crate::link_trust::classify(url) == crate::link_trust::Trust::Trusted
+        // Trusting the post does not allow an automatic media request to a
+        // different host that the resident has not trusted.
+        && download.is_none_or(|media| crate::link_trust::classify(media) == crate::link_trust::Trust::Trusted);
     let needs_browser = play && minimum_width > 0.0 && {
         let work = crate::ui::layout::work_area(ui.ctx());
         minimum_width > work.width() || minimum_width / aspect + TITLE_BAR > work.height()

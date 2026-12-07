@@ -261,6 +261,7 @@ impl Clip {
                 .then(|| Self(ClipSource::Reddit(id.to_owned())));
         }
         let path = parsed.path().to_lowercase();
+        let published = services::snapchat_video_source(&parsed) || services::public_post_video_source(&parsed);
         if path.ends_with(".gifv") && matches!(parsed.host_str(), Some("imgur.com" | "www.imgur.com" | "i.imgur.com")) {
             let mp4 = format!("{}.mp4", &parsed.path()[..parsed.path().len() - ".gifv".len()]);
             let id = &mp4[1..mp4.len() - ".mp4".len()];
@@ -270,18 +271,16 @@ impl Clip {
             parsed.set_host(Some("i.imgur.com")).ok()?;
             parsed.set_path(&mp4);
             parsed.set_query(None);
-        } else if !(path.ends_with(".mp4")
-            || path.ends_with(".webm")
-            || services::snapchat_video_source(&parsed)
-            || services::reddit_gif_video_source(&parsed)
-            || services::public_post_video_source(&parsed))
-        {
+        } else if !(path.ends_with(".mp4") || path.ends_with(".webm") || published || services::reddit_gif_video_source(&parsed)) {
             return None;
         }
         parsed.set_fragment(None);
-        let published = services::public_post_video_source(&parsed);
         let file = String::from(parsed);
-        (crate::link_trust::classify(&file) == Trust::Trusted || published).then_some(Self(ClipSource::File(file)))
+        match crate::link_trust::classify(&file) {
+            Trust::Trusted => Some(Self(ClipSource::File(file))),
+            Trust::Unknown if published => Some(Self(ClipSource::File(file))),
+            _ => None,
+        }
     }
 
     /// The media response of a configured site can supply the file type.
@@ -2324,7 +2323,7 @@ mod tests {
             ),
         ];
         for (url, player) in cases {
-            let (Target::Clip(clip), Start::Load) = decide(&Settings::default(), Place::Im, Sender::Resident, url).unwrap() else {
+            let Some(Target::Clip(clip)) = target(url) else {
                 panic!("expected a playable video for {url}");
             };
             assert_eq!(clip.player(), player);
