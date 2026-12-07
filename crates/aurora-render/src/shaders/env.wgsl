@@ -2060,6 +2060,7 @@ const RAIN_EXPOSURE: f32 = 0.05;
 const RAIN_MIN_PX: f32 = 1.3;
 
 // AURORA_RAIN_DEBUG=1: the wet pass shows the wetness memory instead
+// (=snow: why the snow lies or not; =deep: deep snow tinted, `fs_snow_mesh`)
 override rain_debug: f32 = 0.0;
 
 // What falls is snow (`RainLook::snow`): the drops pass draws flakes, and
@@ -2683,6 +2684,30 @@ fn rain_depth_normal(uv: vec2<f32>, world: vec3<f32>) -> vec3<f32> {
     let u0 = world - world_from_depth(uv - vec2<f32>(0.0, px.y), scene_depth_at(uv - vec2<f32>(0.0, px.y)));
     let dx = select(l0, r0, dot(r0, r0) < dot(l0, l0));
     let dy = select(u0, d0, dot(d0, d0) < dot(u0, u0));
+    var n = normalize(cross(dx, dy));
+    if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
+    return n;
+}
+
+// The depth's facing over about 5 cm around (`rain_depth_normal` is each
+// triangle's own: where no smooth facing was written, the snow on a blanket
+// lay triangle by triangle, a saw along its edge and flat shades across it).
+// Across a step to something else, the nearer side.
+fn rain_depth_normal_smooth(uv: vec2<f32>, world: vec3<f32>) -> vec3<f32> {
+    let dist = max(distance(world, frame.camera_pos.xyz), 0.3);
+    let r = clamp(0.05 * frame.screen.y / (1.15 * dist), 1.0, 24.0);
+    let px = frame.screen.zw * r;
+    let reach = 0.05 * 3.0;
+    let r0 = world_from_depth(uv + vec2<f32>(px.x, 0.0), scene_depth_at(uv + vec2<f32>(px.x, 0.0))) - world;
+    let l0 = world - world_from_depth(uv - vec2<f32>(px.x, 0.0), scene_depth_at(uv - vec2<f32>(px.x, 0.0)));
+    let d0 = world_from_depth(uv + vec2<f32>(0.0, px.y), scene_depth_at(uv + vec2<f32>(0.0, px.y))) - world;
+    let u0 = world - world_from_depth(uv - vec2<f32>(0.0, px.y), scene_depth_at(uv - vec2<f32>(0.0, px.y)));
+    let fine = rain_depth_normal(uv, world);
+    var dx = r0 + l0;
+    if (length(r0) > reach || length(l0) > reach) { dx = select(l0, r0, dot(r0, r0) < dot(l0, l0)); }
+    var dy = d0 + u0;
+    if (length(d0) > reach || length(u0) > reach) { dy = select(u0, d0, dot(d0, d0) < dot(u0, u0)); }
+    if (length(dx) > 2.0 * reach || length(dy) > 2.0 * reach) { return fine; }
     var n = normalize(cross(dx, dy));
     if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
     return n;
@@ -3916,18 +3941,18 @@ fn fs_rain_wet(in: RainWetOut) -> @location(0) vec4<f32> {
     if (depth <= 0.0) { discard; }
     let world = world_from_depth(uv, depth);
     if (world.z < frame.params.y) { discard; }
-    if (rain_debug > 1.5) { return snow_debug_color(world, rain_depth_normal(uv, world)); }
-    if (rain_debug > 0.5) { return rain_debug_color(world); }
+    if (rain_debug > 1.5 && rain_debug < 2.5) { return snow_debug_color(world, rain_depth_normal(uv, world)); }
+    if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
     let deep = deep_snow_over(world);
     if (deep > 0.5) { discard; }
     if (deep > 0.1) {
-        let thin = snow_cover(in.clip.xy, world, rain_depth_normal(uv, world));
+        let thin = snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world));
         if (thin.a < 0.01) { discard; }
         return thin;
     }
     let n = rain_depth_normal(uv, world);
     // (the wet ground through the weather's fog; the snow lying fogs itself)
-    let out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), world), snow_cover(in.clip.xy, world, n));
+    let out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), world), snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world)));
     if (out.a < 0.01) { discard; }
     return out;
 }
@@ -3998,7 +4023,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
     if (world.z < frame.params.y) { discard; }
     let g = textureLoad(rain_gbuf, vec2<i32>(in.clip.xy), 0);
     let cleared = abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004;
-    if (rain_debug > 1.5) {
+    if (rain_debug > 1.5 && rain_debug < 2.5) {
         // the facing the snow is judged by below, the G-buffer's where it has one
         var dn = rain_depth_normal(uv, world);
         if (!cleared) {
@@ -4007,18 +4032,18 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
         }
         return snow_debug_color(world, dn);
     }
-    if (rain_debug > 0.5) { return rain_debug_color(world); }
+    if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
     let deep = deep_snow_over(world);
     if (deep > 0.5) { discard; }
     if (deep > 0.1) {
-        let thin = snow_cover(in.clip.xy, world, rain_depth_normal(uv, world));
+        let thin = snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world));
         if (thin.a < 0.01) { discard; }
         return thin;
     }
     var out: vec4<f32>;
     if (cleared) {
         let flat_n = rain_depth_normal(uv, world);
-        out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, flat_n, 0.6, true, 1.0), world), snow_cover(in.clip.xy, world, flat_n));
+        out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, flat_n, 0.6, true, 1.0), world), snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world)));
     } else {
         var n = rain_oct_decode(g.xy);
         if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
@@ -5323,7 +5348,14 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
             var plane = 0.0;
             for (var c = 0u; c < 3u; c++) { plane += w[c] * select(snow_base_own(b[c]), hi_ref, edge); }
             let p = w.x * at[0] + w.y * at[1] + w.z * at[2];
-            let f = snow_floor_at(p);
+            // (the highest within 6 cm: a gap between a table's planks, a
+            // deck's boards, is bridged; dropped, it left holes along them)
+            var f = snow_floor_at(p);
+            for (var e = 0u; e < 4u; e++) {
+                let off = select(vec2<f32>(0.0, 0.06), vec2<f32>(0.06, 0.0), e < 2u) * select(1.0, -1.0, (e & 1u) == 1u);
+                let fe = snow_floor_at(p + off);
+                if (fe.y > 0.5) { f = vec2<f32>(max(f.x, fe.x), 1.0); }
+            }
             if (f.y > 0.5 && plane - f.x > tol && select((f.x < lo_ref - tol), (f.x > lo_ref + tol), edge)) { return out; }
         }
     }
@@ -5963,5 +5995,9 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // ground's own snow shows instead
     if (c.a < 0.5) { discard; }
     let clip = world_clip(at);
-    return WaterDepthOut(vec4<f32>(c.rgb / c.a, 1.0), clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0));
+    // AURORA_RAIN_DEBUG=deep: deep snow green; at an edge, its lower
+    // surface's red, its upper's yellow
+    var tint = vec3<f32>(1.0);
+    if (rain_debug > 2.5) { tint = select(select(vec3<f32>(0.55, 1.0, 0.55), vec3<f32>(1.0, 0.45, 0.45), in.valid > 2.5), vec3<f32>(1.0, 1.0, 0.4), in.valid > 3.5); }
+    return WaterDepthOut(vec4<f32>(c.rgb / c.a * tint, 1.0), clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0));
 }

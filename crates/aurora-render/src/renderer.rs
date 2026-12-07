@@ -3733,13 +3733,15 @@ fn rain_share(quality: u32) -> f32 {
 }
 
 /// Rain prototype: `AURORA_RAIN_DEBUG=1`, the wet pass showing the wetness
-/// memory; `=snow`, why the snow lies or not (env.wgsl `snow_debug_color`).
+/// memory; `=snow`, why the snow lies or not (env.wgsl `snow_debug_color`);
+/// `=deep`, deep snow tinted (`fs_snow_mesh`).
 fn rain_constants() -> &'static [(&'static str, f64)] {
     static CONSTANTS: std::sync::OnceLock<[(&'static str, f64); 1]> = std::sync::OnceLock::new();
     CONSTANTS.get_or_init(|| {
         let debug = match std::env::var("AURORA_RAIN_DEBUG").as_deref() {
             Ok("1") => 1.0,
             Ok("snow") => 2.0,
+            Ok("deep") => 3.0,
             _ => 0.0,
         };
         [("rain_debug", debug)]
@@ -6586,6 +6588,7 @@ impl Backend {
             write_mask: wgpu::ColorWrites::ALL,
             depth_write: true,
             depth_compare: wgpu::CompareFunction::Greater,
+            constants: rain_constants(),
             ..base("deep snow", "vs_snow_mesh", "fs_snow_mesh")
         });
         let rain_wet_update = pipe(PipeDesc {
