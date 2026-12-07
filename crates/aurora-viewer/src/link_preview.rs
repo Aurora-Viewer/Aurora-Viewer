@@ -402,10 +402,10 @@ fn attribute_text(s: &str) -> String {
 }
 
 /// The page holding a clip (checked), looping as a GIF does, with the
-/// browser's own controls. It sends no referrer, starts at the volume kept
+/// compact playback controls. It sends no referrer, starts at the volume kept
 /// and reports the changes made with its slider (`/volume`, as YouTube's
 /// player does, #848), and reports the clip's shape once known
-/// (`/aspect`): a link names no size. The built-in controls handle playback.
+/// (`/aspect`): a link names no size.
 fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
     let src = attribute_text(&clip.player());
     if clip.hosted() {
@@ -447,21 +447,17 @@ fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
              {audio}<iframe src=\"{src}\" allow=\"autoplay; fullscreen; encrypted-media\" allowfullscreen></iframe></body></html>"
         );
     }
-    let volume = volume.min(100);
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"referrer\" content=\"no-referrer\">\
-         <style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}\
-         video{{display:block;width:100%;height:100%;object-fit:contain}}</style></head><body>\
-         <video src=\"{src}\" autoplay loop controls controlslist=\"nodownload\" playsinline></video>\
-         <script>(function(){{var v=document.querySelector('video'),l={volume};v.volume=l/100;\
-         v.addEventListener('loadedmetadata',function(){{if(v.videoWidth&&v.videoHeight)\
-         new Image().src='/aspect?k={key}&w='+v.videoWidth+'&h='+v.videoHeight;}});\
-         v.addEventListener('volumechange',function(){{var n=Math.round(v.volume*100);\
-         if(n!==l){{l=n;new Image().src='/volume?v='+n;}}}});\
-         }})();</script>\
-         </body></html>"
-    )
+    use aurora_i18n::tr;
+    include_str!("link_preview/direct_player.html")
+        .replace("@KEY@", &key.to_string())
+        .replace("@VOLUME@", &volume.min(100).to_string())
+        .replace("@PLAY@", &attribute_text(tr!("ui-chat-preview-play")))
+        .replace("@PAUSE@", &attribute_text(tr!("ui-chat-preview-pause")))
+        .replace("@MUTE@", &attribute_text(tr!("ui-chat-preview-mute")))
+        .replace("@UNMUTE@", &attribute_text(tr!("ui-chat-preview-unmute")))
+        .replace("@SPEED@", &attribute_text(tr!("ui-chat-preview-playback-speed")))
+        .replace("@SEEK@", &attribute_text(tr!("ui-chat-preview-seek")))
+        .replace("@SOURCE@", &src)
 }
 
 /// The page of a clip for a request line of the player server
@@ -1081,11 +1077,14 @@ fn configure_requests(trusted_only: bool, https_only: bool, builder: reqwest::Cl
 }
 
 /// Save a direct video without using the browser's cookies or keeping the file in memory.
-pub async fn save_video(url: &str, path: &std::path::Path) -> anyhow::Result<()> {
+pub async fn save_video(url: &str, path: &std::path::Path) -> anyhow::Result<VideoSave> {
     let clip = Clip::of(url)
         .or_else(|| Clip::configured_file(url))
         .ok_or_else(|| anyhow::anyhow!("unrecognized video link"))?;
     let direct = clip.download_url().ok_or_else(|| anyhow::anyhow!("not a direct video file"))?;
+    if path.try_exists()? {
+        return Ok(VideoSave::DestinationExists);
+    }
     let client = aurora_proxy::http_client(|builder| configure_requests(true, true, builder))?;
     let response = client
         .get(direct)
@@ -1096,7 +1095,13 @@ pub async fn save_video(url: &str, path: &std::path::Path) -> anyhow::Result<()>
     save_video_response(response, path).await
 }
 
-async fn save_video_response(mut response: reqwest::Response, path: &std::path::Path) -> anyhow::Result<()> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum VideoSave {
+    Saved,
+    DestinationExists,
+}
+
+async fn save_video_response(mut response: reqwest::Response, path: &std::path::Path) -> anyhow::Result<VideoSave> {
     use std::io::Write;
     const LIMIT: u64 = 512 * 1024 * 1024;
     let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
@@ -1119,8 +1124,11 @@ async fn save_video_response(mut response: reqwest::Response, path: &std::path::
     }
     anyhow::ensure!(written > 0, "empty video response");
     file.as_file().sync_all()?;
-    file.persist_noclobber(path)?;
-    Ok(())
+    match file.persist_noclobber(path) {
+        Ok(_) => Ok(VideoSave::Saved),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(VideoSave::DestinationExists),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[test]
@@ -1176,7 +1184,14 @@ async fn check_video_download_publication() {
         }
         finish.send(()).unwrap();
         server.await.unwrap();
-        assert_eq!(save.await.unwrap().is_ok(), expected == Some("video"));
+        let result = save.await.unwrap();
+        if compete {
+            assert_eq!(result.unwrap(), VideoSave::DestinationExists);
+        } else if expected.is_some() {
+            assert_eq!(result.unwrap(), VideoSave::Saved);
+        } else {
+            assert!(result.is_err());
+        }
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), expected);
         assert_eq!(directory.path().read_dir().unwrap().count(), usize::from(expected.is_some()));
     }
@@ -2730,9 +2745,10 @@ mod tests {
         let page = clip_answer("GET /clip?k=42&vol=30&src=https%3A%2F%2Fi.imgur.com%2FDemoClp.mp4%3Fa%3D1%26b%3D2 HTTP/1.1").unwrap();
         assert!(page.contains("src=\"https://i.imgur.com/DemoClp.mp4?a=1&amp;b=2\""));
         assert!(page.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
-        assert!(page.contains("l=30;") && page.contains("/aspect?k=42&w="));
-        assert!(page.contains("autoplay loop controls"));
-        assert!(page.contains("controlslist=\"nodownload\""));
+        assert!(page.contains("let volume = 30;") && page.contains("/aspect?k=42&w="));
+        assert!(page.contains("autoplay loop playsinline disablepictureinpicture"));
+        assert!(!page.contains("autoplay loop controls"));
+        assert!(page.contains("id=\"speed\"") && page.contains("id=\"seek\""));
         let untrusted = "GET /clip?k=1&src=https%3A%2F%2Fvideos.example.net%2Fclip.mp4 HTTP/1.1";
         assert!(clip_answer(untrusted).is_none());
         // a .gifv names its .mp4 in a link, never in the page
@@ -2744,7 +2760,7 @@ mod tests {
         assert!(
             clip_answer("GET /clip?k=1&vol=900&src=https%3A%2F%2Fi.imgur.com%2FDemoClp.mp4 HTTP/1.1")
                 .unwrap()
-                .contains("l=100;")
+                .contains("let volume = 100;")
         );
         // the address the card opens leads to the same page
         let clip = Clip(ClipSource::File(file.into()));

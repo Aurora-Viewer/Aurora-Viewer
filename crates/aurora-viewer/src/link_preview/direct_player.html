@@ -1,0 +1,163 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+body{font:12px system-ui,sans-serif;color:#fff}
+video{display:block;width:100%;height:100%;object-fit:contain}
+#controls{position:absolute;inset:auto 0 0;display:grid;gap:2px;padding:4px 6px;
+  background:linear-gradient(transparent,rgba(0,0,0,.92));opacity:0;pointer-events:none}
+body:hover #controls,body:focus-within #controls,body.paused #controls{opacity:1;pointer-events:auto}
+@media (hover:none){#controls{opacity:1;pointer-events:auto}}
+#buttons{display:flex;align-items:center;gap:2px;min-width:0}
+button{border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;min-height:24px;padding:2px 5px;cursor:pointer}
+button:hover,button[aria-expanded=true],button[aria-pressed=true]{background:#ffffff30}
+button:focus-visible,input:focus-visible{outline:2px solid #d1baff;outline-offset:1px}
+#time{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-align:center;font-variant-numeric:tabular-nums}
+#seek{width:100%;height:13px;margin:0;accent-color:#d1baff;cursor:pointer}
+#rates{position:absolute;inset:auto 6px calc(100% - 2px) auto;max-width:calc(100vw - 12px);
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;padding:3px;
+  box-sizing:border-box;background:#222;border:1px solid #ffffff45;border-radius:5px}
+#rates[hidden]{display:none}
+#rates button{min-width:0;padding:1px 3px;white-space:nowrap}
+@media(max-width:148px){#rates{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:120px){#time{display:none}#speed{margin-left:auto}}
+</style>
+</head>
+<body class="paused" data-play="@PLAY@" data-pause="@PAUSE@" data-mute="@MUTE@" data-unmute="@UNMUTE@">
+<video src="@SOURCE@" autoplay loop playsinline disablepictureinpicture disableremoteplayback></video>
+<div id="controls">
+  <div id="buttons">
+    <button id="play" type="button"></button>
+    <button id="mute" type="button"></button>
+    <span id="time"></span>
+    <button id="speed" type="button" aria-label="@SPEED@" title="@SPEED@" aria-expanded="false" aria-controls="rates">1×</button>
+  </div>
+  <div id="rates" role="group" aria-label="@SPEED@" hidden>
+    <button type="button" data-rate="0.25">0.25×</button>
+    <button type="button" data-rate="0.5">0.5×</button>
+    <button type="button" data-rate="0.75">0.75×</button>
+    <button type="button" data-rate="1">1×</button>
+    <button type="button" data-rate="1.25">1.25×</button>
+    <button type="button" data-rate="1.5">1.5×</button>
+    <button type="button" data-rate="1.75">1.75×</button>
+    <button type="button" data-rate="2">2×</button>
+  </div>
+  <input id="seek" type="range" min="0" max="1" step="0.001" value="0" aria-label="@SEEK@" disabled>
+</div>
+<script>
+const video = document.querySelector('video');
+const controls = document.querySelector('#controls');
+const play = document.querySelector('#play');
+const mute = document.querySelector('#mute');
+const speed = document.querySelector('#speed');
+const rates = document.querySelector('#rates');
+const seek = document.querySelector('#seek');
+const time = document.querySelector('#time');
+const labels = document.body.dataset;
+let volume = @VOLUME@;
+video.volume = volume / 100;
+
+function action(button, label, glyph) {
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.textContent = glyph;
+}
+
+function updatePlay() {
+  document.body.classList.toggle('paused', video.paused);
+  action(play, video.paused ? labels.play : labels.pause, video.paused ? '▶' : 'Ⅱ');
+}
+
+function togglePlay() {
+  if (video.paused) video.play().catch(updatePlay);
+  else video.pause();
+}
+
+function updateVolume() {
+  const silent = video.muted || video.volume === 0;
+  action(mute, silent ? labels.unmute : labels.mute, silent ? '🔇' : '🔊');
+  const nextVolume = Math.round(video.volume * 100);
+  if (nextVolume !== volume) {
+    volume = nextVolume;
+    new Image().src = '/volume?v=' + volume;
+  }
+}
+
+function timestamp(seconds) {
+  const total = Math.floor(seconds);
+  return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+}
+
+function updateTime() {
+  const playable = Number.isFinite(video.duration) && video.duration > 0;
+  seek.disabled = !playable;
+  if (!playable) {
+    time.textContent = '';
+    return;
+  }
+  if (!seek.matches(':active')) seek.value = video.currentTime / video.duration;
+  time.textContent = timestamp(video.currentTime) + ' / ' + timestamp(video.duration);
+  seek.setAttribute('aria-valuetext', time.textContent);
+}
+
+function openRates(open) {
+  rates.hidden = !open;
+  speed.setAttribute('aria-expanded', String(open));
+}
+
+function updateRate() {
+  speed.textContent = video.playbackRate + '×';
+  for (const button of rates.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.rate) === video.playbackRate));
+  }
+}
+
+play.addEventListener('click', togglePlay);
+video.addEventListener('click', togglePlay);
+mute.addEventListener('click', () => {
+  if (video.volume === 0) {
+    video.volume = 1;
+    video.muted = false;
+  }
+  else video.muted = !video.muted;
+});
+speed.addEventListener('click', () => openRates(rates.hidden));
+rates.addEventListener('click', event => {
+  if (!event.target.matches('button[data-rate]')) return;
+  video.playbackRate = Number(event.target.dataset.rate);
+  openRates(false);
+  speed.focus();
+});
+document.addEventListener('pointerdown', event => {
+  if (!rates.contains(event.target) && event.target !== speed) openRates(false);
+});
+controls.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || rates.hidden) return;
+  event.preventDefault();
+  openRates(false);
+  speed.focus();
+});
+seek.addEventListener('input', () => {
+  if (!seek.disabled) video.currentTime = Number(seek.value) * video.duration;
+});
+video.addEventListener('loadedmetadata', () => {
+  if (video.videoWidth && video.videoHeight) {
+    new Image().src = '/aspect?k=@KEY@&w=' + video.videoWidth + '&h=' + video.videoHeight;
+  }
+  updateTime();
+});
+video.addEventListener('play', updatePlay);
+video.addEventListener('pause', updatePlay);
+video.addEventListener('volumechange', updateVolume);
+video.addEventListener('timeupdate', updateTime);
+video.addEventListener('durationchange', updateTime);
+video.addEventListener('ratechange', updateRate);
+updatePlay();
+updateVolume();
+updateRate();
+</script>
+</body>
+</html>
