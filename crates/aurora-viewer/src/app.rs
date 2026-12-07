@@ -12143,6 +12143,10 @@ impl App {
             if let Some((eye, at)) = crate::demo::snow_roof::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
             }
+            crate::demo::snow_drifts::tick(&mut self.world, self.frame_count);
+            if let Some((eye, at)) = crate::demo::snow_drifts::view(self.frame_count) {
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+            }
             crate::demo::snow_spin::tick(&mut self.world, self.frame_count);
             crate::demo::footprints::tick(&mut self.scene, self.frame_count);
             if let Some((eye, at)) = crate::demo::footprints::view(self.frame_count) {
@@ -12521,6 +12525,7 @@ impl App {
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
+            crate::demo::snow_drifts::weather(&mut self.weather_now);
         }
         // Aurora Weather: the main switch off takes everything the weather
         // left on the ground with it (the Falling card off lets it melt)
@@ -13454,6 +13459,13 @@ impl App {
             self.scene.rez.log = self.demo;
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.update_rez(&mut gfx.renderer, &self.world, &cull, covered, effects_now());
+            // smooth changes of level of detail (Preferences › Graphics;
+            // AURORA_LOD_FADE=0|1 overrides it): the fades that are over
+            // give their old level back, on the shaders' clock
+            static LOD_FADE_ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+            let lod_fade_env = *LOD_FADE_ENV.get_or_init(|| std::env::var("AURORA_LOD_FADE").ok().map(|v| v.trim() != "0"));
+            self.scene.lod_fade.enabled = lod_fade_env.unwrap_or(self.settings.smooth_lod);
+            self.scene.update_lod_fades(&mut gfx.renderer, effects_now());
             // the demo avatars have no real bakes: no clouds offline unless
             // AURORA_DEMO_CLOUD is set
             static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -14104,7 +14116,7 @@ impl App {
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
         if self.in_world() && !scene_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
-            let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
+            let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
             crate::scene::snow_trail::SnowTrails::press(&mut self.scene, &self.world, centre, reach, world_clock(), snowing);
@@ -14330,7 +14342,15 @@ impl App {
             snow_prints_gen: self.scene.snow_trails.generation,
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
-                snow_detail: self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0),
+                // (made at the first frame with the weather on: its three
+                // images were decoded at start and kept in video memory with
+                // the weather off, where nothing of the snow is drawn)
+                snow_detail: if self.weather_now.enabled {
+                    self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0)
+                } else {
+                    0
+                },
+                snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
                 // AURORA_SNOW_LYING=<0..1>: snow held at least that deep
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
@@ -17007,6 +17027,19 @@ impl App {
         }
         self.demo_altgr_shortcuts();
         self.demo_look_at_last_chatter();
+        // AURORA_DEMO_LOD_FADE: forward then back between its two rows of
+        // shapes, from frame 300 (demo_lod_fade.rs), by the clock
+        if self.demo && self.frame_count >= 300 && crate::demo::lod_fade::enabled() {
+            static WALK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let forward = crate::demo::lod_fade::forward(WALK.get_or_init(Instant::now).elapsed().as_secs_f32());
+            let (held, let_go) = if forward {
+                (KeyCode::ArrowUp, KeyCode::ArrowDown)
+            } else {
+                (KeyCode::ArrowDown, KeyCode::ArrowUp)
+            };
+            self.down.remove(&Input::key(let_go));
+            self.down.insert(Input::key(held));
+        }
         // AURORA_DEMO_KEY="down" (up, left, right): hold that arrow from frame
         // 235, log the agent and drawn body headings every 30 frames;
         // "up:pulse": 2 s held, 2 s released, over and over (by the clock,

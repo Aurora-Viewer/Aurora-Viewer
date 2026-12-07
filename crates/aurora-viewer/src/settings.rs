@@ -967,6 +967,12 @@ pub struct Settings {
     /// the new default.
     pub occlusion_culling: bool,
     pub lod_factor: f32,
+    /// Smooth level-of-detail changes (scene/lod_fade.rs, Aurora's own): a
+    /// short dithered cross-fade from an object's old level to its new one,
+    /// and a margin before it takes a coarser one. The Second Life viewer,
+    /// Firestorm and Alchemy swap at once, with no margin. On by default;
+    /// `AURORA_LOD_FADE=0|1` overrides it for a launch.
+    pub smooth_lod: bool,
     /// RenderTreeLODFactor: the detail of Linden trees at a distance; 0 draws
     /// no tree nor grass (scene/tree_detail.rs). Preferences › Graphics
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
@@ -2923,6 +2929,7 @@ impl Default for Settings {
             far_objects: false,
             occlusion_culling: true,
             lod_factor: 2.0,
+            smooth_lod: true,
             tree_lod_factor: 0.5,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
@@ -4765,6 +4772,14 @@ impl Settings {
             },
             hdr: self.hdr_emissive,
             shadow_resolution: self.shadow_params().0,
+            // (with the weather on: off, nothing of the snow is drawn, and
+            // the shadows' atlas, kept for the shelter map alone, was 16
+            // times its size for nothing)
+            shelter_resolution: if self.weather.deep_snow_wanted() && self.weather.in_effect().enabled {
+                2048
+            } else {
+                0
+            },
             projector_shadow_limit: if self.projector_shadows { self.projector_shadow_limit } else { 0 },
             ssao: self.ssao,
             ao_method: if self.ao_method == 1 {
