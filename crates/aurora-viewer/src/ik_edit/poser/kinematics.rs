@@ -103,21 +103,69 @@ impl SubjectPose {
     }
     /// The pose as it is drawn (`Pose::matrices_with_animation`): resolved,
     /// with the joints switched off in the channels the animation gave them,
-    /// read back from the drawn skeleton (`authoring::local_pose`). An edit
-    /// of a joint below one of them starts from this pose, so that it lands
-    /// where the joint shows and is drawn there again.
+    /// read back from the drawn skeleton (`live_channels`). An edit of a
+    /// joint below one of them starts from this pose, so that it lands where
+    /// the joint shows and is drawn there again.
     pub(super) fn drawn(&self, rig: &Rig, frame: &Frame) -> LocalPose {
         let mut pose = self.resolved(rig, frame.model);
         if self.enabled.iter().all(|on| *on) {
             return pose;
         }
-        if let Some((live, _)) = crate::ik_edit::authoring::local_pose(rig, frame) {
+        if let Some(live) = self.live_channels(rig, frame) {
             for bone in (0..rig.len()).filter(|b| !self.enabled[*b]) {
                 pose.rotations[bone] = live.rotations[bone];
                 pose.positions[bone] = live.positions[bone];
             }
         }
         pose
+    }
+    /// The local channels the drawn skeleton (`frame.joints`) was built
+    /// with: the inverse of `Rig::world_with` with this pose's own scales,
+    /// whose signs are known. A shape slider can leave a joint a negative
+    /// scale, and a matrix alone does not say which axis is mirrored
+    /// (`authoring::local_pose` guesses the reading nearest the rest pose,
+    /// which an animated joint far from rest can defeat).
+    fn live_channels(&self, rig: &Rig, frame: &Frame) -> Option<LocalPose> {
+        let n = rig.len();
+        if frame.joints.len() != n || self.scales.len() != n {
+            return None;
+        }
+        let inverse = frame.model.inverse();
+        let mut world = Vec::with_capacity(n);
+        for (joint, scale) in frame.joints.iter().zip(&self.scales) {
+            let m = inverse * *joint;
+            if scale.abs().min_element() < 1e-5 {
+                return None;
+            }
+            let axes = glam::Mat3::from_cols(
+                m.x_axis.truncate() / scale.x,
+                m.y_axis.truncate() / scale.y,
+                m.z_axis.truncate() / scale.z,
+            );
+            let q = Quat::from_mat3(&axes).normalize();
+            let p = m.w_axis.truncate();
+            if !q.is_finite() || !p.is_finite() {
+                return None;
+            }
+            world.push((q, p));
+        }
+        let mut pose = LocalPose {
+            rotations: vec![Quat::IDENTITY; n],
+            positions: vec![Vec3::ZERO; n],
+        };
+        for bone in 0..n {
+            let (q, p) = world[bone];
+            let (parent_q, parent_p, parent_scale) = match rig.parent[bone] {
+                Some(parent) => (world[parent].0, world[parent].1, self.scales[parent]),
+                None => (Quat::IDENTITY, Vec3::ZERO, rig.parent_scale[bone]),
+            };
+            if parent_scale.abs().min_element() < 1e-5 {
+                return None;
+            }
+            pose.rotations[bone] = (parent_q.inverse() * q).normalize();
+            pose.positions[bone] = parent_q.inverse() * (p - parent_p) / parent_scale;
+        }
+        Some(pose)
     }
     /// The joints' places as drawn (`drawn`), without the avatar's model.
     pub(super) fn drawn_matrices(&self, rig: &Rig, frame: &Frame) -> Vec<Mat4> {

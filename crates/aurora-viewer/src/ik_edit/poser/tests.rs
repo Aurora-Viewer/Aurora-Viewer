@@ -449,19 +449,31 @@ fn render_live(world: &mut World, editor: &Editor, live: &[Quat], positions: &[V
 /// for no change leaves the drawn head where it is and never rewrites the
 /// neck's kept pose, in Rotation and in Position; a real edit lands where
 /// asked, under the animated neck; the Position readout is the drawn place.
+///
+/// Also with a neck a shape slider mirrors (a negative scale) animated far
+/// from rest, where a matrix alone does not tell the mirrored axis.
 #[test]
 fn poser_joint_off_parent_edits_work_in_the_drawn_frame_and_keep_the_off_pose() {
-    for rotate in [true, false] {
+    for (rotate, neck_scale, turn) in [
+        (true, Vec3::ONE, 0.6),
+        (false, Vec3::ONE, 0.6),
+        (true, Vec3::new(-1.0, 1.0, 1.0), 2.1),
+        (false, Vec3::new(-1.0, 1.0, 1.0), 2.1),
+    ] {
         let (mut world, mut editor) = fixture();
         let lib = world.avatar_lib.clone();
         let rig = &lib.rig;
         let (neck, head) = (rig.names["mNeck"], rig.names["mHead"]);
         editor.mirrors.initialize(rig);
+        {
+            let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+            Arc::make_mut(&mut session.pose).scales[neck] = neck_scale;
+        }
         editor.toggle_pose_joint(neck);
         let stored = editor.poser.sessions[&world.agent_id].pose.clone();
         assert!(!stored.enabled[neck]);
         let mut live = stored.rotations.clone();
-        live[neck] = (live[neck] * Quat::from_rotation_z(0.6)).normalize();
+        live[neck] = (live[neck] * Quat::from_rotation_z(turn)).normalize();
         let positions = stored.positions.clone();
         let drawn = render_live(&mut world, &editor, &live, &positions);
         let frame = Frame::new(&world).unwrap();
@@ -480,14 +492,14 @@ fn poser_joint_off_parent_edits_work_in_the_drawn_frame_and_keep_the_off_pose() 
             assert!(
                 pose.rotations[neck].abs_diff_eq(stored.rotations[neck], 1e-6)
                     && pose.positions[neck].abs_diff_eq(stored.positions[neck], 1e-6),
-                "rotate {rotate}: the off neck keeps its pose"
+                "rotate {rotate}, neck scale {neck_scale}: the off neck keeps its pose"
             );
             pose.matrices_with_animation(rig, frame.model, &live, &positions, Vec3::ZERO)
         };
         let after = kept(&editor);
         assert!(
             after[head].abs_diff_eq(drawn[head], 1e-4),
-            "rotate {rotate}: no change asked, the drawn head stays"
+            "rotate {rotate}, neck scale {neck_scale}: no change asked, the drawn head stays"
         );
         // a real edit lands where asked under the animated neck
         if rotate {
