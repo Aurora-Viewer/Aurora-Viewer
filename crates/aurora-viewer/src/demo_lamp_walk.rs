@@ -69,6 +69,8 @@ enum Scene {
     Wide,
     /// (seen from below)
     Crease(bool),
+    /// SCRATCH-SLATS: thin bars over the walk, for a soft striped shade
+    Slats,
 }
 
 fn scene() -> Option<Scene> {
@@ -77,6 +79,7 @@ fn scene() -> Option<Scene> {
         "wide" => Some(Scene::Wide),
         "crease" => Some(Scene::Crease(false)),
         "crease-low" => Some(Scene::Crease(true)),
+        "slats" => Some(Scene::Slats),
         _ => None,
     }
 }
@@ -173,7 +176,7 @@ fn objects(start: Vec3, along: Vec3, level: f32, scene: Scene) -> Vec<ObjectUpda
     // (side, height, along, size)
     let c = crease();
     let lamps: Vec<(f32, f32, f32, f32)> = match scene {
-        Scene::Lamps => LAMPS.iter().map(|&far| (LAMP_SIDE, LAMP_HEIGHT, far, 0.06)).collect(),
+        Scene::Lamps | Scene::Slats => LAMPS.iter().map(|&far| (LAMP_SIDE, LAMP_HEIGHT, far, 0.06)).collect(),
         Scene::Wide => vec![WIDE_LAMP],
         Scene::Crease(_) => vec![(-(c.y - CREASE_LAMP), c.z, c.x, 0.06)],
     };
@@ -197,6 +200,22 @@ fn objects(start: Vec3, along: Vec3, level: f32, scene: Scene) -> Vec<ObjectUpda
             extra,
             "",
         ));
+    }
+    // SCRATCH-SLATS: bars 3 cm thick, 15 cm apart, 3 m over the walk
+    if scene == Scene::Slats {
+        let first = FIRST_ID + objects.len() as u32;
+        for (i, id) in (0..28).zip(first..) {
+            objects.push(prim(
+                id,
+                at(4.0, -2.2 + i as f32 * 0.15, 3.0),
+                turn,
+                Vec3::new(12.0, 0.03, 0.03),
+                square,
+                te([0.3, 0.3, 0.32, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            ));
+        }
     }
     if matches!(scene, Scene::Crease(_)) {
         let first = FIRST_ID + objects.len() as u32;

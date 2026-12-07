@@ -19,7 +19,23 @@ use crate::pipeline_cache::CachedPipelines;
 /// The copies of the sums (rt_noise.wgsl `SLOTS`), the words of each
 /// (`WORDS`) and where the lights' values begin in them (`VALUES`).
 const SLOTS: usize = 16;
-const WORDS: usize = 80;
+const WORDS: usize = 96;
+// SCRATCH-WHY: where the counts of why the sun's history is short begin, and
+// what each counts (of the pixels measured; "short" under 12 frames)
+const WHY: usize = 80;
+const WHY_NAMES: [&str; 11] = [
+    "short",
+    "short+new",
+    "short+surface-moved",
+    "short+shadow-moves",
+    "short+brought",
+    "short+sharp",
+    "short+none",
+    "surface-moved",
+    "shadow-moves",
+    "extra-rays",
+    "short+held",
+];
 const VALUES: usize = 48;
 /// Where the sun's dark end begins in them (`DARK`), and its unit
 /// (`DARK_UNIT`).
@@ -67,6 +83,8 @@ pub(crate) struct NoiseViews<'a> {
     pub(crate) guide: &'a wgpu::TextureView,
     pub(crate) gi: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView, &'a wgpu::TextureView, u32)>,
     pub(crate) black: &'a wgpu::TextureView,
+    // SCRATCH-WHY
+    pub(crate) note: &'a wgpu::TextureView,
 }
 
 pub(crate) struct NoiseMeter {
@@ -119,6 +137,17 @@ impl NoiseMeter {
                 texture(5),
                 texture(6),
                 buffer(7, wgpu::BufferBindingType::Storage { read_only: false }),
+                // SCRATCH-WHY
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -212,10 +241,18 @@ impl NoiseMeter {
         if read.mean[2] > 1e-6 {
             self.scale = (1.0 / read.mean[2]) as f32;
         }
-        self.kept.iter_mut().for_each(|s| *s = 0);
         self.samples = 0;
         self.frames = 0;
-        Some(read.line())
+        // SCRATCH-WHY
+        let all = self.kept[WHY].max(1) as f64;
+        let why: Vec<String> = WHY_NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{name} {:.1}", 100.0 * self.kept[WHY + 1 + i] as f64 / all))
+            .collect();
+        let line = format!("{} why(% of pixels) {}", read.line(), why.join(" "));
+        self.kept.iter_mut().for_each(|s| *s = 0);
+        Some(line)
     }
 
     /// After the traced passes of a frame: measures what they left.
@@ -228,7 +265,8 @@ impl NoiseMeter {
         views: NoiseViews<'_>,
     ) {
         if let Some(text) = self.harvest() {
-            log::info!("{text}");
+            // SCRATCH-AB: which half the alternation is in (1 on, 2 off)
+            log::info!("{text} ab {}", crate::rt_shadows::ab_marker());
         }
         let (gi, gi_frames, sky_frames, step) = views.gi.unwrap_or((views.black, views.black, views.black, 0));
         queue.write_buffer(
@@ -264,6 +302,7 @@ impl NoiseMeter {
                     binding: 7,
                     resource: self.sums.as_entire_binding(),
                 },
+                view(8, views.note),
             ],
         });
         {
@@ -463,7 +502,8 @@ mod tests {
         assert!(source.contains(&format!("const DARK_UNIT: f32 = {DARK_UNIT:.1};")));
         assert_eq!(DARK, VALUES + SIGNALS * 2);
         assert!(source.contains(&format!("const DARK_KINDS: u32 = {DARK_KINDS}u;")));
-        assert_eq!(WORDS, DARK + DARK_KINDS * STRIDES * AGES * 2);
+        assert_eq!(WHY, DARK + DARK_KINDS * STRIDES * AGES * 2);
+        assert_eq!(WORDS, WHY + 16);
         // a pixel and its eight neighbours, of normal noise by a fixed
         // sequence (Box-Muller over a PCG hash)
         let mut state = 7u32;

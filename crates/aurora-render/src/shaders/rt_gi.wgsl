@@ -810,12 +810,26 @@ fn gi_normal(s: GiSurface, pixel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
     return smooth_normal(pixel, flat);
 }
 
+// Where the surface was last frame (rt_history.wgsl `back_from`), among
+// last frame's pixels as they were drawn: `prev_clip_from_clip` has neither
+// frame's jitter, and a still surface's history is the jitter's difference
+// further (`jitter_back`). A layer's place is not the depth's: it is read
+// through its coordinates in the region (`prev_pixel`).
 fn gi_back(s: GiSurface, pixel: vec2<i32>, dist: f32) -> Back {
     if (s.layer.z > 0.0) {
         let expected = distance(s.world, params.prev_camera.xyz);
         return Back(prev_pixel(s.world), expected, 0.02 + 0.03 * expected, false);
     }
-    return back_of(pixel, s.world, dist);
+    // SCRATCH-AB
+    if (params.jitter_back.w > 0.5) {
+        return back_of(pixel, s.world, dist);
+    }
+    var b = back_from(pixel, prev_pixel_through(params.prev_clip_from_clip, pixel, s.depth), s.world, dist);
+    if (!b.moving && b.at.x >= 0.0) {
+        let drawn = b.at + params.jitter_back.xy;
+        b.at = select(vec2<f32>(-1.0), drawn, all(drawn >= vec2<f32>(0.0)) && all(drawn < params.screen.xy));
+    }
+    return b;
 }
 
 fn gi_trace_pixel(id: vec3<u32>) {
@@ -1414,42 +1428,14 @@ fn from_eye_at(p: vec2<f32>, depth: f32) -> vec3<f32> {
     return place / (m[0].w * ndc.x + m[1].w * ndc.y + m[2].w * depth + m[3].w);
 }
 
-// rt_history.wgsl `back_of` for the sky's share, whose history is the
-// longest and is read again each frame: a place a pixel off, the same way
-// each frame, carries the open floor's share into a shadow, in patches.
-// `prev_pixel` is that far off close to the eye, far from the region's
-// corner (`prev_clip_from_clip`), so the still place comes from the clip
-// positions; and the prepass's motion, coarse by as much there, only tells
-// a surface that moved from it by more than that. The place is the one the
-// view's move gives, without the jitter of either frame, as the prepass's
-// motion is: a still view's pixel was itself (`sky_kept`).
+// Where the surface was last frame for the sky's share, whose history is
+// the longest and is read again each frame: a place a pixel off, the same
+// way each frame, carries the open floor's share into a shadow, in patches.
+// The place is the one the view's move gives, without the jitter of either
+// frame, as the prepass's motion is: a still view's pixel was itself
+// (`sky_kept`, which goes on to where last frame's pixels showed it).
 fn sky_back(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32) -> Back {
-    let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let clip = params.prev_clip_from_clip * vec4<f32>(ndc, depth, 1.0);
-    var still = vec2<f32>(-1.0);
-    if (clip.w > 0.0) {
-        let was = clip.xy / clip.w;
-        if (all(abs(was) < vec2<f32>(1.0))) {
-            still = (was * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy;
-        }
-    }
-    let expected = distance(world, params.prev_camera.xyz);
-    var b = Back(still, expected, 0.02 + 0.03 * expected, false);
-    let m = textureLoad(motion_tex, pixel, 0).zw;
-    if (params.camera.w < 1.5 && any(m != vec2<f32>(0.0))) {
-        let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw - m;
-        let at = uv * params.screen.xy;
-        let eye = abs(params.camera.xyz);
-        // a float's step at the eye's place, in pixels at this distance
-        let coarse = 1.2e-7 * max(eye.x, max(eye.y, eye.z)) * params.screen.y / max(dist, 1e-3);
-        if (still.x < 0.0 || distance(at, still) > 1.5 + coarse) {
-            b.moving = true;
-            b.at = select(vec2<f32>(-1.0), at, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
-            b.expected = dist;
-            b.tolerance = 0.05 + 0.03 * dist + distance(params.camera.xyz, params.prev_camera.xyz);
-        }
-    }
-    return b;
+    return back_from(pixel, prev_pixel_through(params.prev_clip_from_clip, pixel, depth), world, dist);
 }
 
 // A surface's share of the sky last frame and the frames it averages (0

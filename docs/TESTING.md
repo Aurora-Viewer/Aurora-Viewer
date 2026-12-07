@@ -14885,6 +14885,8 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
+| `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
+| `AURORA_RT_AB=height\|new\|both\|lift[,<seconds>]` | Diagnosis, temporary: alternates a traced shadow fix on and off in one launch, to compare both at one place (see Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -14955,6 +14957,39 @@ What the inventory must show with these scenarios:
   difference is what a reflection changes by when its object leaves the
   screen (`AURORA_DEMO_REFLECT_EDGE`). The image costs more rays and has
   none of the screen's detail in the reflections.
+- **`AURORA_RT_LIGHTS_DIAG=sun|lamps[,<seconds>]`** (`rt_lights_debug.rs`,
+  `rt_lights_debug.wgsl`; `1` is `sun`): the image is covered with colours
+  that say what `cs_lights_reuse` (`rt_lights.wgsl`) did with each pixel's
+  history this frame. With `,<seconds>` the colours stay that long, then
+  leave the picture bare as long, so that a speckle and its colour are seen
+  at the same place. `sun`, the sun's shadow: **red** a pixel with no
+  history (its surface was not on last frame's screen: one ray, no more);
+  **cyan** a history brought to this frame's rays, its frames cut;
+  **magenta** the shadow of something that moves, now or just before;
+  **blue** a surface that moved on its own (a history of `HISTORY_MOVING`
+  frames at most); **yellow to green** a kept history, from 2 frames to
+  `HISTORY_SUN`; any of them **paler** where further rays were traced this
+  frame. `lamps`, the local lights' share: red at one frame, yellow to green
+  up to `HISTORY`. Nothing is drawn on the sky. Under DLSS or FSR the
+  colours are those of the traced pixels, stretched over the upscaled
+  image. With `AURORA_DEMO_RT_WALK=1`, a still camera and a capture at
+  frame 1100: green everywhere, a pale line along each shadow's edge, red
+  only on the walking avatar's outline, magenta where its shadow falls.
+- **`AURORA_RT_AB=height|new|both|lift[,<seconds>]`** (`rt_shadows.rs`
+  `ab`; temporary, for the grid comparison of the fixes it switches, and
+  removed with it): the launch alternates between two states every
+  `<seconds>` (5 by default), the first one first, so that one place is
+  seen with and without a fix in one session. `height`: the history of the
+  traced lights, bounced light and reflections read at the place found
+  through last frame's clip space (`rt_history.wgsl` `prev_pixel_through`),
+  then at the place found through the world position, as before. `new`: a
+  pixel whose surface was not on last frame's screen given further sun
+  rays (`UNCOVERED_RAYS`), then one ray. `both`: the two together. `lift`:
+  a traced ray started at the skin, then where the pose's wait puts it
+  (`AURORA_RT_LIFT`). With `AURORA_RT_LIGHTS_DIAG`, a bar at the right
+  edge of the image is green in the first state and red in the second;
+  the `rt noise` line of `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2`
+  (`ab 0` without the alternation).
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
   the viewer's own; a pass after the traced ones measures, on a pixel of
   four a frame, how far each light's value stands from the middle of its
@@ -14972,6 +15007,14 @@ What the inventory must show with these scenarios:
   times the shade: this is the number that tells a clean shade from a
   speckled one. Read it with the view still, then while it moves; two
   runs of a scene agree to about a tenth of a number.
+  After it, `why(% of pixels)` counts what the sun's history did with the
+  pixels measured (temporary, with `AURORA_RT_AB`): `short` those under 12
+  frames, then the same split by cause (`short+new` no history,
+  `short+surface-moved`, `short+shadow-moves`, `short+brought` to this
+  frame's rays, `short+sharp` a sharp shadow while the view moves,
+  `short+held` kept against rays that disagreed, `short+none` no cause
+  noted), and `surface-moved`,
+  `shadow-moves` and `extra-rays` whatever the history's length.
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
   the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
