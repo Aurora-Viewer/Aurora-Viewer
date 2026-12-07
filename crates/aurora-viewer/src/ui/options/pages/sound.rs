@@ -334,7 +334,7 @@ fn volumes(cx: &mut Cx) {
         // Legacy Viewer › Sound & Media (MuteWhenMinimized)
         cx.toggle(
             tr!("ui-options-mute-when-minimized"),
-            tr!("ui-options-mute-when-minimized-help"),
+            tr!("ui-options-mute-when-minimized-or-hidden-help"),
             &field!(audio.mute_when_minimized),
         );
     });

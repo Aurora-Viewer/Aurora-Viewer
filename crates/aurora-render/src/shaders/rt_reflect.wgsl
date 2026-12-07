@@ -21,7 +21,7 @@
 // half sees it: at the screen's edges and where the depth there leaves the
 // hit, so that no line runs between them. ssr.wgsl's `fs_ssr_rt` blends the
 // result with SSR's weights; a miss (alpha 0) leaves the probes' reflection.
-// The hit shaded here takes the point lights too (rt_light.wgsl `hit_light`:
+// The hit shaded here takes the point lights too (rt_light.wgsl `hit_direct`:
 // a shadow ray to each that counts, where the view traces their shadows),
 // and where it is itself a mirror the ray goes on from it once (`hit_sent`,
 // `BOUNCES`).
@@ -45,7 +45,8 @@ struct Params {
     // x: the rays' reach (m), y: 1 when the avatars' top level is traced,
     // z: the point lights (`lights`), w: 1 when their shadows are traced.
     mode: vec4<f32>,
-    // `cs_gloss`: last frame's projection and eye.
+    // `cs_gloss`: last frame's projection and eye; w: 0 when no hit takes
+    // the scene copy's colour (AURORA_RT_REFLECT_OWN: `seen`), 1 otherwise.
     prev_clip_from_world: mat4x4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -61,6 +62,9 @@ struct Params {
     // ask: a reflection shows the light of what it meets, not the pixel's)
     changed: array<vec4<f32>, 8>,
     changes: vec4<f32>,
+    // x: the indirect light's strength, as the view's pixels take it
+    // (Indirect light intensity: rt_gi.wgsl `half.z`).
+    indirect: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -123,6 +127,9 @@ fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
 // rim of a glossy face mirrors what is right behind it, and came in specks
 // of the hit's own shading).
 fn seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if (params.prev_camera.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
     let clip = params.clip_from_world * vec4<f32>(p, 1.0);
     if (clip.w <= 0.0) {
         return vec4<f32>(0.0);
@@ -176,16 +183,10 @@ struct Sent {
     mirror: vec3<f32>,
 };
 
-// types.rs `DrawRecord`: `spec_uv`, `legacy` and `spec_color`;
-// common.wgsl's flag
-const RECORD_SPEC_UV: u32 = 11u;
-const RECORD_LEGACY: u32 = 12u;
-const RECORD_SPEC_COLOR: u32 = 13u;
-const FLAG_LEGACY_MAT: u32 = 256u;
 // The hits of a ray: a mirror met off the screen sends it on once.
 const BOUNCES: u32 = 2u;
 // The share of a pixel's reflection under which what a hit mirrors is the
-// sky's hemisphere, no ray.
+// sky's own colour (rt_light.wgsl `sky_along`), no ray.
 const MIRROR_MIN: f32 = 0.02;
 // The roughness from which a surface takes no traced reflection, and the one
 // from which its share fades (ssr.wgsl `traced_share`): a rougher surface
@@ -215,22 +216,11 @@ const GLOSS_HISTORY_ALPHA: f32 = 0.25;
 // than that trails it.
 const GLOSS_DRIFT: f32 = 2.0;
 
-// A PBR face's occlusion, roughness and metallic at `uv` (x, y, z), as
-// object.wgsl `eval_material_base` reads them: the red of its packed map,
-// and its green and blue times the material's factors. A material that
-// keeps its roughness and its metal in the map has factors of 1: by them
-// alone it reflected as a rough metal whatever the map says. A face
-// without the map reads the white texture. The terrain's record keeps its
-// layers where a face keeps its maps: its factors alone.
+// A PBR face's occlusion, roughness and metallic at `uv` (x, y, z):
+// rt_common.wgsl `pbr_packed`, its occlusion where the pass takes it.
 fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
-    let factors = record_vecf(record, RECORD_PARAMS);
-    var map = vec3<f32>(1.0);
-    if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) == 0u) {
-        let at = pbr_uv(uv, record_vecf(record, RECORD_SPEC_UV), record_vecf(record, RECORD_LEGACY).y);
-        map = sample_tex_level(record_vec(record, RECORD_TEX).z, at, lod).rgb;
-    }
-    let occlusion = select(1.0, map.r, params.gloss.z > 0.5);
-    return vec3<f32>(occlusion, clamp(factors.z * map.g, 0.03, 1.0), clamp(factors.y * map.b, 0.0, 1.0));
+    let packed = pbr_packed(record, uv, lod);
+    return vec3<f32>(select(1.0, packed.x, params.gloss.z > 0.5), packed.yz);
 }
 
 // A fullbright face sends its colour, unlit (object.wgsl `fs_main`); the
@@ -245,13 +235,26 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // `legacy_light`'s glossy environment and its environment (applyGlossEnv,
 // applyLegacyEnv), which dims the face as it covers it; a face with neither
 // mirrors nothing, as it is drawn.
-// The sky's ambient a hit takes along its normal (rt_probes.wgsl
-// `ambient_at`), darkened as the screen's where the traced global
-// illumination's probes do not see the sky (gi_sample.wgsl `gi_sky`;
-// common.wgsl `screen_sky`): a reflected room is as dark as the room.
+// The diffuse colour a hit sends back, lit as the view's pixels are
+// (rt_light.wgsl `hit_diffuse`): a reflected face the view does not show
+// must look as the same face does once it shows, or its reflection changes
+// as it leaves the screen (a band on a glossy floor before a pillar, moving
+// as the view turns). Its sky ambient is the probes' or the sky's
+// (rt_probes.wgsl `ambient_at`), darkened as the screen's where the traced
+// global illumination's probes do not see the sky (gi_sample.wgsl
+// `gi_sky_share`; common.wgsl `screen_sky`): a reflected room is as dark as
+// the room. The light the faces around bounce onto it is the volume's
+// (gi_hit.wgsl `gi_bounced`), which the screen's pixels take from the
+// traced indirect light (common.wgsl `screen_indirect`), at the strength
+// the user gives that light. `occlusion`: the
+// material's, on its ambient (`shade_pbr`'s `mat_ao`).
 // `ray`: from where the reflected ray left to the hit.
-fn hit_ambient(hit: vec3<f32>, n: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
-    return ambient_at(params.lit, hit, n) * gi_sky(hit, n, -ray);
+fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps) -> vec3<f32> {
+    let r = gi_read(hit, s.normal, -ray, 0.0);
+    let open = gi_sky_share(r) * occlusion;
+    let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
+    return hit_diffuse(params.lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
+                       ambient_at(params.lit, hit, s.normal) * open, open, gi_bounced(r) * (occlusion * params.indirect.x));
 }
 
 // `t`: how far the ray went from where it left to the hit.
@@ -262,6 +265,9 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
         return Sent(base + glow, vec3<f32>(0.0));
     }
+    // (softenLightF's final scale, on a classic sky: common.wgsl
+    // `ll_final_scale`)
+    let glow_lit = glow * select(1.0, 1.1, params.lit.sunlit.w > 0.5 && params.lit.sunlit.w < 1.5);
     let lamps = Lamps(u32(params.mode.z), params.mode.w > 0.5, -1.0);
     let grazing = 1.0 - max(dot(s.normal, -dir), 0.0);
     if ((flags & FLAG_PBR) != 0u) {
@@ -270,36 +276,36 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let roughness = orm.y;
         let metallic = orm.z;
         // (a metal has no diffuse: no light to find for it)
-        var light = vec3<f32>(0.0);
+        var diffuse = vec3<f32>(0.0);
         if (metallic < 0.999) {
-            let ambient = hit_ambient(hit, s.normal, dir * t) * occlusion;
-            light = hit_light(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps, ambient);
+            diffuse = hit_color(s, base, metallic, true, occlusion, hit, dir * t, offset, lamps);
         }
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
         let gloss = clamp(1.0 - 2.0 * roughness, 0.0, 1.0);
         let sharp = gloss * gloss * (1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness));
         let blurred = fresnel * (1.0 - sharp) * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
-        return Sent(base * (1.0 - metallic) * light + blurred + glow, fresnel * sharp);
+        return Sent(diffuse + blurred + glow_lit, fresnel * sharp);
     }
-    let light = hit_light(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps, hit_ambient(hit, s.normal, dir * t));
-    var lit = base * light;
+    var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps);
     var mirror = vec3<f32>(0.0);
     if ((flags & FLAG_LEGACY_MAT) != 0u) {
-        let legacy = record_vecf(s.record, RECORD_LEGACY);
-        let env = clamp(legacy.w, 0.0, 1.0);
-        if (legacy.z > 0.0) {
-            let f = clamp(grazing, 0.3, 1.0);
-            mirror = record_vecf(s.record, RECORD_SPEC_COLOR).rgb * (0.25 * f * f * legacy.z) * (vec3<f32>(1.0) - lit);
-        }
-        if (env > 0.0) {
-            let f = min(grazing * grazing + env, 1.0);
-            mirror = mirror * (1.0 - env) + vec3<f32>(env * env * f * 0.5);
-            lit *= 1.0 - env;
-        }
+        let m = legacy_mirror(s.record, grazing, lit);
+        mirror = m.xyz;
+        lit *= m.w;
     }
-    return Sent(lit + glow, mirror);
+    return Sent(lit + glow_lit, mirror);
 }
+
+// The least a mirror's normal faces the eye. On a rim a smooth normal
+// turns away from it: the faces of a rounded edge still show where the
+// normal they share with the next ones has gone past the outline. Its
+// mirror ray left into the surface, `kept_above` sent it back out, and it
+// showed the sky in specks along the rim (the moulding of a vehicle where
+// it meets the body: a bright line a pixel high that sparkled). Such a
+// normal is brought round to face the eye by this much, and the ray goes
+// on past the rim to what stands behind it, as a mirror seen edge on shows.
+const FACING_MIN: f32 = 0.02;
 
 // The mirror ray `r` of the pixel, kept on its own side of its surface.
 // The G-buffer's normal has the normal map in it: seen at a slant, the far
@@ -407,7 +413,8 @@ fn base_under(world: vec3<f32>, v: vec3<f32>, dist: f32, metallic: f32) -> vec4<
 // hit the view sees ends it with the scene copy's colour; one it does not
 // is shaded here and, where it is a mirror, sends the ray on, `bounces`
 // hits in all: a chrome ball behind the camera shows the room in a mirror,
-// where it showed the sky's hemisphere.
+// where it showed the sky's hemisphere. A ray that meets nothing after a
+// mirror shows the sky as the view's mirrors do (rt_light.wgsl `sky_along`).
 fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<f32> {
     var origin = start;
     var dir = toward;
@@ -423,7 +430,7 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
             if (bounce == 0u) {
                 return vec4<f32>(0.0);
             }
-            color += worth * hemisphere(params.lit, dir);
+            color += worth * sky_along(params.lit, dir);
             break;
         }
         let hit = origin + dir * t;
@@ -438,7 +445,18 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
         let offset = 0.01 + 0.002 * (dist + along);
         let sent = hit_sent(s, hit, dir, t, log2(1.0 + along), offset);
         worth *= 1.0 - on_screen.a;
-        color += worth * sent.body;
+        // behind the haze between the eye and the hit, as the scene copy's
+        // colour is: what the hit sends and what it mirrors (an opaque
+        // fullbright face is not hazed on a classic sky, object.wgsl
+        // `fs_main`)
+        let fullbright = (record_vec(s.record, RECORD_FLAGS).x & FLAG_FULLBRIGHT) != 0u;
+        if (fullbright && params.lit.sunlit.w > 0.5) {
+            color += worth * sent.body;
+        } else {
+            let clear = hit_hazed(params.lit, vec3<f32>(1.0), hit - params.camera.xyz) - hit_hazed(params.lit, vec3<f32>(0.0), hit - params.camera.xyz);
+            color += worth * hit_hazed(params.lit, sent.body, hit - params.camera.xyz);
+            worth *= clear;
+        }
         worth *= sent.mirror;
         let onward = reflect(dir, s.normal);
         if (bounce + 1u == bounces || max(max(abs(worth.r), abs(worth.g)), abs(worth.b)) < MIRROR_MIN) {
@@ -475,7 +493,8 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));
         return;
     }
-    let r = kept_above(pixel, depth, reflect(-v, n));
+    let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
+    let r = kept_above(pixel, depth, reflect(-v, facing));
     textureStore(out_tex, pixel, traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES));
 }
 
@@ -506,31 +525,6 @@ fn unpack_normal(e: vec2<f32>) -> vec3<f32> {
 fn gloss_capped(c: vec3<f32>) -> vec3<f32> {
     let bounded = min(c, vec3<f32>(1.0e4));
     return bounded * min(1.0, GLOSS_SAMPLE_MAX / max(luma(bounded), 1e-6));
-}
-
-// A facet's normal of a surface of GGX roughness `alpha` (the roughness
-// squared) facing `n`, drawn by the numbers `u` among those the eye sees
-// along `v`, each as likely as it shows (Heitz 2018, "Sampling the GGX
-// Distribution of Visible Normals"): the mirror rays about such facets are
-// spread as the surface spreads the light.
-fn ggx_facet(n: vec3<f32>, v: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
-    let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.z) < 0.999);
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    // the eye in the surface's frame, the surface stretched to a roughness of 1
-    let vh = normalize(vec3<f32>(alpha * dot(v, t), alpha * dot(v, b), max(dot(v, n), 1e-4)));
-    let lensq = vh.x * vh.x + vh.y * vh.y;
-    let t1 = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(max(lensq, 1e-12)), lensq > 1e-8);
-    let t2 = cross(vh, t1);
-    // a point of the disc the eye sees the half sphere as
-    let r = sqrt(u.x);
-    let phi = 2.0 * PI * u.y;
-    let p1 = r * cos(phi);
-    let s = 0.5 * (1.0 + vh.z);
-    let p2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * r * sin(phi);
-    let nh = p1 * t1 + p2 * t2 + sqrt(max(1.0 - p1 * p1 - p2 * p2, 0.0)) * vh;
-    let h = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
-    return normalize(t * h.x + b * h.y + n * h.z);
 }
 
 // A surface's glossy reflection of last frame: rgb, the frames it averages
@@ -646,7 +640,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = 0u; i < rays; i++) {
         let facet = ggx_facet(n, v, alpha, disc_point(id.xy, frame + i));
         let dir = mirrored_above(reflect(-v, facet), face);
-        // one hit: what it mirrors is the sky's hemisphere, blurred as this is
+        // one hit: what it mirrors is the probes' or the sky's, blurred as this is
         let back = traced(origin, dir, dist, 1u);
         let light = gloss_capped(back.rgb);
         sum += light;
