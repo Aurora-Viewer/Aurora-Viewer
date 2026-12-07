@@ -110,3 +110,89 @@ fn the_name_says_it_is_a_copy() {
     assert_eq!(name("Neurolab"), "Neurolab copy");
     assert_eq!(name("  "), crate::text_validation::default_name("inventory-new-outfit"));
 }
+
+const OTHER_AVATAR: u128 = 2;
+const GROUP: u128 = 3;
+const LIBRARY_OWNER: u128 = 99;
+const LIBRARY_FOLDER: u128 = 900;
+
+/// What the duplicate of Neurolab does with the spare attachment.
+#[derive(Debug, PartialEq)]
+enum Fate {
+    /// Copied, from the original of this owner.
+    Copied(Uuid),
+    Linked,
+}
+
+fn spare_fate(inv: &Inventory) -> Fate {
+    let duplicate = plan(inv, id(NEUROLAB), "Neurolab copy").unwrap();
+    match duplicate.change.copies.iter().find(|copy| copy.item == id(SPARE_ATTACHMENT)) {
+        Some(copy) => Fate::Copied(copy.owner),
+        None => Fate::Linked,
+    }
+}
+
+/// The demo wardrobe, the spare attachment's rights set to `owner_mask`
+/// for its owner and `everyone_mask` for anyone else.
+fn spare(owner_mask: u32, everyone_mask: u32) -> Inventory {
+    let mut inv = demo();
+    let item = inv.items.get_mut(&id(SPARE_ATTACHMENT)).unwrap();
+    item.owner_mask = owner_mask;
+    item.everyone_mask = everyone_mask;
+    inv
+}
+
+#[test]
+fn an_own_item_is_copied_with_full_permissions_without_transfer_or_modify() {
+    for mask in [rules::FULL, rules::FULL & !rules::TRANSFER, rules::FULL & !rules::MODIFY] {
+        assert_eq!(spare_fate(&spare(mask, 0)), Fate::Copied(id(AGENT)), "mask {mask:#x}");
+    }
+}
+
+#[test]
+fn a_group_owned_item_takes_the_everyone_rights() {
+    // The group's owner mask is not the agent's (LLPermissions::allowOperationBy with no group).
+    let mut inv = spare(rules::FULL, 0);
+    let item = inv.items.get_mut(&id(SPARE_ATTACHMENT)).unwrap();
+    item.group_owned = true;
+    item.owner = id(GROUP);
+    assert_eq!(spare_fate(&inv), Fate::Linked);
+
+    inv.items.get_mut(&id(SPARE_ATTACHMENT)).unwrap().everyone_mask = rules::COPY;
+    assert_eq!(spare_fate(&inv), Fate::Copied(id(GROUP)));
+}
+
+#[test]
+fn someone_elses_item_takes_the_everyone_rights() {
+    let mut inv = spare(rules::FULL, 0);
+    inv.items.get_mut(&id(SPARE_ATTACHMENT)).unwrap().owner = id(OTHER_AVATAR);
+    assert_eq!(spare_fate(&inv), Fate::Linked);
+
+    inv.items.get_mut(&id(SPARE_ATTACHMENT)).unwrap().everyone_mask = rules::COPY;
+    assert_eq!(spare_fate(&inv), Fate::Copied(id(OTHER_AVATAR)));
+}
+
+#[test]
+fn a_library_item_is_copied_from_the_library_owner() {
+    // A Library item is copied whatever its mask says (`copy_item`).
+    let mut inv = spare(0, 0);
+    let library = crate::world::inventory::Folder {
+        info: aurora_net::inventory::InvFolder {
+            id: id(LIBRARY_FOLDER),
+            name: "Clothing".into(),
+            type_default: -1,
+            ..Default::default()
+        },
+        children: Vec::new(),
+        items: vec![id(SPARE_ATTACHMENT)],
+        state: FetchState::Fetched,
+        library: true,
+    };
+    inv.folders.insert(id(LIBRARY_FOLDER), library);
+    inv.lib_owner = id(LIBRARY_OWNER);
+    let item = inv.items.get_mut(&id(SPARE_ATTACHMENT)).unwrap();
+    item.parent = id(LIBRARY_FOLDER);
+    item.owner = id(LIBRARY_OWNER);
+
+    assert_eq!(spare_fate(&inv), Fate::Copied(id(LIBRARY_OWNER)));
+}
