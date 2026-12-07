@@ -173,8 +173,18 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(gpu) = &gpu {
         rows.push(("GPU", gpu.clone()));
     }
-    if let Some(notice) = gpu_notice_in(&head) {
-        rows.push(("GPU notice", label(notice, 160)));
+    let notice = gpu_notice_in(&head);
+    // no GPU drew at the start: the CPU did (#3740); its line names the card
+    // and the error, longer than the other notices
+    let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
+    if let Some(notice) = notice {
+        // the software renderer's line without a driver's error text nor
+        // the name asked for, which stay in the session log
+        let public = aurora_render::adapter_choice::public_line(notice);
+        rows.push((
+            "GPU notice",
+            label(public.as_deref().unwrap_or(notice), if software { 320 } else { 160 }),
+        ));
     }
     if let Some(descriptors) = logged(&head, "] GPU descriptors: ") {
         rows.push(("GPU descriptors", label(descriptors, 160)));
@@ -232,19 +242,26 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             .parse::<u64>()
             .ok()
     }) {
+        // the header's lines, before the stacks
+        let header = || stall_text.lines().skip(1).take_while(|line| !line.starts_with("Thread: "));
         // the render thread's setup inside the hold (DLSS's start after a
-        // driver update), from the header's second line; plain words only,
-        // the session folder being local data and the summary published
-        let setup = stall_text
-            .lines()
-            .nth(1)
-            .and_then(|line| line.strip_prefix("In setup: "))
+        // driver update); plain words only, the session folder being local
+        // data and the summary published
+        let setup = header()
+            .find_map(|line| line.strip_prefix("In setup: "))
             .filter(|setup| setup.len() <= 120 && setup.chars().all(|c| c.is_ascii_alphanumeric() || " ',()_.-".contains(c)))
             .map(|setup| format!("; the render thread's setup: {setup}"))
             .unwrap_or_default();
+        // the renderer drawing at the stall, not the start's: a reset may
+        // have moved it to or from the CPU (#3740)
+        let software = header().any(|line| line == super::watchdog::STALL_SOFTWARE);
         rows.push((
             "GPU not responding",
-            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}"),
+            if software {
+                format!("noticed after {seconds} s, the window still answering{setup}; no GPU hung: the CPU was drawing the frames (software renderer)")
+            } else {
+                format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}")
+            },
         ));
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
@@ -1254,12 +1271,22 @@ fn gpu_in(log: &str) -> Option<&str> {
         .copied()
 }
 
-/// The warning about the cards, when there is one (adapter_choice.rs).
+/// The warning about the cards, when there is one (adapter_choice.rs). A
+/// software renderer drawing comes after the other warnings and says more
+/// (#3740): it is taken first. Only the warnings of the first device opened,
+/// the one the GPU row names: they all come before its line, and a recovery
+/// that opens another later writes its own.
 fn gpu_notice_in(log: &str) -> Option<&str> {
-    log.lines()
-        .filter(|line| line.contains(" WARN "))
-        .find_map(|line| line.split_once("] GPU: "))
-        .map(|(_, notice)| notice)
+    let notices = || {
+        log.lines()
+            .take_while(|line| line.contains(" WARN ") || !line.contains("] GPU: "))
+            .filter(|line| line.contains(" WARN "))
+            .filter_map(|line| line.split_once("] GPU: "))
+            .map(|(_, notice)| notice)
+    };
+    notices()
+        .find(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG))
+        .or_else(|| notices().next())
 }
 
 fn device_lost_in(tail: &str) -> bool {
@@ -1587,6 +1614,60 @@ mod tests {
             Some("Intel(R) Iris(R) Xe Graphics (Vulkan, driver Intel Corporation 101.7092)")
         );
         assert_eq!(gpu_notice_in(&log), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+        // a recovery that later opened the software renderer: its warning
+        // belongs to another device than the GPU row's
+        let later = format!(
+            "{log}[t WARN  aurora_render::main_thread] GPU: {}\n",
+            aurora_render::adapter_choice::Software::NoGpu { asked: None }.log_line()
+        );
+        assert_eq!(gpu_notice_in(&later), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+    }
+
+    #[test]
+    fn a_software_renderer_drawing_is_the_notice_and_names_the_stall() {
+        // #3740: the HD 5500 failed to open, llvmpipe drew
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join("session.log"),
+            format!(
+                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, true)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
+            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened the GPU driver lacks descriptor indexing (texture binding arrays) |",
+            "| GPU not responding | noticed after 9 s, the window still answering; no GPU hung: the CPU was drawing the frames (software renderer) |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        // a reset gave the viewer a graphics card back before the stall: the
+        // stall's own line says who drew, not the start's notice
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, false)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stall_after_a_reset_to_the_software_renderer_says_the_cpu_drew() {
+        // the start had a graphics card (no notice); a reset fell back to
+        // the software renderer, and the stall came after; the setup line
+        // and the stacks around the renderer's line change nothing
+        let (dir, record) = session();
+        let header = super::super::watchdog::stall_header(9, Some("2 s of it, all over"), true);
+        std::fs::write(dir.join("gpu-stall.txt"), format!("{header}\nThread: render\n  0x0\n")).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s, the window still answering; the render thread's setup: 2 s of it, all over; no GPU hung: the CPU was drawing the frames (software renderer) |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2032,7 +2113,7 @@ mod tests {
     fn a_stall_names_the_render_threads_setup_in_it_in_plain_words_only() {
         let (dir, record) = session();
         let stall = |setup: Option<&str>| {
-            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup)).unwrap();
+            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup, false)).unwrap();
             build_at(&record, &dir, None).body
         };
         let body = stall(Some("7 s of it, DLSS's start still running"));

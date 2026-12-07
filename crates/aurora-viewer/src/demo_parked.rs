@@ -33,16 +33,21 @@
 //! shaded floor as the view moves, and uncover it. `,round` makes the
 //! wheels cylinders, which rest on the slab along a line as a tyre does:
 //! the floor beside it is under the wheel's curve, a few centimetres from
-//! it.
+//! it. `,lamps` gives the body a vehicle's own lights and two street lamps
+//! beside it: one at each of its four corners and at the middle of each
+//! side, low, and one 3 m up on either side. Several reach each point of
+//! the slab and the body hides some of them from it: the traced lamps'
+//! shadows on a still floor (`solid,frame,lamps,clearance=0.5`,
+//! aurora-render rt_lights.wgsl).
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (open land: "80,100").
 
 use super::{HANDLE, MAT_PBR_METAL, height, prim, shape, te};
 use aurora_net::NetEvent;
-use aurora_prim::ExtraParams;
 use aurora_prim::params::{
     LL_PCODE_PATH_CIRCLE, LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, LL_PCODE_PROFILE_SQUARE,
 };
+use aurora_prim::{ExtraParams, LightParams};
 use glam::{Quat, Vec3};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -82,8 +87,9 @@ pub const POLISHED: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_
 
 /// What AURORA_DEMO_PARKED asks for: the body, the polished slab's
 /// roughness when it is, whether a chassis hangs under the body, whether
-/// its wheels are round, the body's clearance over the slab (m), and the
-/// width of the gap between `slit`'s sheets (m).
+/// its wheels are round, the body's clearance over the slab (m), the
+/// width of the gap between `slit`'s sheets (m), and whether lamps stand
+/// about the body.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Asked {
     variant: Variant,
@@ -92,6 +98,7 @@ struct Asked {
     round: bool,
     clearance: f32,
     gap: f32,
+    lamps: bool,
 }
 
 fn asked(value: &str) -> Option<Asked> {
@@ -127,6 +134,7 @@ fn asked(value: &str) -> Option<Asked> {
         round: rest.contains(&"round"),
         clearance,
         gap,
+        lamps: rest.contains(&"lamps"),
     })
 }
 
@@ -156,6 +164,7 @@ pub fn events() -> Vec<NetEvent> {
         round,
         clearance: floor,
         gap,
+        lamps,
     }) = variant()
     else {
         return Vec::new();
@@ -302,6 +311,48 @@ pub fn events() -> Vec<NetEvent> {
     } else {
         Vec::new()
     };
+    // a vehicle's own lights and two street lamps beside it: at the body's
+    // four corners, at the middle of each side, and 3 m up on either side
+    let lights: Vec<_> = if lamps {
+        let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
+        let (x, y, low) = (BODY.x * 0.5 + 0.1, BODY.y * 0.5 + 0.1, floor + 0.4);
+        [
+            (Vec3::new(-x, -y, low), 5.0),
+            (Vec3::new(x, -y, low), 5.0),
+            (Vec3::new(-x, y, low), 5.0),
+            (Vec3::new(x, y, low), 5.0),
+            (Vec3::new(-x - 0.4, 0.0, floor + 1.0), 5.0),
+            (Vec3::new(x + 0.4, 0.0, floor + 1.0), 5.0),
+            (Vec3::new(-3.0, -1.5, 3.0), 8.0),
+            (Vec3::new(3.0, 1.5, 3.0), 8.0),
+        ]
+        .into_iter()
+        .zip(first + rounded.len() as u32..)
+        .map(|((local, radius), id)| {
+            let extra = ExtraParams {
+                light: Some(LightParams {
+                    color: [1.0, 0.9, 0.75, 1.0],
+                    radius,
+                    cutoff: 0.0,
+                    falloff: 0.75,
+                }),
+                ..Default::default()
+            };
+            prim(
+                id,
+                place(local),
+                Quat::IDENTITY,
+                Vec3::splat(0.06),
+                sphere,
+                te([1.0, 0.9, 0.75, 1.0], 0, true, 0.3),
+                extra,
+                "",
+            )
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
     let objects = boxes
         .into_iter()
         .zip(FIRST_ID..)
@@ -323,6 +374,7 @@ pub fn events() -> Vec<NetEvent> {
             prim(id, place(local), rot, scale, square, entry, extra, "")
         })
         .chain(rounded)
+        .chain(lights)
         .collect();
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
@@ -340,6 +392,7 @@ mod tests {
             round: false,
             clearance: CLEARANCE,
             gap: GAP,
+            lamps: false,
         };
         let solid = plain(Variant::Solid);
         assert_eq!(asked("1"), Some(plain(Variant::Shell)));
@@ -371,6 +424,8 @@ mod tests {
         assert_eq!(asked("solid,frame"), Some(Asked { frame: true, ..solid }));
         assert_eq!(asked("solid, round"), Some(Asked { round: true, ..solid }));
         assert_eq!(asked("solid,rounded"), Some(solid));
+        assert_eq!(asked("solid, lamps"), Some(Asked { lamps: true, ..solid }));
+        assert_eq!(asked("solid,lamp"), Some(solid));
         assert_eq!(
             asked("solid, frame ,polished=0.5, clearance=0.7"),
             Some(Asked {

@@ -47,6 +47,9 @@ pub struct TriangleHit {
     pub e2: Vec3,
 }
 
+/// How far past a triangle's edges a hit still counts (barycentric).
+const EDGE_MARGIN: f32 = 1e-5;
+
 /// Möller–Trumbore. The one triangle test of the picking code: the
 /// hierarchy of the hover search (scene/pick_accel.rs) must find the same
 /// distances as `ray_faces`, to the last bit.
@@ -61,13 +64,16 @@ pub fn ray_triangle(o: Vec3, d: Vec3, p0: Vec3, p1: Vec3, p2: Vec3, two_sided: b
     }
     let inv_det = 1.0 / det;
     let tv = o - p0;
+    // (a ray along the edge two triangles share hits one of them: without
+    // the margin, rounding can let it slip between both, a crack through
+    // a closed surface)
     let u = tv.dot(pv) * inv_det;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-EDGE_MARGIN..=1.0 + EDGE_MARGIN).contains(&u) {
         return None;
     }
     let qv = tv.cross(e1);
     let v = d.dot(qv) * inv_det;
-    if v < 0.0 || u + v > 1.0 {
+    if v < -EDGE_MARGIN || u + v > 1.0 + EDGE_MARGIN {
         return None;
     }
     Some(TriangleHit {
@@ -176,6 +182,23 @@ pub fn media_pixel(st: Vec2, texture: (i32, i32), media: (i32, i32)) -> (i32, i3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_ray_along_the_edge_two_triangles_share_hits_one() {
+        // a square of two triangles; rays a hair to either side of their
+        // shared diagonal, and on it, all hit one of them
+        let (a, b, c, d) = (Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y);
+        for off in [-1e-7f32, 0.0, 1e-7] {
+            for k in 1..10 {
+                let t = k as f32 / 10.0;
+                let o = Vec3::new(t + off, t - off, 1.0);
+                let hits = [ray_triangle(o, -Vec3::Z, a, b, c, true), ray_triangle(o, -Vec3::Z, a, c, d, true)];
+                assert!(hits.iter().any(Option::is_some), "{o}");
+            }
+        }
+        // and not far outside
+        assert!(ray_triangle(Vec3::new(1.1, 0.5, 1.0), -Vec3::Z, a, b, c, true).is_none());
+    }
+
     use super::*;
 
     #[test]
