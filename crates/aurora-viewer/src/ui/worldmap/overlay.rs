@@ -73,6 +73,9 @@ const ROW_THUMB: Vec2 = Vec2::new(44.0, 32.0);
 const PILL_H: f32 = 24.0;
 /// Space between two tabs of the drawer.
 const TAB_GAP: f32 = 5.0;
+/// The drawer's smallest height: its frame and its row of tabs, with the
+/// space under them (egui's item spacing comes on top).
+const DRAWER_MIN_H: f32 = PILL_H + 6.0 + 2.0 * PAD as f32 + 2.0;
 const BUTTON_H: f32 = 26.0;
 const NAV_BUTTON: f32 = 28.0;
 /// Widest row of layer pills.
@@ -548,6 +551,9 @@ struct PillFace<'a> {
     badges: Vec<&'static str>,
     on: bool,
     enabled: bool,
+    /// The name screen readers hear, when the label is shortened (a tab
+    /// showing only its count): `label` otherwise.
+    name: Option<&'a str>,
 }
 
 impl PillFace<'_> {
@@ -610,7 +616,7 @@ impl PillFace<'_> {
         if hot {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, self.enabled, self.on, self.label));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, self.enabled, self.on, self.name.unwrap_or(self.label)));
         resp
     }
 }
@@ -618,35 +624,34 @@ impl PillFace<'_> {
 /// The drawer's height between `top` and `bottom` (the place card's top):
 /// all of that room, and never less than its tabs. It used to keep 140 px
 /// at least and covered the card's top in a small map or with a large font.
-fn drawer_height(top: f32, bottom: f32) -> f32 {
-    let tabs = PILL_H + 6.0 + 2.0 * f32::from(PAD) + 2.0;
-    (bottom - top).max(tabs)
+/// `spacing` is egui's item spacing, which follows the row of tabs.
+fn drawer_height(top: f32, bottom: f32, spacing: f32) -> f32 {
+    (bottom - top).max(DRAWER_MIN_H + spacing)
 }
 
 #[cfg(test)]
 #[test]
 fn the_drawer_stops_above_the_place_card() {
-    let tabs = PILL_H + 6.0 + 2.0 * f32::from(PAD) + 2.0;
     // room enough: all of it
-    assert_eq!(drawer_height(100.0, 400.0), 300.0);
+    assert_eq!(drawer_height(100.0, 400.0, 4.0), 300.0);
     // a small map: down to the card, even under the old 140 px
-    assert_eq!(drawer_height(178.0, 250.0), 72.0);
-    assert!(drawer_height(178.0, 250.0) < 140.0);
+    assert_eq!(drawer_height(178.0, 250.0, 4.0), 72.0);
+    assert!(drawer_height(178.0, 250.0, 4.0) < 140.0);
     // never less than the tabs
-    assert_eq!(drawer_height(178.0, 180.0), tabs);
+    assert_eq!(drawer_height(178.0, 180.0, 4.0), DRAWER_MIN_H + 4.0);
 }
 
 /// Which drawer tabs keep their full label in `room`: the others show their
 /// icon and count. The tabs that are not open give theirs up first, from the
 /// last; the open one last of all (#5825: a wide font pushed Friends past the
 /// panel).
-fn fit_tabs(full: &[f32], short: &[f32], active: usize, room: f32, gap: f32) -> Vec<bool> {
-    let mut keep = vec![true; full.len()];
-    let width = |keep: &[bool]| -> f32 {
+fn fit_tabs<const N: usize>(full: &[f32; N], short: &[f32; N], active: usize, room: f32, gap: f32) -> [bool; N] {
+    let mut keep = [true; N];
+    let width = |keep: &[bool; N]| -> f32 {
         let pills: f32 = keep.iter().enumerate().map(|(i, k)| if *k { full[i] } else { short[i] }).sum();
-        pills + gap * full.len().saturating_sub(1) as f32
+        pills + gap * N.saturating_sub(1) as f32
     };
-    let order = (0..full.len()).rev().filter(|i| *i != active).chain(std::iter::once(active));
+    let order = (0..N).rev().filter(|i| *i != active).chain(std::iter::once(active));
     for i in order {
         if width(&keep) <= room {
             break;
@@ -1103,7 +1108,7 @@ impl WorldMapUi {
         fade: f32,
         actions: &mut Vec<WorldMapAction>,
     ) {
-        let height = drawer_height(top, bottom);
+        let height = drawer_height(top, bottom, ui.spacing().item_spacing.y);
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1134,14 +1139,11 @@ impl WorldMapUi {
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PILL_H), Sense::hover());
         // the full face ("Landmarks 568") and the short one (icon and count):
         // the font and the map's width decide which fit (#5825)
-        let texts: Vec<(String, String)> = faces
-            .iter()
-            .map(|(_, _, _, label, n)| match n {
-                Some(n) => (format!("{label} {n}"), n.clone()),
-                None => ((*label).to_owned(), String::new()),
-            })
-            .collect();
-        fn face<'a>(f: &(Drawer, &'a str, Color32, &str, Option<String>), text: &'a str, tab: Drawer) -> PillFace<'a> {
+        let texts: [(String, String); 3] = faces.each_ref().map(|(_, _, _, label, n)| match n {
+            Some(n) => (format!("{label} {n}"), n.clone()),
+            None => ((*label).to_owned(), String::new()),
+        });
+        fn face<'a>(f: &(Drawer, &'a str, Color32, &'a str, Option<String>), text: &'a str, tab: Drawer) -> PillFace<'a> {
             PillFace {
                 icon: f.1,
                 tint: f.2,
@@ -1149,21 +1151,22 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: tab == f.0,
                 enabled: true,
+                // a shortened tab is still named in full
+                name: Some(f.3),
             }
         }
-        let full: Vec<f32> = (0..faces.len()).map(|i| face(&faces[i], &texts[i].0, tab).width(ui)).collect();
-        let short: Vec<f32> = (0..faces.len()).map(|i| face(&faces[i], &texts[i].1, tab).width(ui)).collect();
+        let full: [f32; 3] = std::array::from_fn(|i| face(&faces[i], &texts[i].0, tab).width(ui));
+        let short: [f32; 3] = std::array::from_fn(|i| face(&faces[i], &texts[i].1, tab).width(ui));
         let active = faces.iter().position(|f| f.0 == tab).unwrap_or(0);
         let keep = fit_tabs(&full, &short, active, row.width(), TAB_GAP);
         let mut x = row.left();
-        for (i, (t, _, _, label, _)) in faces.iter().enumerate() {
+        for (i, (t, ..)) in faces.iter().enumerate() {
             let (text, w) = if keep[i] { (&texts[i].0, full[i]) } else { (&texts[i].1, short[i]) };
             let r = Rect::from_min_size(pos2(x, row.top()), Vec2::new(w, PILL_H));
             let id = ui.scope_id().with(("drawer-tab", *t as u8));
             let mut resp = face(&faces[i], text, tab).show(ui, p, r, id);
             if !keep[i] {
                 resp = resp.on_hover_text(texts[i].0.as_str());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, tab == *t, *label));
             }
             if resp.clicked() {
                 new_tab = Some(*t);
@@ -1544,6 +1547,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: opts.world_people,
                 enabled: detail,
+                name: None,
             },
             PillFace {
                 icon: "tag-filled",
@@ -1552,6 +1556,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: opts.world_land_for_sale,
                 enabled: detail,
+                name: None,
             },
             PillFace {
                 icon: "calendar-event-filled",
@@ -1560,6 +1565,7 @@ impl WorldMapUi {
                 badges: if opts.world_events { ratings } else { Vec::new() },
                 on: opts.world_events,
                 enabled: detail,
+                name: None,
             },
             PillFace {
                 icon: "map-pin-filled",
@@ -1568,6 +1574,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: opts.world_landmarks,
                 enabled: true,
+                name: None,
             },
             PillFace {
                 icon: "info-circle-filled",
@@ -1576,6 +1583,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: opts.world_infohubs,
                 enabled: detail,
+                name: None,
             },
             PillFace {
                 icon: "building-broadcast-tower-filled",
@@ -1584,6 +1592,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: opts.world_telehubs,
                 enabled: detail,
+                name: None,
             },
             PillFace {
                 icon: "adjustments-horizontal-filled",
@@ -1592,6 +1601,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: false,
                 enabled: true,
+                name: None,
             },
         ];
         let tips = [
