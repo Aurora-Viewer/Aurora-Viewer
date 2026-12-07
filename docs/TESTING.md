@@ -194,7 +194,6 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
-| `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
@@ -1594,7 +1593,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1670,17 +1669,6 @@ when unfocused") is ignored during a screenshot.
   the camera; the system head, red skull/Jaw attachments and linked skull child
   are absent from the direct view. With the preference off, the whole own body
   and its 3D attachments disappear. Other avatars and HUDs remain visible.
-  `ml-floor` enters first person at 600, looks down at the floor at the
-  avatar's feet from 620 to 659 and stays there, the body not drawn (the
-  preference's default); the avatar walks on from 1500 to 1560. It is the
-  view of what the traced indirect light makes of a body the view does not
-  draw: with `AURORA_RT_GI=1`, `AURORA_DEMO_POS=80,100` and
-  `AURORA_DEMO_SUN=150,75` (and `AURORA_RT_GI_DIAG=light` for that light
-  alone), capture at 700, 1499, 1530 and 1700. The floor under the body is
-  darker than the open ground and about as dark as the shadow beside it
-  (in the light's view a mean level of 41, against 59 and 50; before
-  rt_gi.wgsl `other_side` it was the palest of the three, 84), darkest
-  under the feet, and nothing paler stays where the avatar stood.
   `sit-ml-body-on|sit-ml-body-off` and
   `sit-ml-reclined-body-on|sit-ml-reclined-body-off` exercise the same rules while
   seated (the same frame numbers as the seated camera scenarios). Returning to
@@ -5544,7 +5532,8 @@ both open states and the selection count. Capture at frame 620.
   Before the choice went by avatar (rt_shadows.rs `choose_rebuilds`), the
   hat took the frame's budget and the same run said 239 of them, 5.33 m.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
-  skeleton (`… left waiting at most, … m behind at most`).
+  skeleton (`… left waiting at most, for … frames at most, … m behind at
+  most; a frame may pose … vertices`).
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -6048,13 +6037,13 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
-| `AURORA_DEMO_LAMP_WALK=1` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand |
+| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease` or `crease-low` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -6729,7 +6718,21 @@ both open states and the selection count. Capture at frame 620.
   avatar's shadow on the wall, three shadows that follow it with nothing
   left behind them, and the posts' shadows cross on the wall and the
   ground, each as dark as the lamp it hides gives light, with no grain
-  that crawls (rt_lights.wgsl `LAMP_MOVING_KEPT`).
+  that crawls (rt_lights.wgsl `LAMP_MOVING_KEPT`). `wide`: in place of the
+  three lamps, one of 0.5 m, 1.2 m to the walk's right and 1.3 m up, which
+  throws the avatar's shadow on the wall large and soft. With
+  `AURORA_CAPTURE_FRAMES=860,862,900`: the shadow is as soft while the
+  avatar walks (860, 862) as once it has stopped (900), with no hard or
+  ragged outline in front of it and no pale band behind (rt_lights.wgsl
+  `lamp_frames`). `crease` and `crease-low`: on the wall, 1 m along and
+  1.5 m up, two balls of 6 cm one over the other, 2 mm apart, one small
+  lamp level with the crease between them, 0.6 m away, and the view held
+  20 cm from the crease, from above (`crease`) or from below
+  (`crease-low`). With `AURORA_CAPTURE_FRAMES=900`: the upper ball's
+  shadow lies on the lower one with no ragged dark spot where the two
+  nearly touch, from either side (rt_view.wgsl `LIFT_LEAST`: a ray starts
+  a fraction of a millimetre off its surface seen that close, not a
+  centimetre off it, inside the other side of the crease).
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
   11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
   it), a pale matte plate level whatever the terrain, on it a slab of
@@ -14842,10 +14845,15 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
+| `AURORA_RT_POSED_UPDATE=0` | The avatars' traced levels built from scratch at each new pose, as before, instead of updated in place, to measure both; the picture is the same |
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
+| `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
+| `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
+| `AURORA_RT_POSE_EVERY=<frames>` | The avatars' traced levels built again one frame in that many only, the nearest avatar's included: on the avatar in view, what a group does to a card with no time to pose it whole |
+| `AURORA_RT_LIFT=skin\|late` | Where a traced ray starts, held for this launch: at the skin whatever waits, or as far off everywhere as where an avatar's level is late |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
@@ -14921,6 +14929,62 @@ What the inventory must show with these scenarios:
   Look at the speckle and the smear of the traced shadows and the
   indirect light in a dim interior with many lights while the camera
   turns.
+- **`AURORA_RT_POSE_BUDGET=<millions of vertices>`** (`rt_shadows.rs`
+  `pose_budget`): the avatars the ray tracer poses and builds again in a
+  frame fit in a budget of vertices, 4.2 million at the least and up to
+  16.8 million where the card is measured to pose and build them in
+  15 % of a frame (`next_budget`, every 240 frames; a card without
+  timestamps keeps the least). The variable holds the budget at a count:
+  `4` is the fixed count of before, `16.8` or more the most.
+  `AURORA_RT_POSE_SHARE=<percent>` changes that share instead (`20`: a
+  fifth), to compare frame rates in a crowd, the frame rate cap off
+  (`AURORA_FPS_LIMIT=0`). The budget stays at the least while the
+  video memory is short (`budget_memory`): from a reading that leaves
+  nothing free past the margin of a growth ahead of need until one that
+  leaves 384 MB, and the log says so once each way (`rt shadows: … MB of
+  video memory free past the margin, a frame poses the least`);
+  `AURORA_VRAM_BUDGET_MB` shows it on a large card. In a group of detailed
+  avatars that all animate, look at the others' skin (between the thighs,
+  a raised arm, a face and chest going dark): with `4`, hard dark patches
+  that change at every frame; without it, none once the budget has grown
+  (a few seconds after the group comes into view). With
+  `AURORA_PROFILE=1` the `rt shadows:` line gives the skeletons left
+  waiting, the longest wait in frames and the budget (`a frame may pose …
+  vertices`).
+- **`AURORA_RT_POSE_EVERY=<frames>`** and **`AURORA_RT_LIFT=skin|late`**
+  (`rt_shadows.rs` `pose_every`, `ray_late`; rt_view.wgsl `ray_origin`): a
+  traced ray starts a fraction of a millimetre off the skin, which takes
+  each avatar's traced level to be in the pose drawn. A level that waits
+  its turn within the pose budget is not, and shadows its own skin. From
+  where the nearest such avatar stands, a ray so starts a centimetre off,
+  as it did before, and comes back to the skin over two seconds once none
+  waits; what is nearer the eye keeps its start. The nearest avatar and
+  our own never wait, so `AURORA_RT_POSE_EVERY=60` builds every level one
+  frame in 60 only (1 to 600), to see it on the avatar in view. With
+  `AURORA_DEMO_CLASSIC=1 AURORA_DEMO_EMOTE=open_mouth,3,self
+  AURORA_DEMO_SHAPE=mouth AURORA_DEMO_TOD=2 AURORA_DEMO_SUN=70,35
+  AURORA_RT_SHADOWS=1 AURORA_FPS_LIMIT=60 AURORA_CAPTURE_FRAMES=736`: the
+  face shows no thin dark line along the nose nor beside the mouth. With
+  `AURORA_RT_LIFT=skin` besides, the start is held at the skin and the
+  lines show; `late` holds it a centimetre off everywhere, the levels late
+  or not (the shadow under the chin begins a little under its contact).
+  Compare captures of one batch only: the avatar's eyes and head follow
+  the pointer. With `AURORA_PROFILE=1` the `rt shadows:` line says where
+  the rule stands (`a ray's start … % out from … m`).
+- **`AURORA_RT_POSED_UPDATE=0`** (`rt_shadows.rs` `posed_update`,
+  `rt_levels.rs` `blas_update`): a skeleton's traced level is made to be
+  updated in place, so each new pose moves the boxes of its tree instead
+  of building the tree again, which is what the pose budget above was
+  spent on. `0` builds from scratch as before. Compare, in the crowd of
+  `AURORA_RT_POSE_BUDGET` with `AURORA_PROFILE=1` and the frame rate cap
+  off, the frame rate and, in the `rt shadows:` line, the `pose`, `build`
+  and `trace` times and the skeletons left waiting; the shadows on the
+  avatars must look the same both ways. No error may show in the log:
+  wgpu refuses a frame (`UpdatedBlasRebuilt`) when an update was encoded
+  and another build of the same level was submitted before it, which the
+  renderer never does (a frame's builds are encoded and submitted in
+  order). A level built from other geometry than its last build is built
+  in full, and a level here is made again when its faces change.
 - **Ray Reconstruction debugging** (`dlss` feature, docs/DLSS.md):
   `AURORA_DLSS_RR_SHOW=diffuse`, `specular`, `normals`, `roughness` or
   `albedo` draws that guide over the image (the specular one times
@@ -15740,19 +15804,7 @@ What the inventory must show with these scenarios:
   and one 3 m up on either side. Several reach each point of the slab and
   the body hides some of them from it: the floor's light must be still
   (`solid,frame,lamps,clearance=0.5`, `AURORA_RT_LIGHTS=1`; with
-  `AURORA_RT_NOISE=1` the lamps' settled dots stay under 0.1 %). `,sheet`
-  leaves the slab without its underside, as a floor
-  modelled to be seen from above: from under the ground
-  (`AURORA_CAMERA_LIMITS=0`) the view passes through it. With
-  `AURORA_DEMO_PARKED=balls,sheet,clearance=0.05`,
-  `AURORA_DEMO_POS=80,100`, `AURORA_DEMO_SUN=150,75`, `AURORA_RT_GI=1` and
-  `AURORA_DEMO_CAMERA=swing,690,470,40,0,-9` (the camera goes under the
-  slab from frame 3001), capture at frames 3045, 3400 and 3700: the box's
-  underside, 5 cm from a floor the screen does not show, stays as dark at
-  the last as at the first (a mean level of 11 to 12). Before the fix it
-  lit up by itself, from 19 to 185 over those frames: its rays took, for the
-  floor they hit, the colour the screen showed there, the underside's
-  own (rt_gi.wgsl `seen_before`). With
+  `AURORA_RT_NOISE=1` the lamps' settled dots stay under 0.1 %). With
   `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`,
   `AURORA_DEMO_SUN=207,25` and `AURORA_DEMO_CAMERA=close,800,425,50` (the
   camera low, looking under the body), capture at frame 4000: the slab

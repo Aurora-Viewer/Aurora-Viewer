@@ -1579,7 +1579,7 @@ fn contents_previews_open_textures_copyable_sounds_and_animations_of_modifiable_
 }
 
 #[test]
-fn task_asset_group_rules_keep_script_membership_and_notecard_manipulation_distinct() {
+fn task_script_and_notecard_group_rules_both_ask_object_manipulation() {
     let (agent, other) = (id(9961), id(9962));
     let mut script = aurora_net::build::TaskItem {
         owner_id: other,
@@ -1595,19 +1595,107 @@ fn task_asset_group_rules_keep_script_membership_and_notecard_manipulation_disti
         group_mask: COPY,
         ..Default::default()
     };
-    assert_eq!(task_script_mask(&script, agent, false), TRANSFER);
-    assert_eq!(task_script_mask(&script, agent, true), TRANSFER | COPY);
+    assert_eq!(task_script_mask(&script, agent, false, false), TRANSFER);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER);
+    script.group_id = id(9963);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER | COPY);
     assert_eq!(task_notecard_mask(&note, agent, false, false), TRANSFER);
     assert_eq!(task_notecard_mask(&note, agent, true, false), TRANSFER | COPY);
     script.group_owned = true;
     note.group_owned = true;
-    assert_eq!(task_script_mask(&script, agent, true), FULL);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER | COPY);
+    assert_eq!(task_script_mask(&script, agent, true, true), FULL);
     assert_eq!(task_notecard_mask(&note, agent, true, false), TRANSFER | COPY);
     assert_eq!(task_notecard_mask(&note, agent, true, true), FULL);
+    script.group_owned = false;
+    note.group_owned = false;
     script.owner_id = agent;
     note.owner = agent;
-    assert_eq!(task_script_mask(&script, agent, false), FULL);
+    assert_eq!(task_script_mask(&script, agent, false, false), FULL);
     assert_eq!(task_notecard_mask(&note, agent, false, false), FULL);
+}
+
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE), the rule of
+/// LLLiveLSLEditor::loadAsset and LLTaskInvFVBridge::isItemRenameable, for
+/// every kind of owner and mask.
+#[test]
+fn task_script_rights_follow_allow_operation() {
+    let (agent, other, group, library) = (id(9971), id(9972), id(9973), id(9974));
+    let item = |owner_id: Uuid, group_owned: bool, owner_mask: u32, group_mask: u32, everyone_mask: u32| aurora_net::build::TaskItem {
+        owner_id: if group_owned { group } else { owner_id },
+        group_id: group,
+        group_owned,
+        owner_mask,
+        group_mask,
+        everyone_mask,
+        ..Default::default()
+    };
+    // (case, item, member, manipulate, rights)
+    let cases = [
+        ("own, full", item(agent, false, FULL, 0, 0), false, false, FULL),
+        (
+            "own, no copy",
+            item(agent, false, MODIFY | TRANSFER, 0, 0),
+            false,
+            false,
+            MODIFY | TRANSFER,
+        ),
+        (
+            "own, no modify",
+            item(agent, false, COPY | TRANSFER, 0, 0),
+            false,
+            false,
+            COPY | TRANSFER,
+        ),
+        (
+            "own, no transfer",
+            item(agent, false, COPY | MODIFY, 0, 0),
+            false,
+            false,
+            COPY | MODIFY,
+        ),
+        ("group owned, power", item(other, true, FULL, COPY, 0), true, true, FULL),
+        (
+            "group owned, member without power",
+            item(other, true, FULL, COPY, TRANSFER),
+            true,
+            false,
+            COPY | TRANSFER,
+        ),
+        (
+            "group owned, not member",
+            item(other, true, FULL, COPY, TRANSFER),
+            false,
+            false,
+            TRANSFER,
+        ),
+        ("someone else's", item(other, false, FULL, COPY, TRANSFER), false, false, TRANSFER),
+        (
+            "someone else's, group member",
+            item(other, false, FULL, MODIFY, 0),
+            true,
+            false,
+            MODIFY,
+        ),
+        (
+            "someone else's, power is not ownership",
+            item(other, false, FULL, 0, COPY),
+            true,
+            true,
+            COPY,
+        ),
+        (
+            "Library",
+            item(library, false, FULL, 0, COPY | TRANSFER),
+            false,
+            false,
+            COPY | TRANSFER,
+        ),
+        ("nobody's", item(Uuid::nil(), false, FULL, FULL, FULL), true, true, 0),
+    ];
+    for (case, item, member, manipulate, rights) in cases {
+        assert_eq!(task_script_mask(&item, agent, member, manipulate), rights, "{case}");
+    }
 }
 
 #[test]
