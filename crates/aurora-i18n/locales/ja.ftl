@@ -14439,6 +14439,10 @@ poser-flip = 反転
 poser-symmetry-lr = 左→右
 poser-symmetry-rl = 右→左
 poser-world-lock = ワールド内でロック／ロック解除
+poser-joint-pose = この関節をポーズする
+poser-joint-pose-tip = オフにすると、現在のアニメーションがこの関節を動かします。
+poser-joint-off = アニメーションに追従
+poser-world-lock-animation-tip = 上位の関節がアニメーションに追従している場合、固定した関節も動くことがあります。
 poser-together = ＋{ $count }箇所の関節が一緒に動きます
 poser-together-clear = この関節のみ
 poser-together-clear-tip = この関節だけを選択したままにします
@@ -16357,11 +16361,6 @@ picker-pipette-no-texture = コピー可能なテクスチャがインベント�
 picker-pipette-no-material = コピー可能なマテリアルがインベントリにありません。
 
 local-texture-preview-hint = ローカルテクスチャ — このコンピューターのファイルのプレビュー。
-poser-joint-pose = この関節をポーズする
-poser-joint-pose-tip = オフにすると、現在のアニメーションがこの関節を動かします。
-poser-joint-off = アニメーションに追従
-poser-world-lock-animation-tip = 上位の関節がアニメーションに追従している場合、固定した関節も動くことがあります。
-
 
 # Main menu and toolbar customization
 toolbar-button-icons = アイコンのみ
