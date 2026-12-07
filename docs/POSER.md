@@ -57,8 +57,8 @@ this one; Reset acts on all of them, as in the full window.
   when it would change nothing; its tip names the joint; with Shift it
   resets the whole pose. Save is a small form: the name, BVH, pelvis,
   priority, Save to the library, and Save as… (the file chosen in the
-  system dialog). Load lists the library, with the load mode in a submenu
-  and Open file.
+  system dialog). Load lists the library, with the load mode and the
+  joints to load in submenus, and Open file.
 - **Start / Stop**, alone across the window under the last row.
 - **Options** (the title bar's gear): only the settings the window does not
   show itself: stop posing when the window closes (and the question before
@@ -233,7 +233,13 @@ otherwise, and "Open a file".
 Load accepts Aurora pose documents, native `.anim` files and `.bvh` files,
 up to 4 MiB. Animation imports sample their first frame. The four load modes
 are All, Rotations only, Unedited joints and Selective rotations. Selective
-loads preserve joints already edited in the current pose. Loading finishes
+loads preserve joints already edited in the current pose. "Joints to load",
+in both windows' Load menus, limits a load to a part of the pose: the whole
+pose, the body without the face, the face, the hands (the fingers) or the
+selected joints (the selected one and those selected with it), so a body
+comes from one file and a face from another (Aurora's own, after
+Anamnesis's partial pose loads). It applies with the four modes, not to
+Open a file nor to a double click in the library, which load everything. Loading finishes
 on the subject originally chosen, even if the picker changes during I/O.
 World locks are reanchored to the destination subject.
 
