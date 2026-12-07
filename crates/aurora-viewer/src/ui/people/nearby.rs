@@ -1267,6 +1267,131 @@ mod tests {
         }
     }
 
+    /// The radius of the options menu can be typed: a click on its value
+    /// leaves the menu open and edits the number, where a click on another
+    /// entry still closes it (#5792). `draw` draws the toolbar and returns
+    /// where to click to open the menu.
+    fn radius_is_typed_in(mut draw: impl FnMut(&mut egui::Ui, &mut RadarSettings, &mut bool) -> Pos2) {
+        use crate::ui::widgets::elide_tests::Frames;
+        let theme = crate::theme::Theme::default();
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut settings = RadarSettings {
+            limit_range: true,
+            ..RadarSettings::default()
+        };
+        let mut blocked = false;
+        let opener = std::cell::Cell::new(Pos2::ZERO);
+        let mut run = |frames: &mut Frames, settings: &mut RadarSettings, events: Vec<egui::Event>| {
+            frames.run(events, |ui| opener.set(draw(ui, settings, &mut blocked)))
+        };
+        let click = |pos: Pos2| {
+            [true, false].map(|pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            })
+        };
+        let key = |key: egui::Key, modifiers: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        for _ in 0..3 {
+            run(&mut frames, &mut settings, vec![]);
+        }
+        for events in click(opener.get()) {
+            run(&mut frames, &mut settings, events);
+        }
+        let value = format!("{}", settings.range as i32);
+        let mut texts = vec![];
+        for _ in 0..3 {
+            texts = run(&mut frames, &mut settings, vec![]);
+        }
+        let at = texts
+            .iter()
+            .find(|t| t.shown == value)
+            .map(|t| t.rect.center())
+            .expect("radius shown");
+        for events in click(at) {
+            run(&mut frames, &mut settings, events);
+        }
+        for _ in 0..2 {
+            texts = run(&mut frames, &mut settings, vec![]);
+        }
+        let radius = aurora_i18n::tr!("radar-opt-range");
+        assert!(texts.iter().any(|t| t.shown == radius), "the menu stays open");
+        run(&mut frames, &mut settings, key(egui::Key::A, egui::Modifiers::COMMAND));
+        run(&mut frames, &mut settings, vec![egui::Event::Text("150".into())]);
+        run(&mut frames, &mut settings, key(egui::Key::Enter, egui::Modifiers::NONE));
+        run(&mut frames, &mut settings, vec![]);
+        assert_eq!(settings.range, 150.0, "the typed radius is kept");
+        // another entry still closes the menu
+        texts = run(&mut frames, &mut settings, vec![]);
+        let minimap = aurora_i18n::tr!("radar-opt-minimap");
+        let at = texts
+            .iter()
+            .find(|t| t.shown == minimap)
+            .map(|t| t.rect.center())
+            .expect("menu open");
+        for events in click(at) {
+            run(&mut frames, &mut settings, events);
+        }
+        for _ in 0..2 {
+            texts = run(&mut frames, &mut settings, vec![]);
+        }
+        assert!(!texts.iter().any(|t| t.shown == radius), "an entry closes the menu");
+    }
+
+    /// People › Nearby: the gear of the toolbar (the path of #5792).
+    #[test]
+    fn the_nearby_toolbar_radius_can_be_typed() {
+        let p = crate::theme::Theme::default().palette();
+        let radar = crate::world::radar::Radar::default();
+        let (voice, pics) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        let mut st = PeopleUi::default();
+        radius_is_typed_in(|ui, settings, blocked| {
+            let mut data = RadarData {
+                radar: &radar,
+                settings,
+                voice: &voice,
+                draw_distance: 96.0,
+                second_life: true,
+                now: 0.0,
+                pics: &pics,
+            };
+            let line = ui.scope(|ui| toolbar(ui, &p, &mut data, &mut st, blocked)).response.rect;
+            // the gear is the first button from the right
+            Pos2::new(line.right() - (TOOLBAR_H - 2.0) / 2.0, line.center().y)
+        });
+    }
+
+    /// The radar's own tab: its options button in the toolbar.
+    #[test]
+    fn the_radar_tab_radius_can_be_typed() {
+        let p = crate::theme::Theme::default().palette();
+        radius_is_typed_in(|ui, settings, blocked| {
+            ui.horizontal(|ui| {
+                radar::tool_menu(ui, &p, "adjustments-filled", "", true, |ui| {
+                    radar::options_menu(ui, &p, settings, blocked)
+                });
+            })
+            .response
+            .rect
+            .center()
+        });
+    }
+
     #[test]
     fn every_nearby_action_stays_visible_and_details_opens_the_sheet() {
         let theme = crate::theme::Theme::default();
