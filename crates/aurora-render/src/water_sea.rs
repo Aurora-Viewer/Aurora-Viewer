@@ -912,12 +912,74 @@ impl Default for SeaTune {
     }
 }
 
-/// The spectrum's state: at rest between frames, or working out the next
-/// maps on a worker thread (it hands itself back with them).
+/// The spectrum's state: at rest between frames, working out the next maps
+/// on the worker (`OceanWorker`: it hands itself back with them), or, with
+/// no worker to be had, those maps worked out already.
 #[derive(Debug)]
 enum OceanJob {
     Idle(Box<Ocean>),
-    Busy(std::thread::JoinHandle<(Box<Ocean>, Arc<OceanMaps>)>),
+    Busy,
+    Ready(Box<Ocean>, Arc<OceanMaps>),
+}
+
+/// What the worker works out: the next frame's maps of `ocean`.
+struct OceanTask {
+    ocean: Box<Ocean>,
+    time: f64,
+    heading: Vec2,
+    speed: f32,
+    kind: Spectrum,
+    chop: f32,
+    fetch: f32,
+    lakes: bool,
+    foam_from: f32,
+}
+
+impl OceanTask {
+    fn run(mut self) -> (Box<Ocean>, Arc<OceanMaps>) {
+        self.ocean.foam_from = self.foam_from;
+        let maps = self.ocean.update(
+            self.time,
+            self.heading,
+            self.speed,
+            self.kind,
+            self.chop,
+            self.fetch,
+            1.0,
+            self.lakes,
+        );
+        (self.ocean, maps)
+    }
+}
+
+/// The spectrum's FFTs, on a thread of their own for as long as the
+/// spectrum is drawn (a thread started every frame cost each frame that
+/// start); it ends when this is dropped.
+#[derive(Debug)]
+struct OceanWorker {
+    tasks: std::sync::mpsc::Sender<OceanTask>,
+    done: std::sync::mpsc::Receiver<(Box<Ocean>, Arc<OceanMaps>)>,
+}
+
+impl OceanWorker {
+    fn start() -> Option<Self> {
+        let (tasks, inbox) = std::sync::mpsc::channel::<OceanTask>();
+        let (outbox, done) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("sea spectrum".into()).spawn(move || {
+            for task in inbox {
+                if outbox.send(task.run()).is_err() {
+                    break;
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => Some(Self { tasks, done }),
+            Err(e) => {
+                log::warn!("water sea: no thread for the spectrum ({e}), worked out on the frame");
+                None
+            }
+        }
+    }
 }
 
 /// Follows the wind over time and keeps the trains' phases (CPU only).
@@ -934,8 +996,10 @@ pub struct SeaDriver {
     /// height every few seconds, and baked its refraction again each time).
     swell_speed: f32,
     last: Option<f32>,
-    /// The wind sea as a spectrum, when on (`set_spectrum`), and its maps.
+    /// The wind sea as a spectrum, when on (`set_spectrum`), its worker,
+    /// and its maps.
     ocean: Option<(OceanJob, Spectrum)>,
+    worker: Option<OceanWorker>,
     maps: Arc<OceanMaps>,
     tune: SeaTune,
     /// Whether any water around takes the lakes' cascade (`set_lakes`).
@@ -963,6 +1027,7 @@ impl Default for SeaDriver {
             sea,
             last: None,
             ocean: None,
+            worker: None,
             maps: Arc::default(),
             tune: SeaTune {
                 spectrum: None,
@@ -1004,6 +1069,8 @@ impl SeaDriver {
             (Some(kind), None) => self.ocean = Some((OceanJob::Idle(Box::default()), kind)),
             (None, _) => {
                 self.ocean = None;
+                // (its thread ends with it)
+                self.worker = None;
                 self.maps = Arc::default();
             }
         }
@@ -1139,16 +1206,21 @@ impl SeaDriver {
             // the waves stall and jump back and forth by frames whenever
             // it fell behind.)
             let job = match job {
-                OceanJob::Busy(work) => match work.join() {
-                    Ok((ocean, maps)) => {
+                OceanJob::Busy => match self.worker.as_ref().map(|w| w.done.recv()) {
+                    Some(Ok((ocean, maps))) => {
                         self.maps = maps;
                         OceanJob::Idle(ocean)
                     }
-                    Err(_) => {
+                    _ => {
                         log::warn!("water sea: the spectrum's worker failed");
+                        self.worker = None;
                         OceanJob::Idle(Box::default())
                     }
                 },
+                OceanJob::Ready(ocean, maps) => {
+                    self.maps = maps;
+                    OceanJob::Idle(ocean)
+                }
                 idle => idle,
             };
             let next = f64::from(time) + f64::from(dt.clamp(0.0, 0.1));
@@ -1157,12 +1229,37 @@ impl SeaDriver {
             // as drawn, and the maps themselves are unscaled
             let foam_from = (self.foam_aim[0] / sea.look[1].max(0.05)).max(0.0);
             let job = match job {
-                OceanJob::Idle(mut ocean) => OceanJob::Busy(std::thread::spawn(move || {
-                    ocean.foam_from = foam_from;
-                    let maps = ocean.update(next, heading, speed, kind, chop, fetch, 1.0, lakes);
-                    (ocean, maps)
-                })),
-                busy => busy,
+                OceanJob::Idle(ocean) => {
+                    let task = OceanTask {
+                        ocean,
+                        time: next,
+                        heading,
+                        speed,
+                        kind,
+                        chop,
+                        fetch,
+                        lakes,
+                        foam_from,
+                    };
+                    if self.worker.is_none() {
+                        self.worker = OceanWorker::start();
+                    }
+                    let sent = match &self.worker {
+                        Some(w) => w.tasks.send(task).map_err(|e| e.0),
+                        None => Err(task),
+                    };
+                    match sent {
+                        Ok(()) => OceanJob::Busy,
+                        // (its thread gone, or none to be had: worked out
+                        // here, and a new thread tried next time)
+                        Err(task) => {
+                            self.worker = None;
+                            let (ocean, maps) = task.run();
+                            OceanJob::Ready(ocean, maps)
+                        }
+                    }
+                }
+                other => other,
             };
             self.ocean = Some((job, kind));
             // (the maps' own height, scaled as the shaders scale them)

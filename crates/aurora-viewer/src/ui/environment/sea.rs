@@ -497,15 +497,8 @@ fn limits_card(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings) {
             &mut s.extreme,
         )
         .changed()
-            && !s.extreme
         {
-            let top = *sea::SCALE_RANGE.end();
-            s.shape.swell = s.shape.swell.min(top);
-            s.shape.chop = s.shape.chop.min(top);
-            s.shape.foam = s.shape.foam.min(top);
-            s.shape.spray = s.shape.spray.min(top);
-            s.shape.state = s.shape.state.min(1.0);
-            s.max_height = s.max_height.min(sea::NO_LIMIT);
+            s.extreme_switched();
         }
     });
 }

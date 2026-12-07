@@ -3161,9 +3161,11 @@ impl Scene {
         // it with it (water_ride.rs)
         if o.parent_id == 0
             && !o.is_avatar()
-            && let Some((heave, tilt)) = world.water_ride.pose(&o.full_id)
+            && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
         {
-            return Some((p + Vec3::Z * heave, tilt * r, hud));
+            // (turned about its hull's centre, where the sea was read)
+            let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
+            return Some((p, r, hud));
         }
         Some((p + offset, r, hud))
     }

@@ -53,14 +53,19 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             .take(MAX_RIDERS)
             .filter_map(|(_, i)| {
                 let (centre, half) = linkset_hull(world, i)?;
-                Some((i, centre, half))
+                Some((world.objects.get(i)?.full_id, centre, half))
             })
             .collect();
     }
     let now = Instant::now();
     let mut targets = Vec::new();
     let mut hulls = Vec::new();
-    for &(i, centre, half) in &world.water_ride.candidates {
+    for &(id, centre, half) in &world.water_ride.candidates {
+        // (by its id: the index it had at the scan may hold another object
+        // since)
+        let Some(i) = world.objects.index_of_uuid(&id) else {
+            continue;
+        };
         if held.contains(&i) {
             continue;
         }
@@ -101,7 +106,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             bow - stern,
             port - starboard,
         );
-        targets.push((o.full_id, heave, tilt));
+        targets.push((o.full_id, heave, tilt, centre));
         hulls.push((o.full_id, p, r, centre, half));
     }
     let keep: Vec<_> = targets.iter().map(|t| t.0).collect();
@@ -109,8 +114,9 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
     for id in world.water_ride.release(&keep, time) {
         set_riding(world, &id, false);
     }
-    for (id, heave, tilt) in targets {
-        if world.water_ride.follow(id, time, heave, tilt) {
+    for (id, heave, tilt, centre) in targets {
+        // (turning about the hull's centre, where the sea was read)
+        if world.water_ride.follow(id, time, heave, tilt, centre) {
             set_riding(world, &id, true);
         }
     }
@@ -128,8 +134,9 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
         return Vec::new();
     }
     let mut on = Vec::new();
-    for (i, o) in world.objects.iter() {
-        if !o.is_avatar() || o.parent_id != 0 {
+    // (the avatars alone, from their own list: not every object a frame)
+    for (i, o) in world.objects.avatars() {
+        if o.parent_id != 0 {
             continue;
         }
         let Some((p, _, _)) = Scene::object_transform_raw(world, i, now, 0, None) else {
@@ -137,7 +144,7 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
         };
         let feet = p - Vec3::Z * (o.scale.z.abs() * 0.5);
         for &(id, root, r, centre, half) in hulls {
-            let Some((heave, tilt)) = world.water_ride.pose(&id) else {
+            let Some((heave, tilt, _)) = world.water_ride.pose(&id) else {
                 continue;
             };
             // aboard: over it (with a 20 cm margin), its feet from its
@@ -147,8 +154,11 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
                 continue;
             }
             // where the drawn deck takes the feet: lifted, and turned with it
-            // about the root
-            on.push((o.full_id, crate::movement::water_ride::deck_shift(root, heave, tilt, feet)));
+            // about the hull's centre (movement::water_ride::place)
+            on.push((
+                o.full_id,
+                crate::movement::water_ride::deck_shift(root + r * centre, heave, tilt, feet),
+            ));
             break;
         }
     }

@@ -688,6 +688,11 @@ impl Effects {
                 sea: std::mem::take(&mut self.sea),
                 sea_grid: self.sea_grid.take().filter(|_| settings.flags() != 0),
                 bed: std::mem::take(&mut self.bed),
+                // (the shore maps' tags go on counting: one asked before,
+                // still on its way, came back with the tag a new grid's
+                // first request took, and that grid was baked from the old
+                // region's shores)
+                shore_tag: self.shore_tag,
                 ..Default::default()
             };
         }
@@ -747,10 +752,16 @@ impl Effects {
                     .map(|g| g.origin)
                     .filter(|o| (*o + Vec2::splat(SEA_EXTENT * 0.5) - eye.truncate()).abs().max_element() < reach)
                     .unwrap_or(ideal);
-                let due = self
-                    .sea_grid
-                    .as_ref()
-                    .is_none_or(|g| g.origin != sea_origin || !(0.0..2.0).contains(&(time - g.checked_at)));
+                // (a grid on its way for this place, baking or waiting for
+                // its shore map, is looked at again once it is in: looked
+                // at meanwhile, the whole scan ran every frame of the wait)
+                let pending = self.sea_baking.as_ref().is_some_and(|b| b.origin == sea_origin)
+                    || self.sea_waiting.as_ref().is_some_and(|w| w.origin == sea_origin);
+                let due = !pending
+                    && self
+                        .sea_grid
+                        .as_ref()
+                        .is_none_or(|g| g.origin != sea_origin || !(0.0..2.0).contains(&(time - g.checked_at)));
                 if due {
                     // what the grid is made of: the shelter's prims, the lee's
                     // direction (by 15°) and a coarse look at the ground. The
@@ -890,8 +901,6 @@ impl Effects {
                         .sea_grid
                         .as_ref()
                         .is_some_and(|g| g.origin == sea_origin && g.signature == signature);
-                    let pending = self.sea_baking.as_ref().is_some_and(|b| b.origin == sea_origin)
-                        || self.sea_waiting.as_ref().is_some_and(|w| w.origin == sea_origin);
                     // (one grid at a time: the one on its way, or fading in,
                     // first; what changed meanwhile comes all at once in
                     // the next)
@@ -900,7 +909,7 @@ impl Effects {
                         if let Some(g) = &mut self.sea_grid {
                             g.checked_at = time;
                         }
-                    } else if !pending {
+                    } else {
                         if self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin) {
                             let names = ["what stands in the water", "the lee", "the swell", "the ground"];
                             let changed: Vec<&str> = (0..4).filter(|&i| parts[i] != self.sea_parts[i]).map(|i| names[i]).collect();
@@ -1348,7 +1357,9 @@ impl Scene {
         }
         // and the sea where the camera is, the same moment: how deep, where
         // the swell comes from and how much of it reaches here, the shelter
-        if effects.sea_logged_at == time && settings.enabled && settings.waves {
+        // (at debug level, RUST_LOG: a grid test's details, not every
+        // user's log, and some twenty readings of the sea to write them)
+        if effects.sea_logged_at == time && settings.enabled && settings.waves && log::log_enabled!(log::Level::Debug) {
             let s = &self.lists.water_sea;
             let here = eye.truncate();
             if let Some([g, w]) = effects.ground.sample(here) {
@@ -1357,7 +1368,7 @@ impl Scene {
                 let local = s.local(&at, shadow, chop);
                 // (compass degrees clockwise from north, the way it comes from)
                 let from = (-s.trains[0][0]).atan2(-s.trains[0][1]).to_degrees().rem_euclid(360.0);
-                log::info!(
+                log::debug!(
                     "water sea here: depth {:.1} m (sea grid {:.1} m), swell from {:.0} deg reaching {:.0} %, shelter {:.2}, swell {:.2} m high, chop share {:.2}",
                     w - g,
                     at.depth,
@@ -1398,7 +1409,7 @@ impl Scene {
                     break;
                 }
             }
-            log::info!("water sea toward the shore:{row}");
+            log::debug!("water sea toward the shore:{row}");
         }
         effects.take_shore_maps(shore_maps);
         let (events, contacts, ground) = effects.update(self, world, eye, focus, time, settings);

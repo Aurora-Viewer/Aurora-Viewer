@@ -1259,15 +1259,11 @@ fn shadow_normal(m: Material) -> vec3<f32> {
 // skeleton's: the entry is cleared when the slot is taken for movers (the
 // viewer's anchors.rs).
 fn avatar_water(rec: DrawRecord) -> mat4x4<f32> {
-    var entry = 0u;
-    if ((rec.flags.x & FLAG_SKINNED) != 0u) {
-        entry = rec.flags.y + AVATAR_WATER;
-    } else if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
-        entry = rec.flags.y - rec.flags.y % PALETTE_STRIDE + AVATAR_WATER;
-    } else {
+    if ((rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == 0u) {
         return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    let m = palettes[entry];
+    // (the skeleton's first entry, as the snow finds it)
+    let m = palettes[avatar_snow_base(rec) + AVATAR_WATER];
     if (m[3][3] != AVATAR_SNOW_MARK) {
         return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     }

@@ -213,19 +213,43 @@ impl SeaSettings {
         }
     }
 
-    /// The built-in preset or saved one the shape now is, if any (its key
-    /// or its name, and whether it is built in).
+    /// The saved preset or built-in one the shape now is, if any (its name
+    /// or its key, and whether it is built in). A saved one first: one
+    /// saved alike a built-in showed as the built-in, without the button
+    /// that forgets it, and stayed for good.
     pub fn current_preset(&self) -> Option<(String, bool)> {
-        PRESETS
+        self.saved
             .iter()
-            .find(|k| preset(k).is_some_and(|p| same(&p, &self.shape)))
-            .map(|k| (k.to_string(), true))
+            .find(|p| same(&p.shape, &self.shape))
+            .map(|p| (p.name.clone(), false))
             .or_else(|| {
-                self.saved
+                PRESETS
                     .iter()
-                    .find(|p| same(&p.shape, &self.shape))
-                    .map(|p| (p.name.clone(), false))
+                    .find(|k| preset(k).is_some_and(|p| same(&p, &self.shape)))
+                    .map(|k| (k.to_string(), true))
             })
+    }
+
+    /// "Extreme waves" switched (`extreme` already set). On: a height limit
+    /// at the normal slider's top (no limit there) stays none, not a 10 m
+    /// limit at the middle of the extreme slider, which held down the very
+    /// seas the switch is for. Off: what went past nature's comes back
+    /// within it.
+    pub fn extreme_switched(&mut self) {
+        if self.extreme {
+            if self.max_height >= NO_LIMIT {
+                self.max_height = EXTREME_LIMIT;
+            }
+            return;
+        }
+        let top = *SCALE_RANGE.end();
+        let s = &mut self.shape;
+        s.swell = s.swell.min(top);
+        s.chop = s.chop.min(top);
+        s.foam = s.foam.min(top);
+        s.spray = s.spray.min(top);
+        s.state = s.state.min(1.0);
+        self.max_height = self.max_height.min(NO_LIMIT);
     }
 
     /// Save the shape now under `name` (replacing one of the same name).
@@ -302,6 +326,41 @@ mod tests {
         assert!(s.save_preset("Mine"));
         assert_eq!(s.saved.len(), 1);
         assert_eq!(s.saved[0].shape.chop, 0.1);
+        // one saved alike a built-in shows as itself, so it can be forgotten
+        s.shape = preset("storm").expect("built in");
+        assert!(s.save_preset("My storm"));
+        assert_eq!(s.current_preset(), Some(("My storm".to_string(), false)));
+        s.saved.retain(|p| p.name != "My storm");
+        assert_eq!(s.current_preset(), Some(("storm".to_string(), true)));
+    }
+
+    /// Turning "Extreme waves" on keeps no limit as none (it read as a
+    /// 10 m limit on the longer slider); turning it off brings what went
+    /// past nature's back within it.
+    #[test]
+    fn extreme_waves_keep_no_limit_as_none_and_come_back_within_nature() {
+        let mut s = SeaSettings::default();
+        assert_eq!(s.max_height, NO_LIMIT);
+        s.extreme = true;
+        s.extreme_switched();
+        assert_eq!(s.max_height, EXTREME_LIMIT);
+        assert_eq!(s.tune().max_height, f32::INFINITY);
+        // a limit chosen below the normal top stays as it is
+        let mut t = SeaSettings {
+            max_height: 4.0,
+            ..SeaSettings::default()
+        };
+        t.extreme = true;
+        t.extreme_switched();
+        assert_eq!(t.tune().max_height, 4.0);
+        // off again: the shape and the limit back within nature's
+        s.shape.swell = 5.0;
+        s.shape.state = 1.5;
+        s.max_height = 30.0;
+        s.extreme = false;
+        s.extreme_switched();
+        assert_eq!((s.shape.swell, s.shape.state, s.max_height), (2.0, 1.0, NO_LIMIT));
+        assert_eq!(s.tune().max_height, f32::INFINITY);
     }
 
     #[test]

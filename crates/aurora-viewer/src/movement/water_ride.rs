@@ -23,6 +23,10 @@ const TILT_EASE: f32 = 0.3;
 struct Ride {
     dz: f32,
     tilt: Quat,
+    /// What it turns about: its hull's centre in the root's frame (the sea
+    /// is read there; turned about the root, a hull whose root sits at the
+    /// stern rose and fell a metre off the water in a swell).
+    pivot: Vec3,
     seen: f32,
 }
 
@@ -30,10 +34,11 @@ struct Ride {
 #[derive(Debug, Default)]
 pub struct Rides {
     rides: HashMap<Uuid, Ride>,
-    /// The roots that may float (object indices) with their hull (the
-    /// linkset's box in the root's frame: centre and half size), and when
-    /// they were last looked for.
-    pub candidates: Vec<(usize, Vec3, Vec3)>,
+    /// The roots that may float (full ids: an object index found 0.5 s
+    /// ago may hold another object since) with their hull (the linkset's
+    /// box in the root's frame: centre and half size), and when they were
+    /// last looked for.
+    pub candidates: Vec<(Uuid, Vec3, Vec3)>,
     pub scan_at: f32,
     /// Avatars standing on a riding deck, by full id.
     standing: HashMap<Uuid, Standing>,
@@ -57,14 +62,18 @@ const SETTLED: f32 = 0.003;
 const STAND_EASE: f32 = 0.12;
 
 impl Rides {
-    /// Heave and tilt (world frame) to draw `id`'s root with, if it rides.
-    pub fn pose(&self, id: &Uuid) -> Option<(f32, Quat)> {
-        self.rides.get(id).map(|r| (r.dz, r.tilt))
+    /// Heave and tilt (world frame) to draw `id`'s root with, if it rides,
+    /// and what it turns about (its hull's centre in the root's frame:
+    /// `place`).
+    pub fn pose(&self, id: &Uuid) -> Option<(f32, Quat, Vec3)> {
+        self.rides.get(id).map(|r| (r.dz, r.tilt, r.pivot))
     }
 
-    /// Move `id`'s ride toward the sea's `heave` (m) and `tilt` at `time`;
+    /// Move `id`'s ride toward the sea's `heave` (m) and `tilt` at `time`,
+    /// turning about `pivot` (its hull's centre in the root's frame);
     /// returns whether it just started riding.
-    pub fn follow(&mut self, id: Uuid, time: f32, heave: f32, tilt: Quat) -> bool {
+    pub fn follow(&mut self, id: Uuid, time: f32, heave: f32, tilt: Quat, pivot: Vec3) -> bool {
+        let pivot = if pivot.is_finite() { pivot } else { Vec3::ZERO };
         let heave = if heave.is_finite() {
             heave.clamp(-MAX_HEAVE, MAX_HEAVE)
         } else {
@@ -77,6 +86,7 @@ impl Rides {
                 r.seen = time;
                 r.dz += (heave - r.dz) * (1.0 - (-dt / HEAVE_EASE).exp());
                 r.tilt = r.tilt.slerp(tilt, 1.0 - (-dt / TILT_EASE).exp()).normalize();
+                r.pivot = pivot;
                 false
             }
             None => {
@@ -86,6 +96,7 @@ impl Rides {
                     Ride {
                         dz: 0.0,
                         tilt: Quat::IDENTITY,
+                        pivot,
                         seen: time,
                     },
                 );
@@ -101,7 +112,8 @@ impl Rides {
         let leaving: Vec<Uuid> = self.rides.keys().filter(|id| !keep.contains(id)).copied().collect();
         let mut gone = Vec::new();
         for id in leaving {
-            self.follow(id, time, 0.0, Quat::IDENTITY);
+            let pivot = self.rides.get(&id).map_or(Vec3::ZERO, |r| r.pivot);
+            self.follow(id, time, 0.0, Quat::IDENTITY, pivot);
             if let Some(r) = self.rides.get(&id)
                 && r.dz.abs() < SETTLED
                 && r.tilt.angle_between(Quat::IDENTITY) < SETTLED
@@ -157,10 +169,18 @@ impl Rides {
     }
 }
 
-/// How far a deck lifted by `heave` and turned by `tilt` about its `root`
-/// carries `feet` standing on it.
-pub fn deck_shift(root: Vec3, heave: f32, tilt: Quat, feet: Vec3) -> Vec3 {
-    root + Vec3::Z * heave + tilt * (feet - root) - feet
+/// How far a deck lifted by `heave` and turned by `tilt` about `pivot`
+/// (its hull's centre, in the world) carries `feet` standing on it.
+pub fn deck_shift(pivot: Vec3, heave: f32, tilt: Quat, feet: Vec3) -> Vec3 {
+    pivot + Vec3::Z * heave + tilt * (feet - pivot) - feet
+}
+
+/// Where a riding root at `position`, turned `rotation`, is drawn: its
+/// linkset lifted by `heave` and turned by `tilt` about its hull's centre
+/// (`pivot`, in the root's frame), the place the sea was read.
+pub fn place(position: Vec3, rotation: Quat, heave: f32, tilt: Quat, pivot: Vec3) -> (Vec3, Quat) {
+    let centre = rotation * pivot;
+    (position + centre + Vec3::Z * heave - tilt * centre, tilt * rotation)
 }
 
 /// The tilt of a hull whose bow (`forward`, horizontal unit, `length` m from
@@ -175,6 +195,9 @@ pub fn hull_tilt(forward: Vec3, side: Vec3, length: f32, beam: f32, pitch_rise: 
 }
 
 fn clamp_tilt(q: Quat) -> Quat {
+    // (the same turn with w positive: to_axis_angle gives 0 to 2π, and a
+    // turn of -0.1 rad as 2π - 0.1 was clamped to +MAX_TILT, the wrong way)
+    let q = if q.w < 0.0 { -q } else { q };
     let (axis, angle) = q.to_axis_angle();
     if angle.abs() <= MAX_TILT || !axis.is_finite() {
         return q;
@@ -222,6 +245,34 @@ mod tests {
         assert_eq!(deck_shift(root, 0.0, Quat::IDENTITY, feet), Vec3::ZERO);
     }
 
+    /// A linkset whose root sits at its stern turns about its hull's
+    /// centre: that centre heaves by the sea's heave alone, wherever the
+    /// root is, and the root swings about it.
+    #[test]
+    fn a_hull_turns_about_its_centre_not_its_root() {
+        let (position, rotation) = (Vec3::new(50.0, 60.0, 20.0), Quat::from_rotation_z(0.7));
+        let pivot = Vec3::new(5.0, 0.0, 0.0);
+        let tilt = Quat::from_rotation_y(-0.2);
+        let (p, r) = place(position, rotation, 0.6, tilt, pivot);
+        let centre = position + rotation * pivot;
+        let drawn = p + r * pivot;
+        assert!((drawn - (centre + Vec3::Z * 0.6)).length() < 1e-4, "{drawn:?} vs {centre:?}");
+        assert!((r * Quat::from_rotation_z(-0.7) * Vec3::X).z.abs() > 0.1, "tilted");
+        // flat and still: drawn where it is
+        let (p, r) = place(position, rotation, 0.0, Quat::IDENTITY, pivot);
+        assert!((p - position).length() < 1e-5 && r.angle_between(rotation) < 1e-5);
+    }
+
+    /// The same small turn written with w negative is clamped as itself.
+    #[test]
+    fn a_tilt_written_the_other_way_round_is_clamped_as_itself() {
+        let small = Quat::from_rotation_x(-0.1);
+        // (compared by what they do to a vector: angle_between takes the two
+        // signs of a turn as one)
+        assert!((clamp_tilt(-small) * Vec3::Y - small * Vec3::Y).length() < 1e-4);
+        assert!((clamp_tilt(Quat::from_rotation_x(0.9)).to_axis_angle().1 - MAX_TILT).abs() < 1e-4);
+    }
+
     #[test]
     fn a_bow_on_a_crest_points_up_and_a_port_side_rolls_up() {
         let tilt = hull_tilt(Vec3::X, Vec3::Y, 8.0, 3.0, 1.0, 0.0);
@@ -237,24 +288,26 @@ mod tests {
     fn rides_start_flat_ease_in_and_stay_bounded() {
         let mut rides = Rides::default();
         let id = Uuid::from_u128(7);
-        assert!(rides.follow(id, 0.0, 0.8, Quat::from_rotation_x(0.2)));
-        assert_eq!(rides.pose(&id), Some((0.0, Quat::IDENTITY)));
+        let pivot = Vec3::new(2.0, 0.0, -0.5);
+        assert!(rides.follow(id, 0.0, 0.8, Quat::from_rotation_x(0.2), pivot));
+        assert_eq!(rides.pose(&id), Some((0.0, Quat::IDENTITY, pivot)));
         for i in 1..120 {
-            assert!(!rides.follow(id, i as f32 / 60.0, 0.8, Quat::from_rotation_x(0.2)));
+            assert!(!rides.follow(id, i as f32 / 60.0, 0.8, Quat::from_rotation_x(0.2), pivot));
         }
-        let (dz, tilt) = rides.pose(&id).expect("riding");
+        let (dz, tilt, _) = rides.pose(&id).expect("riding");
         assert!((dz - 0.8).abs() < 0.01, "{dz}");
         assert!((tilt.to_axis_angle().1 - 0.2).abs() < 0.01);
-        rides.follow(id, 2.1, 9.0, Quat::from_rotation_x(1.5));
+        rides.follow(id, 2.1, 9.0, Quat::from_rotation_x(1.5), pivot);
         for i in 0..240 {
-            rides.follow(id, 2.1 + i as f32 / 60.0, 9.0, Quat::from_rotation_x(1.5));
+            rides.follow(id, 2.1 + i as f32 / 60.0, 9.0, Quat::from_rotation_x(1.5), pivot);
         }
-        let (dz, tilt) = rides.pose(&id).expect("riding");
+        let (dz, tilt, _) = rides.pose(&id).expect("riding");
         assert!(dz <= MAX_HEAVE + 1e-4 && tilt.to_axis_angle().1 <= MAX_TILT + 1e-3);
         // leaving the water: it eases back to flat, then stops
         let mut t = 2.1 + 240.0 / 60.0;
         assert!(rides.release(&[], t).is_empty(), "no snap");
-        let (dz, _) = rides.pose(&id).expect("still easing");
+        let (dz, _, still) = rides.pose(&id).expect("still easing");
+        assert_eq!(still, pivot, "eased out about the same centre");
         assert!(dz > 1.0, "{dz}");
         let mut gone = Vec::new();
         for _ in 0..240 {
