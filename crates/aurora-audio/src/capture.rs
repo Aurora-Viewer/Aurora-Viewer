@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoiceclient.cpp, newview/llvoiceclient.h,
+//   newview/llvoicewebrtc.cpp, llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Microphone capture: a cpal input stream converted to 48 kHz mono f32,
 //! with a software input gain, a level meter and a lock-free ring read by
 //! the voice client.
@@ -11,7 +23,7 @@
 //! `indra/newview/llvoicewebrtc.cpp`): RMS over 300 ms of 10 ms blocks,
 //! mapped as `0.8 - 0.01 * (-20 log10 rms)`.
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

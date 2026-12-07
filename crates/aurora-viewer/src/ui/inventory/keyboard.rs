@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Port of LLFolderView::handleKeyHere (indra/llui/llfolderview.cpp,
 //! originally LGPL 2.1): arrows follow displayed rows; Shift grows/shrinks
 //! sibling selections without selecting an open folder's children as well.
@@ -16,6 +28,13 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
     let selected_after_delete = delete::reconcile_selection(inv, st);
+    // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
+    // press on the folder view. Aurora also clears it when the click gives the
+    // keyboard to another field (harmless: the prefix only counts while the
+    // list has the keyboard).
+    if ui.input(|i| i.pointer.any_pressed()) {
+        st.type_ahead.clear();
+    }
     if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
@@ -159,7 +178,11 @@ pub(super) fn purge(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPref
     }
     let in_trash = ids.iter().all(|id| rules::in_type(inv, *id, 14));
     if in_trash && delete::allowed(inv, &ids, prefs, facts) {
-        st.dialog = Some(EditDialog::Delete(ids, true));
+        st.dialog = Some(EditDialog::Delete {
+            ids,
+            purge: true,
+            from_places: false,
+        });
     } else {
         delete::request(inv, st, prefs, facts, actions);
     }
@@ -256,6 +279,11 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
                 st.browse = id;
                 st.selection.clear();
                 st.selected = None;
+                // the letters typed so far named a row of the folder left:
+                // Firestorm's folder view starts afresh in the folder it goes
+                // into (LLInventorySingleFolderPanel::updateSingleFolderRoot),
+                // and a double-click clears them with its click
+                st.type_ahead.clear();
             } else if st.result_view() {
                 // a folder without a caret stays shut (`rows::branches`)
                 if st.result_tree.folds(id) {

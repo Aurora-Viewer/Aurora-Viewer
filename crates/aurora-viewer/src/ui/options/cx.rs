@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsearchableui.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The engine of the preferences' pages. Every setting is one row declared
 //! through [`Cx`]: the same declaration lays the row out in the page's two
 //! columns, marks it when it differs from its default (a dot that puts it
@@ -286,6 +297,10 @@ struct Grid {
     top: f32,
     height: f32,
     indent: f32,
+    /// The right edge of the line's widest control, past `left + width`
+    /// when one does not fit the window (#4935): the line takes it, so the
+    /// page scrolls sideways to it.
+    right: f32,
 }
 
 pub(super) struct Cx<'a> {
@@ -462,6 +477,12 @@ impl<'a> Cx<'a> {
         self.greyed = off;
     }
 
+    /// Greys the rows that follow when `off` too, on top of what greys them
+    /// already (a branch hidden on its page, shown greyed in search).
+    pub fn also_greyed(&mut self, off: bool) {
+        self.greyed |= off;
+    }
+
     /// Hide an inactive branch on its page, while retaining its settings
     /// in search, modified views, reset and declaration passes.
     pub fn conditional(&mut self, visible: bool, body: impl FnOnce(&mut Self)) {
@@ -553,6 +574,25 @@ impl<'a> Cx<'a> {
         self.ui.horizontal(|ui| {
             ui.add_space(x - ui.cursor().left());
             ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(self.p.muted)).wrap());
+        });
+        self.ui.add_space(4.0);
+    }
+
+    /// A two-line status block under a row (shown on the page only): `line`
+    /// in the normal ink, `detail` muted below it.
+    pub fn status(&mut self, line: &str, detail: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
+        self.end_block();
+        self.end_line();
+        let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
+        self.ui.horizontal(|ui| {
+            ui.add_space(x - ui.cursor().left());
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(self.p.ink)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(detail).size(11.5).color(self.p.muted)).wrap());
+            });
         });
         self.ui.add_space(4.0);
     }
@@ -781,6 +821,21 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
+    /// A slider moving by `step`, its value shown with no more decimals than
+    /// the step has.
+    pub fn slider_step(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<f32>,
+        range: std::ops::RangeInclusive<f32>,
+        step: f64,
+        suffix: &str,
+    ) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+    }
+
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);
@@ -896,11 +951,13 @@ impl<'a> Cx<'a> {
         if !self.grid.open {
             return;
         }
-        let rect = Rect::from_min_size(pos2(self.grid.left, self.grid.top), vec2(self.grid.width, self.grid.height));
+        let width = self.grid.width.max(self.grid.right - self.grid.left);
+        let rect = Rect::from_min_size(pos2(self.grid.left, self.grid.top), vec2(width, self.grid.height));
         self.ui.advance_cursor_after_rect(rect);
         self.grid.open = false;
         self.grid.col = 0;
         self.grid.height = 0.0;
+        self.grid.right = 0.0;
     }
 
     /// Paints the background of an open cog's block, now that its end is known.
@@ -1109,6 +1166,12 @@ impl<'a> Cx<'a> {
         let changed = body(&mut child, self.s, self.st, self.r);
         let used = child.min_rect().size();
         let measured = vec2(used.x.ceil(), used.y.max(20.0).ceil());
+        // a control that does not fit its row, by its stable measure: the
+        // frame that measures it lays it out wider for a moment, which must
+        // not scroll the page (#4935)
+        if control.x > right - left + 0.5 {
+            self.grid.right = self.grid.right.max(left + control.x);
+        }
         if (measured - control).abs().max_elem() > 0.5 {
             self.st.control_sizes.insert(size_key, (cell.width(), measured));
             ctx.request_discard("preferences row measured");

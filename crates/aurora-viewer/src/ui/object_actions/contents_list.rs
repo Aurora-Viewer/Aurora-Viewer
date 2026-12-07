@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Open window uses the same selection and transfer/drop rules as Build >
 //! Contents (LLPanelObjectInventory, indra/newview/llpanelobjectinventory.cpp).
 use super::ContentsAction;
@@ -177,7 +189,11 @@ pub(super) fn show(
         .inner_margin(4)
         .show(ui, |ui| {
             widgets::inventory_spacing(ui);
-            let height = (ui.available_height() - 8.0).clamp(80.0, 200.0);
+            // the list follows the window's height, as the Legacy Viewer's
+            // object_contents panel does (follows="all",
+            // floater_openobject.xml); it was held at 200 px, about eight
+            // rows, however tall the window was made (#4844)
+            let height = (ui.available_height() - 8.0).max(80.0);
             let background = ui.interact(
                 egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height)),
                 focus_id(object),

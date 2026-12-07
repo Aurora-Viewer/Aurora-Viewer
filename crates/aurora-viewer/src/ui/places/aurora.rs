@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanellandmarkinfo.cpp, newview/llpanellandmarkinfo.h,
+//   newview/llpanelplaceprofile.cpp, newview/llpanelplaceprofile.h,
+//   newview/llpanelplaces.cpp, newview/llpanelplaces.h,
+//   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's "Places" (Preferences › Aurora › Places), the mockup chosen by
 //! the human on 2026-10-19 (variant A, "list and preview"). Narrow, as it
 //! opens: a search, the Favorites / Landmarks / History tabs, the landmark
@@ -49,6 +63,9 @@ const MIN_LIST_W: f32 = 220.0;
 const PREVIEW_W: f32 = 316.0;
 const TOOLBAR_H: f32 = 52.0;
 const FOOTER_H: f32 = 38.0;
+/// What `widgets::action_menu_button` adds to `action_button_fit` for its
+/// chevron (13 px of chevron, 5 of gap), in both toolbars.
+const SORT_CHEVRON: f32 = 18.0;
 /// The last visit's column of a wide row.
 const VISIT_W: f32 = 112.0;
 /// FT_TRASH.
@@ -102,6 +119,24 @@ pub struct AuroraState {
 }
 
 impl AuroraState {
+    pub(super) fn history_reordered(&mut self) {
+        // History rows use indices, so a merge or removal can move a row
+        // to another visit (#798).
+        self.catalog = None;
+        if matches!(self.selected, Some(Key::Visit(_))) {
+            self.selected = None;
+        }
+        if matches!(self.pending_click, Some((Key::Visit(_), _))) {
+            self.pending_click = None;
+        }
+        if matches!(self.note, Some((Key::Visit(_), _))) {
+            self.note = None;
+        }
+        if matches!(self.rename, Some((Key::Visit(_), _))) {
+            self.rename = None;
+        }
+    }
+
     /// `PlacesUi::open_tab` in Aurora's terms.
     pub fn open_tab(&mut self, tab: usize) {
         self.source = match tab {
@@ -605,10 +640,21 @@ impl PlacesUi {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         tb.spacing_mut().item_spacing.x = 10.0;
-        let sort_w = widgets::action_button_fit(&tb, "arrows-sort", self.sort_label(env.sort)) + 18.0;
+        let history = self.aurora.source == Source::History;
+        let (icon, label) = if history {
+            ("settings-filled", aurora_i18n::tr!("ui-places-show-options"))
+        } else {
+            ("arrows-sort", self.sort_label(env.sort))
+        };
+        let sort_w = widgets::action_button_fit(&tb, icon, label) + SORT_CHEVRON;
         let w = (tb.available_width() - sort_w - 10.0).max(80.0);
         widgets::clearable_search_box(&mut tb, p, &mut self.filter, aurora_i18n::tr!("ui-places-search"), w);
-        self.sort_button(&mut tb, p, c.world, env.sort, actions);
+        if history {
+            let response = widgets::action_menu_button(&mut tb, p, icon, label, false, 28.0);
+            self.history_menu(&response, p, c.world, actions);
+        } else {
+            self.sort_button(&mut tb, p, env.sort, actions);
+        }
 
         let body = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
         let rail_width = folder_rail_width(ui, p, body);
@@ -656,26 +702,49 @@ impl PlacesUi {
         }
     }
 
-    /// The order button and its menu; the history's offers to clear it.
-    fn sort_button(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, sort: PlacesSort, actions: &mut Vec<PlacesAction>) {
+    fn history_options(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut Vec<PlacesAction>) {
+        super::history_zone_menu(ui, p, self.history_zone, actions);
+        super::legacy_history_menu(ui, p, world, self.demo_import_menu, actions);
+        menu::separator(ui, p);
+        if menu::item_if(
+            ui,
+            p,
+            "trash-filled",
+            aurora_i18n::tr!("ui-places-clear-teleport-history"),
+            !world.tp_storage.items.is_empty(),
+        ) {
+            self.confirm = Some(Confirm::Clear);
+        }
+    }
+
+    fn history_menu(&mut self, response: &egui::Response, p: &Palette, world: &World, actions: &mut Vec<PlacesAction>) {
+        if self.demo_import_menu {
+            menu::dropdown_held(response, p, true, None, |ui| self.history_options(ui, p, world, actions));
+        } else {
+            menu::dropdown(response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                self.history_options(ui, p, world, actions);
+            });
+        }
+    }
+
+    fn sort_button(&mut self, ui: &mut egui::Ui, p: &Palette, sort: PlacesSort, actions: &mut Vec<PlacesAction>) {
         let resp = widgets::action_menu_button(ui, p, "arrows-sort", self.sort_label(sort), false, 28.0);
-        menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| match self.aurora.source {
+        self.sort_menu(&resp, p, sort, actions);
+    }
+
+    /// The narrow layout's order button (#4976), `height` tall: the icon
+    /// and its chevron, the order shown in its tooltip, the same menu as
+    /// `sort_button`. The Legacy Viewer's Places panel has its sorting in
+    /// the toolbar at every width.
+    fn sort_icon_button(&mut self, ui: &mut egui::Ui, p: &Palette, sort: PlacesSort, height: f32, actions: &mut Vec<PlacesAction>) {
+        let resp = widgets::action_menu_button(ui, p, "arrows-sort", "", false, height).on_hover_text(self.sort_label(sort));
+        self.sort_menu(&resp, p, sort, actions);
+    }
+
+    fn sort_menu(&mut self, resp: &egui::Response, p: &Palette, sort: PlacesSort, actions: &mut Vec<PlacesAction>) {
+        menu::dropdown(resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| match self.aurora.source {
             Source::Favorites => {
                 menu::check(ui, p, "star-filled", aurora_i18n::tr!("ui-places-sort-bar"), true, false);
-            }
-            Source::History => {
-                menu::check(ui, p, "history", aurora_i18n::tr!("ui-places-sort-newest"), true, false);
-                super::history_zone_menu(ui, p, self.history_zone, actions);
-                menu::separator(ui, p);
-                if menu::item_if(
-                    ui,
-                    p,
-                    "trash-filled",
-                    aurora_i18n::tr!("ui-places-clear-teleport-history"),
-                    !world.tp_storage.items.is_empty(),
-                ) {
-                    self.confirm = Some(Confirm::Clear);
-                }
             }
             _ => {
                 for (by, icon, label) in [
@@ -1105,16 +1174,8 @@ impl PlacesUi {
             }
             if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("ui-places-remove-from-history")) {
                 actions.push(PlacesAction::RemoveHistory(i));
-                // the entries after it move up one index: nothing stays
-                // keyed by one (#798)
                 self.aurora.selected = None;
-                let by_index = |k: &Key| matches!(k, Key::Visit(_));
-                if self.aurora.note.as_ref().is_some_and(|(k, _)| by_index(k)) {
-                    self.aurora.note = None;
-                }
-                if self.aurora.rename.as_ref().is_some_and(|(k, _)| by_index(k)) {
-                    self.aurora.rename = None;
-                }
+                self.aurora.history_reordered();
             }
         }
     }
@@ -1580,9 +1641,22 @@ impl PlacesUi {
                 .show(ui, |ui| self.preview(ui, c, cat, true, actions));
             return;
         }
-        let w = ui.available_width();
-        // in a row: the field takes the height of its line only
-        ui.horizontal(|ui| widgets::clearable_search_box(ui, p, &mut self.filter, aurora_i18n::tr!("ui-places-search-short"), w));
+        // Leave room beside the search field for a control as tall as the field (#4976).
+        ui.horizontal(|ui| {
+            let history = self.aurora.source == Source::History;
+            let icon = if history { "settings-filled" } else { "arrows-sort" };
+            let controls = widgets::action_button_fit(ui, icon, "") + SORT_CHEVRON + ui.spacing().item_spacing.x;
+            let w = (ui.available_width() - controls).max(80.0);
+            let field = widgets::clearable_search_box(ui, p, &mut self.filter, aurora_i18n::tr!("ui-places-search-short"), w);
+            let height = field.rect.height();
+            if history {
+                let response =
+                    widgets::action_menu_button(ui, p, icon, "", false, height).on_hover_text(aurora_i18n::tr!("ui-places-show-options"));
+                self.history_menu(&response, p, world, actions);
+            } else {
+                self.sort_icon_button(ui, p, env.sort, height, actions);
+            }
+        });
         ui.add_space(8.0);
         // the three tabs
         let favorites = model::favorites(cat, env.favorites).len();
@@ -1773,11 +1847,11 @@ impl PlacesUi {
 
 /// A modal asking for a name: Some(true) on OK / Enter, Some(false) on
 /// Cancel / Escape.
-fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &str, name: &mut String) -> Option<bool> {
+pub(super) fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &str, name: &mut String) -> Option<bool> {
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(320.0);
-        ui.label(egui::RichText::new(prompt).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(prompt).size(12.5).color(p.ink));
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
         r.request_focus();
@@ -1971,6 +2045,20 @@ mod tests {
     }
 
     #[test]
+    fn history_reordering_discards_cached_row_indices() {
+        let mut state = AuroraState {
+            catalog: Some(((0, 0, 2, 0, 0), Arc::new(Catalog::default()))),
+            selected: Some(Key::Visit(0)),
+            pending_click: Some((Key::Visit(1), 0.0)),
+            ..Default::default()
+        };
+        state.history_reordered();
+        assert!(state.catalog.is_none());
+        assert!(state.selected.is_none());
+        assert!(state.pending_click.is_none());
+    }
+
+    #[test]
     fn only_a_landmark_opened_from_elsewhere_replaces_the_lists() {
         use crate::world::place_details::PlaceDetails;
         let open = |source| {
@@ -2141,7 +2229,10 @@ mod tests {
 
     /// Landmarks 10 (sub-folder 11), Favorites 20, Trash 30.
     fn inventory() -> Inventory {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: id(7),
+            ..Default::default()
+        };
         let contents = |f: InvFolder, folders: Vec<InvFolder>, items: Vec<InvItem>| FolderContents {
             folder_id: f.id,
             owner_id: Uuid::nil(),

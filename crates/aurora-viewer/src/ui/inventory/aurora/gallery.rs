@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h,
+//   newview/llthumbnailctrl.cpp, newview/llthumbnailctrl.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The explorer's tiles: the gallery and combination views of the Legacy
 //! Viewer's single folder mode, port of LLInventoryGallery
 //! (indra/newview/llinventorygallery.cpp, originally LGPL 2.1). Each entry
@@ -361,9 +374,7 @@ pub(super) fn combination(
 fn prepare(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, root: Uuid) {
     st.view.prepare(inv, prefs.sort_for(st.tab));
     st.plain.prepare(&st.view, inv, root, false, prefs.show_library);
-    if inv.shown_needs_fetch(root, std::time::Instant::now()) {
-        inv.request(root);
-    }
+    inv.request_shown(root, std::time::Instant::now());
 }
 
 /// The tiles in their scroll area, `height` high: every row of the tree
@@ -737,7 +748,7 @@ fn tile(
     };
     let key = if item.is_some() { "inv_item" } else { "inv_folder" };
     let r = ui.interact(rect, ui.make_persistent_id((key, id)), sense);
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }
@@ -970,7 +981,7 @@ fn small_tile(
     };
     let key = if item.is_some() { "inv_item" } else { "inv_folder" };
     let r = ui.interact(rect, ui.make_persistent_id((key, id)), sense);
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llfollowcamparams.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AURORA_DEMO_LINK: a simulated link between the offline demo and a
 //! stand-in simulator for our avatar, to try Aurora's movement (own_motion.rs)
 //! against Firestorm's without a grid.
@@ -609,6 +620,8 @@ fn vehicle_events(t: f32, origin: Vec3, crash: bool) -> Vec<NetEvent> {
                 camera_eye: Vec3::new(-6.0, 0.0, 2.5),
                 camera_at: Vec3::new(0.0, 0.0, 0.8),
                 force_mouselook: false,
+                auto_pilot: false,
+                sit_rotation: Quat::IDENTITY,
             },
             update(vec![seated_agent(VEHICLE_LOCAL_ID, Vec3::new(0.0, 0.0, 0.9))]),
         ];

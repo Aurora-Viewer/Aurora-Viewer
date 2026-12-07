@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // The reflection probes at a ray's hit (rt_reflect.wgsl): the ambient and
 // the reflection the shading gives a surface with probes (common.wgsl
 // `shade_pbr`: their irradiance along its normal, their radiance along
@@ -160,10 +171,10 @@ fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 
 // What a surface of this roughness at `p` mirrors along `r` without a ray:
-// the probes' radiance (`shade_pbr`'s `env`), the sky's hemisphere without
-// probes.
+// the probes' radiance (`shade_pbr`'s `env`), the sky's (rt_light.wgsl
+// `sky_mirrored`) without probes.
 fn mirrored_at(lit: HitLight, p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
-    let sky = hemisphere(lit, r);
+    let sky = sky_mirrored(lit, r, roughness);
     if (probe_set.enabled == 0u) {
         return sky;
     }

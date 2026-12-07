@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llclipboard.cpp, llui/llclipboard.h,
+//   newview/llfloatersimplesnapshot.cpp, newview/llfloatersimplesnapshot.h,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bounded thumbnail jobs. File dialogs, decoding, resizing and JPEG2000
 //! encoding run off the event thread; AIS is applied only after confirmation.
 

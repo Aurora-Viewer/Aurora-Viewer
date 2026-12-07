@@ -1269,9 +1269,11 @@ fn blender_live_transport_handshake_errors_reconnect_and_latest_slot() {
     let ctx = egui::Context::default();
     let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("free port");
     let port = probe.local_addr().expect("address").port();
-    let shared = transport::start_listener(probe, TEST_KEY.to_owned(), supported(), Default::default(), ctx, None).expect("start");
+    let (shared, thread) =
+        transport::start_listener(probe, TEST_KEY.to_owned(), supported(), Default::default(), ctx, None).expect("start");
     let owner = Server {
         shared: shared.clone(),
+        thread: Some(thread),
         _token: None,
     };
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
@@ -1308,11 +1310,137 @@ fn blender_live_transport_handshake_errors_reconnect_and_latest_slot() {
     drop(owner);
 }
 
+/// While the GPU device is replaced the add-on is asked to send again, and the
+/// same revision is taken once the new device is there (without a GPU here:
+/// the images are not staged).
+#[test]
+fn blender_live_transport_asks_again_while_the_gpu_device_is_replaced() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+    )
+    .expect("server");
+    let mut live = Live {
+        server: Some(Server {
+            shared: shared.clone(),
+            thread: Some(thread),
+            _token: None,
+        }),
+        ..Default::default()
+    };
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    stream.write_all(&greeting()).expect("magic");
+    let mut reader = BufReader::new(stream.try_clone().expect("reader"));
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("hello");
+    let mut send = |revision: u64| -> serde_json::Value {
+        let mut value = triangle();
+        value["revision"] = revision.into();
+        let bytes = serde_json::to_vec(&value).expect("snapshot");
+        stream.write_all(&(bytes.len() as u32).to_le_bytes()).expect("length");
+        stream.write_all(&bytes).expect("data");
+        line.clear();
+        reader.read_line(&mut line).expect("reply");
+        serde_json::from_str(&line).expect("JSON reply")
+    };
+    assert_eq!(send(1)["ok"], true);
+    live.forget_gpu();
+    let refused = send(2);
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["retry"], true);
+    assert_eq!(shared.latest.lock().as_ref().expect("kept").revision, 1);
+    live.gpu_reset(None);
+    assert_eq!(send(2)["ok"], true);
+    assert_eq!(live.take_latest().expect("latest").revision, 2);
+}
+
+/// The listener thread shares the GPU's staging memory: the viewer's exit
+/// waits for it, an add-on connected or not, and whatever the thread held is
+/// released when the wait is over.
+#[test]
+fn blender_live_exit_waits_for_the_listener_thread() {
+    for connected in [false, true] {
+        // running, stopped by hand, or stopped by the end of the session (a
+        // quit on the grid: `App::back_to_login`)
+        for before in ["running", "stopped", "logged out"] {
+            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+            let port = listener.local_addr().expect("address").port();
+            let (shared, thread) = transport::start_listener(
+                listener,
+                TEST_KEY.to_owned(),
+                supported(),
+                Default::default(),
+                egui::Context::default(),
+                None,
+            )
+            .expect("server");
+            let mut live = Live {
+                server: Some(Server {
+                    shared: shared.clone(),
+                    thread: Some(thread),
+                    _token: None,
+                }),
+                ..Default::default()
+            };
+            // an add-on that stays silent: the thread waits for its next message
+            let _stream = connected.then(|| {
+                let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+                stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+                stream.write_all(&greeting()).expect("magic");
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().expect("reader"))
+                    .read_line(&mut line)
+                    .expect("hello");
+                stream
+            });
+            if before != "running" {
+                live.stop();
+                assert!(!live.running());
+            }
+            if before == "logged out" {
+                live.reset();
+                assert!(!live.closing.is_empty(), "the thread is still waited for");
+            }
+            assert!(
+                live.close_for_exit(Duration::from_secs(10)),
+                "connected: {connected}, before: {before}"
+            );
+            assert!(!live.running());
+            assert_eq!(Arc::strong_count(&shared), 1, "the thread let go of what it held");
+            assert!(live.close_for_exit(Duration::ZERO), "nothing left to wait for");
+        }
+    }
+}
+
+/// A listener that does not end (a large snapshot, a blocked reply) holds
+/// the exit for the time given only.
+#[test]
+fn blender_live_exit_wait_is_bounded() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let mut live = Live {
+        closing: vec![std::thread::spawn(move || {
+            let _ = held.recv();
+        })],
+        ..Default::default()
+    };
+    assert!(!live.close_for_exit(Duration::from_millis(20)));
+    assert!(!live.close_for_exit(Duration::ZERO), "it still runs");
+    drop(release);
+    assert!(live.close_for_exit(Duration::from_secs(10)));
+}
+
 #[test]
 fn blender_live_shape_transport_requires_negotiation_and_confirms_import_separately() {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
     let port = listener.local_addr().expect("address").port();
-    let shared = transport::start_listener(
+    let (shared, thread) = transport::start_listener(
         listener,
         TEST_KEY.to_owned(),
         supported(),
@@ -1323,6 +1451,7 @@ fn blender_live_shape_transport_requires_negotiation_and_confirms_import_separat
     .expect("server");
     let owner = Server {
         shared: shared.clone(),
+        thread: Some(thread),
         _token: None,
     };
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
@@ -1385,7 +1514,7 @@ fn blender_live_shape_transport_requires_negotiation_and_confirms_import_separat
 fn blender_lods_transport_accepts_compressed_lods() {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
     let port = listener.local_addr().expect("address").port();
-    let shared = transport::start_listener(
+    let (shared, thread) = transport::start_listener(
         listener,
         TEST_KEY.to_owned(),
         supported(),
@@ -1396,6 +1525,7 @@ fn blender_lods_transport_accepts_compressed_lods() {
     .expect("server");
     let owner = Server {
         shared: shared.clone(),
+        thread: Some(thread),
         _token: None,
     };
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
@@ -1432,7 +1562,7 @@ fn blender_lods_transport_accepts_compressed_lods() {
 fn blender_lods_transport_fails_the_import_on_a_body_that_does_not_inflate() {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
     let port = listener.local_addr().expect("address").port();
-    let shared = transport::start_listener(
+    let (shared, thread) = transport::start_listener(
         listener,
         TEST_KEY.to_owned(),
         supported(),
@@ -1443,6 +1573,7 @@ fn blender_lods_transport_fails_the_import_on_a_body_that_does_not_inflate() {
     .expect("server");
     let owner = Server {
         shared: shared.clone(),
+        thread: Some(thread),
         _token: None,
     };
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
@@ -1500,7 +1631,7 @@ fn blender_lods_decode_takes_a_body_larger_than_a_frame() {
 fn blender_lods_transport_negotiates_ignores_stale_results_and_keeps_live_revision() {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
     let port = listener.local_addr().expect("address").port();
-    let shared = transport::start_listener(
+    let (shared, thread) = transport::start_listener(
         listener,
         TEST_KEY.to_owned(),
         supported(),
@@ -1511,6 +1642,7 @@ fn blender_lods_transport_negotiates_ignores_stale_results_and_keeps_live_revisi
     .expect("server");
     let owner = Server {
         shared: shared.clone(),
+        thread: Some(thread),
         _token: None,
     };
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
@@ -1583,6 +1715,36 @@ fn blender_live_change_times_follow_each_source() {
     assert!(live.changed[&ids[1]].1 > first[1].1, "and a new time");
     live.stop();
     assert!(live.changed.is_empty() && live.received_at.is_none(), "Stop forgets the times");
+}
+
+/// A texture repaint or a material change refreshes the card (its thumbnail
+/// and its time), though the geometry and the surface colour stay the same.
+#[test]
+fn blender_live_digest_follows_materials_and_textures() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let digest = |value: &serde_json::Value| prepare(value).expect("snapshot").sources[0].digest;
+    let mut value = static_triangle();
+    value["images"] = serde_json::json!([{"width":1,"height":1,"rgba":STANDARD.encode([255, 0, 0, 255])}]);
+    value["meshes"][0]["faces"][0]["color"] = serde_json::json!([1.0, 1.0, 1.0, 1.0]);
+    value["meshes"][0]["faces"][0]["material"] = serde_json::json!({
+        "metallic":0.0,"roughness":0.5,"emissive":[0,0,0],"double_sided":false,
+        "alpha_mode":"OPAQUE","textures":[0,null,null,null]
+    });
+    let first = digest(&value);
+    assert_eq!(digest(&value), first, "the same snapshot keeps its digest");
+    let mut painted = value.clone();
+    painted["images"][0]["rgba"] = STANDARD.encode([0, 0, 255, 255]).into();
+    assert_ne!(digest(&painted), first, "a repainted texture");
+    let mut rougher = value.clone();
+    rougher["meshes"][0]["faces"][0]["material"]["roughness"] = 0.9.into();
+    assert_ne!(digest(&rougher), first, "a PBR factor");
+    let mut moved = value.clone();
+    moved["meshes"][0]["faces"][0]["material"]["transforms"] =
+        serde_json::json!([[0.5, 0, 1, 1, 0], [0, 0, 1, 1, 0], [0, 0, 1, 1, 0], [0, 0, 1, 1, 0]]);
+    assert_ne!(digest(&moved), first, "a texture transform");
+    let mut plain = value.clone();
+    plain["meshes"][0]["faces"][0]["material"] = serde_json::Value::Null;
+    assert_ne!(digest(&plain), first, "a material removed");
 }
 
 #[test]

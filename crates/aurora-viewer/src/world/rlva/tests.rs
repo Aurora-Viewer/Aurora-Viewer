@@ -1,3 +1,47 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llattachmentsmgr.cpp,
+//   newview/llattachmentsmgr.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelprofileclassifieds.cpp, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llsidepaneliteminfo.cpp,
+//   newview/llsidepaneliteminfo.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/llviewerdisplay.cpp, newview/llviewermenu.cpp,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvenvironment.cpp, newview/rlvenvironment.h,
+//   newview/rlvhelper.cpp, newview/rlvinventory.cpp, newview/rlvinventory.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvextensions.cpp, newview/rlvlocks.cpp, newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 const A: Uuid = Uuid::from_u128(1);
@@ -319,7 +363,7 @@ fn rlva_privacy_strict_exceptions_landmarks_profile_locations_and_nearby_release
     };
     assert!(!world.rlva_allows_command(&landmark, Uuid::nil()));
     let mut dialog = crate::ui::landmark_create::CreateLandmarkUi::default();
-    assert!(dialog.open(&world, None).is_none() && !dialog.open);
+    assert!(dialog.open(&egui::Context::default(), &world, None).is_none() && !dialog.open);
     let mut pick = PickInfo {
         id: TARGET,
         creator: world.agent_id,
@@ -3636,7 +3680,7 @@ fn rlva_killed_attachment_clears_the_rules_rooted_on_it_but_not_during_a_telepor
     assert!(world.objects.index_of_uuid(&root).is_some(), "a kill during a teleport is ignored");
     assert!(world.rlva.has("fly") && world.rlva.has("jump") && world.rlva.has("alwaysrun"));
     assert!(parity_replies(&mut world.rlva).iter().all(|(channel, _)| *channel != 123));
-    world.apply(NetEvent::TeleportFailed { reason: "no".into() });
+    world.apply(NetEvent::viewer_teleport_failed("no"));
 
     // a child prim killed on its own, before its root: nothing is cleared yet
     world.apply(NetEvent::ObjectsKilled {

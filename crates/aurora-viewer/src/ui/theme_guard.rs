@@ -166,6 +166,21 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "content: the ocean, the marks and the legend of the world map, drawn over its tiles",
     ),
     (
+        "ui/worldmap/globe.rs",
+        COLOR,
+        "content: the globe of the world map (space, the rim's haze, its shading) and its demo tiles",
+    ),
+    (
+        "ui/worldmap/projection.rs",
+        COLOR,
+        "content: the map's tiles, drawn as they are (untinted), as in ui/worldmap/mod.rs",
+    ),
+    (
+        "ui/worldmap/sky.rs",
+        COLOR,
+        "content: the night sky behind the world map's globe, the stars' and the Milky Way's own colours",
+    ),
+    (
         "ui/debug_overlay.rs",
         COLOR,
         "debug overlay: lines drawn in the world, not a window",
@@ -174,6 +189,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "ui/aurora_bg.rs",
         COLOR,
         "brand: the painting of the aurora sky (stars, depths of the navy)",
+    ),
+    (
+        "ui/aurora_bg/snow.rs",
+        COLOR,
+        "brand: the white of the snow falling over the aurora sky in December",
     ),
     (
         "ui/voice_tag.rs",

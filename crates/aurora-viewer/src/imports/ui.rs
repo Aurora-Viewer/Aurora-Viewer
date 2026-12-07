@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermodelpreview.cpp, newview/llfloatermodelpreview.h,
+//   newview/llmeshrepository.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llfloaterimagepreview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_image_preview.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora import windows: stable layout, short labels, scoped advanced
 //! controls and a persistent footer showing the exact confirmed price.
 
@@ -121,6 +139,7 @@ pub enum Action {
     Cancel,
     Preview(Uuid),
     Play(Uuid, bool),
+    SeekSound(Uuid, f32),
     AnimationModel(Uuid),
     SelectAnimationModel(Uuid, Uuid),
     RemoveAnimationModel(Uuid),
@@ -145,6 +164,8 @@ pub enum Action {
     Remove(Uuid),
     Resume,
     ResumeFor(Choice),
+    /// The answer to a quick import's question (`quick`).
+    Quick(super::quick::Answer),
 }
 
 fn server_message(message: &str) -> &str {
@@ -341,7 +362,7 @@ pub fn show(
         world.login.as_ref().map(|login| Prices::from_login(&login.raw)).unwrap_or_default()
     };
     let prices = prices.with_fallback(world.upload_cost);
-    launcher::show(ctx, p, imports, &mut actions);
+    launcher::show(ctx, imports);
     inspector::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
     for choice in windows::TYPES {
         if imports.window_open(choice) {
@@ -372,8 +393,9 @@ pub fn show(
                 ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
                 widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("import-confirm-title"));
                 // A free upload only gets here for its folders: no price to confirm.
-                if let Some(cost) = imports.total(&prices).filter(|cost| *cost != 0) {
-                    ui.label(aurora_i18n::tr!("import-confirm-price", cost = cost));
+                if let Some(estimate) = imports.estimate(&prices).filter(|estimate| estimate.cost != 0) {
+                    ui.label(aurora_i18n::tr!("import-confirm-price", cost = estimate.cost));
+                    show_sound_pieces(ui, estimate.sound_pieces);
                     if imports.has_shared_textures() {
                         ui.label(aurora_i18n::tr!("import-confirm-shared-textures"));
                     }
@@ -404,8 +426,217 @@ pub fn show(
             imports.confirm_choice = None;
         }
     }
+    quick_question(ctx, p, imports, prefs, world, &prices, &mut actions);
     zoom::show(ctx, p, imports, &mut actions);
     actions
+}
+
+/// A quick import's question (`quick::Ask`): its price, its image size
+/// with both prices, or its images' preview; closing it cancels.
+fn quick_question(
+    ctx: &egui::Context,
+    p: &Palette,
+    imports: &mut Imports,
+    prefs: &Preferences,
+    world: &crate::world::World,
+    prices: &Prices,
+    actions: &mut Vec<Action>,
+) {
+    use super::quick::{Answer, Ask};
+    let Some((choice, ask)) = imports.quick.as_ref().and_then(|quick| Some((quick.choice, quick.ask?))) else {
+        return;
+    };
+    if matches!(ask, Ask::Preview { .. }) {
+        quick_preview(ctx, p, imports, prefs, world, prices, actions);
+        return;
+    }
+    let affordable = |cost: i32| cost == 0 || world.balance.is_some_and(|balance| balance >= cost);
+    let mut answer = None;
+    let modal = widgets::Modal::new(egui::Id::unique("import_quick_question")).show(ctx, |ui| {
+        ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
+        let title = match choice {
+            Choice::Material => aurora_i18n::tr!("toolbar-import-materials"),
+            Choice::Sound => aurora_i18n::tr!("toolbar-import-sounds"),
+            _ => aurora_i18n::tr!("toolbar-import-textures"),
+        };
+        widgets::section_header(ui, p, "file-upload-filled", title);
+        let size = Vec2::new(0.0, 26.0);
+        match ask {
+            Ask::Preview { .. } => {}
+            Ask::Price { count, cost, sound_pieces } => {
+                ui.label(match choice {
+                    Choice::Material => aurora_i18n::tr!("import-quick-materials", count = count, cost = cost),
+                    Choice::Sound => aurora_i18n::tr!("import-quick-sounds", count = count, cost = cost),
+                    _ => aurora_i18n::tr!("import-quick-textures", count = count, cost = cost),
+                });
+                show_sound_pieces(ui, sound_pieces);
+                let short = !affordable(cost);
+                if short {
+                    ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let ok = action_button_if(ui, p, "check", aurora_i18n::tr!("common-ok"), ActionKind::Primary, size, !short);
+                    #[cfg(test)]
+                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_ok"), ok.rect));
+                    if ok.clicked() {
+                        answer = Some(Answer::Upload(None));
+                    }
+                    let cancel = action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size);
+                    #[cfg(test)]
+                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_cancel"), cancel.rect));
+                    if cancel.clicked() {
+                        answer = Some(Answer::Cancel);
+                    }
+                });
+            }
+            Ask::Size { count, small, large } => {
+                ui.label(match choice {
+                    Choice::Material => aurora_i18n::tr!("import-quick-materials-size", count = count),
+                    _ => aurora_i18n::tr!("import-quick-textures-size", count = count),
+                });
+                if !affordable(small) {
+                    ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    // the shared size limit's choice is the main one
+                    for (big, pixels, cost) in [(false, 1024, small), (true, 2048, large)] {
+                        let kind = if big != prefs.limit_texture_size {
+                            ActionKind::Primary
+                        } else {
+                            ActionKind::Flat
+                        };
+                        let label = aurora_i18n::tr!("import-quick-size-choice", size = pixels, cost = cost);
+                        let button = action_button_if(ui, p, "photo-filled", &label, kind, size, affordable(cost));
+                        #[cfg(test)]
+                        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("import_quick_size", big)), button.rect));
+                        if button.clicked() {
+                            answer = Some(Answer::Upload(Some(big)));
+                        }
+                    }
+                    if action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                        answer = Some(Answer::Cancel);
+                    }
+                });
+            }
+        }
+    });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(Answer::Cancel);
+    }
+    if let Some(answer) = answer {
+        actions.push(Action::Quick(answer));
+    }
+}
+
+/// The quick texture import's preview when the settings ask for it
+/// (`Preferences::quick_preview`), Firestorm's LLFloaterImagePreview
+/// (llfloaterimagepreview.cpp, floater_image_preview.xml), shown even for a
+/// free upload: the name and description, the "Preview image as" choice, the
+/// picture, its uploaded size, then Upload (L$N) and Cancel. Several images
+/// are shown one at a time and go up together, for the price of them all.
+/// An image larger than 1024 also has its size choice. Closing it cancels.
+fn quick_preview(
+    ctx: &egui::Context,
+    p: &Palette,
+    imports: &mut Imports,
+    prefs: &Preferences,
+    world: &crate::world::World,
+    prices: &Prices,
+    actions: &mut Vec<Action>,
+) {
+    use super::quick::Answer;
+    let Some((ids, shown)) = imports.quick_preview() else {
+        return;
+    };
+    let index = ids.iter().position(|id| *id == shown).unwrap_or(0);
+    let count = ids.len();
+    let cost = imports
+        .quick_estimate(&ids, Choice::Texture, prices, None)
+        .map(|estimate| estimate.cost);
+    let affordable = cost.is_some_and(|cost| cost == 0 || world.balance.is_some_and(|balance| balance >= cost));
+    let mut answer = None;
+    let mut step = 0;
+    // draggable, as Firestorm's LLFloaterImagePreview is a floater
+    let modal = widgets::Modal::new(egui::Id::unique("import_quick_preview"))
+        .movable()
+        .show(ctx, |ui| {
+            ui.set_width(360.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
+            widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("toolbar-import-textures"));
+            if count > 1 {
+                ui.horizontal(|ui| {
+                    if widgets::icon_button(ui, p, "caret-left-filled", aurora_i18n::tr!("common-previous"), index > 0) {
+                        step = -1;
+                    }
+                    ui.label(aurora_i18n::tr!("import-quick-preview-position", index = index + 1, count = count));
+                    if widgets::icon_button(ui, p, "caret-right-filled", aurora_i18n::tr!("common-next"), index + 1 < count) {
+                        step = 1;
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(entry) = imports.entries.iter_mut().find(|entry| entry.id == shown) {
+                apply_preview_colors(&mut entry.view, p, prefs);
+                metadata_controls(ui, entry);
+                ui.add_space(8.0);
+                if matches!(&entry.source, Some(Source::Texture(image)) if image.width.max(image.height) > 1024) {
+                    image_size_limit(ui, entry, prefs);
+                    ui.add_space(4.0);
+                }
+                if let Some(Source::Texture(image)) = &entry.source {
+                    texture(
+                        ui,
+                        p,
+                        entry.id,
+                        image,
+                        entry.empty_alpha,
+                        &mut entry.options,
+                        &entry.preview,
+                        actions,
+                        &mut entry.preview_generation,
+                        &mut entry.texture_target,
+                        &entry.model,
+                        &mut entry.view,
+                    );
+                }
+            }
+            if cost.is_some_and(|cost| cost != 0) && !affordable {
+                ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let size = Vec2::new(0.0, 26.0);
+                let label = aurora_i18n::tr!("import-quick-preview-upload", count = count, cost = cost.unwrap_or(0));
+                let ok = action_button_if(ui, p, "file-upload-filled", &label, ActionKind::Primary, size, affordable);
+                #[cfg(test)]
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_ok"), ok.rect));
+                if ok.clicked() {
+                    answer = Some(Answer::Upload(None));
+                }
+                let cancel = action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size);
+                #[cfg(test)]
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_quick_cancel"), cancel.rect));
+                if cancel.clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+            });
+        });
+    if step != 0 {
+        imports.quick_preview_step(step);
+    }
+    if answer.is_none() && modal.should_close() {
+        answer = Some(Answer::Cancel);
+    }
+    if let Some(answer) = answer {
+        actions.push(Action::Quick(answer));
+    }
+}
+
+fn show_sound_pieces(ui: &mut egui::Ui, pieces: Option<usize>) {
+    if let Some(count) = pieces {
+        ui.label(aurora_i18n::tr!("import-confirm-sound-pieces", count = count));
+    }
 }
 
 fn lod_label(level: usize) -> &'static str {

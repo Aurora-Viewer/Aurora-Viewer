@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
+//   newview/llpreviewscript.cpp, newview/llpreviewscript.h,
+//   llmessage/lltransfermanager.cpp, llmessage/lltransfermanager.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory source transfers (LLAssetStorage::getInvItemAsset,
 //! LLTransferSourceParamsInvItem::packParams, LLTransferManager;
 //! Firestorm indra/llmessage, originally LGPL 2.1).
@@ -330,6 +343,7 @@ mod tests {
         let (inventory_move_tx, _) = mpsc::unbounded_channel();
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
         let mut session = Session {
+            default_perms: Default::default(),
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock.clone())),
             login,
@@ -353,6 +367,7 @@ mod tests {
             far: FarStep::new(Instant::now()),
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
+            interest_regions: Vec::new(),
             interest_list: InterestListMode::Default,
             logout_started: None,
             finished: false,
@@ -376,6 +391,8 @@ mod tests {
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
+            inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: super::inventory_copies::Pending::default(),

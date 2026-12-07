@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llfontgl.cpp, llrender/llfontgl.h, llrender/llfontregistry.cpp,
+//   llrender/llfontregistry.h, newview/llhudtext.cpp, newview/llhudtext.h,
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowsdl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fonts/fonts.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI fonts: Inter (default), Noto Sans, Roboto and OpenDyslexic (its
 //! letters weighted at the bottom, easier to read with dyslexia; #851) are
 //! embedded with their semi-bold face (SIL OFL, see
@@ -1153,9 +1169,10 @@ mod tests {
         let system = fallback::wait();
         let complete = system_fonts_complete(system);
         let text = demo_text().join(" ");
+        let default = builtin(DEFAULT).expect("embedded font");
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             let missing = unexpected(&squares(definitions_for(DEFAULT, system), family.clone(), &text));
-            let unexplained = covered_but_square(&missing, system);
+            let unexplained = covered_but_square(&missing, default, &family, system);
             assert!(
                 unexplained.is_empty(),
                 "{family}: a loaded face draws these, and they are squares: {unexplained}"
@@ -1174,7 +1191,17 @@ mod tests {
     /// chosen in Preferences, nor on the weight.
     #[test]
     fn every_script_is_drawn_whatever_the_builtin_font_and_weight() {
-        let system = fallback::wait();
+        check_every_script(fallback::wait());
+    }
+
+    /// The same check with none of the system's fonts (a bare Linux), the
+    /// same on every machine: no square the faces of the family could draw.
+    #[test]
+    fn without_system_fonts_every_loaded_face_is_used() {
+        check_every_script(&[]);
+    }
+
+    fn check_every_script(system: &[fallback::SystemFace]) {
         let complete = system_fonts_complete(system);
         let text = demo_text()
             .into_iter()
@@ -1182,9 +1209,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         for b in &BUILTINS {
-            for family in [egui::FontFamily::Proportional, semibold_family()] {
+            for family in [egui::FontFamily::Proportional, semibold_family(), egui::FontFamily::Monospace] {
                 let missing = unexpected(&squares(definitions_for(b.name, system), family.clone(), &text));
-                let unexplained = covered_but_square(&missing, system);
+                let unexplained = covered_but_square(&missing, b, &family, system);
                 assert!(
                     unexplained.is_empty(),
                     "{} ({family}): a loaded face draws these, and they are squares: {unexplained}",
@@ -1214,12 +1241,33 @@ mod tests {
         missing.chars().filter(|c| fallback::expected_here(*c)).collect()
     }
 
-    /// Characters of `missing` that some loaded face, or an embedded font,
-    /// can draw. A square for one of those is a fallback that was not used.
-    fn covered_but_square(missing: &str, system: &[fallback::SystemFace]) -> String {
+    /// Characters of `missing` that a face loaded for `family` with the
+    /// chosen font `b` can draw: a system face, `b` itself, the embedded Noto
+    /// Sans, or egui's own faces of the family. A square for one of those is a fallback
+    /// that was not used. The other embedded fonts do not count: they are
+    /// choices of Preferences, not fallbacks of each other. The faces are
+    /// named here, not read from the definitions under test, which would
+    /// miss a fallback left out of them.
+    fn covered_but_square(missing: &str, b: &Builtin, family: &egui::FontFamily, system: &[fallback::SystemFace]) -> String {
+        let defaults = egui::FontDefinitions::default();
+        // the semi-bold family is ours: it starts as the proportional one
+        let own = defaults
+            .families
+            .get(family)
+            .or_else(|| defaults.families.get(&egui::FontFamily::Proportional));
+        let own = own.into_iter().flatten();
+        let mut embedded: Vec<&[u8]> = own.filter_map(|name| defaults.font_data.get(name)).map(|d| d.bytes()).collect();
+        embedded.extend([b.regular, NOTO_TTF]);
+        if *family == semibold_family() {
+            embedded.extend([b.semibold, NOTO_SEMIBOLD_TTF]);
+        }
+        let faces: Vec<_> = embedded
+            .into_iter()
+            .map(|ttf| ttf_parser::Face::parse(ttf, 0).expect("embedded font"))
+            .collect();
         missing
             .chars()
-            .filter(|c| system.iter().any(|face| face.has(*c)) || embedded_has(*c))
+            .filter(|c| system.iter().any(|face| face.has(*c)) || faces.iter().any(|face| face.glyph_index(*c).is_some()))
             .collect()
     }
 

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentlanguage.cpp, newview/llagentlanguage.h,
+//   newview/llappcorehttp.cpp, newview/llappcorehttp.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer network layer: login, UDP circuits, capabilities, event
 //! queue and HTTP asset fetching, running on a dedicated tokio runtime.
 
@@ -22,6 +35,7 @@ pub mod god;
 pub mod group_money;
 pub mod groups;
 pub mod home;
+pub mod http_body;
 mod im_reply;
 pub mod inventory;
 pub mod land;
@@ -55,6 +69,7 @@ pub mod social;
 pub mod stats;
 pub mod task_inventory;
 pub mod teleport_access;
+pub mod teleport_failed;
 pub mod terrain;
 #[cfg(test)]
 mod test_http;
@@ -67,6 +82,7 @@ pub mod url_floater;
 pub mod user_info;
 pub mod viewer_stats;
 pub mod voice_moderation;
+pub mod worn_trace;
 pub mod xmlrpc;
 
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -388,7 +404,10 @@ impl NetClient {
         self.rt.handle()
     }
 
-    /// HTTP client for capabilities (voice provisioning uses it too).
+    /// HTTP client for capabilities (voice provisioning uses it too). Its
+    /// requests run on [`NetClient::runtime`]: a connection opened from a
+    /// runtime that ends fails under the request that reuses it, an event
+    /// queue poll included.
     pub fn caps_http(&self) -> reqwest::Client {
         self.caps_http.clone()
     }

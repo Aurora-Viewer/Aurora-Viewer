@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h, llmath/llmath.h,
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   llui/llvirtualtrackball.cpp, llui/llvirtualtrackball.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/quickprefs.cpp
+//     Copyright (C) 2011, WoLf Loonie @ Second Life
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     Copyright (C) 2013, Ansariel Hiller @ Second Life
+//     Copyright (C) 2013, Cinder Biscuits @ Me too
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Environment" window and "Personal lighting".
 //!
 //! The selector is Firestorm's quick preferences environment block
@@ -308,7 +328,7 @@ impl EnvironmentUi {
                     .on_hover_text(aurora_i18n::tr!("ui-environment-adjust-the-current-sky-for-your-view-only"))
                     .clicked()
                 {
-                    *lighting = !*lighting;
+                    widgets::toggle_floater(ui.ctx(), "personal_lighting", lighting);
                 }
             });
             // each arrow right after its own button: this one the sky's,
@@ -357,7 +377,7 @@ impl EnvironmentUi {
                     .on_hover_text(aurora_i18n::tr!("ui-weather-window-tip"))
                     .clicked()
                 {
-                    *open = !*open;
+                    widgets::toggle_floater(ui.ctx(), "aurora_weather", open);
                 }
             }
         });
@@ -1089,11 +1109,12 @@ pub(crate) fn compass_point(degrees: f32) -> String {
 }
 
 /// The names of the aurora's colours, in [`crate::weather::AuroraColours::ALL`] order.
-pub(crate) fn colour_names() -> [&'static str; 3] {
+pub(crate) fn colour_names() -> [&'static str; 4] {
     [
         aurora_i18n::tr!("ui-weather-northern-lights-green"),
         aurora_i18n::tr!("ui-weather-northern-lights-violet"),
         aurora_i18n::tr!("ui-weather-northern-lights-red"),
+        aurora_i18n::tr!("ui-weather-northern-lights-aurora"),
     ]
 }
 

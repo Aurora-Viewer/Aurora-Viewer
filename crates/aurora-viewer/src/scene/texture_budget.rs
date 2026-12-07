@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llimagegl.cpp, llrender/llimagegl.h, newview/llviewertexture.cpp,
+//   newview/llviewertexture.h, newview/llviewertexturelist.cpp,
+//   newview/llviewertexturelist.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture memory budget: how much video memory the streamed textures may
 //! hold now, and how hard to press on them when they hold more.
 //!
@@ -297,6 +310,19 @@ impl Background {
     /// GPU each: both fell to 1 or 2 fps.
     pub fn paused(&self) -> bool {
         self.crowded
+    }
+
+    /// Whether every texture goes down to its last level, the avatars'
+    /// bakes too (those of a fixed size, HUDs and the interface excepted),
+    /// rather than only the objects' as at the highest step:
+    /// the window paused behind ([`Background::paused`]), or gaming mode
+    /// (`stepped_back`) once its textures went. Gaming mode draws nothing
+    /// either, and the bakes were what it kept in a crowd: about 1.6 GB of
+    /// textures with 58 avatars around, under 1 GB in a quiet region
+    /// (#4155). They load back from the disk cache once it ends. Not in the
+    /// Legacy Viewer, which has no gaming mode.
+    pub fn drops_all(&self, stepped_back: bool) -> bool {
+        self.crowded || (stepped_back && self.away)
     }
 }
 
@@ -702,6 +728,34 @@ mod tests {
         assert!(g.update(t0 + MINIMIZED_AFTER, true, true, false));
         assert!(g.update(t0 + s(30), true, true, false), "they stay gone while it lasts");
         assert!(!g.update(t0 + s(31), true, false, false), "it ended: textures load again");
+    }
+
+    /// Gaming mode lets every texture go, the bakes too, as the pause
+    /// behind does (#4155); a window only minimised or behind keeps its
+    /// bakes, as in the Legacy Viewer, and its 3D drawing.
+    #[test]
+    fn gaming_mode_drops_every_texture_without_pausing_the_drawing() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        // gaming mode: its second, then everything goes until it ends
+        let mut g = Background::default();
+        g.update(t0, true, true, false);
+        assert!(!g.drops_all(true), "not before its textures go");
+        g.update(t0 + MINIMIZED_AFTER, true, true, false);
+        assert!(g.drops_all(true));
+        assert!(!g.paused(), "gaming mode pauses the drawing itself, under budget");
+        g.update(t0 + s(30), true, false, false);
+        assert!(!g.drops_all(true), "it ended");
+        // minimised alone: the objects' textures go, the bakes stay
+        let mut m = Background::default();
+        m.update(t0, false, true, false);
+        assert!(m.update(t0 + MINIMIZED_AFTER, false, true, false));
+        assert!(!m.drops_all(false));
+        // past the driver's budget behind: everything goes, gaming mode or not
+        let mut c = Background::default();
+        c.update(t0, false, false, true);
+        assert!(c.paused());
+        assert!(c.drops_all(false) && c.drops_all(true));
     }
 
     #[test]

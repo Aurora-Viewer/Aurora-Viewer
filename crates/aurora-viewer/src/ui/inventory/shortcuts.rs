@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The inventory lists' keyboard shortcuts in one place: each command, the
 //! keys the user gave it (Preferences › Shortcuts › Inventory,
 //! `keybinds::is_inventory`), and how a tooltip or a menu entry names them.
@@ -366,6 +378,7 @@ pub(crate) fn tip(ctx: &egui::Context, text: &str, command: Command) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keybinds::letter;
     use winit::keyboard::KeyCode;
 
     const CTRL: Modifiers = Modifiers::COMMAND.plus(Modifiers::CTRL);
@@ -374,10 +387,27 @@ mod tests {
         InventoryKeys::of(&KeyBindings::default())
     }
 
+    /// The physical key a press of the letter `key` comes from on this PC:
+    /// the defaults follow the layout (`keybinds::letter`), so Ctrl+A is
+    /// the key at Q's place on AZERTY. Other keys stay where they are.
+    fn physical(key: Key) -> Key {
+        // the letters these tests press
+        let us_key = match key {
+            Key::A => KeyCode::KeyA,
+            Key::D => KeyCode::KeyD,
+            Key::I => KeyCode::KeyI,
+            Key::N => KeyCode::KeyN,
+            Key::Y => KeyCode::KeyY,
+            Key::Z => KeyCode::KeyZ,
+            other => return other,
+        };
+        Key::from_name(&format!("{:?}", letter(us_key))).expect("egui names every letter key")
+    }
+
     #[test]
     fn each_default_key_gives_its_command() {
         let keys = defaults();
-        let hit = |key: Key, m: Modifiers| keys.command(key, Some(key), m);
+        let hit = |key: Key, m: Modifiers| keys.command(key, Some(physical(key)), m);
         if !cfg!(target_os = "macos") {
             assert_eq!(hit(Key::ArrowLeft, Modifiers::ALT), Some(Command::Back));
             assert_eq!(hit(Key::ArrowUp, Modifiers::ALT), Some(Command::Up));
@@ -427,7 +457,8 @@ mod tests {
     #[test]
     fn the_focused_list_keeps_its_bound_chords_from_the_viewer_shortcuts() {
         let keys = defaults();
-        let key = |code: KeyCode| Input::key(code);
+        // a letter at its place on this PC's layout (`physical`)
+        let key = |code: KeyCode| Input::key(letter(code));
         // People, the sunset, the Texture Library, OOC chat elsewhere
         assert!(keys.keeps(&key(KeyCode::KeyA), true, true, false, true));
         assert!(keys.keeps(&key(KeyCode::KeyN), true, true, false, true));

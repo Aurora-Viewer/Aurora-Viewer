@@ -40,6 +40,138 @@ fn a_window_whose_sizing_is_not_followed_outside_stays_inside() {
     assert!(over.goes_outside());
 }
 
+#[test]
+fn only_an_eligible_title_bar_drag_past_the_viewer_edge_tears_off() {
+    let window = egui::Id::unique("tear-off");
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let move_drag = Some(window.with("move"));
+    let outside = Some(egui::pos2(801.0, 300.0));
+    let inside = Some(egui::pos2(799.0, 300.0));
+
+    assert!(Floater::<'static>::dragged_outside_viewport(
+        true, move_drag, window, outside, viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        true, move_drag, window, inside, viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        true,
+        Some(window.with("content")),
+        window,
+        outside,
+        viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        false, move_drag, window, outside, viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        true, move_drag, window, None, viewport
+    ));
+
+    let size = Vec2::new(100.0, 80.0);
+    let pointer = egui::pos2(120.0, 50.0);
+    let min = Floater::<'static>::tearoff_position(egui::pos2(10.0, 20.0), size, pointer);
+    assert_eq!(min, egui::pos2(25.0, 20.0));
+    assert!(egui::Rect::from_min_size(min, size).contains(pointer));
+}
+
+#[test]
+fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
+    let p = crate::theme::Theme::default().palette();
+    let name = "test tear-off gesture";
+    let id = egui::Id::unique(name);
+    // the last: tear-off left off in Preferences, the window slides off the
+    // screen as a Firestorm floater does and stays inside
+    for (from_title, group, tear_off) in [
+        (false, None, true),
+        (true, None, true),
+        (true, Some(CascadeGroup::Texture), true),
+        (true, None, false),
+    ] {
+        let mut frames = elide_tests::Frames::new();
+        let mut open = true;
+        let mut body_point = egui::Pos2::ZERO;
+        let floater = || {
+            let floater = window(name).silent();
+            if let Some(group) = group { floater.cascade(group) } else { floater }
+        };
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                crate::ui::layout::frame(ui.ctx(), &p, false);
+                crate::ui::layout::set_window_tear_off(ui.ctx(), tear_off);
+                if !tear_off {
+                    crate::ui::layout::set_window_edges(ui.ctx(), crate::ui::layout::Edges::OPEN);
+                }
+                floater().show(ui.ctx(), &p, &mut open, |ui| {
+                    body_point = ui.cursor().min + egui::vec2(35.0, 25.0);
+                });
+            };
+            frames.run(Vec::new(), &mut draw);
+            move_floater(&frames.ctx, name, egui::pos2(220.0, 130.0));
+            frames.run(Vec::new(), &mut draw);
+            frames.run(Vec::new(), &mut draw);
+        }
+        let start = frames.ctx.memory(|memory| memory.area_rect(id)).expect("initial floater rect");
+        let title = frames.ctx.read_response(id.with("title_double_click")).unwrap().interact_rect;
+        let press = if from_title { title.center() } else { body_point };
+        let mut draw = |ui: &mut egui::Ui| {
+            crate::ui::layout::frame(ui.ctx(), &p, false);
+            crate::ui::layout::set_window_tear_off(ui.ctx(), tear_off);
+            if !tear_off {
+                crate::ui::layout::set_window_edges(ui.ctx(), crate::ui::layout::Edges::OPEN);
+            }
+            floater().show(ui.ctx(), &p, &mut open, |_| {});
+        };
+        frames.run(
+            vec![
+                egui::Event::PointerMoved(press),
+                egui::Event::PointerButton {
+                    pos: press,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut draw,
+        );
+        for delta in [egui::vec2(60.0, 40.0), egui::vec2(120.0, 80.0)] {
+            frames.run(vec![egui::Event::PointerMoved(press + delta)], &mut draw);
+        }
+        assert!(!crate::outside::wanted(&frames.ctx, id));
+        if from_title {
+            let moved = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater dragged inside");
+            assert_ne!(moved.min, start.min);
+        }
+        let outside = egui::pos2(frames.screen_size.x + 10.0, press.y);
+        frames.run(vec![egui::Event::PointerMoved(outside)], &mut draw);
+        assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title && tear_off);
+        if !tear_off {
+            // still held by its title, past the right edge but its grip
+            let rect = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater kept inside");
+            assert!(rect.right() > frames.screen_size.x, "{rect:?}");
+            assert!(rect.left() < frames.screen_size.x, "{rect:?}");
+        }
+        if !(from_title && tear_off) {
+            continue;
+        }
+
+        // The viewer lost the pointer before the system released the button
+        // in the native window. The tear-off must end the old press itself.
+        frames.run(vec![egui::Event::PointerGone], &mut draw);
+        let release = crate::outside::tearoff_release(&frames.ctx, id, outside).expect("release the viewer's title drag");
+        frames.run(vec![release, egui::Event::PointerGone], &mut draw);
+        assert!(!frames.ctx.input(|input| input.pointer.primary_down()));
+        assert!(!frames.ctx.is_being_dragged(id.with("move")));
+
+        crate::outside::want(&frames.ctx, id, false);
+        frames.run(vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))], &mut draw);
+        let reattached = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater back inside");
+        assert_eq!(reattached.min, start.min);
+        frames.run(vec![egui::Event::PointerMoved(egui::pos2(700.0, 600.0))], &mut draw);
+        assert_eq!(frames.ctx.memory(|memory| memory.area_rect(id)), Some(reattached));
+    }
+}
+
 /// A window with a compact view keeps it when it goes outside, and has
 /// the button that changes the view there: its body draws from the state.
 #[test]
@@ -754,4 +886,88 @@ fn a_window_of_a_kept_shape_draws_its_picture_at_its_ratio_outside() {
     assert_eq!(square.len(), 1, "{square:?}");
     assert_eq!(square[0].x, wide[0].x);
     assert!((square[0].y - wide[0].y - wide[0].x / 2.0).abs() < 0.01, "{wide:?} {square:?}");
+}
+
+/// llMapDestination without BEACON_FOCUS_MAP leaves the map's window
+/// outside where it is (raising it gives it the system's focus), and only
+/// expands it when minimized; a show by the user raises it.
+#[test]
+fn a_quiet_show_never_raises_a_window_outside() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("worldmap");
+    crate::outside::set_native(&ctx, id, true);
+    let mut open = true;
+    show_floater_quietly(&ctx, "worldmap", &mut open);
+    assert!(crate::outside::raises(&ctx).is_empty());
+    assert!(!floater_expand_asked(&ctx, "worldmap"));
+    minimize_floater(&ctx, "worldmap");
+    show_floater_quietly(&ctx, "worldmap", &mut open);
+    assert!(crate::outside::raises(&ctx).is_empty());
+    assert!(floater_expand_asked(&ctx, "worldmap"), "a minimized one expands");
+    show_floater(&ctx, "worldmap", &mut open);
+    assert_eq!(crate::outside::raises(&ctx), [id]);
+}
+
+/// A button in a window outside brings a window inside to the front: its
+/// `move_to_top` orders the outside window's layers, not the viewer's
+/// (emulated: asked after the window drew, the other window going up in
+/// the same pass, which egui then keeps above), so the window goes up when
+/// it draws next.
+#[test]
+fn a_window_asked_to_the_front_from_outside_goes_up_when_drawn() {
+    let mut frames = elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let ctx = frames.ctx.clone();
+    let mut open = [true, true];
+    let mut draw = |frames: &mut elide_tests::Frames, after: &dyn Fn(&egui::Context)| {
+        frames.run(Vec::new(), |ui| {
+            for (n, name) in ["test front a", "test front b"].into_iter().enumerate() {
+                Floater::new(name, "Window", egui::pos2(20.0 + 40.0 * n as f32, 20.0), Vec2::new(300.0, 200.0))
+                    .silent()
+                    .show(ui.ctx(), &p, &mut open[n], |ui| {
+                        ui.label("body");
+                    });
+            }
+            after(ui.ctx());
+        });
+    };
+    draw(&mut frames, &|_| {});
+    draw(&mut frames, &|_| {});
+    assert!(floater_above(&ctx, "test front b", "test front a"));
+    draw(&mut frames, &|ctx| {
+        bring_floater_front(ctx, "test front a");
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("test front b")));
+    });
+    assert!(floater_above(&ctx, "test front b", "test front a"), "not in the viewer's pass");
+    draw(&mut frames, &|_| {});
+    assert!(floater_above(&ctx, "test front a", "test front b"));
+}
+
+/// A window outside expanded by a button is drawn in front in its own
+/// window: the ask to the front among the viewer's layers is not kept to
+/// lift it over the others when it comes back inside.
+#[test]
+fn an_expand_outside_leaves_no_ask_to_the_front_for_inside() {
+    let mut frames = elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let name = "test outside front";
+    let window = egui::Id::unique(name);
+    let ctx = frames.ctx.clone();
+    crate::outside::want(&ctx, window, true);
+    crate::outside::set_native(&ctx, window, true);
+    minimize_floater(&ctx, name);
+    let mut open = true;
+    open_floater(&ctx, name, &mut open);
+    assert!(floater_expand_asked(&ctx, name));
+    frames.run(Vec::new(), |ui| {
+        window_named(name).show(ui.ctx(), &p, &mut open, |ui| {
+            ui.label("body");
+        });
+    });
+    assert!(!floater_minimized(&ctx, name));
+    assert_eq!(ctx.data(|d| d.get_temp::<bool>(window.with(FRONT))), None);
+}
+
+fn window_named(name: &str) -> Floater<'_> {
+    Floater::new(name, "Window", egui::pos2(20.0, 20.0), Vec2::new(300.0, 200.0)).silent()
 }

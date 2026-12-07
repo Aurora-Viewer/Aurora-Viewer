@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llconfirmationmanager.cpp, newview/llconfirmationmanager.h,
+//   newview/llcurrencyuimanager.cpp, newview/llcurrencyuimanager.h,
+//   newview/llfloaterbuycurrency.cpp, newview/llfloaterbuycurrency.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Buy L$", opened by the balance of the top bar. Port of
 //! LLFloaterBuyCurrencyUI, of the estimate / purchase cycle of
 //! LLCurrencyUIManager and of LLFloaterAddPaymentMethod (Firestorm
@@ -137,7 +150,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, label: &str, value: impl FnOnce(&mut egui
 }
 
 fn wrapped(ui: &mut egui::Ui, text: RichText) {
-    ui.add(egui::Label::new(text).wrap());
+    ui.add(egui::Label::new(text).wrap().selectable(true));
 }
 
 impl BuyCurrencyUi {
@@ -535,7 +548,7 @@ impl BuyCurrencyUi {
                 widgets::glyph(ui, "coin-filled", p.violet_light, 20.0);
                 ui.label(RichText::new(aurora_i18n::tr!("currency-title")).size(17.0).strong().color(p.ink));
             });
-            ui.label(RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
             wrapped(
                 ui,
                 RichText::new(aurora_i18n::tr!(

@@ -19,24 +19,31 @@ pub(super) fn show(
         return;
     }
     widgets::section_header(ui, p, "file-music-filled", aurora_i18n::tr!("import-preview"));
-    ui.label(aurora_i18n::tr!(
-        "import-sound-info",
-        duration = format!("{duration:.2}"),
-        channels = source.source_channels,
-        bits = source.source_bits
-    ))
-    .on_hover_text(aurora_i18n::tr!("import-sound-conversion"));
+    let info = match source.source_bits {
+        Some(bits) => aurora_i18n::tr!(
+            "import-sound-info",
+            duration = format!("{duration:.2}"),
+            channels = source.source_channels,
+            bits = bits
+        ),
+        None => aurora_i18n::tr!(
+            "import-sound-mp3-info",
+            duration = format!("{duration:.2}"),
+            channels = source.source_channels
+        ),
+    };
+    ui.label(info).on_hover_text(aurora_i18n::tr!("import-sound-conversion"));
     let before = editor.options;
-    let elapsed = editor.elapsed();
+    let selection_duration = editor.options.duration(source);
     let minimum = duration.min(0.001);
-    widgets::surface(ui, p, |ui| {
+    let playhead = widgets::surface(ui, p, |ui| {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 104.0), egui::Sense::click_and_drag());
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique(("sound_waveform", id)), rect));
-        let start = rect.left() + rect.width() * editor.options.start / duration;
-        let end = rect.left() + rect.width() * editor.options.end.unwrap_or(duration) / duration;
-        let playhead = elapsed.map(|elapsed| editor.options.start + elapsed);
-        let cursor = playhead.map(|time| rect.left() + rect.width() * time / duration);
+        let playhead = seek_bar(ui, p, id, editor, duration, selection_duration, actions);
+        let start = track_x(rect, editor.options.start, duration);
+        let end = track_x(rect, editor.options.end.unwrap_or(duration), duration);
+        let cursor = playhead.map(|position| track_x(rect, editor.options.start + position, duration));
         let bars = 160;
         for index in 0..bars {
             let peak_start = index * editor.peaks.len() / bars;
@@ -74,7 +81,7 @@ pub(super) fn show(
             let count = editor.options.pieces(source).unwrap_or(1);
             for index in 1..count {
                 let time = editor.options.start + index as f32 * seconds;
-                let x = rect.left() + rect.width() * time / duration;
+                let x = track_x(rect, time, duration);
                 ui.painter().vline(x, rect.y_range(), egui::Stroke::new(1.0, p.muted));
             }
         }
@@ -99,6 +106,7 @@ pub(super) fn show(
         response
             .on_hover_text(aurora_i18n::tr!("import-sound-crop-help"))
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        playhead
     });
     ui.horizontal(|ui| {
         if action_button_if(
@@ -121,7 +129,7 @@ pub(super) fn show(
             aurora_i18n::tr!("common-stop"),
             ActionKind::Flat,
             Vec2::new(0.0, 26.0),
-            elapsed.is_some() || editor.preparing,
+            playhead.is_some() || editor.preparing,
         )
         .clicked()
         {
@@ -130,9 +138,15 @@ pub(super) fn show(
         if editor.preparing {
             ui.spinner();
         }
-        ui.label(aurora_i18n::tr!(
+        let position = playhead.unwrap_or(0.0);
+        ui.label(
+            RichText::new(format!("{position:.2} / {selection_duration:.2} s"))
+                .small()
+                .color(p.muted),
+        )
+        .on_hover_text(aurora_i18n::tr!(
             "import-sound-selection",
-            duration = format!("{:.3}", editor.options.duration(source))
+            duration = format!("{selection_duration:.3}")
         ));
     });
     let mut commit_gain = false;
@@ -235,7 +249,127 @@ pub(super) fn show(
     if commit_gain || (before.gain != editor.options.gain && !dragging_gain) {
         actions.push(Action::SoundGain(id));
     }
-    if elapsed.is_some() || editor.preparing {
+    if playhead.is_some() || editor.preparing {
         ui.ctx().request_repaint();
     }
+}
+
+fn track_x(rect: egui::Rect, time: f32, duration: f32) -> f32 {
+    rect.left() + rect.width() * (time / duration).clamp(0.0, 1.0)
+}
+
+fn seek_bar(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Uuid,
+    editor: &mut sound::Editor,
+    duration: f32,
+    selection_duration: f32,
+    actions: &mut Vec<Action>,
+) -> Option<f32> {
+    let mut playhead = editor.seek_drag.or_else(|| editor.position());
+    let enabled = playhead.is_some() && selection_duration > 0.0;
+    let (rect, slider) = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ui.spacing().interact_size.y), egui::Sense::drag())
+        })
+        .inner;
+    let enabled = slider.enabled();
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique(("sound_seek_slider", id)), rect));
+
+    let start = editor.options.start;
+    let step = duration / rect.width().max(1.0);
+    let clamp = |position: f32| position.clamp(0.0, selection_duration);
+    let position = playhead.unwrap_or(0.0);
+    if enabled {
+        let pointer = slider.interact_pointer_pos().map(|pos| clamp((pos.x - rect.left()) * step - start));
+        if slider.dragged() {
+            if let Some(pointer) = pointer {
+                editor.seek_drag = Some(pointer);
+                playhead = Some(pointer);
+            }
+        } else {
+            let dragged = editor.seek_drag.take();
+            let target = pointer
+                .filter(|_| slider.drag_stopped())
+                .or(dragged)
+                .or_else(|| seek_step(ui, &slider, position, step));
+            if let Some(target) = target.map(clamp).filter(|target| dragged.is_some() || *target != position) {
+                actions.push(Action::SeekSound(id, target));
+                playhead = Some(target);
+            }
+        }
+    }
+
+    let position = playhead.unwrap_or(0.0);
+    let rail = egui::Rect::from_x_y_ranges(rect.x_range(), rect.center().y - 2.0..=rect.center().y + 2.0);
+    let start_x = track_x(rect, start, duration);
+    let end_x = track_x(rect, start + selection_duration, duration);
+    let thumb_x = track_x(rect, start + position, duration);
+    let rounding = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rail, rounding, p.raised);
+    ui.painter().rect_filled(
+        egui::Rect::from_x_y_ranges(start_x..=end_x, rail.y_range()),
+        rounding,
+        p.violet.gamma_multiply(0.65),
+    );
+    if enabled {
+        ui.painter()
+            .rect_filled(egui::Rect::from_x_y_ranges(start_x..=thumb_x, rail.y_range()), rounding, p.teal);
+    }
+    let thumb = egui::pos2(thumb_x, rect.center().y);
+    ui.painter().circle_filled(thumb, 5.0, if enabled { p.ink } else { p.muted });
+    if slider.has_focus() {
+        ui.painter().circle_stroke(thumb, 7.0, egui::Stroke::new(1.0, p.violet_light));
+    }
+
+    let label = aurora_i18n::tr!("import-sound-seek");
+    slider.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(position), label));
+    if enabled {
+        use egui::accesskit::Action;
+        ui.ctx().accesskit_node_builder(slider.id, |node| {
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(f64::from(selection_duration));
+            node.set_numeric_value_step(f64::from(step));
+            node.add_action(Action::SetValue);
+            node.add_action(Action::Decrement);
+            node.add_action(Action::Increment);
+        });
+    }
+    slider.on_hover_text(label);
+    playhead
+}
+
+fn seek_step(ui: &egui::Ui, slider: &egui::Response, position: f32, step: f32) -> Option<f32> {
+    use egui::accesskit::{Action, ActionData};
+    let focused = slider.has_focus();
+    if focused {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                slider.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    ui.input(|input| {
+        let requested = input
+            .accesskit_action_requests(slider.id, Action::SetValue)
+            .filter_map(|request| match request.data {
+                Some(ActionData::NumericValue(value)) if value.is_finite() => Some(value as f32),
+                _ => None,
+            })
+            .last();
+        let mut right = input.num_accesskit_action_requests(slider.id, Action::Increment);
+        let mut left = input.num_accesskit_action_requests(slider.id, Action::Decrement);
+        if focused {
+            right += input.num_presses(egui::Key::ArrowRight);
+            left += input.num_presses(egui::Key::ArrowLeft);
+        }
+        requested.or((right != left).then_some(position + (right as f32 - left as f32) * step))
+    })
 }

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
+//   newview/llinventoryicon.cpp, llinventory/llinventorytype.cpp,
+//   llinventory/llinventorytype.h, newview/llviewerfoldertype.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The inventory's categories and their symbols: one table for the icons of
 //! items, of system folders and of the type filters, so a kind of content
 //! looks the same everywhere.

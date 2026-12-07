@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The bars of Aurora's inventory window: the narrow width's icon tabs,
 //! the toolbar (where it is, filters, details, rights, "New", folder controls),
 //! a separate quick/advanced search row with its Ctrl+F hint, the wide
@@ -255,13 +266,7 @@ fn quick_search(
         field.request_focus();
     }
     if layout == Layout::Wide && st.search.is_empty() && !field.has_focus() {
-        let binding = crate::keybinds::Binding {
-            input: crate::keybinds::Input::Key("KeyF".into()),
-            ctrl: true,
-            shift: false,
-            alt: false,
-        };
-        let caps = widgets::keycap::caps(ui, &binding, p.field);
+        let caps = widgets::keycap::find_caps(ui, p);
         let left = field.rect.right() - 8.0 - widgets::keycap::row_width(&caps);
         widgets::keycap::paint_row(ui, p, &caps, Pos2::new(left, field.rect.center().y), p.field);
     }
