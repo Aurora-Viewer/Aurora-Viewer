@@ -14958,6 +14958,7 @@ What the inventory must show with these scenarios:
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
+| `AURORA_METALFX_DENOISE=<1/0>` | macOS 26 on Apple silicon: MetalFX's denoised upscaler draws for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
@@ -15747,6 +15748,25 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_OPTIONS=graphics:metalfx-reactive`, with MetalFX chosen
   (`AURORA_METALFX=1`, `AURORA_AA=7`), opens Preferences on its switch,
   with the experimental mark.
+- **`AURORA_METALFX_DENOISE`**: MetalFX's experimental denoised upscaler
+  (Preferences › Graphics › "MetalFX denoiser", off by default) for this
+  launch, without changing the setting: `1` on, `0` off. On, with
+  something traced (ray tracing and the sun's shadows on: the
+  `compiling the pipelines` line says `traced on, sun shadows on` and
+  `base colour on`), the scene pass draws DLSS Ray Reconstruction's guides
+  and `MTLFXTemporalDenoisedScaler` (macOS 26 and later, Apple silicon)
+  takes the plain scaler's place: the scaler line of the log says
+  `denoised scaler`. The plain one draws until the guides' pipelines are
+  compiled, and again if the denoised one cannot be made or its camera
+  matrices do not read back (a warning says so). The traced passes keep
+  their own denoisers unless `AURORA_RT_RAW` or `AURORA_RT_GI_RAW` hands
+  them over. To compare, capture `AURORA_DEMO_PBR_METAL=1` and
+  `AURORA_DEMO_NEON_ROOM=1` with `AURORA_AA=7 AURORA_METALFX=1
+  AURORA_SHADOWS=3 AURORA_SSR=1 AURORA_RT_SHADOWS=1 AURORA_RT_REFLECTIONS=1
+  AURORA_RT_GI=1`, the denoiser `1` and `0`. Known on an Apple M2 Max: it
+  blurs the chrome sphere's sharp traced reflection and smears the
+  particles (TASKS.md). `AURORA_DEMO_OPTIONS=graphics:metalfx-denoise`
+  opens Preferences on its switch.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR
   (`AURORA_AA=5` or `7`) on Vulkan,
