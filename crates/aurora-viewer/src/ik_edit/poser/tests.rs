@@ -3634,3 +3634,23 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+#[test]
+fn the_markers_give_way_while_a_drag_moves_the_pose() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let elbow = rig.names["mElbowLeft"];
+    editor.select(elbow, &rig, &frame);
+    assert!(!editor.pose_moving(), "nothing held: the markers show");
+
+    // a slider or the trackball turned the joint, the button still held
+    let mut value = editor.joint_value(&rig, &frame, elbow).unwrap();
+    value.x += 15.0;
+    editor.apply_joint_value(&rig, &frame, elbow, value);
+    assert!(editor.pose_moving(), "the pose is moving: the markers give way");
+
+    // released: back
+    editor.poser.drag_checkpoint = false;
+    assert!(!editor.pose_moving());
+}
