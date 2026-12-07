@@ -29,6 +29,10 @@ struct U {
 @group(0) @binding(2) var<uniform> u: U;
 // the scene, HDR, at the render size
 @group(0) @binding(3) var color_tex: texture_2d<f32>;
+// frame generation's second surface (fs_motion): Ray Reconstruction's depth
+// and motion, which hold the avatar impostor cards
+@group(0) @binding(4) var card_depth_tex: texture_depth_2d;
+@group(0) @binding(5) var card_motion_tex: texture_2d<f32>;
 
 // the largest finite value of a 16-bit float (fsr/common.wgsl FP16_MAX)
 const FP16_MAX: f32 = 65504.0;
@@ -55,6 +59,27 @@ struct Inputs {
     return Inputs(motion_at(pos), vec4<f32>(rgb, c.a));
 }
 
+// Frame generation's depth and motion (dlss.rs `FgIn`), the nearer of two
+// surfaces at each pixel: the occlusion's depth with every blended face's
+// motion, and Ray Reconstruction's copies, the only ones the avatar
+// impostor cards are in (no motion of their own there: the camera moves
+// them through the card's depth).
+struct FgOut {
+    @builtin(frag_depth) depth: f32,
+    @location(0) motion: vec4<f32>,
+};
+
+@fragment fn fs_motion(@builtin(position) pos: vec4<f32>) -> FgOut {
+    let p = vec2<i32>(pos.xy);
+    let depth = textureLoad(depth_tex, p, 0);
+    let card = textureLoad(card_depth_tex, p, 0);
+    // (reversed depth: the larger is the nearer)
+    if (card > depth) {
+        return FgOut(card, motion_of(pos, textureLoad(card_motion_tex, p, 0), card));
+    }
+    return FgOut(depth, motion_of(pos, textureLoad(motion_tex, p, 0), depth));
+}
+
 @fragment fn fs_alpha(in: Out) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(color_tex));
     let p = clamp(vec2<i32>(in.uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
@@ -63,8 +88,11 @@ struct Inputs {
 
 fn motion_at(pos: vec4<f32>) -> vec4<f32> {
     let p = vec2<i32>(pos.xy);
-    let m = textureLoad(motion_tex, p, 0);
-    let depth = textureLoad(depth_tex, p, 0);
+    return motion_of(pos, textureLoad(motion_tex, p, 0), textureLoad(depth_tex, p, 0));
+}
+
+// the motion of a pixel whose prepass texel is `m`, at `depth`
+fn motion_of(pos: vec4<f32>, m: vec4<f32>, depth: f32) -> vec4<f32> {
     // what the prepass drew keeps its own motion, an exact 0 included (a
     // face moving with the camera): FSR's test of the motion alone would
     // give it the camera's

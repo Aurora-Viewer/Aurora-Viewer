@@ -26,6 +26,7 @@
 //! llwearabledata.cpp; all originally LGPL 2.1). OpenSim takes them in
 //! UploadBakedTextureModule.cs and AvatarFactoryModule.cs.
 
+use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use glam::Vec3;
 use uuid::{Uuid, uuid};
@@ -223,7 +224,7 @@ pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<U
     if !response.status().is_success() {
         return Err(failed());
     }
-    let bytes = response.bytes().await.map_err(|_| failed())?;
+    let bytes = http_body::read(response, http_body::SMALL_REPLY).await.map_err(|_| failed())?;
     let done: Llsd = aurora_llsd::from_xml(&bytes).map_err(|_| failed())?;
     let id = done["new_asset"].as_uuid();
     if done["state"].as_str() != "complete" || id.is_nil() {
