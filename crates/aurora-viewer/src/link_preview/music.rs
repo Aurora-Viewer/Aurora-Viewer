@@ -160,9 +160,18 @@ impl Music {
                 (kind, embed)
             }
             Provider::Suno => {
-                let ["song" | "embed", song] = path.as_slice() else { return None };
-                let song = uuid::Uuid::parse_str(song).ok()?;
-                (Kind::Track, format!("https://suno.com/embed/{song}"))
+                let (category, item) = match path.as_slice() {
+                    ["embed", "album", item] => ("album", *item),
+                    [category, item] => (*category, *item),
+                    _ => return None,
+                };
+                let item = uuid::Uuid::parse_str(item).ok()?;
+                match category {
+                    "song" | "embed" => (Kind::Track, format!("https://suno.com/embed/{item}")),
+                    "album" => (Kind::Album, format!("https://suno.com/embed/album/{item}")),
+                    "playlist" => (Kind::Playlist, format!("https://suno.com/playlist/{item}")),
+                    _ => return None,
+                }
             }
             Provider::SoundCloud => {
                 let kind = match path.as_slice() {
@@ -181,6 +190,12 @@ impl Music {
             kind,
             embed: Url::parse(&embed).ok()?,
         })
+    }
+
+    pub fn has_player(&self) -> bool {
+        // Suno playlists use the card's regular external action. Suno's
+        // collection embeds accept album IDs, but do not accept playlist IDs.
+        self.provider != Provider::Suno || self.kind != Kind::Playlist
     }
 
     pub fn height(&self) -> f32 {
@@ -215,7 +230,11 @@ impl Music {
                 let (_, list) = self.embed.query_pairs().find(|(key, _)| key == "list")?;
                 Url::parse_with_params("https://music.youtube.com/playlist", [("list", list)]).ok()
             }
-            Provider::Suno => Url::parse(&format!("https://suno.com/song/{}", path.strip_prefix("/embed/")?)).ok(),
+            Provider::Suno if self.kind == Kind::Track => {
+                Url::parse(&format!("https://suno.com/song/{}", path.strip_prefix("/embed/")?)).ok()
+            }
+            Provider::Suno if self.kind == Kind::Album => Url::parse(&format!("https://suno.com{}", path.strip_prefix("/embed")?)).ok(),
+            Provider::Suno => Some(self.embed.clone()),
             Provider::SoundCloud => {
                 let (_, page) = self.embed.query_pairs().find(|(key, _)| key == "url")?;
                 Url::parse(&page).ok()
@@ -339,6 +358,18 @@ fn page_metadata(provider: Provider, html: &str) -> Metadata {
                 let credit = description.strip_prefix(title.as_deref()?)?.strip_prefix(" by ")?;
                 display_text(credit.split_once(" (@")?.0)
             });
+            // Collection pages put the curator or artist in the Open Graph title.
+            if let Some((name, credit)) = title
+                .as_deref()
+                .and_then(|title| title.strip_suffix(" | Suno"))
+                .and_then(|title| title.rsplit_once(" by @"))
+                && let (Some(name), Some(credit)) = (display_text(name), display_text(credit))
+            {
+                title = Some(name);
+                if detail.is_none() {
+                    detail = Some(format!("@{credit}"));
+                }
+            }
         }
         _ => {}
     }
@@ -384,6 +415,9 @@ pub(super) fn player_answer(request: &str) -> Option<String> {
     let request = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
     let (_, url) = request.query_pairs().find(|(name, _)| name == "url")?;
     let music = Music::of(&Url::parse(&url).ok()?)?;
+    if !music.has_player() {
+        return None;
+    }
     let src = super::attribute_text(music.embed.as_str());
     let origin = music.embed.origin().ascii_serialization();
     let name = music.provider.name();
@@ -526,6 +560,71 @@ mod tests {
         assert_eq!(suno.title.as_deref(), Some("Don't Look at Me"));
         assert_eq!(suno.detail.as_deref(), Some("Creator"));
         assert!(suno.artwork.is_some());
+
+        let collection = page_metadata(
+            Provider::Suno,
+            r#"
+            <meta property="og:title" content="Night Drive by @creator | Suno">
+            <meta property="og:image" content="https://cdn2.suno.ai/cover.jpeg">
+        "#,
+        );
+        assert_eq!(collection.title.as_deref(), Some("Night Drive"));
+        assert_eq!(collection.detail.as_deref(), Some("@creator"));
+        assert!(collection.artwork.is_some());
+    }
+
+    #[test]
+    fn music_collections_follow_provider_consent_and_use_provider_players() {
+        let samples = [
+            (
+                "https://suno.com/album/deccc9cc-c00c-4f4b-aa55-de290f47bfb6",
+                Provider::Suno,
+                Kind::Album,
+            ),
+            (
+                "https://suno.com/playlist/c0296254-515c-4cde-8d79-d679850277f9",
+                Provider::Suno,
+                Kind::Playlist,
+            ),
+            (
+                "https://soundcloud.com/monstercat/sets/monstercat-uncaged-vol-1",
+                Provider::SoundCloud,
+                Kind::Playlist,
+            ),
+            (
+                "https://soundcloud.com/good_playlists/sets/chill-music",
+                Provider::SoundCloud,
+                Kind::Playlist,
+            ),
+        ];
+        for (url, provider, kind) in samples {
+            let mut settings = Settings::default();
+            let Some((Target::Music(music), Start::Ask)) = decide(&settings, Place::Im, Sender::Resident, url) else {
+                panic!("collection must wait for consent: {url}")
+            };
+            assert_eq!((music.provider, music.kind), (provider, kind));
+            assert_eq!(music.public_page().unwrap().as_str(), url);
+            let player = Url::parse_with_params("http://127.0.0.1/music", [("url", url)]).unwrap();
+            let response = player_answer(&format!("GET /music?{} HTTP/1.1", player.query().unwrap())).unwrap();
+            let player_prefix = if provider == Provider::Suno {
+                "https://suno.com/embed/album/"
+            } else {
+                "https://w.soundcloud.com/player/"
+            };
+            assert!(response.contains(player_prefix));
+            settings.music_details.push(provider);
+            assert!(matches!(
+                decide(&settings, Place::Im, Sender::Resident, url),
+                Some((Target::Music(_), Start::Load))
+            ));
+            assert_eq!(crate::link_trust::classify(url), crate::link_trust::Trust::Unknown);
+        }
+
+        let single = "https://music.youtube.com/watch?v=K4DyBUG242c";
+        assert!(matches!(
+            decide(&Settings::default(), Place::Im, Sender::Resident, single),
+            Some((Target::Video(_), Start::Load))
+        ));
     }
 
     #[test]

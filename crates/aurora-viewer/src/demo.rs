@@ -1985,14 +1985,18 @@ pub fn bubbles_lines(world: &mut crate::world::World, view: Bubbles) {
                             "youtube",
                             "https://music.youtube.com/playlist?list=PLRBp0Fe2Gpgmdybd_lCTM_lqLihVncsHT",
                         ),
+                        ("youtube", "https://music.youtube.com/watch?v=K4DyBUG242c"),
                         ("suno", "https://suno.com/song/015e1b03-5f5e-428c-9a5b-4da71ae8338f"),
+                        ("suno", "https://suno.com/album/deccc9cc-c00c-4f4b-aa55-de290f47bfb6"),
+                        ("suno", "https://suno.com/playlist/c0296254-515c-4cde-8d79-d679850277f9"),
                         ("soundcloud", "https://soundcloud.com/erasedtapes/olafur-arnalds-poland"),
                         ("soundcloud", "https://soundcloud.com/monstercat/sets/monstercat-uncaged-vol-1"),
+                        ("soundcloud", "https://soundcloud.com/good_playlists/sets/chill-music"),
                     ]
                     .into_iter()
                     .filter(|(sample, _)| only.is_empty() || *sample == only || (only == "spotify" && sample.starts_with("spotify-")))
                     .enumerate()
-                    .map(|(i, (_, url))| line(ago(12 - i as u64), name, friend, ChatKind::Im, url))
+                    .map(|(i, (_, url))| line(ago(16 - i as u64), name, friend, ChatKind::Im, url))
                     .collect()
                 } else if let Some(only) = mode.strip_prefix("links") {
                     let only = only.trim_start_matches(':');

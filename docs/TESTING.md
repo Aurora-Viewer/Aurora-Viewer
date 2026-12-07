@@ -10298,6 +10298,11 @@ failure. Grid validation and any paid upload are performed by the human.
 - **`AURORA_DEMO_CONV_PREVIEWS=music[:spotify|apple|youtube|suno|soundcloud]`**:
   `music:spotify-track`, `music:spotify-album` and `music:spotify-playlist`
   isolate each Spotify card in its own conversation.
+  `music:suno` shows a song, album and playlist. Suno uses the same collection
+  player URL format for albums and playlists. `music:soundcloud` shows a track,
+  a released compilation and a user playlist. Both collections use SoundCloud's
+  `/sets/` player. `music:youtube` shows a single YouTube Music track with the usual
+  YouTube player and a YouTube Music playlist with next/previous controls.
   with `AURORA_DEMO_CONV=aurora:im` and `AURORA_DEMO_SOUND=1`, open the demo private conversation and click
   a music card's preview button. Spotify, YouTube Music collections and
   SoundCloud request playback when their players load. The provider's Play
