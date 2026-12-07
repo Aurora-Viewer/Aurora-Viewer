@@ -1599,6 +1599,7 @@ impl WorldMapUi {
                 badges: Vec::new(),
                 on: opts.world_globe,
                 enabled: true,
+                name: None,
             },
             PillFace {
                 icon: "adjustments-horizontal-filled",
