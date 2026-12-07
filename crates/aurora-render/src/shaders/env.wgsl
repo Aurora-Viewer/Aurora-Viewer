@@ -3315,7 +3315,11 @@ fn snow_lying(world: vec3<f32>) -> f32 {
         // smoothly differ from the terrain drawn, in larger flat triangles,
         // by up to its bend: still blue dashes along a hill's folds)
         let bend = max(rain_terrain_bend(world.xy, terrain), 0.0);
-        if (abs(world.z - terrain) < 0.1 + bend + far_off && abs(surface - terrain) < 0.35 + bend) {
+        // (whatever the four nearest texels hold: a leaf among them over the
+        // ground under a tree sent the pixel to the window's weighing below,
+        // texel by texel, and the snow's edge there came out in squares; what
+        // stands over the ground is `open`'s)
+        if (abs(world.z - terrain) < 0.1 + bend + far_off) {
             return depth * snow_gate_sloped(world.z - terrain, rise + bend + far_off) * open;
         }
     }
