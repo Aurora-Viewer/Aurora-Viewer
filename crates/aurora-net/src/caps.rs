@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
-//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
+//   newview/llagentlanguage.h, newview/llaisapi.cpp, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llchatservicehistory.cpp,
 //   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
 //   llmessage/llcorehttputil.h, newview/llenvironment.cpp,
@@ -21,6 +21,7 @@
 //   newview/llnearbyvoicemoderation.h, newview/llpanelcontents.cpp,
 //   newview/llpanelcontents.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofileclassifieds.h, newview/llpanelsnapshotpostcard.cpp,
+//   newview/llpbrterrainfeatures.cpp,
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
@@ -52,6 +53,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "AgentProfile",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "AgentState",
+
     // the scripts of my attachments (Script info)
     "AttachmentResources",
     "AvatarPickerSearch",
@@ -100,10 +102,12 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "IsExperienceAdmin",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "IsExperienceContributor",
+
     "UpdateExperience",
     "GetMesh",
     "GetMesh2",
     "GetMetadata",
+
     // build floater: land impact, object weights, physics shape costs
     "GetObjectCost",
     "GetObjectPhysicsData",
@@ -117,6 +121,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "GroupMemberData",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "GroupProposalBallot",
+
     // World › Set Home to Here (LLAgent::setStartPosition)
     "HomeLocation",
     // rebake (LLAppearanceMgr::syncCofVersionAndRefresh, Firestorm's
@@ -137,15 +142,19 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "MapLayer",
     "MapLayerGod",
+
     "NewFileAgentInventory",
     "MeshUploadFlag",
     "DirectDelivery",
     "ModifyMaterialParams",
-    // the PBR terrain transforms of Region / Estate › Terrain
+
+    // the PBR terrain transforms, read on every RegionHandshake: the terrain
+    // in the world draws with them, and Region / Estate › Terrain edits them
     // (LLPBRTerrainFeatures::queueQuery, session/estate.rs)
     "ModifyRegion",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "NavMeshGenerationStatus",
+
     // LLViewerRegionImpl::buildCapabilityNames (indra/newview/llviewerregion.cpp,
     // originally LGPL 2.1): advertise support so the simulator sends the
     // ObjectAnimation UDP messages. This capability needs no HTTP request.
@@ -154,6 +163,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "ObjectMediaNavigate",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "ObjectNavMeshProperties",
+
     // Legacy Viewer: LLViewerRegionImpl::buildCapabilityNames (llviewerregion.cpp).
     "ParcelPropertiesUpdate",
     "ParcelVoiceInfoRequest",
@@ -161,7 +171,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // (LLChatServiceHistory, Second Life viewer 26.5)
     "PersistentChatConversationsRequest",
     "PersistentChatHistoryRequest",
-    // the land product names of search and About Land (session_search.rs)
+    // the land types (product names) of search's land results, Land holdings
+    // and the group profile's land tab (session_search.rs)
     "ProductInfoRequest",
     "ProvisionVoiceAccountRequest",
     // instant messages kept while offline (LLIMProcessing::requestOfflineMessages)
@@ -175,10 +186,12 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "RenderMaterials",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "RequestTextureDownload",
+
     "RequestTaskInventory",
     "ResourceCostSelected",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "RetrieveNavMeshSrc",
+
     // the LSL and SLua keywords together, ahead of LSLSyntax (LLSyntaxDefCache)
     "ScriptDefinitions",
     // the clicks of a classified (LLPanelProfileClassified)
@@ -203,11 +216,14 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "TerrainNavMeshProperties",
     "TextureStats",
     "UntrustedSimulatorMessage",
+
     "UpdateAvatarAppearance",
+
     // our own bakes, where the region does not bake (OpenSim)
     "UploadBakedTexture",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "UploadAgentProfileImage",
+
     // the maturity preference (LLAgent::sendMaturityPreferenceToServer)
     "UpdateAgentInformation",
     "UpdateAgentLanguage",
@@ -218,8 +234,10 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "UpdateGestureAgentInventory",
     // asked like the Second Life viewer, nothing uses it yet (#5948)
     "UpdateGestureTaskInventory",
+
     "UpdateScriptAgent",
     "UpdateScriptTask",
+
     // environment settings items (LLEnvironment::isInventoryEnabled needs both)
     "UpdateSettingsAgentInventory",
     "UpdateSettingsTaskInventory",
@@ -237,6 +255,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "ViewerBenefits",
     "ViewerMetrics",
     "ViewerStartAuction",
+
     "ViewerStats",
     "VoiceSignalingRequest",
 ];
