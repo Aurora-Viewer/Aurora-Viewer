@@ -2905,7 +2905,10 @@ fn the_chat_page_leads_to_the_conversations_style() {
         aurora_i18n::tr!("ui-options-chat-people-look-hint")
     );
     assert!(cx::found(&row, &cx::words(query)), "{row}");
-    assert!(counts(&mut s, query).hits(Page::Chat) >= 3, "the link and the two compact rows");
+    // How many of the page's other rows share the word depends on the
+    // language ("compacts" does not start with "compacte" in French): the
+    // row checked above is the one that matters, the page only has to answer.
+    assert!(counts(&mut s, query).hits(Page::Chat) >= 1, "the Chat page answers the search");
 
     let mut frames = Frames::new();
     let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
