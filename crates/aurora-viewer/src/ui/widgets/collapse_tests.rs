@@ -20,6 +20,7 @@ struct Fixture {
     framed: bool,
     details: bool,
     auto_height: bool,
+    compact: Option<f32>,
     body_height: f32,
     open: bool,
     text: String,
@@ -39,6 +40,7 @@ impl Fixture {
             framed,
             details: false,
             auto_height: false,
+            compact: None,
             body_height: 180.0,
             open: true,
             text: "kept contents".into(),
@@ -83,6 +85,9 @@ impl Fixture {
                 }
                 if self.auto_height {
                     floater = floater.auto_height();
+                }
+                if let Some(width) = self.compact {
+                    floater = floater.compact_when_minimized(width);
                 }
                 floater.show(ui.ctx(), &p, &mut self.open, |ui| {
                     self.bodies += 1;
@@ -245,31 +250,45 @@ fn toggling_a_minimized_floater_expands_it_and_a_shown_one_closes() {
 }
 
 /// The button that sends a window outside the viewer is rare and easy to hit
-/// by mistake next to minimize: a gap separates them, and a minimized window
-/// does not offer it (it opens at full size anyway).
+/// by mistake next to minimize: a gap separates them, and the minimized bar
+/// does not show it (it opens at full size anyway). A compact view goes
+/// outside as it is and keeps it.
 #[test]
-fn the_outside_button_has_a_gap_from_minimize_and_is_hidden_when_minimized() {
-    let mut f = Fixture::new(false);
+fn the_outside_button_has_a_gap_from_minimize_and_is_hidden_on_the_bar() {
     let rect = |f: &Fixture, name: &str| {
         f.ctx
             .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique((name, "collapse_fixture"))))
     };
-    let (minimize, outside) = (
-        rect(&f, "floater_minimize").expect("minimize button"),
-        rect(&f, "floater_outside").expect("outside button"),
-    );
-    assert!(
-        minimize.left() - outside.right() >= OUTSIDE_GAP,
-        "a gap between minimize and outside"
-    );
-    f.double_click(f.title());
-    assert!(floater_minimized(&f.ctx, "collapse_fixture"));
-    f.ctx
-        .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique(("floater_outside", "collapse_fixture"))));
-    for _ in 0..4 {
-        f.show(vec![]);
+    for compact in [None, Some(220.0)] {
+        let mut f = Fixture::new(false);
+        f.compact = compact;
+        for _ in 0..4 {
+            f.show(vec![]);
+        }
+        let (minimize, outside) = (
+            rect(&f, "floater_minimize").expect("minimize button"),
+            rect(&f, "floater_outside").expect("outside button"),
+        );
+        assert!(
+            minimize.left() - outside.right() >= OUTSIDE_GAP,
+            "a gap between minimize and outside ({compact:?})"
+        );
+        f.show(vec![egui::Event::PointerMoved(minimize.center())]);
+        f.button(minimize.center(), true);
+        f.button(minimize.center(), false);
+        assert!(floater_minimized(&f.ctx, "collapse_fixture"), "{compact:?}");
+        f.ctx
+            .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique(("floater_outside", "collapse_fixture"))));
+        for _ in 0..4 {
+            f.show(vec![]);
+        }
+        let shown = rect(&f, "floater_outside").is_some();
+        if compact.is_some() {
+            assert!(shown, "a compact view keeps the outside button");
+        } else {
+            assert!(!shown, "no outside button on the minimized bar");
+        }
     }
-    assert!(rect(&f, "floater_outside").is_none(), "no outside button on a minimized window");
 }
 
 /// The toolbar button of a window the app opens itself (issue #2143):

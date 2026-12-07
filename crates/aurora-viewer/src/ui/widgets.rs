@@ -1630,11 +1630,18 @@ impl<'a> Floater<'a> {
                                 toggle_min = true;
                             }
                         }
+                        // The minimized bar leaves help and reset out, so
+                        // the name keeps room (#4756): LLFloater::
+                        // updateTitleButtons (indra/llui/llfloater.cpp)
+                        // hides help on a minimized floater. A compact
+                        // view is no bar and keeps them.
+                        let bar = minimized && !compact;
                         // Sending the window outside the viewer is rare and
-                        // always opens it at its full size, so a minimized
-                        // window does not offer it, and a gap keeps it out of
-                        // the way of a quick click on minimize.
-                        if goes_outside && !minimized && shows(title_buttons::OUTSIDE) {
+                        // opens the bar at its full size, so the bar does not
+                        // show the button (a compact view goes outside as it
+                        // is and keeps it), and a gap keeps it out of the way
+                        // of a quick click on minimize.
+                        if goes_outside && !bar && shows(title_buttons::OUTSIDE) {
                             if minimize_shown {
                                 ui.add_space(OUTSIDE_GAP);
                             }
@@ -1655,12 +1662,6 @@ impl<'a> Floater<'a> {
                                 **clicked = true;
                             }
                         }
-                        // The minimized bar leaves help and reset out, so
-                        // the name keeps room (#4756): LLFloater::
-                        // updateTitleButtons (indra/llui/llfloater.cpp)
-                        // hides help on a minimized floater. A compact
-                        // view is no bar and keeps them.
-                        let bar = minimized && !compact;
                         if let Some(h) = self.help.filter(|_| !bar && shows(title_buttons::HELP)) {
                             let response = title_button(ui, p, "help-circle-filled").on_hover_text(h);
                             #[cfg(test)]
