@@ -868,6 +868,9 @@ pub struct Floater<'a> {
     can_minimize: bool,
     /// It stays in the viewer's window: no button to send it outside.
     stays_inside: bool,
+    /// The scale of its title bar and margins over the windows' (a torn-off
+    /// menu: the bars').
+    scale: f32,
 }
 
 impl<'a> Floater<'a> {
@@ -914,12 +917,20 @@ impl<'a> Floater<'a> {
             chat: false,
             can_minimize: true,
             stays_inside: false,
+            scale: 1.0,
         }
     }
 
     /// No minimize button (see `can_minimize`).
     pub(crate) fn no_minimize(mut self) -> Self {
         self.can_minimize = false;
+        self
+    }
+
+    /// Its title bar and margins at `scale` (see `scale`); its body sizes
+    /// itself.
+    pub(crate) fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
         self
     }
 
@@ -994,7 +1005,7 @@ impl<'a> Floater<'a> {
     /// drawn in its own window outside the viewer's).
     fn menu_window(&self, minimized: bool, compact: bool, at_outside: bool) -> title_buttons::MenuWindow<'_> {
         let compact_view = self.compact_minimized.is_some();
-        let collapse = (!at_outside || compact_view).then(|| {
+        let collapse = (self.can_minimize && (!at_outside || compact_view)).then(|| {
             let label = match (compact_view, minimized || compact) {
                 (true, true) => aurora_i18n::tr!("common-full-view"),
                 (true, false) => aurora_i18n::tr!("common-compact-view"),
@@ -1334,6 +1345,14 @@ impl<'a> Floater<'a> {
                     bottom: 4,
                     ..FLOATER_MARGIN
                 }
+            } else if self.scale != 1.0 {
+                let scaled = |side: i8| (f32::from(side) * self.scale).round() as i8;
+                egui::Margin {
+                    left: scaled(FLOATER_MARGIN.left),
+                    right: scaled(FLOATER_MARGIN.right),
+                    top: scaled(FLOATER_MARGIN.top),
+                    bottom: scaled(FLOATER_MARGIN.bottom),
+                }
             } else {
                 FLOATER_MARGIN
             });
@@ -1614,8 +1633,12 @@ impl<'a> Floater<'a> {
                     ui.spacing_mut().interact_size.y = 20.0;
                 }
                 let title_row = ui.horizontal(|ui| {
-                    ui.set_min_height(if framed_header.is_some() { 20.0 } else { TITLE_ROW_MIN });
-                    let title = RichText::new(&self.title).size(TITLE_SIZE).strong().color(p.ink);
+                    ui.set_min_height(if framed_header.is_some() {
+                        20.0
+                    } else {
+                        TITLE_ROW_MIN * self.scale
+                    });
+                    let title = RichText::new(&self.title).size(TITLE_SIZE * self.scale).strong().color(p.ink);
                     // a fixed floater is as wide as its title; a resizable one
                     // cuts a long title short before the buttons (LLFloater
                     // titles end with an ellipsis)
@@ -1633,13 +1656,16 @@ impl<'a> Floater<'a> {
                         ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 6.0 * self.scale;
                         // the close cross and the window's own buttons
                         // always; the standard ones as chosen (Preferences ›
                         // Layout, the bar's right-click menu)
                         let kind = title_buttons::window_kind(self.id);
                         let shows = |key: &str| title_buttons::shown_in(kind, key);
-                        if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
+                        if title_button_scaled(ui, p, "x", self.scale)
+                            .on_hover_text(aurora_i18n::tr!("common-close"))
+                            .clicked()
+                        {
                             close = true;
                         }
                         // a window with a compact body when minimized says
@@ -1659,7 +1685,7 @@ impl<'a> Floater<'a> {
                             title_buttons::COLLAPSE
                         };
                         if self.can_minimize && shows(choice) {
-                            let response = title_button(ui, p, icon).on_hover_text(tip);
+                            let response = title_button_scaled(ui, p, icon, self.scale).on_hover_text(tip);
                             #[cfg(test)]
                             ui.ctx()
                                 .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_minimize", self.id)), response.rect));
@@ -1669,14 +1695,14 @@ impl<'a> Floater<'a> {
                         }
                         if goes_outside
                             && shows(title_buttons::OUTSIDE)
-                            && title_button(ui, p, OUTSIDE_ICON)
+                            && title_button_scaled(ui, p, OUTSIDE_ICON, self.scale)
                                 .on_hover_text(aurora_i18n::tr!("common-window-outside"))
                                 .clicked()
                         {
                             go_outside = true;
                         }
                         for (icon, tip, clicked) in &mut self.actions {
-                            let response = title_button(ui, p, icon).on_hover_text(*tip);
+                            let response = title_button_scaled(ui, p, icon, self.scale).on_hover_text(*tip);
                             #[cfg(test)]
                             ui.ctx()
                                 .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_action", self.id, *icon)), response.rect));
@@ -1691,7 +1717,7 @@ impl<'a> Floater<'a> {
                         // view is no bar and keeps them.
                         let bar = minimized && !compact;
                         if let Some(h) = self.help.filter(|_| !bar && shows(title_buttons::HELP)) {
-                            let response = title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                            let response = title_button_scaled(ui, p, "help-circle-filled", self.scale).on_hover_text(h);
                             #[cfg(test)]
                             ui.ctx()
                                 .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_help", self.id)), response.rect));
@@ -1701,7 +1727,8 @@ impl<'a> Floater<'a> {
                         // size (#4756): the last button from close, out of
                         // a quick click's way
                         if !bar && shows(title_buttons::RESET) {
-                            let response = title_button(ui, p, RESET_ICON).on_hover_text(aurora_i18n::tr!("common-window-reset"));
+                            let response =
+                                title_button_scaled(ui, p, RESET_ICON, self.scale).on_hover_text(aurora_i18n::tr!("common-window-reset"));
                             #[cfg(test)]
                             ui.ctx()
                                 .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_reset", self.id)), response.rect));
@@ -1726,7 +1753,7 @@ impl<'a> Floater<'a> {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 {
                                     let icon = framed_header.unwrap_or_else(|| workspace::window_icon(self.id));
-                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(17.0 * self.scale), Sense::hover());
                                     if let Some(t) = super::icons::global(icon) {
                                         ui.painter().image(
                                             t.id(),
@@ -3595,14 +3622,25 @@ fn title_button_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, size: Vec2) ->
     resp
 }
 
+/// [`title_button`] at `scale` (`Floater::scale`).
+fn title_button_scaled(ui: &mut egui::Ui, p: &Palette, icon: &str, scale: f32) -> egui::Response {
+    let (_, resp) = ui.allocate_exact_size(Vec2::splat(16.0 * scale), Sense::click());
+    paint_title_button_scaled(ui, p, icon, &resp, scale);
+    resp
+}
+
 fn paint_title_button(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Response) {
+    paint_title_button_scaled(ui, p, icon, resp, 1.0);
+}
+
+fn paint_title_button_scaled(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Response, scale: f32) {
     let rect = resp.rect;
     let col = if resp.hovered() { p.ink } else { p.muted };
     let c = rect.center();
     let stroke = Stroke::new(1.4, col);
     let painter = ui.painter();
     if let Some(t) = super::icons::global(icon) {
-        let r = egui::Rect::from_center_size(c, Vec2::splat(14.0));
+        let r = egui::Rect::from_center_size(c, Vec2::splat(14.0 * scale));
         painter.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), col);
         return;
     }
