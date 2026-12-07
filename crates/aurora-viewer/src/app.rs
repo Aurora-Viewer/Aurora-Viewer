@@ -359,6 +359,7 @@ mod texture_refresh;
 mod toolbar_items;
 mod toolbar_notecards;
 mod ui_image_cache;
+mod ui_refine;
 mod uninstall;
 mod update_notice;
 mod vehicle_hud;
@@ -561,48 +562,6 @@ pub(crate) const LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/auro
 struct LogoData {
     ui: egui::ColorImage,
     icon: Option<(Vec<u8>, u32, u32)>,
-}
-
-fn ui_copy_needs_refine(have: [usize; 2], target_w: u32, target_h: u32) -> bool {
-    have[0] < target_w as usize || have[1] < target_h as usize
-}
-
-/// (not bounded by the target: an odd-sized texture's upload copy can be
-/// larger than its halved UI size, and is still the finer one)
-fn ui_copy_can_improve(have: [usize; 2], next: [usize; 2], target_w: u32, target_h: u32) -> bool {
-    ui_copy_needs_refine(have, target_w, target_h) && (next[0] > have[0] || next[1] > have[1])
-}
-
-/// How long an interface image is followed without any of its handles
-/// getting finer (a texture that never does is given up after that).
-const UI_FOLLOWED: Duration = Duration::from_secs(300);
-
-/// An interface image followed toward its UI size: the sizes of its
-/// handles (`ui_images`, `avatar_pic_images`), and when it is given up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct UiFollow {
-    sizes: [Option<[usize; 2]>; 2],
-    until: Instant,
-}
-
-/// The follow of an image after a look at its handles: its deadline moves
-/// on when one of them grew (or appeared), None once it has passed.
-fn ui_follow_step(follow: Option<UiFollow>, sizes: [Option<[usize; 2]>; 2], now: Instant) -> Option<UiFollow> {
-    let grew = follow.is_none_or(|f| {
-        f.sizes.iter().zip(&sizes).any(|(before, after)| match (before, after) {
-            (Some(b), Some(a)) => a[0] > b[0] || a[1] > b[1],
-            (None, Some(_)) => true,
-            _ => false,
-        })
-    });
-    if grew {
-        return Some(UiFollow {
-            sizes,
-            until: now + UI_FOLLOWED,
-        });
-    }
-    let until = follow?.until;
-    (now < until).then_some(UiFollow { sizes, until })
 }
 
 fn login_portrait_is_full(width: u32, height: u32, target_w: u32, target_h: u32) -> bool {
@@ -1425,7 +1384,7 @@ pub struct App {
     login_portrait_source: Option<(uuid::Uuid, uuid::Uuid)>,
     /// Interface images (pictures included) whose individual handles still
     /// need a finer copy from a progressive download, until given up.
-    ui_coarse: std::collections::HashMap<uuid::Uuid, UiFollow>,
+    ui_coarse: std::collections::HashMap<uuid::Uuid, ui_refine::UiFollow>,
     /// Other interface images by asset id (profiles: 1st life picture,
     /// group insignias).
     ui_images: std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
@@ -11065,6 +11024,7 @@ impl App {
             if self.avatar_pic_sources.get(&agent) == Some(&image) {
                 self.ui_image_cache.used(&image, Instant::now());
                 self.scene.textures.keep_ui_image(renderer, image);
+                self.revisit_ui_copy(image);
                 continue;
             }
             if image.is_nil() {
@@ -11080,6 +11040,7 @@ impl App {
                 self.avatar_pic_sources.insert(agent, image);
                 self.ui_image_cache.used(&image, Instant::now());
                 self.scene.textures.keep_ui_image(renderer, image);
+                self.revisit_ui_copy(image);
                 continue;
             }
             // (a changed picture shows the old one until the new is decoded)
@@ -11152,6 +11113,7 @@ impl App {
             if self.ui_images.contains_key(&image) {
                 self.ui_image_cache.used(&image, Instant::now());
                 self.scene.textures.keep_ui_image(renderer, image);
+                self.revisit_ui_copy(image);
                 continue;
             }
             self.scene.textures.want_ui_image(renderer, image, &self.scene.jobs);
@@ -11256,7 +11218,8 @@ impl App {
             self.login_form.portraits.insert(agent, texture.clone());
         }
         // a picture shown before (ours earlier, someone else's) has no
-        // pixels left for the file: decoded again
+        // pixels left for the file: decoded again, the copy improving the
+        // picture shown first (taken here, the refine loop never sees it)
         // (still coarse: its copies go to the refine loop, which saves it
         // once full)
         if self.login_portrait_source != Some((agent, image)) && !self.ui_coarse.contains_key(&image) {
@@ -11264,7 +11227,8 @@ impl App {
             if let Some((w, h, rgba)) = self.scene.textures.take_ui_image(&image)
                 && rgba.len() == (w * h * 4) as usize
             {
-                self.save_login_portrait(image, w, h, rgba);
+                let copy = self.ui_copies().apply(image, w, h, rgba, Instant::now());
+                self.ui_copy_taken(copy);
             }
         }
     }
@@ -11298,128 +11262,50 @@ impl App {
         });
     }
 
-    /// Track an image while either consumer's own copy remains coarse.
+    /// The interface images' handles and their follows (`ui_refine.rs`).
+    fn ui_copies(&mut self) -> ui_refine::UiCopies<'_> {
+        ui_refine::UiCopies {
+            textures: &mut self.scene.textures,
+            jobs: &self.scene.jobs,
+            pics: &mut self.avatar_pic_images,
+            images: &mut self.ui_images,
+            masks: &mut self.ui_image_masks,
+            cache: &mut self.ui_image_cache,
+            coarse: &mut self.ui_coarse,
+        }
+    }
+
+    /// Track an image while either consumer's own copy remains coarse (or
+    /// its UI size is not known yet).
     fn note_ui_copy(&mut self, image: uuid::Uuid) {
-        let Some((target_w, target_h)) = self.scene.textures.ui_image_size(&image) else {
-            return;
-        };
-        let coarse = self
-            .ui_images
-            .get(&image)
-            .is_some_and(|t| ui_copy_needs_refine(t.size(), target_w, target_h))
-            || self
-                .avatar_pic_images
-                .get(&image)
-                .is_some_and(|t| ui_copy_needs_refine(t.size(), target_w, target_h));
-        if coarse {
-            let sizes = [
-                self.ui_images.get(&image).map(egui::TextureHandle::size),
-                self.avatar_pic_images.get(&image).map(egui::TextureHandle::size),
-            ];
-            match ui_follow_step(self.ui_coarse.get(&image).copied(), sizes, Instant::now()) {
-                Some(follow) => self.ui_coarse.insert(image, follow),
-                None => self.ui_coarse.remove(&image),
-            };
-        } else {
-            self.ui_coarse.remove(&image);
+        self.ui_copies().note(image, Instant::now());
+    }
+
+    /// A window shows an image whose handle it already has: one still
+    /// coarse and no longer followed is followed again (its size known
+    /// since, a texture available again).
+    fn revisit_ui_copy(&mut self, image: uuid::Uuid) {
+        if !self.ui_coarse.contains_key(&image) {
+            self.note_ui_copy(image);
+        }
+    }
+
+    /// What a copy taken for an image gives besides its handles: a picture's
+    /// banner, and our login portrait's file (also from a copy our handle,
+    /// already full, did not need, `follow_login_portrait` waiting).
+    fn ui_copy_taken(&mut self, copy: ui_refine::UiCopy) {
+        if copy.picture {
+            self.picture_pixels(copy.image, copy.width, copy.height, copy.rgba);
+        } else if self.login_portrait_source != Some((self.world.agent_id, copy.image)) {
+            self.save_login_portrait(copy.image, copy.width, copy.height, copy.rgba);
         }
     }
 
     /// Interface images first shown from the coarse levels of a progressive
-    /// download stayed blurred: taken once, their texture was no longer
-    /// asked for. It keeps loading toward its UI size, and each finer copy
-    /// replaces the pixels of the egui texture in place (every clone of the
-    /// handle follows: name plates, lists, profiles).
+    /// download get their finer copies (`ui_refine.rs`).
     fn refine_ui_copies(&mut self) {
-        // (an image dropped meanwhile, a texture refreshed: its next copy is
-        // the one its loader takes)
-        let (pics, images) = (&self.avatar_pic_images, &self.ui_images);
-        // (one that stops getting finer is given up: its level is no longer
-        // held for it, its copy no longer decoded again)
-        let textures = &self.scene.textures;
-        let now = Instant::now();
-        self.ui_coarse.retain(|id, follow| {
-            if !(pics.contains_key(id) || images.contains_key(id)) || textures.is_unavailable(id) {
-                return false;
-            }
-            let sizes = [
-                images.get(id).map(egui::TextureHandle::size),
-                pics.get(id).map(egui::TextureHandle::size),
-            ];
-            match ui_follow_step(Some(*follow), sizes, now) {
-                Some(next) => {
-                    *follow = next;
-                    true
-                }
-                None => false,
-            }
-        });
-        let coarse: Vec<_> = self.ui_coarse.keys().copied().collect();
-        for image in coarse {
-            let Some((target_w, target_h)) = self.scene.textures.ui_image_size(&image) else {
-                self.ui_coarse.remove(&image);
-                continue;
-            };
-            let (pics, images) = (&self.avatar_pic_images, &self.ui_images);
-            let have = images
-                .get(&image)
-                .map(egui::TextureHandle::size)
-                .filter(|size| ui_copy_needs_refine(*size, target_w, target_h))
-                .into_iter()
-                .chain(
-                    pics.get(&image)
-                        .map(egui::TextureHandle::size)
-                        .filter(|size| ui_copy_needs_refine(*size, target_w, target_h)),
-                )
-                .min_by_key(|size| size[0].saturating_mul(size[1]));
-            let Some(have) = have else {
-                self.ui_coarse.remove(&image);
-                continue;
-            };
-            match self.scene.textures.take_ui_image(&image) {
-                Some((w, h, rgba))
-                    if (images
-                        .get(&image)
-                        .is_some_and(|t| ui_copy_can_improve(t.size(), [w as usize, h as usize], target_w, target_h))
-                        || pics
-                            .get(&image)
-                            .is_some_and(|t| ui_copy_can_improve(t.size(), [w as usize, h as usize], target_w, target_h)))
-                        && rgba.len() == (w * h * 4) as usize =>
-                {
-                    let ci = || egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                    if let Some(t) = self.ui_images.get_mut(&image)
-                        && ui_copy_can_improve(t.size(), [w as usize, h as usize], target_w, target_h)
-                    {
-                        t.set(ci(), egui::TextureOptions::LINEAR);
-                        self.ui_image_cache.note(image, t.id(), w, h, now);
-                        if let Some(mask) = crate::world::rlva::effects::AlphaMask::from_rgba(w, h, &rgba) {
-                            self.ui_image_masks.insert(image, mask);
-                        }
-                    }
-                    let mut picture_updated = false;
-                    if let Some(t) = self.avatar_pic_images.get_mut(&image)
-                        && ui_copy_can_improve(t.size(), [w as usize, h as usize], target_w, target_h)
-                    {
-                        t.set(ci(), egui::TextureOptions::LINEAR);
-                        self.ui_image_cache.note(image, t.id(), w, h, now);
-                        picture_updated = true;
-                    }
-                    if picture_updated {
-                        self.picture_pixels(image, w, h, rgba);
-                    } else {
-                        self.note_ui_copy(image);
-                        // (our picture's own handle already full: the file
-                        // from these pixels, follow_login_portrait waiting)
-                        if self.login_portrait_source != Some((self.world.agent_id, image)) {
-                            self.save_login_portrait(image, w, h, rgba);
-                        }
-                    }
-                }
-                _ => self
-                    .scene
-                    .textures
-                    .refine_ui_image_size(image, (have[0] as u32, have[1] as u32), &self.scene.jobs),
-            }
+        for copy in self.ui_copies().refine(Instant::now()) {
+            self.ui_copy_taken(copy);
         }
     }
 
@@ -28922,39 +28808,15 @@ mod tests {
         let target = (256, 128);
         let coarse = [128, 64];
         let full = [256, 128];
-        assert!(super::ui_copy_needs_refine(coarse, target.0, target.1));
-        assert!(!super::ui_copy_needs_refine(full, target.0, target.1));
-        assert!(super::ui_copy_can_improve(coarse, [256, 128], target.0, target.1));
-        assert!(!super::ui_copy_can_improve(full, [256, 128], target.0, target.1));
+        assert!(super::ui_refine::ui_copy_needs_refine(coarse, target.0, target.1));
+        assert!(!super::ui_refine::ui_copy_needs_refine(full, target.0, target.1));
+        assert!(super::ui_refine::ui_copy_can_improve(coarse, [256, 128], target.0, target.1));
+        assert!(!super::ui_refine::ui_copy_can_improve(full, [256, 128], target.0, target.1));
         assert!(!super::login_portrait_is_full(128, 64, target.0, target.1));
         assert!(super::login_portrait_is_full(256, 128, target.0, target.1));
         // an odd-sized texture: its 256 px upload copy beats the halved size
-        assert!(super::ui_copy_can_improve([65, 65], [256, 256], 129, 129));
-        assert!(!super::ui_copy_can_improve([129, 129], [256, 256], 129, 129));
-    }
-
-    /// A followed interface image is given up 300 s after its handles last
-    /// grew, and each growth (or a new handle) gives it another 300 s.
-    #[test]
-    fn a_followed_interface_image_is_given_up_once_it_stops_growing() {
-        use super::{UI_FOLLOWED, ui_follow_step};
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let second = Duration::from_secs(1);
-        let first = ui_follow_step(None, [Some([64, 64]), None], t0).unwrap();
-        assert_eq!(first.until, t0 + UI_FOLLOWED);
-        // no growth: kept until the deadline, then dropped
-        let still = ui_follow_step(Some(first), [Some([64, 64]), None], t0 + UI_FOLLOWED - second);
-        assert_eq!(still.map(|f| f.until), Some(t0 + UI_FOLLOWED));
-        assert!(ui_follow_step(Some(first), [Some([64, 64]), None], t0 + UI_FOLLOWED).is_none());
-        // a handle grew: the deadline starts over
-        let later = t0 + UI_FOLLOWED - second;
-        let grown = ui_follow_step(Some(first), [Some([128, 128]), None], later).unwrap();
-        assert_eq!(grown.until, later + UI_FOLLOWED);
-        assert!(ui_follow_step(Some(grown), [Some([128, 128]), None], t0 + UI_FOLLOWED).is_some());
-        // a second handle appearing counts as growth too
-        let picture = ui_follow_step(Some(grown), [Some([128, 128]), Some([32, 32])], later + second).unwrap();
-        assert_eq!(picture.until, later + second + UI_FOLLOWED);
+        assert!(super::ui_refine::ui_copy_can_improve([65, 65], [256, 256], 129, 129));
+        assert!(!super::ui_refine::ui_copy_can_improve([129, 129], [256, 256], 129, 129));
     }
 
     #[test]
