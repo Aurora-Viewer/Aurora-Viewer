@@ -1942,6 +1942,19 @@ mod imp {
     #[cfg(windows)]
     static FG_LOADED: AtomicBool = AtomicBool::new(false);
 
+    /// Windows: an `slInit` of this process loaded frame generation, even
+    /// one shut down since ([`fg_ever_loaded`]).
+    #[cfg(windows)]
+    static FG_EVER_LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: whether Streamline ever loaded frame generation in this
+    /// process: the device then stays to the process at the viewer's exit
+    /// once a window outside had a swapchain (`outside::device_kept_at_exit`).
+    #[cfg(windows)]
+    pub(crate) fn fg_ever_loaded() -> bool {
+        FG_EVER_LOADED.load(Ordering::Relaxed)
+    }
+
     /// The frame generation setting as the renderer is made: on Windows,
     /// whether Streamline loads frame generation at its start.
     pub(crate) fn set_fg_at_start(setting: bool) {
@@ -2647,6 +2660,7 @@ mod imp {
             let fg = FG_AT_START.load(Ordering::Relaxed);
             let reflex = fg || REFLEX_AT_START.load(Ordering::Relaxed);
             FG_LOADED.store(fg, Ordering::Relaxed);
+            FG_EVER_LOADED.fetch_or(fg, Ordering::Relaxed);
             REFLEX_LOADED.store(reflex, Ordering::Relaxed);
             (fg, reflex)
         };
@@ -7600,6 +7614,11 @@ mod imp {
     pub(crate) fn forget_instance() {}
 
     #[cfg(windows)]
+    pub(crate) fn fg_ever_loaded() -> bool {
+        false
+    }
+
+    #[cfg(windows)]
     pub(crate) fn swapchains_past_streamline(_: &wgpu::Instance, _: &wgpu::Surface<'_>) -> Result<bool, String> {
         Ok(false)
     }
@@ -7847,7 +7866,7 @@ pub(crate) use imp::{
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, reflex_rest, swapchains_past_streamline, xr_entry};
+pub(crate) use imp::{fg_ever_loaded, forget_instance, reflex_rest, swapchains_past_streamline, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 

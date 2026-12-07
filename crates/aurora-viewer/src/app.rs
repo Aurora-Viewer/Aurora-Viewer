@@ -8361,6 +8361,9 @@ impl App {
         self.world.leak_at_exit();
         self.scene.leak_at_exit();
         self.egui_shadow.leak_at_exit();
+        if let Some(gfx) = &self.gfx {
+            gfx.renderer.leak_device_at_exit();
+        }
     }
 
     fn record_inventory_logout(&mut self) {

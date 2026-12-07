@@ -1517,6 +1517,17 @@ impl Renderer {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
     }
 
+    /// At the viewer's exit only, before the app goes: the device left to
+    /// the process when destroying it would fault in the driver
+    /// (`outside::device_kept_at_exit`, #5344). Never on a renderer a
+    /// recovery or a remake replaces: each would keep a device more.
+    pub fn leak_device_at_exit(&self) {
+        if crate::outside::device_kept_at_exit() {
+            log::info!("DLSS frame generation: the device is left to the process at exit, a window outside had a swapchain on it");
+            std::mem::forget(self.device.clone());
+        }
+    }
+
     /// Staging memory shared with the background jobs (upload.rs).
     pub fn staging_pool(&self) -> Arc<StagingPool> {
         self.uploads.pool().clone()

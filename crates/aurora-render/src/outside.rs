@@ -182,6 +182,38 @@ impl Skip {
     }
 }
 
+/// Windows: a window outside had a swapchain made on the viewer's device,
+/// even one closed since ([`device_kept_at_exit`]).
+#[cfg(windows)]
+static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the viewer's device is left to the process at its exit, never
+/// destroyed: on Windows, once Streamline loaded frame generation and a
+/// window outside had a swapchain on the same device, destroying the device
+/// faults in the driver after Streamline's shutdown, even with that
+/// swapchain made past Streamline and destroyed before it (#5344). The
+/// process ends right after, and the system frees what it held.
+pub(crate) fn device_kept_at_exit() -> bool {
+    #[cfg(windows)]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::dlss::fg_ever_loaded(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// [`device_kept_at_exit`]'s rule: both, a swapchain outside and frame
+/// generation loaded.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows' frame generation only, tested everywhere"))]
+fn kept_at_exit(swapchain_made: bool, fg_loaded: bool) -> bool {
+    swapchain_made && fg_loaded
+}
+
 /// The render thread's side: the surfaces of the windows outside.
 #[derive(Default)]
 pub(crate) struct Surfaces {
@@ -310,6 +342,10 @@ impl Surfaces {
                             if lost.get() {
                                 log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
                             } else {
+                                #[cfg(windows)]
+                                if skip != Skip::Swapchain {
+                                    SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
                                 log::info!(
                                     "window outside {key:x}: {} x {}, presentation {:?}{}",
                                     config.width,
@@ -631,6 +667,14 @@ mod tests {
         assert_eq!(Skip::parse(Some("nopresent")), Skip::Present);
         assert_eq!(Skip::parse(Some(" NoPresent ")), Skip::Present);
         assert_eq!(Skip::parse(Some("noswapchain")), Skip::Swapchain);
+    }
+
+    #[test]
+    fn the_device_stays_at_exit_only_after_a_swapchain_outside_with_frame_generation() {
+        assert!(kept_at_exit(true, true));
+        assert!(!kept_at_exit(true, false));
+        assert!(!kept_at_exit(false, true));
+        assert!(!kept_at_exit(false, false));
     }
 
     #[test]
