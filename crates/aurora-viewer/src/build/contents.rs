@@ -682,9 +682,13 @@ mod tests {
         assert!(!item_renameable(&world, &item));
 
         // Group-owned contents use owner rights only for a member with the
-        // object-manipulation power (allowOperation with GP_OBJECT_MANIPULATE).
+        // object-manipulation power (LLAgent::allowOperation with
+        // GP_OBJECT_MANIPULATE); a member without it keeps the group's.
+        // The item names the group as its owner here; the table test of
+        // `actions::task_operation_mask` covers one that names nobody.
         item.group_owned = true;
-        item.owner_id = Uuid::nil();
+        item.owner_id = group;
+        item.owner_mask = perm::MODIFY;
         assert!(!item_renameable(&world, &item));
         world.groups.groups[0].powers = GP_OBJECT_MANIPULATE;
         assert!(item_renameable(&world, &item));

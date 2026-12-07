@@ -2066,8 +2066,9 @@ impl Camera {
     }
 
     /// One frame of a drag's zoom toward the distance it asked: two
-    /// smoothing stages, so that its speed changes smoothly too.
-    fn follow_drag_zoom(&mut self, dt: f32) {
+    /// smoothing stages, so that its speed changes smoothly too. A
+    /// `half_life` of 0 lands on the goal at once.
+    fn follow_drag_zoom(&mut self, half_life: f32, dt: f32) {
         let Some(zoom) = self.drag_zoom else {
             return;
         };
@@ -2077,7 +2078,7 @@ impl Camera {
             self.drag_zoom = None;
             return;
         }
-        let k = interpolant(DRAG_ZOOM_HALF_LIFE, dt);
+        let k = interpolant(half_life, dt);
         let mid = zoom.mid + (zoom.goal - zoom.mid) * k;
         let mut next = now + (mid - now) * k;
         let reached = (zoom.goal - next).abs() < 1e-4 && (zoom.goal - mid).abs() < 1e-4;
@@ -2655,7 +2656,9 @@ impl Camera {
             f.now,
             self.gamepad_follow_avatar || (s.track_focus_object && f.edit_tracking != Some(false)),
         );
-        self.follow_drag_zoom(dt);
+        // Camera Smoothing at 0 turns the glide off too (#5074)
+        let zoom_half_life = if s.smoothing > 0.0 { DRAG_ZOOM_HALF_LIFE } else { 0.0 };
+        self.follow_drag_zoom(zoom_half_life, dt);
         let offset_changed = self.focus_offset != self.focus_offset_target;
         // CAMERA_FOCUS_HALF_LIFE is 0: the offset follows at once
         self.focus_offset = self.focus_offset_target;
@@ -6302,6 +6305,33 @@ mod tests {
             let asked = start * 0.99f32.powf(-total);
             let got = cam.focus_offset_target.length();
             assert!((got - asked).abs() < asked * 1e-3, "{high}/{low}: {got} for {asked}");
+        }
+    }
+
+    /// Camera Smoothing at 0 turns the zoom drag's glide off too (#5074):
+    /// each frame lands where the mouse asked, as LLToolCamera's direct
+    /// cameraZoomIn does.
+    #[test]
+    fn a_zoom_drag_without_smoothing_follows_at_once() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let f = frame(1.0 / 60.0);
+        let (mut cam, mut w) = alt_focused(10.0, &s);
+        for _ in 0..60 {
+            cam.update(&mut w, &s, &f);
+        }
+
+        // e.g. 12 px up, then 5 px down: each update reaches its distance
+        let mut asked = cam.focus_offset_target.length();
+        for dy in [12.0, -5.0] {
+            asked *= 0.99f32.powf(-dy);
+            cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, &mut w.agent);
+            cam.update(&mut w, &s, &f);
+            let got = cam.focus_offset_target.length();
+            assert!((got - asked).abs() < asked * 1e-4, "{dy}: {got} for {asked}");
+            assert!(cam.drag_zoom.is_none());
         }
     }
 

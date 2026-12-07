@@ -275,6 +275,7 @@ const BEFORE: &[&str] = &[
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
+    "windows_tear_off",
     "show_perf",
     "show_minimap",
     "show_bug_report",
@@ -1922,6 +1923,36 @@ fn the_graphics_card_group_shows_the_startup_notice() {
     }
 }
 
+/// Graphics › Fluidity › Graphics card (#3740): a software renderer drawing
+/// is said in place of the hybrid PC notice, with the card that could not
+/// be opened and why.
+#[test]
+fn the_graphics_card_group_says_a_software_renderer_draws() {
+    use aurora_render::adapter_choice::{Notice, Software};
+    let fluidity = 5;
+    let failed = Software::Failed {
+        gpu: "Intel(R) HD Graphics 5500 (BDW GT2)".into(),
+        why: "the GPU driver lacks descriptor indexing".into(),
+    };
+    let says = crate::ui::login::software_notice::text(&failed);
+    let why = crate::ui::login::software_notice::reason(&failed).expect("a reason");
+    let no_discrete = aurora_i18n::tr!("ui-options-graphics-card-no-discrete").to_string();
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    st.gpus = vec!["llvmpipe (LLVM 19.1.7, 256 bits)".into()];
+    st.gpu_in_use = "llvmpipe (LLVM 19.1.7, 256 bits)".into();
+    st.gpu_notice = Some(Notice::NoDiscrete);
+    st.gpu_software = Some(failed);
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, fluidity, Vec::new());
+    }
+    let shows = |text: &str| texts.iter().any(|t| t.source == text);
+    assert!(shows(&says), "the software renderer note");
+    assert!(shows(&why), "the reason the card could not be opened");
+    assert!(!shows(&no_discrete), "not the hybrid PC notice as well");
+}
+
 /// Graphics › Light › Ray tracing: the rows are there whatever the graphics
 /// card, and the reason it cannot trace shows under the group's title, only
 /// when there is one.
@@ -2004,9 +2035,6 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
-        tr!("ui-options-hover-tips-show"),
-        tr!("ui-options-hover-tips-delay"),
-        tr!("inventory-hover-pictures"),
         tr!("ui-options-reduce-motion"),
         tr!("ui-options-flash-unread"),
         tr!("ui-options-dof-enable"),
@@ -2014,6 +2042,10 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-interface-sounds"),
         tr!("voice-show-visualizers"),
         tr!("ui-options-video-subtitles"),
+        tr!("ui-options-hover-tips-show"),
+        tr!("ui-options-hover-tips-delay"),
+        tr!("inventory-hover-tooltips"),
+        tr!("inventory-hover-pictures"),
     ] {
         assert!(shows(key), "{key} on Accessibility");
     }
@@ -2024,6 +2056,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-dof-edit"),
         tr!("voice-show-self"),
         tr!("ui-options-all-interface-colors"),
+        tr!("ui-options-hover-tips-land"),
+        tr!("inventory-folder-colors"),
     ] {
         assert!(!shows(key), "{key} stays on its page");
     }

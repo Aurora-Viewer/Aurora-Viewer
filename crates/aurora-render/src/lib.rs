@@ -20,6 +20,7 @@ pub mod adapter_choice;
 #[cfg(test)]
 mod alpha_mask_tests;
 pub mod arena;
+mod aurora_map;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]
@@ -33,6 +34,7 @@ mod contact_shadows;
 pub mod curvature;
 mod cutout;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
+mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
@@ -60,6 +62,17 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
+/// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
+pub fn metalfx_support() -> MetalFxSupport {
+    metalfx::support()
+}
+/// MetalFX draws in FSR's place: the setting (`RenderSettings::metalfx`),
+/// unless `AURORA_METALFX` overrides it for this launch (metalfx.rs), and
+/// only on macOS. Preferences asks it too, so that its page names what draws.
+pub fn metalfx_wanted(setting: bool) -> bool {
+    metalfx::wanted(setting)
+}
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
 /// asks), so that Preferences shows its status when the variable turns it on.
@@ -74,6 +87,9 @@ mod dof;
 mod drawn_pick;
 mod equirect;
 mod exposure;
+pub mod far_objects;
+pub mod far_survey;
+pub mod far_terrain;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
@@ -90,10 +106,13 @@ mod helpers;
 mod histogram;
 pub mod hud;
 mod label_depth;
+#[cfg(test)]
+mod light_skip_tests;
 pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+mod metalfx;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
@@ -124,11 +143,16 @@ mod rlva;
 mod rt_flags_tests;
 mod rt_gi_counts;
 mod rt_gi_probes;
+mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
+mod setup_work;
+pub mod shader_prune;
+pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
 mod shutter;
@@ -352,21 +376,25 @@ pub(crate) const COMMON_SHADER: &str = concat!(
     include_str!("shaders/water_spectrum.wgsl")
 );
 
-/// Offline material iteration only. Normal viewers always use their baked shaders.
+/// The baked shader, or its files read from the source checkout: in the
+/// offline demo with `AURORA_DEMO_WATER_SHADERS=1` (material iteration),
+/// and in a development build that reloads its shaders (shader_reload.rs).
+/// Normal viewers always use their baked shaders.
 pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::borrow::Cow<'static, str> {
-    if std::env::var_os("AURORA_DEMO").is_none() || std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() != Ok("1") {
+    let demo = std::env::var_os("AURORA_DEMO").is_some() && std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() == Ok("1");
+    let reload = files.iter().all(|f| shader_reload::reloadable(f)) && shader_reload::active();
+    if !demo && !reload {
         return baked.into();
     }
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
     let mut source = String::new();
     for file in files {
-        match std::fs::read_to_string(directory.join(file)) {
+        match shader_reload::read(file) {
             Ok(text) => {
                 source.push_str(&text);
                 source.push('\n');
             }
             Err(error) => {
-                log::warn!("offline water shader {file}: {error}; using baked source");
+                log::warn!("shader from the checkout {file}: {error}; using baked source");
                 return baked.into();
             }
         }
@@ -517,6 +545,8 @@ mod shader_tests {
             include_str!("shaders/env.wgsl")
         );
         validate(&src);
+        // and with the debris drawn as the scene module has them
+        validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
     }
 
     /// Use the actual water projection/depth entry points with a constant
@@ -1092,7 +1122,8 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
         let source = format!(
             r#"
 struct FogFrame {{camera_pos:vec4<f32>,params:vec4<f32>,water_params:vec4<f32>,water_fog:vec4<f32>,
-    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>}};
+    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>,
+    water_void:vec4<f32>}};
 var<private> enhanced:bool;
 var<private> fine_wake:f32;
 var<private> reflection:bool;
@@ -1105,11 +1136,14 @@ var<private> frame:FogFrame;
 {}
 {}
 {}
+{}
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     frame.camera_pos=vec4<f32>(0.0,0.0,-2.0,0.0);
     frame.params=vec4<f32>(0.0);
     frame.cam_up=vec4<f32>(0.0);
+    // (no void water of its own: the agent region's everywhere)
+    frame.water_void=vec4<f32>(-1e30,-1e30,1e30,1e30);
     fine_wake=select(0.0,0.3,id.x==15u);
     reflection=id.x==14u;
     frame.water_params=vec4<f32>(1.0);
@@ -1152,6 +1186,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     result[id.x*2u+1u]=vec4<f32>(fog.color,water_dielectric(sin(angles[min(id.x,6u)]*0.01745329252)));
 }}
 "#,
+            crate::blend_tests::frame_accessors(common, &["frame_water_air"]),
             &function[..end],
             &common[common.find("fn water_fogs_source(").unwrap()..common.find("// Density of that fog").unwrap()],
             dielectric
@@ -1463,18 +1498,37 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
     }
 
-    /// The variants compiled while the soft shadows are off (`SOFT_PATH`
-    /// false in common.wgsl) are valid too.
+    /// The variants compiled without an optional path (`SOFT_PATH`,
+    /// `TRACE_PATH` or `SHADOW_PATH` false in common.wgsl: the soft shadows,
+    /// the ray tracing or the sun's shadows off) are valid too, each alone
+    /// and all together.
     #[test]
-    fn scene_and_ssr_shaders_without_the_soft_path_are_valid() {
-        let common = crate::renderer::common_shader_for(false);
-        validate(&format!(
-            "{}\n{}\n{}",
-            common,
-            include_str!("shaders/object.wgsl"),
-            include_str!("shaders/env.wgsl")
-        ));
-        validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
+    fn scene_and_ssr_shaders_without_the_optional_paths_are_valid() {
+        use crate::renderer::ShaderPaths;
+        for paths in [
+            ShaderPaths {
+                soft: false,
+                ..ShaderPaths::ALL
+            },
+            ShaderPaths {
+                traced: false,
+                ..ShaderPaths::ALL
+            },
+            ShaderPaths {
+                shadows: false,
+                ..ShaderPaths::ALL
+            },
+            ShaderPaths::NONE,
+        ] {
+            let common = crate::renderer::common_shader_for(paths);
+            validate(&format!(
+                "{}\n{}\n{}",
+                common,
+                include_str!("shaders/object.wgsl"),
+                include_str!("shaders/env.wgsl")
+            ));
+            validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
+        }
     }
 
     #[test]
