@@ -17,7 +17,8 @@ struct Metadata {
     artwork: Option<Url>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Provider {
     Spotify,
     AppleMusic,
@@ -695,5 +696,58 @@ mod tests {
             crate::link_trust::classify("https://open.spotify.com/artist/abc"),
             crate::link_trust::Trust::Unknown
         );
+    }
+
+    #[test]
+    fn remembered_music_details_are_limited_to_the_approved_provider() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.music_details.is_empty());
+        let dreams = "https://music.apple.com/us/album/dreams/594061854?i=594061856";
+        assert!(matches!(
+            decide(&settings, Place::Im, Sender::Resident, dreams),
+            Some((Target::Music(_), Start::Ask))
+        ));
+        settings.music_details.push(Provider::AppleMusic);
+        let mut settings: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        for url in [
+            dreams,
+            "https://music.apple.com/us/album/1989/1440935467",
+            "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
+        ] {
+            assert!(matches!(
+                decide(&settings, Place::Im, Sender::Resident, url),
+                Some((Target::Music(_), Start::Load))
+            ));
+            assert_eq!(crate::link_trust::classify(url), crate::link_trust::Trust::Unknown);
+        }
+        let spotify = "https://open.spotify.com/track/0F1G4ssr0RMdm9h0GEbt40";
+        assert!(matches!(
+            decide(&settings, Place::Im, Sender::Resident, spotify),
+            Some((Target::Music(_), Start::Ask))
+        ));
+        let apple_artist = "https://music.apple.com/us/artist/fleetwood-mac/158038";
+        assert!(!matches!(
+            decide(&settings, Place::Im, Sender::Resident, apple_artist),
+            Some((_, Start::Load))
+        ));
+        assert!(matches!(
+            decide(&settings, Place::Im, Sender::Object, dreams),
+            Some((Target::Music(_), Start::Ask))
+        ));
+
+        settings.hidden_sites.push("music.apple.com".into());
+        assert!(decide(&settings, Place::Im, Sender::Resident, dreams).is_none());
+        settings.hidden_sites.clear();
+        settings.load = Load::Never;
+        assert!(matches!(
+            decide(&settings, Place::Im, Sender::Resident, dreams),
+            Some((Target::Music(_), Start::Ask))
+        ));
+        settings.load = Load::Trusted;
+        settings.music_details.clear();
+        assert!(matches!(
+            decide(&settings, Place::Im, Sender::Resident, dreams),
+            Some((Target::Music(_), Start::Ask))
+        ));
     }
 }

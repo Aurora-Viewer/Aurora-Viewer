@@ -244,6 +244,8 @@ pub struct Previews {
     runtime: Option<tokio::runtime::Runtime>,
     /// Clients whose redirects stay on the trusted sites, and the others.
     clients: Option<(reqwest::Client, reqwest::Client)>,
+    music_details_client: Option<reqwest::Client>,
+    music_details_prompt: Option<lp::MusicProvider>,
     /// Messages whose preview was asked for (their "Show" clicked).
     asked: HashSet<u64>,
     hidden: HashSet<u64>,
@@ -277,6 +279,8 @@ impl Default for Previews {
             rx,
             runtime: None,
             clients: None,
+            music_details_client: None,
+            music_details_prompt: None,
             asked: HashSet::new(),
             hidden: HashSet::new(),
             revealed: HashSet::new(),
@@ -564,6 +568,16 @@ impl Previews {
     }
 
     fn start(&mut self, url: String, target: Target, trusted_only: bool) {
+        let provider_consent = match &target {
+            Target::Music(music) if trusted_only && crate::link_trust::classify(&url) == crate::link_trust::Trust::Unknown => {
+                if self.settings.load == lp::Load::Never || !self.settings.music_details.contains(&music.provider) {
+                    self.cache.remove(&url);
+                    return;
+                }
+                true
+            }
+            _ => false,
+        };
         if let Some(c) = self.cache.get_mut(&url) {
             c.entry = Entry::Loading;
         }
@@ -595,7 +609,22 @@ impl Previews {
             }
             return;
         };
-        let client = if trusted_only { trusted.clone() } else { any.clone() };
+        let client = if provider_consent {
+            let Some(client) = self.music_details_client.clone().or_else(|| {
+                self.music_details_client = lp::music_details_client();
+                self.music_details_client.clone()
+            }) else {
+                if let Some(c) = self.cache.get_mut(&url) {
+                    c.entry = Entry::Failed(Failure::Unavailable);
+                }
+                return;
+            };
+            client
+        } else if trusted_only {
+            trusted.clone()
+        } else {
+            any.clone()
+        };
         let tx = self.tx.clone();
         self.in_flight += 1;
         rt.spawn(async move {
@@ -618,6 +647,39 @@ impl Previews {
     /// A video plays: the app gives the player its browser (`web`).
     pub fn playing(&self) -> bool {
         self.playing.is_some()
+    }
+
+    /// The resident's explicit approval of automatic details for a provider.
+    pub fn music_details_dialog(&mut self, ctx: &egui::Context, p: &Palette) -> Option<lp::MusicProvider> {
+        use crate::ui::widgets::{ActionKind, Modal, action_button};
+        let provider = self.music_details_prompt?;
+        let mut allow = false;
+        let mut cancel = false;
+        let modal = Modal::new(egui::Id::unique("chat_music_details_consent")).show(ctx, |ui| {
+            ui.set_width(350.0);
+            let title = aurora_i18n::tr!("ui-chat-preview-music-consent-title", provider = provider.name());
+            ui.label(RichText::new(title).size(17.0).color(p.ink));
+            ui.add_space(8.0);
+            ui.label(aurora_i18n::tr!("ui-chat-preview-music-consent-note", provider = provider.name()));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let size = Vec2::new(0.0, 26.0);
+                cancel = action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Primary, size).clicked();
+                allow = action_button(
+                    ui,
+                    p,
+                    "check",
+                    aurora_i18n::tr!("ui-chat-preview-music-consent-allow"),
+                    ActionKind::Flat,
+                    size,
+                )
+                .clicked();
+            });
+        });
+        if allow || cancel || modal.should_close() {
+            self.music_details_prompt = None;
+        }
+        allow.then_some(provider)
     }
 
     /// The widest card a message gets, for a bubble to make room (0: none).
@@ -1341,6 +1403,8 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     let mut open = false;
     let mut stop = false;
     let mut show_details = false;
+    let mut always_details = false;
+    let offer_consent = !can_load && pv.settings.load == lp::Load::Trusted && !pv.settings.music_details.contains(&music.provider);
     let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.revealed.contains(&k);
     let resp = ui.vertical(|ui| {
         compact_card(
@@ -1359,6 +1423,10 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                         .add(egui::Link::new(RichText::new(label).size(11.5)))
                         .on_hover_text(aurora_i18n::tr!("ui-chat-preview-not-loaded"))
                         .clicked();
+                    if offer_consent {
+                        let label = aurora_i18n::tr!("ui-chat-preview-music-always-details");
+                        always_details = ui.add(egui::Link::new(RichText::new(label).size(11.5))).clicked();
+                    }
                 }
             },
             |ui| {
@@ -1375,6 +1443,9 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     });
     if open {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::OpenUrlExternal(external_page));
+    }
+    if always_details {
+        pv.music_details_prompt = Some(music.provider);
     }
     if show_details || resp.inner {
         pv.asked.insert(k);

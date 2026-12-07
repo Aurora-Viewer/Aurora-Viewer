@@ -10310,6 +10310,12 @@ failure. Grid validation and any paid upload are performed by the human.
   With the default Known sites setting, links from unknown sites show a generic
   music card. Click **Show details** to load the title, cover and available
   credits while leaving the player closed. The triangle still opens the player.
+  Choose **Always show details…** and cancel the confirmation: the provider's
+  other cards should stay generic. Repeat and allow: its tracks, albums and
+  playlists should load their details without opening a player. A different
+  unknown provider still needs its own permission. Ordinary external links
+  retain their warnings. Remove the provider in Preferences › Chat › Link
+  previews or select Never to stop automatic loads.
   The All links setting allows catalog details to load automatically.
   Check Spotify's external-link icon with the Spotify app closed.
   After accepting the Viewer’s usual external-link confirmation if shown, the
