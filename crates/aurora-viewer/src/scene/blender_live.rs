@@ -151,7 +151,7 @@ impl Scene {
             .filter(|id| {
                 (0..4).all(|lod| {
                     self.geoms
-                        .get(&GeomKey::Mesh { id: *id, lod, alt: false })
+                        .get(&GeomKey::Mesh { id: *id, lod, alt: 0 })
                         .is_none_or(|entry| entry.refs == 0 && !matches!(entry.state, GeomState::Pending))
                 })
             })
@@ -169,7 +169,7 @@ impl Scene {
                 }
             }
             for lod in 0..4 {
-                let key = GeomKey::Mesh { id, lod, alt: false };
+                let key = GeomKey::Mesh { id, lod, alt: 0 };
                 if let Some(GeomEntry {
                     state: GeomState::Ready(geometry),
                     ..

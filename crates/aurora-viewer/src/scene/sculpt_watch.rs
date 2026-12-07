@@ -159,11 +159,7 @@ mod tests {
             "written out, it reads as before"
         );
         assert!(!sculpt_text(sculpt, &hidden).contains(&map.to_string()));
-        let mesh = Some(GeomKey::Mesh {
-            id: map,
-            lod: 2,
-            alt: false,
-        });
+        let mesh = Some(GeomKey::Mesh { id: map, lod: 2, alt: 0 });
         assert_eq!(key_text(mesh, &shown), format!("{mesh:?}"));
         assert!(!key_text(mesh, &hidden).contains(&map.to_string()));
         assert_eq!(key_text(None, &hidden), "None");

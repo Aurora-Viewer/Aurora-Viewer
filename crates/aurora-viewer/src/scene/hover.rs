@@ -1760,7 +1760,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: uuid::Uuid::from_u128(77),
             lod: 0,
-            alt: false,
+            alt: 0,
         };
         let uvs = vec![[0.0; 2]; positions.len()];
         scene.geoms.insert(

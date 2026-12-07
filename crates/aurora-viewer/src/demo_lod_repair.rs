@@ -29,7 +29,7 @@
 //! ball, and a knot again next to it. In the near row the six knots look
 //! the same: the second, the fourth and the sixth are drawn from the
 //! lighter version of their high level (the objects stand where
-//! `scene::high_far` has it drawn). The counts are written to the log at
+//! `scene::high_band` has it drawn). The counts are written to the log at
 //! frames 420, 700 and 900 (`demo lod repair:`).
 //!
 //! `AURORA_DEMO_LOD_REPAIR=switch` also turns the two settings off at
@@ -41,6 +41,20 @@
 //! far rows flash (strongest around frame 692 at 60 frames a second), at
 //! frame 960 the three of the near row drawn from a lighter high level
 //! (frame 1032).
+//!
+//! `AURORA_DEMO_LOD_REPAIR=field` shows the lighter versions of a dense high
+//! level instead (`scene::high_band`): one mesh, 1.5 m across, in twelve
+//! rows of six from 3 m to 14 m along the start view, just under the eye
+//! and each row a little higher than the one before. The near rows draw
+//! the high level as uploaded, the next ones its lighter version, those
+//! from about 1.4 times farther a lighter one still, the last ones the
+//! medium level. The mesh is the
+//! heavy knot, or the glTF or COLLADA file `AURORA_DEMO_LOD_FILE` names (a
+//! file of the tester's: none is in the repository), its models together
+//! as the file places them, without their skin. The counts are written at
+//! the same frames, with the objects drawn from each version of the high
+//! level. `AURORA_LOD_HIGH_BANDS=1` draws the single lighter version of
+//! before, for an A/B measurement.
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -51,6 +65,13 @@ const HEAVY_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0
 const HEAVY: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0004);
 const MISSHAPEN_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0005);
 const MISSHAPEN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0006);
+const FIELD: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0007);
+/// `field`: the distances of its rows, the objects of a row, their size.
+/// Most of them where the high level is drawn, from its lighter versions
+/// past the first rows (`scene::high_band`).
+const FIELD_ROWS: [f32; 12] = [3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0, 8.0, 9.0, 11.0, 14.0];
+const FIELD_COLUMNS: usize = 6;
+const FIELD_SIZE: f32 = 1.5;
 const LOCAL_ID: u32 = 9_860;
 const ARRIVE_FRAME: u64 = 120;
 const REPORT_FRAMES: [u64; 3] = [420, 700, 900];
@@ -69,6 +90,10 @@ const SCALE: f32 = 0.33;
 
 fn on() -> bool {
     std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| !matches!(v.trim(), "" | "0"))
+}
+
+fn field() -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "field")
 }
 
 fn switching() -> bool {
@@ -253,6 +278,126 @@ fn encoded(lower: Vec<Face>) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetErro
     Ok((data, size))
 }
 
+/// The mesh of `field`: the file `AURORA_DEMO_LOD_FILE` names, else the
+/// heavy knot; the size its upload gives the object.
+fn field_asset() -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
+    let Some(path) = std::env::var_os("AURORA_DEMO_LOD_FILE") else {
+        return asset(false);
+    };
+    let mut model = file_model(std::path::Path::new(&path))?;
+    model.normalize()?;
+    let size = model.size;
+    let data = encode::asset(
+        &[Some(model.clone()), Some(model.clone()), Some(model.clone()), Some(model)],
+        None,
+        &import_mesh::process::Physics::default(),
+        encode::Options::default(),
+    )?;
+    Ok((data, size))
+}
+
+/// The models of a glTF or COLLADA file as one static model: each instance
+/// placed as the file places it, the faces of one material together,
+/// without the skin.
+fn file_model(path: &std::path::Path) -> Result<Model, aurora_assets::AssetError> {
+    use aurora_assets::AssetError;
+    let bytes = std::fs::read(path).map_err(|e| AssetError::invalid(e.to_string()))?;
+    let skeleton = aurora_assets::Skeleton::default();
+    let scene = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dae")) {
+        import_mesh::collada::parse(&bytes, &skeleton)?
+    } else {
+        let folder = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let document = aurora_assets::import_gltf::Document::parse_mesh(&bytes, |name| {
+            std::fs::read(folder.join(name)).map_err(|e| AssetError::invalid(e.to_string()))
+        })?;
+        import_mesh::gltf::parse(&document, &skeleton)?
+    };
+    let mut faces: Vec<Face> = Vec::new();
+    for instance in &scene.instances {
+        let Some(source) = scene.models.get(instance.model) else {
+            continue;
+        };
+        let turn = glam::Mat3::from_mat4(instance.transform).inverse().transpose();
+        for face in &source.faces {
+            let material = instance.materials.get(face.material).copied().unwrap_or(face.material);
+            let index = match faces.iter().position(|f| f.material == material) {
+                Some(index) => index,
+                None => {
+                    faces.push(Face {
+                        vertices: Vec::new(),
+                        indices: Vec::new(),
+                        material,
+                    });
+                    faces.len() - 1
+                }
+            };
+            let into = &mut faces[index];
+            let base = into.vertices.len() as u32;
+            into.vertices.extend(face.vertices.iter().map(|v| Vertex {
+                position: instance.transform.transform_point3(Vec3::from(v.position)).to_array(),
+                normal: (turn * Vec3::from(v.normal)).normalize_or_zero().to_array(),
+                uv: v.uv,
+                joints: [0; 4],
+                weights: [0.0; 4],
+            }));
+            into.indices.extend(face.indices.iter().map(|i| i + base));
+        }
+    }
+    let mut split = Vec::new();
+    for face in faces {
+        split.extend(import_mesh::split_face(face.vertices, face.indices, face.material)?);
+    }
+    for (slot, face) in split.iter_mut().enumerate() {
+        face.material = slot;
+    }
+    Ok(model(split))
+}
+
+/// `field`: the mesh in the scene's mesh cache, repaired; the size of the
+/// objects.
+fn install_field(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+    let (data, modelled) = field_asset()?;
+    let header = aurora_assets::parse_mesh_header(&data)?;
+    scene.meshes.insert_local(FIELD, Arc::new(data), header, None);
+    scene.meshes.repair_local(&FIELD);
+    Ok(modelled / modelled.max_element().max(1e-6) * FIELD_SIZE)
+}
+
+/// `field`: `FIELD_COLUMNS` objects in each row, `FIELD_ROWS` metres along
+/// the horizontal look from `pos`, spread across it.
+fn field_objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
+    let across = Vec3::new(look.y, -look.x, 0.0);
+    let mut out = Vec::new();
+    for (row, distance) in FIELD_ROWS.into_iter().enumerate() {
+        // our avatar stands between the two middle columns
+        let step = (distance * 0.25).max(size.max_element() * 1.2);
+        for column in 0..FIELD_COLUMNS {
+            let sculpt = SculptParams {
+                texture: FIELD,
+                sculpt_type: LL_SCULPT_TYPE_MESH,
+            };
+            let side = (column as f32 - (FIELD_COLUMNS - 1) as f32 * 0.5) * step;
+            out.push(prim(
+                LOCAL_ID + 100 + (row * FIELD_COLUMNS + column) as u32,
+                pos + look * distance + across * side + Vec3::Z * (row as f32 * 0.22 - 1.2),
+                Quat::from_rotation_z(look.y.atan2(look.x) + column as f32 * 0.7),
+                size,
+                aurora_prim::VolumeParams {
+                    sculpt: Some(sculpt),
+                    ..Default::default()
+                },
+                te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+                ExtraParams {
+                    sculpt: Some(sculpt),
+                    ..Default::default()
+                },
+                "",
+            ));
+        }
+    }
+    out
+}
+
 /// The three assets in the scene's mesh cache, twice each; the size of the
 /// objects.
 fn install(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
@@ -350,8 +495,31 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
             r.high_drawn_triangles,
             r.high_ms
         );
+        log::info!(
+            "demo lod repair: frame {frame}, objects drawn at the high level as uploaded and from each lighter version: {:?}",
+            scene.lod_high_variants()
+        );
     }
     if frame != ARRIVE_FRAME {
+        return;
+    }
+    let look = Vec3::new(forward.x, forward.y, 0.0).try_normalize().unwrap_or(Vec3::X);
+    if field() {
+        let start = std::time::Instant::now();
+        match install_field(scene) {
+            Ok(size) => {
+                log::info!(
+                    "demo lod repair: frame {frame}, field of {} objects {size:.2?} m at {FIELD_ROWS:?} m from {eye:.1?} ({:.0} ms to load)",
+                    FIELD_ROWS.len() * FIELD_COLUMNS,
+                    start.elapsed().as_secs_f64() * 1e3
+                );
+                world.apply(NetEvent::ObjectUpdates {
+                    handle: HANDLE,
+                    objects: field_objects(size, eye, look),
+                });
+            }
+            Err(e) => log::warn!("demo lod repair: field: {e}"),
+        }
         return;
     }
     let size = match install(scene) {
@@ -361,7 +529,6 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
             return;
         }
     };
-    let look = Vec3::new(forward.x, forward.y, 0.0).try_normalize().unwrap_or(Vec3::X);
     log::info!("demo lod repair: frame {frame}, rows at {ROWS:?} m from {eye:.1?}");
     world.apply(NetEvent::ObjectUpdates {
         handle: HANDLE,
@@ -402,6 +569,29 @@ mod tests {
         }
         // the near row is drawn from the lighter version of the high level
         assert!(crate::scene::high_far(radius, ROWS[0], 2.0, fov));
+    }
+
+    /// The field's rows go through every version of the high level of its
+    /// knot, then the medium level.
+    #[test]
+    fn the_field_crosses_every_version_of_the_high_level() {
+        let (data, size) = field_asset().expect("knot");
+        let radius = (size / size.max_element() * FIELD_SIZE * 0.5).length();
+        let fov = 60f32.to_radians();
+        let shown: Vec<(u8, u8)> = FIELD_ROWS
+            .into_iter()
+            .map(|d| {
+                (
+                    crate::scene::lod_for(radius, d, 2.0, fov),
+                    crate::scene::high_band(radius, d, 2.0, fov, false, None),
+                )
+            })
+            .collect();
+        for wanted in [(3, 0), (3, 1), (3, 2), (2, 0)] {
+            assert!(shown.contains(&wanted), "{wanted:?} in {shown:?}");
+        }
+        assert!(aurora_assets::parse_mesh_header(&data).is_ok() && size.max_element() > 0.0);
+        assert_eq!(field_objects(size, Vec3::ZERO, Vec3::X).len(), FIELD_ROWS.len() * FIELD_COLUMNS);
     }
 
     /// The high level of both assets is dense enough for a lighter version.

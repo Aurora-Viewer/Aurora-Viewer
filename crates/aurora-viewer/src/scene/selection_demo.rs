@@ -21,7 +21,7 @@ impl Scene {
             let key = GeomKey::Mesh {
                 id,
                 lod: lod as u8,
-                alt: false,
+                alt: 0,
             };
             self.upload_geom(renderer, key, jobs::PreparedGeom::new(faces, min, max, true, None));
             // These generated fixtures have no downloadable asset bytes. Keep
@@ -38,7 +38,7 @@ impl Scene {
         let cube = aurora_prim::generate_volume(&aurora_prim::VolumeParams::default(), 1.0);
         for lod in 0..4 {
             let (faces, min, max) = jobs::volume_to_faces(&cube);
-            let key = GeomKey::Mesh { id, lod, alt: false };
+            let key = GeomKey::Mesh { id, lod, alt: 0 };
             self.upload_geom(renderer, key, jobs::PreparedGeom::new(faces, min, max, true, None));
             self.geom_ref(key);
         }
@@ -80,7 +80,7 @@ impl Scene {
             })];
             self.upload_geom(
                 renderer,
-                GeomKey::Mesh { id, lod, alt: false },
+                GeomKey::Mesh { id, lod, alt: 0 },
                 jobs::PreparedGeom::new(faces, Vec3::splat(-0.5), Vec3::splat(0.5), true, None),
             );
         }

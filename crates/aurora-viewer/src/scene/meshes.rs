@@ -60,22 +60,24 @@
 //! A level that differs has two geometries, `GeomKey::Mesh::alt` apart: the
 //! one built first follows the setting, the other one is the level the
 //! other way (as uploaded, or generated). The scene binds the one the
-//! setting asks for now (`alt_wanted`), so that the setting changes what is
+//! setting asks for now (`variant_wanted`), so that the setting changes what is
 //! already drawn, and both stay in memory while objects go from one to the
 //! other. What each geometry holds is written by the job that builds it
 //! (`MeshEntry::made`).
 //!
 //! The high level has no fault, but a dense one is lightened too: its first
-//! geometry is always the level as uploaded, the other one a version
-//! generated within the error of an object that does not fill the screen
-//! (`scene::high_far`, the fourth of `budgets`). The scene draws the
-//! uploaded one up close and the lighter one farther, both at once when
-//! objects of the same mesh stand on each side.
+//! geometry is always the level as uploaded, the others versions generated
+//! within the error of an object that does not fill the screen, each
+//! lighter than the one before for an object drawn smaller
+//! (`scene::high_band`, the last `HIGH_BANDS` of `budgets`). The scene
+//! draws the uploaded one up close and the lighter ones farther, several at
+//! once when objects of the same mesh stand at different distances; a
+//! version is only built once an object asks for it.
 
-use super::GeomKey;
 use super::fetch_priority::{self, urgent};
 use super::jobs::{JobResult, Jobs, mesh_to_faces};
 use super::mesh_bytes::{MeshBytes, ranges_to_fetch};
+use super::{BUDGETS, GeomKey, HIGH_BANDS};
 use crate::fast_hash::FastMap;
 use aurora_assets::material::PbrOverride;
 use aurora_assets::mesh_lod::repair::{self, Fault, Plan};
@@ -172,7 +174,7 @@ struct MeshEntry {
     repair: bool,
     /// What the geometries of its levels hold (`MADE_*`), written by the
     /// jobs that build them: the four levels, then their other variants.
-    made: Arc<[AtomicU8; 8]>,
+    made: Arc<[AtomicU8; MADE_SLOTS]>,
     /// Never repaired: a mesh held in memory, drawn as its file has it (an
     /// import shows the levels about to be uploaded), or one a download of
     /// which failed, which no longer waits for its high level.
@@ -187,8 +189,8 @@ struct MeshEntry {
     /// The asset server does not have it, or what it sent is not a mesh:
     /// asked again much later, and not expected meanwhile.
     gone: bool,
-    /// Levels asked for and being built: 0 to 3, with `ALT` for the other
-    /// variant of one.
+    /// Levels asked for and being built: 0 to 3, with the variant above
+    /// (`wanted_code`).
     wanted_lods: HashSet<u8>,
     wanted_physics: bool,
     building: HashSet<u8>,
@@ -228,21 +230,21 @@ impl MeshEntry {
     }
 
     /// What the geometry of a level holds, as its last build left it.
-    fn made(&self, lod: u8, alt: bool) -> u8 {
+    fn made(&self, lod: u8, alt: u8) -> u8 {
         self.made[made_slot(lod, alt)].load(Ordering::Relaxed)
     }
 
-    /// The build of level `lod` (with `ALT`: of its other variant) tries
+    /// The build of level `lod` (a `wanted_code`: with its variant) tries
     /// generated faces. The first build of a level follows the setting and
     /// the next ones do as it did: a geometry asked for again holds what it
     /// held, and the other variant the opposite. The high level is always
-    /// built as uploaded first: its lighter version is the other variant.
+    /// built as uploaded first: its lighter versions are the other variants.
     fn generates(&self, lod: u8) -> bool {
         !self.plain
-            && match (lod & ALT != 0, self.made(lod, false)) {
-                (false, MADE_NONE) => self.repair && lod & 3 != 3,
-                (false, made) => made == MADE_GENERATED,
-                (true, made) => made == MADE_UPLOADED,
+            && match (lod >> 2, self.made(lod, 0)) {
+                (0, MADE_NONE) => self.repair && lod & 3 != 3,
+                (0, made) => made == MADE_GENERATED,
+                (_, made) => made == MADE_UPLOADED,
             }
     }
 
@@ -452,20 +454,27 @@ pub struct MeshStreamer {
     logged_at: Option<Instant>,
     logged_requests: u64,
     /// The poor levels are replaced by generated ones: what the first
-    /// build of a level makes. The other variant of a level is asked for by
-    /// the scene (`alt_wanted`).
+    /// build of a level makes. The other variants of a level are asked for
+    /// by the scene (`variant_wanted`).
     pub repair: bool,
     /// The error a generated level may carry (lowest, low, medium, and the
-    /// lighter version of a dense high level), as a fraction of the mesh's
+    /// lighter versions of a dense high level), as a fraction of the mesh's
     /// largest dimension (`scene::lod_error_budgets`).
-    pub budgets: [f32; 4],
+    pub budgets: [f32; BUDGETS],
     /// The same for a rigged mesh worn by an avatar, in metres
     /// (`scene::worn_error_budgets`).
-    pub worn_budgets: [f32; 4],
+    pub worn_budgets: [f32; BUDGETS],
 }
 
-/// In `MeshEntry::wanted_lods` and `building`: the other variant of a level.
-const ALT: u8 = 4;
+/// In `MeshEntry::wanted_lods` and `building`: level `lod` of variant
+/// `alt` (`GeomKey::Mesh::alt`).
+fn wanted_code(lod: u8, alt: u8) -> u8 {
+    (lod & 3) | (alt.min(HIGH_BANDS) << 2)
+}
+
+/// `MeshEntry::made`: the four levels, their other variants, then the
+/// coarser lighter versions of the high level.
+const MADE_SLOTS: usize = 8 + HIGH_BANDS as usize - 1;
 /// `MeshEntry::made`: not built yet.
 const MADE_NONE: u8 = 0;
 /// The uploaded faces of a level the repair looks at: its other variant
@@ -477,8 +486,22 @@ const MADE_SAME: u8 = 2;
 /// Generated faces: the other variant is the level as uploaded.
 const MADE_GENERATED: u8 = 3;
 
-fn made_slot(lod: u8, alt: bool) -> usize {
-    usize::from(lod & 3) + if alt { 4 } else { 0 }
+fn made_slot(lod: u8, alt: u8) -> usize {
+    match alt.min(HIGH_BANDS) {
+        0 => usize::from(lod & 3),
+        1 => usize::from(lod & 3) + 4,
+        // (only the high level has these)
+        band => 8 + usize::from(band) - 2,
+    }
+}
+
+/// The error budget of variant `alt` of level `lod` (`MeshStreamer::budgets`).
+fn budget_slot(lod: u8, alt: u8) -> usize {
+    if lod & 3 == 3 {
+        2 + usize::from(alt.clamp(1, HIGH_BANDS))
+    } else {
+        usize::from(lod & 3)
+    }
 }
 
 /// What the generated levels did since the start (`MeshStreamer::repairs`).
@@ -566,8 +589,8 @@ impl MeshStreamer {
             logged_requests: 0,
             repair: false,
             // (those of a level of detail factor of 2 on a screen 1080 high)
-            budgets: [0.017, 0.0085, 0.0021, 0.00053],
-            worn_budgets: [0.075, 0.037, 0.0094, 0.00064],
+            budgets: [0.017, 0.0085, 0.0021, 0.00053, 0.0011, 0.0011],
+            worn_budgets: [0.075, 0.037, 0.0094, 0.00064, 0.0017, 0.0039],
         }
     }
 
@@ -595,15 +618,15 @@ impl MeshStreamer {
 
     /// Ask for a LOD of a mesh; geometry arrives later as `JobResult::Geometry`.
     pub fn want(&mut self, id: Uuid, lod: u8) {
-        self.want_variant(id, lod, false);
+        self.want_variant(id, lod, 0);
     }
 
     /// `want`, of the level (`alt` false) or of its other variant
     /// (`GeomKey::Mesh::alt`).
-    pub fn want_variant(&mut self, id: Uuid, lod: u8, alt: bool) {
+    pub fn want_variant(&mut self, id: Uuid, lod: u8, alt: u8) {
         let e = self.entries.entry(id).or_default();
         e.repair = self.repair;
-        e.wanted_lods.insert((lod & 3) | if alt { ALT } else { 0 });
+        e.wanted_lods.insert(wanted_code(lod, alt));
         if e.stage == Stage::Unwanted {
             e.stage = Stage::ToFetch;
         }
@@ -761,21 +784,27 @@ impl MeshStreamer {
         }
     }
 
-    /// An object draws level `lod` of mesh `id` from the other variant of
-    /// its geometry (`GeomKey::Mesh::alt`), when it is to draw the
-    /// generated version of the level (`generated`: the repair of poor
-    /// levels is on, or the object draws the lighter version of its high
-    /// level) or the uploaded one: the level differs, and the geometry
-    /// built first is not the one asked for now.
-    pub fn alt_wanted(&self, id: &Uuid, lod: u8, generated: bool) -> bool {
-        self.entries.get(id).is_some_and(|e| {
-            !e.plain
-                && match e.made(lod, false) {
-                    MADE_GENERATED => !generated,
-                    MADE_UPLOADED => generated && e.made(lod, true) != MADE_SAME,
-                    _ => false,
-                }
-        })
+    /// The variant of its geometry (`GeomKey::Mesh::alt`) an object draws
+    /// level `lod` of mesh `id` from, when it is to draw the generated
+    /// version of the level (`generated` not 0: the repair of poor levels
+    /// is on, or for the high level the lighter version the object's size
+    /// on screen asks for, `scene::high_band`) or the uploaded one. The
+    /// other variant when the level differs and the geometry built first is
+    /// not the one asked for now; a lighter version of the high level that
+    /// had too little to lose gives way to a finer one.
+    pub fn variant_wanted(&self, id: &Uuid, lod: u8, generated: u8) -> u8 {
+        let Some(e) = self.entries.get(id).filter(|e| !e.plain) else {
+            return 0;
+        };
+        match e.made(lod, 0) {
+            MADE_GENERATED => u8::from(generated == 0),
+            MADE_UPLOADED if lod & 3 == 3 => (1..=generated.min(HIGH_BANDS))
+                .rev()
+                .find(|&band| e.made(lod, band) != MADE_SAME)
+                .unwrap_or(0),
+            MADE_UPLOADED => u8::from(generated > 0 && e.made(lod, 1) != MADE_SAME),
+            _ => 0,
+        }
     }
 
     /// Level `lod` of mesh `id` may be drawn another way when the setting
@@ -783,7 +812,7 @@ impl MeshStreamer {
     pub fn level_varies(&self, id: &Uuid, lod: u8) -> bool {
         self.entries
             .get(id)
-            .is_some_and(|e| !e.plain && matches!(e.made(lod, false), MADE_GENERATED | MADE_UPLOADED))
+            .is_some_and(|e| !e.plain && matches!(e.made(lod, 0), MADE_GENERATED | MADE_UPLOADED))
     }
 
     /// Level `lod` of mesh `id` is known to have generated faces that
@@ -791,9 +820,9 @@ impl MeshStreamer {
     pub fn level_replaced(&self, id: &Uuid, lod: u8) -> bool {
         self.entries.get(id).is_some_and(|e| {
             !e.plain
-                && match e.made(lod, false) {
+                && match e.made(lod, 0) {
                     MADE_GENERATED => true,
-                    MADE_UPLOADED => e.made(lod, true) == MADE_GENERATED,
+                    MADE_UPLOADED => e.made(lod, 1) == MADE_GENERATED,
                     _ => false,
                 }
         })
@@ -1078,7 +1107,7 @@ impl MeshStreamer {
         e: &mut MeshEntry,
         rig: &Arc<super::anim::Rig>,
         staging: Option<&Arc<StagingPool>>,
-        (budgets, worn_budgets): ([f32; 4], [f32; 4]),
+        (budgets, worn_budgets): ([f32; BUDGETS], [f32; BUDGETS]),
     ) {
         if !e.ready() {
             return;
@@ -1092,13 +1121,13 @@ impl MeshStreamer {
             if !e.building.insert(wanted) {
                 continue;
             }
-            let (lod, alt) = (wanted & 3, wanted & ALT != 0);
-            let max_error = budgets.get(usize::from(lod)).copied().filter(|_| e.generates(wanted));
+            let (lod, alt) = (wanted & 3, wanted >> 2);
+            let max_error = budgets.get(budget_slot(lod, alt)).copied().filter(|_| e.generates(wanted));
             let level = Level {
                 lod,
                 alt,
                 max_error,
-                worn_error: worn_budgets.get(usize::from(lod)).copied().filter(|_| e.worn),
+                worn_error: worn_budgets.get(budget_slot(lod, alt)).copied().filter(|_| e.worn),
                 plain: e.plain,
                 made: e.made.clone(),
             };
@@ -1317,17 +1346,17 @@ impl MeshStreamer {
         }
     }
 
-    pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8, alt: bool) {
+    pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8, alt: u8) {
         if let Some(e) = self.entries.get_mut(id) {
-            e.building.remove(&((lod & 3) | if alt { ALT } else { 0 }));
+            e.building.remove(&wanted_code(lod, alt));
         }
     }
 }
 
-/// One geometry a job builds: level `lod` of a mesh, or its other variant.
+/// One geometry a job builds: level `lod` of a mesh, or another variant.
 struct Level {
     lod: u8,
-    alt: bool,
+    alt: u8,
     /// Generated faces are tried, within this error.
     max_error: Option<f32>,
     /// A mesh worn by an avatar: the error in metres, in place of
@@ -1335,7 +1364,7 @@ struct Level {
     worn_error: Option<f32>,
     /// A mesh that is never repaired (`MeshEntry::plain`).
     plain: bool,
-    made: Arc<[AtomicU8; 8]>,
+    made: Arc<[AtomicU8; MADE_SLOTS]>,
 }
 
 /// What the sizes in the header say of level `lod`, drawn from block
@@ -1532,7 +1561,7 @@ fn build_mesh_lod(
                 }
                 None => {
                     // as uploaded: whether the repair would look at it
-                    if !alt && made.load(Ordering::Relaxed) == MADE_NONE {
+                    if alt == 0 && made.load(Ordering::Relaxed) == MADE_NONE {
                         let varies = !level.plain && planned(lod, actual, header).0 != Plan::Keep;
                         made.store(if varies { MADE_UPLOADED } else { MADE_SAME }, Ordering::Relaxed);
                     }
@@ -1974,7 +2003,7 @@ mod tests {
 
     fn mesh_streamer() -> MeshStreamer {
         let mut s = MeshStreamer::new(PathBuf::new());
-        s.budgets = [0.02, 0.01, 0.002, 0.0005];
+        s.budgets = [0.02, 0.01, 0.002, 0.0005, 0.001, 0.002];
         s
     }
 
@@ -2275,7 +2304,7 @@ mod tests {
         let lighter = |worn_error: Option<f32>| {
             let level = Level {
                 lod: 3,
-                alt: true,
+                alt: 1,
                 max_error: Some(0.00053),
                 worn_error,
                 plain: false,
@@ -2332,21 +2361,21 @@ mod tests {
         let header = aurora_assets::parse_mesh_header(&asset).expect("header");
         let bytes = MeshBytes::whole(Arc::new(asset));
         // what `build` hands to the job for a level asked for
-        let build_level = |s: &mut MeshStreamer, id: Uuid, lod: u8, alt: bool| {
+        let build_level = |s: &mut MeshStreamer, id: Uuid, lod: u8, alt: u8| {
             s.want_variant(id, lod, alt);
             let e = &s.entries[&id];
-            let wanted = lod | if alt { ALT } else { 0 };
+            let wanted = wanted_code(lod, alt);
             let level = Level {
                 lod,
                 alt,
-                max_error: e.generates(wanted).then_some(s.budgets[usize::from(lod)]),
+                max_error: e.generates(wanted).then_some(s.budgets[budget_slot(lod, alt)]),
                 worn_error: None,
                 plain: e.plain,
                 made: e.made.clone(),
             };
             count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, &AtomicU8::new(0), None))
         };
-        let build = |s: &mut MeshStreamer, id: Uuid, alt: bool| build_level(s, id, 2, alt);
+        let build = |s: &mut MeshStreamer, id: Uuid, alt: u8| build_level(s, id, 2, alt);
         let known = |s: &mut MeshStreamer, id: Uuid| {
             s.entries.insert(
                 id,
@@ -2363,51 +2392,89 @@ mod tests {
         s.repair = true;
         let on = Uuid::from_u128(1);
         known(&mut s, on);
-        assert!(!s.alt_wanted(&on, 2, true) && !s.level_varies(&on, 2) && !s.level_replaced(&on, 2));
-        let generated = build(&mut s, on, false);
+        assert!(s.variant_wanted(&on, 2, 1) == 0 && !s.level_varies(&on, 2) && !s.level_replaced(&on, 2));
+        let generated = build(&mut s, on, 0);
         assert!(generated > 40, "{generated}");
         assert!(s.level_varies(&on, 2) && s.level_replaced(&on, 2));
-        assert!(!s.alt_wanted(&on, 2, true));
+        assert_eq!(s.variant_wanted(&on, 2, 1), 0);
         // turned off: the other geometry, which is the level as uploaded
-        assert!(s.alt_wanted(&on, 2, false));
+        assert_eq!(s.variant_wanted(&on, 2, 0), 1);
         s.repair = false;
-        assert_eq!(build(&mut s, on, true), 8);
+        assert_eq!(build(&mut s, on, 1), 8);
         // the first one asked for again holds what it held
-        assert_eq!(build(&mut s, on, false), generated);
-        assert!(s.alt_wanted(&on, 2, false) && !s.alt_wanted(&on, 2, true));
+        assert_eq!(build(&mut s, on, 0), generated);
+        assert!(s.variant_wanted(&on, 2, 0) == 1 && s.variant_wanted(&on, 2, 1) == 0);
 
         // the setting off when the level arrives: as uploaded first
         let off = Uuid::from_u128(2);
         known(&mut s, off);
-        assert_eq!(build(&mut s, off, false), 8);
+        assert_eq!(build(&mut s, off, 0), 8);
         assert!(s.level_varies(&off, 2) && !s.level_replaced(&off, 2));
-        assert!(!s.alt_wanted(&off, 2, false));
+        assert_eq!(s.variant_wanted(&off, 2, 0), 0);
         // turned on: the other geometry is the generated one
-        assert!(s.alt_wanted(&off, 2, true));
+        assert_eq!(s.variant_wanted(&off, 2, 1), 1);
         s.repair = true;
-        assert_eq!(build(&mut s, off, true), generated);
+        assert_eq!(build(&mut s, off, 1), generated);
         assert!(s.level_replaced(&off, 2));
-        assert_eq!(build(&mut s, off, false), 8);
+        assert_eq!(build(&mut s, off, 0), 8);
 
         // the high level is built as uploaded first whatever the settings,
-        // and a dense one has a lighter version as its other geometry: for
-        // the objects that draw it (`generated`), not for the close ones
+        // and a dense one has lighter versions as its other geometries: for
+        // the objects that draw them (`generated`, the version their size
+        // on screen asks for), not for the close ones; each lighter as it is
+        // drawn smaller
         for id in [on, off] {
-            assert!(!s.alt_wanted(&id, 3, true) && !s.alt_wanted(&id, 3, false));
-            let uploaded = build_level(&mut s, id, 3, false);
+            assert!(s.variant_wanted(&id, 3, 1) == 0 && s.variant_wanted(&id, 3, 0) == 0);
+            let uploaded = build_level(&mut s, id, 3, 0);
             assert!(uploaded > 12_000, "{uploaded}");
             assert!(s.level_varies(&id, 3));
-            assert!(s.alt_wanted(&id, 3, true) && !s.alt_wanted(&id, 3, false));
-            let lighter = build_level(&mut s, id, 3, true);
+            assert!(s.variant_wanted(&id, 3, 1) == 1 && s.variant_wanted(&id, 3, 0) == 0);
+            let lighter = build_level(&mut s, id, 3, 1);
             assert!(lighter > 500 && lighter * 2 < uploaded, "{lighter} of {uploaded}");
-            assert!(s.alt_wanted(&id, 3, true) && !s.alt_wanted(&id, 3, false));
+            assert!(s.variant_wanted(&id, 3, 1) == 1 && s.variant_wanted(&id, 3, 0) == 0);
+            // the coarser versions, asked for by smaller objects
+            assert_eq!(s.variant_wanted(&id, 3, 2), 2);
+            let smaller = build_level(&mut s, id, 3, 2);
+            assert!(smaller > 100 && smaller < lighter, "{smaller} of {lighter}");
+            let smallest = build_level(&mut s, id, 3, HIGH_BANDS);
+            assert!(smallest > 50 && smallest < smaller, "{smallest} of {smaller}");
+            assert_eq!(s.variant_wanted(&id, 3, HIGH_BANDS + 4), HIGH_BANDS);
             // asked for again, each holds what it held
-            assert_eq!(build_level(&mut s, id, 3, false), uploaded);
-            assert_eq!(build_level(&mut s, id, 3, true), lighter);
+            assert_eq!(build_level(&mut s, id, 3, 0), uploaded);
+            assert_eq!(build_level(&mut s, id, 3, 1), lighter);
+            assert_eq!(build_level(&mut s, id, 3, 2), smaller);
             s.repair = !s.repair;
         }
+        // a coarser version that had too little to lose gives way to a finer one
+        s.entries[&on].made[made_slot(3, HIGH_BANDS)].store(MADE_SAME, Ordering::Relaxed);
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), HIGH_BANDS - 1);
+        for band in 1..=HIGH_BANDS {
+            s.entries[&on].made[made_slot(3, band)].store(MADE_SAME, Ordering::Relaxed);
+        }
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), 0);
         s.fail(on, Duration::ZERO, false);
-        assert!(!s.alt_wanted(&on, 2, false) && !s.level_replaced(&on, 2));
+        assert!(s.variant_wanted(&on, 2, 0) == 0 && !s.level_replaced(&on, 2));
+    }
+
+    /// Each variant of each level has a slot of its own, and its budget.
+    #[test]
+    fn every_variant_has_its_slot_and_budget() {
+        let mut slots = std::collections::HashSet::new();
+        for lod in 0..4u8 {
+            for alt in 0..=if lod == 3 { HIGH_BANDS } else { 1 } {
+                assert!(slots.insert(made_slot(lod, alt)), "{lod} {alt}");
+                assert!(made_slot(lod, alt) < MADE_SLOTS);
+                assert_eq!(wanted_code(lod, alt) & 3, lod);
+                assert_eq!(wanted_code(lod, alt) >> 2, alt);
+                assert!(budget_slot(lod, alt) < BUDGETS);
+            }
+        }
+        assert_eq!(slots.len(), MADE_SLOTS);
+        assert_eq!(budget_slot(1, 1), 1);
+        assert_eq!(
+            (budget_slot(3, 0), budget_slot(3, 1), budget_slot(3, HIGH_BANDS)),
+            (3, 3, BUDGETS - 1)
+        );
     }
 
     /// What the job draws for a poor level: a collapsed one takes the shape
@@ -2538,7 +2605,7 @@ mod tests {
         // level 1 as uploaded
         let level = Level {
             lod: 1,
-            alt: false,
+            alt: 0,
             max_error: None,
             worn_error: None,
             plain: true,

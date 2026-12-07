@@ -55,7 +55,8 @@ pub fn duration() -> Duration {
 /// Whether going from geometry `old` to `new` is a change of level of the
 /// same shape, which may fade: the same mesh, sculpt or prim at another
 /// level, or a mesh level going to or from the version Aurora makes of it
-/// (`alt`: a repaired level, the lighter high level, scene/meshes.rs).
+/// or from one of its versions to another (`alt`: a repaired level, the
+/// lighter versions of the high level, scene/meshes.rs).
 /// Anything else (a new shape, a sculpt's placeholder, a flexible prim, a
 /// plant) is swapped at once.
 pub fn level_change(old: GeomKey, new: GeomKey) -> bool {
@@ -174,7 +175,7 @@ mod tests {
         GeomKey::Mesh {
             id: Uuid::from_u128(7),
             lod,
-            alt: false,
+            alt: 0,
         }
     }
 
@@ -188,17 +189,24 @@ mod tests {
             GeomKey::Mesh {
                 id: Uuid::from_u128(8),
                 lod: 1,
-                alt: false,
+                alt: 0,
             }
         ));
         // the high level as uploaded and its lighter version: the same shape
         let lighter = GeomKey::Mesh {
             id: Uuid::from_u128(7),
             lod: 3,
-            alt: true,
+            alt: 1,
         };
         assert!(level_change(mesh(3), lighter) && level_change(lighter, mesh(3)));
         assert!(!level_change(lighter, lighter));
+        // and a lighter one still, for an object drawn smaller
+        let smaller = GeomKey::Mesh {
+            id: Uuid::from_u128(7),
+            lod: 3,
+            alt: 2,
+        };
+        assert!(level_change(lighter, smaller) && level_change(smaller, lighter) && level_change(smaller, mesh(3)));
         let prim = |hash, lod| GeomKey::Prim { hash, lod };
         assert!(level_change(prim(1, 3), prim(1, 1)));
         assert!(!level_change(prim(1, 3), prim(2, 1)));

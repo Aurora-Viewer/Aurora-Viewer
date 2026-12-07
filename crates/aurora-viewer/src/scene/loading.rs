@@ -1166,7 +1166,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: crate::demo::CLOUD_MESH,
             lod: 3,
-            alt: false,
+            alt: 0,
         };
         scene.gpu[worn(&world, own, 1)].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Pending);
@@ -1206,7 +1206,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: crate::demo::CLOUD_MESH,
             lod: 3,
-            alt: false,
+            alt: 0,
         };
         scene.gpu[mesh].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Pending);
@@ -1230,7 +1230,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: Uuid::from_u128(0x77),
             lod: 2,
-            alt: false,
+            alt: 0,
         };
         scene.gpu[mesh].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Failed);

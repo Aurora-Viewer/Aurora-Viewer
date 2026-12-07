@@ -348,6 +348,20 @@ impl SyncCtx<'_> {
         super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y, shown)
     }
 
+    /// The lighter version of its high level object `idx` draws at this
+    /// size and distance (`scene::high_band`), kept within the margin of
+    /// lod_fade.rs while its setting is on, as `level_for` keeps a level:
+    /// a finer version at once, a coarser one only once the object is
+    /// smaller by the margin than where it starts.
+    pub(super) fn band_for(&self, idx: usize, radius: f32, distance: f32, worn: bool) -> u8 {
+        let band = |distance| super::high_band(radius, distance, self.lod_factor, self.fov_y, worn, self.worn_near);
+        let raw = band(distance);
+        match self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin) {
+            Some(shown) if raw > shown => band(distance / (1.0 + super::lod_fade::MARGIN)).clamp(shown, raw),
+            _ => raw,
+        }
+    }
+
     /// What the debug overlay shows of the detail level of object `idx`
     /// (ui/debug_overlay.rs): None for what has no level of its own
     /// (avatars, HUD attachments, objects not drawn yet).
@@ -520,18 +534,18 @@ impl SyncCtx<'_> {
             hud,
             self.level_for(idx, o, radius, distance),
         );
-        Some(self.variant(o, lod, (radius, distance, worn)))
+        Some(self.variant(idx, o, lod, (radius, distance, worn)))
     }
 
     /// The geometry of the object at level `lod`, of the variant the
     /// settings ask for at this size on screen (`Scene::mesh_variant`).
-    fn variant(&self, o: &Object, lod: u8, (radius, distance, worn): (f32, f32, bool)) -> Option<GeomKey> {
+    fn variant(&self, idx: usize, o: &Object, lod: u8, (radius, distance, worn): (f32, f32, bool)) -> Option<GeomKey> {
         let lightened = super::mesh_inspection::high_lightened(
             self.mesh_lod_overrides,
             o,
             self.lod_lighten,
             lod,
-            super::high_light(radius, distance, self.lod_factor, self.fov_y, worn, self.worn_near),
+            self.band_for(idx, radius, distance, worn),
         );
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
     }
@@ -584,7 +598,7 @@ impl SyncCtx<'_> {
             hud,
             self.level_for(idx, o, metrics.0, metrics.1),
         );
-        let Some(key) = self.variant(o, lod, metrics) else {
+        let Some(key) = self.variant(idx, o, lod, metrics) else {
             return full();
         };
         if g.wanted_geom != Some(key) || g.geom != Some(key) {

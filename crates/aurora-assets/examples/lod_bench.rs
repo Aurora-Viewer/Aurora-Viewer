@@ -8,6 +8,15 @@
 //! Usage: lod_bench [--runs N] [--samples N] [--only <name>] [--uv <weight>]
 //!        [--border <weight>] [--normal <weight>] [--detail <width>]
 //!        [<folder of .mesh files>]
+//!        lod_bench --model <file.glb|.gltf|.dae> [--errors e1,e2,...]
+//!        [--relief <widths>] [--only <model name>]
+//!
+//! With `--model`: each model of the file as the viewer gets it once
+//! uploaded (16-bit positions), against versions of its high level within
+//! each error (fractions of its largest dimension; the normals averaged
+//! over `--relief` times the error, as `repair` does): triangles kept,
+//! time, distance between the surfaces, slide of the texture
+//! (`deviation::measure`) and turn of the shading normals.
 //!
 //! Prints, per mesh and per level (1/4, 1/16 and 1/64 of the triangles):
 //! the triangles reached, the time of the whole chain, and the distance
@@ -206,6 +215,8 @@ fn riveted() -> MeshFace {
 
 struct Soup {
     positions: Vec<V3>,
+    /// One a position, or none when a face has none.
+    normals: Vec<V3>,
     triangles: Vec<[u32; 3]>,
 }
 
@@ -213,12 +224,22 @@ fn soup(faces: &[MeshFace]) -> Soup {
     let scale = faces.iter().find_map(|f| f.normalized_scale).unwrap_or([1.0; 3]);
     let mut s = Soup {
         positions: Vec::new(),
+        normals: Vec::new(),
         triangles: Vec::new(),
     };
+    let with_normals = faces.iter().all(|f| f.normals.len() == f.positions.len());
     for f in faces {
         let base = s.positions.len() as u32;
         s.positions
             .extend(f.positions.iter().map(|p| [p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]]));
+        if with_normals {
+            // (a normal goes through the inverse of the scale)
+            s.normals.extend(
+                f.normals
+                    .iter()
+                    .map(|n| normalize([n[0] / scale[0], n[1] / scale[1], n[2] / scale[2]])),
+            );
+        }
         s.triangles.extend(
             f.indices
                 .as_chunks::<3>()
@@ -316,8 +337,14 @@ impl<'a> Finder<'a> {
     }
 
     fn distance(&self, p: V3) -> f32 {
+        self.nearest(p).0
+    }
+
+    /// The distance to the surface, the triangle nearest and the point on it.
+    fn nearest(&self, p: V3) -> (f32, u32, V3) {
         let home: [i64; 3] = std::array::from_fn(|k| ((p[k] - self.lo[k]) / self.cell).floor() as i64);
         let mut best = f32::INFINITY;
+        let mut found = (0u32, p);
         let reach = *self.dims.iter().max().unwrap_or(&1) as i64 + 1;
         for ring in 0..=reach + home.iter().map(|h| h.unsigned_abs() as i64).max().unwrap_or(0) {
             // every cell nearer than this ring has been searched
@@ -337,19 +364,67 @@ impl<'a> Finder<'a> {
                         let index = (c[2] as usize * self.dims[1] + c[1] as usize) * self.dims[0] + c[0] as usize;
                         for &t in &self.cells[index] {
                             let [a, b, c] = self.soup.triangles[t as usize].map(|i| self.soup.positions[i as usize]);
-                            let d = sub(p, closest_on_triangle(p, a, b, c));
-                            best = best.min(dot(d, d));
+                            let q = closest_on_triangle(p, a, b, c);
+                            let d = sub(p, q);
+                            if dot(d, d) < best {
+                                best = dot(d, d);
+                                found = (t, q);
+                            }
                         }
                     }
                 }
             }
         }
-        best.sqrt()
+        (best.sqrt(), found.0, found.1)
     }
+}
+
+/// The normal of `soup` at point `q` of triangle `t`, interpolated from its
+/// corners as the shading does (the face normal without normals).
+fn normal_at(soup: &Soup, t: u32, q: V3) -> V3 {
+    let tri = soup.triangles[t as usize];
+    let [a, b, c] = tri.map(|i| soup.positions[i as usize]);
+    if soup.normals.len() != soup.positions.len() {
+        return normalize(cross(sub(b, a), sub(c, a)));
+    }
+    let n = cross(sub(b, a), sub(c, a));
+    let area = dot(n, n).max(1e-30);
+    let wa = dot(cross(sub(b, q), sub(c, q)), n) / area;
+    let wb = dot(cross(sub(c, q), sub(a, q)), n) / area;
+    let wc = 1.0 - wa - wb;
+    let [na, nb, nc] = tri.map(|i| soup.normals[i as usize]);
+    normalize(add(add(mul(na, wa), mul(nb, wb)), mul(nc, wc)))
+}
+
+/// How far the shading normals of `level` turn from those of `source`, in
+/// degrees, at points spread over the source matched to the nearest point
+/// of the level: the mean, the 99th percentile and the largest.
+fn normal_turn(source: &Soup, level: &Soup, count: usize) -> (f32, f32, f32) {
+    if source.triangles.is_empty() || level.triangles.is_empty() {
+        return (f32::NAN, f32::NAN, f32::NAN);
+    }
+    let finder = Finder::new(level);
+    let mut angles: Vec<f32> = samples_on(source, count)
+        .into_iter()
+        .map(|(t, p)| {
+            let own = normal_at(source, t, p);
+            let (_, lt, q) = finder.nearest(p);
+            dot(own, normal_at(level, lt, q)).clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .collect();
+    angles.sort_by(f32::total_cmp);
+    let mean = angles.iter().sum::<f32>() / angles.len().max(1) as f32;
+    let p99 = angles[(angles.len() * 99 / 100).min(angles.len() - 1)];
+    (mean, p99, *angles.last().unwrap_or(&0.0))
 }
 
 /// Points spread over the surface, in proportion to the triangles' areas.
 fn samples(soup: &Soup, count: usize) -> Vec<V3> {
+    samples_on(soup, count).into_iter().map(|(_, p)| p).collect()
+}
+
+/// The same points, each with its triangle.
+fn samples_on(soup: &Soup, count: usize) -> Vec<(u32, V3)> {
     let mut total = 0.0f64;
     let cumulative: Vec<f64> = soup
         .triangles
@@ -371,7 +446,7 @@ fn samples(soup: &Soup, count: usize) -> Vec<V3> {
             if u + v > 1.0 {
                 (u, v) = (1.0 - u, 1.0 - v);
             }
-            add(a, add(mul(sub(b, a), u), mul(sub(c, a), v)))
+            (t as u32, add(a, add(mul(sub(b, a), u), mul(sub(c, a), v))))
         })
         .collect()
 }
@@ -477,6 +552,7 @@ fn bench(name: &str, faces: &[MeshFace], runs: usize, sample_count: usize, optio
         let (rms, worst) = deviation(&source, &ours, sample_count);
         let other = Soup {
             positions: source.positions.clone(),
+            normals: Vec::new(),
             triangles: theirs[i].as_chunks::<3>().0.iter().map(|t| [t[0], t[1], t[2]]).collect(),
         };
         let (their_rms, their_worst) = deviation(&source, &other, sample_count);
@@ -501,6 +577,12 @@ fn main() {
     let mut folder = None;
     let mut only: Option<String> = None;
     let mut options = LodOptions::default();
+    let mut models = Vec::new();
+    // the quantum of a position on 16 bits, then about the error of the
+    // close views and of the lighter high level (`lod_error_budgets`)
+    let mut errors = vec![0.000015f32, 0.00005, 0.0001, 0.0002, 0.0004, 0.0008];
+    let mut relief = 10.0f32;
+    let mut by_error = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -532,9 +614,34 @@ fn main() {
                 i += 1;
                 only = args.get(i).cloned();
             }
+            "--model" => {
+                i += 1;
+                models.extend(args.get(i).map(std::path::PathBuf::from));
+            }
+            "--errors" => {
+                i += 1;
+                if let Some(list) = args.get(i) {
+                    errors = list.split(',').filter_map(|e| e.trim().parse().ok()).collect();
+                    by_error = true;
+                }
+            }
+            "--relief" => {
+                i += 1;
+                relief = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(relief);
+            }
             other => folder = Some(std::path::PathBuf::from(other)),
         }
         i += 1;
+    }
+    if !models.is_empty() {
+        for path in &models {
+            for (name, faces) in load_model(path) {
+                if only.as_deref().is_none_or(|o| name.contains(o)) {
+                    bench_model(&name, &faces, &errors, runs, sample_count, &options, relief);
+                }
+            }
+        }
+        return;
     }
     if let Some(folder) = folder {
         bench_folder(&folder, runs, sample_count, &options);
@@ -552,9 +659,138 @@ fn main() {
         ("riveted body", vec![riveted()]),
     ];
     for (name, faces) in &meshes {
-        if wanted(name) {
+        if wanted(name) && by_error {
+            bench_model(name, faces, &errors, runs, sample_count, &options, relief);
+        } else if wanted(name) {
             bench(name, faces, runs, sample_count, &options);
         }
+    }
+}
+
+/// The models of a glTF or COLLADA file as the viewer gets them once
+/// uploaded: positions on 16 bits over the model's box, normals over -1 to
+/// 1, texture coordinates over each face's range, at most 65,536 vertices
+/// a face (`import_mesh::encode`). Each model in its own frame.
+fn load_model(path: &std::path::Path) -> Vec<(String, Vec<MeshFace>)> {
+    use aurora_assets::import_mesh::{Face, collada, gltf, split_face};
+    let Ok(bytes) = std::fs::read(path) else {
+        eprintln!("cannot read {}", path.display());
+        return Vec::new();
+    };
+    let skeleton = aurora_assets::Skeleton::default();
+    let dae = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dae"));
+    let scene = if dae {
+        collada::parse(&bytes, &skeleton)
+    } else {
+        let folder = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        aurora_assets::import_gltf::Document::parse_mesh(&bytes, |name| {
+            std::fs::read(folder.join(name)).map_err(|e| aurora_assets::AssetError::invalid(e.to_string()))
+        })
+        .and_then(|doc| gltf::parse(&doc, &skeleton))
+    };
+    let scene = match scene {
+        Ok(scene) => scene,
+        Err(e) => {
+            eprintln!("cannot parse {}: {e}", path.display());
+            return Vec::new();
+        }
+    };
+    let quantize = |v: f32, lo: f32, hi: f32| {
+        if hi > lo {
+            let q = ((v - lo) / (hi - lo) * 65535.0).round().clamp(0.0, 65535.0);
+            lo + q / 65535.0 * (hi - lo)
+        } else {
+            lo
+        }
+    };
+    scene
+        .models
+        .iter()
+        .filter_map(|model| {
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for v in model.faces.iter().flat_map(|f| &f.vertices) {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v.position[k]);
+                    hi[k] = hi[k].max(v.position[k]);
+                }
+            }
+            let rigged = model.skin.is_some();
+            let mut faces = Vec::new();
+            for face in &model.faces {
+                let parts: Vec<Face> = if face.vertices.len() > 65536 {
+                    split_face(face.vertices.clone(), face.indices.clone(), face.material).ok()?
+                } else {
+                    vec![face.clone()]
+                };
+                for part in parts {
+                    let (mut uv_lo, mut uv_hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+                    for v in &part.vertices {
+                        for k in 0..2 {
+                            uv_lo[k] = uv_lo[k].min(v.uv[k]);
+                            uv_hi[k] = uv_hi[k].max(v.uv[k]);
+                        }
+                    }
+                    let mut out = MeshFace::default();
+                    for v in &part.vertices {
+                        out.positions.push(std::array::from_fn(|k| quantize(v.position[k], lo[k], hi[k])));
+                        out.normals
+                            .push(normalize(std::array::from_fn(|k| quantize(v.normal[k], -1.0, 1.0))));
+                        out.uvs.push(std::array::from_fn(|k| quantize(v.uv[k], uv_lo[k], uv_hi[k])));
+                        if rigged {
+                            out.joints.push(v.joints.map(|j| j.min(254) as u8));
+                            let sum: f32 = v.weights.iter().sum();
+                            out.weights.push(v.weights.map(|w| if sum > 0.0 { w / sum } else { 0.0 }));
+                        }
+                    }
+                    out.indices = part.indices.iter().map(|&i| i as u16).collect();
+                    faces.push(out);
+                }
+            }
+            let triangles: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
+            (triangles > 0).then(|| (format!("{} ({})", model.name, if rigged { "rigged" } else { "static" }), faces))
+        })
+        .collect()
+}
+
+/// The high level of a model against versions within each error: what the
+/// viewer would draw instead of it, and how far that is from it.
+fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, sample_count: usize, options: &LodOptions, relief: f32) {
+    use aurora_assets::mesh_lod::deviation::measure;
+    let source = soup(faces);
+    let triangles = source.triangles.len();
+    let size = extent(&source);
+    println!(
+        "\n{name}: {triangles} triangles, {} vertices, {} faces, {:.3} m",
+        source.positions.len(),
+        faces.len(),
+        size
+    );
+    for &error in errors {
+        let options = LodOptions {
+            normal_detail: error * relief,
+            ..*options
+        };
+        let target = [LodTarget {
+            max_triangles: 0,
+            max_error: error,
+        }];
+        let (ms, mut levels) = best_of(runs, || simplify(faces, &target, &options));
+        let Some(level) = levels.pop() else { continue };
+        let ours = soup(&level.faces);
+        let (rms, worst) = deviation(&source, &ours, sample_count);
+        let (mean, p99, max) = normal_turn(&source, &ours, sample_count);
+        let measured = measure(&level.faces, faces);
+        println!(
+            "  error {error:.6}: {:7} tris ({:5.1} %)  {ms:8.2} ms  rms {:.6} max {:.6}  shape {:.6} uv {}  normals mean {mean:.2}° p99 {p99:.2}° max {max:.1}°",
+            level.triangles,
+            level.triangles as f64 * 100.0 / triangles.max(1) as f64,
+            rms / size,
+            worst / size,
+            measured.map_or(f32::NAN, |m| m.shape),
+            measured
+                .and_then(|m| m.texture)
+                .map_or_else(|| "-".to_owned(), |t| format!("{t:.6}")),
+        );
     }
 }
 

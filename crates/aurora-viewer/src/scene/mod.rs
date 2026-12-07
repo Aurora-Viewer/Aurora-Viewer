@@ -185,11 +185,14 @@ pub enum GeomKey {
     Mesh {
         id: Uuid,
         lod: u8,
-        /// The other variant of a level that the repair of poor levels of
-        /// detail draws differently (`MeshStreamer::alt_wanted`): as
-        /// uploaded when the level was first built generated, generated
-        /// when it was first built as uploaded.
-        alt: bool,
+        /// Which geometry of the level (`MeshStreamer::variant_wanted`): 0
+        /// the one built first; 1 the other variant of a level that the
+        /// repair of poor levels of detail draws differently (as uploaded
+        /// when the level was first built generated, generated when it was
+        /// first built as uploaded), for the high level its lighter version
+        /// drawn the largest; 2 up to `HIGH_BANDS` the coarser lighter
+        /// versions of the high level, drawn smaller (`high_band`).
+        alt: u8,
     },
     /// A Linden tree of a species (`aurora_prim::tree`), shared by every
     /// tree of it at this detail level (0 the coarsest, like the others).
@@ -584,6 +587,17 @@ impl ObjGpu {
     /// one bound: what the margin of lod_fade.rs keeps.
     pub fn level(&self) -> Option<u8> {
         self.wanted_geom.or(self.geom).and_then(GeomKey::level)
+    }
+
+    /// The variant of its high level it asked for last, else of the one
+    /// bound (`GeomKey::Mesh::alt`: 0 as uploaded, then its lighter
+    /// versions): what the margin of lod_fade.rs keeps of them. None at
+    /// another level.
+    pub fn high_variant(&self) -> Option<u8> {
+        match self.wanted_geom.or(self.geom) {
+            Some(GeomKey::Mesh { lod: 3, alt, .. }) => Some(alt),
+            _ => None,
+        }
     }
 
     /// Its wanted geometry is bound, or the sphere placeholder stands in
@@ -1346,8 +1360,8 @@ pub struct Scene {
     /// an error sized for a screen of `screen_height` pixels. Changed with
     /// `set_lod_options`, which has what is drawn follow.
     pub lod_repair: bool,
-    /// A dense high level is drawn from a lighter generated version while
-    /// the object is small enough on screen (`high_far`; the "Lighten dense
+    /// A dense high level is drawn from lighter generated versions while
+    /// the object is small enough on screen (`high_band`; the "Lighten dense
     /// meshes seen from a distance" setting). Changed with
     /// `set_lod_options`.
     pub lod_lighten: bool,
@@ -1548,8 +1562,64 @@ pub const HIGH_LIGHT_BAND: f32 = 4.0;
 /// the lighter version of a dense high level: within `HIGH_LIGHT_BAND` of
 /// the distance the medium level starts at. Closer, the level is drawn as
 /// uploaded. Aurora's own: the Legacy Viewer has one high level.
+#[cfg(test)]
 pub fn high_far(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> bool {
-    lod_tan(radius, distance, lod_factor, fov_y).is_some_and(|tan| tan > 0.24 && tan <= 0.24 * HIGH_LIGHT_BAND)
+    object_band(radius, distance, lod_factor, fov_y) > 0
+}
+
+/// The lighter versions a dense high level may have, each drawn over a
+/// range of sizes on screen and made within the error of the largest
+/// size of its range (`lod_error_budgets`, `worn_error_budgets`): the
+/// smaller an object is drawn, the lighter its version. A single version
+/// sized for the largest of them all kept, 20 m away, the triangles of a
+/// worn mesh seen at 2.5 m (`lod_bench --model`: 88 % of a dense animal at
+/// 5 m, 59 % at 10 m, where one version kept 99 %). Aurora's own.
+pub const HIGH_BANDS: u8 = 3;
+
+/// How many of the lighter versions of a dense high level are drawn: all
+/// of them, or the first ones only (`AURORA_LOD_HIGH_BANDS`, 1 to
+/// `HIGH_BANDS`; 1 is the single version of before, for an A/B
+/// measurement). Read once.
+pub fn high_bands_drawn() -> u8 {
+    static DRAWN: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *DRAWN.get_or_init(|| {
+        std::env::var("AURORA_LOD_HIGH_BANDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .map_or(HIGH_BANDS, |n| n.clamp(1, HIGH_BANDS))
+    })
+}
+
+/// The lighter version of the high level an object of `radius` at
+/// `distance` draws: 0 none (as uploaded), 1 from the largest size
+/// `HIGH_LIGHT_BAND` allows down to half of it, 2 below that, until the medium
+/// level takes over.
+fn object_band(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
+    let largest = 0.24 * HIGH_LIGHT_BAND;
+    match lod_tan(radius, distance, lod_factor, fov_y) {
+        Some(tan) if tan > 0.24 && tan <= largest * 0.5 => 2,
+        Some(tan) if tan > 0.24 && tan <= largest => 1,
+        _ => 0,
+    }
+}
+
+/// The distance an avatar is seen at, at a field of view of 60°.
+fn worn_seen(distance: f32, fov_y: f32) -> f32 {
+    distance * (fov_y * 0.5).tan() / 30f32.to_radians().tan()
+}
+
+/// The lighter version of the high level a rigged mesh worn by an avatar
+/// draws at `distance` (`worn_far`): 1 from `near`, 2 from twice
+/// `WORN_NEAR`, 3 from four times; 0 closer than `near`.
+fn worn_band(distance: f32, fov_y: f32, near: Option<f32>) -> u8 {
+    if !worn_far(distance, fov_y, near) {
+        return 0;
+    }
+    let seen = worn_seen(distance, fov_y);
+    (2..=HIGH_BANDS)
+        .rev()
+        .find(|&band| seen >= WORN_NEAR * f32::from(1u8 << (band - 1)))
+        .unwrap_or(1)
 }
 
 /// The tangent `lod_for` compares to its bounds; None without a size or a
@@ -1576,24 +1646,33 @@ fn lod_tan(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> Option<f3
 /// `lod_bench`), about a pixel here.
 const LOD_REPAIR_PIXELS: f32 = 0.4;
 
+/// The generated geometries of a mesh with an error of their own: lowest,
+/// low, medium, then the `HIGH_BANDS` lighter versions of the high level
+/// (`MeshStreamer::budgets`).
+pub const BUDGETS: usize = 3 + HIGH_BANDS as usize;
+
 /// Pixels across of an object where `lod_for` starts to draw each of its
-/// levels (lowest, low, medium, and the largest size `high_far` allows),
-/// and the pixels a metre takes at a metre. At a field of view of 60°: a
-/// zoom moves the distance of a level and the size on screen together.
-fn lod_start_pixels(lod_factor: f32, screen_height: f32) -> ([f32; 4], f32) {
+/// levels (lowest, low, medium, then the largest size each lighter version
+/// of the high level is drawn at: `object_band`, the last one as the one
+/// before, which objects do not use), and the pixels a metre takes at a
+/// metre. At a field of view of 60°: a zoom moves the distance of a level
+/// and the size on screen together.
+fn lod_start_pixels(lod_factor: f32, screen_height: f32) -> ([f32; BUDGETS], f32) {
     // `lod_for` backwards: the radius over the distance at each of its bounds
     let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
     let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
-    let pixels = [0.03f32, 0.06, 0.24, 0.24 * HIGH_LIGHT_BAND].map(|tan| (2.0 * tan / lod_factor.max(0.01) * near * focal).max(1.0));
+    let largest = 0.24 * HIGH_LIGHT_BAND;
+    let pixels =
+        [0.03f32, 0.06, 0.24, largest, largest * 0.5, largest * 0.5].map(|tan| (2.0 * tan / lod_factor.max(0.01) * near * focal).max(1.0));
     (pixels, focal)
 }
 
 /// The error the generated levels of a mesh may carry (lowest, low,
-/// medium, and the lighter version of a dense high level:
+/// medium, and the lighter versions of a dense high level:
 /// `MeshStreamer::budgets`), as a fraction of the mesh's size: what
 /// `LOD_REPAIR_PIXELS` is of the mesh on screen at the distance `lod_for`
-/// starts to draw the level from (`high_far` for the last one).
-pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
+/// starts to draw the level from (`object_band` for the lighter versions).
+pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; BUDGETS] {
     lod_start_pixels(lod_factor, screen_height)
         .0
         .map(|diameter| (LOD_REPAIR_PIXELS / diameter).clamp(0.0005, 0.05))
@@ -1603,7 +1682,7 @@ pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
 /// its high level from this far from the avatar, in metres at a field of
 /// view of 60° (`worn_far`), unless the settings give another distance
 /// (`Scene::worn_near`). Closer, it is drawn as uploaded: nothing changes
-/// in a close-up. Aurora's own, as `high_far`: the level of what an avatar
+/// in a close-up. Aurora's own, as `high_band`: the level of what an avatar
 /// wears comes from the size of the avatar, so that a worn mesh stays at
 /// its high level up to some 20 m, with all its triangles.
 pub const WORN_NEAR: f32 = 2.5;
@@ -1618,16 +1697,17 @@ const WORN_REACH: f32 = 1.0;
 /// of what it wears: `near` or more, as a zoom shows it. Without a `near`
 /// (the close-up is not kept as uploaded) any distance is.
 pub fn worn_far(distance: f32, fov_y: f32, near: Option<f32>) -> bool {
-    near.is_none_or(|near| distance * (fov_y * 0.5).tan() / 30f32.to_radians().tan() >= near)
+    near.is_none_or(|near| worn_seen(distance, fov_y) >= near)
 }
 
-/// `high_far`, or `worn_far` for a rigged mesh worn by an avatar (`worn`),
-/// from the distance `worn_near`.
-pub fn high_light(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn: bool, worn_near: Option<f32>) -> bool {
+/// The lighter version of its high level an object draws (0: as
+/// uploaded): `object_band`, or `worn_band` for a rigged mesh worn by an
+/// avatar (`worn`), from the distance `worn_near`.
+pub fn high_band(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn: bool, worn_near: Option<f32>) -> u8 {
     if worn {
-        worn_far(distance, fov_y, worn_near)
+        worn_band(distance, fov_y, worn_near)
     } else {
-        high_far(radius, distance, lod_factor, fov_y)
+        object_band(radius, distance, lod_factor, fov_y)
     }
 }
 
@@ -1635,21 +1715,20 @@ pub fn high_light(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn:
 /// (as `lod_error_budgets`: `MeshStreamer::worn_budgets`), in metres. The
 /// level of a worn mesh comes from the size of its avatar
 /// (`sync_plan::AVATAR_LOD_RADIUS`), whatever its own: `LOD_REPAIR_PIXELS`
-/// is this much of the avatar where each level starts, and at `WORN_NEAR`
-/// less `WORN_REACH` for the lighter version of the high level, whatever
-/// the distance the settings draw it from (`Scene::worn_near`): a version
-/// is made once. A fraction of the mesh's own size leaves a small dense
-/// piece (a jewel, a shoe, a lock of hair) nearly whole.
-pub fn worn_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
+/// is this much of the avatar where each level starts, and for the lighter
+/// versions of the high level at the distance each starts at
+/// (`worn_band`: `WORN_NEAR`, twice, four times) less `WORN_REACH`,
+/// whatever the distance the settings draw the first one from
+/// (`Scene::worn_near`): a version is made once. A fraction of the mesh's
+/// own size leaves a small dense piece (a jewel, a shoe, a lock of hair)
+/// nearly whole.
+pub fn worn_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; BUDGETS] {
     let (pixels, focal) = lod_start_pixels(lod_factor, screen_height);
     let avatar = 2.0 * sync_plan::AVATAR_LOD_RADIUS;
-    let near = LOD_REPAIR_PIXELS * (WORN_NEAR - WORN_REACH) / focal;
-    [
-        LOD_REPAIR_PIXELS / pixels[0] * avatar,
-        LOD_REPAIR_PIXELS / pixels[1] * avatar,
-        LOD_REPAIR_PIXELS / pixels[2] * avatar,
-        near,
-    ]
+    std::array::from_fn::<f32, BUDGETS, _>(|i| match i {
+        0..3 => LOD_REPAIR_PIXELS / pixels[i] * avatar,
+        _ => LOD_REPAIR_PIXELS * (WORN_NEAR * f32::from(1u8 << (i - 3)) - WORN_REACH) / focal,
+    })
     .map(|metres| metres.clamp(0.0001, 0.1))
 }
 
@@ -2407,11 +2486,11 @@ impl Scene {
             // the skin bindings go with the last detail level of the mesh:
             // an object drawn with them holds one of its geometries
             if let GeomKey::Mesh { id, .. } = key
-                && !(0..8).any(|i| {
+                && !(0..4 * (HIGH_BANDS + 1)).any(|i| {
                     self.geoms.contains_key(&GeomKey::Mesh {
                         id,
                         lod: i & 3,
-                        alt: i > 3,
+                        alt: i >> 2,
                     })
                 })
             {
@@ -3313,7 +3392,7 @@ impl Scene {
             return o.visual_volume().sculpt.map(|s| GeomKey::Mesh {
                 id: s.texture,
                 lod,
-                alt: false,
+                alt: 0,
             });
         }
         if o.is_flexible() {
@@ -4556,7 +4635,8 @@ impl Scene {
             o,
             self.lod_lighten,
             lod,
-            high_light(lod_radius, lod_dist, self.lod_factor, self.fov_y, worn, self.worn_near),
+            self.sync_ctx(world, &renderer.records, view.eye, now)
+                .band_for(idx, lod_radius, lod_dist, worn),
         );
         let key = Self::object_geom_key(o, lod);
         if worn && let Some(GeomKey::Mesh { id, .. }) = key {
@@ -8052,6 +8132,25 @@ mod tests {
         assert_eq!(lod_for(1.0, 9.0, 2.0, fov), 3);
         assert!(!high_far(0.0, 5.0, 2.0, fov) && !high_far(f32::NAN, 5.0, 2.0, fov));
         assert!((budgets[3] * HIGH_LIGHT_BAND - budgets[2]).abs() < budgets[2] * 0.01);
+        // the lighter versions: from the largest size down to half of it,
+        // then down to the medium level, with twice the error
+        let band = |d: f32| high_band(1.0, d, 2.0, fov, false, None);
+        let bands: Vec<u8> = [40.0, 12.0, 9.0, 6.0, 4.0, 1.0, 0.0].map(band).to_vec();
+        assert_eq!(bands, [0, 0, 2, 2, 1, 0, 0]);
+        assert!((budgets[4] - budgets[3] * 2.0).abs() < budgets[3] * 0.01);
+        assert!(budgets[4] < budgets[2] && budgets[5] == budgets[4]);
+        // where a version starts to be drawn (the nearest), its error is at
+        // most the pixel budget on screen (less for the first one: `lod_for`
+        // pulls the near distances in)
+        let focal = 1080.0 / (2.0 * 30f32.to_radians().tan());
+        for b in 1..=2u8 {
+            let start = (1..4000).map(|i| i as f32 * 0.01).find(|d| band(*d) == b).expect("a distance");
+            let pixels = budgets[2 + usize::from(b)] * 2.0 / start * focal;
+            assert!(
+                pixels <= LOD_REPAIR_PIXELS * 1.02 && pixels > LOD_REPAIR_PIXELS * 0.6,
+                "{b}: {pixels} px at {start} m"
+            );
+        }
         // the medium level of an object 2 m across comes in where `lod_for` leaves the high one
         let first = (1..4000)
             .map(|i| i as f32 * 0.01)
@@ -8105,16 +8204,28 @@ mod tests {
         // drawn from `WORN_NEAR` on, where `high_far` waits for the avatar
         // to be four times smaller; as uploaded in a close-up
         let near = Some(WORN_NEAR);
-        let far = |near| [1.0, 2.4, 2.6, 5.0, 20.0].map(|d| high_light(radius, d, 2.0, fov, true, near));
-        assert_eq!(far(near), [false, false, true, true, true]);
+        let far = |near| [1.0, 2.4, 2.6, 5.0, 9.0, 10.0, 20.0].map(|d| high_band(radius, d, 2.0, fov, true, near));
+        assert_eq!(far(near), [0, 0, 1, 2, 2, 3, 3]);
         assert!(!high_far(radius, 5.0, 2.0, fov) && high_far(radius, 6.0, 2.0, fov));
-        assert_eq!(high_light(1.0, 9.0, 2.0, fov, false, near), high_far(1.0, 9.0, 2.0, fov));
-        // the settings move that distance, or give the close-up up
-        assert_eq!(far(Some(4.0)), [false, false, false, true, true]);
-        assert_eq!(far(Some(*WORN_NEAR_BOUNDS.start())), [true; 5]);
-        assert_eq!(far(None), [true; 5]);
+        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, near), 2);
+        // the coarser versions: sized for the distances they start at
+        for band in 2..=HIGH_BANDS {
+            let start = WORN_NEAR * f32::from(1u8 << (band - 1));
+            let pixels = metres[2 + usize::from(band)] / (start - WORN_REACH) * focal;
+            assert!((pixels - LOD_REPAIR_PIXELS).abs() < 1e-3, "{band}: {pixels} px");
+            assert!(metres[2 + usize::from(band)] > metres[1 + usize::from(band)]);
+        }
+        // the last one comes before the medium level
+        assert!(WORN_NEAR * f32::from(1u8 << (HIGH_BANDS - 1)) < first);
+        // the settings move that distance, or give the close-up up; the
+        // coarser versions keep theirs
+        assert_eq!(far(Some(4.0)), [0, 0, 0, 2, 2, 3, 3]);
+        assert_eq!(far(Some(*WORN_NEAR_BOUNDS.start())), [1, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(far(None), [1, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(far(Some(15.0)), [0, 0, 0, 0, 0, 0, 3]);
         assert!(WORN_NEAR_BOUNDS.contains(&WORN_NEAR));
-        assert_eq!(high_light(1.0, 9.0, 2.0, fov, false, None), high_far(1.0, 9.0, 2.0, fov));
+        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, None), 2);
+        assert_eq!(high_band(1.0, f32::NAN, 2.0, fov, false, None), 0);
         // a zoom brings the avatar closer
         assert!(!worn_far(5.0, 20f32.to_radians(), near) && worn_far(5.0, 40f32.to_radians(), near));
         assert!(!worn_far(f32::NAN, fov, near) && !worn_far(5.0, f32::NAN, near) && !worn_far(0.0, fov, near));
@@ -8140,7 +8251,7 @@ mod tests {
             GeomKey::Mesh {
                 id: Uuid::from_u128(0x2894),
                 lod: 0,
-                alt: false,
+                alt: 0,
             },
             GeomState::Ready(geom.clone()),
         );
@@ -8614,11 +8725,7 @@ mod tests {
         });
         assert_eq!(
             Scene::object_geom_key(&Object::from_update(1, update), 3),
-            Some(GeomKey::Mesh {
-                id: map,
-                lod: 3,
-                alt: false
-            })
+            Some(GeomKey::Mesh { id: map, lod: 3, alt: 0 })
         );
     }
 

@@ -6083,7 +6083,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
-| `AURORA_DEMO_LOD_REPAIR=1` or `switch` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again |
+| `AURORA_DEMO_LOD_REPAIR=1`, `switch` or `field` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 3 to 14 m, through the lighter versions of its high level |
+| `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
@@ -6427,7 +6428,23 @@ both open states and the selection count. Capture at frame 620.
   rebuilt, rebuilt for their shape, rebuilt for their texture, lightened
   and kept, the triangles
   uploaded and drawn, the time of the jobs, then the same for the lighter
-  high levels).
+  high levels, and the objects drawn at the high level as uploaded and
+  from each of its lighter versions).
+  `field` shows the lighter versions of a dense high level instead: one
+  mesh 1.5 m across, six in each of twelve rows from 3 to 14 m along the
+  start view, just under the eye, each row a little higher than the one
+  before. The near rows draw the high level as uploaded, the next ones its
+  first lighter version, from about 1.4 times farther its second one, the
+  last rows the medium level: the rows must all look the same as they
+  would uploaded, with the
+  counts of the log moving to the lighter versions
+  (`[uploaded, first, second, third]`; the third is for what avatars
+  wear). The mesh is the heavy knot, or the glTF or COLLADA file
+  `AURORA_DEMO_LOD_FILE` names (a file of the tester's, never one of the
+  repository nor of a capture), its models together as the file places
+  them and without their skin. With `AURORA_LOD_HIGH_BANDS=1` the rows
+  draw the single lighter version of before: the two runs measure what
+  the versions give (`AURORA_PROFILE=1`; no other viewer running).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -14993,6 +15010,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
+| `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, 1 to 3 (3 by default): 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination, a global switch that changes the level of detail factor too, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |

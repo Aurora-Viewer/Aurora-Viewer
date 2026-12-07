@@ -975,7 +975,7 @@ pub struct Settings {
     pub lod_repair: bool,
     /// A mesh with a dense high level is drawn from a lighter version that
     /// Aurora generates from it while the object does not fill the screen
-    /// (`scene::high_far`), and as uploaded up close. The Legacy Viewer has
+    /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
     /// one high level; on by default (the human's request, 2026-11-17).
     pub lod_lighten: bool,
     /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
