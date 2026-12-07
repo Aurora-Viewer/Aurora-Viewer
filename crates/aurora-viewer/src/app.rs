@@ -2032,6 +2032,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
+    // a view from under the ground (the soles of an avatar, the underside
+    // of what stands on the land) needs the camera's limits lifted
+    if let Ok(v) = std::env::var("AURORA_CAMERA_LIMITS") {
+        settings.camera.disable_constraints = v == "0";
+    }
     if let Ok(v) = std::env::var("AURORA_NORMAL_PRECISION") {
         match v.as_str() {
             "auto" => settings.normal_precision = crate::settings::NORMAL_PRECISION_AUTO,

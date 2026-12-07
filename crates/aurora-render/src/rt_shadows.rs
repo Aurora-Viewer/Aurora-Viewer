@@ -2805,8 +2805,9 @@ fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
             "height" => (true, false),
             "new" => (false, true),
             "both" => (true, true),
-            // (the ray's start alone: `ab_lift`)
-            "lift" => (false, false),
+            // (the ray's start alone: `ab_lift`; #5720's glow parts alone:
+            // `ab_glow`)
+            "lift" | "glow" | "still" | "facing" | "twin" => (false, false),
             _ => return None,
         };
         let seconds = parts
@@ -2828,6 +2829,22 @@ fn ab_is_off() -> Option<bool> {
 // (the ray's start as it is today), None for another mode or none.
 fn ab_lift() -> Option<bool> {
     if ab_named("lift") { ab_is_off() } else { None }
+}
+
+// SCRATCH-AB: the parts of #5720 (rt_gi.wgsl `AB_*`) the alternation
+// leaves out in its second half, 0 in its first or with another mode.
+fn ab_glow() -> u32 {
+    if ab_is_off() != Some(true) {
+        return 0;
+    }
+    let asked = std::env::var("AURORA_RT_AB").unwrap_or_default();
+    match asked.split(',').next().map(str::trim) {
+        Some("glow") => 7,
+        Some("still") => 1,
+        Some("facing") => 2,
+        Some("twin") => 4,
+        _ => 0,
+    }
 }
 
 // SCRATCH-AB: whether the alternation asked for is `name`.
@@ -7270,9 +7287,10 @@ impl RtShadows {
                 g.prev_jitter,
             )
             .to_cols_array_2d(),
-            // SCRATCH-AB: w 1 for the history's old place
+            // SCRATCH-AB: z the #5720 parts left out (`ab_glow`), w 1 for
+            // the history's old place
             jitter_back: jitter_pixels(g.prev_jitter - light.jitter, (w, h))
-                .extend(0.0)
+                .extend(ab_glow() as f32)
                 .extend(if ab_off().0 { 1.0 } else { 0.0 })
                 .to_array(),
             fibers,
@@ -8376,6 +8394,36 @@ mod tests {
         assert_eq!(vec4("RECORD_ANIM") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim));
         assert_eq!(vec4("RECORD_ANIM_XF") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim_xf));
         assert_eq!(vec4("RECORD_FLAGS") * 16, std::mem::offset_of!(crate::types::DrawRecord, flags));
+    }
+
+    /// The traced light tells a face drawn on both sides as the culling's
+    /// passes and the records' flags do (`sides_of`): rt_common.wgsl
+    /// `two_sided` reads them with its own copies of their constants.
+    #[test]
+    fn rt_two_sided_faces_are_the_cullings() {
+        let rt = include_str!("shaders/rt_common.wgsl");
+        for (name, value) in [
+            ("PASS_BITS", pass::BITS),
+            ("PASS_OPAQUE_2S", pass::OPAQUE_2S),
+            ("PASS_MASK_2S", pass::MASK_2S),
+            ("FLAG_DOUBLE_SIDED", flags::DOUBLE_SIDED),
+        ] {
+            assert!(rt.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+    }
+
+    /// A pick let go with no weight is stored as `-LEFT_WEIGHT` in a 16-bit
+    /// float and read back as none (rt_gi.wgsl `unpack_pick`): the constant
+    /// is a number such a float holds exactly.
+    #[test]
+    fn rt_gi_a_pick_let_go_without_weight_is_read_back_as_none() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        assert!(gi.contains("const LEFT_WEIGHT: f32 = 1.0 / 8192.0;"));
+        assert!(gi.contains("abs(light.a) <= LEFT_WEIGHT"));
+        let left = 1.0f32 / 8192.0;
+        // a power of two among a 16-bit float's normal numbers (2^-14 and up)
+        assert_eq!(left.to_bits() & 0x007f_ffff, 0);
+        assert!(left >= 2.0f32.powi(-14));
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
