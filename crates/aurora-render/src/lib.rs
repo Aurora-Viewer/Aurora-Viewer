@@ -62,6 +62,17 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
+/// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
+pub fn metalfx_support() -> MetalFxSupport {
+    metalfx::support()
+}
+/// MetalFX draws in FSR's place: the setting (`RenderSettings::metalfx`),
+/// unless `AURORA_METALFX` overrides it for this launch (metalfx.rs), and
+/// only on macOS. Preferences asks it too, so that its page names what draws.
+pub fn metalfx_wanted(setting: bool) -> bool {
+    metalfx::wanted(setting)
+}
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
 /// asks), so that Preferences shows its status when the variable turns it on.
@@ -76,6 +87,9 @@ mod dof;
 mod drawn_pick;
 mod equirect;
 mod exposure;
+pub mod far_objects;
+pub mod far_survey;
+pub mod far_terrain;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
@@ -98,6 +112,7 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+mod metalfx;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
@@ -1111,7 +1126,8 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
         let source = format!(
             r#"
 struct FogFrame {{camera_pos:vec4<f32>,params:vec4<f32>,water_params:vec4<f32>,water_fog:vec4<f32>,
-    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>}};
+    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>,
+    water_void:vec4<f32>}};
 var<private> enhanced:bool;
 var<private> fine_wake:f32;
 var<private> reflection:bool;
@@ -1132,6 +1148,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     frame.camera_pos=vec4<f32>(0.0,0.0,-2.0,0.0);
     frame.params=vec4<f32>(0.0);
     frame.cam_up=vec4<f32>(0.0);
+    // (no void water of its own: the agent region's everywhere)
+    frame.water_void=vec4<f32>(-1e30,-1e30,1e30,1e30);
     fine_wake=select(0.0,0.3,id.x==15u);
     reflection=id.x==14u;
     frame.water_params=vec4<f32>(1.0);

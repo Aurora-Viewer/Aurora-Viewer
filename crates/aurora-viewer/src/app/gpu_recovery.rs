@@ -98,6 +98,7 @@ impl App {
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
+        self.options_ui.metalfx = renderer.info.metalfx;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {

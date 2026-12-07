@@ -584,6 +584,8 @@ pub struct OptionsUi {
     /// files; set by the app with the GPUs.
     pub dlss: aurora_render::DlssSupport,
     pub dlss_folder: Option<String>,
+    /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
+    pub metalfx: aurora_render::MetalFxSupport,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
     pub dlss_install: crate::dlss_install::Installer,
@@ -701,6 +703,7 @@ impl OptionsUi {
         // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);
+        self.metalfx = from.metalfx;
     }
 
     pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {
@@ -905,6 +908,8 @@ pub struct OptionsResult {
     pub open_chat_logs: bool,
     /// Open the World filters window (Graphics › Image).
     pub open_world_look: bool,
+    /// Open the far terrain's Saved regions window (Graphics).
+    pub open_far_regions: bool,
     /// Choose another folder for the cache or the transcripts, or go back
     /// to the default one (the app asks for the folder and moves the files).
     pub folder: Option<(Folder, FolderChoice)>,
@@ -1035,6 +1040,23 @@ fn slider_whole(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<
             .custom_parser(aurora_i18n::parse_number)
             .fixed_decimals(0)
             .step_by(1.0)
+            .trailing_fill(true),
+        widgets::TextPolicy::Decimal,
+    ))
+    .changed()
+}
+
+/// Slider moving by `step` (0.25: 0.25, 0.5, 0.75, 1 …), shown with at most
+/// the step's decimals.
+fn slider_step(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = SLIDER_W;
+    let decimals = (0..4).find(|d| (step * 10f64.powi(*d)).fract().abs() < 1e-9).unwrap_or(4) as usize;
+    ui.add(widgets::restricted_number(
+        egui::Slider::new(v, range)
+            .suffix(suffix)
+            .custom_parser(aurora_i18n::parse_number)
+            .max_decimals(decimals)
+            .step_by(step)
             .trailing_fill(true),
         widgets::TextPolicy::Decimal,
     ))

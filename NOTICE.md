@@ -14,23 +14,24 @@ The licence covers the code and the assets; it grants no right to the name
 do with them is in [TRADEMARKS.md](TRADEMARKS.md).
 
 Aurora Viewer is not provided, endorsed or supported by Linden Research, Inc.
-("Linden Lab") or The Phoenix Firestorm Project, Inc. Second Life® is a
-trademark of Linden Research, Inc.
+("Linden Lab"), The Phoenix Firestorm Project, Inc. or the Alchemy Viewer
+Project. Second Life® is a trademark of Linden Research, Inc.
 
-## Code derived from the Second Life viewer and Firestorm
+## Code derived from the Second Life viewer, Firestorm and Alchemy
 
 Many parts of this program are Rust ports of the Second Life viewer
-(Copyright © Linden Research, Inc.) and of the Firestorm viewer
-(Copyright © The Phoenix Firestorm Project, Inc.), both distributed under the
-GNU Lesser General Public License, version 2.1 only. Each ported file opens
-with the copyright notices and licences of the original sources it ports or
-follows. The exceptions, code under another licence, are named with their
-licence in the Licence column of "Authors of the ported code" below, and
-their notices are kept in sections of their own further down (the pose
-stand, the desktop notifications, the stream title display, the chat bar's
-command line and the LSL preprocessor, the contact set windows, the currency
-symbol of OpenSim grids, and the third-party code that some of the sources
-carry).
+(Copyright © Linden Research, Inc.), of the Firestorm viewer
+(Copyright © The Phoenix Firestorm Project, Inc.) and of the Alchemy viewer
+(Copyright © Alchemy Viewer Project and the authors its files name), mostly
+distributed under the GNU Lesser General Public License, version 2.1 only.
+Each ported file opens with the copyright notices and licences of the
+original sources it ports or follows. The exceptions, code under another
+licence, are named with their licence in the Licence column of "Authors of
+the ported code" below, and their notices are kept in sections of their own
+further down (the pose stand, the desktop notifications, the stream title
+display, the chat bar's command line and the LSL preprocessor, the contact
+set windows, the currency symbol of OpenSim grids, and the third-party code
+that some of the sources carry).
 
 These ports are modified versions of that code: the Aurora Viewer
 contributors translated it from C++ to Rust and changed it, from October 2026
@@ -44,6 +45,7 @@ its authors:
 
 - Second Life viewer — <https://github.com/secondlife/viewer>
 - Firestorm — <https://github.com/FirestormViewer/phoenix-firestorm>
+- Alchemy — <https://github.com/AlchemyViewer/Alchemy>
 
 The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
@@ -123,7 +125,7 @@ your work.
 
 ## Authors of the ported code
 
-The Second Life viewer and Firestorm sources hold code written by other
+The Second Life viewer, Firestorm and Alchemy sources hold code written by other
 viewer projects and by individual residents, who keep the copyright on it.
 The ported parts of Aurora Viewer that follow their files are listed below
 (the main files: every ported file names at its top each source it follows),

@@ -919,6 +919,7 @@ mod tests {
             ray_tracing: Default::default(),
             dlss: Default::default(),
             dlss_folder: None,
+            metalfx: Default::default(),
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

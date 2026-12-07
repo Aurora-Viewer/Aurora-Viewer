@@ -65,6 +65,7 @@ mod disk_io;
 mod dof;
 mod editor_sync;
 mod external_url;
+mod far_terrain;
 mod fast_hash;
 mod film_sound;
 mod frame_par;

@@ -134,7 +134,8 @@ struct Frame {
     water_normal: vec4<f32>,    // normal scale xyz, w underwater fog density
     water_air_vp: mat4x4<f32>,
     water_air_inv_vp: mat4x4<f32>,
-    water_air: vec4<f32>,       // x: exterior capture available, y: water rendering type hidden
+    water_air: vec4<f32>,       // x: exterior capture available, y: water rendering type hidden, z: the water's height past water_void
+    water_void: vec4<f32>,      // the connected regions' water (min x, min y, max x, max y), past it water_air.z
     mirror_plane: vec4<f32>,    // n.xyz, d (0 normal = no mirror)
     mirror_box: mat4x4<f32>,    // world -> mirror probe box ([-0.5, 0.5]^3)
     mirror_view_proj: mat4x4<f32>, // the mirror pass's camera (mirror_tex)
@@ -1628,6 +1629,16 @@ fn camera_water_level() -> f32 {
     return level;
 }
 
+// Over the connected regions the water is the agent region's (params.y);
+// past them, with the far terrain, the void water lies at the area's sea
+// level (water_air.z, Aurora's own: the same height without it).
+fn in_water_area(p: vec2<f32>) -> bool {
+    return all(p >= frame.water_void.xy) && all(p <= frame.water_void.zw);
+}
+fn water_level_over(p: vec2<f32>) -> f32 {
+    return select(frame_water_air().z, frame.params.y, in_water_area(p));
+}
+
 // A submerged optical interval. Callers with an actual interface hit pass
 // that segment directly; only opaque source shading needs an air-plane clip.
 fn legacy_water_fog_segment(delta:vec3<f32>,kd:f32,depth:f32)->vec4<f32> {
@@ -1723,7 +1734,7 @@ fn water_scene_light(world_pos:vec3<f32>) -> vec3<f32> {
     if(!camera_underwater() && water_excluded(world_pos)){return vec3<f32>(1.0);}
     // Attenuate environmental lighting, leaving emissive/fullbright sources
     // to lose their wavelengths along the view path only.
-    let depth = max(frame.params.y-world_pos.z,0.0);
+    let depth = max(water_level_over(world_pos.xy)-world_pos.z,0.0);
     return exp(-vec3<f32>(0.06,0.025,0.012)*depth*frame.water_normal.w);
 }
 
@@ -2038,7 +2049,8 @@ fn water_fogs_source(world_pos: vec3<f32>) -> bool {
         if (drawn >= 0) { return drawn == 1; }
         return water_fx_under_waves(world_pos);
     }
-    return world_pos.z < camera_water_level();
+    // (past the connected regions, the void water's own level: far terrain)
+    return world_pos.z < select(frame_water_air().z, camera_water_level(), in_water_area(world_pos.xy));
 }
 
 // Density of that fog: the under-water one from below (and for the enhanced
@@ -4131,7 +4143,9 @@ fn water_fx_on(bit: u32) -> bool { return (water_fx.counts.z & bit) != 0u; }
 fn water_fx_uv(p: vec2<f32>) -> vec2<f32> { return (p - water_fx.area.xy) / max(water_fx.area.z,1.0); }
 fn water_fx_bed(p: vec2<f32>) -> vec2<f32> {
     let uv = water_fx_uv(p);
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return vec2<f32>(frame.params.y - 20.0, frame.params.y); }
+    // (off the grid, deep water at the level there: past the connected
+    // regions, the void water's own, water_level_over)
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { let l = water_level_over(p); return vec2<f32>(l - 20.0, l); }
     let pos = clamp(uv * 64.0 - 0.5,vec2<f32>(0.0),vec2<f32>(63.0));
     let i = vec2<i32>(floor(pos)); let j = min(i + vec2<i32>(1),vec2<i32>(63)); let f = fract(pos);
     return mix(mix(textureLoad(water_ground,i,0).xy,textureLoad(water_ground,vec2<i32>(j.x,i.y),0).xy,f.x),
