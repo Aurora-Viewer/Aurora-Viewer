@@ -4967,7 +4967,7 @@ fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>, di
 // y the lower (-1e9: none; on open ground x alone), each carried on past its
 // own edge, z how far in from the upper one's edge (m, below 0: past it).
 // Steep faces (past 45 degrees) are neither: a wall's, upright or leaning.
-@group(0) @binding(37) var snow_base: texture_2d<f32>;
+@group(0) @binding(39) var snow_base: texture_2d<f32>;
 const SNOW_BASE_TEXEL: f32 = 0.08;
 // How far from an edge both surfaces are known (m, and in the map z's end).
 const SNOW_BASE_NEAR: f32 = 0.3;

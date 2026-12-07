@@ -5467,7 +5467,7 @@ impl Backend {
             },
             // what deep snow lies on
             wgpu::BindGroupLayoutEntry {
-                binding: 37,
+                binding: 39,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -8686,7 +8686,7 @@ impl Backend {
                         resource: wgpu::BindingResource::TextureView(&water_effects.snow_trail_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 37,
+                        binding: 39,
                         resource: wgpu::BindingResource::TextureView(&water_effects.snow_base_view),
                     },
                     wgpu::BindGroupEntry {
