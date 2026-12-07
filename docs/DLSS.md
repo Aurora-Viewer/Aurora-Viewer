@@ -1,5 +1,24 @@
 # NVIDIA DLSS (optional build feature)
 
+> **On Windows, one file does it all: the DLSS Compiler/Updater.**
+> Download
+> [`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
+> (right-click › *Save link as…*), put it in a folder of its own (for
+> example `Aurora DLSS` on the Desktop) and double-click it. It asks which
+> version to build:
+>
+> - **Stable**: the latest release.
+> - **Dev**: the development version (`main` on GitHub), with the newest
+>   changes. It is not tested as much: **it can be unstable**.
+>
+> It installs what the PC lacks (Git, the Visual Studio C++ tools, Rust,
+> CMake: it asks first), builds the viewer with DLSS (45 min to 1 h 30 the
+> first time, 15 to 25 GB of disk), then installs it in its folder with a
+> shortcut, the version before kept aside. Run it again to update. Then
+> install NVIDIA's files from the viewer (*Install*, below), and keep the
+> viewer for yourself (*Build it yourself*, below). An NVIDIA RTX card is
+> needed for DLSS.
+
 A viewer built with the `dlss` feature (off by default:
 `cargo build --features aurora-viewer/dlss`) can draw the world with NVIDIA
 DLSS super resolution. The viewer speaks only the public interface of
@@ -26,7 +45,8 @@ DLSS is not in the published downloads. To use it, build the viewer with the
 `dlss` feature, for your own use. You need an NVIDIA RTX card (frame
 generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
 on Windows, the Visual Studio C++ build tools. On Linux, see first
-[Installing on Linux](LINUX.md#building-from-source).
+[Installing on Linux](LINUX.md#building-from-source). On Windows,
+`aurora-dlss-updater.bat` (top of this page) does all of this for you.
 
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
