@@ -5,7 +5,7 @@ $RepoUrl = 'https://github.com/Aurora-Viewer/Aurora-Viewer'
 
 # The reference viewers' sources, read-only copies in the project folder
 # (AGENTS.md section 2). Ref 'default': the release tag of the Second Life
-# viewer's Default viewer, the one Linden Lab ships to every user and whose
+# viewer's Default release, the one Linden Lab ships to every user and whose
 # protocol the grid expects. Linden Lab marks every release of
 # secondlife/viewer a prerelease on GitHub, so GitHub's "latest" is not it:
 # the Default version is read from releasenotes.secondlife.com and its
@@ -56,11 +56,13 @@ function Get-CommonScript($P) {
 function Get-ReferencePath($P, $Src) { Join-Path $P.Root $Src.Folder }
 
 # What a reference source follows: 'HEAD', or the tag of a release; $null
-# when GitHub does not answer. The release list is newest first, drafts left
-# out. The REST API without a login allows 60 calls an hour per address: gh
-# (logged in) is asked when it refuses. A tag found is kept for the run (the
-# state table and the repair both need it); a failure is asked again.
+# when it cannot be found, with the reason in $script:ReferenceMisses. The
+# release list is newest first. The REST API without a login allows 60 calls
+# an hour per address: gh (logged in) is asked when it refuses. A tag found is
+# kept for the run (the state table and the repair both need it); a failure
+# is asked again.
 $script:ReferenceTargets = @{}
+$script:ReferenceMisses = @{}
 
 # A GitHub API path, without a login first, then through gh; $null when
 # neither answers.
@@ -73,7 +75,7 @@ function Invoke-GitHubApi([string]$Path) {
     $null
 }
 
-# The build number of the Second Life viewer's Default viewer, from the
+# The build number of the Second Life viewer's Default release, from the
 # list of current viewer releases on releasenotes.secondlife.com
 # ("26.5.0.42122621216 - Default"); $null when the page does not answer or
 # no longer reads that way.
@@ -89,13 +91,24 @@ function Get-ReferenceTarget($Src) {
     if ($Src.Ref -eq 'head') { return 'HEAD' }
     if ($script:ReferenceTargets.ContainsKey($Src.Repo)) { return $script:ReferenceTargets[$Src.Repo] }
     $tag = $null
+    $script:ReferenceMisses[$Src.Repo] = 'GitHub did not answer'
     if ($Src.Ref -eq 'default') {
         $build = Get-SecondLifeDefaultBuild
-        if ($build) {
-            # its installers carry the build number: Second_Life_26_5_0_<build>_…
-            $tag = @(Invoke-GitHubApi "repos/$($Src.Repo)/releases?per_page=100") | ForEach-Object { $_ } |
-                Where-Object { -not $_.draft -and @($_.assets | Where-Object { $_.name -match "[_-]$build[_-]" }).Count } |
-                Select-Object -First 1 -ExpandProperty tag_name
+        if (-not $build) {
+            $script:ReferenceMisses[$Src.Repo] = 'the Second Life release notes did not give the Default release'
+        } else {
+            # Its installers carry the build number (Second_Life_26_5_0_<build>_…).
+            # Linden Lab publishes several builds a week, so a Default release
+            # can sit months back: pages of 30 (each about 2 MB, the release
+            # notes included), at most 12 (about a year).
+            for ($page = 1; $page -le 12 -and -not $tag; $page++) {
+                $list = @(Invoke-GitHubApi "repos/$($Src.Repo)/releases?per_page=30&page=$page") | ForEach-Object { $_ }
+                if (-not $list) { break }
+                $tag = $list | Where-Object { -not $_.draft -and @($_.assets | Where-Object { $_.name -match "[_-]$build[_-]" }).Count } |
+                    Select-Object -First 1 -ExpandProperty tag_name
+                if (-not $tag) { $script:ReferenceMisses[$Src.Repo] = "no release of $($Src.Repo) has the Default build $build" }
+                if ($list.Count -lt 30) { break }
+            }
         }
     } else {
         $tag = @(Invoke-GitHubApi "repos/$($Src.Repo)/releases?per_page=1") | ForEach-Object { $_ } |
@@ -142,7 +155,7 @@ function Update-ReferenceSource($P, $Src) {
         if ($foreign) { Write-Color "  $($dir): $foreign; left as is." warn; return }
     }
     $target = Get-ReferenceTarget $Src
-    if (-not $target) { Write-Color "  Release of $($Src.Repo) unknown (GitHub or the Second Life release notes did not answer): left as is." warn; return }
+    if (-not $target) { Write-Color "  Release of $($Src.Repo) unknown ($($script:ReferenceMisses[$Src.Repo])): left as is." warn; return }
     $at = if ($target -ne 'HEAD') { " ($target)" } else { '' }
     if ($cloned) {
         if ($target -eq 'HEAD') { git -C $dir fetch --depth 1 --quiet origin HEAD }
@@ -320,7 +333,7 @@ function Get-Checks($P, [switch]$Offline) {
 
     foreach ($src in $ReferenceSources) {
         $dir = Get-ReferencePath $P $src
-        $what = if ($src.Ref -ne 'head') { 'latest release only' } else { 'latest commit only' }
+        $what = switch ($src.Ref) { 'default' { 'Default release only' } 'newest' { 'newest release only' } default { 'latest commit only' } }
         if (-not (Test-Path (Join-Path $dir '.git'))) {
             & $add (New-Check $src.Id $src.Name $null todo "cloned ($what)")
             continue
@@ -332,7 +345,10 @@ function Get-Checks($P, [switch]$Offline) {
         if ($Offline) { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do'); continue }
         $target = Get-ReferenceTarget $src
         $remote = if ($target) { Get-ReferenceRemoteCommit $dir $target }
-        if (-not $remote) { & $add (New-Check $src.Id $src.Name "$found, not checked (GitHub or the Second Life release notes did not answer)" info 'updated if GitHub answers') }
+        if (-not $remote) {
+            $why = if ($target) { 'GitHub did not answer' } else { $script:ReferenceMisses[$src.Repo] }
+            & $add (New-Check $src.Id $src.Name "$found, not checked ($why)" info 'updated once it can be found')
+        }
         elseif ($remote -ne (git -C $dir rev-parse HEAD).Trim()) { & $add (New-Check $src.Id $src.Name "$found, not at $(if ($target -eq 'HEAD') { 'the latest commit' } else { $target })" stale 'updated') }
         else { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do') }
     }

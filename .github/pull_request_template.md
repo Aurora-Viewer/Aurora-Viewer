@@ -13,7 +13,7 @@ Closes #
 ## Legacy Viewer origin
 
 <!-- Yes / no. If yes: the viewer and the files and functions followed
-     (AGENTS.md section 2: the Second Life viewer's latest release for the
+     (AGENTS.md section 2: the Second Life viewer's Default release for the
      protocol and the rendering; the better of Firestorm and Alchemy for
      features, and why that one), e.g. Second Life viewer,
      indra/llcharacter/llmotioncontroller.cpp, updateMotionsByType. -->
