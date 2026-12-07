@@ -620,6 +620,11 @@ mod tests {
             decide(&Settings::default(), Place::Im, Sender::Resident, single),
             Some((Target::Video(_), Start::Load))
         ));
+        let target = target(single).unwrap();
+        let Ok(crate::link_preview::Content::Video(demo)) = crate::link_preview::demo(&target, single) else {
+            panic!("YouTube Music single must use the existing video preview")
+        };
+        assert_eq!(demo.title, "On & On (feat. Daniel Levi)");
     }
 
     #[test]

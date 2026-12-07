@@ -1262,6 +1262,12 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
         return Err(Failure::Unavailable);
     }
     match target {
+        Target::Video(video) if video.id == "K4DyBUG242c" => Ok(Content::Video(VideoInfo {
+            title: "On & On (feat. Daniel Levi)".into(),
+            channel: "NoCopyrightSounds".into(),
+            thumbnail: Some(demo_still(480, 360, 1)),
+            aspect: Some(16.0 / 9.0),
+        })),
         // a short is upright; the zoo clip is 4:3, as on YouTube
         Target::Video(_) if url.contains("/shorts/") => Ok(Content::Video(VideoInfo {
             title: "Aurora short".into(),
