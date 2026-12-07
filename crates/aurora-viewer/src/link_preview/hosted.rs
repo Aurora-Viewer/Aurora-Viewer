@@ -124,10 +124,6 @@ impl Hosted {
         matches!(self, Self::Regional { .. })
     }
 
-    pub(super) fn adult(&self) -> bool {
-        matches!(self, Self::AdultEmbed { .. })
-    }
-
     pub(super) fn minimum_width(&self) -> f32 {
         match self {
             // Twitch requires at least 400 × 300 CSS pixels.

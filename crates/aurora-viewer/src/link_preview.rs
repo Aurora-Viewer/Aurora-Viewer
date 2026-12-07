@@ -213,9 +213,8 @@ pub enum Target {
     Page(Service),
 }
 
-/// A direct file or a hosted video the media plugins' browser plays in a
-/// video card. Only from the trusted sites of `link_trust.rs`: the browser,
-/// unlike the preview downloads, sends a site whatever it sends.
+/// A direct file or an official hosted player the media plugins' browser
+/// plays in a video card. The chat's load policy decides when to contact it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Clip(ClipSource);
 
@@ -227,18 +226,21 @@ enum ClipSource {
 }
 
 impl Clip {
-    /// Recognize an HTTPS video link on a trusted site, without credentials
-    /// or a non-default port. Imgur GIFV links use their MP4 rendition.
+    /// Recognize an official HTTPS player or a permitted video file, without
+    /// credentials or a non-default port. Imgur GIFV links use their MP4 rendition.
     pub fn of(url: &str) -> Option<Clip> {
         let mut parsed = reqwest::Url::parse(url).ok()?;
         if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
             return None;
         }
         if let Some(video) = hosted::Hosted::of(&parsed) {
-            return (video.adult()
-                || video.regional()
-                || (crate::link_trust::classify(url) == Trust::Trusted && crate::link_trust::classify(&video.page()) == Trust::Trusted))
-                .then_some(Self(ClipSource::Hosted(video)));
+            // Recognize providers by their official URLs even when they need
+            // consent. `decide` still gates loading, and unknown sites cannot
+            // autoplay in chat.
+            let blocked = [url, &video.page()]
+                .into_iter()
+                .any(|url| matches!(crate::link_trust::classify(url), Trust::Dangerous(_)));
+            return (!blocked).then_some(Self(ClipSource::Hosted(video)));
         }
         if parsed.host_str() == Some("v.redd.it") {
             let mut segments = parsed.path().trim_matches('/').split('/');
@@ -988,6 +990,9 @@ fn new_video_providers_wait_for_consent_under_known_sites() {
             matches!(decide(&all, Place::Im, Sender::Object, url), Some((_, Start::Ask))),
             "{url}"
         );
+        let mut hidden = known.clone();
+        hidden.hidden_sites.push(host(url).unwrap());
+        assert!(decide(&hidden, Place::Im, Sender::Resident, url).is_none(), "{url}");
     }
 }
 
