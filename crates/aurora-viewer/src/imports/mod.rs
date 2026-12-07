@@ -1071,7 +1071,7 @@ impl Imports {
                             key,
                             entry: None,
                             kind: Kind::Texture,
-                            folder: if self.folders.active() || !permission_prefs.use_default_folders {
+                            folder: if self.folders.active() || !permission_prefs.use_default_folders || self.is_pinned(entry) {
                                 entry.folder
                             } else {
                                 Self::default_folder(world, prefs, Kind::Texture)

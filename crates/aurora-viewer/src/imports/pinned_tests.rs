@@ -132,3 +132,65 @@ fn another_pick_is_not_pinned() {
     assert_ne!(entries[0].folder, TARGET);
     assert!(imports.pin_request.is_none(), "a stale pin does not wait for a later pick");
 }
+
+/// Imports holding `source`, loaded by a pick pinned to TARGET.
+fn pinned_source(source: Source) -> Imports {
+    let mut imports = Imports {
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let request = Uuid::new_v4();
+    imports.pin_request = Some((request, TARGET));
+    let mut entries = vec![Entry::new("pick".into(), Ok(source), Default::default())];
+    imports.pin_loaded(request, &mut entries);
+    imports.entries.extend(entries);
+    imports
+}
+
+#[test]
+fn a_pinned_materials_textures_go_to_its_folder() {
+    let world = world();
+    let map = files::local_image((*super::super::tests::image(16, 16)).clone(), "map".into());
+    let mut imports = pinned_source(Source::Material {
+        value: Default::default(),
+        images: Box::new([Some(map), None, None, None]),
+    });
+    let prefs = Preferences::default();
+    imports.sync_destinations(&prefs, &world, &Default::default());
+
+    imports.start(&world, &Default::default(), &prefs, &prices());
+
+    let texture = imports
+        .queue
+        .iter()
+        .find(|step| step.kind == Kind::Texture)
+        .expect("the map's upload");
+    assert_eq!(texture.folder, TARGET);
+}
+
+#[test]
+fn a_pinned_meshs_textures_go_to_its_folder() {
+    let world = world();
+    let mut imports = pinned_source(Source::Mesh(Box::new(super::super::tests::mesh_fixture())));
+    imports.sync_destinations(&Preferences::default(), &world, &Default::default());
+    let id = imports.entries[0].id;
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Default::default());
+
+    // The fee request is prepared on a worker.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let commands = imports.poll(&ctx, &jobs, &world, &Default::default());
+        if let Some(upload) = commands.into_iter().find_map(|command| match command {
+            aurora_net::NetCommand::QuoteMesh { upload, .. } => Some(upload),
+            _ => None,
+        }) {
+            assert_eq!(upload.texture_folder, TARGET);
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "no fee request");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
