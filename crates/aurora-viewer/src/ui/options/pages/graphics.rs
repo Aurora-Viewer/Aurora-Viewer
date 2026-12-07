@@ -1713,6 +1713,24 @@ fn image(cx: &mut Cx) {
                 cx.note(tr!("ui-options-fsr-fg-needs"));
             }
         });
+        // MetalFX's reactive mask (aurora_render metalfx.rs), an Aurora
+        // addition, experimental, off by default: with MetalFX chosen on a
+        // Mac, greyed before macOS 14.4, which has no reactive mask
+        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs
+            && cx.s.antialiasing == 7
+            && aurora_render::metalfx_wanted(cx.s.metalfx);
+        cx.conditional(metalfx_chosen, |cx| {
+            let usable = aurora_render::metalfx_reactive_supported();
+            cx.also_greyed(!usable);
+            cx.experimental().keywords("MetalFX").toggle(
+                tr!("ui-options-metalfx-reactive"),
+                tr!("ui-options-metalfx-reactive-help"),
+                &field!(metalfx_reactive),
+            );
+            if !usable {
+                cx.note(tr!("ui-options-metalfx-reactive-needs"));
+            }
+        });
     });
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone

@@ -465,6 +465,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "aa", Some(u32::from(s.antialiasing)));
     word(dlss, "dlss", None);
     word(metalfx, "metalfx", None);
+    word(metalfx && s.metalfx_reactive, "metalfx-reactive", None);
     word(s.allow_overlays, "overlays", None);
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
@@ -908,6 +909,7 @@ mod tests {
             rt_gi_probes: true,
             antialiasing: 7,
             dlss: true,
+            metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
             vsync: true,
@@ -1125,6 +1127,10 @@ mod tests {
         // FSR's sharpening in the place of the other, not under DLSS
         let metalfx = &variants[5];
         assert!(has(metalfx, "metalfx") && !has(metalfx, "dlss"), "{metalfx}");
+        assert!(
+            has(metalfx, "metalfx-reactive") && !has(&variants[1], "metalfx-reactive"),
+            "{metalfx}"
+        );
         assert!(named(metalfx, "sharpen") && !named(metalfx, "fsr-sharpness"), "{metalfx}");
         let fsr = &variants[1];
         assert!(named(fsr, "fsr-sharpness") && !named(fsr, "sharpen"), "{fsr}");
