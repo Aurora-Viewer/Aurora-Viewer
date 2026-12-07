@@ -555,7 +555,14 @@ fn delete_footer(
     // above the buttons: the footer grows upwards, so they stay under the
     // pointer for the second click
     if picker.armed {
-        ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-body-part")).color(p.warn));
+        let _warning = ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-body-part")).color(p.warn));
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(("inventory_replace_links_body_part_warning", st.ui_id)),
+                _warning.rect,
+            )
+        });
     }
     ui.horizontal(|ui| {
         let enabled = picker.links > 0 && st.pending.is_none() && !st.fetch_all && !facts.appearance_busy;
@@ -926,7 +933,8 @@ mod tests {
     }
 
     /// Ticking "Delete links only" hides the target and deletes on one
-    /// click; a body part takes a second one (ConfirmReplaceLink).
+    /// click; a body part shows a warning and takes a second one
+    /// (ConfirmReplaceLink).
     #[test]
     fn delete_links_only_submits_the_deletions_and_a_body_part_asks_twice() {
         for body_part in [false, true] {
@@ -1000,12 +1008,17 @@ mod tests {
                 panic!("open")
             };
             assert!(picker.delete_only && picker.selected.is_none());
+            let warning =
+                || ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("inventory_replace_links_body_part_warning", ui_id))));
+            assert!(warning().is_none(), "no warning before the first click");
             let delete = rect("inventory_replace_links_confirm").center();
             let mut actions = click(&mut st, delete);
             if body_part {
                 assert!(actions.is_empty(), "a body part waits for the second click");
                 assert!(st.dialog.is_some());
                 frame(&mut st, Vec::new());
+                let shown = warning().expect("the body-part warning shows after the first click");
+                assert!(shown.max.y <= delete.y, "the warning sits above the button");
                 assert_eq!(rect("inventory_replace_links_confirm").center(), delete, "the button stays put");
                 actions = click(&mut st, delete);
             }
@@ -1020,6 +1033,9 @@ mod tests {
                     .all(|operation| matches!(operation, Operation::Delete { .. }))
             );
             assert!(st.dialog.is_none(), "the window closes once submitted");
+            if !body_part {
+                assert!(warning().is_none(), "another kind deletes with no warning");
+            }
         }
     }
 }
