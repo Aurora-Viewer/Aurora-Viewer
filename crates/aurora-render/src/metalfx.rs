@@ -43,7 +43,10 @@
 //! the scene pass draws its G-buffer and base colour, and RR's own depth and
 //! motion (renderer.rs `RrInputs`), and a pass here makes the diffuse and
 //! specular albedos, the world normals and the roughness from them
-//! (shaders/dlss_guides.wgsl `fs_metalfx`), with the camera's matrices. As
+//! (shaders/dlss_guides.wgsl `fs_metalfx`), with the camera's matrices, and
+//! its strength mask: the sky, a mirror's sharp reflection (one ray, no
+//! noise) and what FSR's reactive mask finds (the blended faces, the
+//! particles, the water) are left alone, which it blurred or smeared. As
 //! under RR, every traced pass keeps its own denoiser unless
 //! `AURORA_RT_RAW` or `AURORA_RT_GI_RAW` hands it over raw
 //! (rt_shadows.rs `set_raw`). A system or GPU without it, or a scaler that
@@ -218,7 +221,7 @@ mod imp {
     /// its world normals: a signed format, as Apple asks (dlss.rs
     /// `NORMAL_FORMAT`)
     const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-    /// its roughness (the G-buffer's is 8 bits)
+    /// its roughness (the G-buffer's is 8 bits), and its strength mask
     const ROUGHNESS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
     /// What the device that opened last allows ([`support_on`]): 0 unknown,
@@ -627,6 +630,9 @@ mod imp {
             d.setSpecularAlbedoTextureFormat(objc2_metal::MTLPixelFormat::RGBA8Unorm);
             d.setNormalTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
             d.setRoughnessTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
+            // the pixels it leaves alone (dlss_guides.wgsl `fs_metalfx`)
+            d.setDenoiseStrengthMaskTextureEnabled(true);
+            d.setDenoiseStrengthMaskTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
             d.setOutputTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
             d.setInputWidth(render.0 as usize);
             d.setInputHeight(render.1 as usize);
@@ -656,6 +662,8 @@ mod imp {
         specular: (wgpu::Texture, wgpu::TextureView),
         normals: (wgpu::Texture, wgpu::TextureView),
         roughness: (wgpu::Texture, wgpu::TextureView),
+        /// 1 where the denoiser leaves the pixel alone
+        ignored: (wgpu::Texture, wgpu::TextureView),
         pipeline: wgpu::RenderPipeline,
         group: wgpu::BindGroup,
         buffer: wgpu::Buffer,
@@ -724,6 +732,7 @@ mod imp {
                         unused,
                         unused,
                         unused,
+                        unused,
                     ],
                     Raw::Denoised(s) => [
                         (s.colorTextureUsage().0, read),
@@ -739,6 +748,7 @@ mod imp {
                         (s.specularAlbedoTextureUsage().0, read),
                         (s.normalTextureUsage().0, read),
                         (s.roughnessTextureUsage().0, read),
+                        (s.denoiseStrengthMaskTextureUsage().0, read),
                     ],
                 }
             };
@@ -784,6 +794,7 @@ mod imp {
                             texture("MetalFX specular albedo", render, ALBEDO_FORMAT, read),
                             texture("MetalFX normals", render, NORMAL_FORMAT, read),
                             texture("MetalFX roughness", render, ROUGHNESS_FORMAT, read),
+                            texture("MetalFX denoise strength", render, ROUGHNESS_FORMAT, read),
                         )
                     }),
                 )
@@ -874,53 +885,59 @@ mod imp {
                     view(3, inputs.color),
                 ],
             });
-            let guides = guides_in.zip(guide_textures).map(|(g, (diffuse, specular, normals, roughness))| {
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("MetalFX guides"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_guides.wgsl").into()),
+            let reactive_view = inputs.reactive.create_view(&Default::default());
+            let guides = guides_in
+                .zip(guide_textures)
+                .map(|(g, (diffuse, specular, normals, roughness, ignored))| {
+                    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("MetalFX guides"),
+                        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_guides.wgsl").into()),
+                    });
+                    let pipeline = pass(
+                        &module,
+                        "MetalFX guides",
+                        "fs_metalfx",
+                        &[
+                            Some(ALBEDO_FORMAT.into()),
+                            Some(ALBEDO_FORMAT.into()),
+                            Some(NORMAL_FORMAT.into()),
+                            Some(ROUGHNESS_FORMAT.into()),
+                            Some(ROUGHNESS_FORMAT.into()),
+                        ],
+                    );
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("MetalFX guides"),
+                        size: std::mem::size_of::<GuidesU>() as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("MetalFX guides"),
+                        layout: &pipeline.get_bind_group_layout(0),
+                        entries: &[
+                            view(0, inputs.depth.1),
+                            view(1, g.gbuf),
+                            view(2, g.albedo),
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: buffer.as_entire_binding(),
+                            },
+                            view(5, inputs.motion),
+                            view(6, inputs.color),
+                            view(7, &reactive_view),
+                        ],
+                    });
+                    GuidePass {
+                        diffuse,
+                        specular,
+                        normals,
+                        roughness,
+                        ignored,
+                        pipeline,
+                        group,
+                        buffer,
+                    }
                 });
-                let pipeline = pass(
-                    &module,
-                    "MetalFX guides",
-                    "fs_metalfx",
-                    &[
-                        Some(ALBEDO_FORMAT.into()),
-                        Some(ALBEDO_FORMAT.into()),
-                        Some(NORMAL_FORMAT.into()),
-                        Some(ROUGHNESS_FORMAT.into()),
-                    ],
-                );
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("MetalFX guides"),
-                    size: std::mem::size_of::<GuidesU>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("MetalFX guides"),
-                    layout: &pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        view(0, inputs.depth.1),
-                        view(1, g.gbuf),
-                        view(2, g.albedo),
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: buffer.as_entire_binding(),
-                        },
-                        view(5, inputs.motion),
-                        view(6, inputs.color),
-                    ],
-                });
-                GuidePass {
-                    diffuse,
-                    specular,
-                    normals,
-                    roughness,
-                    pipeline,
-                    group,
-                    buffer,
-                }
-            });
             let alpha_pipeline = pass(
                 &shader,
                 "MetalFX alpha",
@@ -1027,6 +1044,7 @@ mod imp {
                         target(&g.specular.1),
                         target(&g.normals.1),
                         target(&g.roughness.1),
+                        target(&g.ignored.1),
                     ],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
@@ -1061,7 +1079,13 @@ mod imp {
                     None => None,
                 };
                 let guides = match &self.guides {
-                    Some(g) => Some((raw(&g.diffuse.0)?, raw(&g.specular.0)?, raw(&g.normals.0)?, raw(&g.roughness.0)?)),
+                    Some(g) => Some((
+                        raw(&g.diffuse.0)?,
+                        raw(&g.specular.0)?,
+                        raw(&g.normals.0)?,
+                        raw(&g.roughness.0)?,
+                        raw(&g.ignored.0)?,
+                    )),
                     None => None,
                 };
                 match (self.scaler.get(), guides) {
@@ -1087,7 +1111,7 @@ mod imp {
                             Some(())
                         })
                     }
-                    (Raw::Denoised(s), Some((diffuse, specular, normals, roughness))) => {
+                    (Raw::Denoised(s), Some((diffuse, specular, normals, roughness, ignored))) => {
                         if let Some(r) = &reactive {
                             s.setReactiveMaskTexture(Some(r));
                         }
@@ -1098,6 +1122,7 @@ mod imp {
                         s.setSpecularAlbedoTexture(Some(&specular));
                         s.setNormalTexture(Some(&normals));
                         s.setRoughnessTexture(Some(&roughness));
+                        s.setDenoiseStrengthMaskTexture(Some(&ignored));
                         s.setOutputTexture(Some(&output));
                         s.setJitterOffsetX(jx);
                         s.setJitterOffsetY(jy);

@@ -14,7 +14,14 @@
 // guide (WWDC25, "Go further with Metal 4 games") asks the same of them:
 // world-space normals in a signed format, the diffuse albedo without the
 // metals', a linear (perceptual) roughness, a specular albedo with its
-// Fresnel term.
+// Fresnel term. It also writes the denoiser's strength mask, 1 where the
+// denoiser leaves the pixel alone (MTLFXTemporalDenoisedScaler.h): the
+// sky; a mirror's sharp reflection, one deterministic ray per pixel with no
+// noise to take out (ssr.wgsl `traced_share`'s band), which the denoiser
+// blurred; and the blended faces, the particles and the water FSR's
+// reactive mask finds (fsr.rs `Fsr::reactive`: 0.9 where they changed the
+// scene), whose guides describe the surface behind them, so that the
+// denoiser smeared them.
 //
 // Where the renderer drew a blended face opaque to the eye over the opaque
 // surface (renderer.rs `RrInputs`: its depth and motion are the face's, its
@@ -42,6 +49,8 @@ struct U {
 @group(0) @binding(5) var motion_tex: texture_2d<f32>;
 // the scene, HDR, at the render size
 @group(0) @binding(6) var color_tex: texture_2d<f32>;
+// FSR's generated reactive mask (fs_metalfx)
+@group(0) @binding(7) var reactive_tex: texture_2d<f32>;
 
 // object.wgsl NORMAL_RR_FACE, common.wgsl NORMAL_COMPOSITION
 const NORMAL_RR_FACE: f32 = 2.0;
@@ -93,11 +102,23 @@ struct MetalFxGuides {
     @location(1) specular: vec4<f32>,
     @location(2) normals: vec4<f32>,
     @location(3) roughness: vec4<f32>,
+    @location(4) ignored: vec4<f32>,
 };
+
+// ssr.wgsl `traced_share`: the mirror ray's band of roughness
+const MIRROR_FADE: f32 = 0.1;
+const MIRROR_MAX: f32 = 0.15;
+// fsr.rs `Fsr::reactive`: the mask's value over a blended change
+const REACTIVE_FULL: f32 = 0.9;
 
 @fragment fn fs_metalfx(in: Out) -> MetalFxGuides {
     let g = guides(in);
-    return MetalFxGuides(g.diffuse, g.specular, g.normals, vec4<f32>(g.normals.w));
+    let p = vec2<i32>(in.pos.xy);
+    let mirror = 1.0 - smoothstep(MIRROR_FADE, MIRROR_MAX, g.normals.w);
+    let blended = min(textureLoad(reactive_tex, p, 0).r / REACTIVE_FULL, 1.0);
+    let sky = textureLoad(depth_tex, p, 0) <= 0.0;
+    let ignored = select(max(mirror, blended), 1.0, sky);
+    return MetalFxGuides(g.diffuse, g.specular, g.normals, vec4<f32>(g.normals.w), vec4<f32>(ignored));
 }
 
 fn guides(in: Out) -> Guides {
