@@ -823,6 +823,10 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own (scene/lod_fade.rs): the Second Life viewer, Firestorm
+        // and Alchemy swap an object's level of detail at once
+        cx.keywords("LOD fade transition pop")
+            .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,

@@ -10051,7 +10051,7 @@ mod motion_tests {
         let sender = ([127, 0, 0, 1], 13001).into();
         let object_id = Uuid::from_u128(0x4321);
         assert!(world.objects.index_of_uuid(&object_id).is_none());
-        let labels = vec!["  Keep spaces  ".to_owned(), "✓ Sélection".to_owned(), " ".to_owned()];
+        let labels = vec!["  Keep spaces  ".to_owned(), "❤️ Sélection".to_owned(), " ".to_owned()];
         for channel in [i32::MIN, -42, 0, 42, i32::MAX] {
             for index in 0..labels.len() {
                 world.apply(NetEvent::ScriptDialog {

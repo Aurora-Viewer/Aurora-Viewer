@@ -126,8 +126,10 @@ struct Params {
     columns: array<vec4<u32>, 16>,
     rows: array<vec4<u32>, 16>,
     slices: array<vec4<u32>, 16>,
-    // x: the lamps' softness, Preferences' (`light_size`: 0 sharp); y:
-    // unused; z: the ray tracing quality's neighbours (`neighbours`).
+    // x: the lamps' softness, Preferences' (`light_size`: 0 sharp); z: the
+    // ray tracing quality's neighbours (`neighbours`); y: the further rays
+    // to the sun that the pixels of one of the view's `SUN_ASK_SLOTS` shares
+    // may send a frame (`sun_more_count`), 0 for none.
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -219,19 +221,16 @@ const HASTE_MOVING: f32 = 1.0 / HISTORY_MOVING;
 // deep in the middle of a penumbra; thirty-two leave it under the eye's
 // notice once filtered. A shadow that moves keeps `HISTORY_MOVING`.
 const HISTORY_SUN: f32 = 32.0;
-// The dark end of a penumbra: where under `FAINT_MOST` of the sun arrives
-// around the pixel (and over `FAINT_LEAST`, with nothing as lit as
-// `FAINT_LIT` near), a ray that arrives is a dot many times what the pixel
-// shows, and one ray a frame leaves them however long it is averaged. Such
-// a pixel sends `FAINT_RAYS` more a frame (`sun_more`).
-const FAINT_RAYS: u32 = 15u;
-const FAINT_MOST: f32 = 0.1;
-const FAINT_LEAST: f32 = 0.00002;
-const FAINT_LIT: f32 = 0.25;
 // How near lit or dark the sun's history is taken to be it: under what the
-// dark end of a penumbra holds (`FAINT_LEAST`), which the mask's 16-bit
-// floats keep.
+// dark end of a penumbra holds, which the mask's 16-bit floats keep.
 const SUN_SNAP: f32 = 0.00001;
+// The view's pixels are counted in this many shares, by the 8 x 8 tile each
+// is in (`sun_more_count`): the pixels that ask for further rays to the sun
+// add to their share's count, so that those of the whole view do not all
+// wait on one word, and each share stands for the view (its tiles lie all
+// over it). rt_shadows.rs `SUN_ASK_SLOTS` is the same number.
+const SUN_ASK_SLOTS: u32 = 64u;
+const SUN_ASK_WORDS: u32 = 128u;
 // No ray around met anything: how sharp the shadow is, is not known.
 const PENUMBRA_UNKNOWN: f32 = 1e9;
 // A light's radius (m): its prim's, within these. The Legacy Viewer's point
@@ -948,13 +947,51 @@ fn nearest_tap(t: Taps) -> vec2<i32> {
     return t.at + vec2<i32>(best & 1, best >> 1u);
 }
 
-// `SHARP_RAYS` more rays to the sun from the pixel, each from another
-// point of its footprint (rt_view.wgsl `footprint`) and to another point of
-// the sun's disc, others again at each frame (R2's sequence, Roberts 2018,
-// from a start of the pixel's own): rgb what the glass left of them and w
-// how many arrived, summed. `near` is brought down to the narrowest
-// penumbra of what stopped them (pixels), and `haste` raised to how fast
-// the fastest of their shadows moves (rt_sun_ray.wgsl `shadow_haste`).
+// How many pixels asked for further rays to the sun, by share of the view
+// (`SUN_ASK_SLOTS`): this frame's count in one half, last frame's in the
+// other, by the frame's parity (rt_shadows.rs `encode_lights` empties this
+// frame's half before the pass).
+@group(0) @binding(25) var<storage, read_write> sun_asks: array<atomic<u32>, SUN_ASK_WORDS>;
+
+// How many further rays the pixel sends to the sun at a sharp shadow's edge
+// (`sun_more`): `SHARP_RAYS`, as long as the view's pixels that ask leave
+// the frame within its rays (`params.tuning.y`, a share of the view's
+// pixels that the ray tracing quality sets: rt_shadows.rs
+// `sun_more_budget`). Sent by every pixel that asks, they cost a fifth of
+// the frame where thin shadows covered the view (2026-12-06, a grid
+// measurement of 0.9.15's beta), and what they cost grew with the place.
+// Where more ask than the frame has rays for, each takes its share of them:
+// fewer rays, then one on some frames only, others for each pixel, as many
+// as asked last frame say. Whatever asks this frame (a view that turned to
+// a place full of thin shadows), no more than twice the frame's rays go.
+fn sun_more_count(id: vec2<u32>) -> u32 {
+    let rays = params.tuning.y;
+    if (rays <= 0.0) {
+        return 0u;
+    }
+    let tile = id / 8u;
+    let slot = (tile.x * 7u + tile.y * 13u) % SUN_ASK_SLOTS;
+    let frame = u32(params.mode.z);
+    let half = (frame & 1u) * SUN_ASK_SLOTS;
+    let asked = f32(atomicLoad(&sun_asks[SUN_ASK_SLOTS - half + slot]));
+    let nth = f32(atomicAdd(&sun_asks[half + slot], 1u));
+    if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {
+        return 0u;
+    }
+    let each = min(rays / max(asked, 1.0), f32(SHARP_RAYS));
+    // a part of a ray is one on that part of the frames, evenly apart
+    let turn = fract(ign(vec2<f32>(id) + vec2<f32>(71.0, 3.0)) + f32(frame % 4096u) * 0.6180339887);
+    return u32(each + turn);
+}
+
+// `count` more rays to the sun from the pixel (`SHARP_RAYS` at most), each
+// from another point of its footprint (rt_view.wgsl `footprint`) and to
+// another point of the sun's disc, others again at each frame (R2's
+// sequence, Roberts 2018, from a start of the pixel's own): rgb what the
+// glass left of them and w how many arrived, summed. `near` is brought down
+// to the narrowest penumbra of what stopped them (pixels), and `haste`
+// raised to how fast the fastest of their shadows moves (rt_sun_ray.wgsl
+// `shadow_haste`).
 fn sun_more(
     id: vec2<u32>,
     pixel: vec2<i32>,
@@ -972,7 +1009,7 @@ fn sun_more(
     let start = vec2<f32>(ign(p + vec2<f32>(5.0, 23.0)), ign(p.yx + vec2<f32>(47.0, 11.0)));
     var sum = vec4<f32>(0.0);
     for (var k = 0u; k < count; k++) {
-        let index = f32((frame * count + k) % 4096u);
+        let index = f32((frame * SHARP_RAYS + k) % 4096u);
         let at = fract(start + index * vec2<f32>(0.7548776662, 0.5698402910)) - vec2<f32>(0.5);
         let place = footprint_point(around, at);
         let origin = ray_origin(params.camera.xyz + place, flat, length(place));
@@ -1459,35 +1496,6 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         // how many of the pixel's further rays arrived, of how many
         var arrived = 0.0;
         var sent = 0.0;
-        if (params.sun.w > 0.5 && !sharp && !moving && past.sharp <= 0.0 && past.moving < 0.5 && was < FAINT_MOST) {
-            // what the history holds around the place, a few pixels away
-            // each way
-            let at = nearest_tap(back);
-            var held = was;
-            var most = was;
-            for (var k = 0; k < 8; k++) {
-                // four along the axes, 4 pixels away, and four along the
-                // diagonals, 7 each way
-                let side = select(-1, 1, (k & 1) != 0);
-                var off = vec2<i32>(side, select(-1, 1, (k & 2) != 0)) * 7;
-                if (k < 4) {
-                    off = select(vec2<i32>(side, 0), vec2<i32>(0, side), k >= 2) * 4;
-                }
-                let q = clamp(at + off, vec2<i32>(0), size - vec2<i32>(1));
-                let v = textureLoad(prev_share, q, 0).g;
-                held += v;
-                most = max(most, v);
-            }
-            if (held > 9.0 * FAINT_LEAST && most < FAINT_LIT) {
-                var faint_near = PENUMBRA_UNKNOWN;
-                let more = sun_more(id.xy, pixel, depth, dist, FAINT_RAYS, &faint_near, &haste);
-                moving = haste > HASTE_MOVING;
-                arrived = more.w;
-                sent = f32(FAINT_RAYS);
-                sun_now = (sun_now + arrived) / (1.0 + sent);
-                glass = vec4<f32>((glass.rgb + more.rgb) / (1.0 + sent), sun_now);
-            }
-        }
         sharp = false;
         if (abs(was - sun_now) > 0.002) {
             // A history this frame's ray disagrees with. Where the rays
@@ -1539,11 +1547,15 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             // streak (2026-12-03, grid report).
             let stays = !moving && past.moving < 0.5;
             sharp = sharp && stays;
-            if (sharp && params.sun.w > 0.5 && sent == 0.0) {
-                let more = sun_more(id.xy, pixel, depth, dist, SHARP_RAYS, &near, &haste);
+            var more_rays = 0u;
+            if (sharp && params.sun.w > 0.5) {
+                more_rays = sun_more_count(id.xy);
+            }
+            if (more_rays > 0u) {
+                let more = sun_more(id.xy, pixel, depth, dist, more_rays, &near, &haste);
                 moving = haste > HASTE_MOVING;
                 arrived = more.w;
-                sent = f32(SHARP_RAYS);
+                sent = f32(more_rays);
                 sun_now = (sun_now + arrived) / (1.0 + sent);
                 glass = vec4<f32>((glass.rgb + more.rgb) / (1.0 + sent), sun_now);
                 lo = min(lo, sun_now);

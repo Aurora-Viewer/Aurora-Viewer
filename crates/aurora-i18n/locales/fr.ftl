@@ -3657,6 +3657,8 @@ ui-options-script-errors-to-channel-hint = Chaque erreur de script est aussi dit
 ui-options-script-errors-channel-hint = N'importe quel canal, négatifs compris. 0 est le chat public : tout le monde autour de vous les entend.
 ui-options-group-emotes = Grouper les emotes avec les messages de leur auteur
 ui-options-group-emotes-hint = Une emote (« /me salue ») se place sous le même en-tête que les messages que son auteur a dits juste avant ou après, au lieu d'ouvrir le sien. Style Aurora.
+ui-options-chat-people-look = Aspect des messages des personnes
+ui-options-chat-people-look-hint = Les messages des personnes suivent le style Conversations de Préférences › Aurora › Fenêtres ; les deux lignes « compactes » de cette page ne les changent pas. Compacte affiche une ligne par message, sans photo, dans le chat local et dans chaque conversation.
 ui-options-compact-automated-chat = Messages compacts pour tout ce qui ne vient pas d'une personne
 ui-options-compact-automated-chat-hint = Ce que disent les objets et les scripts, et les avis du viewer, tiennent sur une petite ligne avec une icône de leur type ; seuls les messages des personnes gardent leur taille normale. Ils ne comptent plus comme non lus et ne vous alertent plus (son des mots-clés, clignotement, notification système) : seuls les messages des personnes le font.
 ui-options-compact-im-system-lines = Compacter aussi les lignes système des IM
@@ -8806,7 +8808,7 @@ photo-quality-warning-title = Pousser les graphismes au maximum ?
 photo-quality-warning-text = La qualité photo pousse tous les réglages graphiques au maximum tant que la fenêtre photo est ouverte : distance d'affichage, niveau de détail (LOD), ombres, reflets, textures en pleine résolution, MSAA 8x et image rendue au double. Sur un ordinateur ou une carte graphique modeste, le viewer peut beaucoup ralentir, se figer ou planter. Vos réglages reviennent quand vous la coupez ou fermez la fenêtre photo.
 photo-quality-warning-ok = Activer quand même
 photo-quality-loading = Chargement des détails… ({ $count } textures)
-photo-quality-reduced = Qualité réduite : mémoire vidéo presque pleine
+photo-quality-capped = Qualité photo plafonnée pour garder de la marge de mémoire vidéo
 photo-quality-off-after-crash = Couper la qualité photo après un plantage
 photo-quality-off-after-crash-help = Si Aurora plante ou est arrêté pendant que la qualité photo est active, le démarrage suivant la coupe et le signale sur l'écran de connexion.
 photo-freeze-hint = Prise tout de suite et gardée à l'écran jusqu'à l'enregistrement
@@ -16857,6 +16859,8 @@ debug-settings-type-color = Couleur
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = Arbres
 ui-options-trees-hint = Détail des arbres Linden à distance (0,5 par défaut). À 0, les arbres et l'herbe ne sont pas affichés.
+ui-options-smooth-lod = Changements de détail en douceur
+ui-options-smooth-lod-hint = Quand un objet change de niveau de détail, les deux niveaux se fondent en un quart de seconde au lieu de changer d'un coup, et un objet à la limite ne passe plus sans cesse de l'un à l'autre.
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = Ce que devient un prim créé avec l'outil Créer.
