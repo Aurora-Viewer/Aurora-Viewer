@@ -8043,7 +8043,6 @@ photo-quality-warning-title = Portare la grafica al massimo?
 photo-quality-warning-text = La Qualità foto porta ogni impostazione grafica al massimo mentre la finestra delle foto è aperta: distanza di disegno, livello di dettaglio (LOD), ombre, riflessi, texture a piena risoluzione, MSAA 8x e un'immagine disegnata a dimensione doppia. Su un computer o una scheda grafica modesti, il viewer può rallentare molto, bloccarsi o andare in arresto anomalo. Le impostazioni tornano come prima quando la si disattiva o si chiude la finestra delle foto.
 photo-quality-warning-ok = Attiva comunque
 photo-quality-loading = Caricamento dei dettagli… ({ $count } texture)
-photo-quality-reduced = Qualità ridotta: memoria video quasi piena
 photo-quality-off-after-crash = Disattiva la qualità foto dopo un arresto anomalo
 photo-quality-off-after-crash-help = Quando Aurora va in arresto anomalo o viene fermato mentre la Qualità foto è attiva, al prossimo avvio la disattiva e lo dice nella schermata di accesso.
 photo-freeze-hint = Scattato ora e tenuto a schermo finché non viene salvato

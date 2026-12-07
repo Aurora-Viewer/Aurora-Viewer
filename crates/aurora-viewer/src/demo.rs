@@ -249,6 +249,10 @@ pub mod legacy_bump;
 pub mod legacy_lists;
 #[path = "demo_link.rs"]
 pub mod link;
+/// Shapes that change their level of detail as our avatar walks back and
+/// forth between them (AURORA_DEMO_LOD_FADE).
+#[path = "demo_lod_fade.rs"]
+pub mod lod_fade;
 /// A market for Area Search and Inspect (`market` of AURORA_DEMO_AREA_SEARCH
 /// and AURORA_DEMO_INSPECT).
 #[path = "demo_market.rs"]
@@ -382,6 +386,10 @@ pub mod sky;
 /// (AURORA_DEMO_SLIDESHOW).
 #[path = "demo_slideshow.rs"]
 pub mod slideshow;
+/// AURORA_DEMO_SNOW_DRIFTS: a pitched roof and a wall in a west wind, where
+/// the snow piles up.
+#[path = "demo_snow_drifts.rs"]
+pub mod snow_drifts;
 /// AURORA_DEMO_SNOW_ROOF: canopies in the snow, one open at its top.
 #[path = "demo_snow_roof.rs"]
 pub mod snow_roof;
@@ -551,7 +559,18 @@ fn height(x: f32, y: f32) -> f32 {
     } else {
         0.0
     };
-    21.5 + shore + hill + dune + relief + altitude()
+    21.5 + shore + hill + dune + relief + steep_hill(x, y) + altitude()
+}
+
+/// AURORA_DEMO_STEEP_HILL=1: a 10 m mound north-east of the plaza, its
+/// sides past 45° (the snow on a steep hill: deep snow's rings, the flat
+/// snow's strips), none otherwise.
+fn steep_hill(x: f32, y: f32) -> f32 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("AURORA_DEMO_STEEP_HILL").is_ok_and(|v| v.trim() == "1")) {
+        return 0.0;
+    }
+    10.0 * (-((x - 160.0).powi(2) + (y - 152.0).powi(2)) / 50.0).exp()
 }
 
 /// `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]`: the panes (from
@@ -6956,6 +6975,12 @@ pub fn events() -> Vec<NetEvent> {
         }
         id += neon_room::COUNT;
     }
+    if lod_fade::enabled() {
+        for o in lod_fade::objects(id) {
+            add(o);
+        }
+        id += lod_fade::COUNT;
+    }
     // AURORA_DEMO_HALO: a wide translucent pane 3 m ahead of the start
     // position, facing the camera, so that the avatar stands between the
     // camera and the pane (issue #556: no halo around the avatar on it)
@@ -7616,6 +7641,33 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
         });
         return ev;
     }
+    // `emoji` (#5418): color pictures in the message and in the fixed
+    // button grid, with a variation selector, a blank line and a web link.
+    if menu == "emoji" {
+        let labels = [
+            format!("🌸 {}", aurora_i18n::tr!("demo-purple")),
+            format!("❤️ {}", aurora_i18n::tr!("demo-turquoise")),
+            format!("🎵 {}", aurora_i18n::tr!("demo-amber")),
+            format!("🔥 {}", aurora_i18n::tr!("common-yes")),
+            format!("💀 {}", aurora_i18n::tr!("common-no")),
+            aurora_i18n::tr!("common-cancel").to_owned(),
+        ];
+        ev.push(NetEvent::ScriptDialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object_id: Uuid::from_u128(0xF0),
+            object_name: aurora_i18n::tr!("demo-fountain").into(),
+            owner_name: aurora_i18n::tr!("demo-violet-wolf").into(),
+            owner_id: Uuid::nil(),
+            message: format!(
+                "{}\n\n{}\n🦋 https://x.invalid",
+                aurora_i18n::tr!("demo-choose-a-color-for-the-water"),
+                labels[..5].join("\n")
+            ),
+            channel: -4242,
+            buttons: labels.to_vec(),
+        });
+        return ev;
+    }
     // `repeat`: a fountain's menu clicked three times on one channel, then
     // once on another, and a game table's menu on the first channel
     // (Preferences › Chat › Notifications › Script dialogs per object): one
@@ -7809,6 +7861,9 @@ mod notification_tests {
                 matches!(events.as_slice(), [NetEvent::ScriptDialog { buttons, .. }] if buttons.len() == if mode == "4" { 4 } else { 12 })
             );
         }
+        let events = notification_samples(false, false, Some("emoji"));
+        assert!(matches!(events.as_slice(), [NetEvent::ScriptDialog { message, buttons, .. }]
+                if buttons.len() == 6 && buttons[1].starts_with("❤️") && message.contains("❤️") && message.contains("\n\n")));
         let events = notification_samples(false, true, None);
         assert!(matches!(events.as_slice(), [NetEvent::InstantMessage(im)] if im.dialog == 4));
         // every scripted window, then the information after them
