@@ -1463,6 +1463,12 @@ pub struct RtTuning {
     /// à-trous passes over their share (1 to 4).
     pub lamp_reuse: u32,
     pub lamp_denoise: u32,
+    /// The further rays the traced sun may send a frame at sharp shadows'
+    /// edges, for each 1024 pixels of the view (rt_lights.wgsl
+    /// `sun_more_count`): what the thin shadows' steadiness may cost,
+    /// whatever the view shows. 0 for none; the ray tracing quality sets it
+    /// (rt_shadows.rs `LampQuality`).
+    pub sun_more: u32,
     /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
@@ -1495,6 +1501,7 @@ impl Default for RtTuning {
             lamps: 64,
             lamp_reuse: 4,
             lamp_denoise: 4,
+            sun_more: 64,
             projectors: true,
             probes: true,
             gi_step: 2,
@@ -1798,6 +1805,10 @@ pub struct RenderSettings {
     /// upscaled frame in FSR's place, where the device has it
     /// (`MetalFxSupport::Ready`).
     pub metalfx: bool,
+    /// With MetalFX: it reads FSR's generated reactive mask, so the blended
+    /// faces, the particles and the water leave no trail (experimental, off
+    /// by default; macOS 14.4 and later, metalfx.rs).
+    pub metalfx_reactive: bool,
     /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
@@ -1926,6 +1937,7 @@ impl Default for RenderSettings {
             fsr_sharpness: Some(0.8),
             dlss: false,
             metalfx: false,
+            metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
             dlss_reflex: DlssReflex::Off,
@@ -2607,6 +2619,14 @@ pub struct FrameParams {
     pub cutout_alpha: bool,
     /// Rain prototype: how hard it rains, 0 (none) to 1 (a downpour).
     pub rain: f32,
+    /// The 3D drawing is paused (gaming mode, a window behind on a busy
+    /// card or past the driver's memory budget: the viewer's busy_pause.rs):
+    /// nothing of the scene is drawn, so nothing falls and the weather's
+    /// memory holds still. What lies on the ground (wet, puddles, snow,
+    /// footprints) is kept as it was, not dried or melted, and goes on from
+    /// there once the drawing comes back (its steps' time is capped at a
+    /// second, `RainWet::advance`).
+    pub scene_paused: bool,
     /// Aurora Weather: the footprints kept in the region, each x, y (m),
     /// heading (rad), half length (m), the sole's height (m), the snow
     /// fallen when it was pressed (`snow_fallen`'s count), 0, 0; and their

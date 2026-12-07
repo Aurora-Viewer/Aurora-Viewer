@@ -344,6 +344,7 @@ mod tests {
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,
+            second_life: false,
             sims: addrs.map(|addr| (addr, Sim::new(addr, 10))).into(),
             main: Some(addrs[0]),
             last_run_sent: None,

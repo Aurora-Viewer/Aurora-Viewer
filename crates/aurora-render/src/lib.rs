@@ -73,6 +73,17 @@ pub fn metalfx_support() -> MetalFxSupport {
 pub fn metalfx_wanted(setting: bool) -> bool {
     metalfx::wanted(setting)
 }
+/// MetalFX can read FSR's reactive mask on this Mac (macOS 14.4 and
+/// later): Preferences greys its experimental switch otherwise.
+pub fn metalfx_reactive_supported() -> bool {
+    metalfx::reactive_supported()
+}
+/// MetalFX reads FSR's reactive mask: the setting
+/// (`RenderSettings::metalfx_reactive`), unless `AURORA_METALFX_REACTIVE`
+/// overrides it for this launch, where the system has it (metalfx.rs).
+pub fn metalfx_reactive_wanted(setting: bool) -> bool {
+    metalfx::reactive_wanted(setting)
+}
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
 /// asks), so that Preferences shows its status when the variable turns it on.

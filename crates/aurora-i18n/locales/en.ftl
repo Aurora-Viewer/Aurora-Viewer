@@ -2586,6 +2586,9 @@ dlss-update-later = Later
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronization, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
 ui-options-fsr-fg-needs = FSR Frame Generation needs TAA or FSR 3.1 in Anti-aliasing.
+ui-options-metalfx-reactive = MetalFX reactive mask
+ui-options-metalfx-reactive-help = MetalFX takes the glass, particles and water of each frame as they are drawn, so that they leave no trail behind them. Experimental and off by default: it costs a few percent of the frame, and no visible gain has been shown yet.
+ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 or later.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calms the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free
 ui-options-transparency = Transparency
@@ -10287,6 +10290,11 @@ monitor-status-cost = Monitor cost: { $cost } per frame
 monitor-status-exported = Report: { $file }
 monitor-overview-sub = Everything the viewer consumes, over the last 60 seconds
 monitor-alert-texture-pressure = Texture budget under pressure: reduction { $step } / { $steps }, { $lowered } textures lowered. Video memory is close to the driver's budget.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimized: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
 monitor-alert-vram-over = Video memory over the driver's budget: { $usage } of { $budget }. Rendering may slow down.
 monitor-alert-losses = Network losses: { $loss } of the packets over the last second.
 monitor-see-memory = See memory
@@ -10491,6 +10499,7 @@ monitor-of-value = of { $value }
 monitor-vram-render = Rendering (targets, shadows, tables)
 monitor-vram-driver = Free room and driver
 monitor-no-reduction = no reduction
+monitor-textures-given-back = given back
 monitor-pages-target = { $pages } for a target of { $target }
 monitor-lowered = Textures lowered
 monitor-lowered-count = { $count } this session
