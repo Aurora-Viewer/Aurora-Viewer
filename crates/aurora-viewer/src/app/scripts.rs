@@ -5,7 +5,7 @@
 //     3-clause BSD
 //   newview/llagent.cpp, newview/llagent.h,
 //   newview/llpanelobjectinventory.cpp, newview/llpreviewscript.cpp,
-//   newview/llpreviewscript.h
+//   newview/llpreviewscript.h, newview/roles_constants.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -22,6 +22,9 @@ use crate::world::inventory::actions as rules;
 use aurora_net::build::{BuildCmd, perm};
 use aurora_net::scripts::{DEFAULT_SOURCE, ScriptSaved, ScriptTarget};
 use uuid::Uuid;
+
+/// GP_OBJECT_MANIPULATE (roles_constants.h).
+const GP_OBJECT_MANIPULATE: u64 = 1 << 38;
 
 const SYNTAX_DEMO_SOURCE: &str = r#"// LSL: types, variables, functions and events
 integer count = 0;
@@ -565,8 +568,13 @@ impl App {
                 .items
                 .iter()
                 .find(|it| it.item_id == target.item && it.asset_type == 10)?;
-            let member = !it.group_id.is_nil() && self.world.groups.is_member(&it.group_id);
-            let mask = rules::task_script_mask(it, self.world.agent_id, member);
+            let group = self.world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
+            let mask = rules::task_script_mask(
+                it,
+                self.world.agent_id,
+                group.is_some(),
+                group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
+            );
             let modify = !task_script_refused(&self.build, &self.world, target.object);
             let (can_read, can_edit) = task_permissions(mask, self.world.god_level);
             Some(ScriptInfo {
