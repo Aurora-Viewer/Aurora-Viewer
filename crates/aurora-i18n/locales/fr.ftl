@@ -14465,6 +14465,8 @@ poser-stopped-status = Arrêté · { $count ->
    *[other] { $count } articulations modifiées
     }
 poser-t-pose = Pose en T
+poser-starting-point = Définir comme point de départ
+poser-starting-point-tip = Cette pose devient celle où ramènent les réinitialisations, et plus aucune articulation n'est modifiée. Les enregistrements gardent tous les changements depuis le début de la pose.
 poser-start = Démarrer la pose
 poser-photo-notice = Vous seul voyez ces poses. Pour montrer une pose aux autres, importez-la comme animation.
 poser-visible-you = Visible par vous seul

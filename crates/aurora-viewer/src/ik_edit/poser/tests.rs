@@ -3292,6 +3292,56 @@ fn a_group_reset_restores_the_open_tab_and_keeps_the_rest() {
     assert!(session.edited(elbow));
 }
 #[test]
+fn the_starting_point_moves_resets_but_not_saves() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (elbow, wrist) = (rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+    let bend = Quat::from_rotation_z(0.5);
+    let shift = Vec3::new(0.0, 0.0, 0.02);
+
+    // stopped: nothing to keep
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = false;
+    editor.set_starting_point();
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(Arc::ptr_eq(&session.base, &session.capture));
+
+    // a bent elbow and a moved wrist become the starting point
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[elbow] = bend * pose.rotations[elbow];
+    pose.positions[wrist] += shift;
+    let set = session.pose.clone();
+    editor.set_starting_point();
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.edited(elbow) && !session.edited(wrist), "nothing edited from there");
+
+    // a reset comes back to it, not to the capture
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    Arc::make_mut(&mut session.pose).rotations[elbow] = Quat::IDENTITY;
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.rotations[elbow].angle_between(set.rotations[elbow]) < 1e-5);
+
+    // a save still holds the wrist's move since the capture
+    let document = document::Document::capture(&rig, session, "Kept".into(), 4);
+    let json = serde_json::to_value(&document).unwrap();
+    let joint = json["joints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["name"] == "mWristLeft")
+        .unwrap();
+    let saved: [f32; 3] = serde_json::from_value(joint["translation"].clone()).unwrap();
+    assert!(Vec3::from_array(saved).distance(shift) < 1e-6);
+
+    // a T-pose starts from the capture: the wrist's move goes
+    editor.pose_operation(&rig, &frame, controls::Operation::TPose);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.positions[wrist].distance(session.capture.positions[wrist]) < 1e-6);
+}
+#[test]
 fn compact_reset_counts_the_joints_selected_together() {
     let (world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();

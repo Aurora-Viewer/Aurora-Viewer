@@ -107,6 +107,12 @@ pub(super) struct Session {
     /// Editor-only creation paths bind to Scene's authoritative rest on the
     /// next animation tick, before rendering the pose.
     pub rest_initialized: bool,
+    /// The pose captured when posing started: saves, exports and loads
+    /// measure translations and scales from it, the subject's shape.
+    pub capture: Arc<Pose>,
+    /// The starting point: what resets go back to and edits are counted
+    /// from. The capture at first; Set as starting point moves it to the
+    /// pose (`set_starting_point`).
     pub base: Arc<Pose>,
     pub pose: Arc<Pose>,
     pub enabled: bool,
@@ -123,6 +129,7 @@ impl Session {
         Self {
             rest,
             rest_initialized: false,
+            capture: pose.clone(),
             base: pose.clone(),
             pose,
             enabled: true,
@@ -144,7 +151,7 @@ impl Session {
             return;
         }
         let old = &self.rest;
-        for pose in [&mut self.base, &mut self.pose]
+        for pose in [&mut self.capture, &mut self.base, &mut self.pose]
             .into_iter()
             .chain(self.undo.iter_mut())
             .chain(self.redo.iter_mut())
@@ -170,6 +177,14 @@ impl Session {
             to.push(std::mem::replace(&mut self.pose, pose));
         }
     }
+    /// The pose as it is becomes the starting point (Aurora's own, after
+    /// Anamnesis's Update baseline, Anamnesis/Actor/Pages/PosePage.xaml.cs):
+    /// resets come back to it and no joint counts as edited. Saves keep
+    /// every change since the capture. Not an undo step: the pose is the
+    /// same.
+    pub fn set_starting_point(&mut self) {
+        self.base = self.pose.clone();
+    }
     pub fn edited(&self, bone: usize) -> bool {
         self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
             || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
@@ -185,7 +200,7 @@ impl Session {
         let pose = Pose {
             rotations: (0..rig.len()).map(|b| resolved.authored_rotation(rig, b)).collect(),
             positions: (0..rig.len())
-                .map(|b| rig.local_pos[b] + resolved.positions[b] - self.base.positions[b])
+                .map(|b| rig.local_pos[b] + resolved.positions[b] - self.capture.positions[b])
                 .collect(),
             scales: rig.scale.clone(),
             locks: HashMap::new(),

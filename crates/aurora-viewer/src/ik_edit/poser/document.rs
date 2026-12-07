@@ -136,8 +136,8 @@ impl Document {
                             (origin.inverse() * rotation).normalize()
                         }
                         .to_array(),
-                        translation: (session.pose.positions[bone] - session.base.positions[bone]).to_array(),
-                        scale: (session.pose.scales[bone] / session.base.scales[bone]).to_array(),
+                        translation: (session.pose.positions[bone] - session.capture.positions[bone]).to_array(),
+                        scale: (session.pose.scales[bone] / session.capture.scales[bone]).to_array(),
                         locked: session.pose.locks.contains_key(&bone),
                         change: if session.pose.hold_rotation[bone] {
                             Some(false)
@@ -199,7 +199,7 @@ impl Document {
             }
             if !rotations_only {
                 let (translation, scale) = (Vec3::from_array(joint.translation), Vec3::from_array(joint.scale));
-                let base = (session.base.positions[bone], session.base.scales[bone]);
+                let base = (session.capture.positions[bone], session.capture.scales[bone]);
                 let (position, scale) = match self.channels {
                     Channels::Aurora => (base.0 + translation, base.1 * scale),
                     Channels::LegacyDelta => (base.0 + translation, base.1 + scale),
@@ -219,7 +219,7 @@ impl Document {
         if !pose.valid(rig) {
             return false;
         }
-        pose.keep_offsets(rig, &session.base);
+        pose.keep_offsets(rig, &session.capture);
         let world = pose.matrices(rig, model);
         for bone in lock {
             pose.locks.insert(bone, model * world[bone]);

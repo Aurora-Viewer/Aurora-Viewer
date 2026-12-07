@@ -14457,6 +14457,8 @@ poser-stopped-status = Stopped · { $count ->
    *[other] { $count } edited joints
     }
 poser-t-pose = T-pose
+poser-starting-point = Set as starting point
+poser-starting-point-tip = This pose becomes the one resets return to, and no joint counts as edited. Saves still keep every change since posing started.
 poser-start = Start posing
 poser-photo-notice = Only you can see these poses. To show a pose to others, upload it as an animation.
 poser-visible-you = Visible to you only

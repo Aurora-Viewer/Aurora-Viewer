@@ -107,7 +107,8 @@ impl Editor {
             }
             Operation::ResetAll => *pose = (*session.base).clone(),
             Operation::TPose => {
-                *pose = (*session.base).clone();
+                // from the capture: a T-pose keeps no starting point's moves
+                *pose = (*session.capture).clone();
                 pose.rotations.clone_from(&rig.local_rot);
                 // from here on the whole pose is the user's: it exports in
                 // full (FSPoserAnimator::setAllAvatarStartingRotationsToZero)
@@ -622,7 +623,35 @@ impl Editor {
                     self.pose_operation(rig, frame, operation);
                 }
             }
+            let edited = self.starting_point_movable(rig);
+            let button = ui
+                .add_enabled(edited, egui::Button::new(aurora_i18n::text("poser-starting-point")))
+                .on_hover_text(aurora_i18n::text("poser-starting-point-tip"))
+                .on_disabled_hover_text(aurora_i18n::text("poser-starting-point-tip"));
+            if button.clicked() {
+                self.set_starting_point();
+            }
         });
+    }
+    /// Whether Set as starting point would change anything: posing, with
+    /// a joint edited.
+    fn starting_point_movable(&self, rig: &Rig) -> bool {
+        self.poser
+            .sessions
+            .get(&self.poser.subject)
+            .filter(|s| s.enabled)
+            .is_some_and(|s| (0..rig.len()).any(|b| s.edited(b)))
+    }
+    /// The subject's pose becomes the starting point of its resets.
+    pub(super) fn set_starting_point(&mut self) {
+        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+            return;
+        };
+        if !session.enabled {
+            return;
+        }
+        session.set_starting_point();
+        self.refresh = true;
     }
 }
 /// The trackball's side, its caption under it.
