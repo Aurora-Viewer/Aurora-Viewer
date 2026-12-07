@@ -1000,6 +1000,9 @@ pub struct TextureStats {
     pub target_bytes: u64,
     pub pressure: u8,
     pub reduced: u64,
+    /// The highest step held because the window stepped back (gaming mode,
+    /// minimised, behind), not because the memory is short.
+    pub stepped_back: Option<texture_budget::SteppedBack>,
 }
 
 /// Demo textures without a file to decode (AURORA_DEMO_STREAM under a
@@ -4316,6 +4319,10 @@ impl TextureStreamer {
         }
         self.stats.target_bytes = target;
         self.stats.pressure = step;
+        // (the memory short now, not `Background::paused`: that stays set
+        // until the window is in front, and a game starting under gaming
+        // mode can push the viewer past the budget for a moment)
+        self.stats.stepped_back = texture_budget::stepped_back(self.pressure.held(), crowded, self.stepped_back, self.minimized);
     }
 }
 

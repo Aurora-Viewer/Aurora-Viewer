@@ -10173,6 +10173,11 @@ monitor-status-cost = モニターの負荷：１フレームあたり{ $cost }
 monitor-status-exported = レポート：{ $file }
 monitor-overview-sub = 直近60秒間にビューアが消費したすべて
 monitor-alert-texture-pressure = テクスチャの容量が逼迫しています：削減{ $step }／{ $steps }、{ $lowered }個のテクスチャを低解像度化。ビデオメモリがドライバの限界に近づいています。
+monitor-info-textures-given-back = { $place ->
+    [gaming] ゲームモード：テクスチャのビデオメモリをほかのプログラムに返しました。ゲームモードが終わると再び読み込まれます。
+    [minimized] ウィンドウ最小化中：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+   *[behind] バックグラウンドのウィンドウ：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+}
 monitor-alert-vram-over = ビデオメモリがドライバの容量を超えています：{ $budget }中{ $usage }。描画が遅くなる場合があります。
 monitor-alert-losses = ネットワークの損失：直近１秒間のパケットの{ $loss }。
 monitor-see-memory = メモリを見る
@@ -10377,6 +10382,7 @@ monitor-of-value =／{ $value }
 monitor-vram-render = 描画（ターゲット、影、テーブル）
 monitor-vram-driver = 空き容量とドライバ
 monitor-no-reduction = 削減なし
+monitor-textures-given-back = 返却済み
 monitor-pages-target = 目標{ $target }に対して{ $pages }
 monitor-lowered = 低解像度化したテクスチャ
 monitor-lowered-count = このセッションで{ $count }個
