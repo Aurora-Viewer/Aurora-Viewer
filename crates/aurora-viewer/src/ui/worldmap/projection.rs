@@ -28,7 +28,7 @@ impl Projection {
     pub fn to_global(&self, p: Pos2) -> Option<(f64, f64)> {
         match self {
             Projection::Flat(v) => Some(v.to_global(p)),
-            Projection::Globe(g) => g.to_grid(p).map(|g| (g.x * 256.0, g.y * 256.0)),
+            Projection::Globe(g) => g.to_place(p).map(|g| (g.x * 256.0, g.y * 256.0)),
         }
     }
 
