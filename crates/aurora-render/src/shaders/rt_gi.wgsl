@@ -312,6 +312,10 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // are), from what each pixel says of them (`share_marks`)
 @group(0) @binding(29) var<storage, read_write> sky_tiles: array<u32>;
 var<workgroup> sky_tile_marks: atomic<u32>;
+// The sky's pass: its group's pixels with their own rays, and those of them
+// with no history (`gi_sky_start`, `SKY_ALONE_PART`).
+var<workgroup> sky_group_own: atomic<u32>;
+var<workgroup> sky_group_fresh: atomic<u32>;
 
 // `c` no brighter than `SAMPLE_MAX`, its colour kept: held channel by
 // channel, a strong coloured light turned towards white.
@@ -1251,10 +1255,21 @@ fn cs_gi_sky(
 ) {
     if (local == 0u) {
         atomicStore(&sky_tile_marks, 0u);
+        atomicStore(&sky_group_own, 0u);
+        atomicStore(&sky_group_fresh, 0u);
     }
     workgroupBarrier();
     gi_count_start(1u, group);
-    atomicOr(&sky_tile_marks, gi_sky_pixel(id));
+    let start = gi_sky_start(id);
+    if (start.x != 0u) {
+        atomicAdd(&sky_group_own, 1u);
+    }
+    if (start.y != 0u) {
+        atomicAdd(&sky_group_fresh, 1u);
+    }
+    workgroupBarrier();
+    let counted = vec2<u32>(atomicLoad(&sky_group_own), atomicLoad(&sky_group_fresh));
+    atomicOr(&sky_tile_marks, gi_sky_pixel(id, counted));
     gi_count_flush();
     workgroupBarrier();
     if (local == 0u) {
@@ -1635,6 +1650,84 @@ fn sky_layer_store(hp: vec2<i32>, guide: vec4<f32>, sky: vec2<f32>, probes: bool
     }
 }
 
+// What `gi_sky_start` found of an invocation's traced pixel, for
+// `gi_sky_pixel` once its group has counted the pixels without history.
+struct SkyStart {
+    // in the image
+    live: bool,
+    s: GiSurface,
+    guide: vec4<f32>,
+    // its shares are its own rays' (`gi_sky_pixel`), and what follows is set
+    own: bool,
+    flat: vec3<f32>,
+    back: Back,
+    // the reference's 2048 rays (`DIAG_SKY_REFERENCE`, `DIAG_SKY_SPLIT`)
+    truth: bool,
+    past: SkyKept,
+    // no history
+    fresh: bool,
+};
+var<private> sky_start: SkyStart;
+
+// A pixel without history traces `RESET_RAYS` where at least one pixel in
+// this many of its group's with their own rays has none either: what a view
+// uncovers comes in patches (the screen's edge, the side of a body), where
+// the pooling finds no rays around. Scattered pixels, a strand at a time,
+// stay under it.
+const SKY_ALONE_PART: u32 = 2u;
+
+// The first half of `gi_sky_pixel`: the traced pixel `id`'s surface and
+// last frame's shares of it (`sky_kept`), in `sky_start`. Returns
+// (whether the pixel has its own rays, whether it has no history), for its
+// group to count.
+fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
+    gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
+    if (all(id.xy == vec2<u32>(0u))) {
+        gi_points();
+    }
+    if (id.y < 6u && id.x < FIBER_SLOTS) {
+        fiber_place(id.x, id.y);
+    }
+    let hp = vec2<i32>(id.xy);
+    sky_start.live = all(hp < vec2<i32>(params.half.xy));
+    sky_start.own = false;
+    sky_start.fresh = false;
+    if (!sky_start.live) {
+        return vec2<u32>(0u);
+    }
+    let pixel = hp * grid_step();
+    let s = gi_surface(hp);
+    let guide = textureLoad(gi_guide, hp, 0);
+    sky_start.s = s;
+    sky_start.guide = guide;
+    if (guide.z <= 0.0) {
+        return vec2<u32>(0u);
+    }
+    let view = diag();
+    let pos = s.world;
+    let n = unpack_normal(guide.xy);
+    let dist = distance(pos, params.camera.xyz);
+    // (`gi_sky_pixel` says why a layer has its own rays where it lies on
+    // its surface)
+    var lies = s.layer.z <= 0.0;
+    if (!lies && s.depth > 0.0) {
+        let behind = distance(unproject(pixel, s.depth), params.camera.xyz);
+        // (rt_view.wgsl `LAYER_REACH`)
+        lies = abs(behind - s.layer.z) <= max(LAYER_REACH, 0.01 * s.layer.z);
+    }
+    sky_start.own = gi.frame.y != 0u && view != DIAG_SKY_PROBES && view != DIAG_VIEW_SHARES && lies;
+    if (!sky_start.own) {
+        return vec2<u32>(0u);
+    }
+    sky_start.flat = gi_flat(s, pixel);
+    sky_start.back = sky_back(pixel, s.depth, pos, dist);
+    sky_start.truth = view == DIAG_SKY_REFERENCE
+        || (view == DIAG_SKY_SPLIT && f32(pixel.x) >= params.screen.x * 0.5);
+    sky_start.past = sky_kept(pixel, sky_start.back, pos, dist, sky_start.flat, n, sky_start.truth);
+    sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
+    return vec2<u32>(1u, select(0u, 1u, sky_start.fresh));
+}
+
 // What a traced pixel sees of the sky and what its reflection sees of the
 // place (common.wgsl `screen_sky`, `screen_open`), at the place and with the
 // normal its guide holds: both whole where it holds no face, and the
@@ -1653,21 +1746,17 @@ fn sky_layer_store(hp: vec2<i32>, guide: vec4<f32>, sky: vec2<f32>, probes: bool
 // (rt_denoise.wgsl `cs_atrous_shares`) before `cs_gi_filter` brings it up.
 // Returns what its shares say of its tile's (`share_marks`, the sky's then
 // the reflection's four bits higher), for the tile's mark.
-fn gi_sky_pixel(id: vec3<u32>) -> u32 {
-    gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
-    if (all(id.xy == vec2<u32>(0u))) {
-        gi_points();
-    }
-    if (id.y < 6u && id.x < FIBER_SLOTS) {
-        fiber_place(id.x, id.y);
-    }
-    let hp = vec2<i32>(id.xy);
-    if (any(hp >= vec2<i32>(params.half.xy))) {
+//
+// `group` is how many of its group's pixels have their own rays and how
+// many of those have no history (`gi_sky_start`).
+fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
+    if (!sky_start.live) {
         return 0u;
     }
+    let hp = vec2<i32>(id.xy);
     let pixel = hp * grid_step();
-    let s = gi_surface(hp);
-    let guide = textureLoad(gi_guide, hp, 0);
+    let s = sky_start.s;
+    let guide = sky_start.guide;
     var sky = vec2<f32>(1.0);
     var kept_now = vec2<f32>(pack_sky(1.0, 0.0));
     // (`sky` is the probes' answer, or none)
@@ -1695,13 +1784,7 @@ fn gi_sky_pixel(id: vec3<u32>) -> u32 {
         // sky: its ray is one of that surface's. A layer that stands off
         // (a pane before a room) keeps the probes' answer, as the shading
         // reads the layer's own from them (`sky_layer_store`).
-        var lies = s.layer.z <= 0.0;
-        if (!lies && s.depth > 0.0) {
-            let behind = distance(unproject(pixel, s.depth), params.camera.xyz);
-            // (rt_view.wgsl `LAYER_REACH`)
-            lies = abs(behind - s.layer.z) <= max(LAYER_REACH, 0.01 * s.layer.z);
-        }
-        let own = gi.frame.y != 0u && view != DIAG_SKY_PROBES && view != DIAG_VIEW_SHARES && lies;
+        let own = sky_start.own;
         if (!own || view == DIAG_OPEN_PROBES) {
             sky = gi_sky_view(pos, n, params.camera.xyz - pos);
         }
@@ -1712,11 +1795,11 @@ fn gi_sky_pixel(id: vec3<u32>) -> u32 {
         }
         if (own) {
             probes = view == DIAG_OPEN_PROBES;
-            let flat = gi_flat(s, pixel);
-            let back = sky_back(pixel, s.depth, pos, dist);
-            let truth = view == DIAG_SKY_REFERENCE
-                || (view == DIAG_SKY_SPLIT && f32(pixel.x) >= params.screen.x * 0.5);
-            let past = sky_kept(pixel, back, pos, dist, flat, n, truth);
+            let flat = sky_start.flat;
+            let back = sky_start.back;
+            let truth = sky_start.truth;
+            let past = sky_start.past;
+            let fresh = sky_start.fresh;
             // With no history (a photo, a new size, and each pixel a moving
             // view uncovers: what comes in at the screen's edge, what stood
             // behind an avatar, the side of a body the view turns to), as
@@ -1724,9 +1807,17 @@ fn gi_sky_pixel(id: vec3<u32>) -> u32 {
             // left such a pixel black or white, and the pixels uncovered
             // with it too: splotches over the skin of an avatar the view
             // turns around, for the half second their history took.
-            let fresh = truth || params.mode.w < 0.5 || past.count < 0.5;
+            //
+            // A pixel alone without one among pixels that kept theirs (a
+            // strand of lace or a leaf's edge that no pixel around held,
+            // `sky_kept_beside`) traces one ray: its share goes out as one
+            // ray's mean, and the pooling gives it those of its surface
+            // around (rt_denoise.wgsl `cs_atrous_shares`). Scattered over
+            // lace and ivy, such pixels had nearly every group of the pass
+            // wait on one pixel's `RESET_RAYS`.
+            let reset = truth || params.mode.w < 0.5 || (fresh && group.y * SKY_ALONE_PART >= group.x);
             let origin = ray_origin(pos, flat, dist);
-            let rays = select(1u, RESET_RAYS, fresh);
+            let rays = select(1u, RESET_RAYS, reset);
             var seen = 0.0;
             if (fresh) {
                 seen = sky_seen(id.xy, origin, n, rays);
