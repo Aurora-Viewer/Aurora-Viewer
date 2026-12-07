@@ -218,6 +218,24 @@ pub fn show(
         }
         form.selection_shown_for = Some(current_key.clone());
     }
+    // `page` is only a position; the account the fields name is the truth.
+    // When idle, keep that account centred: a resize across the sidebar's
+    // width (layout.rs), a maximize, or a changed account count changes how
+    // many cards a page holds, and the old page would centre, then select,
+    // another account (#5974).
+    if paginated
+        && !form.motion.moving()
+        && !form.motion.is_dragging()
+        && !form.editing
+        && !form.adding
+        && !form.busy
+        && let Some(index) = index_of(settings, form)
+    {
+        let wanted = (index + form.accounts.len() - per_page / 2) % form.accounts.len();
+        if form.page != wanted {
+            centre(form, index, per_page);
+        }
+    }
     let card_width = layout.card_width;
     // The overlay frame includes a one-point stroke on each side.
     let inner_width = card_width - 2.0 * f32::from(layout.margin) - 2.0;
@@ -970,13 +988,36 @@ mod tests {
         form: &mut LoginForm,
         frame: usize,
         events: Vec<egui::Event>,
+        manager: Option<(&mut crate::ui::grids::Manager, &tokio::runtime::Handle)>,
+    ) -> egui::FullOutput {
+        draw_fixture_with_manager_at(ctx, settings, form, frame, events, Vec2::new(1280.0, 720.0), manager)
+    }
+
+    fn draw_fixture_at(
+        ctx: &Context,
+        settings: &mut Settings,
+        form: &mut LoginForm,
+        frame: usize,
+        events: Vec<egui::Event>,
+        screen: Vec2,
+    ) -> egui::FullOutput {
+        draw_fixture_with_manager_at(ctx, settings, form, frame, events, screen, None)
+    }
+
+    fn draw_fixture_with_manager_at(
+        ctx: &Context,
+        settings: &mut Settings,
+        form: &mut LoginForm,
+        frame: usize,
+        events: Vec<egui::Event>,
+        screen: Vec2,
         mut manager: Option<(&mut crate::ui::grids::Manager, &tokio::runtime::Handle)>,
     ) -> egui::FullOutput {
         let theme = crate::theme::Theme::default();
         theme.apply(ctx, 1.0);
         super::super::test_output(ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)),
                 time: Some(frame as f64 / 30.0),
                 events,
                 ..Default::default()
@@ -1205,12 +1246,16 @@ mod tests {
     }
 
     fn assert_centred(output: &egui::FullOutput, form: &LoginForm, index: usize) {
+        assert_centred_at(output, form, index, 640.0);
+    }
+
+    fn assert_centred_at(output: &egui::FullOutput, form: &LoginForm, index: usize, middle: f32) {
         // the name is centred under the profile picture, in the card's middle
         let name = text_rect(output, &format!("synthetic-{index}")).expect("central account name");
         let centre = name.center().x;
         assert!(
-            (centre - 640.0).abs() < 1.0,
-            "selected card of {} must be centred: {centre}",
+            (centre - middle).abs() < 1.0,
+            "selected card of {} must be centred on {middle}: {centre}",
             form.accounts.len()
         );
     }
@@ -1235,6 +1280,38 @@ mod tests {
             draw_fixture(&ctx, &mut settings, &mut form, 8, vec![key(egui::Key::Enter)]);
             assert_eq!(form.pending_connect, Some(last), "Enter logs in the last login ({count} cards)");
             assert_eq!(settings.username, format!("synthetic-{last}"));
+        }
+    }
+
+    #[test]
+    fn a_layout_change_keeps_the_selected_account() {
+        // The window is restored narrow (three cards per page) and then
+        // maximized across the width where the sidebar appears (one card):
+        // the page index kept from the old layout used to centre, and so
+        // select, the previous account in the list (#5974).
+        for last in [0, 4] {
+            let ctx = Context::default();
+            let (mut settings, mut form) = fixture(5);
+            settings.username = format!("synthetic-{last}");
+            settings.last_login = Some(form.accounts[last].key());
+            let narrow = Vec2::new(1280.0, 720.0);
+            let wide = Vec2::new(1512.0, 916.0);
+            let mut output = draw_fixture_at(&ctx, &mut settings, &mut form, 0, vec![], narrow);
+            for frame in 1..6 {
+                output = draw_fixture_at(&ctx, &mut settings, &mut form, frame, vec![], narrow);
+            }
+            assert_eq!(settings.username, format!("synthetic-{last}"), "narrow, {last}");
+            assert_centred_at(&output, &form, last, narrow.x / 2.0);
+            for frame in 6..10 {
+                output = draw_fixture_at(&ctx, &mut settings, &mut form, frame, vec![], wide);
+            }
+            assert_eq!(settings.username, format!("synthetic-{last}"), "maximized, {last}");
+            assert_centred_at(&output, &form, last, wide.x / 2.0);
+            for frame in 10..14 {
+                output = draw_fixture_at(&ctx, &mut settings, &mut form, frame, vec![], narrow);
+            }
+            assert_eq!(settings.username, format!("synthetic-{last}"), "restored, {last}");
+            assert_centred_at(&output, &form, last, narrow.x / 2.0);
         }
     }
 
