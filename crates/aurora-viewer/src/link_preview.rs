@@ -437,19 +437,6 @@ fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
                 });
             })();</script>"#
             }
-            ClipSource::Hosted(hosted::Hosted::TikTok { .. }) => {
-                r#"<script>(function(){
-                var origin='https://www.tiktok.com', played=false;
-                window.addEventListener('message',function(e){
-                    var frame=document.querySelector('iframe'), data=e.data;
-                    if(played||!frame||e.origin!==origin||e.source!==frame.contentWindow||!data||data['x-tiktok-player']!==true)return;
-                    if(data.type==='onStateChange'&&data.value===1){
-                        played=true;
-                        frame.contentWindow.postMessage({type:'unMute','x-tiktok-player':true},origin);
-                    }
-                });
-            })();</script>"#
-            }
             _ => "",
         };
         return format!(
@@ -939,6 +926,43 @@ fn adult_site_media_waits_for_an_explicit_preview_click() {
             "{url}"
         );
     }
+}
+
+#[test]
+fn new_video_providers_wait_for_consent_under_known_sites() {
+    let known = Settings::default();
+    let all = Settings {
+        load: Load::All,
+        ..known.clone()
+    };
+    for url in [
+        "https://streamable.com/hn8hq",
+        "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+        "https://kick.com/chessbrah",
+        "https://geo.dailymotion.com/player/x8lr5.html?video=x84sh87",
+    ] {
+        assert!(
+            matches!(decide(&known, Place::Im, Sender::Resident, url), Some((_, Start::Ask))),
+            "{url}"
+        );
+        assert!(
+            matches!(decide(&all, Place::Im, Sender::Resident, url), Some((_, Start::Load))),
+            "{url}"
+        );
+        assert!(
+            matches!(decide(&all, Place::Im, Sender::Object, url), Some((_, Start::Ask))),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn tiktok_opens_the_provider_controls_without_asking_it_to_autoplay() {
+    let url = "https://www.tiktok.com/@scout2015/video/6718335390845095173";
+    let clip = Clip::of(url).unwrap();
+    assert!(clip.requires_player_click());
+    assert!(clip.player().contains("autoplay=0"));
+    assert!(!clip_page(&clip, 100, 1).contains("postMessage"));
 }
 
 pub fn adult_link(url: &str) -> bool {
@@ -2193,7 +2217,7 @@ mod tests {
         let cases = [
             (
                 "https://www.tiktok.com/@scout2015/video/6718335390845095173?tracking=keep-out",
-                "https://www.tiktok.com/player/v1/6718335390845095173?autoplay=1&force_muted=0&rel=0",
+                "https://www.tiktok.com/player/v1/6718335390845095173?autoplay=0&force_muted=0&rel=0",
             ),
             (
                 "https://www.bilibili.com/video/BV1B7411m7LV/?p=2&tracking=keep-out",

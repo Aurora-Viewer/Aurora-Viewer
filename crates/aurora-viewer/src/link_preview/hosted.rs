@@ -110,7 +110,8 @@ impl Hosted {
     pub(super) fn requires_player_click(&self) -> bool {
         matches!(
             self,
-            Self::InstagramReel(_)
+            Self::TikTok { .. }
+                | Self::InstagramReel(_)
                 | Self::FacebookReel(_)
                 | Self::Dailymotion { .. }
                 | Self::Arte { .. }
@@ -327,7 +328,7 @@ impl Hosted {
             Self::TwitchVideo(id) => format!("https://player.twitch.tv/?video=v{id}&parent=127.0.0.1&autoplay=true&muted=false"),
             Self::TwitchLive(channel) => format!("https://player.twitch.tv/?channel={channel}&parent=127.0.0.1&autoplay=true&muted=false"),
             Self::KickLive(channel) => format!("https://player.kick.com/{channel}?autoplay=true&muted=false"),
-            Self::TikTok { id, .. } => format!("https://www.tiktok.com/player/v1/{id}?autoplay=1&force_muted=0&rel=0"),
+            Self::TikTok { id, .. } => format!("https://www.tiktok.com/player/v1/{id}?autoplay=0&force_muted=0&rel=0"),
             Self::Bilibili { id, part } => {
                 let id = id
                     .strip_prefix("av")
