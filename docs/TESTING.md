@@ -10308,9 +10308,10 @@ failure. Grid validation and any paid upload are performed by the human.
   Narrow the chat and check that the
   player stays in the conversation and its controls remain clickable.
   With the default Known sites setting, links from unknown sites show a generic
-  music card before a click and load the title, cover and available credits after
-  opening the player. The All sites setting allows their catalog details to load
-  before playback. Check Spotify's external-link icon with the Spotify app closed.
+  music card. Click **Show details** to load the title, cover and available
+  credits while leaving the player closed. The triangle still opens the player.
+  The All links setting allows catalog details to load automatically.
+  Check Spotify's external-link icon with the Spotify app closed.
   After accepting the Viewer’s usual external-link confirmation if shown, the
   system browser opens the Spotify catalog page.
   The demo uses public catalog links and loads the

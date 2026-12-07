@@ -885,7 +885,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
         if start == Start::Load || pv.asked.contains(&k) {
             pv.request(url, target, start == Start::Load && pv.settings.load == lp::Load::Trusted, pass);
         }
-        music_card(ui, p, pv, k, url, music, (width + VIDEO_EXTRA).min(ui.available_width().max(80.0)));
+        music_card(ui, p, pv, k, url, music, start);
         return;
     }
     if start == Start::Ask && !pv.asked.contains(&k) {
@@ -1226,7 +1226,7 @@ fn compact_card<R>(
     icon: &str,
     cover: Option<(&Shown, bool)>,
     title: &str,
-    note: &str,
+    subtitle: impl FnOnce(&mut egui::Ui),
     end: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     egui::Frame::new()
@@ -1259,16 +1259,20 @@ fn compact_card<R>(
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.ink)).truncate())
                         .on_hover_text(title);
-                    if !note.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).truncate())
-                            .on_hover_text(note);
-                    }
+                    subtitle(ui);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), end).inner
             })
             .inner
         })
         .inner
+}
+
+fn compact_note(ui: &mut egui::Ui, p: &Palette, note: &str) {
+    if !note.is_empty() {
+        ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).truncate())
+            .on_hover_text(note);
+    }
 }
 
 /// The card of a preview that waits for a click; true when "Show" is
@@ -1294,32 +1298,36 @@ fn ask_card(ui: &mut egui::Ui, p: &Palette, url: &str, target: &Target, width: f
         icon,
         None,
         &title,
-        aurora_i18n::tr!("ui-chat-preview-not-loaded"),
+        |ui| compact_note(ui, p, aurora_i18n::tr!("ui-chat-preview-not-loaded")),
         |ui| crate::ui::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("ui-chat-preview-show"), Vec2::new(84.0, 28.0)).clicked(),
     )
 }
 
 /// The embed only opens when clicked. The original share link stays available
 /// for catalog items that the provider cannot play in an embedded browser.
-fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, music: &lp::Music, width: f32) {
+fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, music: &lp::Music, start: Start) {
     let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let width = pv.settings.size.width().min(ui.available_width().max(80.0));
+    let width = (width + VIDEO_EXTRA).min(ui.available_width().max(80.0));
     let here = pv.playing.as_ref().is_some_and(|player| player.key == k);
+    let can_load = start == Start::Load || pv.asked.contains(&k);
     let provider = music.provider.name();
     let label = match music.kind {
         lp::MusicKind::Track => aurora_i18n::tr!("ui-chat-preview-music-track", provider = provider),
         lp::MusicKind::Album => aurora_i18n::tr!("ui-chat-preview-music-album", provider = provider),
         lp::MusicKind::Playlist => aurora_i18n::tr!("ui-chat-preview-music-playlist", provider = provider),
     };
-    let (title, detail, cover) = match pv.cache.get(url).map(|cached| &cached.entry) {
-        Some(Entry::Music { title, detail, cover }) => (title.as_str(), detail.as_deref(), cover.as_ref()),
-        _ => (label.as_str(), None, None),
+    let cached = pv.cache.get(url).filter(|_| can_load).map(|cached| &cached.entry);
+    let (title, note, cover) = match cached {
+        Some(Entry::Music { title, detail, cover }) => (title.as_str(), detail.as_deref().unwrap_or(&label), cover.as_ref()),
+        Some(Entry::Queued | Entry::Loading) => (label.as_str(), aurora_i18n::tr!("ui-chat-preview-music-loading-details"), None),
+        Some(Entry::Failed(_)) => (label.as_str(), aurora_i18n::tr!("ui-chat-preview-music-details-unavailable"), None),
+        _ => (label.as_str(), "", None),
     };
     let note = if here && pv.web.as_ref().is_some_and(|web| web.volume <= 0.0) {
         aurora_i18n::tr!("ui-chat-preview-music-muted")
-    } else if title != label {
-        detail.unwrap_or(&label)
     } else {
-        ""
+        note
     };
     let minimum_width = music.minimum_width();
     let size = Vec2::new(width, music.height() * (width / minimum_width).min(1.0));
@@ -1332,24 +1340,49 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     let open_tip = link_tip(&external_page, false);
     let mut open = false;
     let mut stop = false;
-    let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.asked.contains(&k);
+    let mut show_details = false;
+    let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.revealed.contains(&k);
     let resp = ui.vertical(|ui| {
-        compact_card(ui, p, width, "music", cover.map(|cover| (cover, blur_cover)), title, note, |ui| {
-            open = crate::ui::widgets::icon_button(ui, p, "external-link-filled", &open_tip, true);
-            if here {
-                stop = crate::ui::widgets::icon_button(ui, p, "player-stop-filled", aurora_i18n::tr!("ui-chat-preview-music-stop"), true);
-                false
-            } else {
-                crate::ui::widgets::icon_button(ui, p, "player-play-filled", aurora_i18n::tr!("ui-chat-preview-music-open"), true)
-            }
-        })
+        compact_card(
+            ui,
+            p,
+            width,
+            "music",
+            cover.map(|cover| (cover, blur_cover)),
+            title,
+            |ui| {
+                if can_load {
+                    compact_note(ui, p, note);
+                } else {
+                    let label = aurora_i18n::tr!("ui-chat-preview-music-show-details");
+                    show_details = ui
+                        .add(egui::Link::new(RichText::new(label).size(11.5)))
+                        .on_hover_text(aurora_i18n::tr!("ui-chat-preview-not-loaded"))
+                        .clicked();
+                }
+            },
+            |ui| {
+                open = crate::ui::widgets::icon_button(ui, p, "external-link-filled", &open_tip, true);
+                if here {
+                    stop =
+                        crate::ui::widgets::icon_button(ui, p, "player-stop-filled", aurora_i18n::tr!("ui-chat-preview-music-stop"), true);
+                    false
+                } else {
+                    crate::ui::widgets::icon_button(ui, p, "player-play-filled", aurora_i18n::tr!("ui-chat-preview-music-open"), true)
+                }
+            },
+        )
     });
     if open {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::OpenUrlExternal(external_page));
     }
+    if show_details || resp.inner {
+        pv.asked.insert(k);
+        ui.ctx().request_repaint();
+    }
     if resp.inner {
         let title = title.to_owned();
-        pv.asked.insert(k);
+        pv.revealed.insert(k);
         let mut web = if spotify { WebView::spotify_preview() } else { WebView::default() };
         web.navigate(&music.player_page(url));
         pv.playing = Some(Playing {
@@ -1393,9 +1426,16 @@ fn too_large(ui: &mut egui::Ui, p: &Palette, url: &str, size: Option<u64>, width
         None => aurora_i18n::tr!("ui-chat-preview-too-large-unknown", limit = limit.as_str()),
     };
     let note = aurora_i18n::tr!("ui-chat-preview-over-limit", limit = limit.as_str());
-    let open = compact_card(ui, p, width, "photo-filled", None, &title, &note, |ui| {
-        crate::ui::widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open"), true)
-    });
+    let open = compact_card(
+        ui,
+        p,
+        width,
+        "photo-filled",
+        None,
+        &title,
+        |ui| compact_note(ui, p, &note),
+        |ui| crate::ui::widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open"), true),
+    );
     if open {
         super::open_web_link(ui.ctx(), url);
     }
@@ -1686,6 +1726,52 @@ fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_details_open_without_starting_the_player() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let url = "https://music.apple.com/us/song/dreams/594061856";
+        let target = lp::target(url).unwrap();
+        let mut pv = Previews::default();
+        pv.cache.insert(
+            url.into(),
+            Cached {
+                used: 0,
+                entry: Entry::Music {
+                    title: "Dreams".into(),
+                    detail: Some("Fleetwood Mac".into()),
+                    cover: None,
+                },
+            },
+        );
+        let draw =
+            |frames: &mut Frames, pv: &mut Previews, key, events| frames.run(events, |ui| card(ui, &p, pv, key, url, &target, Start::Ask));
+        let texts = draw(&mut frames, &mut pv, 1, vec![]);
+        assert!(!texts.iter().any(|text| text.source == "Dreams"));
+        let button = texts
+            .iter()
+            .find(|text| text.source == aurora_i18n::tr!("ui-chat-preview-music-show-details"))
+            .unwrap()
+            .rect
+            .center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut frames, &mut pv, 1, vec![egui::Event::PointerMoved(button), click(true)]);
+        draw(&mut frames, &mut pv, 1, vec![click(false)]);
+        assert!(pv.asked.contains(&1));
+        assert!(pv.revealed.is_empty());
+        assert!(pv.playing.is_none());
+        let texts = draw(&mut frames, &mut pv, 1, vec![]);
+        assert!(texts.iter().any(|text| text.source == "Dreams"));
+        let texts = draw(&mut frames, &mut pv, 2, vec![]);
+        assert!(!texts.iter().any(|text| text.source == "Dreams"));
+    }
 
     #[test]
     fn ready_media_replace_only_their_raw_links_and_restore_them_when_unavailable() {
