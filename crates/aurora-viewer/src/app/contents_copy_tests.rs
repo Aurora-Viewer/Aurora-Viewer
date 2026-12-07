@@ -303,37 +303,25 @@ fn large_copy(count: usize) -> (PendingCopy, Inventory, Instant) {
 }
 
 #[test]
-fn contents_copy_large_transfer_stages_only_a_bounded_queue_and_refills_on_dispatch() {
+fn contents_copy_large_transfer_queues_every_request_once_without_refills() {
     let (mut copy, mut inv, now) = large_copy(5506);
+    let batch = copy.batch().unwrap();
+    assert_eq!(batch.items.len(), 5506);
+    copy.record_batch(&batch, now);
+    assert_eq!(copy.sent, 5506);
+    assert_eq!(copy.progress.dispatched(), 0);
+    assert!(copy.batch().is_none());
     let mut dispatched = HashSet::new();
-    let mut time = now;
-    let mut queue = std::collections::VecDeque::new();
-    let mut max_outstanding = 0;
-    loop {
-        if let Some(batch) = copy.batch() {
-            copy.record_batch(&batch, time);
-            queue.extend(batch.items);
-            assert!(queue.len() <= COPY_WINDOW);
-            assert_eq!(queue.len(), copy.sent - copy.progress.dispatched());
-            assert!(copy.batch().is_none());
-        }
-        let Some(item) = queue.pop_front() else { break };
+    for item in &batch.items {
         assert!(dispatched.insert(item.item_id));
         assert!(copy.progress.dispatch(|| {}));
-        time += Duration::from_millis(6);
-        // Delay every destination update for the first 100 sends: neither
-        // UDP acknowledgements nor inventory arrivals gate copyable requests.
-        if dispatched.len() >= 100 {
-            receive(&mut inv, copy.folder, 10000 + item.item_id.as_u128(), &item.name, 7, 7);
-        }
-        max_outstanding = max_outstanding.max(copy.progress.dispatched() - copy.arrived);
-        assert_eq!(copy.poll(&inv, time), CopyState::Pending);
     }
-    assert_eq!(dispatched.len(), 5506);
+    let time = now + Duration::from_millis(4 * 5506);
     assert_eq!(copy.progress.dispatched(), 5506);
-    assert!(max_outstanding > COPY_WINDOW);
-    assert_eq!(copy.arrived, 5407);
-    for item in &copy.source.items[..99] {
+    assert_eq!(copy.poll(&inv, time), CopyState::Pending);
+    assert_eq!(copy.arrived, 0);
+    assert!(copy.batch().is_none());
+    for item in &batch.items {
         receive(&mut inv, copy.folder, 10000 + item.item_id.as_u128(), &item.name, 7, 7);
     }
     assert_eq!(copy.poll(&inv, time), CopyState::Complete);
@@ -399,19 +387,15 @@ fn a_queued_copy_has_no_transfer_deadline_until_it_is_activated() {
 }
 
 #[test]
-fn contents_copy_refills_around_one_missing_arrival_without_resending() {
+fn contents_copy_dispatches_around_one_missing_arrival_without_resending() {
     let (mut copy, mut inv, now) = large_copy(534);
     let mut dispatched = HashSet::new();
     let mut time = now;
-    let mut queue = std::collections::VecDeque::new();
     let missing = copy.source.items[0].item_id;
-    loop {
-        if let Some(batch) = copy.batch() {
-            copy.record_batch(&batch, time);
-            queue.extend(batch.items);
-            assert!(queue.len() <= COPY_WINDOW);
-        }
-        let Some(item) = queue.pop_front() else { break };
+    let batch = copy.batch().unwrap();
+    assert_eq!(batch.items.len(), 534);
+    copy.record_batch(&batch, now);
+    for item in batch.items {
         assert!(dispatched.insert(item.item_id), "no request may be resent");
         assert!(copy.progress.dispatch(|| {}));
         time += Duration::from_millis(150);
@@ -431,7 +415,7 @@ fn contents_copy_refills_around_one_missing_arrival_without_resending() {
 }
 
 #[test]
-fn contents_copy_interrupted_dispatch_does_not_count_staged_items_or_refill() {
+fn contents_copy_interrupted_dispatch_does_not_count_queued_items() {
     let (mut copy, mut inv, now) = large_copy(32);
     let first = copy.batch().unwrap();
     copy.record_batch(&first, now);
@@ -441,7 +425,7 @@ fn contents_copy_interrupted_dispatch_does_not_count_staged_items_or_refill() {
     assert_eq!(copy.poll(&inv, now), CopyState::Interrupted);
     assert_eq!(copy.arrived, 1);
     assert_eq!(copy.progress.dispatched(), 1);
-    assert_eq!(copy.sent, COPY_WINDOW);
+    assert_eq!(copy.sent, 32);
     assert!(copy.batch().is_none());
     assert!(!copy.progress.dispatch(|| panic!("cancelled requests must not be sent")));
 }
@@ -560,6 +544,13 @@ fn contents_copy_dispatch_rechecks_permissions_and_queues_only_the_requested_ite
     let mut build = BuildTool::default();
     build.on_task_inventory(&world, object_id, Some(1), source.items.clone());
     build.out.clear();
+    let all = dispatch_contents_batch(&mut build, &world, copy.folder, copy.batch().unwrap(), &copy.progress).unwrap();
+    assert_eq!(all.items.len(), 32);
+    assert_eq!(build.out.len(), 32);
+    build.out.clear();
+
+    // Arrival-confirmed wear batches still recheck changed permissions before dispatch.
+    copy.wear = Some(WearMode::Append);
     let batch = dispatch_contents_batch(&mut build, &world, copy.folder, copy.batch().unwrap(), &copy.progress).unwrap();
     assert_eq!(build.out.len(), COPY_WINDOW);
     for (command, item) in build.out.iter().zip(&batch.items) {
@@ -668,7 +659,7 @@ fn contents_copy_confirmed_moves_leave_both_views_and_stale_listings_cannot_rest
 }
 
 #[test]
-fn contents_copy_refilling_does_not_extend_the_last_arrival_deadline() {
+fn contents_copy_dispatching_does_not_extend_the_last_arrival_deadline() {
     let (mut copy, mut inv, now) = large_copy(32);
     let first = copy.batch().unwrap();
     copy.record_batch(&first, now);
@@ -676,9 +667,9 @@ fn contents_copy_refilling_does_not_extend_the_last_arrival_deadline() {
     let arrived_at = now + Duration::from_secs(1);
     receive(&mut inv, copy.folder, 90001, &first.items[0].name, 7, 7);
     assert_eq!(copy.poll(&inv, arrived_at), CopyState::Pending);
-    let refill = copy.batch().unwrap();
-    assert_eq!(refill.items.len(), 1);
-    copy.record_batch(&refill, arrived_at + Duration::from_secs(5));
+    assert!(copy.batch().is_none());
+    assert!(copy.progress.dispatch(|| {}));
+    assert_eq!(copy.poll(&inv, arrived_at + Duration::from_secs(5)), CopyState::Pending);
     assert_eq!(copy.poll(&inv, arrived_at + COPY_TIMEOUT), CopyState::Timeout);
 }
 

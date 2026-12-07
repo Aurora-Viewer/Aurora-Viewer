@@ -39,7 +39,7 @@ const WEAR_TIMEOUT: Duration = Duration::from_secs(60);
 // original requests in the network session, refetches a stalled destination
 // and stops after 60 seconds without new arrivals (#5250: simulator load rejections).
 const COPY_TIMEOUT: Duration = Duration::from_secs(60);
-// Local queue capacity, not an arrival window for entirely copyable contents.
+// Arrival-confirmed batch size for mixed/no-copy transfers and Copy and wear.
 const COPY_WINDOW: usize = 16;
 const COPY_RECONCILE: Duration = Duration::from_secs(10);
 
@@ -174,21 +174,20 @@ impl PendingCopy {
         if !self.active || self.sent == self.count || self.progress.cancelled() {
             return None;
         }
-        let queued = self.sent.saturating_sub(self.progress.dispatched());
-        // Copyable contents refill as original requests leave the local queue,
-        // independently of acknowledgements and inventory arrivals. Mixed/no-copy
-        // transfers and Copy and wear retain full-batch arrival confirmation.
-        if (queued != 0 || self.sent != self.arrived) && (self.wear.is_some() || !self.source.transfer.moved.is_empty()) {
-            return None;
-        }
-        let room = COPY_WINDOW.saturating_sub(queued);
-        if room == 0 {
-            return None;
-        }
+        // Entirely copyable contents enter the network pacer in one submission.
+        // Mixed/no-copy transfers and Copy and wear retain arrival-confirmed batches.
+        let end = if self.wear.is_some() || !self.source.transfer.moved.is_empty() {
+            if self.progress.dispatched() != self.sent || self.sent != self.arrived {
+                return None;
+            }
+            (self.sent + COPY_WINDOW).min(self.count)
+        } else {
+            self.count
+        };
         Some(CopyRequest {
             object: self.source.object,
             name: self.source.name.clone(),
-            items: self.source.items[self.sent..(self.sent + room).min(self.count)].to_vec(),
+            items: self.source.items[self.sent..end].to_vec(),
             transfer: self.source.transfer.clone(),
             wear: self.wear,
         })

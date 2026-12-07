@@ -14,7 +14,7 @@
 //! unrestricted move_task_inventory_callback (indra/newview/llinventorybridge.cpp):
 //! on Agni the simulator rejected requests under sustained load, while the
 //! experiment delivered a 5,506-item box without losses at actual spacings
-//! of 5.6–6.4 ms. Use a 6 ms minimum independently of platform timer overhead.
+//! of 5.6–6.4 ms. Use a 4 ms minimum and measure actual dispatch spacing across platforms.
 
 use crate::build::{TaskMoveInterruption, TaskMoveProgress};
 use std::collections::VecDeque;
@@ -22,7 +22,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(super) const SPACING: Duration = Duration::from_millis(6);
+pub(super) const SPACING: Duration = Duration::from_millis(4);
 
 /// Bind the whole transfer to its original circuit, even between batches.
 #[derive(Clone, Copy, PartialEq, Eq)]

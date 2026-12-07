@@ -4236,12 +4236,12 @@ against the current object before dispatch and refreshes the contents after drop
 Copies also observe the destination's received records, matching names/types
 with multiplicity despite the server assigning new IDs. Folder copies run one
 at a time. The network session's `task_move_pacing` FIFO spaces original
-MoveTaskInventory requests by at least six milliseconds without catch-up
+MoveTaskInventory requests by at least four milliseconds without catch-up
 bursts or changes to reliable retransmission. Entirely copyable transfers
-stage at most 16 requests ahead of actual dispatch, refilling as requests
-leave the local queue rather than waiting for inventory arrivals. Mixed/no-copy
-transfers and Copy and wear retain full-batch arrival confirmation. Each
-refill rechecks source permissions and the send boundary still enforces RLVa.
+queue every request once in the network session, independently of the viewer's
+polling cycle and inventory arrivals. Mixed/no-copy transfers and Copy and wear
+retain arrival confirmation in batches of up to 16 items. Each submission
+rechecks source permissions and the send boundary still enforces RLVa.
 A shared local dispatch ticket counts attempted sends, not arrivals, and
 cancels undispatched requests on failure, timeout, logout, region crossing or circuit loss.
 It logs one summary per transfer: original dispatch attempts, first-to-last
