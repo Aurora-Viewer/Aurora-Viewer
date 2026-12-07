@@ -50,7 +50,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "AgentExperiences",
     "AgentPreferences",
     "AgentProfile",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "AgentState",
     // the scripts of my attachments (Script info)
     "AttachmentResources",
@@ -98,7 +98,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the experience profile's Edit (LLFloaterExperienceProfile::
     // experienceIsAdmin, LLExperienceCache::updateExperience)
     "IsExperienceAdmin",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "IsExperienceContributor",
     "UpdateExperience",
     "GetMesh",
@@ -115,7 +115,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "GroupAPIv1",
     "GroupExperiences",
     "GroupMemberData",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "GroupProposalBallot",
     // World › Set Home to Here (LLAgent::setStartPosition)
     "HomeLocation",
@@ -134,7 +134,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the server's LSL keywords, fetched when SimulatorFeatures' LSLSyntaxId
     // changes (LLSyntaxIdLSL)
     "LSLSyntax",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "MapLayer",
     "MapLayerGod",
     "NewFileAgentInventory",
@@ -144,7 +144,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the PBR terrain transforms of Region / Estate › Terrain
     // (LLPBRTerrainFeatures::queueQuery, session/estate.rs)
     "ModifyRegion",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "NavMeshGenerationStatus",
     // LLViewerRegionImpl::buildCapabilityNames (indra/newview/llviewerregion.cpp,
     // originally LGPL 2.1): advertise support so the simulator sends the
@@ -152,13 +152,13 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "ObjectAnimation",
     "ObjectMedia",
     "ObjectMediaNavigate",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "ObjectNavMeshProperties",
     // Legacy Viewer: LLViewerRegionImpl::buildCapabilityNames (llviewerregion.cpp).
     "ParcelPropertiesUpdate",
     "ParcelVoiceInfoRequest",
     // the grid's one-to-one IM history, listed then paged
-    // (LLChatServiceHistory, LL viewer 26.5)
+    // (LLChatServiceHistory, Second Life viewer 26.5)
     "PersistentChatConversationsRequest",
     "PersistentChatHistoryRequest",
     // the land product names of search and About Land (session_search.rs)
@@ -173,11 +173,11 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // About Land's script resources, and remote place profiles.
     "RemoteParcelRequest",
     "RenderMaterials",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "RequestTextureDownload",
     "RequestTaskInventory",
     "ResourceCostSelected",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "RetrieveNavMeshSrc",
     // the LSL and SLua keywords together, ahead of LSLSyntax (LLSyntaxDefCache)
     "ScriptDefinitions",
@@ -198,7 +198,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // nearby voice moderation by estate managers and parcel owners
     // (LLNearbyVoiceModeration)
     "SpatialVoiceModerationRequest",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "StartGroupProposal",
     "TerrainNavMeshProperties",
     "TextureStats",
@@ -206,7 +206,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "UpdateAvatarAppearance",
     // our own bakes, where the region does not bake (OpenSim)
     "UploadBakedTexture",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "UploadAgentProfileImage",
     // the maturity preference (LLAgent::sendMaturityPreferenceToServer)
     "UpdateAgentInformation",
@@ -216,7 +216,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "UpdateNotecardTaskInventory",
     "UpdateNotecardAgentInventory",
     "UpdateGestureAgentInventory",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "UpdateGestureTaskInventory",
     "UpdateScriptAgent",
     "UpdateScriptTask",
@@ -233,7 +233,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // (LLViewerRegionImpl::buildCapabilityNames); other grids ignore it.
     "VETPBR",
     "ViewerAsset",
-    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    // asked like the Second Life viewer, nothing uses it yet (#5948)
     "ViewerBenefits",
     "ViewerMetrics",
     "ViewerStartAuction",
@@ -378,7 +378,7 @@ mod language_tests {
     }
 
     /// LLViewerRegionImpl::buildCapabilityNames of the Second Life viewer
-    /// 26.4 (indra/newview/llviewerregion.cpp), with AISAPI::getCapNames:
+    /// 26.5.0 (indra/newview/llviewerregion.cpp), with AISAPI::getCapNames:
     /// the server grants only what the seed request names, so every one of
     /// them is asked (#5948).
     #[test]
@@ -450,6 +450,8 @@ mod language_tests {
             "ObjectNavMeshProperties",
             "ParcelPropertiesUpdate",
             "ParcelVoiceInfoRequest",
+            "PersistentChatConversationsRequest",
+            "PersistentChatHistoryRequest",
             "ProductInfoRequest",
             "ProvisionVoiceAccountRequest",
             "ReadOfflineMsgs",
