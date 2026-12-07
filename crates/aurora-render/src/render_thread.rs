@@ -437,6 +437,19 @@ impl Host {
 /// closes without it (the process ends it) instead of hanging at exit.
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
 
+/// Windows: a render thread of this process was left behind in the GPU
+/// (`Host`'s drop), even one that returned since: its last frame may have
+/// made a window outside's first swapchain after the exit looked
+/// (`outside::device_kept_at_exit`).
+#[cfg(windows)]
+static LEFT_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a render thread of this process was ever left behind (Windows).
+#[cfg(windows)]
+pub(crate) fn ever_left_behind() -> bool {
+    LEFT_BEHIND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The render thread's stack. DLSS starts at the bottom of `render_frame`
 /// (`dlss::optimal_size` from `make_targets_now`), and NVIDIA's start
 /// (`NVSDK_NGX_VULKAN_Init_ProjectID_Ext`, under `slSetVulkanInfo`) clears a
@@ -496,6 +509,8 @@ impl Drop for Host {
                     // result (the backend) is dropped as it ends, and the
                     // backend's drop shuts Streamline down there (dlss::closing)
                     crate::dlss::left_behind();
+                    #[cfg(windows)]
+                    LEFT_BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
                     return;
                 }
                 match t.join() {

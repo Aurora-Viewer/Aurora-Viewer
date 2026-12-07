@@ -175,7 +175,8 @@ impl Drop for HeldTextures {
 /// exit (`Renderer::leak_device_at_exit`), it decides as it is dropped,
 /// after the host (the renderer's field before it). The render thread has
 /// then finished its last frame and been joined, so a window outside whose
-/// first swapchain that frame made counts too.
+/// first swapchain that frame made counts too; a thread left behind in the
+/// GPU instead counts as one, its frame unfinished.
 struct ExitDevice {
     device: wgpu::Device,
     at_exit: bool,

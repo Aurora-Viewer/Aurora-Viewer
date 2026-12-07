@@ -192,15 +192,18 @@ static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// destroyed: on Windows, once Streamline loaded frame generation and a
 /// window outside had a swapchain on the same device, destroying the device
 /// faults in the driver after Streamline's shutdown, even with that
-/// swapchain made past Streamline and destroyed before it (#5344). Both
-/// flags are for the process, not the device: after a GPU recovery the device
-/// kept may be one frame generation never ran on, which costs nothing more.
-/// The process ends right after, and the system frees what it held.
+/// swapchain made past Streamline and destroyed before it (#5344). A render
+/// thread left behind in the GPU counts as a swapchain: its last frame may
+/// make one after this is read. The flags are for the process, not the
+/// device: after a GPU recovery the device kept may be one frame generation
+/// never ran on, which costs nothing more. The process ends right after,
+/// and the system frees what it held.
 pub(crate) fn device_kept_at_exit() -> bool {
     #[cfg(windows)]
     {
         kept_at_exit(
             SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
             crate::dlss::fg_ever_loaded(),
         )
     }
@@ -210,11 +213,11 @@ pub(crate) fn device_kept_at_exit() -> bool {
     }
 }
 
-/// [`device_kept_at_exit`]'s rule: both, a swapchain outside and frame
-/// generation loaded.
+/// [`device_kept_at_exit`]'s rule: frame generation loaded, and a swapchain
+/// outside made or a render thread left behind (which may still make one).
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows' frame generation only, tested everywhere"))]
-fn kept_at_exit(swapchain_made: bool, fg_loaded: bool) -> bool {
-    swapchain_made && fg_loaded
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, fg_loaded: bool) -> bool {
+    (swapchain_made || thread_left_behind) && fg_loaded
 }
 
 /// The render thread's side: the surfaces of the windows outside.
@@ -674,10 +677,13 @@ mod tests {
 
     #[test]
     fn the_device_stays_at_exit_only_after_a_swapchain_outside_with_frame_generation() {
-        assert!(kept_at_exit(true, true));
-        assert!(!kept_at_exit(true, false));
-        assert!(!kept_at_exit(false, true));
-        assert!(!kept_at_exit(false, false));
+        assert!(kept_at_exit(true, false, true));
+        assert!(!kept_at_exit(true, false, false));
+        assert!(!kept_at_exit(false, false, true));
+        assert!(!kept_at_exit(false, false, false));
+        // a render thread left behind may still make the first one
+        assert!(kept_at_exit(false, true, true));
+        assert!(!kept_at_exit(false, true, false));
     }
 
     #[test]
