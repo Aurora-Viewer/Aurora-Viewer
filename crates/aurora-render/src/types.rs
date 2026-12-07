@@ -2607,6 +2607,14 @@ pub struct FrameParams {
     pub cutout_alpha: bool,
     /// Rain prototype: how hard it rains, 0 (none) to 1 (a downpour).
     pub rain: f32,
+    /// The 3D drawing is paused (gaming mode, a window behind on a busy
+    /// card or past the driver's memory budget: the viewer's busy_pause.rs):
+    /// nothing of the scene is drawn, so nothing falls and the weather's
+    /// memory holds still. What lies on the ground (wet, puddles, snow,
+    /// footprints) is kept as it was, not dried or melted, and goes on from
+    /// there once the drawing comes back (its steps' time is capped at a
+    /// second, `RainWet::advance`).
+    pub scene_paused: bool,
     /// Aurora Weather: the footprints kept in the region, each x, y (m),
     /// heading (rad), half length (m), the sole's height (m), the snow
     /// fallen when it was pressed (`snow_fallen`'s count), 0, 0; and their

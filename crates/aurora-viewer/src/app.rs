@@ -7466,7 +7466,8 @@ impl App {
             sky: self.scene.sound_reverb.sky,
             forward: (self.camera.target - self.camera.position).normalize_or(Vec3::X),
             underwater: (self.world.main_water_height() - self.camera.position.z).max(0.0),
-            audible: matches!(self.screen, Screen::World) && !demo_silent,
+            // (not over the game of gaming mode: the weather is silent with it)
+            audible: matches!(self.screen, Screen::World) && !demo_silent && !self.gaming_mode_pauses(),
         };
         self.rain_sound.update(engine, &input, self.rain_sound_dt.elapsed().as_secs_f32());
         self.rain_sound_dt = Instant::now();
@@ -7544,7 +7545,8 @@ impl App {
             binaural: crate::scene::sounds::binaural_forced().unwrap_or(self.settings.audio.sound_hrtf),
             sky: self.scene.sound_reverb.sky,
             underwater: self.camera.position.z < self.world.main_water_height(),
-            audible: matches!(self.screen, Screen::World) && !demo_silent,
+            // (not over the game of gaming mode, nor its flash, `scene_paused`)
+            audible: matches!(self.screen, Screen::World) && !demo_silent && !self.gaming_mode_pauses(),
         };
         // AURORA_THUNDER_AT=<s>[:<m>]: a strike that far away (a kilometre
         // by default) that long after the start (demo captures of the flash,
@@ -7670,8 +7672,10 @@ impl App {
             // not faster as we walk or run into it
             velocity: if agent.flying { agent.velocity } else { Vec3::ZERO },
             camera_view: self.camera.view(),
+            // (not over the game of gaming mode)
             audible: matches!(self.screen, Screen::World)
                 && !demo_silent
+                && !self.gaming_mode_pauses()
                 && (agent.flying || weather_wind)
                 && !agent.seated
                 && agent.position.z >= self.world.main_water_height(),
@@ -14086,14 +14090,17 @@ impl App {
             if self.settings.world_overlays.hide_particles {
                 self.scene.lists.particles.clear();
             }
-            // the lightning's bolts, in the sky (not hidden with the particles)
-            self.thunder.bolts(
-                Instant::now(),
-                self.camera.position,
-                self.world.main_water_height(),
-                self.settings.draw_distance,
-                &mut self.scene.lists.particles,
-            );
+            // the lightning's bolts, in the sky (not hidden with the particles;
+            // none while the 3D drawing is paused, as the rest of the weather)
+            if !self.scene_paused() {
+                self.thunder.bolts(
+                    Instant::now(),
+                    self.camera.position,
+                    self.world.main_water_height(),
+                    self.settings.draw_distance,
+                    &mut self.scene.lists.particles,
+                );
+            }
             t_part = Instant::now();
         }
         let (lights, spot_shadows) = if in_world && studio_view.is_none() {
@@ -14156,8 +14163,11 @@ impl App {
         }
         // Aurora Weather: the snow gathering on the avatars near the camera
         // ("Snow on avatars"; off, what lay on them goes at once)
-        // (nothing to do in clear weather with none left on them)
-        if self.weather_now.snow_on_avatars {
+        // (nothing to do in clear weather with none left on them; nor while
+        // the 3D drawing is paused: what lies on them stays as it was)
+        let weather_paused = self.scene_paused();
+        if weather_paused {
+        } else if self.weather_now.snow_on_avatars {
             let snow = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
             if snow > 0.0 || !self.scene.avatar_snow.is_clear() {
                 let rain = self.weather_now.rain();
@@ -14173,7 +14183,7 @@ impl App {
         // (as the renderer's footprint map: in clear weather or with the
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
-        if self.in_world() && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
+        if self.in_world() && !weather_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
             let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
@@ -14395,6 +14405,7 @@ impl App {
             cutout_alpha: self.director_cutout_alpha(),
             // rain or snow: the drops pass draws either
             rain: self.weather_now.fall(),
+            scene_paused: self.scene_paused(),
             snow_prints: Some(self.scene.snow_trails.prints.clone()),
             snow_prints_gen: self.scene.snow_trails.generation,
             snow_fallen: self.scene.snow_trails.fallen,
@@ -14479,8 +14490,23 @@ impl App {
             self.studio_render(&mut gfx.renderer, &mut fp, view);
         } else {
             // the lightning, lighting the world (not the avatar studio's
-            // stage, which has its own lighting)
-            self.thunder_light(&mut fp);
+            // stage, which has its own lighting; nor while the 3D drawing is
+            // paused: the sky drawn behind the notice flashed with it)
+            if !fp.scene_paused {
+                self.thunder_light(&mut fp);
+            }
+        }
+        // the 3D drawing paused (gaming mode, busy_pause.rs): nothing of the
+        // scene is drawn, so neither are the shadows, the clouds nor the
+        // weather. The fog, the debris and the volumetric clouds are let go
+        // (their video memory with them; they come back with the scene),
+        // what lies on the ground holds still (`FrameParams::scene_paused`)
+        if fp.scene_paused {
+            fp.shadows = false;
+            fp.clouds = None;
+            fp.fog = None;
+            fp.debris = None;
+            fp.rain_look.aurora = [0.0; 4];
         }
         // a photo's look, or the live view's in the photo mode
         let focus = fp.dof.as_ref().map(|d| d.focus);
@@ -15433,9 +15459,13 @@ impl App {
             self.rain_last = Some(Instant::now());
         }
         let raining = self.rain_last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1500));
-        self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
-        self.scene
-            .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
+        // (the terrain under the weather: not while the 3D drawing is paused,
+        // which draws none of it, `FrameParams::scene_paused`)
+        if !fp.scene_paused {
+            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
+            self.scene
+                .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
+        }
         let lists = if self.in_world() && !self.scene_paused() {
             &self.scene.lists
         } else {

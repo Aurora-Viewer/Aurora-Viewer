@@ -9368,6 +9368,14 @@ failure. Grid validation and any paid upload are performed by the human.
   in gaming mode for 1 s, freeing up video memory`, and 3 s in `gaming mode: memory
   given back, working set … MB, private … MB`, before and after; the
   textures load again once it ends (`textures load as before`).
+  Weather: with `AURORA_SNOW=1` (or `AURORA_RAIN=1`), `AURORA_FOG=0.5`
+  and `AURORA_DEBRIS=leaves`, `AURORA_PROFILE=1` shows the GPU time of
+  the weather (`g_weather`, `g_drops`, `g_weather_memory`), of the
+  shadows and of the fog near zero while gaming mode lasts (profiling
+  leaves the frame cap off, so these are per frame at the full rate). Once
+  it ends, the snow or the wet ground lies as it did when it started and
+  the fall resumes at once; the rain, wind and thunder are silent during
+  it (`AURORA_DEMO_SOUND=1` to hear them).
   On Wayland the rate out of sight follows the compositor
   (`window_hidden.rs`): once gaming mode is on, send the window to another
   workspace or minimise it. Within about a second the log says
