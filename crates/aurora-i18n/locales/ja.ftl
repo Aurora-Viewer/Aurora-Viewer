@@ -16645,6 +16645,8 @@ debug-settings-type-color = 色
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = 樹木
 ui-options-trees-hint = 遠くにあるリンデンの樹木の詳細度です（デフォルトは0.5）。0にすると樹木と草は表示されません。
+ui-options-smooth-lod = 詳細レベルの滑らかな切り替え
+ui-options-smooth-lod-hint = オブジェクトの詳細レベルが変わるとき、一瞬で切り替えずに０．２５秒かけて２つのレベルを溶け込ませます。境界付近のオブジェクトが何度も切り替わることもなくなります。
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = 作成ツールで作ったプリムの初期状態です。

@@ -489,6 +489,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "particles", Some(s.max_particles));
     word(s.attached_particles, "attached-particles", None);
     word(s.occlusion_culling, "occlusion", None);
+    word(s.smooth_lod, "smooth-lod", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
