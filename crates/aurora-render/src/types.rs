@@ -1893,6 +1893,9 @@ pub struct RenderSettings {
     pub hdr: bool,
     /// Shadow map resolution per cascade (0 = shadows off).
     pub shadow_resolution: u32,
+    /// With the shadows off, the resolution the weather's shelter map is
+    /// made for (twice its side; 0: the smallest): deep snow is shaped by it.
+    pub shelter_resolution: u32,
     /// Maximum simultaneous projector shadow maps (0 disables them).
     pub projector_shadow_limit: u8,
     /// Screen-space ambient occlusion: 0 off, 1 low, 2 high.
@@ -2006,6 +2009,7 @@ impl Default for RenderSettings {
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
+            shelter_resolution: 0,
             projector_shadow_limit: 2,
             ssao: 1,
             ao_method: AoMethod::Legacy,
@@ -2231,6 +2235,9 @@ pub struct RainLook {
     /// Enhanced water's foam texture (a lace and its thickness): its
     /// bindless slot, 0 for none (the foam is then the procedural pattern).
     pub water_foam: u32,
+    /// The broken snow round footprints (normal and height): its bindless
+    /// slot, 0 for none.
+    pub snow_rough: u32,
     /// How far the weather lying on the ground is drawn at most (m): the
     /// farther of the puddles' and the snow's distances. The wetness
     /// memory's square covers it (128, 256 or 512 m).
@@ -2360,6 +2367,7 @@ impl Default for RainLook {
             snow: 0.0,
             snow_detail: 0,
             water_foam: 0,
+            snow_rough: 0,
             memory_reach: 60.0,
             snow_distance: 60.0,
             deep_reach: 15.0,

@@ -439,6 +439,20 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     }
 }
 
+/// env.wgsl as the device takes it: without the early depth test of deep
+/// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
+/// would have ruled out, and writes the same) where the device does not know
+/// it, as `object_shader_source` does for object.wgsl. Every module made
+/// from env.wgsl takes it from here.
+pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
+    let source = water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"));
+    if features.contains(blend_exact::EARLY_TEST) {
+        source.into_owned()
+    } else {
+        source.replace("@early_depth_test(less_equal)", "")
+    }
+}
+
 const SSAO_SHADER: &str = concat!(include_str!("shaders/ssao_kernel.wgsl"), include_str!("shaders/ssao.wgsl"));
 
 /// Whether FSR frame generation is on at the renderer's start

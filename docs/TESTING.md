@@ -5107,16 +5107,19 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
 | `AURORA_SNOW_AFTER=<s>` | `AURORA_SNOW` starts this many seconds after the weather is first drawn, `AURORA_RAIN` falling until then |
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
+| `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
+| `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
 | `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
 | `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
-| `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not) |
+| `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza, its sides past 45° |
+| `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not; `=deep`: deep snow tinted) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
@@ -5231,6 +5234,11 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_SNOW_DEEP`, `AURORA_SNOW_DEEP_REACH` (metres) and `AURORA_WEATHER_QUALITY` set deep snow, its reach and the
   quality the same way, to measure each with `AURORA_PROFILE`. The wind,
   the puddles and the thunder come from the settings.
+  The lying snow is lit as fresh powder: its shaded sides and its hollows
+  and trenches a little blue, not grey; the edge between sunlit and shaded
+  snow soft; close up a fine grain; glints that come and go as the camera
+  moves, without flickering far off. Deep snow ends at a roof's or a
+  ledge's edge in a rounded shoulder, lit as one: never in terraces.
   `AURORA_AVATAR_SNOW_RATE=<x>` (with `AURORA_SNOW`) runs the snow on
   avatars x times as fast: with `20` an avatar standing in the open is
   white on its head, shoulders and the tops of its feet within a few
@@ -5251,6 +5259,24 @@ both open states and the selection count. Capture at frame 620.
   under it). The rain's shelter map holds what is seen from above: a face
   turned down is left out, unless it is two-sided or has alpha (masked or
   blended).
+  `AURORA_DEMO_SNOW_DRIFTS=1` (with `AURORA_SNOW`, `AURORA_SNOW_LYING` and
+  `AURORA_SNOW_DEEP=1`) sets a pitched roof at 35° north of the arrival
+  (its ridge 4 m up, its eaves 2.6 m, nothing under it) and a 3 m wall west
+  of it, in a steady west wind (the weather drawn, never the settings), and
+  looks at them from the south-east at frame 61: the ground under the roof
+  is bare, and the snow stands as a bank along it, deepest just outside the
+  eaves, where what slides off the roof piles up; the wind drops a drift
+  east of the wall (env.wgsl `snow_pile`). `above` looks straight down on
+  both instead: with `AURORA_RAIN_DEBUG=snow` and `AURORA_SNOW_DEEP=0`, the
+  deeper the snow, the brighter its green, a bright strip along the eaves.
+  `ridge` looks up the south plane at the ridge from a little under it,
+  `ridge-high` along the ridge from its height; with `AURORA_DEMO_POS`, my
+  avatar nearer or farther, deep snow's cells there are finer or coarser.
+  `AURORA_DEMO_STEEP_HILL=1` raises a 10 m mound in the terrain north-east
+  of the plaza (centred on 160, 152), its sides past 45°, for the snow on a
+  steep hill (with `AURORA_DEMO_POS=160,141` at its foot): with
+  `AURORA_RAIN_DEBUG=snow`, no blue strips ("off the surface") along the
+  terrain's triangles.
   `AURORA_DEMO_SNOW_SPIN=1` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`)
   sets three flat red boxes in a row 6 m north of the arrival from frame
   60: one turning at 0.005 rad/s, one at 0.3 rad/s, and one turned 15°
@@ -5289,7 +5315,13 @@ both open states and the selection count. Capture at frame 620.
   memory there; yellow, too steep by the surface's facing; blue, off the
   surface the shelter map has there (under cover, or not in the map),
   purple the same beyond the near map; green, lying (darker beyond the
-  near map). `AURORA_THUNDER_AT=<s>` makes one strike
+  near map). `AURORA_RAIN_DEBUG=deep` tints deep snow instead, leaving
+  the rest as it is drawn: green where it lies on its surface, red its
+  lower surface's snow carried on into what stands over it at an edge,
+  yellow its upper surface's snow at that edge (cut pixel by pixel where
+  the surface ends); white snow is the flat snow on an object's own
+  surface. Yellow or green hanging in the air means deep snow took
+  something for ground that is not. `AURORA_THUNDER_AT=<s>` makes one strike
   1 km away, `s` seconds after the start, whether Thunder is on or not: its
   flash at once and, for most strikes, a bolt in the sky in its direction,
   then its thunder as sound travels, about 3 s later (heard only with
@@ -15071,7 +15103,7 @@ What the inventory must show with these scenarios:
   copy stays until a reload validates. The renderer reads `common.wgsl`,
   `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
   `water_caustics.wgsl` and `water_wake.wgsl` once, puts them together as
-  the build does (`object_shader_source`, `scene_shader_source`, the
+  the build does (`object_shader_source`, `env_shader_source`, `scene_shader_source`, the
   soft-shadow and early-depth rewrites), has naga validate every module
   (SSR's, the fog's and the stochastic transparency's too, even off, as they are made
   later from the same files), then compiles on a worker thread the scene's

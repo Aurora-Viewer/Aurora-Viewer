@@ -386,6 +386,10 @@ pub mod sky;
 /// (AURORA_DEMO_SLIDESHOW).
 #[path = "demo_slideshow.rs"]
 pub mod slideshow;
+/// AURORA_DEMO_SNOW_DRIFTS: a pitched roof and a wall in a west wind, where
+/// the snow piles up.
+#[path = "demo_snow_drifts.rs"]
+pub mod snow_drifts;
 /// AURORA_DEMO_SNOW_ROOF: canopies in the snow, one open at its top.
 #[path = "demo_snow_roof.rs"]
 pub mod snow_roof;
@@ -555,7 +559,18 @@ fn height(x: f32, y: f32) -> f32 {
     } else {
         0.0
     };
-    21.5 + shore + hill + dune + relief + sea_island(x, y) + altitude()
+    21.5 + shore + hill + dune + relief + sea_island(x, y) + steep_hill(x, y) + altitude()
+}
+
+/// AURORA_DEMO_STEEP_HILL=1: a 10 m mound north-east of the plaza, its
+/// sides past 45° (the snow on a steep hill: deep snow's rings, the flat
+/// snow's strips), none otherwise.
+fn steep_hill(x: f32, y: f32) -> f32 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("AURORA_DEMO_STEEP_HILL").is_ok_and(|v| v.trim() == "1")) {
+        return 0.0;
+    }
+    10.0 * (-((x - 160.0).powi(2) + (y - 152.0).powi(2)) / 50.0).exp()
 }
 
 /// The water demo's sea modes (`AURORA_DEMO_WATER=…sea…`): a small island
