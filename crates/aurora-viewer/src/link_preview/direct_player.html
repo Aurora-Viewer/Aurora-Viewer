@@ -15,6 +15,13 @@ body:hover #controls,body:focus-within #controls,body.paused #controls{opacity:1
 button{border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;min-height:24px;padding:2px 5px;cursor:pointer}
 button:hover,button[aria-expanded=true],button[aria-pressed=true]{background:#ffffff30}
 button:focus-visible,input:focus-visible{outline:2px solid #d1baff;outline-offset:1px}
+#play{display:grid;place-items:center;width:24px;flex:none}
+#play-icon{display:block}
+#play[data-paused=true] #play-icon{width:0;height:0;border-left:9px solid currentColor;
+  border-top:5px solid transparent;border-bottom:5px solid transparent;margin-left:1px}
+#play[data-paused=false] #play-icon{width:9px;height:10px;display:flex;justify-content:space-between}
+#play[data-paused=false] #play-icon::before,#play[data-paused=false] #play-icon::after{
+  content:'';width:3px;border-radius:1px;background:currentColor}
 #time{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-align:center;font-variant-numeric:tabular-nums}
 #seek{width:100%;height:13px;margin:0;accent-color:#d1baff;cursor:pointer}
 #rates{position:absolute;inset:auto 6px calc(100% - 2px) auto;max-width:calc(100vw - 12px);
@@ -30,7 +37,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #d1baff;outline-offse
 <video src="@SOURCE@" autoplay loop playsinline disablepictureinpicture disableremoteplayback></video>
 <div id="controls">
   <div id="buttons">
-    <button id="play" type="button"></button>
+    <button id="play" type="button"><span id="play-icon" aria-hidden="true"></span></button>
     <button id="mute" type="button"></button>
     <span id="time"></span>
     <button id="speed" type="button" aria-label="@SPEED@" title="@SPEED@" aria-expanded="false" aria-controls="rates">1×</button>
@@ -68,7 +75,10 @@ function action(button, label, glyph) {
 
 function updatePlay() {
   document.body.classList.toggle('paused', video.paused);
-  action(play, video.paused ? labels.play : labels.pause, video.paused ? '▶' : 'Ⅱ');
+  const label = video.paused ? labels.play : labels.pause;
+  play.dataset.paused = String(video.paused);
+  play.title = label;
+  play.setAttribute('aria-label', label);
 }
 
 function togglePlay() {
@@ -98,8 +108,16 @@ function updateTime() {
     time.textContent = '';
     return;
   }
-  if (!seek.matches(':active')) seek.value = video.currentTime / video.duration;
-  time.textContent = timestamp(video.currentTime) + ' / ' + timestamp(video.duration);
+  if (seek.matches(':active')) {
+    showTime(Number(seek.value) * video.duration);
+  } else {
+    seek.value = video.currentTime / video.duration;
+    showTime(video.currentTime);
+  }
+}
+
+function showTime(seconds) {
+  time.textContent = timestamp(seconds) + ' / ' + timestamp(video.duration);
   seek.setAttribute('aria-valuetext', time.textContent);
 }
 
@@ -141,6 +159,11 @@ controls.addEventListener('keydown', event => {
   speed.focus();
 });
 seek.addEventListener('input', () => {
+  // Preview the time while dragging. Each media seek can interrupt decoding
+  // and fetch another range, so wait for the native slider's commit event.
+  if (!seek.disabled) showTime(Number(seek.value) * video.duration);
+});
+seek.addEventListener('change', () => {
   if (!seek.disabled) video.currentTime = Number(seek.value) * video.duration;
 });
 video.addEventListener('loadedmetadata', () => {
