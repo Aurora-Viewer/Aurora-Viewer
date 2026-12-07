@@ -5098,8 +5098,9 @@ the next start (`crash::take_gpu_trouble`) to offer the safe graphics.
 the session folder, written before the window opens): only values of a known
 shape, re-validated from the session files, and the closed log vocabulary of
 `privacy.rs` (time before the end, level, Rust module and failure kind of
-each warning, repeats folded). The raw traces, panic messages, paths and the
-log stay local.
+each warning, repeats folded). A panic gives its location and the number of
+an OS error its message names. The raw traces, the text of panic messages,
+paths and the log stay local.
 `github.rs` publishes that text as a GitHub issue in the tester's name: the
 GitHub App's Device Flow on a worker thread, the authorization in the system
 credential store (`keyring`), refreshed without client secret; the window

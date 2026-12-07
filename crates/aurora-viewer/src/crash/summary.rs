@@ -1201,8 +1201,8 @@ fn panic_location(line: &str) -> Option<String> {
 /// printed a `std::io::Error` with `{:?}` (tokio's "unexpected error when
 /// polling the I/O driver", an `unwrap` or `expect` on an I/O result), or
 /// `(os error 10022)` with `{}`. Only the number is read: the message's
-/// text stays on the PC. The message ends where the panic's stack, or a
-/// later panic, begins.
+/// text stays on the PC. A line that names several gives its last. The
+/// message ends where the panic's stack, or a later panic, begins.
 fn panic_os_error(panic: &str) -> Option<i32> {
     panic
         .lines()
@@ -1218,16 +1218,20 @@ fn panic_os_error(panic: &str) -> Option<i32> {
 }
 
 fn os_error_code(line: &str) -> Option<i32> {
-    [("Os { code: ", ','), ("(os error ", ')')].into_iter().find_map(|(start, end)| {
-        let rest = &line[line.find(start)? + start.len()..];
-        let number = &rest[..rest.find(end)?];
-        let digits = number.strip_prefix('-').unwrap_or(number);
-        // An i32, as the standard library holds it: Windows prints an
-        // HRESULT as a negative number.
-        (!digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| number.parse().ok())
-            .flatten()
-    })
+    // The last one on the line: the error ends a message, and the text
+    // before it (a file name the message quotes) may hold the same words.
+    let (at, start, end) = [("Os { code: ", ", kind: "), ("(os error ", ")")]
+        .into_iter()
+        .filter_map(|(start, end)| Some((line.rfind(start)?, start, end)))
+        .max_by_key(|&(at, ..)| at)?;
+    let rest = &line[at + start.len()..];
+    let number = &rest[..rest.find(end)?];
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    // An i32, as the standard library holds it: Windows prints an HRESULT
+    // as a negative number.
+    (!digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| number.parse().ok())
+        .flatten()
 }
 
 /// The number and what this system's standard library calls it (the report
@@ -2029,6 +2033,23 @@ mod tests {
                 Some(-2147024891),
             ),
             ("Rust panic: panicked at a.rs:1:2:\nAccess is denied. (os error 5)\n", Some(5)),
+            // The last one of a line: the text before the error may quote the same words.
+            (
+                "Rust panic: panicked at a.rs:1:2:\nopen \"x (os error 5)\": No such file or directory (os error 2)\n",
+                Some(2),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nOs { code: 5, x: Os { code: 2, kind: NotFound, message: \"m\" }\n",
+                Some(2),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\n(os error 5) Os { code: 2, kind: NotFound, message: \"m\" }\n",
+                Some(2),
+            ),
+            ("Rust panic: panicked at a.rs:1:2:\n(os error 5) then (os error x)\n", None),
+            // The standard library's own shape, or nothing.
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5, name: \"x\" }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5 or 6, kind: X }\n", None),
             ("Rust panic: panicked at a.rs:1:2:\nOs { code: 99999999999, kind: X }\n", None),
             ("Rust panic: panicked at a.rs:1:2:\nOs { code: Alice, kind: X }\n", None),
             ("Rust panic: panicked at a.rs:1:2:\n(os error )\n", None),
