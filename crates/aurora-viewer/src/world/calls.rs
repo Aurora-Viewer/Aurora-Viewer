@@ -15,6 +15,9 @@
 //   newview/llvoicewebrtc.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterimsession.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -595,10 +598,16 @@ impl World {
         }
         if self.is_group_session(&conversation) {
             // Every resident chosen is invited, those still listed as present
-            // included, as Firestorm does (FSFloaterIM::inviteToSession,
-            // fsfloaterim.cpp): the list is only what the chat server last
-            // said, and a resident who logged out without a "LEAVE" stays in
-            // it. Skipping them left no way to bring them back (#4047).
+            // included, as Firestorm does (FSFloaterIM::canAddSelectedToChat
+            // and inviteToSession, fsfloaterim.cpp). We follow Firestorm over
+            // the Second Life viewer and Alchemy here: their
+            // LLFloaterIMSession::canAddSelectedToChat (llfloaterimsession.cpp)
+            // refuses a resident still in the conference's speaker list. That
+            // list is only what the chat server last said: a resident who
+            // logged out without a "LEAVE" stays in it, and refusing them left
+            // no way to bring them back (#4047). The "invite" request is the
+            // Second Life viewer's (LLFloaterIMSession::inviteToSession), which
+            // Firestorm sends unchanged.
             // a count only: how many were invited again while still listed
             let listed = self.groups.sessions.get(&conversation).map(|s| &s.participants);
             let still_listed = agents.iter().filter(|a| listed.is_some_and(|l| l.contains(a))).count();
