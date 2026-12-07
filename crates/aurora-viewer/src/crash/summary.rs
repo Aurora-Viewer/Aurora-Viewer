@@ -1,8 +1,9 @@
 //! Public text of a crash report, built from the stopped session's files.
 //! It is meant for a public GitHub issue, so only values of a known shape
-//! are copied: module + offset frames, module identities, a source location
-//! and the closed log vocabulary of `privacy.rs`. Raw addresses, panic
-//! messages, paths and the log itself stay in the local session folder.
+//! are copied: module + offset frames, module identities, a source location,
+//! the number of an OS error a panic's message names and the closed log
+//! vocabulary of `privacy.rs`. Raw addresses, the text of panic messages,
+//! paths and the log itself stay in the local session folder.
 //! Headings and values stay in English for the repository's triage workflow.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -313,7 +314,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
 
     let mut body = format!(
-        "{MARKER}\nSent from the crash window of Aurora Viewer. Raw addresses, messages, paths and the log stay on the tester's PC.\n\n| Field | Value |\n|---|---|\n"
+        "{MARKER}\nSent from the crash window of Aurora Viewer. Raw addresses, the text of messages, paths and the log stay on the tester's PC.\n\n| Field | Value |\n|---|---|\n"
     );
     for (field, value) in rows {
         body.push_str(&format!("| {field} | {value} |\n"));
