@@ -3731,6 +3731,27 @@ struct DeepSnowMesh {
     reach: f32,
 }
 
+/// Deep snow's base map's corner (m) around `centre` (my avatar): on the
+/// map's own texels, 32 at a time, so that it shifts by whole texels.
+fn snow_base_corner(centre: [f32; 2]) -> [f32; 2] {
+    let step = crate::water_effects::SNOW_BASE_TEXEL * 32.0;
+    let half = crate::water_effects::SNOW_BASE_TEXEL * crate::water_effects::SNOW_BASE_SIZE as f32 * 0.5;
+    centre.map(|c| ((c - half) / step).round() * step)
+}
+
+/// The base map's texels deep snow reaches round `centre` (`reach` m, and
+/// 2 m more for what its corners read on each side): x, y, width, height.
+/// Only those are drawn (the whole map, 82 m a side, took 6 ms; deep snow
+/// reaches 15 m by default).
+fn snow_base_drawn_rect(centre: [f32; 2], corner: [f32; 2], reach: f32) -> [u32; 4] {
+    let texel = crate::water_effects::SNOW_BASE_TEXEL;
+    let size = crate::water_effects::SNOW_BASE_SIZE as f32;
+    let half = (reach * SNOW_MESH_EDGE_END + 2.0) / texel;
+    let lo = [0, 1].map(|k| ((centre[k] - corner[k]) / texel - half).floor().clamp(0.0, size));
+    let hi = [0, 1].map(|k| ((centre[k] - corner[k]) / texel + half).ceil().clamp(0.0, size));
+    [lo[0] as u32, lo[1] as u32, (hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32]
+}
+
 /// The finest square's side (m, env.wgsl `SNOW_MESH_FIRST`).
 const SNOW_MESH_FIRST: f32 = 7.68;
 /// Where deep snow has thinned to nothing toward its reach (a share of it,
@@ -11601,9 +11622,7 @@ impl Backend {
         u.lightning = f.rain_look.lightning;
         u.aurora = f.rain_look.aurora;
         // the base map's corner, on its own texels (32 at a time)
-        let base_step = crate::water_effects::SNOW_BASE_TEXEL * 32.0;
-        let base_half = crate::water_effects::SNOW_BASE_TEXEL * crate::water_effects::SNOW_BASE_SIZE as f32 * 0.5;
-        let base_origin = f.rain_look.trail_centre.map(|c| ((c - base_half) / base_step).round() * base_step);
+        let base_origin = snow_base_corner(f.rain_look.trail_centre);
         u.snow_far = [
             f.rain_look.snow_distance,
             f.rain_look.snow_rough as f32,
@@ -16917,18 +16936,18 @@ impl Backend {
         }
         // what deep snow lies on, from the shelter map
         // (again only when that was drawn again, or my avatar walked on)
-        let base_now = (
-            self.shelter_drawn,
-            f.rain_look
-                .trail_centre
-                .map(|c| (c / (crate::water_effects::SNOW_BASE_TEXEL * 32.0)).round()),
-        );
+        // (its corner as the frame's uniform has it, `snow_base_corner`: by
+        // another rounding, it could move without the map being redrawn)
+        let base_corner = snow_base_corner(f.rain_look.trail_centre);
+        let base_now = (self.shelter_drawn, base_corner);
         let base_due = self
             .snow_base_drawn
             .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
         let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
         if base_due && base_made && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
             self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
+            let reach = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach).reach;
+            let drawn = snow_base_drawn_rect(f.rain_look.trail_centre, base_corner, reach);
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow base"),
@@ -16948,6 +16967,8 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_pipeline(&self.pipelines.snow_base);
+                // (only as far as deep snow reaches: the rest left clear, none)
+                pass.set_scissor_rect(drawn[0], drawn[1], drawn[2].max(1), drawn[3].max(1));
                 pass.draw(0..3, 0..1);
             }
             let size = wgpu::Extent3d {
@@ -19967,6 +19988,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn deep_snow_base_map_is_drawn_only_as_far_as_deep_snow_reaches() {
+        let centre = [130.0, 60.0];
+        let corner = super::snow_base_corner(centre);
+        // the corner on the map's own texels, the centre within 32 of its middle
+        let texel = crate::water_effects::SNOW_BASE_TEXEL;
+        assert!(
+            corner
+                .iter()
+                .all(|c| (c / (texel * 32.0)).fract().abs() < 1e-3 || (c / (texel * 32.0)).fract().abs() > 0.999)
+        );
+        let [x, y, w, h] = super::snow_base_drawn_rect(centre, corner, 15.0);
+        // 15 m and 2 m more each way, round the centre, about a fifth of the
+        // map a side
+        let want = ((15.0 * super::SNOW_MESH_EDGE_END + 2.0) / texel * 2.0) as u32;
+        assert!(w.abs_diff(want) <= 2 && h.abs_diff(want) <= 2, "{w}x{h}, {want}");
+        let mid = [(centre[0] - corner[0]) / texel, (centre[1] - corner[1]) / texel];
+        assert!((x as f32 + w as f32 * 0.5 - mid[0]).abs() <= 1.0);
+        assert!((y as f32 + h as f32 * 0.5 - mid[1]).abs() <= 1.0);
+        // a reach past the map's edge is held to it
+        let [x, y, w, h] = super::snow_base_drawn_rect(centre, corner, 60.0);
+        let size = crate::water_effects::SNOW_BASE_SIZE;
+        assert!(x + w <= size && y + h <= size);
     }
 
     #[test]
