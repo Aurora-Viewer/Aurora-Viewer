@@ -551,6 +551,12 @@ monitor-row-sync = Object synchronisation
 
 monitor-desc-scene = Culling and draw lists, synchronisation of the objects received from the network, particles, lights and reflection probes.
 
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when you come back.
+    [minimized] Window minimised: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
+
 monitor-desc-world = UDP circuits with the region and its neighbours: object updates, movements, acknowledgements.
 
 monitor-region-neighbour = Neighbour

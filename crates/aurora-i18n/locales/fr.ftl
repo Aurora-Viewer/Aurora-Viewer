@@ -10295,6 +10295,11 @@ monitor-status-cost = Coût du moniteur : { $cost } par image
 monitor-status-exported = Rapport : { $file }
 monitor-overview-sub = Tout ce que consomme le viewer, sur les 60 dernières secondes
 monitor-alert-texture-pressure = Budget des textures sous pression : réduction { $step } / { $steps }, { $lowered } textures abaissées. La mémoire vidéo approche du budget du pilote.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Mode jeu : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+    [minimized] Fenêtre réduite : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+   *[behind] Fenêtre en arrière-plan : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+}
 monitor-alert-vram-over = Mémoire vidéo au-delà du budget du pilote : { $usage } sur { $budget }. Le rendu peut ralentir.
 monitor-alert-losses = Pertes réseau : { $loss } des paquets sur la dernière seconde.
 monitor-see-memory = Voir la mémoire
@@ -10496,6 +10501,7 @@ monitor-of-value = sur { $value }
 monitor-vram-render = Rendu (cibles, ombres, tables)
 monitor-vram-driver = Espace libre et pilote
 monitor-no-reduction = aucune réduction
+monitor-textures-given-back = mémoire rendue
 monitor-pages-target = { $pages } pour une cible de { $target }
 monitor-lowered = Textures abaissées
 monitor-lowered-count = { $count } depuis la connexion

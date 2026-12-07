@@ -10290,6 +10290,11 @@ monitor-status-cost = Monitor cost: { $cost } per frame
 monitor-status-exported = Report: { $file }
 monitor-overview-sub = Everything the viewer consumes, over the last 60 seconds
 monitor-alert-texture-pressure = Texture budget under pressure: reduction { $step } / { $steps }, { $lowered } textures lowered. Video memory is close to the driver's budget.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when you come back.
+    [minimized] Window minimized: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
 monitor-alert-vram-over = Video memory over the driver's budget: { $usage } of { $budget }. Rendering may slow down.
 monitor-alert-losses = Network losses: { $loss } of the packets over the last second.
 monitor-see-memory = See memory
@@ -10494,6 +10499,7 @@ monitor-of-value = of { $value }
 monitor-vram-render = Rendering (targets, shadows, tables)
 monitor-vram-driver = Free room and driver
 monitor-no-reduction = no reduction
+monitor-textures-given-back = given back
 monitor-pages-target = { $pages } for a target of { $target }
 monitor-lowered = Textures lowered
 monitor-lowered-count = { $count } this session

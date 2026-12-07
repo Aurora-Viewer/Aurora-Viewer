@@ -163,11 +163,7 @@ fn vram_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot, out: &mut Vec<Action>
         // the texture budget's steps, lit up to the pressure
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         let cy = rect.center().y;
-        let label = if t.pressure > 0 {
-            tr!("monitor-reduction", step = i64::from(t.pressure), steps = i64::from(t.max_pressure))
-        } else {
-            tr!("monitor-no-reduction").to_owned()
-        };
+        let label = super::overview::texture_step_label(t);
         let font = egui::FontId::proportional(draw::BODY);
         let g = ui.painter().layout_no_wrap(label, font.clone(), p.ink);
         let gx = rect.right() - g.size().x;
