@@ -10307,10 +10307,12 @@ failure. Grid validation and any paid upload are performed by the human.
   newest messages and check that the expanded player scrolls into view.
   Narrow the chat and check that the
   player stays in the conversation and its controls remain clickable.
-  Check the title, cover and available artist or catalog details under the
-  normal link preview settings. Click Spotify's external-link icon once: the
-  system browser opens the catalog page, and the Spotify app opens the same
-  item if it is installed. With no app, only the browser opens.
+  With the default Known sites setting, links from unknown sites show a generic
+  music card before a click and load the title, cover and available credits after
+  opening the player. The All sites setting allows their catalog details to load
+  before playback. Check Spotify's external-link icon with the Spotify app closed.
+  After accepting the Viewer’s usual external-link confirmation if shown, the
+  system browser opens the Spotify catalog page.
   The demo uses public catalog links and loads the
   player on demand. Available playback depends on the provider, item,
   account and region.

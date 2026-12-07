@@ -1324,11 +1324,12 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     let minimum_width = music.minimum_width();
     let size = Vec2::new(width, music.height() * (width / minimum_width).min(1.0));
     let spotify = music.provider == lp::MusicProvider::Spotify;
-    let open_tip = if spotify {
-        format!("{}\n{url}", aurora_i18n::tr!("ui-chat-preview-music-open-spotify-and-web"))
+    let external_page = if spotify {
+        music.public_page().map(String::from).unwrap_or_else(|| url.to_owned())
     } else {
-        link_tip(url, false)
+        url.to_owned()
     };
+    let open_tip = link_tip(&external_page, false);
     let mut open = false;
     let mut stop = false;
     let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.asked.contains(&k);
@@ -1344,12 +1345,7 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         })
     });
     if open {
-        let action = if spotify {
-            crate::ui::context::CtxAction::OpenSpotifyAndWeb(url.to_owned())
-        } else {
-            crate::ui::context::CtxAction::OpenUrlExternal(url.to_owned())
-        };
-        crate::ui::context::request(ui.ctx(), action);
+        crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::OpenUrlExternal(external_page));
     }
     if resp.inner {
         let title = title.to_owned();

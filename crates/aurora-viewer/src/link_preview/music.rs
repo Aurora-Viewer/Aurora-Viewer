@@ -60,13 +60,6 @@ fn digits(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Apple Music redirects an ID-only catalog URL to the same item with a slug.
-pub(super) fn same_catalog_page(from: &Url, to: &Url) -> bool {
-    from.host_str() == Some("music.apple.com")
-        && to.host_str() == from.host_str()
-        && Music::of(from).is_some_and(|item| Music::of(to).as_ref() == Some(&item))
-}
-
 /// Convert a clicked catalog link or app URI from the Spotify embed into an
 /// HTTPS URL. The embed may prefer a native app, even when none is open.
 pub(crate) fn spotify_catalog_from_click(link: &str) -> Option<String> {
@@ -87,11 +80,6 @@ pub(crate) fn spotify_catalog_from_click(link: &str) -> Option<String> {
 }
 
 impl Music {
-    /// Providers recognized for catalog metadata independently of the browser's trusted-site list.
-    pub(super) fn metadata_from_known_catalog(&self) -> bool {
-        matches!(self.provider, Provider::AppleMusic | Provider::Suno | Provider::SoundCloud)
-    }
-
     pub(super) fn of(url: &Url) -> Option<Self> {
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
             return None;
@@ -211,14 +199,6 @@ impl Music {
             Provider::Spotify => 280.0,
             _ => 200.0,
         }
-    }
-
-    pub fn app_uri(&self) -> Option<String> {
-        if self.provider != Provider::Spotify {
-            return None;
-        }
-        let (kind, id) = self.embed.path().strip_prefix("/embed/")?.split_once('/')?;
-        Some(format!("spotify:{kind}:{id}"))
     }
 
     pub(crate) fn public_page(&self) -> Option<Url> {
@@ -545,35 +525,13 @@ mod tests {
     }
 
     #[test]
-    fn apple_music_metadata_redirects_stay_on_the_same_catalog_item() {
-        let original = Url::parse("https://music.apple.com/us/album/594061854?i=594061856").unwrap();
-        let canonical = Url::parse("https://music.apple.com/us/album/dreams/594061854?i=594061856").unwrap();
-        assert!(same_catalog_page(&original, &canonical));
-        for elsewhere in [
-            "https://music.apple.com/us/album/dreams/594061854",
-            "https://music.apple.com/us/album/dreams/594061854?i=594061857",
-            "https://music.apple.com.example.net/us/album/dreams/594061854?i=594061856",
-            "http://music.apple.com/us/album/dreams/594061854?i=594061856",
-        ] {
-            assert!(!same_catalog_page(&original, &Url::parse(elsewhere).unwrap()), "{elsewhere}");
-        }
-    }
-
-    #[test]
-    fn only_validated_spotify_catalog_links_produce_app_uris() {
-        let album = Url::parse("https://open.spotify.com/intl-de/album/3mlVZ7OTZgKJJAr275tHZX?si=ignored").unwrap();
+    fn apple_music_metadata_uses_the_public_catalog_item() {
+        let shared = Url::parse("https://music.apple.com/us/album/dreams/594061854?i=594061856").unwrap();
+        let item = Music::of(&shared).unwrap();
         assert_eq!(
-            Music::of(&album).unwrap().app_uri().as_deref(),
-            Some("spotify:album:3mlVZ7OTZgKJJAr275tHZX")
+            item.public_page().unwrap().as_str(),
+            "https://music.apple.com/us/album/594061854?i=594061856"
         );
-        for url in [
-            "https://open.spotify.com.example.org/album/3mlVZ7OTZgKJJAr275tHZX",
-            "spotify:album:3mlVZ7OTZgKJJAr275tHZX",
-        ] {
-            assert!(Music::of(&Url::parse(url).unwrap()).is_none());
-        }
-        let apple = Url::parse("https://music.apple.com/us/song/dreams/594061856").unwrap();
-        assert!(Music::of(&apple).unwrap().app_uri().is_none());
     }
 
     #[test]
@@ -688,13 +646,18 @@ mod tests {
     }
 
     #[test]
-    fn public_music_cards_load_metadata_without_a_click_when_allowed() {
+    fn music_cards_follow_the_normal_link_trust_policy() {
         let settings = Settings::default();
+        let all = Settings {
+            load: Load::All,
+            ..settings.clone()
+        };
         let manual = Settings {
             load: Load::Never,
             ..settings.clone()
         };
         for url in [
+            "https://open.spotify.com/track/0F1G4ssr0RMdm9h0GEbt40",
             "https://music.apple.com/us/album/dreams/594061854?i=594061856",
             "https://music.apple.com/us/album/1989/1440935467",
             "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
@@ -703,16 +666,16 @@ mod tests {
             "https://soundcloud.com/monstercat/sets/monstercat-uncaged-vol-1",
         ] {
             assert_eq!(crate::link_trust::classify(url), crate::link_trust::Trust::Unknown);
-            let Some(Target::Music(music)) = target(url) else {
-                panic!("missing music target for {url}")
-            };
-            assert!(music.metadata_from_known_catalog());
             assert!(matches!(
                 decide(&settings, Place::Im, Sender::Resident, url),
+                Some((Target::Music(_), Start::Ask))
+            ));
+            assert!(matches!(
+                decide(&all, Place::Im, Sender::Resident, url),
                 Some((Target::Music(_), Start::Load))
             ));
             assert!(matches!(
-                decide(&settings, Place::Im, Sender::Object, url),
+                decide(&all, Place::Im, Sender::Object, url),
                 Some((Target::Music(_), Start::Ask))
             ));
             assert!(matches!(
@@ -720,14 +683,14 @@ mod tests {
                 Some((Target::Music(_), Start::Ask))
             ));
         }
-        for url in [
-            "https://open.spotify.com/track/0F1G4ssr0RMdm9h0GEbt40",
-            "https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
-        ] {
-            let Some(Target::Music(music)) = target(url) else {
-                panic!("missing music target for {url}")
-            };
-            assert!(!music.metadata_from_known_catalog());
-        }
+        let youtube = "https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI";
+        assert!(matches!(
+            decide(&settings, Place::Im, Sender::Resident, youtube),
+            Some((Target::Music(_), Start::Load))
+        ));
+        assert_eq!(
+            crate::link_trust::classify("https://open.spotify.com/artist/abc"),
+            crate::link_trust::Trust::Unknown
+        );
     }
 }
