@@ -15,7 +15,12 @@
 //!
 //! The Bento skeleton names the lip corners the other way round:
 //! `mFaceLipCornerLeft` sits on the avatar's right (avatar_skeleton.xml).
+//!
+//! The built-ins below are only the first slots: the user adds the face
+//! being posed, renames, replaces and deletes any slot, and restores the
+//! deleted built-ins; `expression_store` keeps them per account.
 use super::*;
+use serde::{Deserialize, Serialize};
 
 /// One joint of an expression: its turn in degrees about X, Y, Z (the
 /// sliders' order) and its move in millimetres, in its parent's axes.
@@ -199,13 +204,154 @@ pub(super) const EXPRESSIONS: [Expression; 8] = [
 
 /// Millimetres in a metre.
 const MM: f32 = 1000.0;
+/// The icon of a slot the user made.
+const USER_ICON: &str = "mood-edit";
+
+/// One joint of a slot, as `Key` but owned: what the file holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Joint {
+    pub joint: String,
+    /// Degrees about X, Y, Z (Euler XYZ), from the captured pose.
+    #[serde(default)]
+    pub turn: [f32; 3],
+    /// Millimetres in the parent's axes, from the captured pose.
+    #[serde(default)]
+    pub shift: [f32; 3],
+}
+
+/// An expression slot of the Face tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Slot {
+    /// The built-in it came from (its label key), kept through a rename or
+    /// a replace so that Restore knows it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    /// The user's name; empty: the built-in's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub sided: bool,
+    #[serde(default)]
+    pub joints: Vec<Joint>,
+}
+
+impl Slot {
+    fn expression(&self) -> Option<&'static Expression> {
+        EXPRESSIONS.iter().find(|e| Some(e.label) == self.builtin.as_deref())
+    }
+    pub fn label(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        self.expression()
+            .map_or_else(String::new, |e| aurora_i18n::text(e.label).to_string())
+    }
+    pub fn icon(&self) -> &'static str {
+        self.expression().map_or(USER_ICON, |e| e.icon)
+    }
+}
+
+impl From<&Expression> for Slot {
+    fn from(expression: &Expression) -> Self {
+        Self {
+            builtin: Some(expression.label.to_string()),
+            name: String::new(),
+            sided: expression.sided,
+            joints: expression
+                .keys
+                .iter()
+                .map(|k| Joint {
+                    joint: k.joint.to_string(),
+                    turn: k.turn,
+                    shift: k.shift,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The built-in slots, in order.
+pub(super) fn defaults() -> Vec<Slot> {
+    EXPRESSIONS.iter().map(Slot::from).collect()
+}
+
+/// What a click on the Face tab's expressions asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Action {
+    Apply(usize),
+    /// The face being posed, as a new slot.
+    Add,
+    Rename(usize),
+    /// The slot's joints replaced by the face being posed.
+    Replace(usize),
+    Delete(usize),
+    Restore,
+}
 
 impl Editor {
-    /// The expression `index` on the subject's face, in one undo step: the
-    /// face back to its captured pose, then the expression's joints. A
-    /// one-sided one goes to the right side with Side on Right.
+    /// Do what the expressions panel asked.
+    pub(super) fn expression_action(&mut self, rig: &Rig, action: Action) {
+        match action {
+            Action::Apply(index) => self.face_expression(rig, index),
+            Action::Add => {
+                let Some(joints) = self.captured_face(rig) else {
+                    return;
+                };
+                let name = aurora_i18n::tr!("poser-expression-new", n = self.poser.expressions.slots().len() + 1).to_string();
+                let slot = Slot {
+                    builtin: None,
+                    name: name.clone(),
+                    sided: false,
+                    joints,
+                };
+                if let Some(index) = self.poser.expressions.add(slot) {
+                    self.poser.expression_rename = Some((index, name));
+                }
+            }
+            Action::Rename(index) => {
+                let Some(slot) = self.poser.expressions.slots().get(index) else {
+                    return;
+                };
+                self.poser.expression_rename = Some((index, slot.label()));
+            }
+            Action::Replace(index) => {
+                if let Some(joints) = self.captured_face(rig) {
+                    self.poser.expressions.replace(index, joints);
+                }
+            }
+            Action::Delete(index) => {
+                self.poser.expression_rename = None;
+                self.poser.expressions.remove(index);
+            }
+            Action::Restore => self.poser.expressions.restore(),
+        }
+    }
+
+    /// The subject's face as a slot's joints: each face joint changed from
+    /// the captured pose (a turn or a move; not a scale). `None` while
+    /// posing is stopped.
+    pub(super) fn captured_face(&self, rig: &Rig) -> Option<Vec<Joint>> {
+        let session = self.poser.sessions.get(&self.poser.subject).filter(|s| s.enabled)?;
+        let joints = (0..rig.len())
+            .filter(|&b| group(&rig.canonical_names[b]) == FACE_GROUP && session.edited(b))
+            .map(|bone| {
+                let change = (session.base.rotations[bone].inverse() * session.pose.rotations[bone]).normalize();
+                let (x, y, z) = change.to_euler(EulerRot::XYZ);
+                Joint {
+                    joint: rig.canonical_names[bone].to_string(),
+                    turn: [x, y, z].map(f32::to_degrees),
+                    shift: ((session.pose.positions[bone] - session.base.positions[bone]) * MM).to_array(),
+                }
+            })
+            .collect();
+        Some(joints)
+    }
+
+    /// The slot `index` on the subject's face, in one undo step: the face
+    /// back to its captured pose, then the slot's joints. A one-sided one
+    /// goes to the right side with Side on Right.
     pub(super) fn face_expression(&mut self, rig: &Rig, index: usize) {
-        let Some(expression) = EXPRESSIONS.get(index) else {
+        let Some(expression) = self.poser.expressions.slots().get(index).cloned() else {
             return;
         };
         self.mirrors.initialize(rig);
@@ -230,8 +376,8 @@ impl Editor {
             pose.locks.remove(&bone);
         }
 
-        for key in expression.keys {
-            let Some(&named) = rig.names.get(key.joint) else {
+        for key in &expression.joints {
+            let Some(&named) = rig.names.get(key.joint.as_str()) else {
                 continue;
             };
             let [x, y, z] = key.turn.map(f32::to_radians);
