@@ -1,6 +1,6 @@
 //! Publish complete files atomically; every writer owns its temporary file.
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a refused rename is tried again. Windows refuses a rename onto a
@@ -73,7 +73,7 @@ fn publish_from_if(
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = parent.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
+    let temporary = temporary_path(parent);
     let result = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
         write(&mut file)?;
@@ -94,6 +94,126 @@ fn publish_from_if(
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+fn temporary_path(parent: &Path) -> PathBuf {
+    parent.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()))
+}
+
+/// A streamed save whose final name must be new. Dropping an unfinished
+/// save closes its handle and removes only the temporary file it created.
+pub struct PendingNewFile {
+    path: Option<PathBuf>,
+    file: Option<std::fs::File>,
+}
+
+impl PendingNewFile {
+    pub fn in_dir(parent: &Path) -> std::io::Result<Self> {
+        let path = temporary_path(parent);
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Ok(Self {
+            path: Some(path),
+            file: Some(file),
+        })
+    }
+
+    pub fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("save file is closed"))?
+            .write_all(bytes)
+    }
+
+    pub fn publish(mut self, destination: &Path) -> std::io::Result<()> {
+        {
+            let file = self.file.take().ok_or_else(|| std::io::Error::other("save file is closed"))?;
+            file.sync_all()?;
+        }
+        let temporary = self
+            .path
+            .as_deref()
+            .ok_or_else(|| std::io::Error::other("missing temporary path"))?;
+        if publish_new(temporary, destination)? {
+            self.path = None;
+        }
+        if let Some(parent) = destination.parent() {
+            sync_dir(parent);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PendingNewFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn publish_new(from: &Path, to: &Path) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        Ok(parent.canonicalize()?.join(name).as_os_str().encode_wide().chain(Some(0)).collect())
+    };
+    let from = wide(from)?;
+    let to = wide(to)?;
+    // SAFETY: Both paths are terminated UTF-16 strings that live through the call.
+    // No flags means no replacement and no copy to another volume.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn publish_new(from: &Path, to: &Path) -> std::io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: The C strings live through the call. The kernel refuses an
+    // occupied destination, including when another writer wins the race.
+    #[cfg(target_os = "linux")]
+    let renamed = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0;
+    #[cfg(target_os = "macos")]
+    let renamed = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) } == 0;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let renamed = false;
+    if renamed {
+        return Ok(true);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let error = std::io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::ENOTSUP | libc::EINVAL)) {
+            return Err(error);
+        }
+    }
+    // On filesystems without an exclusive rename, a same-volume hard link
+    // publishes the completed file. The guard removes the temporary name.
+    std::fs::hard_link(from, to)?;
+    Ok(false)
 }
 
 /// The rename itself on the disk: on Unix a folder's entries are flushed

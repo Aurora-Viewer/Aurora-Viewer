@@ -819,7 +819,6 @@ dependencies = [
  "softbuffer",
  "spellbook",
  "sysinfo",
- "tempfile",
  "tokio",
  "trash",
  "ttf-parser",

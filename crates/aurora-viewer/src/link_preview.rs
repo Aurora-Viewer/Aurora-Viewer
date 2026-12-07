@@ -1163,7 +1163,6 @@ pub enum VideoSave {
 }
 
 async fn save_video_response(mut response: reqwest::Response, path: &std::path::Path) -> anyhow::Result<VideoSave> {
-    use std::io::Write;
     const LIMIT: u64 = 512 * 1024 * 1024;
     let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
     anyhow::ensure!(
@@ -1176,7 +1175,7 @@ async fn save_video_response(mut response: reqwest::Response, path: &std::path::
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let mut file = crate::atomic_file::PendingNewFile::in_dir(directory)?;
     let mut written = 0_u64;
     while let Some(chunk) = response.chunk().await? {
         written += chunk.len() as u64;
@@ -1184,10 +1183,9 @@ async fn save_video_response(mut response: reqwest::Response, path: &std::path::
         file.write_all(&chunk)?;
     }
     anyhow::ensure!(written > 0, "empty video response");
-    file.as_file().sync_all()?;
-    match file.persist_noclobber(path) {
-        Ok(_) => Ok(VideoSave::Saved),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(VideoSave::DestinationExists),
+    match file.publish(path) {
+        Ok(()) => Ok(VideoSave::Saved),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(VideoSave::DestinationExists),
         Err(error) => Err(error.into()),
     }
 }
@@ -1207,8 +1205,9 @@ async fn check_video_download_publication() {
         ("vid", None, false),
         ("video", Some("other"), true),
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("video.mp4");
+        let directory = std::env::temp_dir().join(format!("aurora-video-save-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("video.mp4");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (finish, held) = tokio::sync::oneshot::channel();
@@ -1233,7 +1232,7 @@ async fn check_video_download_publication() {
         let destination = path.clone();
         let save = tokio::spawn(async move { save_video_response(response, &destination).await });
         tokio::time::timeout(Duration::from_secs(5), async {
-            while directory.path().read_dir().unwrap().next().is_none() {
+            while directory.read_dir().unwrap().next().is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -1254,7 +1253,11 @@ async fn check_video_download_publication() {
             assert!(result.is_err());
         }
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), expected);
-        assert_eq!(directory.path().read_dir().unwrap().count(), usize::from(expected.is_some()));
+        assert_eq!(directory.read_dir().unwrap().count(), usize::from(expected.is_some()));
+        if expected.is_some() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir(&directory).unwrap();
     }
 }
 
