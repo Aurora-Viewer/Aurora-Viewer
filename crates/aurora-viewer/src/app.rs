@@ -27752,12 +27752,8 @@ impl ApplicationHandler for App {
                     let pressed = ke.state == ElementState::Pressed;
                     let mods = self.key_mods(ke);
                     let altgr_text = self.altgr_text_input(ke);
-                    // The auto-repeat of a key held before a modifier (W
-                    // walking, then Ctrl for Ctrl+R) is no shortcut press:
-                    // it keeps its hold, as LLViewerInput::scanKey keeps a
-                    // binding's level on repeats. Wayland repeats W with
-                    // Ctrl down; Windows repeats Ctrl instead.
-                    let held_repeat = ke.repeat && self.down.contains(&Input::key(code));
+                    // W held for walking, then Ctrl+R: W's repeat keeps its hold
+                    let held_repeat = crate::keybinds::held_repeat(ke.repeat, &Input::key(code), &self.down);
                     // The spinning cat watches for its code (crate::oiia):
                     // the keys go on to do what they do.
                     if pressed && !ke.repeat {
