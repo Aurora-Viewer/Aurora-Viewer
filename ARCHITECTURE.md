@@ -2438,7 +2438,9 @@ one-line command (`scripts/setup.ps1`, then the tools):
 ```
 <project folder>\               for example C:\Aurora-Viewer
 ├─ aurora-viewer\               the repository
-├─ phoenix-firestorm\           official Firestorm sources (read-only)
+├─ secondlife-viewer\           Second Life viewer sources at its latest release (read-only): protocol and rendering reference
+├─ phoenix-firestorm\           official Firestorm sources (read-only): features reference
+├─ alchemy-viewer\              official Alchemy sources (read-only): features reference
 ├─ RELEASE\                     --release build of the latest main (scripts/build-release.ps1)
 ├─ .cargo\                      Cargo configuration of the repository and of every task, written by the scripts: the build gate (`aurora-build-gate-*`, its `build-slots\`) and the compiler cache
 ├─ .sccache\                    compiler cache shared by the tasks (sccache)
