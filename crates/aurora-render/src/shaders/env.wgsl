@@ -4978,8 +4978,8 @@ fn snow_fit_height_at(f: SnowFit, p: vec2<f32>) -> f32 {
 
 // Whether a level surface (its shelter map texel `at`, height `z`, at `xy`;
 // `m` metres a texel) is ground for deep snow: the terrain, or a floor, a
-// deck, a wide table: level (within 9 cm) half a metre round it, most ways
-// (a seat's arms beside it are no floor).
+// deck, a wide table, a roof: one plane (within 5 cm) half a metre round it,
+// most ways (a seat's arms beside it are no floor).
 // Deep snow is drawn as one surface over the ground; on a chair, a statue,
 // a piano or a tree it hung in shards and holes over their folds and gaps,
 // and their own surfaces carry the flat snow instead (games put snow on
@@ -4993,9 +4993,18 @@ fn snow_base_ground(at: vec2<i32>, z: f32, xy: vec2<f32>, m: vec2<f32>) -> bool 
         let a = f32(k) * 0.7853982;
         let o = vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r / abs(m)));
         let hk = rain_shelter_height_at(at + o);
-        let hm = rain_shelter_height_at(at + o / 2);
-        if (hk > -1e8 && hm > -1e8 && abs(hk - z) < 0.04 + 0.08 * r && abs(hm - z) < 0.04 + 0.04 * r) { flat += 1; }
+        let om = vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r * 0.5 / abs(m)));
+        let hm = rain_shelter_height_at(at + om);
+        // (the middle sample's own distance: halved in whole texels, it fell
+        // a texel short on a slope, and a 35° roof was taken for no plane)
+        let along = length(vec2<f32>(o) * m) / max(length(vec2<f32>(om) * m), 1e-4);
+        // (straight on out at any slope to 45°: a pitched roof's or a ramp's
+        // plane is, a rock's or a hat's top curves away)
+        if (hk > -1e8 && hm > -1e8 && abs(hm - z) < 0.5 * r && abs(hk - (z + (hm - z) * along)) < 0.05) { flat += 1; }
     }
+    // (three ways of eight: a floor's corner has its inside and along its
+    // two edges; the ways must run straight on, which round a fire pit's
+    // ring, over a rock's or a hat's top, they do not)
     return flat >= 3;
 }
 
@@ -5393,7 +5402,11 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     let on_hi = inset > 0.0;
     let rise = select(1e3, b[mine].x - b[mine].y, b[mine].x > -1e8 && b[mine].y > -1e8);
     if (z < -1e8 || z < frame.params.y) { return out; }
-    let on_terrain = snow_base_terrain(z, xy);
+    // (not a corner carrying an upper surface on past its edge: on a hill,
+    // a low ledge's height was within the terrain's reach there and taken
+    // for it, the corner dragged down to the ground, the snow in spikes)
+    var on_terrain = snow_base_terrain(z, xy);
+    if (high && !mine_on) { on_terrain = vec2<f32>(z, 0.0); }
     z = on_terrain.x;
     // the ground's facing, from the same surface 12 cm on
     var tilt = vec2<f32>(0.0);
