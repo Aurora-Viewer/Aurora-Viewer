@@ -703,6 +703,44 @@ enum Attempt {
     },
 }
 
+/// Transfer timeout of every asset but a mesh, header to end of body:
+/// llcorehttp's default 30 s, doubled on a pipelined class
+/// (`_httpoprequest.cpp`, `xfer_timeout *= 2L`).
+const ASSET_XFER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Transfer timeout of a part of a mesh (its header, a level of detail,
+/// its skin): `SMALL_MESH_XFER_TIMEOUT`, 120 s, doubled like the others
+/// (Second Life viewer, indra/newview/llmeshrepository.cpp, originally
+/// LGPL 2.1).
+const MESH_PART_XFER_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Transfer timeout of a mesh asked whole: `LARGE_MESH_XFER_TIMEOUT`, which
+/// the Second Life viewer gives a mesh of 2 MiB or more
+/// (`LARGE_MESH_FETCH_THRESHOLD`).
+const MESH_WHOLE_XFER_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Transfer timeout of one attempt.
+///
+/// **Different from the Second Life viewer:** it picks a mesh's timeout
+/// from the size read in the header, before the request. Here a mesh
+/// wanted at its high level is asked whole before any header is known
+/// (`scene/meshes.rs` in the viewer), so the range stands for the size: a
+/// bounded range is a small request, a mesh without one may be large. Its
+/// 2 connections for large meshes (`AP_LARGE_MESH`) are left out: every
+/// whole mesh would wait behind them.
+fn transfer_timeout(kind: HttpKind, range: Option<ByteRange>) -> Duration {
+    if kind != HttpKind::Mesh {
+        return ASSET_XFER_TIMEOUT;
+    }
+
+    let bounded = range.is_some_and(|r| r.end.is_some());
+    if bounded {
+        return MESH_PART_XFER_TIMEOUT;
+    }
+
+    MESH_WHOLE_XFER_TIMEOUT
+}
+
 async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, paced: Option<&Paced>) -> Attempt {
     // Like llcorehttp's GET: Accept from the caller, Range when asked, and
     // no Accept-Encoding (the client does not decode content). The URL gets
@@ -711,7 +749,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, pace
     let mut rb = http
         .get(url.as_ref())
         .header(reqwest::header::ACCEPT, req.accept)
-        .timeout(Duration::from_secs(60));
+        .timeout(transfer_timeout(HttpKind::of_asset(&req.url, req.accept), req.range));
     if let Some(range) = req.range {
         rb = rb.header(reqwest::header::RANGE, range.header());
     }
@@ -1054,6 +1092,21 @@ mod tests {
         assert!(!out.contains("secret") && !out.contains("texture_id"));
         assert_eq!(redact_urls("no url here"), "no url here");
         assert_eq!(redact_urls("http://host"), "http://host");
+    }
+
+    #[test]
+    fn a_mesh_gets_a_longer_transfer_timeout_and_the_longest_when_whole() {
+        let part = Some(ByteRange { start: 0, end: Some(4095) });
+        let open = Some(ByteRange { start: 4096, end: None });
+
+        assert_eq!(transfer_timeout(HttpKind::Mesh, part), Duration::from_secs(240));
+        assert_eq!(transfer_timeout(HttpKind::Mesh, None), Duration::from_secs(600));
+        assert_eq!(transfer_timeout(HttpKind::Mesh, open), Duration::from_secs(600));
+
+        // every other asset keeps llcorehttp's 60 s, whole or not
+        assert_eq!(transfer_timeout(HttpKind::Texture, part), Duration::from_secs(60));
+        assert_eq!(transfer_timeout(HttpKind::Texture, None), Duration::from_secs(60));
+        assert_eq!(transfer_timeout(HttpKind::Animation, None), Duration::from_secs(60));
     }
 
     /// Minimal HTTP/1.1 server: answers each connection with the next
