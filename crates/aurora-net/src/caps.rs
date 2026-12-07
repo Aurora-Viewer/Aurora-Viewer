@@ -50,6 +50,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "AgentExperiences",
     "AgentPreferences",
     "AgentProfile",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "AgentState",
     // the scripts of my attachments (Script info)
     "AttachmentResources",
     "AvatarPickerSearch",
@@ -96,6 +98,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the experience profile's Edit (LLFloaterExperienceProfile::
     // experienceIsAdmin, LLExperienceCache::updateExperience)
     "IsExperienceAdmin",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "IsExperienceContributor",
     "UpdateExperience",
     "GetMesh",
     "GetMesh2",
@@ -111,6 +115,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "GroupAPIv1",
     "GroupExperiences",
     "GroupMemberData",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "GroupProposalBallot",
     // World › Set Home to Here (LLAgent::setStartPosition)
     "HomeLocation",
     // rebake (LLAppearanceMgr::syncCofVersionAndRefresh, Firestorm's
@@ -128,16 +134,26 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the server's LSL keywords, fetched when SimulatorFeatures' LSLSyntaxId
     // changes (LLSyntaxIdLSL)
     "LSLSyntax",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "MapLayer",
+    "MapLayerGod",
     "NewFileAgentInventory",
     "MeshUploadFlag",
     "DirectDelivery",
     "ModifyMaterialParams",
+    // the PBR terrain transforms of Region / Estate › Terrain
+    // (LLPBRTerrainFeatures::queueQuery, session/estate.rs)
+    "ModifyRegion",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "NavMeshGenerationStatus",
     // LLViewerRegionImpl::buildCapabilityNames (indra/newview/llviewerregion.cpp,
     // originally LGPL 2.1): advertise support so the simulator sends the
     // ObjectAnimation UDP messages. This capability needs no HTTP request.
     "ObjectAnimation",
     "ObjectMedia",
     "ObjectMediaNavigate",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "ObjectNavMeshProperties",
     // Legacy Viewer: LLViewerRegionImpl::buildCapabilityNames (llviewerregion.cpp).
     "ParcelPropertiesUpdate",
     "ParcelVoiceInfoRequest",
@@ -145,6 +161,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // (LLChatServiceHistory, LL viewer 26.5)
     "PersistentChatConversationsRequest",
     "PersistentChatHistoryRequest",
+    // the land product names of search and About Land (session_search.rs)
+    "ProductInfoRequest",
     "ProvisionVoiceAccountRequest",
     // instant messages kept while offline (LLIMProcessing::requestOfflineMessages)
     "ReadOfflineMsgs",
@@ -155,8 +173,12 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // About Land's script resources, and remote place profiles.
     "RemoteParcelRequest",
     "RenderMaterials",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "RequestTextureDownload",
     "RequestTaskInventory",
     "ResourceCostSelected",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "RetrieveNavMeshSrc",
     // the LSL and SLua keywords together, ahead of LSLSyntax (LLSyntaxDefCache)
     "ScriptDefinitions",
     // the clicks of a classified (LLPanelProfileClassified)
@@ -176,9 +198,16 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // nearby voice moderation by estate managers and parcel owners
     // (LLNearbyVoiceModeration)
     "SpatialVoiceModerationRequest",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "StartGroupProposal",
+    "TerrainNavMeshProperties",
+    "TextureStats",
+    "UntrustedSimulatorMessage",
     "UpdateAvatarAppearance",
     // our own bakes, where the region does not bake (OpenSim)
     "UploadBakedTexture",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "UploadAgentProfileImage",
     // the maturity preference (LLAgent::sendMaturityPreferenceToServer)
     "UpdateAgentInformation",
     "UpdateAgentLanguage",
@@ -187,6 +216,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "UpdateNotecardTaskInventory",
     "UpdateNotecardAgentInventory",
     "UpdateGestureAgentInventory",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "UpdateGestureTaskInventory",
     "UpdateScriptAgent",
     "UpdateScriptTask",
     // environment settings items (LLEnvironment::isInventoryEnabled needs both)
@@ -202,6 +233,10 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // (LLViewerRegionImpl::buildCapabilityNames); other grids ignore it.
     "VETPBR",
     "ViewerAsset",
+    // asked like the Second Life viewer 26.4, nothing uses it yet (#5948)
+    "ViewerBenefits",
+    "ViewerMetrics",
+    "ViewerStartAuction",
     "ViewerStats",
     "VoiceSignalingRequest",
 ];
@@ -339,6 +374,139 @@ mod language_tests {
             "SpatialVoiceModerationRequest",
         ] {
             assert!(REQUESTED_CAPS.contains(&cap), "{cap}");
+        }
+    }
+
+    /// LLViewerRegionImpl::buildCapabilityNames of the Second Life viewer
+    /// 26.4 (indra/newview/llviewerregion.cpp), with AISAPI::getCapNames:
+    /// the server grants only what the seed request names, so every one of
+    /// them is asked (#5948).
+    #[test]
+    fn every_capability_of_the_second_life_viewer_is_requested() {
+        const SECOND_LIFE_VIEWER: &[&str] = &[
+            "AbuseCategories",
+            "AcceptFriendship",
+            "AcceptGroupInvite",
+            "AgentExperiences",
+            "AgentPreferences",
+            "AgentProfile",
+            "AgentState",
+            "AttachmentResources",
+            "AvatarPickerSearch",
+            "AvatarRenderInfo",
+            "CharacterProperties",
+            "ChatSessionRequest",
+            "CopyInventoryFromNotecard",
+            "CreateInventoryCategory",
+            "CreateTaskInventoryItem",
+            "DeclineFriendship",
+            "DeclineGroupInvite",
+            "DirectDelivery",
+            "DispatchRegionInfo",
+            "EnvironmentSettings",
+            "EstateAccess",
+            "EstateChangeInfo",
+            "EventQueueGet",
+            "ExperiencePreferences",
+            "ExperienceQuery",
+            "ExtEnvironment",
+            "FetchInventory2",
+            "FetchInventoryDescendents2",
+            "FetchLib2",
+            "FetchLibDescendents2",
+            "FindExperienceByName",
+            "GetAdminExperiences",
+            "GetCreatorExperiences",
+            "GetDisplayNames",
+            "GetExperienceInfo",
+            "GetExperiences",
+            "GetMetadata",
+            "GetObjectCost",
+            "GetObjectPhysicsData",
+            "GroupAPIv1",
+            "GroupExperiences",
+            "GroupMemberData",
+            "GroupProposalBallot",
+            "HomeLocation",
+            "IncrementCOFVersion",
+            "InterestList",
+            "InventoryAPIv3",
+            "InventoryThumbnailUpload",
+            "IsExperienceAdmin",
+            "IsExperienceContributor",
+            "LandResources",
+            "LibraryAPIv3",
+            "LSLSyntax",
+            "MapLayer",
+            "MapLayerGod",
+            "MeshUploadFlag",
+            "ModifyMaterialParams",
+            "ModifyRegion",
+            "NavMeshGenerationStatus",
+            "NewFileAgentInventory",
+            "ObjectAnimation",
+            "ObjectMedia",
+            "ObjectMediaNavigate",
+            "ObjectNavMeshProperties",
+            "ParcelPropertiesUpdate",
+            "ParcelVoiceInfoRequest",
+            "ProductInfoRequest",
+            "ProvisionVoiceAccountRequest",
+            "ReadOfflineMsgs",
+            "RegionExperiences",
+            "RegionObjects",
+            "RegionSchedule",
+            "RemoteParcelRequest",
+            "RenderMaterials",
+            "RequestTaskInventory",
+            "RequestTextureDownload",
+            "ResourceCostSelected",
+            "RetrieveNavMeshSrc",
+            "ScriptDefinitions",
+            "SearchStatRequest",
+            "SearchStatTracking",
+            "SendPostcard",
+            "SendUserReport",
+            "SendUserReportWithScreenshot",
+            "ServerReleaseNotes",
+            "SetDisplayName",
+            "SimConsoleAsync",
+            "SimulatorFeatures",
+            "SpatialVoiceModerationRequest",
+            "StartGroupProposal",
+            "TerrainNavMeshProperties",
+            "TextureStats",
+            "UntrustedSimulatorMessage",
+            "UpdateAgentInformation",
+            "UpdateAgentLanguage",
+            "UpdateAvatarAppearance",
+            "UpdateExperience",
+            "UpdateGestureAgentInventory",
+            "UpdateGestureTaskInventory",
+            "UpdateMaterialAgentInventory",
+            "UpdateMaterialTaskInventory",
+            "UpdateNotecardAgentInventory",
+            "UpdateNotecardTaskInventory",
+            "UpdateScriptAgent",
+            "UpdateScriptTask",
+            "UpdateSettingsAgentInventory",
+            "UpdateSettingsTaskInventory",
+            "UploadAgentProfileImage",
+            "UploadBakedTexture",
+            "UserInfo",
+            "ViewerAsset",
+            "ViewerBenefits",
+            "ViewerMetrics",
+            "ViewerStartAuction",
+            "ViewerStats",
+            "VoiceSignalingRequest",
+        ];
+        for cap in SECOND_LIFE_VIEWER {
+            assert!(REQUESTED_CAPS.contains(cap), "{cap}");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for cap in REQUESTED_CAPS {
+            assert!(seen.insert(cap), "{cap} asked twice");
         }
     }
 
