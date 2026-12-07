@@ -2405,4 +2405,58 @@ mod tests {
         assert!(distance_text(350.4).contains("350 m"));
         assert!(distance_text(1234.0).contains(&aurora_i18n::number_text("1.2 km")));
     }
+
+    /// A drawer squeezed between the search and the place card ends at the
+    /// card's top, down to its smallest height: no 140 px floor and no 64 px
+    /// of scroll area under its tabs any more (#5825).
+    #[test]
+    fn a_short_drawer_ends_above_the_place_card() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let mut w = world();
+        let mut tiles = MapTiles::new();
+        let cam = MapCamera {
+            pos: glam::Vec3::new(128.0, 128.0, 30.0),
+            dir: glam::Vec3::X,
+            hfov: 1.2,
+            far: 128.0,
+        };
+        let images = HashMap::new();
+        let pictures = MapPictures {
+            images: &images,
+            avatars: &images,
+        };
+        for tab in [Drawer::Landmarks, Drawer::History, Drawer::Friends] {
+            for room in [None, Some(72.0), Some(120.0)] {
+                let mut map = WorldMapUi::default();
+                map.ov.landmarks.refresh(&w.inventory);
+                // the second frame places the panel from the first one's size
+                for _ in 0..2 {
+                    frames.run(Vec::new(), |ui| {
+                        let area = Rect::from_min_size(ui.min_rect().min, vec2(700.0, 600.0));
+                        let top = area.top() + 100.0;
+                        let bottom = top + room.unwrap_or(DRAWER_MIN_H + ui.spacing().item_spacing.y);
+                        map.ov.rects.clear();
+                        map.drawer(
+                            ui,
+                            &p,
+                            &mut w,
+                            &mut tiles,
+                            &cam,
+                            &pictures,
+                            area,
+                            tab,
+                            top,
+                            bottom,
+                            1.0,
+                            &mut Vec::new(),
+                        );
+                        let drawer = map.ov.rects.iter().find(|(key, _)| *key == "drawer").map(|(_, r)| *r);
+                        let drawer = drawer.expect("the drawer is drawn");
+                        assert!(drawer.bottom() <= bottom + 0.5, "{tab:?} {room:?}: {drawer:?} ends under {bottom}");
+                    });
+                }
+            }
+        }
+    }
 }
