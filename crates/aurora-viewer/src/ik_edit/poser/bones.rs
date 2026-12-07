@@ -168,6 +168,42 @@ const PRESETS: [(&str, &str); 5] = [
     ("poser-hand-point", "hand-finger"),
     ("poser-hand-pinch", "hand-click"),
 ];
+/// Expression tiles in a row: four, two rows for the eight.
+const EXPRESSION_ROW: usize = 4;
+
+/// One row of preset tiles, `(label, icon)`: the index of the one clicked.
+fn preset_tiles(ui: &mut egui::Ui, p: &Palette, presets: &[(&'static str, &'static str)]) -> Option<usize> {
+    let count = presets.len().max(1) as f32;
+    let width = (ui.available_width() - 4.0 * (count - 1.0)) / count;
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (index, (key, icon)) in presets.iter().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::click());
+            let face = if response.hovered() { p.raised } else { p.bar };
+            ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);
+            if let Some(texture) = crate::ui::icons::global(icon) {
+                let at = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 15.0), egui::Vec2::splat(16.0));
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter().image(texture.id(), at, uv, p.violet_light);
+            }
+            widgets::paint_elided(
+                ui,
+                aurora_i18n::text(key),
+                egui::pos2(rect.left() + 2.0, rect.bottom() - 11.0),
+                rect.width() - 4.0,
+                egui::FontId::proportional(10.0),
+                p.ink,
+            );
+            let label = aurora_i18n::text(key);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if response.on_hover_text(label).clicked() {
+                clicked = Some(index);
+            }
+        }
+    });
+    clicked
+}
 /// Room of a list row and a finger cell.
 const ROW_H: f32 = 28.0;
 const CELL_H: f32 = 30.0;
@@ -401,44 +437,32 @@ impl Editor {
             .on_hover_text(format!("{tip}\n{}", aurora_i18n::tr!("poser-together-tip")))
             .clicked()
     }
+    /// The Face tab's expressions above its joints (`expressions`): a click
+    /// puts one on the face; the wink goes to the side chosen.
+    pub(super) fn expressions_panel(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig) {
+        caption(ui, p, aurora_i18n::text("poser-expressions"));
+        let tiles: Vec<_> = expressions::EXPRESSIONS.iter().map(|e| (e.label, e.icon)).collect();
+        for (row, chunk) in tiles.chunks(EXPRESSION_ROW).enumerate() {
+            if let Some(index) = preset_tiles(ui, p, chunk) {
+                self.face_expression(rig, row * EXPRESSION_ROW + index);
+            }
+        }
+        ui.add_space(6.0);
+    }
     /// The Hands tab: the five presets, applied to the chosen side (both in
     /// Mirror), and the finger grid (finger × base, middle, tip).
     pub(super) fn hands_panel(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig, frame: &Frame) {
         let side = self.side_word();
         caption(ui, p, &aurora_i18n::tr!("poser-presets-for", side = side));
-        let width = (ui.available_width() - 4.0 * 4.0) / 5.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (index, (key, icon)) in PRESETS.iter().enumerate() {
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::click());
-                let face = if response.hovered() { p.raised } else { p.bar };
-                ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);
-                if let Some(texture) = crate::ui::icons::global(icon) {
-                    let at = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 15.0), egui::Vec2::splat(16.0));
-                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    ui.painter().image(texture.id(), at, uv, p.violet_light);
-                }
-                widgets::paint_elided(
-                    ui,
-                    aurora_i18n::text(key),
-                    egui::pos2(rect.left() + 2.0, rect.bottom() - 11.0),
-                    rect.width() - 4.0,
-                    egui::FontId::proportional(10.0),
-                    p.ink,
-                );
-                let label = aurora_i18n::text(key);
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                if response.on_hover_text(label).clicked() {
-                    self.poser.preset = index;
-                    let sides = match self.poser.side {
-                        Side::Left => Some(true),
-                        Side::Right => Some(false),
-                        Side::Mirror => None,
-                    };
-                    self.hand_preset(rig, sides);
-                }
-            }
-        });
+        if let Some(index) = preset_tiles(ui, p, &PRESETS) {
+            self.poser.preset = index;
+            let sides = match self.poser.side {
+                Side::Left => Some(true),
+                Side::Right => Some(false),
+                Side::Mirror => None,
+            };
+            self.hand_preset(rig, sides);
+        }
         ui.add_space(6.0);
         caption(ui, p, &aurora_i18n::tr!("poser-fingers-for", side = side));
         let label_w = 80.0;

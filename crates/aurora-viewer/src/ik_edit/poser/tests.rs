@@ -3634,3 +3634,46 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+#[test]
+fn an_expression_replaces_the_last_and_the_wink_follows_the_side() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let names = |n: &str| rig.names[n];
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = true;
+    let edited = |editor: &Editor, n: &str| editor.poser.sessions[&world.agent_id].edited(rig.names[n]);
+
+    // Smile: the corners and cheeks move, nothing else of the body
+    editor.face_expression(&rig, 0);
+    assert!(edited(&editor, "mFaceLipCornerLeft") && edited(&editor, "mFaceCheekUpperLeft"));
+    assert!(!edited(&editor, "mFaceJaw") && !edited(&editor, "mElbowLeft"));
+    let session = &editor.poser.sessions[&world.agent_id];
+    let corner = names("mFaceLipCornerLeft");
+    assert!(
+        session.pose.positions[corner].z > session.base.positions[corner].z,
+        "the corners go up"
+    );
+
+    // Eyes closed replaces it: the smile's cheeks are back
+    editor.face_expression(&rig, 6);
+    assert!(!edited(&editor, "mFaceCheekUpperLeft") && edited(&editor, "mFaceEyeLidUpperLeft"));
+
+    // one undo per expression
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().history(false);
+    assert!(edited(&editor, "mFaceCheekUpperLeft") && !edited(&editor, "mFaceEyeLidUpperLeft"));
+
+    // the wink: the left eye, or the right one with Side on Right
+    editor.poser.side = Side::Left;
+    editor.face_expression(&rig, 5);
+    assert!(edited(&editor, "mFaceEyeLidUpperLeft") && !edited(&editor, "mFaceEyeLidUpperRight"));
+    editor.poser.side = Side::Right;
+    editor.face_expression(&rig, 5);
+    assert!(edited(&editor, "mFaceEyeLidUpperRight") && !edited(&editor, "mFaceEyeLidUpperLeft"));
+
+    // stopped: the face stays as it is
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = false;
+    let before = session.pose.clone();
+    editor.face_expression(&rig, 0);
+    assert!(Arc::ptr_eq(&before, &editor.poser.sessions[&world.agent_id].pose));
+}

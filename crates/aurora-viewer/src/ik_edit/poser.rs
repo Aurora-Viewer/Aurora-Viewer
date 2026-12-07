@@ -31,6 +31,7 @@ mod compact;
 mod controls;
 mod data;
 mod document;
+mod expressions;
 mod kinematics;
 mod legacy_pose;
 mod overlay;
@@ -735,6 +736,23 @@ impl Editor {
             // compact-options: the gear's popover open
             self.poser.options_open = mode == "poser-compact-options";
             self.pose_layers(world);
+        }
+        // expressions: the Face tab and an expression
+        // (AURORA_DEMO_EXPRESSION, its index, Smile by default), the head
+        // turned back
+        if mode == "poser-expressions"
+            && frame == 460
+            && let Some(pose) = self.editor_frame(world)
+        {
+            let rig = &world.avatar_lib.rig;
+            self.pose_operation(rig, &pose, controls::Operation::ResetAll);
+            self.poser.group = 1;
+            self.select_pose_group(1, rig, &pose);
+            let index = std::env::var("AURORA_DEMO_EXPRESSION")
+                .ok()
+                .and_then(|i| i.parse().ok())
+                .unwrap_or(0);
+            self.face_expression(rig, index);
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

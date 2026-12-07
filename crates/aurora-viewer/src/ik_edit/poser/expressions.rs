@@ -1,0 +1,278 @@
+//! Facial expressions for the Face tab: a smile, a frown, a wink… in one
+//! click, made from the Bento face joints. Aurora's own, after Anamnesis's
+//! expression pose library (Anamnesis/Actor/Utilities/
+//! ExpressionPoseLibraryGenerator.cs); the values are Aurora's.
+//!
+//! An expression is a change from the pose captured when posing started,
+//! as a hand preset is for the fingers: it first takes every face joint
+//! back there, then turns and moves the joints it names. So expressions
+//! do not pile up, and they fit any face shape.
+//!
+//!   joint                turn (degrees)        move (millimetres)
+//!   eyelids              about Y: + closes the upper lid, - the lower
+//!   jaw                  about Y: + opens the mouth
+//!   brows, lips, cheeks                        X forward, Y left, Z up
+//!
+//! The Bento skeleton names the lip corners the other way round:
+//! `mFaceLipCornerLeft` sits on the avatar's right (avatar_skeleton.xml).
+use super::*;
+
+/// One joint of an expression: its turn in degrees about X, Y, Z (the
+/// sliders' order) and its move in millimetres, in its parent's axes.
+struct Key {
+    joint: &'static str,
+    turn: [f32; 3],
+    shift: [f32; 3],
+}
+
+/// A turn only.
+const fn turn(joint: &'static str, y: f32) -> Key {
+    Key {
+        joint,
+        turn: [0.0, y, 0.0],
+        shift: [0.0; 3],
+    }
+}
+
+/// A move only.
+const fn shift(joint: &'static str, x: f32, y: f32, z: f32) -> Key {
+    Key {
+        joint,
+        turn: [0.0; 3],
+        shift: [x, y, z],
+    }
+}
+
+/// An expression: its label, its icon and its joints. `sided`: one side of
+/// the face only (the left one), mirrored to the right with the Side
+/// selector on Right.
+pub(super) struct Expression {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub sided: bool,
+    keys: &'static [Key],
+}
+
+/// The eyelids shut.
+const LID_CLOSED: f32 = 32.0;
+const LOWER_LID_CLOSED: f32 = -10.0;
+/// The mouth a little or wide open.
+const JAW_PARTED: f32 = 8.0;
+const JAW_OPEN: f32 = 15.0;
+
+pub(super) const EXPRESSIONS: [Expression; 8] = [
+    Expression {
+        label: "poser-expression-smile",
+        icon: "mood-smile",
+        sided: false,
+        keys: &[
+            // the corners up, back and apart (the left corner is "Right")
+            shift("mFaceLipCornerRight", -2.0, 1.5, 4.0),
+            shift("mFaceLipCornerLeft", -2.0, -1.5, 4.0),
+            shift("mFaceCheekUpperLeft", 0.0, 0.0, 2.0),
+            shift("mFaceCheekUpperRight", 0.0, 0.0, 2.0),
+            shift("mFaceCheekLowerLeft", 0.0, 1.0, 1.5),
+            shift("mFaceCheekLowerRight", 0.0, -1.0, 1.5),
+            turn("mFaceEyeLidLowerLeft", -6.0),
+            turn("mFaceEyeLidLowerRight", -6.0),
+        ],
+    },
+    Expression {
+        label: "poser-expression-laugh",
+        icon: "mood-happy",
+        sided: false,
+        keys: &[
+            shift("mFaceLipCornerRight", -2.5, 2.0, 5.0),
+            shift("mFaceLipCornerLeft", -2.5, -2.0, 5.0),
+            shift("mFaceLipUpperCenter", 0.0, 0.0, 1.5),
+            shift("mFaceCheekUpperLeft", 0.0, 0.0, 3.0),
+            shift("mFaceCheekUpperRight", 0.0, 0.0, 3.0),
+            shift("mFaceCheekLowerLeft", 0.0, 1.5, 2.0),
+            shift("mFaceCheekLowerRight", 0.0, -1.5, 2.0),
+            turn("mFaceEyeLidLowerLeft", -10.0),
+            turn("mFaceEyeLidLowerRight", -10.0),
+            turn("mFaceJaw", JAW_OPEN),
+        ],
+    },
+    Expression {
+        label: "poser-expression-sad",
+        icon: "mood-sad",
+        sided: false,
+        keys: &[
+            shift("mFaceLipCornerRight", 0.0, 0.0, -3.0),
+            shift("mFaceLipCornerLeft", 0.0, 0.0, -3.0),
+            shift("mFaceLipLowerCenter", 0.5, 0.0, 0.0),
+            // the inner brows up, the outer ones down
+            shift("mFaceEyebrowInnerLeft", 0.0, 0.0, 3.0),
+            shift("mFaceEyebrowInnerRight", 0.0, 0.0, 3.0),
+            shift("mFaceEyebrowOuterLeft", 0.0, 0.0, -1.5),
+            shift("mFaceEyebrowOuterRight", 0.0, 0.0, -1.5),
+            turn("mFaceEyeLidUpperLeft", 8.0),
+            turn("mFaceEyeLidUpperRight", 8.0),
+        ],
+    },
+    Expression {
+        label: "poser-expression-angry",
+        icon: "mood-angry",
+        sided: false,
+        keys: &[
+            // the inner brows down and together
+            shift("mFaceEyebrowInnerLeft", 0.0, -2.0, -3.0),
+            shift("mFaceEyebrowInnerRight", 0.0, 2.0, -3.0),
+            shift("mFaceEyebrowCenterLeft", 0.0, 0.0, -2.0),
+            shift("mFaceEyebrowCenterRight", 0.0, 0.0, -2.0),
+            shift("mFaceEyebrowOuterLeft", 0.0, 0.0, 0.5),
+            shift("mFaceEyebrowOuterRight", 0.0, 0.0, 0.5),
+            turn("mFaceEyeLidLowerLeft", -6.0),
+            turn("mFaceEyeLidLowerRight", -6.0),
+            shift("mFaceNoseLeft", 0.0, 0.0, 1.0),
+            shift("mFaceNoseRight", 0.0, 0.0, 1.0),
+            shift("mFaceLipCornerRight", 0.0, 0.0, -1.5),
+            shift("mFaceLipCornerLeft", 0.0, 0.0, -1.5),
+        ],
+    },
+    Expression {
+        label: "poser-expression-surprised",
+        icon: "mood-surprised",
+        sided: false,
+        keys: &[
+            shift("mFaceEyebrowInnerLeft", 0.0, 0.0, 5.0),
+            shift("mFaceEyebrowInnerRight", 0.0, 0.0, 5.0),
+            shift("mFaceEyebrowCenterLeft", 0.0, 0.0, 5.0),
+            shift("mFaceEyebrowCenterRight", 0.0, 0.0, 5.0),
+            shift("mFaceEyebrowOuterLeft", 0.0, 0.0, 4.0),
+            shift("mFaceEyebrowOuterRight", 0.0, 0.0, 4.0),
+            shift("mFaceForeheadLeft", 0.0, 0.0, 1.5),
+            shift("mFaceForeheadRight", 0.0, 0.0, 1.5),
+            // the eyes wide open, the mouth open and rounder
+            turn("mFaceEyeLidUpperLeft", -10.0),
+            turn("mFaceEyeLidUpperRight", -10.0),
+            turn("mFaceEyeLidLowerLeft", 5.0),
+            turn("mFaceEyeLidLowerRight", 5.0),
+            turn("mFaceJaw", JAW_OPEN),
+            shift("mFaceLipCornerRight", 0.0, -1.0, 0.0),
+            shift("mFaceLipCornerLeft", 0.0, 1.0, 0.0),
+        ],
+    },
+    Expression {
+        label: "poser-expression-wink",
+        icon: "mood-wink",
+        sided: true,
+        keys: &[
+            turn("mFaceEyeLidUpperLeft", LID_CLOSED),
+            turn("mFaceEyeLidLowerLeft", LOWER_LID_CLOSED),
+            shift("mFaceCheekUpperLeft", 0.0, 0.0, 2.5),
+            shift("mFaceEyebrowOuterLeft", 0.0, 0.0, -1.5),
+            // a half smile on the same side
+            shift("mFaceLipCornerRight", -1.5, 1.0, 3.5),
+        ],
+    },
+    Expression {
+        label: "poser-expression-eyes-closed",
+        icon: "eye-closed",
+        sided: false,
+        keys: &[
+            turn("mFaceEyeLidUpperLeft", LID_CLOSED),
+            turn("mFaceEyeLidUpperRight", LID_CLOSED),
+            turn("mFaceEyeLidLowerLeft", LOWER_LID_CLOSED),
+            turn("mFaceEyeLidLowerRight", LOWER_LID_CLOSED),
+        ],
+    },
+    Expression {
+        label: "poser-expression-kiss",
+        icon: "mood-heart",
+        sided: false,
+        keys: &[
+            // the lips forward, the corners together
+            shift("mFaceLipUpperCenter", 4.0, 0.0, 0.0),
+            shift("mFaceLipLowerCenter", 4.0, 0.0, 0.0),
+            shift("mFaceLipUpperLeft", 3.0, 0.0, 0.0),
+            shift("mFaceLipUpperRight", 3.0, 0.0, 0.0),
+            shift("mFaceLipLowerLeft", 3.0, 0.0, 0.0),
+            shift("mFaceLipLowerRight", 3.0, 0.0, 0.0),
+            shift("mFaceLipCornerRight", 2.0, -3.0, 0.0),
+            shift("mFaceLipCornerLeft", 2.0, 3.0, 0.0),
+            turn("mFaceJaw", JAW_PARTED / 2.0),
+        ],
+    },
+];
+
+/// Millimetres in a metre.
+const MM: f32 = 1000.0;
+
+impl Editor {
+    /// The expression `index` on the subject's face, in one undo step: the
+    /// face back to its captured pose, then the expression's joints. A
+    /// one-sided one goes to the right side with Side on Right.
+    pub(super) fn face_expression(&mut self, rig: &Rig, index: usize) {
+        let Some(expression) = EXPRESSIONS.get(index) else {
+            return;
+        };
+        self.mirrors.initialize(rig);
+        let mirror = expression.sided && self.poser.side == Side::Right;
+        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+            return;
+        };
+        if !session.enabled {
+            return;
+        }
+        session.checkpoint();
+        let base = session.base.clone();
+        let pose = Arc::make_mut(&mut session.pose);
+
+        // the face as it started: expressions replace each other
+        for bone in (0..rig.len()).filter(|&b| group(&rig.canonical_names[b]) == FACE_GROUP) {
+            pose.rotations[bone] = base.rotations[bone];
+            pose.origin[bone] = base.origin[bone];
+            pose.hold_rotation[bone] = base.hold_rotation[bone];
+            pose.positions[bone] = base.positions[bone];
+            pose.scales[bone] = base.scales[bone];
+            pose.locks.remove(&bone);
+        }
+
+        for key in expression.keys {
+            let Some(&named) = rig.names.get(key.joint) else {
+                continue;
+            };
+            let [x, y, z] = key.turn.map(f32::to_radians);
+            let mut change = Quat::from_euler(EulerRot::XYZ, x, y, z);
+            let mut shift = Vec3::from_array(key.shift) / MM;
+            let bone = if mirror {
+                change = Quat::from_xyzw(-change.x, change.y, -change.z, change.w);
+                shift = rig_controls::reflect(shift);
+                self.mirrors.counterpart(named).unwrap_or(named)
+            } else {
+                named
+            };
+            pose.rotations[bone] = (base.rotations[bone] * change).normalize();
+            pose.positions[bone] = base.positions[bone] + shift;
+        }
+        self.refresh = true;
+    }
+}
+
+/// The Face tab's group (`group`).
+const FACE_GROUP: usize = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_expression_names_face_joints_only_once() {
+        for expression in &EXPRESSIONS {
+            let mut seen = std::collections::HashSet::new();
+            for key in expression.keys {
+                assert!(key.joint.starts_with("mFace"), "{}: {}", expression.label, key.joint);
+                assert_eq!(group(key.joint), FACE_GROUP, "{}", key.joint);
+                assert!(seen.insert(key.joint), "{} twice in {}", key.joint, expression.label);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_wink_is_one_sided() {
+        let sided: Vec<_> = EXPRESSIONS.iter().filter(|e| e.sided).map(|e| e.label).collect();
+        assert_eq!(sided, vec!["poser-expression-wink"]);
+    }
+}
