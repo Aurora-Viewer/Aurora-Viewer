@@ -150,6 +150,12 @@ The **Pose this joint** switch in each row or finger cell and in the selected
 joint pane lets the current animation move that joint again. Off joints have
 hollow markers and greyed transform controls; their saved pose values stay
 available when switched back on. Mirror changes both sides in one undo step.
+The pane's switch changes every selected joint (and, in Mirror, their
+opposites). A joint switched off takes no edit: the joints selected with it,
+Mirror, Reset joint and the world pin leave it, and the chain a Position drag
+bends stops below it.
+A joint below a switched-off joint is edited where it is drawn, under the
+animated joint.
 
 **Several joints at once**: Shift + click a joint's marker, row or finger
 cell (Ctrl + click works in the lists too) adds it to the selected joint, or
