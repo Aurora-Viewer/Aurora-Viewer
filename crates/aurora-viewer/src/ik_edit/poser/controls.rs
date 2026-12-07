@@ -601,6 +601,13 @@ impl Editor {
                     // larger font take two lines
                     widgets::switch_labeled_wrapped(ui, p, &mut self.poser.delta, aurora_i18n::tr!("poser-scale-change"));
                 }
+                // the turn keys (`turn_keys`), found where the axes are
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(aurora_i18n::text("poser-turn-keys-hint"))
+                        .size(11.0)
+                        .color(p.muted),
+                );
             });
         });
         if edited {

@@ -164,6 +164,14 @@ Use the Rotation / Position / Scale inspector, rotation trackball, axis
 sliders or in-world movement/rotation/scale gizmos. The trackball's axes and
 drag directions follow the current camera, including orbit and roll.
 Horizontal and vertical trackball drags rotate the joint with the pointer.
+With the pointer over the Poser's window (either one), Q / E, A / D and
+W / S turn the selected joint about its Y, X and Z axes, as the sliders do:
+1° a press, 10° with Shift, 0.1° with Ctrl, a held key repeating and undone
+in one step. They turn it whatever the transform shown, and the joints
+selected with it and Mirror follow. Elsewhere the keys walk the avatar and
+fly the camera as before; Ctrl+Q stays Quit, and Alt and Ctrl+Shift
+chords keep their shortcuts.
+Aurora's own, after Anamnesis's joint keys.
 
 The poser does not move the camera by default, as in the Legacy Viewer. Two
 Aurora options in Preferences › Camera › Behavior change that, both off by

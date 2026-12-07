@@ -115,6 +115,7 @@ impl Editor {
         if undo || redo {
             self.step_history(rig, redo);
         }
+        self.turn_keys(ctx, rig, frame);
         if let Some((document, pose, bvh, unlock)) = self.poser.storage.overwrite.clone() {
             widgets::Modal::new(egui::Id::unique("poser-overwrite-confirm")).show(ctx, |ui| {
                 ui.heading(aurora_i18n::tr!("poser-overwrite"));
