@@ -9,6 +9,13 @@
 //   angle;
 // - normals: world space, roughness in w (RR's packed roughness mode).
 //
+// fs_metalfx: the same guides for Apple MetalFX's denoised upscaler
+// (metalfx.rs), which takes the roughness in a texture of its own. Apple's
+// guide (WWDC25, "Go further with Metal 4 games") asks the same of them:
+// world-space normals in a signed format, the diffuse albedo without the
+// metals', a linear (perceptual) roughness, a specular albedo with its
+// Fresnel term.
+//
 // Where the renderer drew a blended face opaque to the eye over the opaque
 // surface (renderer.rs `RrInputs`: its depth and motion are the face's, its
 // normal in the motion's xy marked by NORMAL_RR_FACE on y), the guides are
@@ -78,6 +85,22 @@ struct Guides {
 };
 
 @fragment fn fs_main(in: Out) -> Guides {
+    return guides(in);
+}
+
+struct MetalFxGuides {
+    @location(0) diffuse: vec4<f32>,
+    @location(1) specular: vec4<f32>,
+    @location(2) normals: vec4<f32>,
+    @location(3) roughness: vec4<f32>,
+};
+
+@fragment fn fs_metalfx(in: Out) -> MetalFxGuides {
+    let g = guides(in);
+    return MetalFxGuides(g.diffuse, g.specular, g.normals, vec4<f32>(g.normals.w));
+}
+
+fn guides(in: Out) -> Guides {
     let p = vec2<i32>(in.pos.xy);
     let depth = textureLoad(depth_tex, p, 0);
     // the sky (reversed Z: nothing drawn is 0): no surface
