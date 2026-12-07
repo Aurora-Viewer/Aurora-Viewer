@@ -10,8 +10,9 @@
 //! (`FrameParams::scene_paused`, as for every pause of the drawing); its
 //! rain, wind and thunder fall silent over the game. The network, the chat,
 //! the world's sounds and the notifications go on: with fewer frames, each
-//! one may apply more of the network's events (`event_budget`). Back in front, it ends by itself
-//! (`gaming_mode_leave_on_focus`), or with the button again. A window of
+//! one may apply more of the network's events (`event_budget`). Back in
+//! front, it ends by itself (`gaming_mode_leave_on_focus`), or with the
+//! button again. A window of
 //! the interface outside the viewer's (outside.rs) does not end it: one
 //! answers a message on another screen while the game keeps the card. The
 //! world stays paused, and the loop runs at `OUTSIDE_FPS` while such a

@@ -19765,6 +19765,24 @@ mod tests {
         assert_eq!(wet.uniform[2], 256.0);
     }
 
+    /// The 3D drawing paused (`FrameParams::scene_paused`) does not step
+    /// the memory: the first step after the pause, however long, is a
+    /// second's at most, so the snow lying when it began is still there.
+    #[test]
+    fn a_long_pause_steps_the_weathers_memory_by_a_second_at_most() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        wet.snow = 0.8;
+        // ten minutes paused, clear weather since: what lay melts by one
+        // second's worth (SNOW_MELT_SECS), not ten minutes' (about half)
+        // (an uptime under ten minutes keeps the last step's time instead)
+        wet.last = Instant::now().checked_sub(Duration::from_secs(600)).or(wet.last);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert!(wet.snow >= 0.8 * (-1.0 / SNOW_MELT_SECS).exp() - 1e-6, "{}", wet.snow);
+        assert!(wet.step[2] <= 1.0, "the step's time: {}", wet.step[2]);
+    }
+
     /// Footprints off (the setting, or no snow lying any more): the frame
     /// says there is no map, so no frozen trail is drawn (#4019); on again,
     /// the map is back in the frame.

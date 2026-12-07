@@ -7545,7 +7545,8 @@ impl App {
             binaural: crate::scene::sounds::binaural_forced().unwrap_or(self.settings.audio.sound_hrtf),
             sky: self.scene.sound_reverb.sky,
             underwater: self.camera.position.z < self.world.main_water_height(),
-            // (not over the game of gaming mode, nor its flash, `scene_paused`)
+            // (not over the game of gaming mode; its flash goes with the
+            // paused frame, `thunder_light` is skipped then)
             audible: matches!(self.screen, Screen::World) && !demo_silent && !self.gaming_mode_pauses(),
         };
         // AURORA_THUNDER_AT=<s>[:<m>]: a strike that far away (a kilometre
@@ -13031,6 +13032,9 @@ impl App {
         self.frame_profile.lap(Lap::AgentCamera);
         // ---- scene
         let in_world = self.in_world();
+        // the 3D drawing paused this frame (gaming mode, busy_pause.rs): no
+        // weather, no shadows (`FrameParams::scene_paused`)
+        let scene_paused = self.scene_paused();
         if in_world {
             self.step_draw_distance();
             self.scene.draw_distance = self.settings.draw_distance;
@@ -14092,7 +14096,7 @@ impl App {
             }
             // the lightning's bolts, in the sky (not hidden with the particles;
             // none while the 3D drawing is paused, as the rest of the weather)
-            if !self.scene_paused() {
+            if !scene_paused {
                 self.thunder.bolts(
                     Instant::now(),
                     self.camera.position,
@@ -14165,25 +14169,25 @@ impl App {
         // ("Snow on avatars"; off, what lay on them goes at once)
         // (nothing to do in clear weather with none left on them; nor while
         // the 3D drawing is paused: what lies on them stays as it was)
-        let weather_paused = self.scene_paused();
-        if weather_paused {
-        } else if self.weather_now.snow_on_avatars {
-            let snow = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
-            if snow > 0.0 || !self.scene.avatar_snow.is_clear() {
-                let rain = self.weather_now.rain();
-                let mut on_avatars = std::mem::take(&mut self.scene.avatar_snow);
-                on_avatars.update(&self.scene, &self.world, Instant::now(), snow, rain, self.camera.position);
-                self.scene.avatar_snow = on_avatars;
+        if !scene_paused {
+            if self.weather_now.snow_on_avatars {
+                let snow = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
+                if snow > 0.0 || !self.scene.avatar_snow.is_clear() {
+                    let rain = self.weather_now.rain();
+                    let mut on_avatars = std::mem::take(&mut self.scene.avatar_snow);
+                    on_avatars.update(&self.scene, &self.world, Instant::now(), snow, rain, self.camera.position);
+                    self.scene.avatar_snow = on_avatars;
+                }
+            } else {
+                self.scene.avatar_snow = Default::default();
             }
-        } else {
-            self.scene.avatar_snow = Default::default();
         }
         // Aurora Weather: the feet set down in the lying snow this frame, kept
         // with the region's other footprints; only while snow falls or lies
         // (as the renderer's footprint map: in clear weather or with the
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
-        if self.in_world() && !weather_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
+        if self.in_world() && !scene_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
             let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
@@ -14405,7 +14409,7 @@ impl App {
             cutout_alpha: self.director_cutout_alpha(),
             // rain or snow: the drops pass draws either
             rain: self.weather_now.fall(),
-            scene_paused: self.scene_paused(),
+            scene_paused,
             snow_prints: Some(self.scene.snow_trails.prints.clone()),
             snow_prints_gen: self.scene.snow_trails.generation,
             snow_fallen: self.scene.snow_trails.fallen,
