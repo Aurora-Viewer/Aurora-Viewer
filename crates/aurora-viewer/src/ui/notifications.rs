@@ -414,6 +414,7 @@ pub(super) fn card(
     icons: &Icons,
     world: &World,
     images: &HashMap<Uuid, egui::TextureHandle>,
+    emoji: &mut super::emoji::Emoji,
     wanted: &mut HashSet<Uuid>,
     n: &mut Notification,
     toast: bool,
@@ -531,7 +532,34 @@ pub(super) fn card(
                 // LLTextEditor (lltoastnotifypanel.cpp, "text_editor_box")
                 if script {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        super::chat::text_with_links(ui, p, world, world.notifications.text_of(n), &shown, &n.name_links, 12.0, p.ink);
+                        let scope = world.notifications.text_of(n);
+                        if shown.chars().any(|c| emoji.has(c)) {
+                            // Preserve the script's hard line breaks, including empty lines,
+                            // while the inline emoji and links wrap within each paragraph.
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+                                for line in shown.split('\n') {
+                                    if line.is_empty() {
+                                        ui.add_space(row);
+                                    } else {
+                                        super::chat::text_with_links_emoji(
+                                            ui,
+                                            p,
+                                            world,
+                                            scope,
+                                            line,
+                                            &n.name_links,
+                                            12.0,
+                                            p.ink,
+                                            Some(&mut *emoji),
+                                        );
+                                    }
+                                }
+                            });
+                        } else {
+                            super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
+                        }
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -788,7 +816,7 @@ pub(super) fn card(
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             for index in row.clone() {
-                                if button_sized(ui, p, &b[index], false, Some(size)).clicked() {
+                                if script_button(ui, p, emoji, &b[index], size).clicked() {
                                     out = Some(Response::Button(index));
                                 }
                             }
@@ -975,20 +1003,43 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
 }
 
 fn button(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool) -> egui::Response {
-    button_sized(ui, p, label, primary, None)
+    button_sized(ui, p, label, primary, None, true)
 }
 
 /// Button of a card: a plain filled face for every kind of notification, the
 /// accent for the expected answer. A sized button cuts a long script label
 /// and shows it whole when hovered.
-fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size: Option<Vec2>) -> egui::Response {
-    let button = egui::Button::new(RichText::new(label).size(12.0).color(if primary { p.on_accent } else { p.ink }))
+fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size: Option<Vec2>, paint_label: bool) -> egui::Response {
+    let color = if !paint_label {
+        Color32::TRANSPARENT
+    } else if primary {
+        p.on_accent
+    } else {
+        p.ink
+    };
+    let button = egui::Button::new(RichText::new(label).size(12.0).color(color))
         .fill(if primary { p.violet } else { p.raised })
         .corner_radius(ui.visuals().widgets.inactive.corner_radius);
     match size {
         Some(size) => ui.add_sized(size, button.truncate()).on_hover_text(label),
         None => ui.add(button.min_size(Vec2::new(72.0, 22.0))),
     }
+}
+
+/// Keep the real button's input, label and tooltip, and paint its laid-out
+/// text with the same color emoji renderer as the nearby-chat lines.
+fn script_button(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
+    let color_emoji = label.chars().any(|c| emoji.has(c));
+    let response = button_sized(ui, p, label, false, Some(size), !color_emoji);
+    let inner = response.rect.shrink2(ui.spacing().button_padding);
+    if color_emoji && ui.is_rect_visible(response.rect) && inner.width() > 0.0 {
+        let text: egui::WidgetText = RichText::new(label).size(12.0).color(p.ink).into();
+        let galley = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), inner.width(), egui::TextStyle::Button);
+        let origin = inner.center() - galley.size() * 0.5;
+        let painter = ui.painter().with_clip_rect(response.rect.intersect(ui.clip_rect()));
+        emoji.paint_galley(&painter, origin, galley, 12.0, p.ink, 1.0);
+    }
+    response
 }
 
 /// The toasts that new arrivals start and those that end. A toast-only
@@ -1180,7 +1231,7 @@ pub fn show(
                                     let r = if matches!(n.data, Data::Message { .. }) {
                                         person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, false)
                                     } else {
-                                        card(ui, p, icons, world, env.images, &mut nui.wanted_images, n, false, false)
+                                        card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, false, false)
                                     };
                                     if let Some(r) = r {
                                         answers.push((n.id, r));
@@ -1226,7 +1277,7 @@ pub fn show(
                                 if matches!(n.data, Data::Presence { .. } | Data::Message { .. }) {
                                     person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, true)
                                 } else {
-                                    card(ui, p, icons, world, env.images, &mut nui.wanted_images, n, true, false)
+                                    card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, true, false)
                                 }
                             })
                             .inner
@@ -1530,6 +1581,7 @@ mod tests {
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
             let mut list = Notifications::default();
             list.push(
@@ -1561,6 +1613,7 @@ mod tests {
                                     &icons,
                                     &world,
                                     &HashMap::new(),
+                                    &mut emoji,
                                     &mut HashSet::new(),
                                     &mut list.list[0],
                                     true,
@@ -1657,13 +1710,25 @@ mod tests {
             theme.apply(&ctx, scale);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-            let labels: Vec<_> = (0..12).map(|i| format!("Choice {i:02}")).collect();
+            let labels: Vec<_> = (0..12)
+                .map(|i| match i {
+                    0 => "🌸 Flower".to_owned(),
+                    1 => "❤️ Heart".to_owned(),
+                    2 => "🎵 Music".to_owned(),
+                    _ => format!("Choice {i:02}"),
+                })
+                .collect();
+            let pictures: Vec<_> = ['🔥', '🦋', '🌸', '❤', '🎵']
+                .into_iter()
+                .map(|c| emoji.texture(&ctx, c).expect("dialog emoji").id())
+                .collect();
             let mut list = Notifications::default();
             list.push(
                 Kind::Script,
                 "HUD",
-                "Choose a button",
+                "🔥 Choose a button\n\n🦋 https://x.invalid",
                 Data::Dialog {
                     sender: ([127, 0, 0, 1], 13000).into(),
                     object: Uuid::from_u128(3),
@@ -1692,6 +1757,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             !aurora,
@@ -1706,6 +1772,38 @@ mod tests {
                 frame(vec![]);
             }
             let (output, _) = frame(vec![]);
+            for id in pictures {
+                assert!(
+                    output.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Mesh(m) => m.texture_id == id,
+                        egui::Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id == id),
+                        _ => false,
+                    }),
+                    "aurora={aurora}, scale={scale}: emoji picture missing"
+                );
+            }
+            let link = "https://x.invalid";
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == link => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+                .expect("dialog link visible");
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let (_, answer) = frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                assert!(answer.is_none());
+            }
+            assert!(
+                matches!(crate::ui::context::take_requests(&ctx).as_slice(), [crate::ui::context::CtxAction::OpenUrl(url)] if url == link)
+            );
             for row in labels.chunks(3) {
                 let centers: Vec<_> = row
                     .iter()
@@ -1785,6 +1883,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_long_script_emoji_label_stays_in_its_button() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let label = "🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸";
+        let mut rect = egui::Rect::NOTHING;
+        let mut draw = |ui: &mut egui::Ui| {
+            rect = script_button(ui, &p, &mut emoji, label, egui::vec2(72.0, 24.0)).rect;
+        };
+        frames.shapes(Vec::new(), &mut draw);
+        let shapes = frames.shapes(Vec::new(), &mut draw);
+        let galley = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label && t.galley.elided => Some(&t.galley),
+                _ => None,
+            })
+            .next_back()
+            .expect("elided emoji label");
+        let glyphs: String = galley.rows.iter().flat_map(|r| r.row.glyphs.iter().map(|g| g.chr)).collect();
+        assert!(glyphs.ends_with('…'));
+        let pictures: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures.len(), glyphs.chars().filter(|c| *c == '🌸').count());
+        assert!(!pictures.is_empty());
+        assert!(pictures.iter().all(|r| rect.contains_rect(*r)));
+    }
+
     const JANE: Uuid = Uuid::from_u128(2);
 
     /// A group notice's attachment: its name and its save button inside the
@@ -1797,6 +1931,7 @@ mod tests {
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
             let mut list = Notifications::default();
             list.push(
@@ -1833,6 +1968,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             true,
@@ -1936,6 +2072,7 @@ mod tests {
         theme.apply(&ctx, 1.0);
         let p = theme.palette();
         let icons = Icons::default();
+        let mut emoji = crate::ui::emoji::Emoji::load();
         let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let mut list = Notifications::default();
         let body = "Un objet nommé Distributeur appartenant à Jane Doe vous a donné cet objet :\nNote de bienvenue";
@@ -1976,6 +2113,7 @@ mod tests {
                         &icons,
                         &world,
                         &HashMap::new(),
+                        &mut emoji,
                         &mut HashSet::new(),
                         &mut list.list[0],
                         true,
@@ -2029,6 +2167,7 @@ mod tests {
                 theme.apply(&ctx, 1.0);
                 let p = theme.palette();
                 let icons = Icons::default();
+                let mut emoji = crate::ui::emoji::Emoji::load();
                 let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
                 let mut list = Notifications::default();
                 let body = "An object named Gift dispenser owned by Jane Doe has given you this object:\nWelcome note";
@@ -2071,6 +2210,7 @@ mod tests {
                                 &icons,
                                 &world,
                                 &HashMap::new(),
+                                &mut emoji,
                                 &mut HashSet::new(),
                                 &mut list.list[0],
                                 true,
@@ -2139,6 +2279,7 @@ mod tests {
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
             let mut list = Notifications::default();
             list.push_deliveries(&[(Uuid::from_u128(7), "Lantern".into())], Uuid::from_u128(50));
@@ -2161,6 +2302,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             toast,

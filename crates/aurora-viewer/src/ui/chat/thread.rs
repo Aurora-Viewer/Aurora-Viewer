@@ -103,28 +103,40 @@ pub(super) fn draw(
     if let Some(day) = look.marker {
         day_separator(ui, p, &super::bubbles::day_text(day));
     }
-    if look.new {
-        new_separator(ui, p);
-    }
     let indent = if th.compact { time_w(ui.ctx()) + 8.0 } else { GUTTER };
     if let ChatKind::Invite(invite) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::invite_card::draw_card(ui, env, line, invite, indent);
         return;
     }
     if let ChatKind::InventoryOffer(offer) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::offer_card::draw_card(ui, env, line, offer, indent);
         return;
     }
     if let ChatKind::Payment(payment) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::payment_card::draw_card(ui, env, line, payment, indent);
         return;
     }
     if line.kind == ChatKind::System {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         notice(ui, env, th, line, mark);
         return;
     }
     // (the notices above are compact rows already)
     if super::object_row::compact_in(line, env) {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         // the cube under the pictures, or after the compact rows' times
         let place = if th.compact {
             super::object_row::Place {
@@ -146,10 +158,16 @@ pub(super) fn draw(
         return;
     }
     let head = look.header;
-    if head && !look.first && look.marker.is_none() && !look.new {
-        ui.add_space(if th.compact { ROW_GAP } else { GROUP_GAP });
+    if head && !look.first && look.marker.is_none() {
+        let gap = if th.compact { ROW_GAP } else { GROUP_GAP };
+        if look.new {
+            new_separator(ui, p, gap);
+        }
+        ui.add_space(gap);
     } else if look.first {
         ui.add_space(6.0);
+    } else if look.new {
+        new_separator(ui, p, 0.0);
     }
     let left = ui.max_rect().left();
     let width = ui.available_width();
@@ -713,28 +731,35 @@ fn day_separator(ui: &mut egui::Ui, p: &Palette, text: &str) {
 }
 
 /// The line above the first message that was unread when the conversation
-/// opened: "NEW" at its right end, in the colour of the unread counts.
-fn new_separator(ui: &mut egui::Ui, p: &Palette) {
-    ui.add_space(6.0);
+/// opened: "NEW" at its right end, in the colour of the unread counts. It
+/// is drawn over the space already there and takes none of its own, so a
+/// line that appears or goes never moves the messages around it (the
+/// report of 2026-11-29, #5335). `gap` is the space the row already keeps
+/// above it: the line goes in its middle.
+fn new_separator(ui: &mut egui::Ui, p: &Palette, gap: f32) {
     let k = chat_size(ui.ctx(), 1.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0 * k), egui::Sense::hover());
-    let galley = ui.painter().layout_no_wrap(
-        aurora_i18n::tr!("ui-chat-new-messages").ui_upper(),
-        egui::FontId::proportional(10.0 * k),
-        p.danger,
-    );
-    let y = rect.center().y;
+    let font = egui::FontId::proportional(10.0 * k);
+    let rect = ui.max_rect();
+    let y = ui.cursor().top() + gap * 0.5;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(aurora_i18n::tr!("ui-chat-new-messages").ui_upper(), font.clone(), p.danger);
     let text_left = rect.right() - 16.0 - galley.size().x;
+    // a pill keeps the label legible over the end of a line it overlaps
+    let pill = egui::Rect::from_center_size(
+        egui::pos2(text_left + galley.size().x * 0.5, y),
+        galley.size() + egui::vec2(8.0, 2.0),
+    );
+    ui.painter()
+        .rect_filled(pill, crate::ui::widgets::inner_radius(ui.visuals()), p.bar);
     ui.painter().hline(
-        rect.left() + 16.0..=text_left - 8.0,
+        rect.left() + 16.0..=pill.left() - 8.0,
         y,
         egui::Stroke::new(1.0, p.danger.gamma_multiply(0.6)),
     );
     // capitals only: their middle on the line
-    let font = egui::FontId::proportional(10.0 * k);
     let baseline = crate::ui::widgets::centered_baseline(ui.painter(), font, y);
     crate::ui::widgets::paint_on_baseline(ui.painter(), galley, text_left, baseline, p.danger);
-    ui.add_space(2.0);
 }
 
 /// Actions for the menu's retained message, even after its row leaves the

@@ -886,8 +886,8 @@ for the video memory, about <x> MB beyond the user's settings (…)`, a
 `raised` line for each step, then `photo quality: climbed to step <k>`
 with the figures it stopped on: the default climbs from the user's own
 settings (step 7 of 7) to 6, `quality-tight:2000` from 3 to 1 (MSAA 2x,
-then 4x). Only then does the panel show "Quality reduced: video memory
-almost full" under the Resolution section (the viewfinder says it once at
+then 4x). Only then does the panel show "Photo quality capped to keep
+video memory headroom" under the Resolution section (the viewfinder says it once at
 the top). A photo taken while it climbs waits for it (`photo quality:
 waiting for <n> textures, the boost climbing`, at most 20 s): with
 `save-quality:1920x1080`, `AURORA_VRAM_BUDGET_MB=3400` and
@@ -3399,7 +3399,7 @@ Transaction windows, with the same variable:
   the next owner.
 - `buy-empty`: offers contents that cannot be sold and disables the purchase.
 
-**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat`** — llDialog menu of twelve answers in
+**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat|emoji`** — llDialog menu of twelve answers in
 three columns, arranged from the bottom to the top like Firestorm; `4`: four
 answers, to check the incomplete last row; `long`: long label truncated,
 with the full text on hover. Block and Ignore buttons under the menu.
@@ -3407,7 +3407,11 @@ with the full text on hover. Block and Ignore buttons under the menu.
 `secondlife:///app/.../about` links and a region by its `app/region` link;
 they show as names (a person or group mark before them, the region with its
 badge), clickable. With `AURORA_DEMO_NOTIFS=legacy` and a capture before
-frame 700, the same menu in the Legacy toasts. `scripted`: every window a
+frame 700, the same menu in the Legacy toasts. `emoji` (#5418): color emoji
+in the message and fixed button labels, a blank line, a heart with its
+variation selector and a web link. Check the pictures, wrapping, links,
+button order and full label tooltips in both notification styles.
+`scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's
 llGiveInventory), then four pieces of information. The windows stay out
