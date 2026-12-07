@@ -29,6 +29,9 @@ pub struct Cam {
     pub at: Vec3,
     pub left: Vec3,
     pub up: Vec3,
+    /// Origin subtracted before applying the clip matrix. The world renderer
+    /// uses the eye so that nearby vertices keep their submillimetre offsets.
+    pub clip_origin: Vec3,
     pub view_proj: Mat4,
     pub inv_view_proj: Mat4,
     /// Vertical field of view (radians).
@@ -47,6 +50,7 @@ impl Default for Cam {
             at: Vec3::X,
             left: Vec3::Y,
             up: Vec3::Z,
+            clip_origin: Vec3::ZERO,
             view_proj: Mat4::IDENTITY,
             inv_view_proj: Mat4::IDENTITY,
             fov_y: 1.0,
@@ -68,12 +72,31 @@ impl Cam {
             at,
             left,
             up,
+            clip_origin: Vec3::ZERO,
             view_proj,
             inv_view_proj: view_proj.inverse(),
             fov_y,
             width: width.max(1.0),
             height: height.max(1.0),
             ppp: ppp.max(0.1),
+        }
+    }
+
+    pub fn for_world(eye: Vec3, target: Vec3, view: Mat4, proj: Mat4, fov_y: f32, viewport: [f32; 2], ppp: f32) -> Self {
+        let vp = aurora_render::eye_view_proj(proj, view, eye, true);
+        Self {
+            clip_origin: eye,
+            ..Self::new(eye, target, vp, fov_y, viewport[0], viewport[1], ppp)
+        }
+    }
+
+    /// Project geometry expressed as offsets from `origin` without first
+    /// adding the region coordinates back to each vertex.
+    pub fn relative_to(&self, origin: glam::DVec3) -> Self {
+        Self {
+            eye: (self.eye.as_dvec3() - origin).as_vec3(),
+            clip_origin: (self.clip_origin.as_dvec3() - origin).as_vec3(),
+            ..*self
         }
     }
 
@@ -140,7 +163,7 @@ impl Cam {
     pub fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
         if let Some(view) = self.hud {
             let (origin, dir) = view.ray(x, y);
-            return (origin - Vec3::X, dir);
+            return (origin - Vec3::X + self.clip_origin, dir);
         }
         let ndc = |z: f32| Vec4::new(x / self.width * 2.0 - 1.0, 1.0 - y / self.height * 2.0, z, 1.0);
         let un = |v: Vec4| {
@@ -156,7 +179,7 @@ impl Cam {
 
     /// Clip-space position.
     pub fn clip(&self, p: Vec3) -> Vec4 {
-        self.view_proj * p.extend(1.0)
+        self.view_proj * (p - self.clip_origin).extend(1.0)
     }
 
     /// Clip space -> egui points.

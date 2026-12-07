@@ -1,0 +1,586 @@
+//! The lighting's shortcuts (common.wgsl `light_skip`, `read_skip`) leave the
+//! image as it is: the production lighting functions, run on the GPU with
+//! and without what the shortcuts leave out.
+use crate::blend_tests::{evaluate, frame_accessors, shader_function};
+
+/// The source of the shader struct `name`.
+fn shader_struct(shader: &str, name: &str) -> String {
+    let start = shader
+        .find(&format!("struct {name} {{"))
+        .unwrap_or_else(|| panic!("production struct {name}"));
+    let end = start + shader[start..].find("\n}").expect("struct end") + 2;
+    format!("{}\n", &shader[start..end])
+}
+
+/// What stands for the frame and its lookups around the production
+/// lighting functions: one point light, one projector with an ambiance,
+/// a probe's ambiance (and its reflection once `reflection_probe` is set),
+/// and counts of the screen and probe lookups, of the sky's reflections and
+/// of the reflected rays' occlusions made.
+fn surroundings(common: &str) -> String {
+    let mut source = String::from(
+        "struct Frame {
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    ground_color: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_zenith: vec4<f32>,
+    soft: vec4<f32>,
+    light_mode: vec4<u32>,
+}
+var<private> frame: Frame;
+var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
+var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
+var<private> classic_mode: bool = true;
+var<private> lookups: u32 = 0u;
+var<private> sky_reads: u32 = 0u;
+var<private> ray_reads: u32 = 0u;
+var<private> reflection_probe: bool = false;
+const PI: f32 = 3.14159265359;
+",
+    );
+    for name in ["Light", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
+        source += &shader_struct(common, name);
+    }
+    source += "
+fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
+    return LightWalk(vec2<u32>(1u, 0u), vec2<u32>(2u, 0u));
+}
+fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+fn shared_light(i: i32, share: vec3<f32>) -> Light {
+    return Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));
+}
+fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> LightAt {
+    var at: LightAt;
+    at.atten = 0.5;
+    at.l = normalize(vec3<f32>(-1.0, 0.5, 1.0));
+    at.color = vec3<f32>(1.0, 0.5, 2.0);
+    at.projector = true;
+    return at;
+}
+fn projector_ambiance(at: LightAt, nl: f32, lit: f32) -> vec3<f32> { return vec3<f32>(0.3, 0.2, 0.1); }
+fn ll_classic_mode() -> bool { return classic_mode; }
+fn colored_sky_ambient() -> bool { return true; }
+fn screen_ao(frag: vec2<f32>) -> f32 { lookups += 1u; return 0.8; }
+fn screen_sky(frag: vec2<f32>) -> f32 { lookups += 1u; return 0.9; }
+fn screen_indirect(frag: vec2<f32>) -> vec3<f32> { lookups += 1u; return vec3<f32>(0.02, 0.03, 0.05); }
+fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: f32) -> f32 {
+    ray_reads += 1u;
+    return otherwise * 0.7;
+}
+fn sky_color(dir: vec3<f32>) -> vec3<f32> { sky_reads += 1u; return vec3<f32>(0.3, 0.5, 0.9); }
+fn probes_on() -> bool { return true; }
+fn probe_point(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return world_pos; }
+fn probe_max_lod() -> f32 { return 5.0; }
+fn probe_pass_ambiance() -> f32 { return 1.0; }
+fn probe_pass_radiance() -> f32 { return 1.0; }
+fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
+                      amblit: vec3<f32>) -> ProbePair {
+    lookups += 1u;
+    // an ambiance, and no reflection probe unless asked for: the sky's
+    // reflection, which the sun's shadow dims
+    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe));
+}
+fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
+// a normal `angle` away from the sun's direction
+fn normal_at(angle: f32) -> vec3<f32> {
+    let sun = normalize(frame.sun_dir.xyz);
+    return cos(angle) * sun + sin(angle) * normalize(cross(sun, vec3<f32>(0.0, 0.0, 1.0)));
+}
+// the same light, to the rounding: Metal's compiler may contract the
+// products and sums of two copies of one function differently (a face in a
+// penumbra differed by that on an Apple GPU, its neighbour in full shadow
+// did not), where Vulkan gives the same bits
+fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
+    return all(abs(a - b) <= 1e-5 * max(abs(a), abs(b)) + vec3<f32>(1e-6));
+}
+";
+    for name in [
+        "projector_walk",
+        "next_light",
+        "ll_light_atten",
+        "d_ggx",
+        "v_smith",
+        "f_schlick",
+        "env_brdf",
+        "pbr_local_light",
+        "ll_diffuse_light",
+        "srgb_to_linear",
+        "ll_linear_to_srgb",
+        "ll_ambient_lighting",
+        "ll_ssao",
+        "ll_local_scale",
+        "classic_shadowed",
+    ] {
+        source += &shader_function(common, name, &[]);
+    }
+    source
+        + &shader_function(common, "light_skip", &["LIGHT_SKIP_OFF"])
+        + &shader_function(common, "read_skip", &["READ_SKIP_OFF"])
+        + &frame_accessors(common, &["frame_soft", "frame_light_mode_w"])
+}
+
+/// (angle of the normal from the sun, shadow, third value, grey of the
+/// colour): normals from facing the sun to facing away, the right angle and
+/// its neighbours included, in full shadow, in penumbra and in the light,
+/// black and coloured.
+fn faces(third: &[f32]) -> Vec<[f32; 4]> {
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let angles = [
+        0.0,
+        0.6,
+        1.2,
+        quarter - 1e-3,
+        quarter - 1e-6,
+        quarter,
+        quarter + 1e-6,
+        quarter + 1e-3,
+        2.0,
+        2.6,
+        std::f32::consts::PI,
+    ];
+    let mut faces = Vec::new();
+    for angle in angles {
+        for shadow in [0.0, 0.37, 1.0] {
+            for &third in third {
+                for grey in [0.0, 0.5] {
+                    faces.push([angle, shadow, third, grey]);
+                }
+            }
+        }
+    }
+    faces
+}
+
+const SAME: u32 = 1;
+const UNSHADOWED: u32 = 2;
+const NOTHING: u32 = 4;
+const AWAY: u32 = 8;
+
+/// Under a classic sky, a legacy face turned away from the sun takes the
+/// same sun and sky light whatever its shadow, and a black one takes no
+/// light at all, local lights included: `shade_material` looks the shadow
+/// up for neither and leaves the black one's lighting out. A face in the
+/// sun still takes its shadow.
+#[test]
+fn a_classic_sky_lights_a_face_away_from_the_sun_or_black_the_same_without_its_shadow_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + &shader_function(&common, "ll_classic_sun_ambient", &[])
+        + &shader_function(&common, "ll_local_diffuse", &[])
+        + "
+// v: the normal's angle from the sun, the shadow, the mode (0 classic, 1
+// linear) plus the share of the light a shadow lets through, the grey
+fn rule(v: vec4<f32>) -> f32 {
+    frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    frame.soft = vec4<f32>(0.0, fract(v.z), 0.0, 0.0);
+    classic_mode = v.z < 1.0;
+    sun_glass = vec3<f32>(0.9, 0.8, 0.7);
+    let a = LLAtmos(vec3<f32>(1.2, 1.1, 0.9), vec3<f32>(0.3, 0.35, 0.5), vec3<f32>(0.01), vec3<f32>(0.9));
+    let n = normal_at(v.x);
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    let shadowed = ll_classic_sun_ambient(base, n, v.y, vec2<f32>(0.0), a);
+    let lit = ll_classic_sun_ambient(base, n, 1.0, vec2<f32>(0.0), a);
+    let local = ll_local_diffuse(base, n, vec3<f32>(0.0), vec2<f32>(0.0));
+    var out = 0u;
+    if (same(shadowed, lit)) { out |= 2u; }
+    if (all(shadowed == vec3<f32>(0.0)) && all(local == vec3<f32>(0.0))) { out |= 4u; }
+    // (as shade_material asks it under a classic sky)
+    if (dot(n, frame.sun_dir.xyz) <= 0.0) { out |= 8u; }
+    return f32(out);
+}";
+    assert!(
+        object.contains("if (!(black || (plain && dot(m.n, frame.sun_dir.xyz) <= 0.0))) {"),
+        "shade_material asks the question the rule above answers"
+    );
+    let faces = faces(&[0.0, 0.4, 1.0, 1.4]);
+    let Some(results) = evaluate(&source, &faces) else {
+        return;
+    };
+    let mut away = 0;
+    for (face, result) in faces.iter().zip(&results) {
+        let result = *result as u32;
+        let black = face[3] == 0.0;
+        if result & AWAY != 0 {
+            away += 1;
+            assert_ne!(result & UNSHADOWED, 0, "away from the sun, the shadow changes nothing: {face:?}");
+        }
+        assert_eq!(result & NOTHING != 0, black, "a black face alone takes no light: {face:?}");
+        if black {
+            assert_ne!(result & UNSHADOWED, 0, "black, the shadow changes nothing: {face:?}");
+        }
+    }
+    assert!(away >= faces.len() / 3, "faces turned away are among them: {away}");
+    // the face in the sun, coloured: its full shadow shows unless the
+    // shadow intensity is zero (frame.soft.y 1 would lift it away)
+    for (face, result) in faces.iter().zip(&results) {
+        if face[0] == 0.0 && face[1] == 0.0 && face[3] > 0.0 {
+            assert_eq!(*result as u32 & UNSHADOWED, 0, "in the sun, the shadow dims: {face:?}");
+        }
+    }
+}
+
+/// Under a sky with a probe ambiance (`shade_pbr`, a legacy face): turned
+/// away from the sun, the same light whatever its shadow; black, the same
+/// light with and without the shortcut, which makes none of the screen and
+/// probe lookups; and the shortcut never changes a result.
+#[test]
+fn a_probe_sky_lights_a_legacy_face_away_from_the_sun_or_black_the_same_with_less_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + &shader_function(&common, "shade_pbr", &[])
+        + "
+// v: the normal's angle from the sun, the shadow, 1 for a PBR face, the grey
+fn rule(v: vec4<f32>) -> f32 {
+    frame.sun_dir = vec4<f32>(0.3, -0.5, 0.8, 1.0);
+    frame.sun_color = vec4<f32>(2.0, 1.8, 1.5, 1.0);
+    frame.ground_color = vec4<f32>(0.1, 0.09, 0.08, 1.0);
+    frame.sky_horizon = vec4<f32>(0.5, 0.6, 0.7, 1.0);
+    frame.sky_zenith = vec4<f32>(0.2, 0.3, 0.6, 1.0);
+    sun_glass = vec3<f32>(0.9, 0.8, 0.7);
+    let n = normal_at(v.x);
+    let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    let legacy = v.z < 0.5;
+    frame.light_mode = vec4<u32>(0u, 0u, 0u, LIGHT_SKIP_OFF);
+    let whole = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    let whole_local = shade_pbr_local;
+    let lit = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), 1.0, vec2<f32>(0.0), legacy);
+    frame.light_mode = vec4<u32>(0u);
+    lookups = 0u;
+    let skipped = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    var out = 0u;
+    if (same(whole, skipped) && same(whole_local, shade_pbr_local)) { out |= 1u; }
+    if (same(whole, lit)) { out |= 2u; }
+    if (lookups == 0u) { out |= 4u; }
+    // (as shade_material asks it under such a sky)
+    if (dot(n, normalize(frame.sun_dir.xyz)) <= 0.0) { out |= 8u; }
+    return f32(out);
+}";
+    assert!(
+        object.contains("if (!(black || (plain && dot(m.n, normalize(frame.sun_dir.xyz)) <= 0.0))) {"),
+        "shade_material asks the question the rule above answers"
+    );
+    let faces = faces(&[0.0, 1.0]);
+    let Some(results) = evaluate(&source, &faces) else {
+        return;
+    };
+    for (face, result) in faces.iter().zip(&results) {
+        let result = *result as u32;
+        let (legacy, black) = (face[2] == 0.0, face[3] == 0.0);
+        assert_ne!(result & SAME, 0, "the shortcut changes no result: {face:?}");
+        if legacy && (black || result & AWAY != 0) {
+            assert_ne!(result & UNSHADOWED, 0, "the shadow changes nothing: {face:?}");
+        }
+        assert_eq!(
+            result & NOTHING != 0,
+            legacy && black,
+            "a black legacy face alone skips the lookups: {face:?}"
+        );
+        if face[0] == 0.0 && face[1] == 0.0 && !black {
+            assert_eq!(result & UNSHADOWED, 0, "in the sun, the shadow dims: {face:?}");
+        }
+    }
+    // a PBR face reads its shadow for its reflection too, turned away or
+    // black: it is not `plain` and keeps its lookup
+    let reflecting = faces
+        .iter()
+        .zip(&results)
+        .any(|(face, result)| face[2] == 1.0 && face[1] == 0.0 && *result as u32 & (AWAY | UNSHADOWED) == AWAY);
+    assert!(reflecting, "the shadow dims what a PBR face turned away reflects");
+}
+
+/// The shortcuts make no value that is not a finite number. They add no sum,
+/// no division and no power: a normal, a sun direction, a shadow or a colour
+/// that is not a number, or infinite, only reaches their comparisons, and
+/// what they put in place of a lookup is a constant. Injected here in a
+/// plain face under both skies: where the whole lighting gave a finite
+/// colour the shortcuts give the same, and where they differ it is the whole
+/// lighting that was not finite (zero times a shadow that is not a number).
+#[test]
+fn the_shortcuts_make_no_value_that_is_not_finite_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + &shader_function(&common, "ll_classic_sun_ambient", &[])
+        + &shader_function(&common, "ll_local_diffuse", &[])
+        + &shader_function(&common, "shade_pbr", &[])
+        + &shader_function(&object, "not_finite", &[])
+        + "
+fn bad(c: vec3<f32>) -> bool {
+    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
+}
+// v: the normal's angle from the sun, the shadow read, the case (1 a sky
+// with a probe ambiance, 2 no sun direction, LIGHT_SKIP_OFF as the frame
+// holds it for the whole lighting), the grey
+fn rule(v: vec4<f32>) -> f32 {
+    let which = u32(v.z);
+    frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    let n = normal_at(v.x);
+    if ((which & 2u) != 0u) {
+        frame.sun_dir = vec4<f32>(0.0);
+    }
+    frame.sun_color = vec4<f32>(2.0, 1.8, 1.5, 1.0);
+    frame.ground_color = vec4<f32>(0.1, 0.09, 0.08, 1.0);
+    frame.sky_horizon = vec4<f32>(0.5, 0.6, 0.7, 1.0);
+    frame.sky_zenith = vec4<f32>(0.2, 0.3, 0.6, 1.0);
+    frame.soft = vec4<f32>(0.0, 0.5, 0.0, 0.0);
+    sun_glass = vec3<f32>(0.9, 0.8, 0.7);
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    // (shade_material: `black`, and the shadow it hands on, max(shadow, unlit))
+    let black = all(base == vec3<f32>(0.0));
+    var before: vec3<f32>;
+    var after = vec3<f32>(0.0);
+    if ((which & 1u) == 0u) {
+        let a = LLAtmos(vec3<f32>(1.2, 1.1, 0.9), vec3<f32>(0.3, 0.35, 0.5), vec3<f32>(0.01), vec3<f32>(0.9));
+        var shadow = 1.0;
+        if (!(black || dot(n, frame.sun_dir.xyz) <= 0.0)) {
+            shadow = v.y;
+        }
+        before = ll_classic_sun_ambient(base, n, max(v.y, 0.0), vec2<f32>(0.0), a)
+            + ll_local_diffuse(base, n, vec3<f32>(0.0), vec2<f32>(0.0));
+        if (!black) {
+            after = ll_classic_sun_ambient(base, n, max(shadow, 0.0), vec2<f32>(0.0), a)
+                + ll_local_diffuse(base, n, vec3<f32>(0.0), vec2<f32>(0.0));
+        }
+    } else {
+        let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+        var shadow = 1.0;
+        if (!(black || dot(n, normalize(frame.sun_dir.xyz)) <= 0.0)) {
+            shadow = v.y;
+        }
+        // (the switch read from the input, both times: one copy of
+        // shade_pbr, not one compiled for each state)
+        frame.light_mode = vec4<u32>(0u, 0u, 0u, which & LIGHT_SKIP_OFF);
+        before = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), max(v.y, 0.0), vec2<f32>(0.0), true);
+        frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (LIGHT_SKIP_OFF << 1u));
+        after = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), max(shadow, 0.0), vec2<f32>(0.0), true);
+    }
+    var out = 0u;
+    if (bad(before)) { out |= 1u; }
+    if (bad(after)) { out |= 2u; }
+    if (same(before, after)) { out |= 4u; }
+    if (not_finite(v.x) || not_finite(v.y) || not_finite(v.w)) { out |= 8u; }
+    return f32(out);
+}";
+    const LIGHT_SKIP_OFF: f32 = 2048.0;
+    assert!(common.contains("const LIGHT_SKIP_OFF: u32 = 0x800u;"), "the switch the cases carry");
+    let mut cases = Vec::new();
+    for angle in [0.0, 1.2, 2.0, f32::NAN] {
+        for shadow in [0.37, f32::NAN, f32::INFINITY] {
+            for case in [0.0, 1.0, 2.0, 3.0] {
+                for grey in [0.0, 0.5, f32::NAN, f32::INFINITY] {
+                    cases.push([angle, shadow, case + LIGHT_SKIP_OFF, grey]);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, result) in cases.iter().zip(&results) {
+        let result = *result as u32;
+        let injected = !(case[0].is_finite() && case[1].is_finite() && case[3].is_finite());
+        assert_eq!(
+            result & 8 != 0,
+            injected,
+            "what is injected reaches the shader and is seen there: {case:?}"
+        );
+        if result & 1 == 0 {
+            assert_eq!(result & 2, 0, "the shortcuts make no value that is not finite: {case:?}");
+            assert_ne!(result & 4, 0, "nor change a finite one: {case:?}");
+        }
+    }
+}
+
+/// What makes a face `plain` in `shade_material`: without highlights nor
+/// environment, the legacy lighting returns before it reads the shadow, the
+/// lights or the probes, and the local highlights before the lights.
+#[test]
+fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let body = |name: &str| {
+        let function = shader_function(&object, name, &[]);
+        function[function.find(") -> vec3<f32> {\n").expect("the function's body")..].to_owned()
+    };
+    let light = body("legacy_light");
+    let leaves = light
+        .find("if (spec.a <= 0.0 && env <= 0.0) {\n        return mix(col, base, unlit);\n    }")
+        .expect("legacy_light's early return");
+    for lookup in ["shadow", "sky_color", "sample_probes_pair", "mirror_tap", "legacy_glare"] {
+        assert!(light.find(lookup).expect(lookup) > leaves, "{lookup} comes after the return");
+    }
+    let spec = body("legacy_local_spec");
+    let leaves = spec
+        .find("if (spec.a <= 0.0 && env <= 0.0) {\n        return col;\n    }")
+        .expect("legacy_local_spec's early return");
+    for lookup in ["light_walk", "add_light_glare"] {
+        assert!(spec.find(lookup).expect(lookup) > leaves, "{lookup} comes after the return");
+    }
+    // and `plain` is those two conditions, on a legacy face that is lit
+    assert!(object.contains(
+        "let plain = light_skip() && (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PBR)) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;"
+    ));
+}
+
+/// `shade_pbr` works its reflection out only where it shows (`read_skip`):
+/// a legacy face, which has none, looks up neither the sky along the
+/// reflected ray nor that ray's occlusion; a PBR face under a reflection
+/// probe takes the probe's and leaves the sky's out; one that no reflection
+/// probe reaches looks both up, as before. The light is the same either
+/// way, and where what is injected is not a finite number the shortcut
+/// makes no such value of its own.
+#[test]
+fn a_face_works_its_reflection_out_only_where_it_shows_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + &shader_function(&common, "shade_pbr", &[])
+        + &shader_function(&object, "not_finite", &[])
+        + "
+fn bad(c: vec3<f32>) -> bool {
+    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
+}
+// v: the normal's angle from the sun, the shadow, the case (1 a PBR face,
+// 2 a reflection probe at the place, READ_SKIP_OFF as the frame holds it
+// for the whole lighting), the grey
+fn rule(v: vec4<f32>) -> f32 {
+    let which = u32(v.z);
+    frame.sun_dir = vec4<f32>(0.3, -0.5, 0.8, 1.0);
+    frame.sun_color = vec4<f32>(2.0, 1.8, 1.5, 1.0);
+    frame.ground_color = vec4<f32>(0.1, 0.09, 0.08, 1.0);
+    frame.sky_horizon = vec4<f32>(0.5, 0.6, 0.7, 1.0);
+    frame.sky_zenith = vec4<f32>(0.2, 0.3, 0.6, 1.0);
+    sun_glass = vec3<f32>(0.9, 0.8, 0.7);
+    let n = normal_at(v.x);
+    let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    let legacy = (which & 1u) == 0u;
+    reflection_probe = (which & 2u) != 0u;
+    // (the switch read from the input, both times: one copy of shade_pbr,
+    // not one compiled for each state)
+    frame.light_mode = vec4<u32>(0u, 0u, 0u, which & READ_SKIP_OFF);
+    let whole = shade_pbr(base, 0.3, 0.6, 0.6, 0.9, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    let whole_reads = vec2<u32>(sky_reads, ray_reads);
+    frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (READ_SKIP_OFF << 1u));
+    sky_reads = 0u;
+    ray_reads = 0u;
+    let lazy = shade_pbr(base, 0.3, 0.6, 0.6, 0.9, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
+    var out = 0u;
+    if (same(whole, lazy)) { out |= 1u; }
+    if (sky_reads == 1u) { out |= 2u; }
+    if (ray_reads == 1u) { out |= 4u; }
+    if (all(whole_reads == vec2<u32>(1u))) { out |= 8u; }
+    if (bad(whole)) { out |= 16u; }
+    if (bad(lazy)) { out |= 32u; }
+    if (sky_reads > 1u || ray_reads > 1u) { out |= 64u; }
+    return f32(out);
+}";
+    const READ_SKIP_OFF: f32 = 8192.0;
+    assert!(common.contains("const READ_SKIP_OFF: u32 = 0x2000u;"), "the switch the cases carry");
+    let mut cases = Vec::new();
+    for angle in [0.0, 1.2, 2.0, f32::NAN] {
+        for shadow in [0.0, 0.37, 1.0, f32::NAN, f32::INFINITY] {
+            for case in [0.0, 1.0, 2.0, 3.0] {
+                for grey in [0.5, 1.0, f32::NAN, f32::INFINITY] {
+                    cases.push([angle, shadow, case + READ_SKIP_OFF, grey]);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else {
+        return;
+    };
+    let mut compared = 0;
+    for (case, result) in cases.iter().zip(&results) {
+        let result = *result as u32;
+        let which = case[2] as u32;
+        let (pbr, probe) = (which & 1 != 0, which & 2 != 0);
+        assert_ne!(result & 8, 0, "the whole lighting looks the sky and the ray up once each: {case:?}");
+        assert_eq!(result & 64, 0, "and the shortcut never twice: {case:?}");
+        assert_eq!(
+            result & 2 != 0,
+            pbr && !probe,
+            "the sky along the ray, where it shows alone: {case:?}"
+        );
+        assert_eq!(
+            result & 4 != 0,
+            pbr,
+            "the ray's occlusion, for a face that reflects alone: {case:?}"
+        );
+        // Only a light made from finite inputs is compared: WGSL lets the
+        // driver assume a shader meets no NaN or infinity, so what one gives
+        // at run time is indeterminate, and NVIDIA's Linux driver (620.85)
+        // turns them into finite values that differ between the two calls
+        // of `shade_pbr`, with and without the shortcut (#5793)
+        if case[0].is_finite() && case[1].is_finite() && case[3].is_finite() {
+            compared += 1;
+            assert_eq!(result & 48, 0, "a light made from finite inputs is finite, both ways: {case:?}");
+            assert_ne!(result & 1, 0, "and the shortcut does not change it: {case:?}");
+        } else if result & 16 == 0 {
+            assert_eq!(result & 32, 0, "the shortcut makes no value that is not finite: {case:?}");
+        }
+    }
+    assert!(
+        compared >= cases.len() / 8,
+        "lights made from finite inputs are among the cases: {compared}"
+    );
+}
+
+/// A face without a normal, a specular or an emissive map holds the reserved
+/// slot of that map, whose texture is one texel: `eval_material_base` takes
+/// that texel without reading it (`read_skip`). White reads as 1 in every
+/// channel; the flat normal is never used, each use of the normal map's
+/// texel being under the test of the face having one.
+#[test]
+fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
+    use crate::textures::{FLAT_NORMAL, WHITE, reserved_levels};
+    assert_eq!((WHITE, FLAT_NORMAL), (0, 1), "the slots object.wgsl compares with");
+    assert_eq!(reserved_levels(WHITE), Some(vec![(1, 1, vec![255; 4])]));
+    assert_eq!(reserved_levels(FLAT_NORMAL), Some(vec![(1, 1, vec![128, 128, 255, 255])]));
+    let slots = crate::types::DrawRecord::default().tex;
+    assert_eq!(slots[1..], [FLAT_NORMAL, WHITE, WHITE], "a face without maps");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let body = shader_function(&object, "eval_material_base", &[]);
+    for (texel, kept, read) in [
+        (
+            "var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);",
+            "rec.tex.y != 1u",
+            "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
+        ),
+        (
+            "var mr_s = vec4<f32>(1.0);",
+            "rec.tex.z != 0u",
+            "mr_s = sample_tex(rec.tex.z, in.uv_s);",
+        ),
+        (
+            "var em_s = vec4<f32>(1.0);",
+            "rec.tex.w != 0u",
+            "em_s = sample_tex(rec.tex.w, in.uv_e);",
+        ),
+    ] {
+        assert!(body.contains(&format!("    {texel}\n")), "{texel}");
+        let guarded = format!("    if (!lean || {kept}) {{\n        {read}\n    }}\n");
+        assert!(body.contains(&guarded), "{read}");
+        assert_eq!(body.matches(read).count(), 1, "one read of the map: {read}");
+    }
+    assert!(body.contains("    let lean = read_skip();\n"));
+    // the flat normal: perturb_normal is under the same test, and its result
+    // kept, like the gloss and the variance, for a face with a normal map
+    let uses: Vec<&str> = body.lines().filter(|line| line.contains("nrm_s")).map(str::trim).collect();
+    assert_eq!(
+        uses,
+        [
+            "var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);",
+            "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
+            "let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);",
+            "let gloss = rec.legacy.z * select(nrm_s.a, 1.0, rec.tex.y == 1u);",
+            "let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));",
+        ]
+    );
+    assert!(body.contains(
+        "    m.n = n;\n    if (!lean || rec.tex.y != 1u) {\n        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);\n        if (rec.tex.y != 1u) {\n            m.n = mapped;\n        }\n    }\n"
+    ));
+}

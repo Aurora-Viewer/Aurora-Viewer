@@ -115,6 +115,16 @@ pub(super) struct BlockSizing {
     pub(super) labelled: bool,
 }
 
+#[cfg(test)]
+pub(super) fn test_block(range: std::ops::Range<usize>, align: Option<Align>) -> BlockSizing {
+    BlockSizing {
+        range,
+        sizing: Sizing::Auto,
+        align,
+        labelled: false,
+    }
+}
+
 pub(super) fn block_styles(
     ctx: &egui::Context,
     buttons: &[crate::ui::skin::ToolButton],
@@ -178,12 +188,18 @@ pub(super) fn alignment(
     )
 }
 
+/// True when a block asks for its own alignment (so `align_blocks` places the
+/// dock, not the screen-centred branch).
+pub(super) fn any_aligned(groups: &[BlockSizing]) -> bool {
+    groups.iter().any(|group| group.align.is_some())
+}
+
 /// User-requested extension of LLToolBar::updateLayoutAsNeeded: anchor each
 /// block along the bar, keeping canonical order and minimum inter-block gaps.
 /// Extra room belongs to existing gap slots, so drag/drop and its preview use
 /// exactly the same rectangles as the rendered blocks.
 pub(super) fn align_blocks(sizes: &mut [f32], groups: &[BlockSizing], room: f32, gap: f32, base: Align) -> Option<f32> {
-    if !groups.iter().any(|group| group.align.is_some()) {
+    if !any_aligned(groups) {
         return None;
     }
     let mut offsets = Vec::with_capacity(sizes.len() + 1);

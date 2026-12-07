@@ -14,23 +14,24 @@ The licence covers the code and the assets; it grants no right to the name
 do with them is in [TRADEMARKS.md](TRADEMARKS.md).
 
 Aurora Viewer is not provided, endorsed or supported by Linden Research, Inc.
-("Linden Lab") or The Phoenix Firestorm Project, Inc. Second Life® is a
-trademark of Linden Research, Inc.
+("Linden Lab"), The Phoenix Firestorm Project, Inc. or the Alchemy Viewer
+Project. Second Life® is a trademark of Linden Research, Inc.
 
-## Code derived from the Second Life viewer and Firestorm
+## Code derived from the Second Life viewer, Firestorm and Alchemy
 
 Many parts of this program are Rust ports of the Second Life viewer
-(Copyright © Linden Research, Inc.) and of the Firestorm viewer
-(Copyright © The Phoenix Firestorm Project, Inc.), both distributed under the
-GNU Lesser General Public License, version 2.1 only. Each ported file opens
-with the copyright notices and licences of the original sources it ports or
-follows. The exceptions, code under another licence, are named with their
-licence in the Licence column of "Authors of the ported code" below, and
-their notices are kept in sections of their own further down (the pose
-stand, the desktop notifications, the stream title display, the chat bar's
-command line and the LSL preprocessor, the contact set windows, the currency
-symbol of OpenSim grids, and the third-party code that some of the sources
-carry).
+(Copyright © Linden Research, Inc.), of the Firestorm viewer
+(Copyright © The Phoenix Firestorm Project, Inc.) and of the Alchemy viewer
+(Copyright © Alchemy Viewer Project and the authors its files name), mostly
+distributed under the GNU Lesser General Public License, version 2.1 only.
+Each ported file opens with the copyright notices and licences of the
+original sources it ports or follows. The exceptions, code under another
+licence, are named with their licence in the Licence column of "Authors of
+the ported code" below, and their notices are kept in sections of their own
+further down (the pose stand, the desktop notifications, the stream title
+display, the chat bar's command line and the LSL preprocessor, the contact
+set windows, the currency symbol of OpenSim grids, and the third-party code
+that some of the sources carry).
 
 These ports are modified versions of that code: the Aurora Viewer
 contributors translated it from C++ to Rust and changed it, from October 2026
@@ -44,6 +45,7 @@ its authors:
 
 - Second Life viewer — <https://github.com/secondlife/viewer>
 - Firestorm — <https://github.com/FirestormViewer/phoenix-firestorm>
+- Alchemy — <https://github.com/AlchemyViewer/Alchemy>
 
 The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
@@ -123,7 +125,7 @@ your work.
 
 ## Authors of the ported code
 
-The Second Life viewer and Firestorm sources hold code written by other
+The Second Life viewer, Firestorm and Alchemy sources hold code written by other
 viewer projects and by individual residents, who keep the copyright on it.
 The ported parts of Aurora Viewer that follow their files are listed below
 (the main files: every ported file names at its top each source it follows),
@@ -136,6 +138,7 @@ above.
 | Original code (`indra/`) and its authors | Ported in (`crates/`) | Licence |
 |---|---|---|
 | Region tracker, `newview/alfloaterregiontracker.cpp` — Copyright © 2014 Alchemy Viewer Project | `aurora-viewer/src/world/region_tracker.rs`, `ui/region_tracker.rs` | Originally LGPL 2.1 |
+| JPEG 2000 codec use (pnj2k: a decoder and an encoder a thread kept warm, one thread pool shared by every decode, the decode limits, uploads resized by content), `llimagej2crs/alimagej2crs.cpp` of the Alchemy viewer (https://github.com/AlchemyViewer/Alchemy) — Copyright © 2026 Rye | `aurora-assets/src/j2k.rs`, `j2k/encode.rs`, `j2k/pool.rs`, `import_texture.rs` | Originally LGPL 2.1 |
 | Alchemy's pose files, `newview/bdfloaterposer.cpp`, `bdanimator.cpp` (Alchemy Viewer) — Copyright © 2018 NiranV Dean | `aurora-viewer/src/ik_edit/poser/legacy_pose.rs` | Originally LGPL 2.1 |
 | Animation overrider, `newview/aoengine.cpp`, `aoengine.h`, `aoset.cpp`, `ao.cpp` — Copyright © 2011 Zi Ree | `aurora-viewer/src/ao/`, `ui/ao/`, `movement.rs`, `movement/water_walk.rs`, `world/friend_join.rs` | Originally LGPL 2.1 |
 | Animation explorer, `newview/animationexplorer.cpp` — Copyright © 2013 Zi Ree | `aurora-viewer/src/app/animation_explorer.rs`, `ui/animation_explorer.rs`, `world/animation_log.rs` | Originally LGPL 2.1 |
@@ -235,6 +238,7 @@ written anew for Aurora, without its code. Their authors are thanked here.
 | Screen space shadows of Bend Studio (`bend_sss_gpu.h`, `bend_sss_cpu.h`, as shipped in Days Gone) — Copyright © 2023 Sony Interactive Entertainment, ported to WGSL and Rust | `crates/aurora-render/src/shaders/contact_shadows.wgsl`, `crates/aurora-render/src/contact_shadows.rs` | Apache-2.0, notice retained at the top of `contact_shadows.wgsl` |
 | Ground-truth ambient occlusion of Intel's XeGTAO (`XeGTAO.hlsli`, `vaGTAO.hlsl`, GameTechDev/XeGTAO), with its bent normals — Copyright © 2016-2021 Intel Corporation, ported to WGSL | `crates/aurora-render/src/shaders/gtao.wgsl`, `crates/aurora-render/src/gtao.rs` | MIT, notice retained at the top of `gtao.wgsl` |
 | AMD FidelityFX Super Resolution 3.1, the upscaler (FidelityFX SDK 1.1.4, `sdk/include/FidelityFX/gpu/fsr3upscaler/` and the RCAS of `gpu/fsr1/ffx_fsr1.h`) — Copyright © 2024 Advanced Micro Devices, Inc., ported to WGSL and Rust | `crates/aurora-render/src/shaders/fsr/`, `crates/aurora-render/src/fsr.rs` | MIT ([LICENSE-FidelityFX.txt](crates/aurora-render/src/shaders/fsr/LICENSE-FidelityFX.txt)), retained alongside this GPL-3.0-or-later adaptation |
+| AMD FidelityFX Frame Interpolation 1.1.3 and Optical Flow 1.1.2 (FidelityFX SDK 1.1.4, `sdk/include/FidelityFX/gpu/frameinterpolation/`, `gpu/opticalflow/`, `sdk/src/components/frameinterpolation/` and `opticalflow/`) — Copyright © 2024 Advanced Micro Devices, Inc., ported to WGSL and Rust | `crates/aurora-render/src/frame_gen.rs`, `crates/aurora-render/src/shaders/frame_gen.wgsl`, `crates/aurora-render/src/shaders/frame_gen_flow.wgsl` | MIT ([LICENSE-FidelityFX.txt](crates/aurora-render/src/shaders/fsr/LICENSE-FidelityFX.txt)), retained alongside this GPL-3.0-or-later adaptation |
 | Spherical caps' intersection and cone specular occlusion of Google's Filament (`sphericalCapsIntersection`, `specularAO_Cones`, google/filament) — Copyright © 2018 The Android Open Source Project, rewritten in WGSL | `crates/aurora-render/src/shaders/common.wgsl` (`spherical_caps_intersection`, `cone_specular_occlusion`) | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation |
 | "Ambiance Heavy Rain Loop" by DWOBoyle (https://freesound.org/people/DWOBoyle/sounds/136971/); changed: levelled, converted to 48 kHz stereo Ogg Vorbis (built into the executable; the changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-heavy.ogg` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 | "Light Rain" by Jeffreys2 (https://freesound.org/people/Jeffreys2/sounds/137022/) and "Rain Indoor Cabin (loop)" by PhilllChabbb (https://freesound.org/people/PhilllChabbb/sounds/232731/), cut, levelled and looped (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-light.ogg`, `assets/rain/rain-roof.ogg` | CC0 1.0 |
@@ -300,7 +304,8 @@ Open Font License 1.1).
 
 ## JPEG 2000 decoder (neo-j2k and OpenJPEG)
 
-The texture decoder, `crates/aurora-j2k/`, is a Rust port of neo-j2k by Anne
+The texture decoder before pnj2k, `crates/aurora-j2k/` (kept behind
+`AURORA_J2K=aurora-j2k` until the grid has validated pnj2k), is a Rust port of neo-j2k by Anne
 Skydancer (https://github.com/anne-skydancer/neo-j2k, revision `16eb836d`),
 a C++ decoder derived from OpenJPEG 2.5.4
 (https://github.com/uclouvain/openjpeg). Each ported file names the files it

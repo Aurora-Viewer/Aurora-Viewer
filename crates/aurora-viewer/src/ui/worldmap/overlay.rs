@@ -24,9 +24,7 @@
 //! has its place here. The panels fade while the map is dragged, and those
 //! of the last frame keep the map from taking their clicks.
 
-use super::{
-    DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, PAN_TAU_CENTER, WorldMapAction, WorldMapUi, ZOOM_MAX, ZOOM_MIN, item_icon, own_place,
-};
+use super::{DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, WorldMapAction, WorldMapUi, item_icon, own_place};
 use crate::settings::MapSettings;
 use crate::theme::Palette;
 use crate::ui::map_tiles::{MapTiles, scale_to_level};
@@ -52,6 +50,7 @@ const GAP: f32 = 8.0;
 const PAD: i8 = 8;
 /// The search and its drawer.
 const SEARCH_W: f32 = 330.0;
+const SEARCH_ROW_H: f32 = 42.0;
 /// The place card, wide enough for its five buttons on one line.
 const CARD_W: f32 = 440.0;
 /// Suggestions of each group.
@@ -80,6 +79,24 @@ const ASSET_LANDMARK: i32 = 3;
 const FOLDER_LANDMARKS: i32 = 3;
 const FOLDER_TRASH: i32 = 14;
 const FOLDER_FAVORITES: i32 = 23;
+
+#[cfg(test)]
+#[test]
+fn the_compact_map_leaves_room_for_the_search_and_layer_controls() {
+    let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let mut map = WorldMapUi::default();
+    let mut settings = MapSettings::default();
+    for width in [380.0, 1040.0] {
+        frames.run(Vec::new(), |ui| {
+            let area = Rect::from_min_size(ui.min_rect().min, vec2(width, 360.0));
+            let layers = map.layers(ui, &p, &mut settings, area, 1.0);
+            let search = Rect::from_min_size(area.min + vec2(EDGE, EDGE), vec2(SEARCH_W.min(width - 2.0 * EDGE), SEARCH_ROW_H));
+            assert!(area.contains_rect(layers), "{width}: {layers:?}");
+            assert!(!search.intersects(layers), "{width}: {search:?}, {layers:?}");
+        });
+    }
+}
 
 pub(super) fn search_id() -> egui::Id {
     egui::Id::unique("worldmap-search")
@@ -680,14 +697,21 @@ impl WorldMapUi {
         }
         let fade = if dragging { 0.55 } else { 1.0 };
         let card = self.place_card(ui, p, world, tiles, cam, pictures, map, fade, actions);
-        self.nav(ui, p, map, fade, world.rlva_home_button_enabled(), actions);
-        self.layers(ui, p, opts, map, fade);
+        self.nav(ui, p, world, map, fade, actions);
+        let layers = self.layers(ui, p, opts, map, fade);
         if let Some(tab) = self.ov.drawer {
-            let top = map.top() + EDGE + self.ov.sizes.get("search").map_or(40.0, |s| s.y) + GAP;
+            let mut top = map.top() + EDGE + SEARCH_ROW_H + GAP;
+            if layers.top() > map.top() + EDGE {
+                top = top.max(layers.bottom() + GAP);
+            }
             let bottom = card.map_or(map.bottom() - EDGE, |c| c.top() - GAP);
             self.drawer(ui, p, world, tiles, cam, pictures, map, tab, top, bottom, fade, actions);
         }
         self.search_panel(ui, p, world, cam, pictures, map, fade, now, focus_search);
+        let compass_size = if map.width().min(map.height()) < 400.0 { 10.0 } else { 12.0 };
+        super::super::minimap::draw_directions_avoiding(&ui.painter().with_clip_rect(map), map, 0.0, compass_size, |label| {
+            self.ov.rects.iter().any(|(_, panel)| panel.expand(1.0).intersects(label))
+        });
     }
 
     /// Ask the folders of Landmarks and Favorites not fetched yet.
@@ -840,7 +864,7 @@ impl WorldMapUi {
             "search",
             pos2(map.left() + EDGE, map.top() + EDGE),
             Align2::LEFT_TOP,
-            Some(SEARCH_W),
+            Some(SEARCH_W.min(map.width() - 2.0 * EDGE)),
             fade,
         );
         let ui = &mut panel.frame.content_ui;
@@ -858,7 +882,7 @@ impl WorldMapUi {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(16.0, 22.0), Sense::hover());
                 icon(ui.painter(), "search-filled", r.center(), 15.0, p.muted);
                 let hint_w = if self.ov.query.is_empty() { 0.0 } else { 44.0 };
-                let w = (ui.available_width() - 26.0 - hint_w).max(60.0);
+                let w = (ui.available_width() - 44.0 - hint_w).max(60.0);
                 let margin = widgets::field_text_margin(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()));
                 let r = widgets::search_text_edit_with_margin(ui, p, &mut self.ov.query, margin, |edit| {
                     edit.id(id)
@@ -1025,7 +1049,7 @@ impl WorldMapUi {
             "drawer",
             pos2(map.left() + EDGE, top),
             Align2::LEFT_TOP,
-            Some(SEARCH_W),
+            Some(SEARCH_W.min(map.width() - 2.0 * EDGE)),
             fade,
         );
         let ui = &mut panel.frame.content_ui;
@@ -1421,7 +1445,7 @@ impl WorldMapUi {
     }
 
     /// Top right: the layers, as pills; the fine settings behind the last.
-    fn layers(&mut self, ui: &mut egui::Ui, p: &Palette, opts: &mut MapSettings, map: Rect, fade: f32) {
+    fn layers(&mut self, ui: &mut egui::Ui, p: &Palette, opts: &mut MapSettings, map: Rect, fade: f32) -> Rect {
         // hubs, people, land and events show from this zoom (the side
         // panel's legend greys out too)
         let detail = scale_to_level(256.0 * self.zoom.exp2()) <= DRAW_SIMINFO_THRESHOLD;
@@ -1432,7 +1456,7 @@ impl WorldMapUi {
         if opts.world_adult_events {
             ratings.push(aurora_i18n::tr!("common-adult"));
         }
-        let faces = [
+        let mut faces = [
             PillFace {
                 icon: "users",
                 tint: crate::ui::colors::c(crate::ui::colors::get().map_other),
@@ -1482,6 +1506,14 @@ impl WorldMapUi {
                 enabled: detail,
             },
             PillFace {
+                icon: "globe-filled",
+                tint: p.teal,
+                label: aurora_i18n::tr!("ui-worldmap-globe"),
+                badges: Vec::new(),
+                on: opts.world_globe,
+                enabled: true,
+            },
+            PillFace {
                 icon: "adjustments-horizontal-filled",
                 tint: p.ink,
                 label: "",
@@ -1497,10 +1529,24 @@ impl WorldMapUi {
             aurora_i18n::tr!("ui-worldmap-landmarks-layer"),
             aurora_i18n::tr!("ui-worldmap-infohubs"),
             aurora_i18n::tr!("ui-worldmap-telehubs"),
+            aurora_i18n::tr!("ui-worldmap-globe-hint"),
             aurora_i18n::tr!("ui-worldmap-layer-options"),
         ];
         // rows filled from the left, each pushed against the right edge
-        let max_w = (map.width() - SEARCH_W - 3.0 * EDGE - 2.0 * f32::from(PAD)).clamp(140.0, LAYERS_MAX_W);
+        let side_width = map.width() - SEARCH_W - 2.0 * EDGE - GAP - 2.0 * f32::from(PAD) - 2.0;
+        let compact = faces.iter().any(|face| face.width(ui) > side_width);
+        let (max_w, top) = if compact {
+            for face in &mut faces {
+                face.label = "";
+                face.badges.clear();
+            }
+            (
+                map.width() - 2.0 * EDGE - 2.0 * f32::from(PAD) - 2.0,
+                map.top() + EDGE + SEARCH_ROW_H + GAP,
+            )
+        } else {
+            (side_width.min(LAYERS_MAX_W), map.top() + EDGE)
+        };
         let widths: Vec<f32> = faces.iter().map(|f| f.width(ui)).collect();
         let mut rows: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
         let (mut start, mut w) = (0, 0.0);
@@ -1521,8 +1567,8 @@ impl WorldMapUi {
             ui,
             p,
             "layers",
-            pos2(map.right() - EDGE, map.top() + EDGE),
-            Align2::RIGHT_TOP,
+            pos2(map.right() - EDGE - content_w - 2.0 * f32::from(PAD) - 2.0, top),
+            Align2::LEFT_TOP,
             None,
             fade,
         );
@@ -1536,6 +1582,7 @@ impl WorldMapUi {
                 let rect = Rect::from_min_size(pos2(x, y), Vec2::new(widths[i], PILL_H));
                 let id = ui.scope_id().with(("layer", i));
                 let mut resp = faces[i].show(ui, p, rect, id);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, faces[i].enabled, faces[i].on, tips[i]));
                 resp = if faces[i].enabled {
                     resp.on_hover_text(tips[i])
                 } else {
@@ -1572,6 +1619,14 @@ impl WorldMapUi {
                             aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
                             &mut opts.world_double_click_tp,
                         );
+                        crate::ui::menu::toggle_tip(
+                            ui,
+                            p,
+                            "pinned-filled",
+                            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport"),
+                            &mut opts.world_keep_place_on_teleport,
+                            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"),
+                        );
                     });
                 } else if resp.clicked() {
                     clicked = Some(i);
@@ -1579,7 +1634,7 @@ impl WorldMapUi {
                 x += widths[i] + 5.0;
             }
         }
-        self.ov.close(panel);
+        let layer_rect = self.ov.close(panel);
         match clicked {
             Some(0) => opts.world_people ^= true,
             Some(1) => opts.world_land_for_sale ^= true,
@@ -1587,14 +1642,17 @@ impl WorldMapUi {
             Some(3) => opts.world_landmarks ^= true,
             Some(4) => opts.world_infohubs ^= true,
             Some(5) => opts.world_telehubs ^= true,
+            Some(6) => opts.world_globe ^= true,
             _ => {}
         }
+        layer_rect
     }
 
     /// Bottom right: zoom in and out, back to our position, home.
     /// `can_go_home`: RLVa leaves Teleport Home allowed (the Go Home button
     /// of LLFloaterWorldMap).
-    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, fade: f32, can_go_home: bool, actions: &mut Vec<WorldMapAction>) {
+    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, map: Rect, fade: f32, actions: &mut Vec<WorldMapAction>) {
+        let can_go_home = world.rlva_home_button_enabled();
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1607,10 +1665,10 @@ impl WorldMapUi {
         let ui = &mut panel.frame.content_ui;
         ui.spacing_mut().item_spacing.y = 4.0;
         let size = Vec2::splat(NAV_BUTTON);
-        let zin = widgets::action_button_if(ui, p, "plus", "", ActionKind::Flat, size, self.target_zoom < ZOOM_MAX)
+        let zin = widgets::action_button_if(ui, p, "plus", "", ActionKind::Flat, size, self.can_zoom_in())
             .on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-in"))
             .clicked();
-        let zout = widgets::action_button_if(ui, p, "minus", "", ActionKind::Flat, size, self.target_zoom > ZOOM_MIN)
+        let zout = widgets::action_button_if(ui, p, "minus", "", ActionKind::Flat, size, self.can_zoom_out())
             .on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-out"))
             .clicked();
         let me = widgets::action_button(ui, p, "current-location-filled", "", ActionKind::Flat, size)
@@ -1621,13 +1679,10 @@ impl WorldMapUi {
             .clicked();
         self.ov.close(panel);
         if zin || zout {
-            let step = if zin { ZOOM_STEP } else { -ZOOM_STEP };
-            self.target_zoom = (self.target_zoom + step).clamp(ZOOM_MIN, ZOOM_MAX);
-            self.zoom_pivot = None;
+            self.zoom_step(if zin { ZOOM_STEP } else { -ZOOM_STEP });
         }
         if me {
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         if home {
             actions.push(WorldMapAction::TeleportHome);
@@ -1996,8 +2051,7 @@ impl WorldMapUi {
             self.landmark = None;
             self.ov.landmark_at = None;
             self.selected = None;
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         if close {
             self.ov.card_closed = Some(selection);

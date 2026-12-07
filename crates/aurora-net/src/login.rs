@@ -27,6 +27,7 @@
 //! XML-RPC login (`login_to_simulator`), modelled on
 //! `newview/lllogininstance.cpp`.
 
+use crate::http_body;
 use crate::xmlrpc;
 use aurora_llsd::{Llsd, Map};
 use glam::Vec3;
@@ -636,11 +637,9 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
             return Err(LoginError::Unencrypted(server));
         }
         let body = xmlrpc::build_call(&method, &build_params(req, &uri));
-        let resp = http
-            .post(&uri)
-            .header("Content-Type", "text/xml")
-            .body(body)
-            .send()
+        // (timed: the login server's reply tells the grid's clock too)
+        let req = http.post(&uri).header("Content-Type", "text/xml").body(body);
+        let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
             .await
             .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
         let status = resp.status();
@@ -658,7 +657,9 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
             uri = next.into();
             continue;
         }
-        let bytes = resp.bytes().await.map_err(|e| LoginError::Http(e.without_url().to_string()))?;
+        let bytes = http_body::read(resp, http_body::LOGIN_REPLY)
+            .await
+            .map_err(|e| LoginError::Http(e.to_string()))?;
         if !status.is_success() {
             return Err(LoginError::Server(status.as_u16()));
         }

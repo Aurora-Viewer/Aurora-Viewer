@@ -103,9 +103,24 @@ pub struct WaterGpu {
     /// The agent region's water height (LLEnvironment::getWaterHeight),
     /// the plane the blended faces are drawn before or after the water by.
     pub height: Option<f32>,
+    /// The void water's height when it is not the agent region's: the
+    /// area's sea level while the far terrain is drawn (`FarTerrain::sea`),
+    /// so that a region with a lake or a dam of its own neither floods nor
+    /// drains the land around. None: the agent region's, as LLVOVoidWater.
+    pub void_height: Option<f32>,
+    /// The connected regions' water (min x, min y, max x, max y), as last
+    /// built: past it lies the void water.
+    area: Option<[f32; 4]>,
 }
 
 impl WaterGpu {
+    /// Where the void water lies at its own height, and that height, for
+    /// the shading of what is seen under it (`FrameParams::void_water`);
+    /// None while it is the agent region's.
+    pub fn void_water(&self) -> Option<([f32; 4], f32)> {
+        self.area.zip(self.void_height)
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for r in self.records.drain(..) {
             renderer.records.free(r);
@@ -126,7 +141,7 @@ impl WaterGpu {
     /// the void water must reach further (`radius`: planet curvature's, m).
     pub fn sync(&mut self, renderer: &mut Renderer, world: &World, eye: Vec3, radius: Option<f32>) {
         let curved = radius.is_some();
-        let mut reach = void_reach(eye, world.main_water_height(), radius);
+        let mut reach = void_reach(eye, self.void_height.unwrap_or(world.main_water_height()), radius);
         // kept until it is four times what is needed: a camera at the height
         // of a threshold does not rebuild the water at each crossing
         if curved && reach < self.reach && reach * 4.0 > self.reach {
@@ -146,6 +161,7 @@ impl WaterGpu {
         }
         regions.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
         let main_height = world.main_water_height();
+        let void_height = self.void_height.unwrap_or(main_height);
         self.height = Some(main_height);
         let mut key = main ^ 0x5157_4154_4552;
         for (o, s, hgt) in &regions {
@@ -156,6 +172,7 @@ impl WaterGpu {
                 ^ (hgt.to_bits() as u64).rotate_left(40);
         }
         key ^= (main_height.to_bits() as u64) << 3;
+        key ^= (void_height.to_bits() as u64).rotate_left(47);
         key ^= (reach.to_bits() as u64).rotate_left(23) ^ u64::from(curved) << 61;
         if key == self.key && self.quad.is_some() {
             return;
@@ -180,6 +197,10 @@ impl WaterGpu {
         }
         self.key = key;
         self.reach = reach;
+        self.area = regions.iter().fold(None, |area: Option<[f32; 4]>, (o, s, _)| {
+            let [x0, y0, x1, y1] = area.unwrap_or([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
+            Some([x0.min(o.x), y0.min(o.y), x1.max(o.x + s.0 as f32), y1.max(o.y + s.1 as f32)])
+        });
         self.tiles.clear();
         let mut add = |renderer: &mut Renderer, x: f32, y: f32, w: f32, h: f32, z: f32| {
             let mut allocate = |x: f32, y: f32, w: f32, h: f32| {
@@ -225,7 +246,7 @@ impl WaterGpu {
             for i in -VOID_CELLS..=VOID_CELLS {
                 let (x, y) = (i as f32 * 256.0, j as f32 * 256.0);
                 if !covered(x + 128.0, y + 128.0) {
-                    add(renderer, x, y, 256.0, 256.0, main_height);
+                    add(renderer, x, y, 256.0, 256.0, void_height);
                 }
             }
         }
@@ -241,7 +262,7 @@ impl WaterGpu {
         ];
         if !curved {
             for (x, y, w, h) in slabs {
-                add(renderer, x, y, w, h, main_height);
+                add(renderer, x, y, w, h, void_height);
             }
             return;
         }
@@ -261,12 +282,12 @@ impl WaterGpu {
                 continue;
             };
             let record = renderer.records.alloc(DrawRecord {
-                model: Mat4::from_translation(Vec3::new(0.0, 0.0, main_height)).to_cols_array_2d(),
+                model: Mat4::from_translation(Vec3::new(0.0, 0.0, void_height)).to_cols_array_2d(),
                 ..Default::default()
             });
             self.records.push(record);
             self.tiles.push(Tile {
-                origin: Vec3::new(x, y, main_height),
+                origin: Vec3::new(x, y, void_height),
                 size: Vec2::new(w, h),
                 record,
                 patches: Vec::new(),
