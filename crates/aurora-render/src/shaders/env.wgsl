@@ -5275,6 +5275,105 @@ fn snow_base_terrain(z: f32, xy: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(t, 1.0);
 }
 
+// A triangle of deep snow's grid, judged once a frame for every corner that
+// draws it (`fs_snow_cells`): x how bent it is (how far the surface halfway
+// along a side is off the line between its ends: an edge between coarse
+// corners, halfway along a slope its middle height, halfway over a step one
+// side's; by the cells' own size alone, far snow bridged steps in slopes
+// that sank into place as I came near), y 1 where it cannot lie on what is
+// under it.
+fn snow_triangle_judge(at: array<vec2<f32>, 3>, b: array<vec4<f32>, 3>, s: f32) -> vec2<f32> {
+    var hi_ref = -1e9;
+    var lo_ref = 1e9;
+    var lone = false;
+    for (var k = 0u; k < 3u; k++) {
+        let own = snow_base_own(b[k]);
+        lone = lone || own < -1e8;
+        if (own > -1e8) {
+            hi_ref = max(hi_ref, own);
+            lo_ref = min(lo_ref, own);
+        }
+    }
+    if (hi_ref < -1e8) { return vec2<f32>(0.0); }
+    let reach_t = max(distance(at[0], at[1]), max(distance(at[1], at[2]), distance(at[0], at[2])));
+    let apart = 0.1 + 0.6 * reach_t;
+    let range = hi_ref - lo_ref;
+    var bent = 0.0;
+    if (range > 0.15 && range <= apart && s > 0.1) {
+        for (var k = 0u; k < 3u; k++) {
+            let o = (k + 1u) % 3u;
+            let half_way = snow_base_own(snow_base_at(0.5 * (at[k] + at[o])));
+            if (half_way > -1e8) { bent = max(bent, abs(half_way - 0.5 * (snow_base_own(b[k]) + snow_base_own(b[o])))); }
+        }
+    }
+    let edge = range > apart || lone || bent > 0.06 + 0.2 * range;
+    // a triangle that cannot lie on what is under it is left out whole: one
+    // over a blanket's folds and a pillow, cut pixel by pixel, left shards
+    // of it hung in the air over them. Its middle and the middles of its
+    // sides against the surface there, lower than all its corners' (one
+    // across a stair's step meets one or the other: its snow fills the
+    // step) (by its corners' own surfaces; the
+    // upper's at an edge, where what is lower is the other side of the edge
+    // and the snow is cut there pixel by pixel, unless it is a third
+    // surface between the two)
+    // (not over open ground, one surface with no edge near, where every
+    // triangle lies: most of them)
+    let open_all = snow_base_open(b[0]) && snow_base_open(b[1]) && snow_base_open(b[2]);
+    if (!open_all) {
+        let tol = 0.06 + 0.25 * reach_t;
+        for (var k = 0u; k < 4u; k++) {
+            var w = vec3<f32>(1.0 / 3.0);
+            if (k < 3u) { w = vec3<f32>(0.5); w[k] = 0.0; }
+            var plane = 0.0;
+            for (var c = 0u; c < 3u; c++) { plane += w[c] * select(snow_base_own(b[c]), hi_ref, edge); }
+            let p = w.x * at[0] + w.y * at[1] + w.z * at[2];
+            // (the highest within 6 cm: a gap between a table's planks, a
+            // deck's boards, is bridged; dropped, it left holes along them)
+            var f = snow_floor_at(p);
+            for (var e = 0u; e < 4u; e++) {
+                let off = select(vec2<f32>(0.0, 0.06), vec2<f32>(0.06, 0.0), e < 2u) * select(1.0, -1.0, (e & 1u) == 1u);
+                let fe = snow_floor_at(p + off);
+                if (fe.y > 0.5) { f = vec2<f32>(max(f.x, fe.x), 1.0); }
+            }
+            if (f.y > 0.5 && plane - f.x > tol && select((f.x < lo_ref - tol), (f.x > lo_ref + tol), edge)) { return vec2<f32>(bent, 1.0); }
+        }
+    }
+    return vec2<f32>(bent, 0.0);
+}
+
+// Deep snow's grid triangles judged this frame (`fs_snow_cells`): two texels
+// a cell (its two triangles), its square's n rows under the finer one's.
+@group(0) @binding(42) var snow_cells: texture_2d<f32>;
+
+@fragment
+fn fs_snow_cells(in: RainWetOut) -> @location(0) vec4<f32> {
+    let g = snow_mesh_grid();
+    let n = u32(g.x);
+    let levels = u32(g.z);
+    let px = vec2<u32>(in.clip.xy);
+    if (px.x >= 2u * n || px.y >= n * levels) { return vec4<f32>(0.0); }
+    let level = px.y / n;
+    let cell_ij = vec2<u32>(px.x / 2u, px.y % n);
+    let first = (px.x % 2u) * 3u;
+    let corners = array<vec2<u32>, 6>(
+        vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u),
+        vec2<u32>(0u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));
+    var me = frame.snow_trail_step.xy;
+    if (all(me == vec2<f32>(0.0))) { me = frame.camera_pos.xy; }
+    let s = SNOW_MESH_FIRST / f32(n) * f32(1u << level);
+    let half = f32(n / 2u) * s;
+    let origin = floor(me / (2.0 * s)) * 2.0 - vec2<f32>(f32(n / 2u));
+    var at: array<vec2<f32>, 3>;
+    var b: array<vec4<f32>, 3>;
+    for (var k = 0u; k < 3u; k++) {
+        let point = cell_ij + corners[first + k];
+        at[k] = snow_mesh_morph(origin + vec2<f32>(point), s, half, me, level + 1u == levels);
+        b[k] = textureLoad(snow_points, vec2<i32>(i32(point.x), i32(level * (n + 1u) + point.y)), 0);
+        if (b[k].w < -0.5) { return vec4<f32>(0.0); }
+    }
+    return vec4<f32>(snow_triangle_judge(at, b, s), 0.0, 0.0);
+}
+
 // Deep snow's grid points this frame (`fs_snow_points`): a texel each, its
 // square's (n + 1) rows under the finer one's.
 @group(0) @binding(40) var snow_points: texture_2d<f32>;
@@ -5282,13 +5381,28 @@ fn snow_base_terrain(z: f32, xy: vec2<f32>) -> vec2<f32> {
 // What each of deep snow's grid points lies on (`vs_snow_mesh` reads it for
 // every corner of the cells round it): the base map at the point, after
 // the square's morph (`snow_base_at`), or w -1 for none.
+// What `fs_snow_points` writes for a grid point: its base map reading, and
+// on the surface it lies on (`ground`): xy the surface's slope (its rise a
+// metre, along x and y), z its height (the terrain's own where it is the
+// terrain), w how deep the snow memory lies there plus 4 where it is the
+// terrain.
+struct SnowPointOut {
+    @location(0) base: vec4<f32>,
+    @location(1) ground: vec4<f32>,
+};
+
+@group(0) @binding(41) var snow_point_ground: texture_2d<f32>;
+
 @fragment
-fn fs_snow_points(in: RainWetOut) -> @location(0) vec4<f32> {
+fn fs_snow_points(in: RainWetOut) -> SnowPointOut {
+    var out: SnowPointOut;
+    out.ground = vec4<f32>(0.0, 0.0, -1e9, 0.0);
     let g = snow_mesh_grid();
     let n = u32(g.x);
     let levels = u32(g.z);
     let px = vec2<u32>(in.clip.xy);
-    if (px.x > n || px.y >= (n + 1u) * levels) { return vec4<f32>(-1e9, -1e9, 0.0, -1.0); }
+    out.base = vec4<f32>(-1e9, -1e9, 0.0, -1.0);
+    if (px.x > n || px.y >= (n + 1u) * levels) { return out; }
     let level = px.y / (n + 1u);
     let point = vec2<u32>(px.x, px.y % (n + 1u));
     var me = frame.snow_trail_step.xy;
@@ -5298,7 +5412,8 @@ fn fs_snow_points(in: RainWetOut) -> @location(0) vec4<f32> {
     let origin = floor(me / (2.0 * s)) * 2.0 - vec2<f32>(f32(n / 2u));
     let at = snow_mesh_morph(origin + vec2<f32>(point), s, half, me, level + 1u == levels);
     var b = snow_base_at(at);
-    if (b.w < -0.5) { return b; }
+    out.base = b;
+    if (b.w < -0.5) { return out; }
     // (a point on a steep face stands on none: a statue's head was wrapped
     // in the snow of its top carried down its sides, a white hood; only
     // where the surface it takes from beside it stands over the face, a
@@ -5309,7 +5424,36 @@ fn fs_snow_points(in: RainWetOut) -> @location(0) vec4<f32> {
         b.x = select(b.x, -1e9, b.z > 0.0);
         b.y = select(b.y, -1e9, b.z <= 0.0);
     }
-    return b;
+    out.base = b;
+    // the surface it lies on, for every corner that stands on it
+    // (`vs_snow_mesh`: not one carried past an edge, or under a roof)
+    let own = snow_base_own(b);
+    if (own < -1e8) { return out; }
+    let on_terrain = snow_base_terrain(own, at);
+    out.ground = vec4<f32>(snow_ground_tilt(at, on_terrain.x, on_terrain.y > 0.5), on_terrain.x, snow_memory_depth(at) + 4.0 * on_terrain.y);
+    return out;
+}
+
+// The ground's slope at `xy` under deep snow on the surface at `z` (its
+// rise a metre along x and y), from the same surface 12 cm on each way (the
+// terrain's own where it is the terrain).
+fn snow_ground_tilt(xy: vec2<f32>, z: f32, terrain: bool) -> vec2<f32> {
+    var tilt = vec2<f32>(0.0);
+    for (var axis = 0; axis < 2; axis++) {
+        let step = select(vec2<f32>(0.0, 0.12), vec2<f32>(0.12, 0.0), axis == 0);
+        let p = snow_base_at(xy + step);
+        let q = snow_base_at(xy - step);
+        var ahead = select(p.y, p.x, abs(p.x - z) < abs(p.y - z));
+        var back = select(q.y, q.x, abs(q.x - z) < abs(q.y - z));
+        if (terrain) {
+            ahead = rain_terrain(xy + step);
+            back = rain_terrain(xy - step);
+        }
+        let da = select(0.0, ahead - z, ahead > -1e8 && abs(ahead - z) < 0.25);
+        let db = select(0.0, z - back, back > -1e8 && abs(z - back) < 0.25);
+        tilt[axis] = (da + db) / 0.24;
+    }
+    return tilt;
 }
 
 @vertex
@@ -5401,14 +5545,10 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     // height, halfway over a step is one side's. By the cells' own size alone,
     // far snow bridged steps in slopes that sank into place as I came near)
     let range = hi_ref - lo_ref;
-    var bent = 0.0;
-    if (range > 0.15 && range <= apart && s > 0.1) {
-        for (var k = 0u; k < 3u; k++) {
-            let o = (k + 1u) % 3u;
-            let half_way = snow_base_own(snow_base_at(0.5 * (at[k] + at[o])));
-            if (half_way > -1e8) { bent = max(bent, abs(half_way - 0.5 * (snow_base_own(b[k]) + snow_base_own(b[o])))); }
-        }
-    }
+    // (how bent it is, and whether it can lie on what is under it: the
+    // triangle's own, judged once a frame, `fs_snow_cells`)
+    let judged = textureLoad(snow_cells, vec2<i32>(i32(cell_ij.x * 2u + first / 3u), i32(level * n + cell_ij.y)), 0);
+    let bent = judged.x;
     let edge = range > apart || lone || bent > 0.06 + 0.2 * range;
     let side = select(apart, min(apart, 0.5 * range), range > 0.15);
     // and in under an upper surface, the lower one's snow, sloping down to
@@ -5425,38 +5565,8 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     }
     if (!edge && layer == 1u && !under) { return out; }
     if (lone && layer == 0u && range <= apart && bent < 0.06 + 0.2 * range) { return out; }
-    // a triangle that cannot lie on what is under it is left out whole: one
-    // over a blanket's folds and a pillow, cut pixel by pixel, left shards
-    // of it hung in the air over them. Its middle and the middles of its
-    // sides against the surface there, lower than all its corners' (one
-    // across a stair's step meets one or the other: its snow fills the
-    // step) (by its corners' own surfaces; the
-    // upper's at an edge, where what is lower is the other side of the edge
-    // and the snow is cut there pixel by pixel, unless it is a third
-    // surface between the two)
-    // (after the cheap reasons to draw none: most of the second layer's
-    // triangles are none; and not over open ground, one surface with no
-    // edge near, where every triangle lies: most of them)
-    let open_all = snow_base_open(b[0]) && snow_base_open(b[1]) && snow_base_open(b[2]);
-    if ((!edge || layer == 1u) && !open_all) {
-        let tol = 0.06 + 0.25 * reach_t;
-        for (var k = 0u; k < 4u; k++) {
-            var w = vec3<f32>(1.0 / 3.0);
-            if (k < 3u) { w = vec3<f32>(0.5); w[k] = 0.0; }
-            var plane = 0.0;
-            for (var c = 0u; c < 3u; c++) { plane += w[c] * select(snow_base_own(b[c]), hi_ref, edge); }
-            let p = w.x * at[0] + w.y * at[1] + w.z * at[2];
-            // (the highest within 6 cm: a gap between a table's planks, a
-            // deck's boards, is bridged; dropped, it left holes along them)
-            var f = snow_floor_at(p);
-            for (var e = 0u; e < 4u; e++) {
-                let off = select(vec2<f32>(0.0, 0.06), vec2<f32>(0.06, 0.0), e < 2u) * select(1.0, -1.0, (e & 1u) == 1u);
-                let fe = snow_floor_at(p + off);
-                if (fe.y > 0.5) { f = vec2<f32>(max(f.x, fe.x), 1.0); }
-            }
-            if (f.y > 0.5 && plane - f.x > tol && select((f.x < lo_ref - tol), (f.x > lo_ref + tol), edge)) { return out; }
-        }
-    }
+    // (and one that cannot lie on what is under it, `snow_triangle_judge`)
+    if ((!edge || layer == 1u) && judged.y > 0.5) { return out; }
     let high = edge && layer == 1u;
     // my surface's height (carried on where it has ended) and whether I
     // stand on it
@@ -5480,28 +5590,27 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     // (not a corner carrying an upper surface on past its edge: on a hill,
     // a low ledge's height was within the terrain's reach there and taken
     // for it, the corner dragged down to the ground, the snow in spikes)
-    var on_terrain = snow_base_terrain(z, xy);
-    if (high && !mine_on) { on_terrain = vec2<f32>(z, 0.0); }
-    z = on_terrain.x;
-    // the ground's facing, from the same surface 12 cm on
-    var tilt = vec2<f32>(0.0);
-    for (var axis = 0; axis < 2; axis++) {
-        let step = select(vec2<f32>(0.0, 0.12), vec2<f32>(0.12, 0.0), axis == 0);
-        let p = snow_base_at(xy + step);
-        let q = snow_base_at(xy - step);
-        var ahead = select(p.y, p.x, abs(p.x - z) < abs(p.y - z));
-        var back = select(q.y, q.x, abs(q.x - z) < abs(q.y - z));
-        if (on_terrain.y > 0.5) {
-            ahead = rain_terrain(xy + step);
-            back = rain_terrain(xy - step);
-        }
-        let da = select(0.0, ahead - z, ahead > -1e8 && abs(ahead - z) < 0.25);
-        let db = select(0.0, z - back, back > -1e8 && abs(z - back) < 0.25);
-        tilt[axis] = (da + db) / 0.24;
+    // the ground under it and the snow memory there: its point's
+    // (`fs_snow_points`) where it stands on its own surface; a corner
+    // carried past an edge or under a roof works its own out
+    let point_mine = cell_ij + corners[first + mine];
+    let gp = textureLoad(snow_point_ground, vec2<i32>(i32(point_mine.x), i32(level * (n + 1u) + point_mine.y)), 0);
+    let gp_terrain = gp.w >= 3.5;
+    var on_terrain = vec2<f32>(gp.z, select(0.0, 1.0, gp_terrain));
+    var tilt = gp.xy;
+    if (!(mine_on && !under) || gp.z < -1e8) {
+        // (not a corner carrying an upper surface on past its edge: on a
+        // hill, a low ledge's height was within the terrain's reach there
+        // and taken for it, the corner dragged down to the ground, the snow
+        // in spikes)
+        on_terrain = snow_base_terrain(z, xy);
+        if (high && !mine_on) { on_terrain = vec2<f32>(z, 0.0); }
+        tilt = snow_ground_tilt(xy, on_terrain.x, on_terrain.y > 0.5);
     }
+    z = on_terrain.x;
     let ground = normalize(vec3<f32>(-tilt, 1.0));
     let fade = snow_mesh_edge(xy, me, reach) * smoothstep(0.55, 0.85, ground.z) * smoothstep(0.707, 0.788, ground.z);
-    let lying = snow_memory_depth(xy) * fade;
+    let lying = (gp.w - select(0.0, 4.0, gp_terrain)) * fade;
     let deep = lying * smoothstep(SNOW_MESH_SOLID, 0.9, lying) * SNOW_DEEP_TOP * 0.8;
     let d_me = abs(at[mine] - me);
     let grow = select(smoothstep(SNOW_MESH_MORPH_FROM, SNOW_MESH_MORPH_TO, max(d_me.x, d_me.y) / half), 0.0, last);

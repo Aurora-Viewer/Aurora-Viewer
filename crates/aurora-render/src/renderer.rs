@@ -1381,6 +1381,8 @@ struct Pipelines {
     snow_base: wgpu::RenderPipeline,
     /// What each of deep snow's grid points lies on (`fs_snow_points`).
     snow_points: wgpu::RenderPipeline,
+    /// Deep snow's grid triangles judged (`fs_snow_cells`).
+    snow_cells: wgpu::RenderPipeline,
     /// Rain prototype's wet ground and puddles (`fs_rain_wet`).
     rain_wet: wgpu::RenderPipeline,
     /// The same with the screen-space reflections' G-buffer (`fs_rain_wet_g`).
@@ -5489,6 +5491,28 @@ impl Backend {
                 },
                 count: None,
             },
+            // the ground under them
+            wgpu::BindGroupLayoutEntry {
+                binding: 41,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // and its triangles judged
+            wgpu::BindGroupLayoutEntry {
+                binding: 42,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // rain prototype: the wetness memory
             wgpu::BindGroupLayoutEntry {
                 binding: 27,
@@ -7348,8 +7372,21 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Always,
             samples: 1,
             format: Some(wgpu::TextureFormat::Rgba32Float),
+            gbuf: Some(wgpu::TextureFormat::Rgba32Float),
             depth_format: None,
             ..base("snow points", "vs_rain_wet", "fs_snow_points")
+        });
+        let snow_cells = pipe(PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba32Float),
+            depth_format: None,
+            ..base("snow cells", "vs_rain_wet", "fs_snow_cells")
         });
         let rain_far = pipe(PipeDesc {
             vb: Vb::None,
@@ -8226,6 +8263,7 @@ impl Backend {
             snow_trail_update: snow_trail_update.resolve(&mut done),
             snow_base: snow_base.resolve(&mut done),
             snow_points: snow_points.resolve(&mut done),
+            snow_cells: snow_cells.resolve(&mut done),
             glow: glow.resolve(&mut done),
             glow_water: glow_water.resolve(&mut done),
             glow_max: glow_max.resolve(&mut done),
@@ -8718,6 +8756,14 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 40,
                         resource: wgpu::BindingResource::TextureView(&water_effects.snow_points_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 41,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_ground_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 42,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_cells_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -13528,6 +13574,16 @@ impl Backend {
                     (
                         crate::water_effects::wet_textures(d, base_texels),
                         crate::water_effects::points_textures(d, wide, tall),
+                        crate::water_effects::points_textures(d, wide, tall),
+                        if base_texels > 1 {
+                            crate::water_effects::points_textures(
+                                d,
+                                crate::water_effects::SNOW_CELLS_WIDE,
+                                crate::water_effects::SNOW_CELLS_TALL,
+                            )
+                        } else {
+                            crate::water_effects::points_textures(d, 1, 1)
+                        },
                     )
                 }) {
                     self.water_effects.install_base(made, base_texels);
@@ -16887,8 +16943,56 @@ impl Backend {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow points"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.water_effects.snow_points_target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.water_effects.snow_ground_target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_points);
+                pass.draw(0..3, 0..1);
+            }
+            let size = wgpu::Extent3d {
+                width: crate::water_effects::SNOW_POINTS_WIDE,
+                height: crate::water_effects::SNOW_POINTS_TALL,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_points_target.as_image_copy(),
+                self.water_effects.snow_points.as_image_copy(),
+                size,
+            );
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_ground_target.as_image_copy(),
+                self.water_effects.snow_ground.as_image_copy(),
+                size,
+            );
+            // and its triangles, from those points (`fs_snow_cells`)
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow cells"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.snow_points_target_view,
+                        view: &self.water_effects.snow_cells_target_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -16902,15 +17006,15 @@ impl Backend {
                     multiview_mask: None,
                 });
                 bind_mesh(&mut pass, &self.groups.a);
-                pass.set_pipeline(&self.pipelines.snow_points);
+                pass.set_pipeline(&self.pipelines.snow_cells);
                 pass.draw(0..3, 0..1);
             }
             encoder.copy_texture_to_texture(
-                self.water_effects.snow_points_target.as_image_copy(),
-                self.water_effects.snow_points.as_image_copy(),
+                self.water_effects.snow_cells_target.as_image_copy(),
+                self.water_effects.snow_cells.as_image_copy(),
                 wgpu::Extent3d {
-                    width: crate::water_effects::SNOW_POINTS_WIDE,
-                    height: crate::water_effects::SNOW_POINTS_TALL,
+                    width: crate::water_effects::SNOW_CELLS_WIDE,
+                    height: crate::water_effects::SNOW_CELLS_TALL,
                     depth_or_array_layers: 1,
                 },
             );
