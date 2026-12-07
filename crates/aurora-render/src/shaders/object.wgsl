@@ -58,22 +58,6 @@ override WORLD_LEFT_PICK: bool = false;
 // clip plane and alpha mask, as before (A/B only).
 override REFLECT_LATE_MASK: bool = false;
 
-// Evaluated after skinning/attachment placement, in every surface/depth pass.
-// Outside the actual ellipse, even geometry beyond the plane stays visible.
-fn portal_clip(rec: DrawRecord, position: vec3<f32>) {
-    if ((rec.flags.x & FLAG_PORTAL_CLIP) != 0u) {
-        let code = rec.portal_clip.w;
-        let y = select(code, sign(code) * (2.0 - abs(code)), abs(code) > 1.0);
-        let normal = normalize(vec2<f32>(1.0 - abs(code), y));
-        let local = position - rec.portal_clip.xyz;
-        if (dot(local.xy, normal) < -0.0001) {
-            let across = dot(local.xy, vec2<f32>(-normal.y, normal.x)) / PORTAL_HALF_WIDTH;
-            let height = local.z / PORTAL_HALF_HEIGHT;
-            if (across * across + height * height <= 1.0) { discard; }
-        }
-    }
-}
-
 // An object changing its level of detail (the viewer's scene/lod_fade.rs):
 // for LOD_FADE_MS its new faces (`DrawRecord::LOD_FADE_IN`, 1) and its old
 // ones (`LOD_FADE_OUT`, 2) are both drawn, through the masked passes, and
@@ -120,6 +104,22 @@ fn lod_fade_clip(rec: DrawRecord, pixel: vec2<f32>) {
 // alpha is no coverage there, as in its own pass.
 fn lod_fade_opaque(rec: DrawRecord) -> bool {
     return (rec.identity.w & 3u) != 0u && (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;
+}
+
+// Evaluated after skinning/attachment placement, in every surface/depth pass.
+// Outside the actual ellipse, even geometry beyond the plane stays visible.
+fn portal_clip(rec: DrawRecord, position: vec3<f32>) {
+    if ((rec.flags.x & FLAG_PORTAL_CLIP) != 0u) {
+        let code = rec.portal_clip.w;
+        let y = select(code, sign(code) * (2.0 - abs(code)), abs(code) > 1.0);
+        let normal = normalize(vec2<f32>(1.0 - abs(code), y));
+        let local = position - rec.portal_clip.xyz;
+        if (dot(local.xy, normal) < -0.0001) {
+            let across = dot(local.xy, vec2<f32>(-normal.y, normal.x)) / PORTAL_HALF_WIDTH;
+            let height = local.z / PORTAL_HALF_HEIGHT;
+            if (across * across + height * height <= 1.0) { discard; }
+        }
+    }
 }
 
 // One analytically bounded Aurora surface, animated by the GPU clock. The
