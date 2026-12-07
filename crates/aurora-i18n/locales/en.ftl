@@ -287,6 +287,7 @@ render-types-animesh = Animesh
 render-types-trees = Trees
 render-types-grass = Grass
 render-types-particles = Particles
+render-types-load-objects = Load objects
 render-types-show-all = Show all
 keybinds-render-trees = Rendering type: Trees
 keybinds-render-avatars = Rendering type: Avatars
@@ -2492,6 +2493,10 @@ ui-options-dlss-fallback = DLSS cannot start, so FSR draws instead: { $why }
 ui-options-dlss-no-device = The DLSS files are installed, but this graphics card or its driver did not open DLSS. The log says why.
 ui-options-dlss-failed = NVIDIA's library refused DLSS on this graphics card while the viewer was running. The log says why.
 ui-options-dlss-off = DLSS is off for this run (AURORA_DLSS=0).
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-fallback = MetalFX cannot draw, so FSR draws instead: { $why }
+ui-options-metalfx-no-device = This Mac's graphics or its version of macOS has no MetalFX upscaler.
+ui-options-metalfx-failed = MetalFX could not upscale at this window size or quality mode. The log says why.
 ui-options-dlss-model = DLSS model
 ui-options-dlss-model-help = The neural network DLSS draws with. Automatic lets NVIDIA pick the one for each mode, and a driver update may change it. K is the lightest. L and M give a sharper, steadier image at a higher cost, best on RTX 40 cards and later.
 ui-options-dlss-model-auto = Automatic (NVIDIA's choice)
@@ -2581,6 +2586,9 @@ dlss-update-later = Later
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronization, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
 ui-options-fsr-fg-needs = FSR Frame Generation needs TAA or FSR 3.1 in Anti-aliasing.
+ui-options-metalfx-reactive = MetalFX reactive mask
+ui-options-metalfx-reactive-help = MetalFX takes the glass, particles and water of each frame as they are drawn, so that they leave no trail behind them. Experimental and off by default: it costs a few percent of the frame, and no visible gain has been shown yet.
+ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 or later.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calms the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free
 ui-options-transparency = Transparency
@@ -2603,6 +2611,29 @@ ui-options-planet-curvature = Planet curvature
 ui-options-planet-curvature-help = Draws the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimeters; it shows on the far sea. Differs from the Legacy Viewer
 ui-options-planet-radius = Planet radius
 ui-options-planet-radius-help = The radius of the planet drawn, in kilometers. The Earth's is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer
+ui-options-far-terrain = Far terrain
+ui-options-far-terrain-help = Shows distant land past the draw distance: coastlines, hills and mountains in place of the fog. At first it is all flat: a region takes its real shape once you have visited it with this option on, and this PC keeps it for next time. Regions you have not visited stay flat land drawn from the world map. Avatars are not shown that far, objects only with Objects on the far terrain, and nothing there can be clicked. Differs from Firestorm
+ui-options-far-terrain-distance = Far terrain distance
+ui-options-far-terrain-distance-help = How far the distant land goes, in kilometers. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
+ui-options-far-objects = Objects on the far terrain
+ui-options-far-objects-help = Shows simple copies of the buildings and other large objects of the regions you have visited, up to about 2.5 km away, and no farther than the far terrain distance. They are saved on this PC while you are there, so they can be out of date. They cannot be clicked. Differs from Firestorm
+ui-options-far-regions = Saved regions
+ui-options-far-regions-help = The regions whose land and objects this PC keeps for the far terrain, on the grid you are on: when each was seen and how much room it takes. Forget one to delete it; it is saved again at your next visit
+ui-options-far-regions-open = Show
+far-regions-title = Saved regions
+far-regions-help = The regions this PC keeps for the far terrain on this grid, the latest seen first. Forget deletes what is kept of a region, for example one saved while it was still loading; it is saved again when you next visit it.
+far-regions-offline = Log in to see the regions saved for that grid.
+far-regions-reading = Reading the saved regions…
+far-regions-none = Nothing is saved for { $grid } yet. Regions are saved as you visit them with the far terrain on.
+far-regions-summary = { $count ->
+    [one] 1 region, { $size }
+   *[other] { $count } regions, { $size }
+    }
+far-regions-search = Search by region name
+far-regions-land = Land
+far-regions-land-objects = Land and objects
+far-regions-forget = Forget
+far-regions-forget-sure = Delete?
 ui-profile-preview-with-links = Preview with links
 build-land-flatten = Flatten
 common-appearance = Appearance
@@ -10306,6 +10337,11 @@ monitor-status-cost = Monitor cost: { $cost } per frame
 monitor-status-exported = Report: { $file }
 monitor-overview-sub = Everything the viewer consumes, over the last 60 seconds
 monitor-alert-texture-pressure = Texture budget under pressure: reduction { $step } / { $steps }, { $lowered } textures lowered. Video memory is close to the driver's budget.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimized: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
 monitor-alert-vram-over = Video memory over the driver's budget: { $usage } of { $budget }. Rendering may slow down.
 monitor-alert-losses = Network losses: { $loss } of the packets over the last second.
 monitor-see-memory = See memory
@@ -10510,6 +10546,7 @@ monitor-of-value = of { $value }
 monitor-vram-render = Rendering (targets, shadows, tables)
 monitor-vram-driver = Free room and driver
 monitor-no-reduction = no reduction
+monitor-textures-given-back = given back
 monitor-pages-target = { $pages } for a target of { $target }
 monitor-lowered = Textures lowered
 monitor-lowered-count = { $count } this session
@@ -10591,6 +10628,7 @@ monitor-read-value = Read { $value }
 monitor-written-value = Written { $value }
 monitor-cache-title = Disk cache
 monitor-folder-objects = Region objects
+monitor-folder-terrain = Far terrain
 monitor-last-trim = Last trim { $minutes } min ago: { $files } files, { $freed } freed
 monitor-hits-title = Cache hit rate
 monitor-since-open = since this view opened

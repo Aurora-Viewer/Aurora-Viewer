@@ -173,6 +173,8 @@ ui-options-planet-curvature-help = Draws the world on a round planet: open water
 
 ui-options-planet-radius-help = The radius of the planet drawn, in kilometres. The Earth's is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer
 
+ui-options-far-terrain-distance-help = How far the distant land goes, in kilometres. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
+
 ui-options-login-favorites = Show my favourite landmarks at login
 
 ui-context-attach-cancelled = Attach cancelled.
@@ -542,6 +544,12 @@ ui-env-editor-cloud-color = Cloud Colour
 ui-env-editor-sun-color = Sun & Moon Colour
 
 ui-env-editor-fog-color = Water Fog Colour
+
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimised: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
 
 monitor-row-scene = Scene and synchronisation
 

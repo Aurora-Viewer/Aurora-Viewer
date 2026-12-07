@@ -287,6 +287,7 @@ render-types-animesh = アニメッシュ
 render-types-trees = 木
 render-types-grass = 草
 render-types-particles = パーティクル
+render-types-load-objects = オブジェクトを読み込む
 render-types-show-all = すべて表示
 keybinds-render-trees = レンダリングタイプ：木
 keybinds-render-avatars = レンダリングタイプ：アバター
@@ -2426,6 +2427,10 @@ ui-options-dlss-fallback = ＤＬＳＳを開始できないため、代わり�
 ui-options-dlss-no-device = ＤＬＳＳファイルはインストールされていますが、このグラフィックカードまたはドライバーがＤＬＳＳを開けませんでした。理由はログにあります。
 ui-options-dlss-failed = ビューアの実行中に、ＮＶＩＤＩＡのライブラリがこのグラフィックカードでのＤＬＳＳを拒否しました。理由はログにあります。
 ui-options-dlss-off = この実行ではＤＬＳＳはオフです（AURORA_DLSS=0）。
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-fallback = MetalFXで描画できないため、代わりにＦＳＲが描画します：{ $why }
+ui-options-metalfx-no-device = このMacのグラフィックスまたはmacOSのバージョンは、MetalFXのアップスケーラーに対応していません。
+ui-options-metalfx-failed = このウィンドウサイズまたは品質モードでは、MetalFXでアップスケールできませんでした。理由はログにあります。
 ui-options-dlss-model = ＤＬＳＳモデル
 ui-options-dlss-model-help = ＤＬＳＳが描画に使うニューラルネットワークです。自動ではＮＶＩＤＩＡがモードごとに選び、ドライバーの更新で変わることがあります。Ｋが最も軽量です。ＬとＭはよりシャープで安定した画像になりますが負荷が高く、ＲＴＸ ４０以降のカードに最適です。
 ui-options-dlss-model-auto = 自動（ＮＶＩＤＩＡの選択）
@@ -2515,6 +2520,9 @@ dlss-update-later = また後で
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = AMD FidelityFXのフレーム補間です。画面に表示されるフレームが最大で約２倍になります（垂直同期では、描画されるフレームはリフレッシュレートの半分になります）。約半フレームの遅延が加わり、速い動きや新しいパーティクルに乱れが出ることがあります。ＶＲや写真では使われません。
 ui-options-fsr-fg-needs = FSR Frame Generationには、「アンチエイリアシング」でＴＡＡまたはＦＳＲ３．１を選ぶ必要があります。
+ui-options-metalfx-reactive = MetalFXのリアクティブマスク
+ui-options-metalfx-reactive-help = MetalFXが各フレームのガラス、パーティクル、水を描画されたとおりに使うため、それらの後ろに残像が残りません。実験的な機能で、既定ではオフです。フレームの数％の負荷がかかり、目に見える効果はまだ確認されていません。
+ui-options-metalfx-reactive-needs = MetalFXのリアクティブマスクには、macOS１４．４以降が必要です。
 ui-options-specular-aa = 鏡面反射のアンチエイリアシング
 ui-options-specular-aa-help = カメラの移動時に小さく明るいハイライト（細かい凹凸、金属、光沢のある髪）がちらつくのを抑えます。表面の向きが1ピクセルで表せるより速く変わる部分のハイライトを広げます。負荷はほぼありません
 ui-options-transparency = 透明度
@@ -2537,6 +2545,29 @@ ui-options-planet-curvature = 惑星の曲率
 ui-options-planet-curvature-help = 世界を丸い惑星の上に描きます。海は目の高さまで続かず、本物の水平線で遠ざかり、その下に空が見えます。変わるのは表示だけで、リージョン、物理、他の人の見え方は平らなままです。地球の場合、描画距離内での下がり幅は数センチで、遠くの海で分かります。Legacy Viewerとは異なる表示になります
 ui-options-planet-radius = 惑星の半径
 ui-options-planet-radius-help = 描く惑星の半径（キロメートル）。地球は6,371 kmで、高さ10 mからは海が約11 km先で終わります。小さい惑星ほど水平線が近くなります
+ui-options-far-terrain = 遠景の地形
+ui-options-far-terrain-help = 描画距離の先にある陸地を、霧の代わりに海岸線や丘、山として表示します。最初はすべて平らです。このオプションをオンにした状態でリージョンを訪れると本来の地形になり、このPCに保存されて次回も使われます。訪れていないリージョンは、世界地図から描いた平らな陸地のままです。遠くのアバターは表示されず、オブジェクトは「遠景の地形のオブジェクト」がオンのときだけ表示されます。クリックはできません。Firestormとは異なる表示になります
+ui-options-far-terrain-distance = 遠景の地形の距離
+ui-options-far-terrain-distance-help = 遠くの陸地を表示する距離（キロメートル）。0.25 kmでは周囲のおよそ1リージョン分を補います。惑星の曲率がオンのときは水平線で終わります
+ui-options-far-objects = 遠景の地形のオブジェクト
+ui-options-far-objects-help = 訪れたことのあるリージョンの建物などの大きなオブジェクトを、約2.5 km先まで（遠景の地形の距離を超えない範囲で）簡略化して表示します。訪問中にこのPCへ保存されるため、最新でないことがあります。クリックはできません。Firestormとは異なる表示になります
+ui-options-far-regions = 保存済みのリージョン
+ui-options-far-regions-help = 遠景の地形のためにこのPCが保存している、現在のグリッドのリージョンの地形とオブジェクトです。それぞれを最後に見た日と使用容量を表示します。削除したリージョンは、次に訪れたときに再び保存されます
+ui-options-far-regions-open = 表示
+far-regions-title = 保存済みのリージョン
+far-regions-help = 遠景の地形のためにこのPCがこのグリッドで保存しているリージョンです（最近見たものから順に表示）。「削除」はリージョンの保存内容を消去します。読み込みの途中で保存されたリージョンなどに使います。次に訪れたときに再び保存されます。
+far-regions-offline = そのグリッドで保存されたリージョンを見るには、ログインしてください。
+far-regions-reading = 保存済みのリージョンを読み込んでいます…
+far-regions-none = { $grid }ではまだ何も保存されていません。遠景の地形をオンにして訪れたリージョンが保存されます。
+far-regions-summary = { $count ->
+    [one] { $count }件のリージョン、{ $size }
+   *[other] { $count }件のリージョン、{ $size }
+    }
+far-regions-search = リージョン名で検索
+far-regions-land = 地形
+far-regions-land-objects = 地形とオブジェクト
+far-regions-forget = 削除
+far-regions-forget-sure = 削除しますか？
 ui-profile-preview-with-links = リンク付きでプレビュー
 build-land-flatten = 平坦にする
 common-appearance = 外観
@@ -10189,6 +10220,11 @@ monitor-status-cost = モニターの負荷：１フレームあたり{ $cost }
 monitor-status-exported = レポート：{ $file }
 monitor-overview-sub = 直近60秒間にビューアが消費したすべて
 monitor-alert-texture-pressure = テクスチャの容量が逼迫しています：削減{ $step }／{ $steps }、{ $lowered }個のテクスチャを低解像度化。ビデオメモリがドライバの限界に近づいています。
+monitor-info-textures-given-back = { $place ->
+    [gaming] ゲームモード：テクスチャのビデオメモリをほかのプログラムに返しました。ゲームモードが終わると再び読み込まれます。
+    [minimized] ウィンドウ最小化中：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+   *[behind] バックグラウンドのウィンドウ：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+}
 monitor-alert-vram-over = ビデオメモリがドライバの容量を超えています：{ $budget }中{ $usage }。描画が遅くなる場合があります。
 monitor-alert-losses = ネットワークの損失：直近１秒間のパケットの{ $loss }。
 monitor-see-memory = メモリを見る
@@ -10393,6 +10429,7 @@ monitor-of-value =／{ $value }
 monitor-vram-render = 描画（ターゲット、影、テーブル）
 monitor-vram-driver = 空き容量とドライバ
 monitor-no-reduction = 削減なし
+monitor-textures-given-back = 返却済み
 monitor-pages-target = 目標{ $target }に対して{ $pages }
 monitor-lowered = 低解像度化したテクスチャ
 monitor-lowered-count = このセッションで{ $count }個
@@ -10474,6 +10511,7 @@ monitor-read-value = 読み込み{ $value }
 monitor-written-value = 書き込み{ $value }
 monitor-cache-title = ディスクキャッシュ
 monitor-folder-objects = リージョンのオブジェクト
+monitor-folder-terrain = 遠景の地形
 monitor-last-trim = 最後の削減は{ $minutes }分前：{ $files }ファイル、{ $freed }を解放
 monitor-hits-title = キャッシュヒット率
 monitor-since-open = この表示を開いてから

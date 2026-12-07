@@ -316,6 +316,9 @@ pub struct Region {
     /// What an OpenSim region says of its grid (GridURL, search and map
     /// servers): after a Hypergrid teleport, the grid we are on now.
     pub opensim: aurora_net::OpenSimExtras,
+    /// Its SimulatorFeatures came: `opensim` is what the region says of its
+    /// grid, not what was there before they came.
+    pub features_known: bool,
     /// OpenSimExtras' currency: this region's money symbol.
     pub currency_symbol: String,
     /// OpenSimExtras' ExportSupported: the export permission applies here.
@@ -1074,6 +1077,9 @@ pub struct World {
     /// On an OpenSim grid, the login grid as a Hypergrid address
     /// (`grids::home`, set by the app); None on Second Life.
     pub home_grid: Option<String>,
+    /// A region of this session named its grid (OpenSim's GridURL): one
+    /// that names none may be on another grid, reached by Hypergrid.
+    pub grid_named: bool,
     /// Between the change of region of a border crossing and its arrival.
     crossing: bool,
     /// The last arrival was a border crossing: the agent was not placed.
@@ -1463,6 +1469,7 @@ impl World {
             tp_record: None,
             tp_slurl_pending: None,
             home_grid: None,
+            grid_named: false,
             crossing: false,
             arrived_by_crossing: false,
             local_teleport: false,
@@ -3088,6 +3095,7 @@ impl World {
             open_settings: None,
             animated_object_max_tris: 0,
             opensim: Default::default(),
+            features_known: false,
             currency_symbol: String::new(),
             export_supported: false,
             group_chat_post_links: false,
@@ -3816,7 +3824,9 @@ impl World {
                 group_chat_post_links,
                 game_control,
             } => {
+                self.grid_named |= !opensim.grid_url.is_empty();
                 let r = self.ensure_region(handle, (256, 256));
+                r.features_known = true;
                 r.animated_object_max_tris = animated_object_max_tris;
                 r.lsl_syntax_id = Some(lsl_syntax_id);
                 r.lua_scripts = lua_scripts;

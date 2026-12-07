@@ -168,7 +168,7 @@ pub fn rr_untraced() -> bool {
     RR_UNTRACED.load(std::sync::atomic::Ordering::Relaxed)
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -224,6 +224,9 @@ struct FrameU {
     water_air_vp: [[f32; 4]; 4],
     water_air_inv_vp: [[f32; 4]; 4],
     water_air: [f32; 4],
+    /// The connected regions' water (min x, min y, max x, max y): past it
+    /// the water lies at `water_air[2]` (`FrameParams::void_water`).
+    water_void: [f32; 4],
     mirror_plane: [f32; 4],
     mirror_box: [[f32; 4]; 4],
     mirror_view_proj: [[f32; 4]; 4],
@@ -990,6 +993,10 @@ struct Taa {
     /// group reading its image; FSR stays beside it for the display depth
     /// and for the day DLSS fails.
     dlss: Option<(crate::dlss::Dlss, wgpu::BindGroup)>,
+    /// Apple MetalFX in FSR's place on macOS (`AURORA_METALFX=1`,
+    /// metalfx.rs), with the post bind group reading its image; FSR stays
+    /// beside it as for DLSS.
+    metalfx: Option<(crate::metalfx::MetalFx, wgpu::BindGroup)>,
     parity: usize,
     reset: bool,
 }
@@ -1550,6 +1557,8 @@ struct GpuTimer {
     last_traced: Option<f32>,
     /// Last time of the volumetric clouds' compute (ms).
     last_clouds: Option<f32>,
+    /// Last time of the far terrain's draws (ms).
+    last_far: Option<f32>,
     /// Last time of the soft sun shadows (ms).
     last_soft: Option<f32>,
     /// Last time of the bloom levels (ms).
@@ -1644,7 +1653,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 44;
+const GPU_MARKS: u32 = 45;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1663,7 +1672,8 @@ const MARK_SCENE_BEGIN: u32 = 6;
 const MARK_SKY_END: u32 = 7;
 const MARK_TERRAIN_END: u32 = 8;
 const MARK_OBJECTS_END: u32 = 9;
-/// After scene pass A (impostor cards).
+/// After scene pass A (impostor cards, then the far terrain from
+/// `MARK_FAR_BEGIN`).
 const MARK_SCENE_A_END: u32 = 10;
 /// After the scene copy (refraction / SSR source).
 const MARK_COPY_END: u32 = 11;
@@ -1756,6 +1766,8 @@ const MARK_TRACE_BEGIN: u32 = 44;
 /// after the clouds and before the fog (`MARK_FOG_BEGIN` ends it); written
 /// every frame.
 const MARK_DEBRIS_BEGIN: u32 = 45;
+/// Before the far terrain, the last of scene pass A (far_terrain.rs).
+const MARK_FAR_BEGIN: u32 = 46;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1891,6 +1903,7 @@ impl GpuTimer {
             last_contact: None,
             last_traced: None,
             last_clouds: None,
+            last_far: None,
             last_soft: None,
             last_bloom: None,
             st_sum: [0.0; 4],
@@ -1944,6 +1957,7 @@ impl GpuTimer {
                             self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
                             self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
                             self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
+                            self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
                             self.last_st = None;
@@ -2325,8 +2339,8 @@ struct FrameGroups {
     blend: wgpu::BindGroup,
     /// Own uniforms: [0] water reflection, [1] mirror, [2] probe,
     /// [3]/[4] impostor pictures, [5] HUD, [6] drawn pick, [7] water exterior,
-    /// [8] probe irradiance capture.
-    refl: [wgpu::BindGroup; 9],
+    /// [8] probe irradiance capture, [9] far survey.
+    refl: [wgpu::BindGroup; 10],
 }
 
 /// What a frame draws into: the swapchain image, presented, or a photo's
@@ -2528,6 +2542,10 @@ pub(crate) struct Backend {
     clouds: Option<crate::clouds::Clouds>,
     /// This frame draws the volumetric clouds over the sky.
     clouds_now: bool,
+    /// The far terrain, made when it is first drawn and let go once off.
+    far_terrain: Option<crate::far_terrain::FarTerrain>,
+    /// Its surveys of the land around (far_survey.rs), with it.
+    far_survey: Option<crate::far_survey::Surveyor>,
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
@@ -2579,7 +2597,7 @@ pub(crate) struct Backend {
     /// The glow was drawn last frame: its image is there for the exposure.
     glow_drawn: bool,
     frame_buffer: wgpu::Buffer,
-    refl_buffers: [wgpu::Buffer; 9],
+    refl_buffers: [wgpu::Buffer; 10],
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
     /// Faces (bit per face) of the probe being captured that have their
@@ -2789,6 +2807,9 @@ pub(crate) struct Backend {
     /// made at it (`dlss_after_resize`): FSR draws until then, and no
     /// remake of the targets follows a resize that stopped.
     dlss_due: std::cell::Cell<Option<Instant>>,
+    /// Apple MetalFX's scalers, made on a worker thread (metalfx.rs): FSR
+    /// draws until the one for the targets' sizes is there.
+    metalfx_maker: crate::metalfx::Maker,
     /// DLSS drew the last frame that reached the upscale, and in which
     /// mode (None: FSR or another anti-aliasing): what each frame's stats
     /// report, a skipped frame's too, so that a crash note written while
@@ -3053,7 +3074,7 @@ pub(crate) struct BackendInit {
     pub small_mappable: bool,
 }
 
-fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 2] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Uint8x4,
@@ -3073,7 +3094,7 @@ fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 3] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x3,
@@ -3926,8 +3947,11 @@ impl Backend {
     /// while the ground is still wet (the wetness memory fills in places new
     /// to it, where the camera goes, from it); with the shadows off too,
     /// alone in the atlas (low settings keep the rain out of the houses).
+    /// Nothing of it while the 3D drawing is paused (`scene_paused`).
     fn rain_shelter(&self, f: &FrameParams) -> bool {
-        rain_drops(f.rain, f.rain_look.quality) > 0 || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some())
+        !f.scene_paused
+            && (rain_drops(f.rain, f.rain_look.quality) > 0
+                || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some()))
     }
 
     /// How many of the frame's first lights have their projector shadows
@@ -5777,6 +5801,7 @@ impl Backend {
             mk_frame_buffer("drawn pick uniforms"),
             mk_frame_buffer("water exterior uniforms"),
             mk_frame_buffer("probe irradiance capture uniforms"),
+            mk_frame_buffer("far survey uniforms"),
         ];
         let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots);
 
@@ -6227,6 +6252,8 @@ impl Backend {
             contact,
             clouds: None,
             clouds_now: false,
+            far_terrain: None,
+            far_survey: None,
             rt,
             rt_build: None,
             rt_failed: false,
@@ -6351,6 +6378,7 @@ impl Backend {
             },
             dlss_last: std::cell::Cell::new(None),
             dlss_due: std::cell::Cell::new(None),
+            metalfx_maker: Default::default(),
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
@@ -8525,7 +8553,7 @@ impl Backend {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         frame_buffer: &wgpu::Buffer,
-        refl_buffers: &[wgpu::Buffer; 9],
+        refl_buffers: &[wgpu::Buffer; 10],
         shadow_view: &wgpu::TextureView,
         probe_shadow_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
@@ -9006,6 +9034,23 @@ impl Backend {
                     &dummies.white,
                     &dummies.black,
                     points,
+                    false,
+                    false,
+                    None,
+                ),
+                mk(
+                    "frame far survey",
+                    &refl_buffers[9],
+                    &dummies.white,
+                    &dummies.black,
+                    &dummies.black,
+                    &dummies.black,
+                    &dummies.depth,
+                    &dummies.depth,
+                    &dummies.black,
+                    &dummies.white,
+                    &dummies.black,
+                    &dummies.white,
                     false,
                     false,
                     None,
@@ -10154,6 +10199,7 @@ impl Backend {
             || s.render_scale_percent != self.settings.render_scale_percent
             || fsr_ratio(s.aa) != fsr_ratio(self.settings.aa)
             || s.dlss != self.settings.dlss
+            || s.metalfx != self.settings.metalfx
             || (s.aa == AntiAliasing::Smaa) != (self.settings.aa == AntiAliasing::Smaa)
             // (TAA's copy of the depth for the blended faces' motion, #5681)
             || (taa_blend_motion() && (s.aa == AntiAliasing::Taa) != (self.settings.aa == AntiAliasing::Taa))
@@ -10264,6 +10310,88 @@ impl Backend {
         self.settings_applied = true;
         if model_changed && !targets_dirty && !self.taa_pending {
             self.remodel_dlss();
+        }
+    }
+
+    /// Apple MetalFX takes FSR's place once its scaler for the targets'
+    /// sizes is made (on its worker thread, `metalfx::Maker`): wanted with
+    /// FSR on a Mac, not for a snapshot's targets (FSR at its native size,
+    /// `second_view::picture_settings`), nor where DLSS draws. Built from
+    /// the scaler kept, at once, when the targets are made anew at the
+    /// same sizes.
+    fn follow_metalfx(&mut self) {
+        let Some(taa) = &self.taa else {
+            return;
+        };
+        let wanted = taa.fsr.is_some()
+            && taa.dlss.is_none()
+            && !self.targets_shrunk
+            && self.snapshot_window.is_none()
+            && crate::metalfx::wanted(self.settings.metalfx);
+        if !wanted {
+            if let Some(taa) = &mut self.taa {
+                taa.metalfx = None;
+            }
+            self.metalfx_maker.forget();
+            return;
+        }
+        // (the experimental reactive mask: a scaler made with or without
+        // it, so one made otherwise is let go when the setting changes, FSR
+        // drawing until the new one is there)
+        let reactive = crate::metalfx::reactive_wanted(self.settings.metalfx_reactive);
+        match &taa.metalfx {
+            Some((metalfx, _)) if metalfx.reads_reactive() == reactive => return,
+            Some(_) => {
+                if let Some(taa) = &mut self.taa {
+                    taa.metalfx = None;
+                }
+            }
+            None => {}
+        }
+        let (render, display) = (self.scene_size(), self.taa_display());
+        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display, reactive) else {
+            return;
+        };
+        let Some((texture, view)) = self.targets.ao_depth.as_ref() else {
+            self.metalfx_maker.refuse(render, display, reactive);
+            return;
+        };
+        let motion = match &self.targets.gtao {
+            Some(g) => &g.normals,
+            None => match self.taa.as_ref().and_then(|t| t.motion.as_ref()) {
+                Some(m) => m,
+                None => {
+                    self.metalfx_maker.refuse(render, display, reactive);
+                    return;
+                }
+            },
+        };
+        let Some((fsr, _)) = self.taa.as_ref().and_then(|t| t.fsr.as_ref()) else {
+            return;
+        };
+        let inputs = crate::metalfx::Inputs {
+            color: &self.targets.color,
+            depth: (texture, view),
+            motion,
+            reactive: fsr.reactive(),
+        };
+        // (an out-of-memory scope of its own, as DLSS's: a refusal leaves
+        // FSR drawing)
+        let (made, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            crate::metalfx::MetalFx::new(&self.device, &self.queue, &self.lost, scaler, render, display, &inputs)
+        });
+        let made = made.filter(|_| !refused);
+        if refused {
+            log::warn!("MetalFX: the video memory refused its textures: FSR draws");
+        }
+        match made {
+            Some(metalfx) => {
+                let bg = self.post_taa_group(metalfx.output());
+                if let Some(taa) = &mut self.taa {
+                    taa.metalfx = Some((metalfx, bg));
+                }
+            }
+            None => self.metalfx_maker.refuse(render, display, reactive),
         }
     }
 
@@ -10672,6 +10800,8 @@ impl Backend {
             motion,
             fsr,
             dlss,
+            // (made at the next frame, `follow_metalfx`)
+            metalfx: None,
             parity: 0,
             reset: true,
         };
@@ -11423,6 +11553,9 @@ impl Backend {
         // SL uses the clamped light norm's GL z component (world x) here
         let ks = 1.0 / f.sky.light_norm.x.max(0.3);
         u.water_air[1] = f32::from(u8::from(f.hide_water));
+        let (area, void) = f.void_water.unwrap_or(([f32::MIN, f32::MIN, f32::MAX, f32::MAX], f.water_height));
+        u.water_air[2] = void;
+        u.water_void = area;
         u.water_fog = lin(w.fog_color.max(Vec3::ZERO)).extend(kd.max(0.0)).to_array();
         u.water_params = [ks, w.fresnel_scale, w.fresnel_offset, w.blur_multiplier];
         u.water_waves = [w.wave1.x, w.wave1.y, w.wave2.x, w.wave2.y];
@@ -12501,6 +12634,7 @@ impl Backend {
         }
         self.retry_dlss_if_asked();
         self.dlss_after_resize();
+        self.follow_metalfx();
         // the start is over: made, and its settings applied, with nothing
         // refused
         if !self.remake {
@@ -13266,9 +13400,11 @@ impl Backend {
         // its textures anew (the old ones kept if video memory refuses
         // them, tried again later) and starts its texels again from the
         // open's wetness and snow so far
+        // (the 3D drawing paused: the memory holds still, its size too, and
+        // goes on from there once it comes back, `scene_paused`)
         let busy = rain > 0.0 || snow > 0.0 || f.rain_look.snow_lying > 0.0 || self.rain_wet.origin.is_some();
         let wet_texels = (wet_extent_wanted(f.rain_look.memory_reach, busy) * RAIN_WET_TEXELS_PER_M) as u32;
-        if wet_texels != self.water_effects.rain_wet_size {
+        if wet_texels != self.water_effects.rain_wet_size && !f.scene_paused {
             let lost = self.lost.get();
             let made = extra(&mut self.oom, &self.device, lost, "weather memory, a new size", |d| {
                 crate::water_effects::wet_textures(d, wet_texels)
@@ -13288,13 +13424,17 @@ impl Backend {
         self.follow_shelter(f.camera_pos);
         self.rain_wet.snow = self.rain_wet.snow.max(f.rain_look.snow_lying.clamp(0.0, 1.0));
         self.rain_wet.keeps = !f.rain_look.fall_melts || f.rain_look.sand > 0.0;
-        self.rain_wet
-            .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
+        if !f.scene_paused {
+            self.rain_wet
+                .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
+        }
         // footprints while snow lies and they are wanted
         let trail_on = f.rain_look.footprints && (snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY) && !f.cutout;
         let trail_extent = f.rain_look.trail_extent.clamp(16.0, 128.0);
-        self.snow_trail
-            .advance(trail_on, snow, Vec2::from(f.rain_look.trail_centre), f.snow_fallen, trail_extent);
+        if !f.scene_paused {
+            self.snow_trail
+                .advance(trail_on, snow, Vec2::from(f.rain_look.trail_centre), f.snow_fallen, trail_extent);
+        }
         // the region's footprints, uploaded when they changed
         if let Some(prints) = f.snow_prints.as_ref().filter(|_| trail_on) {
             let stale = self.snow_trail.prints.as_ref().is_none_or(|p| p.1 != f.snow_prints_gen);
@@ -13852,7 +13992,10 @@ impl Backend {
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none();
+        // (nor while the 3D drawing is paused, `scene_paused`: its switches,
+        // the shadows off among them, would compile a set no scene is drawn
+        // with)
+        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
         let folded = self
             .pipelines
             .fold
@@ -13941,6 +14084,36 @@ impl Backend {
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
+        // the far terrain's survey: straight down, without light nor haze
+        let survey_now = f
+            .far_terrain
+            .as_ref()
+            .and_then(|far| far.survey.clone())
+            .filter(|_| !f.photo_job)
+            .filter(|survey| {
+                self.far_survey
+                    .as_mut()
+                    .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
+            });
+        if let Some(survey) = &survey_now {
+            let half = survey.size * 0.5;
+            let top = survey.range[1] + 2.0;
+            let eye = Vec3::new(survey.corner[0] + half, survey.corner[1] + half, top);
+            let mut cf = f.clone();
+            cf.shadows = false;
+            cf.camera_pos = eye;
+            cf.proj = ortho_reverse_z(half, 0.05, (top - survey.range[0] + 2.0).max(1.0));
+            let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::NEG_Z, Vec3::Y);
+            let mut u = self.frame_uniforms(&cf, view, None, &cascades, &splits);
+            u.misc = [0.0, 0.0, 0.0, 1.0];
+            u.clip_plane = [0.0; 4];
+            u.sky_ll[1] = 0.0;
+            u.fog[3] = 0.0;
+            u.curvature = [0.0; 4];
+            let r = crate::far_survey::PIXELS as f32;
+            u.screen = [r, r, 1.0 / r, 1.0 / r];
+            self.queue.write_buffer(&self.refl_buffers[9], 0, bytemuck::bytes_of(&u));
+        }
         let old_impostor_atlas = self.impostors.prepare(&self.device, lists);
         let n_sprites = lists.impostor_sprites.len();
         if n_sprites > 0 {
@@ -13993,7 +14166,9 @@ impl Backend {
         // faint sub-pixel pattern into a visible checkerboard. DLSS has no
         // sharpening of its own any more (NVIDIA's guide 3.11 has the
         // viewer sharpen after it, with a setting): CAS does, as after TAA.
-        let dlss_on = self.taa.as_ref().and_then(|t| t.dlss.as_ref()).is_some_and(|(d, _)| d.on());
+        // MetalFX has none either.
+        let dlss_on = self.taa.as_ref().and_then(|t| t.dlss.as_ref()).is_some_and(|(d, _)| d.on())
+            || self.taa.as_ref().is_some_and(|t| t.metalfx.is_some());
         let cas = hdr && (dlss_on || !matches!(self.settings.aa, AntiAliasing::Fsr(_)));
         let (post_sharpen, mut upscale_sharpen) = crate::rlva::resolution::sharpening(f.sharpen, cas, spatial_upscale);
         let mut post = PostU {
@@ -16198,6 +16373,73 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_FOG_END);
+        // ---- the far terrain's patches (before the pass that draws them)
+        // (nor on a cut-out photo, whose background is empty)
+        match f.far_terrain.as_ref().filter(|_| !f.cutout) {
+            Some(wanted) => {
+                // (the anti-aliasing over time averages a dither that moves)
+                let jitter = if self.taa_jitter == glam::Vec2::ZERO {
+                    0.0
+                } else {
+                    (self.frame_index % 64) as f32 * 0.618_034 % 1.0
+                };
+                self.far_terrain
+                    .get_or_insert_with(|| crate::far_terrain::FarTerrain::new(&self.device, &self.queue))
+                    .prepare(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        [&self.frame_layout, &self.records_layout, &self.tex_layout],
+                        crate::far_terrain::Key {
+                            samples: scene_samples,
+                            gbuf: scene_gbuf,
+                            albedo: scene_albedo,
+                            paths: self.shader_paths,
+                        },
+                        crate::far_terrain::Formats {
+                            color: HDR_FORMAT,
+                            depth: DEPTH_FORMAT,
+                        },
+                        wanted,
+                        crate::far_terrain::View {
+                            view_proj: main_vp,
+                            eye: f.camera_pos,
+                            pixels_per_radian: world_size.1 as f32 / f.fov_y.max(0.01),
+                            curvature: Curvature::new(f.camera_pos, f.curvature).inv_2r,
+                            jitter,
+                        },
+                        f.photo_job,
+                    );
+            }
+            None => {
+                self.far_terrain = None;
+                self.far_survey = None;
+            }
+        }
+        // ---- a square of the land around, from above (not on a photo)
+        if f.far_terrain.is_some() && !f.photo_job {
+            let surveyor = self
+                .far_survey
+                .get_or_insert_with(|| crate::far_survey::Surveyor::new(&self.device));
+            surveyor.deliver();
+            if let Some(survey) = &survey_now {
+                surveyor.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    survey,
+                    &crate::far_survey::Scene {
+                        frame: &self.groups.refl[9],
+                        records: &self.records_bind_group,
+                        textures: &scene.textures,
+                        vertices: &scene.vertices,
+                        skin: &scene.skin,
+                        indices: &scene.indices,
+                        index_limit,
+                    },
+                );
+            }
+        }
         // ---- scene pass A: sky, terrain, opaque, masked
         {
             let (view, resolve) = match &self.targets.color_msaa {
@@ -16336,6 +16578,11 @@ impl Backend {
                 pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                 pass.draw(0..6, 0..n_sprites as u32);
             }
+            // the far terrain last: what stands before it is drawn
+            pass_mark(&mut pass, MARK_FAR_BEGIN);
+            if let Some(far) = &self.far_terrain {
+                far.draw(&mut pass);
+            }
         }
 
         prof.mark("scene_a");
@@ -16394,7 +16641,11 @@ impl Backend {
                 .encode(&self.device, &mut encoder, color, depth, HDR_FORMAT, samples);
         }
         let water_particles = if f.cutout { 0 } else { self.water_effects.particles };
-        let rain_drops = if f.cutout { 0 } else { rain_drops(f.rain, f.rain_look.quality) };
+        let rain_drops = if f.cutout || f.scene_paused {
+            0
+        } else {
+            rain_drops(f.rain, f.rain_look.quality)
+        };
         // the debris drawn when it moved this frame (debris.rs)
         let debris_draw = self
             .debris
@@ -16402,7 +16653,7 @@ impl Backend {
             .filter(|_| f.debris.is_some() && !f.cutout && self.rain_shelter_map(f).is_some());
         // rain prototype: the wetness memory, from the last one and the
         // shelter map, then copied where it is read
-        let rain_wet = !f.cutout && self.rain_wet.active();
+        let rain_wet = !f.cutout && !f.scene_paused && self.rain_wet.active();
         mark(&mut encoder, MARK_WEATHER_MEMORY_BEGIN);
         if rain_wet {
             {
@@ -16437,7 +16688,7 @@ impl Backend {
                 size,
             );
         }
-        if self.snow_trail.active() {
+        if self.snow_trail.active() && !f.scene_paused {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow footprints"),
@@ -17306,6 +17557,8 @@ impl Backend {
         // DLSS's frame: the encoder its inputs were drawn in and its own
         // commands, submitted in that order with nothing between (dlss.rs)
         let mut dlss_cmds = None;
+        // MetalFX's frame on a Mac, the same way (metalfx.rs)
+        let mut metalfx_cmds = None;
         // (what this frame's upscale picks: its stats say it, a skipped
         // frame's the last one's, set at the frame's start)
         self.dlss_drew = None;
@@ -17313,7 +17566,7 @@ impl Backend {
         if let Some(taa) = &mut self.taa {
             if let Some((fsr, _)) = &mut taa.fsr {
                 let reset = taa.reset || self.prev_view_proj.is_none();
-                let was_on = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.on());
+                let was_on = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.on()) || taa.metalfx.is_some();
                 let drawn = taa.dlss.as_mut().filter(|(dlss, _)| dlss.on()).and_then(|(dlss, _)| {
                     fsr.encode_depth(&self.queue, &mut encoder);
                     dlss.encode(
@@ -17351,7 +17604,43 @@ impl Backend {
                 if taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.failed()) {
                     taa.dlss = None;
                 }
-                if let Some(commands) = drawn {
+                // MetalFX where DLSS is not (never on the same device)
+                let metalfx_drawn = match (&drawn, taa.metalfx.as_mut()) {
+                    (None, Some((metalfx, _))) => {
+                        fsr.encode_depth(&self.queue, &mut encoder);
+                        if metalfx.reads_reactive() {
+                            fsr.encode_reactive(&self.queue, &mut encoder);
+                        }
+                        let frame = crate::metalfx::Frame {
+                            motion_reproj: main.motion_reproj,
+                            jitter: self.taa_jitter,
+                            // a teleport or a region move: nothing of the old place is kept
+                            reset: reset || self.motion_cut,
+                            motion_on: taa_motion_now(),
+                        };
+                        metalfx.encode(&self.device, &self.queue, &mut encoder, &frame)
+                    }
+                    _ => None,
+                };
+                // (one that could not encode is not asked again: FSR draws
+                // until the targets are made again)
+                if metalfx_drawn.is_none() {
+                    taa.metalfx = None;
+                }
+                if let Some(commands) = metalfx_drawn {
+                    let inputs = std::mem::replace(
+                        &mut encoder,
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame post") }),
+                    );
+                    metalfx_cmds = Some((inputs, commands));
+                    // the scene's alpha over MetalFX's, after its commands
+                    if let Some((metalfx, _)) = &taa.metalfx {
+                        metalfx.encode_alpha(&mut encoder);
+                        self.dlss_drew = Some(crate::DlssDrawing::MetalFx);
+                        stats.dlss_drawing = self.dlss_drew;
+                    }
+                } else if let Some(commands) = drawn {
                     let inputs = std::mem::replace(
                         &mut encoder,
                         self.device
@@ -17438,10 +17727,14 @@ impl Backend {
         }
         if let Some(taa) = &self.taa {
             if let Some((fsr, fsr_post)) = &taa.fsr {
-                match &taa.dlss {
-                    Some((dlss, dlss_post)) if dlss_cmds.is_some() => {
+                match (&taa.dlss, &taa.metalfx) {
+                    (Some((dlss, dlss_post)), _) if dlss_cmds.is_some() => {
                         post_bg = dlss_post;
                         post_src = dlss.output();
+                    }
+                    (_, Some((metalfx, metalfx_post))) if metalfx_cmds.is_some() => {
+                        post_bg = metalfx_post;
+                        post_src = metalfx.output();
                     }
                     _ => {
                         post_bg = fsr_post;
@@ -18710,6 +19003,9 @@ impl Backend {
                 if let Some((inputs, commands)) = dlss_cmds {
                     extra_cmds.extend([inputs.finish(), commands]);
                 }
+                if let Some((inputs, commands)) = metalfx_cmds {
+                    extra_cmds.extend([inputs.finish(), commands]);
+                }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
             }
@@ -18788,6 +19084,9 @@ impl Backend {
         self.exposure.after_submit();
         self.histogram.after_submit();
         self.thumbnails.after_submit();
+        if let Some(surveyor) = &mut self.far_survey {
+            surveyor.after_submit();
+        }
         if let Some(fg) = &mut self.frame_gen {
             fg.after_submit();
         }
@@ -18927,6 +19226,8 @@ impl Backend {
         stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
         stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
+        stats.gpu_far = self.timer.as_ref().and_then(|t| t.last_far).filter(|_| self.far_terrain.is_some());
+        stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
@@ -19481,6 +19782,24 @@ mod tests {
         assert_eq!(wet.uniform[2], 256.0);
     }
 
+    /// The 3D drawing paused (`FrameParams::scene_paused`) does not step
+    /// the memory: the first step after the pause, however long, is a
+    /// second's at most, so the snow lying when it began is still there.
+    #[test]
+    fn a_long_pause_steps_the_weathers_memory_by_a_second_at_most() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        wet.snow = 0.8;
+        // ten minutes paused, clear weather since: what lay melts by one
+        // second's worth (SNOW_MELT_SECS), not ten minutes' (about half)
+        // (an uptime under ten minutes keeps the last step's time instead)
+        wet.last = Instant::now().checked_sub(Duration::from_secs(600)).or(wet.last);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert!(wet.snow >= 0.8 * (-1.0 / SNOW_MELT_SECS).exp() - 1e-6, "{}", wet.snow);
+        assert!(wet.step[2] <= 1.0, "the step's time: {}", wet.step[2]);
+    }
+
     /// Footprints off (the setting, or no snow lying any more): the frame
     /// says there is no map, so no frozen trail is drawn (#4019); on again,
     /// the map is back in the frame.
@@ -19726,6 +20045,7 @@ mod tests {
         MARK_SKY_END,
         MARK_TERRAIN_END,
         MARK_OBJECTS_END,
+        MARK_FAR_BEGIN,
         MARK_SCENE_A_END,
         MARK_WEATHER_MEMORY_BEGIN,
         MARK_WEATHER_MEMORY_END,

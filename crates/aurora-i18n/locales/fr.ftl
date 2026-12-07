@@ -287,6 +287,7 @@ render-types-animesh = Animesh
 render-types-trees = Arbres
 render-types-grass = Herbe
 render-types-particles = Particules
+render-types-load-objects = Charger les objets
 render-types-show-all = Tout afficher
 keybinds-render-trees = Type de rendu : arbres
 keybinds-render-avatars = Type de rendu : avatars
@@ -2498,6 +2499,10 @@ ui-options-dlss-fallback = DLSS ne peut pas démarrer, FSR dessine à sa place :
 ui-options-dlss-no-device = Les fichiers DLSS sont installés, mais cette carte graphique ou son pilote n'a pas ouvert DLSS. Le journal dit pourquoi.
 ui-options-dlss-failed = La bibliothèque de NVIDIA a refusé DLSS sur cette carte graphique pendant que le viewer tournait. Le journal dit pourquoi.
 ui-options-dlss-off = DLSS est désactivé pour cette session (AURORA_DLSS=0).
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-fallback = MetalFX ne peut pas dessiner, FSR dessine à sa place : { $why }
+ui-options-metalfx-no-device = Le processeur graphique de ce Mac ou sa version de macOS ne propose pas la mise à l'échelle de MetalFX.
+ui-options-metalfx-failed = MetalFX n'a pas pu agrandir l'image à cette taille de fenêtre ou dans ce mode de qualité. Le journal dit pourquoi.
 ui-options-dlss-model = Modèle DLSS
 ui-options-dlss-model-help = Le réseau de neurones avec lequel DLSS dessine. Automatique laisse NVIDIA choisir celui de chaque mode, et une mise à jour du pilote peut le changer. K est le plus léger. L et M donnent une image plus nette et plus stable, pour un coût plus élevé, au mieux sur les cartes RTX 40 et suivantes.
 ui-options-dlss-model-auto = Automatique (choix de NVIDIA)
@@ -2587,6 +2592,9 @@ dlss-update-later = Plus tard
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = Interpolation d'images AMD FidelityFX : jusqu'à deux fois plus d'images à l'écran (avec la synchronisation verticale, les images dessinées se fixent à la moitié de la fréquence de l'écran). Ajoute environ une demi-image de délai ; les mouvements rapides et les nouvelles particules peuvent laisser des défauts. Non utilisée en VR ni pour les photos.
 ui-options-fsr-fg-needs = FSR Frame Generation nécessite TAA ou FSR 3.1 dans l'anticrénelage.
+ui-options-metalfx-reactive = Masque réactif de MetalFX
+ui-options-metalfx-reactive-help = MetalFX prend le verre, les particules et l'eau de chaque image tels qu'ils sont dessinés, pour qu'ils ne laissent pas de traînée derrière eux. Expérimental, désactivé par défaut : coûte quelques pour cent de l'image, et aucun gain visible n'a encore été constaté.
+ui-options-metalfx-reactive-needs = Le masque réactif de MetalFX nécessite macOS 14.4 ou une version ultérieure.
 ui-options-specular-aa = Anticrénelage des reflets
 ui-options-specular-aa-help = Calme le scintillement des petits reflets brillants (relief fin, métal, cheveux brillants) quand la caméra bouge, en élargissant un reflet là où la surface tourne plus vite qu’un pixel ne peut le montrer. Presque gratuit
 ui-options-transparency = Transparence
@@ -2609,6 +2617,29 @@ ui-options-planet-curvature = Courbure de la planète
 ui-options-planet-curvature-help = Dessine le monde sur une planète ronde : la mer s’éloigne jusqu’à un vrai horizon au lieu de s’étendre jusqu’à hauteur des yeux, avec le ciel en dessous. Seule la vue change : les régions, la physique et ce que voient les autres restent plats. Sur la Terre, l’abaissement dans la distance d’affichage est de quelques centimètres ; il se voit sur la mer au loin. Diffère du Legacy Viewer
 ui-options-planet-radius = Rayon de la planète
 ui-options-planet-radius-help = Le rayon de la planète dessinée, en kilomètres. Celui de la Terre est de 6 371 km : à 10 m de hauteur, la mer finit à environ 11 km. Une planète plus petite rapproche l’horizon
+ui-options-far-terrain = Terrain lointain
+ui-options-far-terrain-help = Montre les terres au-delà de la distance d’affichage : côtes, collines et montagnes à la place du brouillard. Au début, tout est plat : une région prend son vrai relief une fois que vous l’avez visitée avec cette option activée, et ce PC la garde pour les fois suivantes. Les régions que vous n’avez pas visitées restent des terres plates dessinées d’après la carte du monde. Les avatars n’y sont pas montrés, les objets seulement avec Objets sur le terrain lointain, et rien n’y est cliquable. Diffère de Firestorm
+ui-options-far-terrain-distance = Distance du terrain lointain
+ui-options-far-terrain-distance-help = Jusqu’où vont les terres lointaines, en kilomètres. 0,25 km complète environ une région autour de vous. Avec la courbure de la planète, elles s’arrêtent à l’horizon
+ui-options-far-objects = Objets sur le terrain lointain
+ui-options-far-objects-help = Montre des copies simplifiées des bâtiments et autres grands objets des régions que vous avez visitées, jusqu’à environ 2,5 km, et pas plus loin que la distance des terres lointaines. Elles sont enregistrées sur ce PC pendant que vous y êtes et peuvent donc ne plus être à jour. Elles ne sont pas cliquables. Diffère de Firestorm
+ui-options-far-regions = Régions enregistrées
+ui-options-far-regions-help = Les régions dont ce PC garde le terrain et les objets pour les terres lointaines, sur la grille où vous êtes : quand chacune a été vue et la place qu’elle prend. Oubliez-en une pour la supprimer ; elle est enregistrée de nouveau à votre prochaine visite
+ui-options-far-regions-open = Afficher
+far-regions-title = Régions enregistrées
+far-regions-help = Les régions que ce PC garde pour les terres lointaines sur cette grille, la dernière vue en premier. Oublier supprime ce qui est gardé d’une région, par exemple une région enregistrée avant la fin de son chargement ; elle est enregistrée de nouveau à votre prochaine visite.
+far-regions-offline = Connectez-vous pour voir les régions enregistrées pour cette grille.
+far-regions-reading = Lecture des régions enregistrées…
+far-regions-none = Rien n’est encore enregistré pour { $grid }. Les régions sont enregistrées à mesure que vous les visitez avec les terres lointaines activées.
+far-regions-summary = { $count ->
+    [one] 1 région, { $size }
+   *[other] { $count } régions, { $size }
+    }
+far-regions-search = Rechercher par nom de région
+far-regions-land = Terrain
+far-regions-land-objects = Terrain et objets
+far-regions-forget = Oublier
+far-regions-forget-sure = Supprimer ?
 ui-profile-preview-with-links = Aperçu avec les liens
 build-land-flatten = Aplatir
 common-appearance = Apparence
@@ -10311,6 +10342,11 @@ monitor-status-cost = Coût du moniteur : { $cost } par image
 monitor-status-exported = Rapport : { $file }
 monitor-overview-sub = Tout ce que consomme le viewer, sur les 60 dernières secondes
 monitor-alert-texture-pressure = Budget des textures sous pression : réduction { $step } / { $steps }, { $lowered } textures abaissées. La mémoire vidéo approche du budget du pilote.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Mode jeu : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à la fin du mode jeu.
+    [minimized] Fenêtre réduite : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+   *[behind] Fenêtre en arrière-plan : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+}
 monitor-alert-vram-over = Mémoire vidéo au-delà du budget du pilote : { $usage } sur { $budget }. Le rendu peut ralentir.
 monitor-alert-losses = Pertes réseau : { $loss } des paquets sur la dernière seconde.
 monitor-see-memory = Voir la mémoire
@@ -10512,6 +10548,7 @@ monitor-of-value = sur { $value }
 monitor-vram-render = Rendu (cibles, ombres, tables)
 monitor-vram-driver = Espace libre et pilote
 monitor-no-reduction = aucune réduction
+monitor-textures-given-back = mémoire rendue
 monitor-pages-target = { $pages } pour une cible de { $target }
 monitor-lowered = Textures abaissées
 monitor-lowered-count = { $count } depuis la connexion
@@ -10590,6 +10627,7 @@ monitor-read-value = Lecture { $value }
 monitor-written-value = Écriture { $value }
 monitor-cache-title = Cache sur disque
 monitor-folder-objects = Objets des régions
+monitor-folder-terrain = Terrain lointain
 monitor-last-trim = Dernier élagage il y a { $minutes } min : { $files } fichiers, { $freed } libérés
 monitor-hits-title = Taux de succès du cache
 monitor-since-open = depuis l'ouverture
