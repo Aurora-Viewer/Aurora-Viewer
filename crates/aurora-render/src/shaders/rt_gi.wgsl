@@ -154,9 +154,6 @@ const PICK_RAYS: f32 = 20.0;
 // more grain.
 const LAMP_LAG: f32 = 0.03;
 const PICK_RAYS_MOVING: f32 = 8.0;
-// The most frames the history averages at a pixel whose pick was on
-// something that has just moved away (`pick_left`).
-const LEFT_HISTORY: f32 = 2.0;
 // The pixels around whose picks a pixel weighs at most (`params.grid.z`
 // says how many), and how far they are taken (screen pixels). Two: four
 // took a tenth more of the grain out for half as much time again in the
@@ -413,9 +410,9 @@ struct Seen {
 
 // Last frame's lit colour where the view sees `p` (the view's depth this
 // frame finds it in front), met along `dir`; `seen` false where it does
-// not. Its normal is the depth's there: the hit's own (rt_common.wgsl
-// `surface_at`) reads its face's vertices, a quarter of the pass's time
-// when every hit asked for it.
+// not. Its normal is the depth's there, turned to face the ray: the hit's
+// own (rt_common.wgsl `surface_at`) reads its face's vertices, a quarter
+// of the pass's time when every hit asked for it.
 fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     var out = Seen(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), false);
     if (params.scene.w > 0.5) {
@@ -458,8 +455,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
         return out;
     }
     let there = unproject(px, d);
-    let eye_dist = distance(p, params.camera.xyz);
-    if (distance(there, p) > 0.05 + 0.01 * eye_dist) {
+    if (distance(there, p) > 0.05 + 0.01 * distance(p, params.camera.xyz)) {
         return out;
     }
     let before = scene_pixel(p);
@@ -467,18 +463,6 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
         return out;
     }
     let n = normal_at(px, d);
-    // The hit is the face the view shows only if it lies in that face and
-    // the ray met it from its front. Within the reach above there is also
-    // the other side of what is thin, and what touches it: the sole of a
-    // foot, a few centimetres under the lit top of the shoe the view shows
-    // and over the ground. A ray from the ground under the foot took the
-    // sunlit shoe's colour for the sole's, and the ground glowed in the
-    // avatar's own shadow, more at each frame where the view showed the
-    // ground itself there (2026-12-03, grid report: a "heat" under the
-    // feet). Such a hit is lit as one the view does not show.
-    if (dot(n, dir) > 0.0 || abs(dot(n, there - p)) > 0.01 + 0.003 * eye_dist) {
-        return out;
-    }
     // Last frame showed `p` there only if its surface there was `p`, as its
     // guide says (half resolution: the distance from last frame's eye and
     // the normal, which faced that eye). A view that went through a thin
@@ -498,7 +482,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     // crawled over the leaves).
     let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
     out.light = textureLoad(scene_tex, shown_at, 0).rgb;
-    out.normal = n;
+    out.normal = select(n, -n, dot(n, dir) > 0.0);
     out.seen = true;
     return out;
 }
@@ -719,8 +703,7 @@ fn no_pick() -> Pick {
 // A pick's rays (31 at most) and its normal (9 bits a side) as one whole
 // number, which a 32-bit float holds as it is. One bit over them is no part
 // of the pick: `missed`, whether the frame's ray met no face of the scene
-// (`ray_missed`). Its sign is the pick's too (`pick_moves`): the whole
-// number is never 0 for a pick, which stands for a ray at least.
+// (`ray_missed`).
 const TAIL_MISSED: u32 = 8388608u;
 fn pack_tail(rays: f32, n: vec3<f32>, missed: bool) -> f32 {
     let e = clamp(pack_normal(n) * 0.5 + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
@@ -729,22 +712,9 @@ fn pack_tail(rays: f32, n: vec3<f32>, missed: bool) -> f32 {
 }
 
 fn unpack_pick(hit: vec4<f32>, light: vec4<f32>) -> Pick {
-    let bits = u32(abs(hit.w));
+    let bits = u32(hit.w);
     let e = vec2<f32>(f32((bits >> 5u) & 511u), f32((bits >> 14u) & 511u)) / 511.0;
-    // (the weight's sign is `pick_left`'s, and `LEFT_WEIGHT` its zero)
-    let weight = select(abs(light.a), 0.0, abs(light.a) <= LEFT_WEIGHT);
-    return Pick(hit.xyz, unpack_normal(e * 2.0 - vec2<f32>(1.0)), light.rgb, weight, f32(bits & 31u));
-}
-
-// Whether the pixel whose pick is stored with `light` let go, this frame,
-// of a pick on something that had moved away (`still_there`): the light it
-// received has just changed, and `cs_gi_reuse` starts its history again.
-// Stored as the sign of the pick's weight, a weight of none as
-// `-LEFT_WEIGHT`: a power of two, which the pick's 16-bit float holds as it
-// is (a ten-thousandth came back a little above itself, and so as a weight).
-const LEFT_WEIGHT: f32 = 1.0 / 8192.0;
-fn pick_left(light: vec4<f32>) -> bool {
-    return light.a < 0.0;
+    return Pick(hit.xyz, unpack_normal(e * 2.0 - vec2<f32>(1.0)), light.rgb, light.a, f32(bits & 31u));
 }
 
 // Whether the ray `gi_trace_pixel` traced this frame for the pixel whose
@@ -753,90 +723,7 @@ fn pick_left(light: vec4<f32>) -> bool {
 // about the same normal, from the same place, as far, stopped by the same
 // faces). `gi_sky_pixel` reads it in the place of a ray.
 fn ray_missed(hit: vec4<f32>) -> bool {
-    return (u32(abs(hit.w)) & TAIL_MISSED) != 0u;
-}
-
-// Whether the pick stored with `hit` is a hit on something that moves: one
-// of the posed level's faces (an avatar, what it wears, a part that moves).
-fn pick_moves(hit: vec4<f32>) -> bool {
-    return hit.w < 0.0;
-}
-
-// How far each way from a hit from behind its other side is looked for
-// (m).
-const TWIN: f32 = 0.002;
-
-// The face a ray meets from its front in the place of one it met from
-// behind.
-struct OtherSide {
-    record: u32,
-    primitive: u32,
-    bary: vec2<f32>,
-    found: bool,
-};
-
-// The face a ray meets from its front where it met a one-sided face from
-// behind, `t` along it, in that hit's level (`moving`: the posed one);
-// `found` false without one. With one, the two are the sides of one thing:
-// what has no two-sided material is given both by two faces back to back
-// in one place (hair, leaves, cloth), and a ray takes either. Without one,
-// the ray started where no light comes from, inside a closed thing or
-// behind a face the view does not draw from there, and brings none: a
-// one-sided face stops the light that reaches its front, as it stops the
-// sun's (#3895), and its back sends none, as for the probes' rays
-// (gi_trace.wgsl). A pixel's rays start a centimetre or two off its
-// surface (rt_view.wgsl `ray_origin`), which is inside what rests on it or
-// sinks into it: the foot of an avatar on a floor, most of all in
-// mouselook, where the view shows the floor under a body it does not
-// draw. Such a hit was lit as a face turned to the ray, by the probes'
-// light of the open around it, and the floor under the feet took the
-// skin's colour, more as its history filled (2026-12-03, grid report: a
-// "heat" under the feet that stays behind when walking off).
-// (Every face in the stretch is a candidate, the opaque ones too: a
-// skeleton's instance takes no facing cull, rt_shadows.rs.)
-fn other_side(moving: bool, origin: vec3<f32>, dir: vec3<f32>, t: f32) -> OtherSide {
-    var out = OtherSide(0u, 0u, vec2<f32>(0.0), false);
-    let ray = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, max(t - TWIN, 0.0), t + TWIN, origin, dir);
-    var rq: ray_query;
-    if (moving) {
-        rayQueryInitialize(&rq, posed_tlas, ray);
-    } else {
-        rayQueryInitialize(&rq, scene_tlas, ray);
-    }
-    while (rayQueryProceed(&rq)) {
-        let c = rayQueryGetCandidateIntersection(&rq);
-        if (c.front_face && stops(c, moving, dir)) {
-            rayQueryConfirmIntersection(&rq);
-        }
-    }
-    let h = rayQueryGetCommittedIntersection(&rq);
-    if (h.kind != RAY_QUERY_INTERSECTION_NONE) {
-        let at = hit_of(moving, h.instance_custom_data, h.geometry_index, h.primitive_index);
-        out = OtherSide(at.record, at.primitive, h.barycentrics, true);
-    }
-    return out;
-}
-
-// Whether a face of the posed level still stands where the pick kept at
-// `hit` met one, seen from `origin`, `dist` from the eye: a short ray
-// across the place. An avatar that walked on is no longer there, and the
-// light its side sent to the ground went on lighting it where it had stood
-// for as long as the pick was kept (2026-12-03, grid report: a pale patch
-// left under the feet of a walking avatar). One that stands, breathes or
-// turns its head still is, within the slack.
-fn still_there(origin: vec3<f32>, dist: f32, hit: vec3<f32>) -> bool {
-    let to = hit - origin;
-    let far = length(to);
-    let slack = 0.05 + 0.004 * (dist + far);
-    let ray = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, max(far - slack, 0.0), far + slack, origin, to / max(far, 1e-6));
-    var rq: ray_query;
-    rayQueryInitialize(&rq, posed_tlas, ray);
-    while (rayQueryProceed(&rq)) {
-        if (stops(rayQueryGetCandidateIntersection(&rq), true, ray.dir)) {
-            rayQueryConfirmIntersection(&rq);
-        }
-    }
-    return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+    return (u32(hit.w) & TAIL_MISSED) != 0u;
 }
 
 // What the light `light` from `hit` is worth to the surface at `seat`
@@ -960,9 +847,6 @@ fn gi_trace_pixel(id: vec3<u32>) {
     // with no history (a photo, a new size), more rays at once
     let rays = select(1u, RESET_RAYS, params.mode.w < 0.5);
     var pick = no_pick();
-    // (`pick_moves`, `pick_left`)
-    var pick_moving = false;
-    var left = false;
     // (`ray_missed`: of the first ray, the only one of a frame with a history)
     var missed = false;
     // the worths weighed so far, each over how likely its hit was drawn
@@ -984,9 +868,6 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var record = 0u;
         var primitive = 0u;
         var bary = vec2<f32>(0.0);
-        var moving = false;
-        // (the ray met its hit from the face's back, `other_side`)
-        var behind = false;
         rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
         while (rayQueryProceed(&rq)) {
             if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
@@ -1000,7 +881,6 @@ fn gi_trace_pixel(id: vec3<u32>) {
             record = h.record;
             primitive = h.primitive;
             bary = hs.barycentrics;
-            behind = !hs.front_face;
         } else if (ray == 0u) {
             // (the scene's faces alone: the avatars hide no sky, `sky_seen`)
             missed = true;
@@ -1020,8 +900,6 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 record = h.record;
                 primitive = h.primitive;
                 bary = hp2.barycentrics;
-                behind = !hp2.front_face;
-                moving = true;
             }
         }
         // a miss brings nothing: it counts as a ray and is never the pick
@@ -1036,16 +914,6 @@ fn gi_trace_pixel(id: vec3<u32>) {
             one = before.light;
             facing = before.normal;
         } else {
-            if (behind && !two_sided(record)) {
-                let other = other_side(moving, origin, dir, t);
-                // no light: it counts as a ray and is never the pick
-                if (!other.found) {
-                    continue;
-                }
-                record = other.record;
-                primitive = other.primitive;
-                bary = other.bary;
-            }
             let s = surface_at(record, primitive, bary, dir);
             if (before.seen) {
                 one = before.light;
@@ -1067,7 +935,6 @@ fn gi_trace_pixel(id: vec3<u32>) {
             pick.hit = hit;
             pick.normal = facing;
             pick.light = light;
-            pick_moving = moving;
         }
     }
     pick.rays = f32(rays);
@@ -1077,21 +944,12 @@ fn gi_trace_pixel(id: vec3<u32>) {
         let back = gi_back(surface, pixel, dist);
         let q = held_at(back, n);
         var was: Pick;
-        var was_moving = false;
-        var there = true;
         if (q.x >= 0) {
-            let stored = textureLoad(prev_hit, q, 0);
-            was = unpack_pick(stored, textureLoad(prev_pick, q, 0));
-            was_moving = pick_moves(stored);
-            there = !was_moving || (posed && still_there(origin, dist, was.hit));
-            left = !there;
+            was = unpack_pick(textureLoad(prev_hit, q, 0), textureLoad(prev_pick, q, 0));
         }
-        // (a hit where the light changed kept the light it had: left; and so
-        // is one on something that moved away, `still_there`)
-        if (q.x >= 0 && !light_changed(was.hit) && there) {
-            // (what moves may have turned or passed into the shade: its
-            // light is held for no longer than a moving surface's own)
-            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving || was_moving);
+        // (a hit where the light changed kept the light it had: left)
+        if (q.x >= 0 && !light_changed(was.hit)) {
+            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);
             was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
             let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
             sum += w;
@@ -1100,15 +958,13 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 pick.hit = was.hit;
                 pick.normal = was.normal;
                 pick.light = was.light;
-                pick_moving = was_moving;
             }
         }
     }
     let p = worth(pick.light, pick.hit, origin, n);
     pick.weight = select(0.0, min(sum / (pick.rays * p), WEIGHT_MAX), p > 0.0);
-    let tail = pack_tail(pick.rays, pick.normal, missed);
-    textureStore(out_hit, hp, vec4<f32>(pick.hit, select(tail, -tail, pick_moving)));
-    textureStore(out_pick, hp, vec4<f32>(pick.light, select(pick.weight, -max(pick.weight, LEFT_WEIGHT), left)));
+    textureStore(out_hit, hp, vec4<f32>(pick.hit, pack_tail(pick.rays, pick.normal, missed)));
+    textureStore(out_pick, hp, vec4<f32>(pick.light, pick.weight));
 }
 
 // What the weight of a hit at `hit` facing `hn` gains when it passes from
@@ -1320,13 +1176,6 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         most = 1.0 / lamps_fresh(world, 1.0 / most);
         if (light_changed(world)) {
             most = min(most, params.changes.z);
-        }
-        // What lit the pixel moved away: its history is of a light that no
-        // longer arrives, and held it for half a second more, a pale patch
-        // where an avatar had stood and a dim one under it. As where a
-        // lamp went out.
-        if (pick_left(textureLoad(pick_tex, hp, 0))) {
-            most = min(most, LEFT_HISTORY);
         }
         count = min(past.count + 1.0, most);
         color = mix(past.color, sample, 1.0 / count);
