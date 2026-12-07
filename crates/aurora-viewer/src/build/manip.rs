@@ -999,7 +999,10 @@ impl Manip {
             if let (Some(sc), Some(edge)) = (cam.project(c), cam.project(c + cam.up * r)) {
                 let rp = sc.distance(edge);
                 let free = self.hover == Some(Part::Free);
-                // a neutral grey whatever the theme (#5214), as Firestorm's
+                // a neutral grey whatever the theme (#5214), Firestorm's 0.7
+                // (LLManipRotate::render). An Aurora difference: Firestorm's
+                // sphere is a constant 0.3 alpha; here it is fainter at rest
+                // and takes 0.3 under the cursor, which shows the pick.
                 p.painter.circle_filled(sc, rp, manip_grey(0.7, if free { 0.3 } else { 0.15 }));
                 // on the circle the roll is picked on, clear of the three rings
                 let wpx = (w / r * rp).max(2.0);
