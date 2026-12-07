@@ -221,6 +221,7 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
 #[test]
 fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rules() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let accessors = frame_accessors(&include_str!("shaders/common.wgsl").replace("\r\n", "\n"), &["frame_soft"]);
     let cutoff = object
         .lines()
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
@@ -245,6 +246,7 @@ const FLAG_PICK_IGNORES_ALPHA:u32={ignores_alpha}u;
 const FLAG_IGNORE_OBJECT_PICK:u32={ignore_object}u;
 struct Frame {{ soft:vec4<f32> }};
 var<private> frame:Frame;
+{accessors}
 override WORLD_LEFT_PICK:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
@@ -452,6 +454,26 @@ pub(crate) fn shader_function(shader: &str, name: &str, constants: &[&str]) -> S
     source
 }
 
+/// The production accessors `names` of the frame's folded switches
+/// (common.wgsl), with the constants they read: off, as in every pipeline
+/// that is not folded, so they give the uniform's fields.
+pub(crate) fn frame_accessors(common: &str, names: &[&str]) -> String {
+    let functions: String = names.iter().map(|name| shader_function(common, name, &[])).collect();
+    let mut constants = String::new();
+    for line in common.lines().filter(|line| line.starts_with("const FOLD_")) {
+        let name = line["const ".len()..].split(':').next().expect("a constant's name");
+        if functions.contains(name) {
+            constants.push_str(line);
+            constants.push('\n');
+        }
+    }
+    assert!(
+        constants.contains("const FOLD_FRAME: bool = false;"),
+        "the accessors read the uniform"
+    );
+    constants + &functions
+}
+
 /// `rule(v: vec4<f32>) -> f32` of `source` for each of `inputs`, run on
 /// the GPU; none without one.
 pub(crate) fn evaluate(source: &str, inputs: &[[f32; 4]]) -> Option<Vec<f32>> {
@@ -503,7 +525,12 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
             mapped_at_creation: false,
         })
     });
+    // (the layers' two images, then the rows of the see-through rigged
+    // layers' places, as the indirect light's pass lays them out)
+    let rows = crate::rt_shadows::FIBER_ROWS;
     let texture = texels.map(|pixels| {
+        let mut pixels = pixels.to_vec();
+        pixels.resize(pixels.len() + (2 * 4 * rows) as usize, 0);
         device
             .create_texture_with_data(
                 &queue,
@@ -511,7 +538,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                     label: Some("sky at two receiver depths"),
                     size: wgpu::Extent3d {
                         width: 2,
-                        height: 4,
+                        height: 4 + rows,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -522,7 +549,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                     view_formats: &[],
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
-                pixels,
+                &pixels,
             )
             .create_view(&Default::default())
     });
@@ -568,7 +595,7 @@ fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
     let source = String::from(
         "@group(0) @binding(2) var gi_open_tex:texture_2d<f32>;\nvar<private> layer_bounce:vec3<f32>;\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p;}\n",
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
-        + &shader_function(&common, "sky_at_layer", &[])
+        + &shader_function(&common, "sky_at_layer", &["FIBER_ROWS"])
         + "fn rule(v:vec4<f32>)->f32 {let sky=sky_at_layer(v.xy,v.z); if (v.w==2.0){return layer_bounce.r;} return select(sky.x,sky.y,v.w>0.0);}";
     // Two foreground samples, one bright background sample and an empty pixel.
     let pixels = [
@@ -949,7 +976,8 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
         // (the traced bits are read through the ray tracer's path)
         + &shader_function(&common, "traced_mode", &["TRACE_PATH"])
         + &shader_function(&object, "receiver_coverage", &[])
-        + &shader_function(&object, "depth_contact_none", &[]);
+        + &shader_function(&object, "depth_contact_none", &[])
+        + &frame_accessors(&common, &["frame_misc", "frame_light_mode_w"]);
     for limit in [
         0.5,
         crate::renderer::SCREEN_BLEND_ALPHA as f32,

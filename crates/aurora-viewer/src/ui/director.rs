@@ -485,7 +485,7 @@ fn clear_prompt(ctx: &egui::Context, p: &Palette, d: &mut Director) {
         ui.set_width(380.0);
         ui.label(RichText::new(aurora_i18n::tr!("director-clear-confirm")).size(17.0).color(p.ink));
         ui.add_space(8.0);
-        ui.label(aurora_i18n::tr!("director-clear-confirm-text", count = d.track.len()));
+        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("director-clear-confirm-text", count = d.track.len()));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = text_button_size(ui);
