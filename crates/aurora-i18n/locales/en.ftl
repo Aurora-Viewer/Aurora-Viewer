@@ -3651,6 +3651,8 @@ ui-options-script-errors-to-channel-hint = Each script error is also said on the
 ui-options-script-errors-channel-hint = Any channel, negative ones included. 0 is the public chat: everyone near you hears them.
 ui-options-group-emotes = Group emotes with the sender's messages
 ui-options-group-emotes-hint = An emote ("/me waves") goes under the same header as the messages its sender said just before or after, instead of opening its own. Aurora style.
+ui-options-chat-people-look = Look of people's messages
+ui-options-chat-people-look-hint = People's messages follow the Conversations style of Preferences › Aurora › Windows; the two compact rows of this page leave them as they are. Compact shows one row per message, without pictures, in the nearby chat and every conversation.
 ui-options-compact-automated-chat = Compact messages that do not come from a person
 ui-options-compact-automated-chat-hint = What objects and scripts say, and the viewer's notices, take one small row with an icon of their kind; only people's messages keep their full size. They no longer count as unread nor alert you (keyword sound, flash, system notification): only people's messages do.
 ui-options-compact-im-system-lines = Compact the conversations' system lines too
@@ -8795,7 +8797,7 @@ photo-quality-warning-title = Push the graphics to the maximum?
 photo-quality-warning-text = Photo quality raises every graphics setting to its maximum while the photo window is open: draw distance, level of detail (LOD), shadows, reflections, full-resolution textures, MSAA 8x and a picture drawn at twice the size. On a modest computer or graphics card, the viewer can slow down a lot, freeze or crash. Your settings come back when you turn it off or close the photo window.
 photo-quality-warning-ok = Turn on anyway
 photo-quality-loading = Loading the details… ({ $count } textures)
-photo-quality-reduced = Quality reduced: video memory almost full
+photo-quality-capped = Photo quality capped to keep video memory headroom
 photo-quality-off-after-crash = Turn photo quality off after a crash
 photo-quality-off-after-crash-help = When Aurora crashes or is stopped while Photo quality is on, the next start turns it off and says so on the login screen.
 photo-freeze-hint = Taken now and kept on screen until saved
@@ -16845,6 +16847,8 @@ debug-settings-type-color = Color
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = Trees
 ui-options-trees-hint = Detail of Linden trees at a distance (0.5 by default). At 0, trees and grass are not drawn.
+ui-options-smooth-lod = Smooth detail changes
+ui-options-smooth-lod-hint = When an object changes its level of detail, the two levels blend over a quarter of a second instead of swapping at once, and an object at the limit no longer switches back and forth.
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = What a prim made with the Create tool starts as.

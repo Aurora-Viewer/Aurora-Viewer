@@ -225,6 +225,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "particles",
     "attached-particles",
     "occlusion",
+    "smooth-lod",
     "tex-auto",
     "tex-mb",
     "aniso",

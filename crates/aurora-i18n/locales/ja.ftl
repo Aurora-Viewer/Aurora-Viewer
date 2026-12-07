@@ -3584,6 +3584,8 @@ ui-options-script-errors-to-channel = エラーを次のチャットチャンネ
 ui-options-script-errors-to-channel-hint = 各スクリプトエラーは、それをリッスンするスクリプトに対して、下記のチャンネルで「オブジェクト：エラー」として通知されます。頻度は最大で毎秒数件までです。
 ui-options-group-emotes = エモートを発言者のメッセージとまとめる
 ui-options-group-emotes-hint = エモート（「/me 手を振る」）を独自の見出しで始めず、発言者が直前または直後に言ったメッセージと同じ見出しの下に表示します。Aurora スタイルで有効です。
+ui-options-chat-people-look = 人のメッセージの見た目
+ui-options-chat-people-look-hint = 人のメッセージは、初期設定 › Aurora › ウィンドウの「会話」のスタイルに従います。このページの2つの「コンパクトに表示」の項目では変わりません。「コンパクト」では、近くのチャットとすべての会話で、写真なしで1メッセージを1行に表示します。
 ui-options-compact-automated-chat = 人以外からのメッセージをコンパクトに表示
 ui-options-compact-automated-chat-hint = オブジェクトやスクリプトの発言、ビューアーの通知を種類ごとのアイコン付きの小さな行で表示します。人のメッセージだけが通常のサイズになります。これらは未読に数えられず、通知（キーワード音、点滅、システム通知）も発生しません。通知されるのは人のメッセージだけです。
 ui-options-compact-im-system-lines = 会話のシステム行もコンパクトに表示
@@ -8690,7 +8692,7 @@ photo-quality-warning-title = グラフィックを最大にしますか？
 photo-quality-warning-text = 写真の品質は、写真ウィンドウが開いている間、すべてのグラフィック設定を最大にします：描画距離、詳細レベル（LOD）、影、反射、フル解像度のテクスチャ、MSAA 8x、2倍のサイズでの描画。性能の低いコンピューターやグラフィックカードでは、ビューアーが大きく遅くなったり、固まったり、クラッシュしたりすることがあります。オフにするか写真ウィンドウを閉じると、設定は元に戻ります。
 photo-quality-warning-ok = それでもオンにする
 photo-quality-loading = 詳細を読み込んでいます…（テクスチャ{ $count }枚）
-photo-quality-reduced = 品質を下げています：ビデオメモリがほぼいっぱいです
+photo-quality-capped = ビデオメモリに余裕を残すため、写真の品質を制限しています
 photo-quality-off-after-crash = クラッシュ後に写真の品質をオフにする
 photo-quality-off-after-crash-help = 写真の品質がオンの間にAuroraがクラッシュまたは停止した場合、次回の起動時にオフにし、ログイン画面でお知らせします。
 photo-freeze-hint = 今撮影し、保存するまで画面に保持します
@@ -16645,6 +16647,8 @@ debug-settings-type-color = 色
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = 樹木
 ui-options-trees-hint = 遠くにあるリンデンの樹木の詳細度です（デフォルトは0.5）。0にすると樹木と草は表示されません。
+ui-options-smooth-lod = 詳細レベルの滑らかな切り替え
+ui-options-smooth-lod-hint = オブジェクトの詳細レベルが変わるとき、一瞬で切り替えずに０．２５秒かけて２つのレベルを溶け込ませます。境界付近のオブジェクトが何度も切り替わることもなくなります。
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = 作成ツールで作ったプリムの初期状態です。

@@ -83,6 +83,7 @@ pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
+pub mod lod_fade;
 mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
@@ -204,6 +205,22 @@ pub enum GeomKey {
         part: u8,
         weights: u64,
     },
+}
+
+impl GeomKey {
+    /// Its level of detail (0 the coarsest), None for what has none (grass,
+    /// avatar body parts).
+    pub fn level(self) -> Option<u8> {
+        match self {
+            GeomKey::Prim { lod, .. }
+            | GeomKey::Flexible { lod, .. }
+            | GeomKey::Sculpt { lod, .. }
+            | GeomKey::SculptPlaceholder { lod, .. }
+            | GeomKey::Mesh { lod, .. }
+            | GeomKey::Tree { lod, .. } => Some(lod),
+            GeomKey::Grass { .. } | GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => None,
+        }
+    }
 }
 
 /// How a system body part is drawn, whatever the alpha class of its baked
@@ -558,6 +575,12 @@ pub struct ObjGpu {
 }
 
 impl ObjGpu {
+    /// The level of detail of the geometry it asked for last, else of the
+    /// one bound: what the margin of lod_fade.rs keeps.
+    pub fn level(&self) -> Option<u8> {
+        self.wanted_geom.or(self.geom).and_then(GeomKey::level)
+    }
+
     /// Its wanted geometry is bound, or the sphere placeholder stands in
     /// for a sculpt whose map is missing (nothing more is coming).
     pub fn geometry_built(&self) -> bool {
@@ -1221,6 +1244,8 @@ pub struct Scene {
     loading: loading::Loading,
     /// The rez effect of objects and avatars appearing (rez.rs).
     pub rez: rez::Rez,
+    /// The objects whose level of detail is fading (lod_fade.rs).
+    pub lod_fade: lod_fade::LodFades,
     /// The bakes drawn: the last good one while a new one loads.
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
@@ -1501,9 +1526,14 @@ pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
 }
 
 /// The detail level of object `o`: a plant's (`plants::plant_lod`), else
-/// a volume's (`lod_for`).
-pub(super) fn object_lod(o: &Object, radius: f32, distance: f32, lod_factor: f32, tree_factor: f32, fov_y: f32) -> u8 {
-    plants::plant_lod(o, distance, tree_factor, lod_factor).unwrap_or_else(|| lod_for(radius, distance, lod_factor, fov_y))
+/// a volume's (`lod_for`), which keeps the finer level `shown` within the
+/// margin of lod_fade.rs (`keep_finer`; None: no margin).
+pub(super) fn object_lod(o: &Object, radius: f32, distance: f32, lod_factor: f32, tree_factor: f32, fov_y: f32, shown: Option<u8>) -> u8 {
+    plants::plant_lod(o, distance, tree_factor, lod_factor).unwrap_or_else(|| {
+        lod_fade::keep_finer(lod_for(radius, distance, lod_factor, fov_y), shown, || {
+            lod_for(radius, distance / (1.0 + lod_fade::MARGIN), lod_factor, fov_y)
+        })
+    })
 }
 
 /// Prim material code of light sources (material_codes.h LL_MCODE_LIGHT).
@@ -2075,6 +2105,7 @@ impl Scene {
             picture_check: (0, 0, None),
             loading: Default::default(),
             rez: Default::default(),
+            lod_fade: Default::default(),
             shown_bakes: Default::default(),
             hide_loading: true,
             loading_bars: true,
@@ -2652,6 +2683,9 @@ impl Scene {
     fn release_obj(&mut self, renderer: &mut Renderer, idx: usize, g: &mut ObjGpu) {
         self.flexibles.remove(&idx);
         self.rez.forget(idx);
+        if let Some(fade) = self.lod_fade.take(idx) {
+            self.end_lod_fade(renderer, idx, fade, false);
+        }
         self.drop_faces(renderer, idx, g);
         for t in g.tex_ids.drain(..) {
             self.textures.release(&t);
@@ -2665,6 +2699,79 @@ impl Scene {
         g.morph_pending = false;
         g.wanted_geom = None;
         g.material_ids.clear();
+    }
+
+    /// Object `idx` is about to take geometry `new` in place of `old`: when
+    /// that is a change of level that fades (lod_fade.rs), its faces become
+    /// the old level, kept drawn with `old` and their textures until the fade
+    /// is over, and the faces built next fade in (`finish_faces`). Whether
+    /// it does: `old` stays referenced, by the fade.
+    fn start_lod_fade(&mut self, renderer: &mut Renderer, idx: usize, (old, new): (GeomKey, GeomKey), hud: bool, now: Instant) -> bool {
+        let Some(g) = self.gpu.get_mut(idx) else {
+            return false;
+        };
+        // (rigged and avatars: their records follow a skeleton's palette; the
+        // CPU lists draw only the current faces)
+        if !self.lod_fade.enabled
+            || hud
+            || g.rigged
+            || g.is_avatar
+            || g.faces.is_empty()
+            || !lod_fade::level_change(old, new)
+            || !renderer.gpu_culling()
+        {
+            return false;
+        }
+        let start_ms = renderer.anim_clock().ms(now);
+        let old_faces = std::mem::take(&mut g.faces);
+        let old_tex = std::mem::take(&mut g.tex_ids);
+        let out = aurora_render::lod_fade_value(DrawRecord::LOD_FADE_OUT, start_ms);
+        for f in &old_faces {
+            // (the faces built next note themselves as the slot's users)
+            self.slot_users.remove(&(f.base_slot, idx as u32));
+            renderer.records.set_lod_fade(f.record, out);
+            renderer.records.set_face(f.record, lod_fade::routed(cull_face(f, idx, false)));
+        }
+        let fade = lod_fade::Fade {
+            old_geom: old,
+            old_faces,
+            old_tex,
+            start_ms,
+            end: now + lod_fade::duration(),
+        };
+        // a change while one fades: the level before goes at once, the one
+        // that was fading in fades out from here
+        if let Some(before) = self.lod_fade.start(idx, fade) {
+            self.end_lod_fade(renderer, idx, before, false);
+        }
+        true
+    }
+
+    /// The fade of object `idx` is over, or cut short: its old level goes
+    /// (records, geometry, textures) and, when `restore`, its faces are drawn
+    /// in their own passes again.
+    fn end_lod_fade(&mut self, renderer: &mut Renderer, idx: usize, fade: lod_fade::Fade, restore: bool) {
+        for f in &fade.old_faces {
+            renderer.records.free(f.record);
+        }
+        self.geom_unref(fade.old_geom);
+        for t in &fade.old_tex {
+            self.textures.release(t);
+        }
+        if restore && let Some(g) = self.gpu.get(idx) {
+            for (fi, f) in g.faces.iter().enumerate() {
+                renderer.records.set_lod_fade(f.record, 0);
+                renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
+            }
+        }
+    }
+
+    /// Ends the fades of level of detail that are over (lod_fade.rs); every
+    /// one when the setting was turned off.
+    pub fn update_lod_fades(&mut self, renderer: &mut Renderer, now: Instant) {
+        for (idx, fade) in self.lod_fade.take_over(now, !self.lod_fade.enabled) {
+            self.end_lod_fade(renderer, idx, fade, true);
+        }
     }
 
     /// Free GPU state for removed objects.
@@ -3879,6 +3986,7 @@ impl Scene {
                     continue;
                 };
                 let neither_rigged_nor_hud = !g.rigged && !g.hud;
+                let fading = self.lod_fade.is_fading(idx);
                 let mut any = false;
                 for (fi, f) in g.faces.iter_mut().enumerate() {
                     if f.base_slot != slot {
@@ -3898,7 +4006,8 @@ impl Scene {
                     f.glow_pool = pool;
                     let mode = f.record_flags();
                     let mode_changed = before != mode;
-                    let (record, face) = (f.record, cull_face(f, idx, fi == 0));
+                    let face = cull_face(f, idx, fi == 0);
+                    let (record, face) = (f.record, if fading { lod_fade::routed(face) } else { face });
                     // (a rank follows the pass: a rigged face's, and a
                     // blended face's of an object neither rigged nor a HUD)
                     let rank = face_layer_rank(f, neither_rigged_nor_hud);
@@ -3943,6 +4052,9 @@ impl Scene {
             rez::rez_faces(renderer, &mut g.faces, v, glow);
             self.rez.note_ready(idx);
         }
+        // a change of its level fading: these faces are the new level, drawn
+        // through the masked passes until it is over (lod_fade.rs)
+        let fade_in = self.lod_fade.fade_in(idx);
         for (fi, f) in g.faces.iter_mut().enumerate() {
             // (faces of an object mostly share their texture: one entry)
             if last_slot != Some(f.base_slot) {
@@ -3968,7 +4080,13 @@ impl Scene {
                 }
                 renderer.records.set(f.record, r);
             }
-            renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
+            let face = cull_face(f, idx, fi == 0);
+            if let Some(value) = fade_in {
+                renderer.records.set_lod_fade(f.record, value);
+                renderer.records.set_face(f.record, lod_fade::routed(face));
+            } else {
+                renderer.records.set_face(f.record, face);
+            }
         }
         g.special = is_special(&g.faces);
     }
@@ -4033,6 +4151,10 @@ impl Scene {
                     renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix));
                 }
             }
+            // the old level of a fade moves with it (never a HUD's)
+            for f in self.lod_fade.old_faces(idx) {
+                renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix));
+            }
         }
         self.anchors.placed(world, idx, m.anchor);
         if let Some((radius, distance)) = m.lod {
@@ -4059,7 +4181,7 @@ impl Scene {
                 .objects
                 .get(idx)
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
-            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y));
+            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
             self.sets.lod.watch(idx, slack);
         }
     }
@@ -4279,7 +4401,8 @@ impl Scene {
             &self.mesh_lod_overrides,
             o,
             hud,
-            object_lod(o, lod_radius, lod_dist, self.lod_factor, self.tree_lod_factor, self.fov_y),
+            self.sync_ctx(world, &renderer.records, view.eye, now)
+                .level_for(idx, o, lod_radius, lod_dist),
         );
         // (whatever comes of this sync; what the GPU places leaves below)
         self.watch_lod(world, idx, false, lod_radius, lod_dist);
@@ -4384,9 +4507,14 @@ impl Scene {
         // wait left set kept the object synced every frame)
         self.gpu[idx].sculpt_wait = sculpt_wait.filter(|_| self.gpu[idx].geom != wanted);
         if let Some(k) = bind_new {
-            if let Some(old) = self.gpu[idx].geom.replace(k) {
+            // (another level of the same shape may fade: lod_fade.rs keeps
+            // the old geometry referenced until the fade is over)
+            if let Some(old) = self.gpu[idx].geom
+                && !self.start_lod_fade(renderer, idx, (old, k), hud, now)
+            {
                 self.geom_unref(old);
             }
+            self.gpu[idx].geom = Some(k);
             self.geom_ref(k);
             self.gpu[idx].lod = lod;
             if self.gpu[idx].sculpt_wait.is_some() && matches!(k, GeomKey::Sculpt { .. }) {
@@ -4460,6 +4588,12 @@ impl Scene {
                 });
             }
             self.rebuild_faces(renderer, world, idx, &geom, model, anchor);
+            if !hud {
+                let model = model.to_cols_array_2d();
+                for f in self.lod_fade.old_faces(idx) {
+                    renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
+                }
+            }
         } else {
             // transform-only update; an unchanged record is not uploaded again
             let model = model.to_cols_array_2d();
@@ -4469,6 +4603,10 @@ impl Scene {
                 } else {
                     renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
                 }
+            }
+            // the old level of a fade moves with it (never a HUD's)
+            for f in self.lod_fade.old_faces(idx) {
+                renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
             }
         }
         self.anchors.placed(world, idx, anchor);

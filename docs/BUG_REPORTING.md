@@ -62,9 +62,10 @@ tester's name, hence Ask.
 Each crash session folder also holds `public-report.md`: what an automatic
 crash report would publish (version, commit, crash kind, system, CPU, PC
 memory, GPU, the stack as `module+0xoffset` with the modules' PDB
-identities, the panic location inside the sources, recognised warning
-categories). It never contains raw addresses, panic messages, paths or log
-lines; the `<!-- aurora-crash v1 -->` marker at its top is for the
+identities, the panic location inside the sources, the operating system's
+error number when the panic's message names one, recognised warning
+categories). It never contains raw addresses, the text of panic messages,
+paths or log lines; the `<!-- aurora-crash v1 -->` marker at its top is for the
 repository's crash triage.
 
 What each part tells the one who fixes it:
@@ -82,6 +83,14 @@ What each part tells the one who fixes it:
   vanished with no word: killed, or a fast fail other than out of memory).
   A stack overflow is a `Native exception 0xC00000FD` with its stack,
   written by a vectored handler on the stack Windows keeps for it.
+- **OS error**, under "Rust panic" with the location, when the panic's
+  message printed an I/O error of the operating system (`Os { code: … }` or
+  `(os error …)`): its number, and what the standard library calls it on
+  that system, e.g. `10022 (InvalidInput)` on Windows (WSAEINVAL). Only the
+  number is read from the message, whose text stays on the PC. It is what
+  tells apart the causes of a panic such as tokio's "unexpected error when
+  polling the I/O driver", whose location and stack are the same for all
+  of them.
 - **Thread**, when a long-lived background thread the session cannot do
   without panicked (network runtime, texture pages, frees, disk caches,
   chat history): the viewer ends the session at its next frame instead of
