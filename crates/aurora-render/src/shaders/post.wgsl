@@ -82,7 +82,9 @@ struct PostParams {
     // 2: the live view, over a checkerboard, 3: the live view, over the
     // key color
     cutout: f32,
-    _pad: f32,
+    // one step of a color channel of the target (1 / 255 for 8 bits), 0
+    // where it has none to hide (`dithered`)
+    dither: f32,
     // the part of the photo this frame draws, in fractions of the photo
     // (left, top, width, height; 0, 0, 1, 1 outside a tiled photo): the
     // glow's 512 x 512 texels are the whole photo's, as in one pass
@@ -312,6 +314,49 @@ fn cas(uv: vec2<f32>) -> vec3<f32> {
     return clamp((b * w + d * w + f * w + h * w + e) * rcp_w, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Interleaved gradient noise (Jimenez 2014), 0 to 1, the same at a pixel on
+// every frame.
+fn post_noise(at: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// `c` (display-encoded) with a noise of one step of the target each way
+// added before the target rounds it: a slow gradient, which spans a handful
+// of the 8-bit steps over hundreds of pixels (the floor in the shade under
+// a parked vehicle, a sky at dusk), then shows as an even grain one step
+// deep in place of bands, whose edges crawled as the indirect light under
+// them wavered by a fraction of a step (2026-12-03, grid report: "noise"
+// in the shade that grew as the camera moved). The noise's spread is a
+// triangle (`triangular`; Lottes 2016 "Fix your banding"), so the
+// rounding's error neither shifts the mean nor changes with the level: half
+// a step at every level, where an even spread leaves none on a level the
+// target holds and half a step between two, bands of grain along a
+// gradient. Each channel reads the pattern in a frame of its own (`at`, its
+// axes swapped, its diagonals), three patterns that owe each other nothing:
+// one moved over itself is the same noise with a constant added, which two
+// channels would then share. It is still, so a still image stays still. It
+// fades within a step of black and of white, which stay exact. The Legacy
+// Viewer writes its 8 bits without it and shows the bands.
+fn dithered(c: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
+    if (post.dither <= 0.0) {
+        return c;
+    }
+    let noise = vec3<f32>(
+        triangular(post_noise(at)),
+        triangular(post_noise(at.yx)),
+        triangular(post_noise(vec2<f32>(at.x + at.y, at.x - at.y))),
+    );
+    let room = clamp(min(c, vec3<f32>(1.0) - c) / post.dither, vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp(c + noise * post.dither * room, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// An even noise `u` (0 to 1) as one from -1 to 1 whose spread is a
+// triangle, the sum of two independent even noises' without a second one.
+fn triangular(u: f32) -> f32 {
+    let r = 2.0 * u - 1.0;
+    return sign(r) * (1.0 - sqrt(max(1.0 - abs(r), 0.0)));
+}
+
 // glowExtractF.glsl (RenderGlowMinLuminance 9999: only the glow amount
 // accumulated in the scene alpha counts) on the gamma-corrected image,
 // blended with BT_ADD_WITH_ALPHA: rgb x alpha. LL takes one tap per glow
@@ -404,9 +449,17 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
     } else if (post.cutout > 0.5) {
         alpha = cutout_cover(in.uv);
     }
+    // (the debug view is read by its numbers: no noise on it)
+    let steps = select(post.dither, 0.0, post.debug_glow > 0.5);
     if (post.output_srgb < 0.5) {
         // target is not an sRGB format: encode manually
         m = linear_to_srgb(m);
+        if (steps > 0.0) {
+            m = dithered(m, in.clip.xy);
+        }
+    } else if (steps > 0.0) {
+        // (the target encodes: its steps are the encoded color's)
+        m = srgb_to_linear_post(dithered(linear_to_srgb(m), in.clip.xy));
     }
     return vec4<f32>(m, alpha);
 }

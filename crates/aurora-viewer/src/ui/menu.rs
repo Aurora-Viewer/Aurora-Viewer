@@ -1232,18 +1232,28 @@ pub fn toggle(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool) 
     toggle_keys(ui, p, icon, label, on, "")
 }
 
+/// `toggle` with a tooltip.
+pub fn toggle_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, tip: &str) -> bool {
+    toggle_row(ui, p, icon, label, on, "").on_hover_text(tip).clicked()
+}
+
 /// `toggle` with the keys of its shortcut (an empty `keys` shows none).
 pub fn toggle_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> bool {
+    toggle_row(ui, p, icon, label, on, keys).clicked()
+}
+
+/// The row of `toggle_keys` and `toggle_tip`: flips `on` when clicked.
+fn toggle_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> egui::Response {
     let end = if keys.is_empty() {
         End::Check(*on)
     } else {
         End::CheckKeys(*on, keys)
     };
-    let clicked = row(ui, p, icon, label, true, end, false).clicked();
-    if clicked {
+    let resp = row(ui, p, icon, label, true, end, false);
+    if resp.clicked() {
         *on = !*on;
     }
-    clicked
+    resp
 }
 
 /// Entry that leaves the menu open (a step before the menu's own action,

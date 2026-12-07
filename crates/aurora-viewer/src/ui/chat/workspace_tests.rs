@@ -3151,18 +3151,25 @@ fn the_latest_button_brings_the_end_back() {
                 h.st.views[&Some(JANE)].below() > 300.0,
                 "{style:?}, detached={detached}: at the top"
             );
-            // Our lines, notices and blocked messages do not count.
-            h.world
-                .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "our line"));
+            // Notices and blocked messages do not count. Someone else's
+            // lines leave the reader scrolled up (#5590).
             h.world
                 .conversation_line(JANE, line("System", uuid::Uuid::nil(), ChatKind::System, "notice"));
             let mut blocked = line("Jane", JANE, ChatKind::Im, "blocked");
             blocked.blocked = true;
             h.world.conversation_line(JANE, blocked);
             assert_no_latest_button(&mut h);
+            assert!(
+                h.st.views[&Some(JANE)].below() > 300.0,
+                "{style:?}, detached={detached}: still at the top"
+            );
             h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "new 1"));
             h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "new 2"));
             let texts = h.settle();
+            assert!(
+                h.st.views[&Some(JANE)].below() > 300.0,
+                "{style:?}, detached={detached}: someone else's lines stay up"
+            );
             let away = count(&texts, "new 2");
             h.click(painted(&texts, &two).rect.center());
             let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
@@ -3174,6 +3181,52 @@ fn the_latest_button_brings_the_end_back() {
             h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
             assert_no_latest_button(&mut h);
         }
+    }
+    crate::ui::chat::view::measure_rows_per_frame(None);
+}
+
+/// Scrolling up and sending our own line jumps back to the end. Someone
+/// else's line leaves the reader where they are and shows the new-message
+/// button (#5590).
+#[test]
+fn sending_our_own_line_returns_to_the_end() {
+    crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
+    let one = aurora_i18n::tr!("ui-chat-latest-new", count = 1usize);
+    let has = |texts: &[crate::ui::widgets::elide_tests::Text], s: &str| texts.iter().any(|t| t.source == s);
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        for k in 0..60 {
+            h.world
+                .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+        }
+        h.st.selected = Some(JANE);
+        h.settle();
+        h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
+        h.settle();
+        assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: scrolled up");
+
+        h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "from Jane"));
+        let texts = h.settle();
+        assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: someone else's line stays up");
+        assert!(texts.iter().any(|t| t.source == one), "{style:?}: the new button");
+
+        let mut logged = line("You", h.world.agent_id, ChatKind::OWN, "from the log");
+        logged.origin = Origin::Log;
+        h.world.conversation_line(JANE, logged);
+        h.settle();
+        assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: a logged line stays up");
+
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "our line"));
+        let texts = h.settle();
+        assert!(
+            h.st.views[&Some(JANE)].below() < 1.0,
+            "{style:?}: our line follows the end, below {}",
+            h.st.views[&Some(JANE)].below()
+        );
+        assert!(has(&texts, "our line"), "{style:?}: our line is in sight");
+        // The count fades out. Once it is gone, nothing of the button remains.
+        assert_no_latest_button(&mut h);
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
 }
