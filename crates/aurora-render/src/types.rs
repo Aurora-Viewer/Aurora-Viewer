@@ -1463,6 +1463,12 @@ pub struct RtTuning {
     /// à-trous passes over their share (1 to 4).
     pub lamp_reuse: u32,
     pub lamp_denoise: u32,
+    /// The further rays the traced sun may send a frame at sharp shadows'
+    /// edges, for each 1024 pixels of the view (rt_lights.wgsl
+    /// `sun_more_count`): what the thin shadows' steadiness may cost,
+    /// whatever the view shows. 0 for none; the ray tracing quality sets it
+    /// (rt_shadows.rs `LampQuality`).
+    pub sun_more: u32,
     /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
@@ -1495,6 +1501,7 @@ impl Default for RtTuning {
             lamps: 64,
             lamp_reuse: 4,
             lamp_denoise: 4,
+            sun_more: 64,
             projectors: true,
             probes: true,
             gi_step: 2,
