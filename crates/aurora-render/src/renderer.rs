@@ -72,6 +72,9 @@ const MAX_LIGHTS: usize = 64;
 /// Index in `FrameU::features` of the face-select pattern's texture slot
 /// (common.wgsl FEATURE_FACE_SELECT_SLOT).
 const FEATURE_FACE_SELECT_SLOT: usize = 2;
+/// Bit of `FrameU::features[0]`: a temporal anti-aliasing blends the frames
+/// (common.wgsl FEATURE_TEMPORAL_AA).
+pub(crate) const FEATURE_TEMPORAL_AA: u32 = 2;
 /// Tries at setting up the XR session for one VR request, and the wait
 /// between them (`render_xr`).
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -11815,8 +11818,10 @@ impl Backend {
         u.sky_stars = s.stars.uniform();
         u.sky_star_pass = [0.0; 4];
         u.studio_aurora = s.studio_aurora;
-        // (common.wgsl FEATURE_NO_EMISSIVE)
-        u.features[0] = if self.settings.hdr { 0 } else { 1 };
+        // (common.wgsl FEATURE_NO_EMISSIVE, FEATURE_TEMPORAL_AA: DLSS and
+        // the other upscalers are under `Fsr`)
+        let temporal_aa = matches!(self.settings.aa, AntiAliasing::Taa | AntiAliasing::Fsr(_));
+        u.features[0] = u32::from(!self.settings.hdr) | if temporal_aa { FEATURE_TEMPORAL_AA } else { 0 };
         // Aurora Weather: the shelter map's slot + 1, 0 when it is not drawn
         // (env.wgsl `rain_shelter_on`)
         u.features[1] = self.rain_shelter_map(f).map_or(0, |(k, _)| k as u32 + 1);

@@ -780,6 +780,9 @@ pub fn demo() -> bool {
     }
     match std::env::var("AURORA_DEMO_CRASH").as_deref() {
         Ok("panic") => panic!("Offline crash recovery demonstration"),
+        // A panic whose message prints an I/O error, as tokio's does when
+        // the system fails its network poll: the report gives the number.
+        Ok("panic-os") => panic!("Offline crash recovery demonstration: {:?}", std::io::Error::from_raw_os_error(2)),
         Ok("native") => native::demo_exception(),
         // An allocation no machine can give: the allocator's failure path,
         // then the standard library's abort (fast fail).

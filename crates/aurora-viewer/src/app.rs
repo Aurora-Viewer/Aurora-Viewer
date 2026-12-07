@@ -13455,6 +13455,13 @@ impl App {
             self.scene.rez.log = self.demo;
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.update_rez(&mut gfx.renderer, &self.world, &cull, covered, effects_now());
+            // smooth changes of level of detail (Preferences › Graphics;
+            // AURORA_LOD_FADE=0|1 overrides it): the fades that are over
+            // give their old level back, on the shaders' clock
+            static LOD_FADE_ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+            let lod_fade_env = *LOD_FADE_ENV.get_or_init(|| std::env::var("AURORA_LOD_FADE").ok().map(|v| v.trim() != "0"));
+            self.scene.lod_fade.enabled = lod_fade_env.unwrap_or(self.settings.smooth_lod);
+            self.scene.update_lod_fades(&mut gfx.renderer, effects_now());
             // the demo avatars have no real bakes: no clouds offline unless
             // AURORA_DEMO_CLOUD is set
             static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -17016,6 +17023,19 @@ impl App {
         }
         self.demo_altgr_shortcuts();
         self.demo_look_at_last_chatter();
+        // AURORA_DEMO_LOD_FADE: forward then back between its two rows of
+        // shapes, from frame 300 (demo_lod_fade.rs), by the clock
+        if self.demo && self.frame_count >= 300 && crate::demo::lod_fade::enabled() {
+            static WALK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let forward = crate::demo::lod_fade::forward(WALK.get_or_init(Instant::now).elapsed().as_secs_f32());
+            let (held, let_go) = if forward {
+                (KeyCode::ArrowUp, KeyCode::ArrowDown)
+            } else {
+                (KeyCode::ArrowDown, KeyCode::ArrowUp)
+            };
+            self.down.remove(&Input::key(let_go));
+            self.down.insert(Input::key(held));
+        }
         // AURORA_DEMO_KEY="down" (up, left, right): hold that arrow from frame
         // 235, log the agent and drawn body headings every 30 frames;
         // "up:pulse": 2 s held, 2 s released, over and over (by the clock,

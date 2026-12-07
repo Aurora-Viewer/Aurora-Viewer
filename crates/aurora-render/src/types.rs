@@ -335,6 +335,20 @@ pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
 pub const PALETTE_STRIDE: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
 
+/// How long an object's change of level of detail fades (ms): its old faces
+/// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
+/// `LOD_FADE_MS`; the viewer's `scene/lod_fade.rs`).
+pub const LOD_FADE_MS: u32 = 250;
+
+/// The value of `DrawRecord::identity[3]` for a record taking part in a
+/// change of level that started at `start_ms` on the renderer's
+/// `AnimClock`: the new faces' ([`DrawRecord::LOD_FADE_IN`]) or the old
+/// ones' ([`DrawRecord::LOD_FADE_OUT`]). The start loses its two low bits
+/// (4 ms at most) to the mode; 0 is none.
+pub fn lod_fade_value(mode: u32, start_ms: u32) -> u32 {
+    if mode & 3 == 0 { 0 } else { (start_ms & !3) | (mode & 3) }
+}
+
 /// Per-face GPU record (must match `DrawRecord` in common.wgsl).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -379,7 +393,8 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: marks ([`DrawRecord::FOLIAGE`]). w: spare.
+    /// z: marks ([`DrawRecord::FOLIAGE`]). w: its part in a change of its
+    /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
 }
 
@@ -460,6 +475,19 @@ impl DrawRecord {
 
     pub fn set_foliage(&mut self, on: bool) {
         self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    /// [`lod_fade_value`] mode of the faces of an object's new level: shown
+    /// where the dither is below the fade's progress.
+    pub const LOD_FADE_IN: u32 = 1;
+    /// [`lod_fade_value`] mode of the faces of its old level: shown where
+    /// the new ones are not, until they go.
+    pub const LOD_FADE_OUT: u32 = 2;
+
+    /// Its part in a change of its object's level of detail
+    /// ([`lod_fade_value`], 0: none).
+    pub fn lod_fade(&self) -> u32 {
+        self.identity[3]
     }
 
     /// Keep picking metadata out of flags[0]'s packed HUD zoom and out of
@@ -1463,6 +1491,12 @@ pub struct RtTuning {
     /// à-trous passes over their share (1 to 4).
     pub lamp_reuse: u32,
     pub lamp_denoise: u32,
+    /// The further rays the traced sun may send a frame at sharp shadows'
+    /// edges, for each 1024 pixels of the view (rt_lights.wgsl
+    /// `sun_more_count`): what the thin shadows' steadiness may cost,
+    /// whatever the view shows. 0 for none; the ray tracing quality sets it
+    /// (rt_shadows.rs `LampQuality`).
+    pub sun_more: u32,
     /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
@@ -1495,6 +1529,7 @@ impl Default for RtTuning {
             lamps: 64,
             lamp_reuse: 4,
             lamp_denoise: 4,
+            sun_more: 64,
             projectors: true,
             probes: true,
             gi_step: 2,
@@ -3778,6 +3813,48 @@ mod tests {
         let body = &object[start..start + object[start..].find("\n}").expect("end")];
         assert!(body.contains("(rec.flags.w & FLAG_PICK_IGNORES_ALPHA) == 0u"));
         assert!(!body.contains("FLAG_EMISSIVE_MASK"));
+    }
+
+    /// A change of level of detail keeps its mode in the two low bits and
+    /// its start, to 4 ms, above them; none is 0.
+    #[test]
+    fn a_lod_fade_value_holds_its_mode_and_start() {
+        assert_eq!(lod_fade_value(0, 1234), 0);
+        let fade_in = lod_fade_value(DrawRecord::LOD_FADE_IN, 1237);
+        assert_eq!((fade_in & 3, fade_in & !3), (DrawRecord::LOD_FADE_IN, 1236));
+        let fade_out = lod_fade_value(DrawRecord::LOD_FADE_OUT, u32::MAX);
+        assert_eq!((fade_out & 3, fade_out & !3), (DrawRecord::LOD_FADE_OUT, !3));
+        // (a start that wraps to 0 still marks the record)
+        assert_ne!(lod_fade_value(DrawRecord::LOD_FADE_IN, 0), 0);
+        let mut rec = DrawRecord::default();
+        assert_eq!(rec.lod_fade(), 0);
+        rec.identity[3] = fade_in;
+        assert_eq!(rec.lod_fade(), fade_in);
+    }
+
+    /// The shader fades for the same time, with the modes of the records,
+    /// in every masked pass the GPU lists draw a fading face with, and
+    /// reads the temporal anti-aliasing bit the renderer writes.
+    #[test]
+    fn the_shader_fades_like_the_records() {
+        let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+        let temporal = crate::renderer::FEATURE_TEMPORAL_AA;
+        assert!(common.contains(&format!("const FEATURE_TEMPORAL_AA: u32 = {temporal}u;")));
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        assert!(object.contains(&format!("const LOD_FADE_MS: f32 = {LOD_FADE_MS}.0;")));
+        assert!(object.contains(&format!("return select((d < t), (d >= t), mode == {}u);", DrawRecord::LOD_FADE_IN)));
+        assert_eq!(DrawRecord::LOD_FADE_OUT, 2);
+        let body = |name: &str| {
+            let start = object.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            object[start..start + object[start..].find("\n}").expect("end")].to_string()
+        };
+        for name in ["fs_depth_mask", "fs_depth_mask_normal", "fs_mask", "fs_mask_g", "fs_reflect"] {
+            assert!(body(name).contains("lod_fade_clip(rec, in.clip.xy);"), "{name}");
+        }
+        assert!(body("fs_shadow").contains("lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)"));
+        // an opaque face drawn masked for its fade ignores its texture alpha
+        assert!(body("mask_color").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
+        assert!(body("prepass_mask_alpha").contains("if (lod_fade_opaque(rec)) { return 1.0; }"));
     }
 
     /// The flags the shaders test in `frame.light_mode.z` (read through

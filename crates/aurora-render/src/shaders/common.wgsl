@@ -283,6 +283,11 @@ const SAND_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.49, 0.32);
 // emissive; blended and HUD faces keep it (pbralphaF, pbropaqueF IS_HUD)
 const FEATURE_NO_EMISSIVE: u32 = 1u;
 
+// frame.features.x: a temporal anti-aliasing blends the frames (TAA, FSR,
+// DLSS): a dither may change from one frame to the next, its history makes
+// a fade of it (object.wgsl `lod_fade_clip`)
+const FEATURE_TEMPORAL_AA: u32 = 2u;
+
 // frame.features.z: the slot of the face-select pattern's texture (0: the
 // procedural stand-in), see FEATURE_FACE_SELECT_SLOT in renderer.rs
 const FEATURE_FACE_SELECT_SLOT: u32 = 2u;
