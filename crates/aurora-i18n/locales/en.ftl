@@ -11217,7 +11217,11 @@ contents-copy-complete = { $count ->
    *[other] Contents copied to "{ $folder }": { $count } items received.
     }
 contents-copy-stalled = No transfer progress for 60 seconds.
-contents-copy-incomplete = Copy to "{ $folder }" not completed. Items received: { $received }/{ $count }; requests sent: { $sent }. { $reason } Check both inventories before trying again.
+contents-copy-circuit-changed = The connection to the object's region changed during the transfer.
+contents-copy-session-ended = The session ended or logout began during the transfer.
+contents-copy-restricted = A restriction prevented a transfer request from being sent.
+contents-copy-interrupted = The transfer was interrupted.
+contents-copy-incomplete = Copy to "{ $folder }" not completed. Items received: { $received }/{ $count }; requests sent: { $sent }. { $reason } Check the folder and the object's contents before trying again.
 contents-copy-progress = { $count ->
     [one] Copy to "{ $folder }": { $received }/{ $count } item received.
    *[other] Copy to "{ $folder }": { $received }/{ $count } items received.

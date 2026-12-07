@@ -320,7 +320,7 @@ fn contents_copy_large_transfer_stages_only_a_bounded_queue_and_refills_on_dispa
         let Some(item) = queue.pop_front() else { break };
         assert!(dispatched.insert(item.item_id));
         assert!(copy.progress.dispatch(|| {}));
-        time += Duration::from_millis(4);
+        time += Duration::from_millis(6);
         // Delay every destination update for the first 100 sends: neither
         // UDP acknowledgements nor inventory arrivals gate copyable requests.
         if dispatched.len() >= 100 {
@@ -680,4 +680,22 @@ fn contents_copy_refilling_does_not_extend_the_last_arrival_deadline() {
     assert_eq!(refill.items.len(), 1);
     copy.record_batch(&refill, arrived_at + Duration::from_secs(5));
     assert_eq!(copy.poll(&inv, arrived_at + COPY_TIMEOUT), CopyState::Timeout);
+}
+
+#[test]
+fn contents_copy_snapshot_regression_does_not_reset_inactivity() {
+    let (mut copy, mut inv, now) = fixture(false);
+    let folder = copy.folder;
+    let received_at = now + Duration::from_secs(1);
+    receive(&mut inv, folder, 90001, "Instructions", 7, 7);
+    assert_eq!(copy.poll(&inv, received_at), CopyState::Pending);
+    assert_eq!(copy.max_arrived, 1);
+    inv.remove(&[Uuid::from_u128(90001)]);
+    assert_eq!(copy.poll(&inv, received_at + Duration::from_secs(10)), CopyState::Pending);
+    assert_eq!(copy.arrived, 0);
+    receive(&mut inv, folder, 90001, "Instructions", 7, 7);
+    assert_eq!(copy.poll(&inv, received_at + Duration::from_secs(20)), CopyState::Pending);
+    assert_eq!(copy.arrived, 1);
+    assert_eq!(copy.since, received_at);
+    assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
 }

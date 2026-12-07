@@ -88,6 +88,18 @@ impl World {
     /// Reduces `command` to what the restrictions leave of it, then asks
     /// whether it may leave. `actor` is nil for the user.
     pub fn rlva_send_boundary(&mut self, command: &mut NetCommand, actor: Uuid) -> Boundary {
+        let outcome = self.rlva_send_decision(command, actor);
+        if outcome != Boundary::Send
+            && let NetCommand::Build(aurora_net::build::BuildCmd::MoveTaskInventory {
+                progress: Some(progress), ..
+            }) = command
+        {
+            progress.interrupt(aurora_net::build::TaskMoveInterruption::Restricted);
+        }
+        outcome
+    }
+
+    fn rlva_send_decision(&mut self, command: &mut NetCommand, actor: Uuid) -> Boundary {
         self.rlva_prepare_outfit(command, actor);
         if !self.rlva_prepare_attachments(command, actor) {
             return Boundary::Dropped;

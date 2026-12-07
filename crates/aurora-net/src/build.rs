@@ -152,10 +152,20 @@ pub struct TaskMoveProgress {
     state: parking_lot::Mutex<TaskMoveState>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskMoveInterruption {
+    CircuitChanged,
+    SessionEnded,
+    Restricted,
+}
+
 #[derive(Debug, Default)]
 struct TaskMoveState {
     dispatched: usize,
     cancelled: bool,
+    interruption: Option<TaskMoveInterruption>,
+    first_dispatch: Option<std::time::Instant>,
+    last_dispatch: Option<std::time::Instant>,
 }
 
 impl TaskMoveProgress {
@@ -167,8 +177,41 @@ impl TaskMoveProgress {
         self.state.lock().cancelled
     }
 
+    pub fn interruption(&self) -> Option<TaskMoveInterruption> {
+        self.state.lock().interruption
+    }
+
     pub fn cancel(&self) {
-        self.state.lock().cancelled = true;
+        self.stop(None);
+    }
+
+    pub fn interrupt(&self, reason: TaskMoveInterruption) {
+        self.stop(Some(reason));
+    }
+
+    fn stop(&self, reason: Option<TaskMoveInterruption>) {
+        let mut state = self.state.lock();
+        if state.cancelled {
+            return;
+        }
+        state.cancelled = true;
+        state.interruption = reason;
+        let seconds = state
+            .first_dispatch
+            .zip(state.last_dispatch)
+            .map_or(0.0, |(first, last)| last.duration_since(first).as_secs_f64());
+        let mean_ms = if state.dispatched > 1 {
+            seconds * 1000.0 / (state.dispatched - 1) as f64
+        } else {
+            0.0
+        };
+        log::info!(
+            "task move pacing: {} original dispatch attempts, {:.3} s first to last, {:.3} ms mean spacing, interruption: {:?}",
+            state.dispatched,
+            seconds,
+            mean_ms,
+            reason
+        );
     }
 
     /// Record an original dispatch attempt, never a reliable retransmission.
@@ -178,7 +221,10 @@ impl TaskMoveProgress {
         if state.cancelled {
             return false;
         }
+        let now = std::time::Instant::now();
         send();
+        state.first_dispatch.get_or_insert(now);
+        state.last_dispatch = Some(now);
         state.dispatched += 1;
         true
     }

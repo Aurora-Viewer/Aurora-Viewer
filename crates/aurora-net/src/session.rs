@@ -732,6 +732,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut paced_moves = task_move_pacing::Pacer::new(task_move_pacing::SPACING, Instant::now());
+    let mut paced_transfer: Option<(RegionHandle, task_move_pacing::Transfer)> = None;
     while !s.finished {
         // What woke the loop is handled before anything else is read: the
         // longest of these is how long the circuits went unserved
@@ -773,17 +774,35 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
                     Some(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
                         handle, local_id, item_id, folder_id, progress: Some(progress),
                     })) => {
-                        if !progress.cancelled()
-                            && s.logout_started.is_none()
-                            && let Some(addr) = s.sim_for_handle(handle)
-                            && let Some(sim) = s.sims.get(&addr)
-                        {
-                            let command = NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
-                                handle, local_id, item_id, folder_id, progress: None,
-                            });
-                            paced_moves.push((command, handle, addr, sim.ucc_sent_at, progress));
-                        } else {
-                            progress.cancel();
+                        if !progress.cancelled() {
+                            let current = s.task_move_circuit(handle);
+                            let ending = s.logout_started.is_some();
+                            if ending {
+                                progress.interrupt(crate::build::TaskMoveInterruption::SessionEnded);
+                            } else if let Some(circuit) = current {
+                                // Only one folder copy is active at a time. Keep its
+                                // circuit identity even while the staging queue is empty.
+                                if paced_transfer.as_ref().is_none_or(|(_, transfer)| {
+                                    !Arc::ptr_eq(&transfer.progress, &progress)
+                                }) {
+                                    if let Some((_, previous)) = paced_transfer.take() {
+                                        previous.progress.cancel();
+                                    }
+                                    paced_moves.drain().for_each(drop);
+                                    paced_transfer = Some((handle, task_move_pacing::Transfer {
+                                        progress: progress.clone(), circuit,
+                                    }));
+                                }
+                                if let Some((_, transfer)) = &paced_transfer
+                                    && transfer.valid(current, ending)
+                                {
+                                    paced_moves.push(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                                        handle, local_id, item_id, folder_id, progress: None,
+                                    }));
+                                }
+                            } else {
+                                progress.interrupt(crate::build::TaskMoveInterruption::CircuitChanged);
+                            }
                         }
                     }
                     Some(c) => s.on_command(c),
@@ -792,17 +811,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             }
             _ = tokio::time::sleep_until(paced_moves.deadline().into()), if !paced_moves.is_empty() => {
                 woke = Instant::now();
-                if let Some((command, handle, addr, circuit_started, progress)) = paced_moves.pop_due(woke) {
-                    // Never send a queued local object ID to a replacement circuit.
-                    if s.logout_started.is_none()
-                        && s.sim_for_handle(handle) == Some(addr)
-                        && s.sims.get(&addr).is_some_and(|sim| sim.ucc_sent_at == circuit_started)
-                    {
-                        progress.dispatch(|| s.on_command(command));
-                    } else {
-                        progress.cancel();
+                if let Some(command) = paced_moves.pop_due(woke)
+                    && let Some((handle, transfer)) = &paced_transfer
+                    && transfer.dispatch(s.task_move_circuit(*handle), s.logout_started.is_some(), || s.on_command(command)) {
+                        paced_moves.sent_at(Instant::now());
                     }
-                }
             }
             Some(m) = eq_rx.recv() => {
                 woke = Instant::now();
@@ -832,15 +845,16 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
                 s.on_object_cache_loaded(file);
             }
         }
-        if s.logout_started.is_some() || s.finished {
-            for (_, _, _, _, progress) in paced_moves.drain() {
-                progress.cancel();
-            }
+        if let Some((handle, transfer)) = &paced_transfer
+            && !transfer.valid(s.task_move_circuit(*handle), s.logout_started.is_some() || s.finished)
+        {
+            paced_moves.drain().for_each(drop);
+            paced_transfer = None;
         }
         sh.stats.loop_busy(woke);
     }
-    for (_, _, _, _, progress) in paced_moves.drain() {
-        progress.cancel();
+    if let Some((_, transfer)) = paced_transfer {
+        transfer.progress.interrupt(crate::build::TaskMoveInterruption::SessionEnded);
     }
     s.object_cache.save();
     // Close every circuit politely.
@@ -4530,6 +4544,16 @@ impl Session<'_> {
     }
 
     // --------------------------------------------------------- event queue
+
+    fn task_move_circuit(&self, handle: RegionHandle) -> Option<task_move_pacing::Circuit> {
+        let addr = self.sim_for_handle(handle)?;
+        let sim = self.sims.get(&addr)?;
+        Some(task_move_pacing::Circuit {
+            addr,
+            started: sim.ucc_sent_at,
+            main: self.main,
+        })
+    }
 
     fn sim_for_handle(&self, handle: RegionHandle) -> Option<SocketAddr> {
         self.sims.iter().find(|(_, s)| s.handle == handle).map(|(a, _)| *a)

@@ -11216,7 +11216,11 @@ contents-copy-complete = { $count ->
    *[other] Contenu copié dans « { $folder } » : { $count } éléments reçus.
     }
 contents-copy-stalled = Aucun progrès du transfert depuis 60 secondes.
-contents-copy-incomplete = Copie dans « { $folder } » inachevée. Éléments reçus : { $received }/{ $count } ; demandes envoyées : { $sent }. { $reason } Vérifiez les deux inventaires avant de réessayer.
+contents-copy-circuit-changed = La connexion à la région de l’objet a changé pendant le transfert.
+contents-copy-session-ended = La session s’est terminée ou la déconnexion a commencé pendant le transfert.
+contents-copy-restricted = Une restriction a empêché l’envoi d’une demande de transfert.
+contents-copy-interrupted = Le transfert a été interrompu.
+contents-copy-incomplete = Copie dans « { $folder } » inachevée. Éléments reçus : { $received }/{ $count } ; demandes envoyées : { $sent }. { $reason } Vérifiez le dossier et le contenu de l’objet avant de réessayer.
 contents-copy-progress = { $count ->
     [one] Copie dans « { $folder } » : { $received }/{ $count } élément reçu.
    *[other] Copie dans « { $folder } » : { $received }/{ $count } éléments reçus.

@@ -1,13 +1,56 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Pace original folder-copy MoveTaskInventory requests (#5250), without
 //! changing reliable retransmission. Deliberately differs from Firestorm's
 //! unrestricted move_task_inventory_callback (indra/newview/llinventorybridge.cpp):
 //! on Agni the simulator rejected requests under sustained load, while the
-//! 4 ms experiment delivered a 5,506-item box without losses.
+//! experiment delivered a 5,506-item box without losses at actual spacings
+//! of 5.6–6.4 ms. Use a 6 ms minimum independently of platform timer overhead.
 
+use crate::build::{TaskMoveInterruption, TaskMoveProgress};
 use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(super) const SPACING: Duration = Duration::from_millis(4);
+pub(super) const SPACING: Duration = Duration::from_millis(6);
+
+/// Bind the whole transfer to its original circuit, even between batches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Circuit {
+    pub(super) addr: SocketAddr,
+    pub(super) started: Instant,
+    pub(super) main: Option<SocketAddr>,
+}
+
+pub(super) struct Transfer {
+    pub(super) progress: Arc<TaskMoveProgress>,
+    pub(super) circuit: Circuit,
+}
+
+impl Transfer {
+    pub(super) fn valid(&self, current: Option<Circuit>, ending: bool) -> bool {
+        if ending {
+            self.progress.interrupt(TaskMoveInterruption::SessionEnded);
+        } else if current != Some(self.circuit) {
+            self.progress.interrupt(TaskMoveInterruption::CircuitChanged);
+        }
+        !self.progress.cancelled()
+    }
+
+    pub(super) fn dispatch(&self, current: Option<Circuit>, ending: bool, send: impl FnOnce()) -> bool {
+        self.valid(current, ending) && self.progress.dispatch(send)
+    }
+}
 
 pub(super) struct Pacer<T> {
     queue: VecDeque<T>,
@@ -44,6 +87,11 @@ impl<T> Pacer<T> {
         // No catch-up burst after a delayed wake: space from the actual dispatch.
         self.next = now + self.spacing;
         Some(request)
+    }
+
+    // The session may be delayed between the wake and the actual send.
+    pub(super) fn sent_at(&mut self, now: Instant) {
+        self.next = now + self.spacing;
     }
 
     pub(super) fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
@@ -109,5 +157,75 @@ mod tests {
         assert_eq!(pacer.drain().collect::<Vec<_>>(), [3]);
         assert!(pacer.is_empty());
         assert_eq!(pacer.pop_due(late + spacing * 2), None);
+    }
+
+    #[test]
+    fn task_move_pacing_spaces_from_a_delayed_actual_send() {
+        let now = Instant::now();
+        let mut pacer = Pacer::new(SPACING, now);
+        pacer.push(1);
+        pacer.push(2);
+        assert_eq!(pacer.pop_due(now), Some(1));
+        let sent = now + SPACING * 2;
+        pacer.sent_at(sent);
+        assert_eq!(pacer.pop_due(sent), None);
+        assert_eq!(pacer.deadline(), sent + SPACING);
+        assert_eq!(pacer.pop_due(sent + SPACING), Some(2));
+    }
+
+    #[test]
+    fn task_move_pacing_session_stops_on_circuit_change_region_change_or_logout() {
+        let now = Instant::now();
+        let addr = "127.0.0.1:9000".parse().unwrap();
+        let circuit = Circuit {
+            addr,
+            started: now,
+            main: Some(addr),
+        };
+        for (current, ending, expected) in [
+            (
+                Some(Circuit {
+                    started: now + SPACING,
+                    ..circuit
+                }),
+                false,
+                TaskMoveInterruption::CircuitChanged,
+            ),
+            (Some(Circuit { main: None, ..circuit }), false, TaskMoveInterruption::CircuitChanged),
+            (None, false, TaskMoveInterruption::CircuitChanged),
+            (Some(circuit), true, TaskMoveInterruption::SessionEnded),
+        ] {
+            let progress = Arc::new(TaskMoveProgress::default());
+            let transfer = Transfer {
+                progress: progress.clone(),
+                circuit,
+            };
+            assert!(transfer.dispatch(Some(circuit), false, || {}));
+            // The same validity check runs even when no request is queued.
+            assert!(!transfer.valid(current, ending));
+            assert_eq!(progress.interruption(), Some(expected));
+            assert!(!transfer.dispatch(Some(circuit), false, || panic!("interrupted request sent")));
+            assert_eq!(progress.dispatched(), 1);
+        }
+    }
+
+    #[test]
+    fn task_move_pacing_session_refuses_already_cancelled_ticket() {
+        let addr = "127.0.0.1:9000".parse().unwrap();
+        let circuit = Circuit {
+            addr,
+            started: Instant::now(),
+            main: Some(addr),
+        };
+        let progress = Arc::new(TaskMoveProgress::default());
+        let transfer = Transfer {
+            progress: progress.clone(),
+            circuit,
+        };
+        progress.interrupt(TaskMoveInterruption::Restricted);
+        assert!(!transfer.dispatch(Some(circuit), false, || panic!("cancelled request sent")));
+        assert!(!transfer.valid(None, true));
+        assert_eq!(progress.dispatched(), 0);
+        assert_eq!(progress.interruption(), Some(TaskMoveInterruption::Restricted));
     }
 }

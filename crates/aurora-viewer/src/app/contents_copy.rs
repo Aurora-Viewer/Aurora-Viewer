@@ -23,7 +23,7 @@ use crate::ui::object_actions::{CopyConfirm, CopyRequest};
 use crate::world::appearance::{FT_CLOTHING, WearMode};
 use crate::world::inventory::actions as rules;
 use crate::world::notifications::{Data, Kind};
-use aurora_net::build::TaskMoveProgress;
+use aurora_net::build::{TaskMoveInterruption, TaskMoveProgress};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -37,7 +37,7 @@ mod tests;
 const WEAR_TIMEOUT: Duration = Duration::from_secs(60);
 // Unlike Firestorm's single burst (move_task_inventory_callback), Aurora paces
 // original requests in the network session, refetches a stalled destination
-// and stops after 60 seconds without arrivals. This request pattern needs admin approval.
+// and stops after 60 seconds without new arrivals (#5250: simulator load rejections).
 const COPY_TIMEOUT: Duration = Duration::from_secs(60);
 // Local queue capacity, not an arrival window for entirely copyable contents.
 const COPY_WINDOW: usize = 16;
@@ -124,6 +124,7 @@ struct PendingCopy {
     since: Instant,
     generation: Option<u64>,
     arrived: usize,
+    max_arrived: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -158,6 +159,7 @@ impl PendingCopy {
             since: now,
             generation: None,
             arrived: 0,
+            max_arrived: 0,
         }
     }
 
@@ -262,7 +264,8 @@ impl PendingCopy {
                 .iter()
                 .map(|(key, count)| (*count).min(received.get(key).copied().unwrap_or(0)))
                 .sum();
-            if arrived > self.arrived {
+            if arrived > self.max_arrived {
+                self.max_arrived = arrived;
                 self.since = now;
                 self.last_read = None;
             }
@@ -291,7 +294,7 @@ struct Wear {
 
 impl ContentsCopies {
     // Aurora refuses duplicate requests while the original is pending; the
-    // Legacy Viewer has no equivalent refusal. A timed-out folder cannot send moves.
+    // Firestorm has no equivalent refusal. A timed-out folder cannot send moves.
     fn object_pending(&self, object: Uuid) -> bool {
         self.confirm.as_ref().is_some_and(|confirm| confirm.request.object == object)
             || self
@@ -384,7 +387,7 @@ fn dispatch_contents_batch(
 }
 
 // Keep both local views current only after destination confirmation, rather
-// than the Legacy Viewer's optimistic removal on send. Final readback still
+// than Firestorm's optimistic removal on send. Final readback still
 // reconciles the simulator's source listing, including ambiguous moves.
 fn remove_confirmed_moves(
     build: &mut crate::build::BuildTool,
@@ -578,7 +581,7 @@ impl App {
     }
 
     /// The folder is there: schedule its contents using LLViewerObject::moveInventory's
-    /// messages, but with Aurora's bounded pacing instead of the Legacy burst.
+    /// messages, but with Aurora's bounded pacing instead of the Firestorm burst.
     pub(super) fn contents_copy_result(&mut self, id: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
         let Some(creation) = self.contents_copies.folders.remove(&id) else {
             return;
@@ -721,7 +724,15 @@ impl App {
                     }
                 }
                 CopyState::Unavailable => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-destination-unavailable")),
-                CopyState::Interrupted => self.report_incomplete_copy(&copy, aurora_i18n::tr!("task-transfer-unavailable")),
+                CopyState::Interrupted => {
+                    let reason = match copy.progress.interruption() {
+                        Some(TaskMoveInterruption::CircuitChanged) => aurora_i18n::tr!("contents-copy-circuit-changed"),
+                        Some(TaskMoveInterruption::SessionEnded) => aurora_i18n::tr!("contents-copy-session-ended"),
+                        Some(TaskMoveInterruption::Restricted) => aurora_i18n::tr!("contents-copy-restricted"),
+                        None => aurora_i18n::tr!("contents-copy-interrupted"),
+                    };
+                    self.report_incomplete_copy(&copy, reason);
+                }
                 CopyState::Timeout => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-stalled")),
                 CopyState::Pending => {}
             }

@@ -2983,13 +2983,6 @@ impl App {
         let outcome = self.world.rlva_send_boundary(&mut cmd, actor);
         // (the self-test reads the answer to the command it just sent)
         self.rlva_selftest.runner.boundary(outcome, &cmd);
-        if !matches!(outcome, crate::world::rlva::Boundary::Send)
-            && let NetCommand::Build(aurora_net::build::BuildCmd::MoveTaskInventory {
-                progress: Some(progress), ..
-            }) = &cmd
-        {
-            progress.cancel();
-        }
         match outcome {
             crate::world::rlva::Boundary::Send => {}
             crate::world::rlva::Boundary::Dropped => return,
