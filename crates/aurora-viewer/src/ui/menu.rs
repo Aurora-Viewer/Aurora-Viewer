@@ -1055,7 +1055,8 @@ fn drawn_row(
     sense: Sense,
     keyed: Option<KeyRow>,
 ) -> egui::Response {
-    let font = FontId::proportional(12.5);
+    let m = Metrics::now();
+    let font = FontId::proportional(m.of(12.5));
     // thousands of places in the palette's list: a row out of view takes its
     // height and nothing is laid out for it (the lit one is, to scroll to it)
     if culls() && !ui.is_sizing_pass() && matches!(end, End::None | End::Keys(_)) && !keyed.as_ref().is_some_and(|k| k.selected) {
@@ -1080,32 +1081,37 @@ fn drawn_row(
     let keys = match end {
         End::Keys(keys) | End::CheckKeys(_, keys) => {
             let color = if enabled { p.muted } else { p.muted_dim };
-            let whole = ui.painter().layout_no_wrap(keys.to_owned(), FontId::proportional(11.5), color);
+            let whole = ui
+                .painter()
+                .layout_no_wrap(keys.to_owned(), FontId::proportional(m.of(11.5)), color);
             // a long detail (the folders of a landmark) leaves the label
             // half of a menu of a set width
-            let room = row_room(ui) - TEXT_INDENT - PAD * 3.0;
+            let room = row_room(ui) - (m.pad + m.icon + m.pad) - m.pad * 3.0;
             let most = (room - galley.size().x).max(room / 2.0);
             if whole.size().x > most && has_fixed_width(ui) {
                 detail_cut = keys;
-                let text = egui::RichText::new(keys).font(FontId::proportional(11.5)).color(color);
+                let text = egui::RichText::new(keys).font(FontId::proportional(m.of(11.5))).color(color);
                 Some(super::widgets::elided_galley(ui, text, most))
             } else {
                 Some(whole)
             }
         }
-        End::Tag(tag) => Some(ui.painter().layout_no_wrap(tag.to_owned(), FontId::proportional(10.5), p.teal)),
+        End::Tag(tag) => Some(
+            ui.painter()
+                .layout_no_wrap(tag.to_owned(), FontId::proportional(m.of(10.5)), p.teal),
+        ),
         _ => None,
     };
     let tag_room = match end {
-        End::Tag(_) => TAG_PAD * 2.0,
-        End::CheckKeys(..) => CHECK_ROOM,
+        End::Tag(_) => m.tag_pad * 2.0,
+        End::CheckKeys(..) => m.check_room,
         _ => 0.0,
     };
     let right = match end {
         End::Switch => SWITCH_ROOM,
-        _ => keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room),
+        _ => keys.as_ref().map_or(m.right, |k| k.size().x + m.pad * 2.0 + tag_room),
     };
-    let beside = PAD + ICON + PAD + right + PAD;
+    let beside = m.pad + m.icon + m.pad + right + m.pad;
     // wider than its window (a window outside the viewer's, made narrow,
     // `fitted`) or than its menu of a set width (`fixed_width`): the row
     // keeps to it and its label is cut
@@ -1116,7 +1122,7 @@ fn drawn_row(
     } else {
         galley
     };
-    let natural = (beside + galley.size().x).max(MIN_W.min(room));
+    let natural = (beside + galley.size().x).max(m.min_w.min(room));
     // natural width while egui measures the menu, then the menu's width
     let w = if ui.is_sizing_pass() {
         natural
@@ -1127,7 +1133,7 @@ fn drawn_row(
     // a whole number of points: a font with a tall line (OpenDyslexic)
     // makes the row taller than ROW_H, and a fractional height left its
     // letters 0.6 px off its middle at 1.25
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, m.row_h.ceil().max((text_height + m.of(6.0)).ceil())), sense);
     // a cut label shows whole on hover, as the other cut texts do
     // (`widgets::elided_label`)
     if !detail_cut.is_empty() {
@@ -1174,16 +1180,16 @@ fn drawn_row(
     } else {
         p.violet_light
     };
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(ICON));
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(m.pad + m.icon * 0.5, 0.0), Vec2::splat(m.icon));
     match lead {
         Lead::Icon(icon) => paint_icon(painter, icon, icon_rect, tint),
         Lead::Status(shape, color) => {
             // Cuts must be opaque, including over the hover wash (#744).
-            super::presence::paint_mark(painter, icon_rect.center(), ICON * 0.38, shape, color, face);
+            super::presence::paint_mark(painter, icon_rect.center(), m.icon * 0.38, shape, color, face);
         }
         Lead::Picture(Some(t), _) => {
             let size = t.size_vec2();
-            let fit = egui::Rect::from_center_size(icon_rect.center(), size * (ICON / size.max_elem()));
+            let fit = egui::Rect::from_center_size(icon_rect.center(), size * (m.icon / size.max_elem()));
             painter.image(
                 t.id(),
                 fit,
@@ -1196,13 +1202,13 @@ fn drawn_row(
                 icon_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(13.0),
+                FontId::proportional(m.of(13.0)),
                 ink,
             );
         }
     }
-    super::widgets::paint_row_text(painter, galley, rect.left() + PAD + ICON + PAD, rect.center().y, ink);
-    let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(PAD + 6.0, 0.0), Vec2::splat(12.0));
+    super::widgets::paint_row_text(painter, galley, rect.left() + m.pad + m.icon + m.pad, rect.center().y, ink);
+    let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(m.pad + m.of(6.0), 0.0), Vec2::splat(m.of(12.0)));
     match end {
         End::None | End::Check(false) | End::Switch => {}
         End::Caret => paint_icon(painter, "caret-right-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
@@ -1210,7 +1216,7 @@ fn drawn_row(
         End::Check(true) => paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim }),
         End::Keys(_) => {
             if let Some(keys) = keys {
-                let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - PAD - keys.size().x, rect.center().y);
+                let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - m.pad - keys.size().x, rect.center().y);
                 painter.galley(pos, keys, p.muted);
             }
         }
@@ -1219,17 +1225,20 @@ fn drawn_row(
                 paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim });
             }
             if let Some(keys) = keys {
-                let right = rect.right() - CHECK_ROOM - keys.size().x;
+                let right = rect.right() - m.check_room - keys.size().x;
                 let pos = super::widgets::row_text_origin(painter, &keys, right, rect.center().y);
                 painter.galley(pos, keys, if enabled { p.muted } else { p.muted_dim });
             }
         }
         End::Tag(_) => {
             if let Some(tag) = keys {
-                let height = 16.0_f32.max(tag.size().y + 2.0);
+                let height = m.of(16.0).max(tag.size().y + 2.0);
                 let pill = egui::Rect::from_min_size(
-                    egui::pos2(rect.right() - PAD - tag.size().x - TAG_PAD * 2.0, rect.center().y - height / 2.0),
-                    Vec2::new(tag.size().x + TAG_PAD * 2.0, height),
+                    egui::pos2(
+                        rect.right() - m.pad - tag.size().x - m.tag_pad * 2.0,
+                        rect.center().y - height / 2.0,
+                    ),
+                    Vec2::new(tag.size().x + m.tag_pad * 2.0, height),
                 );
                 painter.rect_filled(pill, ui.visuals().window_corner_radius, p.teal.gamma_multiply(0.12));
                 super::widgets::paint_ink_centered(painter, tag, pill.center(), p.teal);
@@ -2297,26 +2306,29 @@ fn info_line(
     if filtering() || !tear_drawn() {
         return hidden(ui);
     }
+    let m = Metrics::now();
+    let font = FontId::new(m.of(font.size), font.family);
+    let (icon_size, h) = (m.of(icon_size), m.of(h));
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color);
     // (cut in a window or a menu narrower than the line, as a row's label:
     // `fitted`, `fixed_width`)
-    let (beside, room) = (PAD + ICON + PAD + PAD, row_room(ui));
+    let (beside, room) = (m.pad + m.icon + m.pad + m.pad, row_room(ui));
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(text).font(font).color(color);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
     } else {
         galley
     };
-    let natural = (beside + galley.size().x).max(MIN_W.min(room));
+    let natural = (beside + galley.size().x).max(m.min_w.min(room));
     let w = if ui.is_sizing_pass() {
         natural
     } else {
         ui.available_width().max(natural)
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h.max(galley.size().y + 6.0)), Sense::hover());
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(icon_size));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h.max(galley.size().y + m.of(6.0))), Sense::hover());
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(m.pad + m.icon * 0.5, 0.0), Vec2::splat(icon_size));
     paint_icon(ui.painter(), icon, icon_rect, icon_color);
-    super::widgets::paint_row_text(ui.painter(), galley, rect.left() + PAD + ICON + PAD, rect.center().y, color);
+    super::widgets::paint_row_text(ui.painter(), galley, rect.left() + m.pad + m.icon + m.pad, rect.center().y, color);
     resp
 }
 
@@ -2376,8 +2388,10 @@ const TEAR_H: f32 = 10.0;
 
 /// The [`tearable`] or [`scoped`] menu being drawn: the labels of the
 /// sub-menus the rows are in, the paths torn off, and for a torn-off
-/// window the path it shows and whether that path was found.
+/// window the path it shows and whether that path was found; the scale its
+/// rows are drawn at.
 struct Tear {
+    scale: f32,
     path: Vec<String>,
     torn: Vec<Vec<String>>,
     target: Option<Vec<String>>,
@@ -2386,6 +2400,39 @@ struct Tear {
 
 thread_local! {
     static TEAR: std::cell::RefCell<Option<Tear>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The sizes of a row: the menus' own, at the scale of the torn-off window
+/// being drawn (`scoped`).
+struct Metrics {
+    scale: f32,
+    row_h: f32,
+    pad: f32,
+    icon: f32,
+    right: f32,
+    min_w: f32,
+    check_room: f32,
+    tag_pad: f32,
+}
+
+impl Metrics {
+    fn now() -> Self {
+        let scale = TEAR.with_borrow(|t| t.as_ref().map_or(1.0, |t| t.scale));
+        Self {
+            scale,
+            row_h: ROW_H * scale,
+            pad: PAD * scale,
+            icon: ICON * scale,
+            right: RIGHT * scale,
+            min_w: MIN_W * scale,
+            check_room: CHECK_ROOM * scale,
+            tag_pad: TAG_PAD * scale,
+        }
+    }
+
+    fn of(&self, size: f32) -> f32 {
+        size * self.scale
+    }
 }
 
 /// A click on a tear-off row: the path of its sub-menu, and the rect of the
@@ -2504,8 +2551,10 @@ fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
     if filtering() {
         return;
     }
-    let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TEAR_H), Sense::click());
+    let m = Metrics::now();
+    let height = m.of(TEAR_H);
+    let w = if ui.is_sizing_pass() { m.min_w } else { ui.available_width() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
     let hovered = resp.hovered();
     if hovered {
         ui.painter()
@@ -2516,8 +2565,8 @@ fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
     } else {
         super::widgets::divider_stroke(p)
     };
-    let x = rect.x_range().shrink(PAD - 2.0);
-    let third = TEAR_H / 3.0;
+    let x = rect.x_range().shrink(m.pad - m.of(2.0));
+    let third = height / 3.0;
     ui.painter().hline(x, rect.top() + third, stroke);
     ui.painter().hline(x, rect.top() + third * 2.0, stroke);
     let tip = if in_window {
@@ -2540,6 +2589,7 @@ fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
 pub fn tearable(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
     let before = TEAR.replace(Some(Tear {
+        scale: 1.0,
         path: Vec::new(),
         torn,
         target: None,
@@ -2558,6 +2608,9 @@ pub fn scoped(ui: &mut Ui, p: &Palette, target: &[String], body: impl FnOnce(&mu
     use egui::containers::menu::MenuConfig;
     let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
     let before = TEAR.replace(Some(Tear {
+        // the bars' scale, as the menu it came from: a window's layer is
+        // never scaled by `bar_scale`, so its rows are sized by it
+        scale: crate::ui::bar_scale::ratio(ui.ctx()),
         path: Vec::new(),
         torn,
         target: Some(target.to_vec()),
@@ -3083,10 +3136,11 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str, able: bool) -> Option<Kept>
 }
 
 fn divider_line(ui: &mut Ui, p: &Palette) {
-    let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
+    let m = Metrics::now();
+    let w = if ui.is_sizing_pass() { m.min_w } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, m.of(7.0)), Sense::hover());
     ui.painter()
-        .hline(rect.x_range().shrink(4.0), rect.center().y, super::widgets::divider_stroke(p));
+        .hline(rect.x_range().shrink(m.of(4.0)), rect.center().y, super::widgets::divider_stroke(p));
 }
 
 /// The response of a row a search hides: it takes no room and is never
@@ -3579,6 +3633,35 @@ mod tests {
         });
         assert!(!found);
         assert!(texts.is_empty(), "{:?}", texts.iter().map(|t| &t.source).collect::<Vec<_>>());
+    }
+
+    /// The entries of a torn-off window follow the bars' scale, as those of
+    /// the menu it came from.
+    #[test]
+    fn a_torn_off_window_follows_the_bars_scale() {
+        let p = crate::theme::Theme::default().palette();
+        // (the height of Noon's text, the distance to the row under it)
+        let sizes = |scale: f32| {
+            let mut frames = Frames::new();
+            crate::ui::bar_scale::set_ratio(&frames.ctx, scale);
+            let mut texts = Vec::new();
+            for _ in 0..4 {
+                texts = frames.run(Vec::new(), |ui| {
+                    scoped(ui, &p, &path(&["World", "Sun"]), |ui| sample_menu(ui, &p, &mut None));
+                });
+            }
+            let at = |name: &str| texts.iter().find(|t| t.source == name).expect("an entry").rect;
+            (at("Noon").height(), at("Midnight").center().y - at("Noon").center().y)
+        };
+        let (text, row) = sizes(1.0);
+        for scale in [0.75, 1.5, 2.0] {
+            let (scaled_text, scaled_row) = sizes(scale);
+            assert!(
+                (scaled_text / text - scale).abs() < 0.1,
+                "text {scaled_text} at {scale}, {text} at 1"
+            );
+            assert!((scaled_row / row - scale).abs() < 0.1, "row {scaled_row} at {scale}, {row} at 1");
+        }
     }
 
     /// A click on the tear-off row at the top of an opened sub-menu asks

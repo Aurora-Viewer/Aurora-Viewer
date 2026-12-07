@@ -30,9 +30,11 @@ use crate::ui::toolbar::{ToolbarSettings, ToolbarUi, commands};
 use crate::ui::{menu, widgets};
 use egui::{Pos2, Rect, Vec2};
 
-/// Where a window's body starts from its top-left corner: its left margin,
-/// and its title bar.
-const BODY: Vec2 = Vec2::new(10.0, 40.0);
+/// Where a window's body starts from its top-left corner, at `scale`: its
+/// left margin and its title bar, and the room under that, not scaled.
+fn body_offset(scale: f32) -> Vec2 {
+    Vec2::new(10.0, 33.0) * scale + Vec2::new(0.0, 7.0)
+}
 
 /// The torn-off windows of the session.
 #[derive(Default)]
@@ -41,7 +43,8 @@ pub(crate) struct TornMenus {
 }
 
 /// One torn-off sub-menu: its path of labels, its window id, the width of
-/// its body (the menu it came from, widened to its widest entry).
+/// its body (the menu it came from, widened to its widest entry) at the
+/// windows' scale, shown at the bars' (`bar_scale`).
 struct Torn {
     path: Vec<String>,
     id: String,
@@ -50,9 +53,10 @@ struct Torn {
 
 impl TornMenus {
     /// Tear off the sub-menu `path`, whose tear-off row was at `row` (the
-    /// menu's top and width); a sub-menu already torn off closes instead
+    /// menu's top and width on the screen, at the bars' `scale`); a
+    /// sub-menu already torn off closes instead
     /// (its own tear-off row was clicked). Returns the new window's id.
-    fn toggle(&mut self, path: Vec<String>, row: Rect) -> Option<String> {
+    fn toggle(&mut self, path: Vec<String>, row: Rect, scale: f32) -> Option<String> {
         if let Some(i) = self.windows.iter().position(|w| w.path == path) {
             self.windows.remove(i);
             return None;
@@ -61,7 +65,7 @@ impl TornMenus {
         self.windows.push(Torn {
             path,
             id: id.clone(),
-            width: row.width(),
+            width: row.width() / scale,
         });
         Some(id)
     }
@@ -83,8 +87,8 @@ impl TornMenus {
 
 /// Where the window of a menu whose tear-off row was at `row` opens: its
 /// first row where the menu's was.
-fn window_pos(row: Rect) -> Pos2 {
-    row.min - BODY
+fn window_pos(row: Rect, scale: f32) -> Pos2 {
+    row.min - body_offset(scale)
 }
 
 /// The width a window's body takes when its entries, `drawn` wide, do not
@@ -98,20 +102,23 @@ fn widen(room: f32, drawn: f32) -> Option<f32> {
 /// Take the tear-off row clicked this frame, then draw the torn-off
 /// windows; their entries ask for their command (`commands::request`).
 pub(crate) fn show(ctx: &egui::Context, p: &Palette, menus: &mut TornMenus, toolbar: &mut ToolbarUi, settings: &ToolbarSettings) {
+    // the bars' scale, as the menu it came from
+    let scale = crate::ui::bar_scale::ratio(ctx);
     if let Some(request) = menu::take_tear_request(ctx)
-        && let Some(id) = menus.toggle(request.path, request.rect)
+        && let Some(id) = menus.toggle(request.path, request.rect, scale)
     {
         // where the menu was, whatever place it had the last time
-        widgets::move_floater(ctx, &id, window_pos(request.rect));
+        widgets::move_floater(ctx, &id, window_pos(request.rect, scale));
     }
     menus.windows.retain_mut(|w| {
         let mut open = true;
         let mut found = true;
         let mut wider = None;
         let title = w.path.last().cloned().unwrap_or_default();
-        widgets::Floater::new(&w.id, title, Pos2::new(200.0, 120.0), Vec2::new(w.width, 120.0))
+        widgets::Floater::new(&w.id, title, Pos2::new(200.0, 120.0), Vec2::new(w.width * scale, 120.0))
             .auto_height()
             .no_minimize()
+            .scale(scale)
             // its sub-menus open beside it, in the viewer's window
             .stays_inside()
             .show(ctx, p, &mut open, |ui| {
@@ -121,7 +128,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, menus: &mut TornMenus, tool
                 wider = widen(room, drawn.response.rect.width());
             });
         if let Some(width) = wider {
-            w.width = width;
+            w.width = width / scale;
         }
         open && found
     });
@@ -142,13 +149,14 @@ pub(crate) fn demo(ctx: &egui::Context, menus: &mut TornMenus, frame: u64) {
             .map(|v| demo_paths(&v))
             .unwrap_or_default()
     });
+    let scale = crate::ui::bar_scale::ratio(ctx);
     let mut x = 300.0;
     for path in paths {
-        let row = Rect::from_min_size(Pos2::new(x, 160.0), Vec2::new(220.0, 10.0));
-        if let Some(id) = menus.toggle(path.clone(), row) {
-            widgets::move_floater(ctx, &id, window_pos(row));
+        let row = Rect::from_min_size(Pos2::new(x, 160.0), Vec2::new(220.0, 10.0) * scale);
+        if let Some(id) = menus.toggle(path.clone(), row, scale) {
+            widgets::move_floater(ctx, &id, window_pos(row, scale));
         }
-        x += 320.0;
+        x += 320.0 * scale;
     }
 }
 
@@ -182,14 +190,14 @@ mod tests {
     #[test]
     fn a_sub_menu_is_torn_off_once_and_its_row_closes_it() {
         let mut menus = TornMenus::default();
-        let id = menus.toggle(path(&["World"]), row()).expect("torn off");
+        let id = menus.toggle(path(&["World"]), row(), 1.0).expect("torn off");
         assert_eq!(id, menu::torn_window_id(&path(&["World"])));
         assert_eq!(menus.paths(), vec![path(&["World"])]);
         // a sub-menu of it is a window of its own
-        assert!(menus.toggle(path(&["World", "Sun position"]), row()).is_some());
+        assert!(menus.toggle(path(&["World", "Sun position"]), row(), 1.0).is_some());
         assert_eq!(menus.paths().len(), 2);
         // the tear-off row of the window closes it, the other stays
-        assert!(menus.toggle(path(&["World"]), row()).is_none());
+        assert!(menus.toggle(path(&["World"]), row(), 1.0).is_none());
         assert_eq!(menus.paths(), vec![path(&["World", "Sun position"])]);
         menus.clear();
         assert!(menus.paths().is_empty());
@@ -198,9 +206,12 @@ mod tests {
     #[test]
     fn a_torn_off_window_opens_where_its_menu_was_and_as_wide() {
         let mut menus = TornMenus::default();
-        menus.toggle(path(&["Me"]), row());
+        menus.toggle(path(&["Me"]), row(), 1.0);
         assert_eq!(menus.windows[0].width, 200.0);
-        assert_eq!(window_pos(row()), Pos2::new(100.0, 200.0) - BODY);
+        assert_eq!(window_pos(row(), 1.0), Pos2::new(90.0, 160.0));
+        // kept at the windows' scale: the bars' is applied as it is drawn
+        menus.toggle(path(&["World"]), row(), 2.0);
+        assert_eq!(menus.windows[1].width, 100.0);
     }
 
     #[test]
