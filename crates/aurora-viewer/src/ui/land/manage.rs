@@ -1418,7 +1418,8 @@ fn parcel_media(
                         .custom_parser(aurora_i18n::parse_number)
                         .range(0..=1024)
                         // a scripted size above the field's range (2048) is
-                        // shown as it is and only resent once edited (#5700)
+                        // shown as it is and resent only once the field is
+                        // edited or committed (#5700)
                         .clamp_existing_to_range(false),
                 );
                 ui.label(RichText::new("×").size(12.0).color(p.muted));
@@ -1427,7 +1428,8 @@ fn parcel_media(
                         .custom_parser(aurora_i18n::parse_number)
                         .range(0..=1024)
                         // a scripted size above the field's range (2048) is
-                        // shown as it is and only resent once edited (#5700)
+                        // shown as it is and resent only once the field is
+                        // edited or committed (#5700)
                         .clamp_existing_to_range(false),
                 );
                 (rh, rw)
