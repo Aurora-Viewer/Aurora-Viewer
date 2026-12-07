@@ -168,6 +168,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "microphone-off",
     "minimize",
     "mood-angry",
+    "mood-edit",
     "mood-happy",
     "mood-heart",
     "mood-sad",
