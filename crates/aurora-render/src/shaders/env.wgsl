@@ -4951,6 +4951,29 @@ fn snow_fit_height_at(f: SnowFit, p: vec2<f32>) -> f32 {
     return mz + sx * (p.x - mx) + sy * (p.y - my);
 }
 
+// Whether a level surface (its shelter map texel `at`, height `z`, at `xy`;
+// `m` metres a texel) is ground for deep snow: the terrain, or a floor, a
+// deck, a wide table: level (within 9 cm) half a metre round it, most ways
+// (a seat's arms beside it are no floor).
+// Deep snow is drawn as one surface over the ground; on a chair, a statue,
+// a piano or a tree it hung in shards and holes over their folds and gaps,
+// and their own surfaces carry the flat snow instead (games put snow on
+// objects on their own surfaces, and a mesh of it only over the ground)
+fn snow_base_ground(at: vec2<i32>, z: f32, xy: vec2<f32>, m: vec2<f32>) -> bool {
+    let t = rain_terrain(xy);
+    if (t > -1e8 && abs(z - t) < 0.1) { return true; }
+    let r = 0.6;
+    var flat = 0;
+    for (var k = 0; k < 8; k++) {
+        let a = f32(k) * 0.7853982;
+        let o = vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r / abs(m)));
+        let hk = rain_shelter_height_at(at + o);
+        let hm = rain_shelter_height_at(at + o / 2);
+        if (hk > -1e8 && hm > -1e8 && abs(hk - z) < 0.04 + 0.08 * r && abs(hm - z) < 0.04 + 0.04 * r) { flat += 1; }
+    }
+    return flat >= 3;
+}
+
 @fragment
 fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
     let xy = frame.snow_far.zw + in.clip.xy * SNOW_BASE_TEXEL;
@@ -4983,7 +5006,7 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             level[k] = select(0.0, 1.0, z > -1e8 && max(ax, ay) < t * 1.0 + 0.01);
             if (level[k] > 0.5) {
                 let d = length((vec2<f32>(c + vec2<i32>(i, j)) - sp) * m);
-                if (d < best) { best = d; seed = z; seed_at = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m; }
+                if (d < best && snow_base_ground(c + vec2<i32>(i, j), z, xy + (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m, m)) { best = d; seed = z; seed_at = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m; }
             }
         }
     }
@@ -5010,7 +5033,7 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             let k = snow_base_index(i, j);
             if (level[k] < 0.5) { continue; }
             let p = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m;
-            if (abs(h[k] - seed) > 0.1 + 0.9 * length(p - seed_at) && length(p) < other_best && length(p) < SNOW_BASE_NEAR) {
+            if (abs(h[k] - seed) > 0.1 + 0.9 * length(p - seed_at) && length(p) < other_best && length(p) < SNOW_BASE_NEAR && snow_base_ground(c + vec2<i32>(i, j), h[k], xy + p, m)) {
                 other_best = length(p);
                 other_z = h[k];
                 other_at = p;
@@ -5847,6 +5870,10 @@ fn deep_snow_over(world: vec3<f32>) -> f32 {
     if (base.w < -0.5) { return 0.0; }
     let base_z = snow_base_own(base);
     if (base_z < -1e8 || abs(base_z - surface) > 0.15 + 0.5 * max(world.z - surface, 0.0)) { return 0.0; }
+    // (and only on what deep snow lies on itself: a stair's step, too narrow
+    // for it, has the ground's height carried under it within a riser, and
+    // was taken for deep snow: neither drawn there, the steps bare)
+    if (snow_base_on(world.xy) < 0.5 && world.z - surface < 0.35) { return 0.0; }
     // 8 mm at least: the surface's lift over what it lies on
     let up = world.z - surface;
     // (a lip past an edge: well over the ground below it, within the snow's
