@@ -715,7 +715,8 @@ mod tests {
             "https://open.spotify.com/track/<script>",
             "https://music.youtube.com/playlist?list=abc%22onload%3Dtest",
             "https://music.apple.com/us/playlist/https%3A%2F%2Fexample.org",
-            "https://suno.com/playlist/015e1b03-5f5e-428c-9a5b-4da71ae8338f",
+            "https://suno.com/playlist/015e1b03-5f5e-428c-9a5b-4da71ae8338f/tracks",
+            "https://suno.com/playlist/https%3A%2F%2Fexample.org",
             "https://w.soundcloud.com/player/?url=https://example.org",
         ] {
             assert!(player_answer(&line(url)).is_none(), "{url}");
