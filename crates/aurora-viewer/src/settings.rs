@@ -4772,6 +4772,14 @@ impl Settings {
             },
             hdr: self.hdr_emissive,
             shadow_resolution: self.shadow_params().0,
+            // (with the weather on: off, nothing of the snow is drawn, and
+            // the shadows' atlas, kept for the shelter map alone, was 16
+            // times its size for nothing)
+            shelter_resolution: if self.weather.deep_snow_wanted() && self.weather.in_effect().enabled {
+                2048
+            } else {
+                0
+            },
             projector_shadow_limit: if self.projector_shadows { self.projector_shadow_limit } else { 0 },
             ssao: self.ssao,
             ao_method: if self.ao_method == 1 {
