@@ -10346,8 +10346,10 @@ failure. Grid validation and any paid upload are performed by the human.
   proportions (the 2D font's images are wider than tall), and the same
   colour emojis, same size, in the input field and in the sent line.
   `AURORA_EMOJI_FONT=<file>` compares two fonts.
-- **`AURORA_DEMO_CRASH=panic|native|missing|normal|recovery|freeze|freeze-answered|oom|overflow|thread`**, only
-  with `AURORA_DEMO`: triggers a Rust panic, a native exception
+- **`AURORA_DEMO_CRASH=panic|panic-os|native|missing|normal|recovery|freeze|freeze-answered|oom|overflow|thread`**, only
+  with `AURORA_DEMO`: triggers a Rust panic (`panic-os`: one whose message
+  prints the operating system's error 2, and `public-report.md` then holds
+  ``OS error: `2 (NotFound)` `` under "Rust panic"), a native exception
   (SIGSEGV on Linux), an abnormal exit without a trace, a normal close or
   an exit without a watcher. The `recovery` mode makes it possible to check the
   recovery at the next launch (relaunch with `normal`). Linux has no
