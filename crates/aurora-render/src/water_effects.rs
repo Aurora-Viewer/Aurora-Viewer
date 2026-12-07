@@ -188,6 +188,37 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
 /// The footprints' map's two textures `size` texels a side: the one drawn
 /// each frame and its view, the copy the shaders read and its view (x how
 /// deep a print presses, y the snow pushed up round it).
+/// Deep snow's textures, made and dropped together (`WaterGpu::install_base`):
+/// its base map, its grid points' reading of it and the ground under them,
+/// its triangles judged, its points' pillows and banks.
+pub(crate) struct SnowBaseTextures {
+    pub base: WetTextures,
+    pub points: WetTextures,
+    pub ground: WetTextures,
+    pub cells: WetTextures,
+    pub pillow: WetTextures,
+    pub bank: WetTextures,
+}
+
+impl SnowBaseTextures {
+    /// Their size while deep snow is drawn (`full`), one texel otherwise.
+    pub(crate) fn new(device: &wgpu::Device, full: bool) -> Self {
+        let (base, wide, tall, cells_wide, cells_tall) = if full {
+            (SNOW_BASE_SIZE, SNOW_POINTS_WIDE, SNOW_POINTS_TALL, SNOW_CELLS_WIDE, SNOW_CELLS_TALL)
+        } else {
+            (1, 1, 1, 1, 1)
+        };
+        Self {
+            base: wet_textures(device, base),
+            points: points_textures(device, wide, tall),
+            ground: points_textures(device, wide, tall),
+            cells: points_textures(device, cells_wide, cells_tall),
+            pillow: points_textures(device, wide, tall),
+            bank: points_textures(device, wide, tall),
+        }
+    }
+}
+
 /// Deep snow's grid points' two textures, `wide` by `tall` (`fs_snow_points`):
 /// the one drawn each frame and the copy the deep snow's vertices read.
 pub(crate) fn points_textures(device: &wgpu::Device, wide: u32, tall: u32) -> WetTextures {
@@ -409,6 +440,16 @@ pub(crate) struct WaterGpu {
     pub snow_cells_target_view: wgpu::TextureView,
     pub snow_cells: wgpu::Texture,
     pub snow_cells_view: wgpu::TextureView,
+    /// Deep snow's grid points' shape (`fs_snow_point_shape`): pillows and
+    /// banks, drawn into the targets and copied (frame bindings 43, 44).
+    pub snow_pillow_target: wgpu::Texture,
+    pub snow_pillow_target_view: wgpu::TextureView,
+    pub snow_pillow: wgpu::Texture,
+    pub snow_pillow_view: wgpu::TextureView,
+    pub snow_bank_target: wgpu::Texture,
+    pub snow_bank_target_view: wgpu::TextureView,
+    pub snow_bank: wgpu::Texture,
+    pub snow_bank_view: wgpu::TextureView,
     ground_snapshot: Option<std::sync::Arc<[[f32; 2]]>>,
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
@@ -660,8 +701,25 @@ impl WaterGpu {
 
     /// Deep snow's base map at `size` texels a side (`wet_textures`), and its
     /// grid points' textures (`points_textures`) with it.
-    pub(crate) fn install_base(&mut self, made: (WetTextures, WetTextures, WetTextures, WetTextures), size: u32) {
-        let (made, points, ground, cells) = made;
+    pub(crate) fn install_base(&mut self, made: SnowBaseTextures, size: u32) {
+        let SnowBaseTextures {
+            base: made,
+            points,
+            ground,
+            cells,
+            pillow,
+            bank,
+        } = made;
+        let (target, target_view, read, read_view) = pillow;
+        self.snow_pillow_target = target;
+        self.snow_pillow_target_view = target_view;
+        self.snow_pillow = read;
+        self.snow_pillow_view = read_view;
+        let (target, target_view, read, read_view) = bank;
+        self.snow_bank_target = target;
+        self.snow_bank_target_view = target_view;
+        self.snow_bank = read;
+        self.snow_bank_view = read_view;
         let (target, target_view, read, read_view) = cells;
         self.snow_cells_target = target;
         self.snow_cells_target_view = target_view;
@@ -767,6 +825,8 @@ impl WaterGpu {
         let (snow_points_target, snow_points_target_view, snow_points, snow_points_view) = points_textures(device, 1, 1);
         let (snow_ground_target, snow_ground_target_view, snow_ground, snow_ground_view) = points_textures(device, 1, 1);
         let (snow_cells_target, snow_cells_target_view, snow_cells, snow_cells_view) = points_textures(device, 1, 1);
+        let (snow_pillow_target, snow_pillow_target_view, snow_pillow, snow_pillow_view) = points_textures(device, 1, 1);
+        let (snow_bank_target, snow_bank_target_view, snow_bank, snow_bank_view) = points_textures(device, 1, 1);
         let caustics = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("refracted water light"),
             size: wgpu::Extent3d {
@@ -832,6 +892,14 @@ impl WaterGpu {
             snow_cells_target_view,
             snow_cells,
             snow_cells_view,
+            snow_pillow_target,
+            snow_pillow_target_view,
+            snow_pillow,
+            snow_pillow_view,
+            snow_bank_target,
+            snow_bank_target_view,
+            snow_bank,
+            snow_bank_view,
             ground_snapshot: None,
             group,
             pipeline,

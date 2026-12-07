@@ -5341,6 +5341,52 @@ fn snow_triangle_judge(at: array<vec2<f32>, 3>, b: array<vec4<f32>, 3>, s: f32) 
     return vec2<f32>(bent, 0.0);
 }
 
+// Deep snow's grid points' shape (`fs_snow_point_shape`): the pillows'
+// (x their height, 0..1; yz its slope a metre) and the snow pushed up round
+// the footprints (x its height, a share of the lift; yz its slope), clumped.
+@group(0) @binding(43) var snow_point_pillow: texture_2d<f32>;
+@group(0) @binding(44) var snow_point_bank: texture_2d<f32>;
+
+struct SnowPointShape {
+    @location(0) pillow: vec4<f32>,
+    @location(1) bank: vec4<f32>,
+};
+
+@fragment
+fn fs_snow_point_shape(in: RainWetOut) -> SnowPointShape {
+    var out: SnowPointShape;
+    out.pillow = vec4<f32>(0.8, 0.0, 0.0, 0.0);
+    out.bank = vec4<f32>(0.0);
+    let g = snow_mesh_grid();
+    let n = u32(g.x);
+    let levels = u32(g.z);
+    let px = vec2<u32>(in.clip.xy);
+    if (px.x > n || px.y >= (n + 1u) * levels) { return out; }
+    let level = px.y / (n + 1u);
+    let point = vec2<u32>(px.x, px.y % (n + 1u));
+    var me = frame.snow_trail_step.xy;
+    if (all(me == vec2<f32>(0.0))) { me = frame.camera_pos.xy; }
+    let s = SNOW_MESH_FIRST / f32(n) * f32(1u << level);
+    let half = f32(n / 2u) * s;
+    let origin = floor(me / (2.0 * s)) * 2.0 - vec2<f32>(f32(n / 2u));
+    let last = level + 1u == levels;
+    let xy = snow_mesh_morph(origin + vec2<f32>(point), s, half, me, last);
+    let b0 = snow_pillow(xy);
+    out.pillow = vec4<f32>(b0, vec2<f32>(snow_pillow(xy + vec2<f32>(0.03, 0.0)) - b0, snow_pillow(xy + vec2<f32>(0.0, 0.03)) - b0) / 0.03, 0.0);
+    if (frame.snow_trail.z > 0.0) {
+        let d_me = abs(xy - me);
+        let grow = select(smoothstep(SNOW_MESH_MORPH_FROM, SNOW_MESH_MORPH_TO, max(d_me.x, d_me.y) / half), 0.0, last);
+        let span = s * (1.0 + grow);
+        let bank = snow_bank(xy, clamp(span * 0.7, 0.09, 0.22)) * (1.0 - smoothstep(0.35, 0.64, span));
+        let c0 = snow_clumps(xy);
+        let slope = bank.yz * c0 + bank.x * vec2<f32>(
+            snow_clumps(xy + vec2<f32>(0.03, 0.0)) - c0,
+            snow_clumps(xy + vec2<f32>(0.0, 0.03)) - c0) / 0.03;
+        out.bank = vec4<f32>(bank.x * c0, slope, 0.0);
+    }
+    return out;
+}
+
 // Deep snow's grid triangles judged this frame (`fs_snow_cells`): two texels
 // a cell (its two triangles), its square's n rows under the finer one's.
 @group(0) @binding(42) var snow_cells: texture_2d<f32>;
@@ -5646,18 +5692,13 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     let body = max(keep, 0.0);
     if (deep > 0.0) {
         let amp = min(deep * 0.3, 0.06) * body;
-        let b0 = snow_pillow(xy);
-        billow = (b0 - 0.8) * amp;
-        billow_slope = vec2<f32>(snow_pillow(xy + vec2<f32>(0.03, 0.0)) - b0, snow_pillow(xy + vec2<f32>(0.0, 0.03)) - b0) / 0.03 * amp;
-        if (frame.snow_trail.z > 0.0) {
-            let bank = snow_bank(xy, clamp(span * 0.7, 0.09, 0.22)) * (1.0 - smoothstep(0.35, 0.64, span));
-            let lift_by = min(deep * 0.7, 0.14) * body;
-            let c0 = snow_clumps(xy);
-            billow += lift_by * bank.x * c0;
-            billow_slope += lift_by * (bank.yz * c0 + bank.x * vec2<f32>(
-                snow_clumps(xy + vec2<f32>(0.03, 0.0)) - c0,
-                snow_clumps(xy + vec2<f32>(0.0, 0.03)) - c0) / 0.03);
-        }
+        // (its point's pillow and bank, `fs_snow_point_shape`: a bank reads
+        // the footprints' map 25 times)
+        let at_point = vec2<i32>(i32(point_mine.x), i32(level * (n + 1u) + point_mine.y));
+        let pillow = textureLoad(snow_point_pillow, at_point, 0);
+        let bank = textureLoad(snow_point_bank, at_point, 0);
+        billow = (pillow.x - 0.8) * amp + min(deep * 0.7, 0.14) * body * bank.x;
+        billow_slope = pillow.yz * amp + min(deep * 0.7, 0.14) * body * bank.yz;
     }
     let top = z + deep * keep + fill + billow;
     // (rounded toward the edge: lit by the edge's own way out)
