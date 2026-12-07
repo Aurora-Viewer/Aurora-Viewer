@@ -469,7 +469,7 @@ mod tests {
         // the globe seen whole, dragged down: its surface moves down...
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 640.0));
         let zoom = super::super::globe::min_zoom(rect) + 0.5;
-        let mut g = Globe::new(DVec2::new(1024.0, 1024.0), DVec2::new(1024.0, 1024.0), true);
+        let mut g = Globe::new(DVec2::new(1024.0, 1024.0), true, true);
         let spot = DVec2::new(1024.0, 1024.0);
         let before = g.view(rect, zoom).to_screen(spot).unwrap();
         let star = -Vec3::Z;
