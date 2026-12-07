@@ -1,6 +1,6 @@
 //! "Duplicate outfit": a new outfit beside the first, holding copies of the
 //! items the first one links to, so editing a copy leaves the original as
-//! it was. Aurora's own: the Legacy Viewer's outfit copies
+//! it was. Aurora's own: Firestorm's outfit copies
 //! (`outfit_paste`, LLFolderBridge::pasteFromClipboard) link the same items.
 //!
 //!   Outfit A                 Outfit A copy
