@@ -201,6 +201,7 @@ struct Playing {
     muted: bool,
     automatic: bool,
     native_video: bool,
+    tiktok: bool,
     /// The pass its card last drew it in.
     drawn: u64,
     /// Width over height of the video: the card and the window keep it.
@@ -213,6 +214,12 @@ struct Playing {
     /// What the player window adds around the picture (its title bar), as
     /// last measured: its edges keep the picture's shape while dragged.
     chrome: Vec2,
+}
+
+impl Playing {
+    fn browser_fallback(&self) -> bool {
+        self.tiktok && lp::tiktok_playback_failed(&self.web.location)
+    }
 }
 
 /// What the player needs of the app: the media plugins, the browser's
@@ -746,6 +753,7 @@ impl Previews {
             muted: false,
             automatic: false,
             native_video: false,
+            tiktok: false,
             drawn: 0,
             aspect: DEFAULT_ASPECT,
             minimum_width: 0.0,
@@ -802,6 +810,7 @@ impl Previews {
         let mut open = true;
         let (mut browser, mut copy_link, mut settings, mut toggle_sound, mut dock) = (false, false, false, false, false);
         let work = crate::ui::layout::work_area(ctx);
+        let fallback = v.browser_fallback();
         let can_dock = v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
         let dock_height = if can_dock { 27.0 } else { 0.0 };
         let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
@@ -833,6 +842,9 @@ impl Previews {
                 });
             }
             let mut size = ui.available_size();
+            if fallback {
+                size.y -= ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            }
             if v.native_video {
                 size.y -= ui.spacing().interact_size.y;
             }
@@ -840,6 +852,9 @@ impl Previews {
             web.show(v, ui, p, size);
             if v.native_video {
                 native_video_control(ui, &mut v.web);
+            }
+            if fallback {
+                ui.vertical_centered(|ui| player_browser_fallback(ui, &v.link));
             }
             size
         });
@@ -883,7 +898,11 @@ impl Previews {
             v.automatic = false;
         }
         if browser {
-            super::open_web_link(ctx, &v.link);
+            if v.tiktok {
+                open_preview_in_system_browser(ctx, &v.link);
+            } else {
+                super::open_web_link(ctx, &v.link);
+            }
         }
         if copy_link {
             ctx.copy_text(v.link.clone());
@@ -1100,10 +1119,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
                             ui.label(RichText::new(&post.channel).size(11.5).color(p.muted));
                         }
                         if ui.link(RichText::new(&post.title).strong()).clicked() {
-                            open_reddit_post(ui.ctx(), url);
+                            open_preview_in_system_browser(ui.ctx(), url);
                         }
                         if ui.link(aurora_i18n::tr!("ui-chat-preview-open-reddit")).clicked() {
-                            open_reddit_post(ui.ctx(), url);
+                            open_preview_in_system_browser(ui.ctx(), url);
                         }
                     } else {
                         ui.label(RichText::new(&post.title).strong().color(p.ink));
@@ -1131,7 +1150,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
                     Some(Action::Reveal) => reveal = true,
                     Some(Action::Copy) => clipboard::request(ui.ctx(), &image.copy),
                     Some(Action::CopyLink) => ui.ctx().copy_text(url.to_owned()),
-                    Some(Action::Open) if reddit => open_reddit_post(ui.ctx(), url),
+                    Some(Action::Open) if reddit => open_preview_in_system_browser(ui.ctx(), url),
                     Some(Action::Open) => super::open_web_link(ui.ctx(), url),
                     Some(Action::Enlarge) => enlarge = true,
                     Some(Action::Window) => window = true,
@@ -1389,8 +1408,18 @@ fn picture(ui: &mut egui::Ui, p: &Palette, shown: &Shown, url: &str, width: f32,
     PictureOut { resp, action }
 }
 
-fn open_reddit_post(ctx: &egui::Context, url: &str) {
+fn open_preview_in_system_browser(ctx: &egui::Context, url: &str) {
     crate::ui::context::request(ctx, crate::ui::context::CtxAction::OpenUrlExternal(url.to_owned()));
+}
+
+fn player_browser_fallback(ui: &mut egui::Ui, url: &str) {
+    if ui
+        .button(aurora_i18n::tr!("ui-chat-preview-open"))
+        .on_hover_text(link_tip(url, false))
+        .clicked()
+    {
+        open_preview_in_system_browser(ui.ctx(), url);
+    }
 }
 
 fn link_tip(url: &str, copy: bool) -> String {
@@ -1532,6 +1561,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     let minimum_width = clip.as_ref().map_or(0.0, lp::Clip::minimum_width);
     let provider_click = clip.as_ref().is_some_and(lp::Clip::requires_player_click);
     let native_video = clip.as_ref().is_some_and(lp::Clip::native_video);
+    let tiktok = clip.as_ref().is_some_and(lp::Clip::is_tiktok);
     let download = clip.as_ref().and_then(lp::Clip::download_url);
     let save_id = egui::Id::unique(("save_chat_video", k));
     if clip.is_none() && video.is_none() {
@@ -1697,6 +1727,9 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                     bottom: 10,
                 })
                 .show(ui, |ui| {
+                    if here == Some(false) && pv.playing.as_ref().is_some_and(Playing::browser_fallback) {
+                        player_browser_fallback(ui, url);
+                    }
                     ui.horizontal(|ui| {
                         // room kept for the buttons while it plays here, so
                         // the title does not move when they appear
@@ -1717,7 +1750,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                                     .on_hover_text(link_tip(url, false))
                                     .clicked()
                                 {
-                                    open_reddit_post(ui.ctx(), url);
+                                    open_preview_in_system_browser(ui.ctx(), url);
                                 }
                             } else {
                                 ui.add(egui::Label::new(title.color(p.ink)).truncate());
@@ -1728,8 +1761,8 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.multiply_opacity(shown);
                                 if crate::ui::widgets::icon_button(ui, p, "external-link-filled", &link_tip(url, false), true) {
-                                    if reddit_post {
-                                        open_reddit_post(ui.ctx(), url);
+                                    if reddit_post || tiktok {
+                                        open_preview_in_system_browser(ui.ctx(), url);
                                     } else {
                                         super::open_web_link(ui.ctx(), url);
                                     }
@@ -1859,6 +1892,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             muted: false,
             automatic,
             native_video,
+            tiktok,
             drawn: pass,
             aspect,
             minimum_width,

@@ -339,6 +339,10 @@ impl Clip {
         matches!(&self.0, ClipSource::Hosted(video) if video.requires_player_click())
     }
 
+    pub fn is_tiktok(&self) -> bool {
+        matches!(&self.0, ClipSource::Hosted(hosted::Hosted::TikTok { .. }))
+    }
+
     pub fn minimum_width(&self) -> f32 {
         match &self.0 {
             ClipSource::Hosted(video) => video.minimum_width(),
@@ -401,6 +405,25 @@ fn attribute_text(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+const TIKTOK_PLAYBACK_ERROR: &str = "tiktok-playback-error";
+
+/// Only the local player wrapper can report a TikTok playback failure.
+pub fn tiktok_playback_failed(location: &str) -> bool {
+    if !location.ends_with(TIKTOK_PLAYBACK_ERROR) {
+        return false;
+    }
+    let Some(port) = player_server() else {
+        return false;
+    };
+    reqwest::Url::parse(location).is_ok_and(|url| {
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port() == Some(port)
+            && url.path() == "/clip"
+            && url.fragment() == Some(TIKTOK_PLAYBACK_ERROR)
+    })
+}
+
 /// The page holding a clip (checked), looping as a GIF does, with the
 /// compact playback controls. It sends no referrer, starts at the volume kept
 /// and reports the changes made with its slider (`/volume`, as YouTube's
@@ -433,6 +456,22 @@ fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
                         played=true;
                         send('removeEventListener','play');
                         send('unmute');
+                    }
+                });
+            })();</script>"#
+            }
+            ClipSource::Hosted(hosted::Hosted::TikTok { .. }) => {
+                r#"<script>(function(){
+                const playbackError = '#tiktok-playback-error';
+                window.addEventListener('message', function(event) {
+                    const frame = document.querySelector('iframe');
+                    const data = event.data;
+                    if (event.origin !== 'https://www.tiktok.com' || !frame ||
+                        event.source !== frame.contentWindow || data?.['x-tiktok-player'] !== true) return;
+                    if (data.type === 'onPlayerError' && data.value?.errorCode === 3001) {
+                        if (location.hash !== playbackError) location.replace(playbackError);
+                    } else if (data.type === 'onStateChange' && data.value === 1 && location.hash === playbackError) {
+                        location.replace(location.pathname + location.search + '#');
                     }
                 });
             })();</script>"#
@@ -958,7 +997,24 @@ fn tiktok_opens_the_provider_controls_without_asking_it_to_autoplay() {
     let clip = Clip::of(url).unwrap();
     assert!(clip.requires_player_click());
     assert!(clip.player().contains("autoplay=0"));
-    assert!(!clip_page(&clip, 100, 1).contains("postMessage"));
+    let page = clip_page(&clip, 100, 1);
+    assert!(!page.contains("postMessage"));
+    assert!(page.contains(TIKTOK_PLAYBACK_ERROR));
+    assert!(page.contains("data.value?.errorCode === 3001"));
+    assert!(page.contains("event.source !== frame.contentWindow"));
+    assert!(page.contains("event.origin !== 'https://www.tiktok.com'"));
+}
+
+#[test]
+fn tiktok_failure_is_read_only_from_the_local_clip_page() {
+    let clip = Clip::of("https://www.tiktok.com/@scout2015/video/6718335390845095173").unwrap();
+    let page = clip.player_page(&PlayerOptions::default(), 1);
+    assert!(!tiktok_playback_failed(&page));
+    assert!(tiktok_playback_failed(&format!("{page}#{TIKTOK_PLAYBACK_ERROR}")));
+    assert!(!tiktok_playback_failed(&format!(
+        "https://www.tiktok.com/clip#{TIKTOK_PLAYBACK_ERROR}"
+    )));
+    assert!(!tiktok_playback_failed(&format!("{page}#{TIKTOK_PLAYBACK_ERROR}-other")));
 }
 
 pub fn adult_link(url: &str) -> bool {
