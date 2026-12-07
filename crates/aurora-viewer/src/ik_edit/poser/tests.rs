@@ -459,6 +459,10 @@ fn poser_joint_off_parent_edits_work_in_the_drawn_frame_and_keep_the_off_pose() 
         (false, Vec3::ONE, 0.6),
         (true, Vec3::new(-1.0, 1.0, 1.0), 2.1),
         (false, Vec3::new(-1.0, 1.0, 1.0), 2.1),
+        (true, Vec3::new(1.0, -1.0, 1.0), 2.1),
+        (false, Vec3::new(1.0, -1.0, 1.0), 2.1),
+        (true, Vec3::new(1.0, 1.0, -1.0), 2.1),
+        (false, Vec3::new(1.0, 1.0, -1.0), 2.1),
     ] {
         let (mut world, mut editor) = fixture();
         let lib = world.avatar_lib.clone();

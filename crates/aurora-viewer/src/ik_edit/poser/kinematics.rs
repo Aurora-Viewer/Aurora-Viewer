@@ -203,14 +203,19 @@ impl SubjectPose {
             };
             (root, mode)
         };
-        if !solve(rig, &mut pose, &self.scales, bone, position, None, root, mode) {
-            return false;
-        }
         if mode == Mode::Direct {
-            // a direct move only translates: the solver rebuilds the local
-            // rotation from world matrices, which rounds, and Mirror would
-            // take that rounding for a turn of this joint
-            pose.rotations[bone] = self.rotations[bone];
+            // a direct move only translates, in its parent's frame composed
+            // from the local rotations as `Rig::world_with` builds it: the
+            // solver reads the frame back from a matrix, which rounds (Mirror
+            // would take that for a turn) and turns a parent a shape slider
+            // mirrors on Y or Z half a turn (the decomposition puts the sign
+            // on X)
+            let Some(local) = self.direct_position(rig, bone, position) else {
+                return false;
+            };
+            pose.positions[bone] = local;
+        } else if !solve(rig, &mut pose, &self.scales, bone, position, None, root, mode) {
+            return false;
         }
         // the chain stops below a switched-off joint; the body assistance of
         // a long limb must not reach one either
@@ -221,6 +226,27 @@ impl SubjectPose {
         self.rotations = pose.rotations;
         self.positions = pose.positions;
         true
+    }
+    /// The local position that puts `bone` at `position` (avatar frame)
+    /// without changing its parent: the inverse of `Rig::world_with` for
+    /// one joint.
+    fn direct_position(&self, rig: &Rig, bone: usize, position: Vec3) -> Option<Vec3> {
+        let (parent_q, parent_p, parent_scale) = match rig.parent[bone] {
+            Some(parent) => {
+                let q = std::iter::successors(Some(parent), |j| rig.parent[*j])
+                    .fold(Quat::IDENTITY, |below, j| (self.rotations[j] * below).normalize());
+                let p = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales)[parent]
+                    .w_axis
+                    .truncate();
+                (q, p, self.scales[parent])
+            }
+            None => (Quat::IDENTITY, Vec3::ZERO, rig.parent_scale[bone]),
+        };
+        if parent_scale.abs().min_element() < 1e-5 || !position.is_finite() {
+            return None;
+        }
+        let local = parent_q.inverse() * (position - parent_p) / parent_scale;
+        local.is_finite().then_some(local)
     }
     fn move_joint_for_import(&mut self, rig: &Rig, bone: usize, position: Vec3) -> bool {
         let mut pose = LocalPose {

@@ -277,8 +277,12 @@ impl Editor {
         edited.positions.clone_from(&before.positions);
         edited.locks.remove(&bone);
         if rotate {
-            let matrices = rig.world_with(&before.rotations, Vec3::ZERO, &before.positions, &edited.scales);
-            let parent_q = rig.parent[bone].map_or(Quat::IDENTITY, |p| matrices[p].to_scale_rotation_translation().1);
+            // the parent's world rotation composed from the local ones, as
+            // `Rig::world_with` builds it: read back from its matrix, a
+            // parent a shape slider mirrors on Y or Z would come out half a
+            // turn off (the decomposition puts the sign on X)
+            let parent_q = std::iter::successors(rig.parent[bone], |j| rig.parent[*j])
+                .fold(Quat::IDENTITY, |below, j| (before.rotations[j] * below).normalize());
             edited.rotations[bone] = (parent_q.inverse() * rotation).normalize();
         } else if !edited.move_joint(rig, bone, self.position, move_joint_only) {
             return true;
