@@ -710,8 +710,8 @@ impl Scene {
                         *count - 1
                     });
                     // (an avatar's before, perhaps: its snow would lie on
-                    // what moves for good, as only the skeletons' entries
-                    // are written each frame)
+                    // what moves for good, as only the skeletons' blocks
+                    // are written each frame; the header cleared, no mark)
                     if let Some(snow) = palettes.get_mut(slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW) {
                         *snow = [[0.0; 4]; 4];
                     }
@@ -881,15 +881,26 @@ impl Scene {
         // the snow on each skeleton (Aurora Weather, none on animesh), sent
         // whenever it changes: written at the pose, it reached the GPU only
         // with a skeleton posed that frame, and one that was not kept
-        // whatever its entry held
+        // whatever its entry held. None: its header alone is cleared (no
+        // mark, the rest is not read)
         for (id, slot) in &self.palette_slots {
             let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW;
-            let entry = super::avatar_snow::palette_entry(self.avatar_snow.amount(id));
-            if let Some(m) = self.palettes.get_mut(index)
-                && *m != entry
-            {
-                *m = entry;
-                moved.push(index..index + 1);
+            let block = self.avatar_snow.block(id);
+            let entries: &[[[f32; 4]; 4]] = match &block {
+                Some(b) => b,
+                None => &[[[0.0; 4]; 4]],
+            };
+            let Some(old) = self.palettes.get_mut(index..index + entries.len()) else {
+                continue;
+            };
+            for (k, (m, new)) in old.iter_mut().zip(entries).enumerate() {
+                if m != new {
+                    *m = *new;
+                    match moved.last_mut() {
+                        Some(last) if last.end == index + k => last.end += 1,
+                        _ => moved.push(index + k..index + k + 1),
+                    }
+                }
             }
         }
         renderer.set_palette_slots(&self.palettes, &posed, PALETTE_JOINTS);
@@ -1480,7 +1491,7 @@ mod tests {
         let entry = super::super::anim::AVATAR_SNOW;
         scene.palette_count = 1;
         scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
-        scene.palettes[entry] = super::super::avatar_snow::palette_entry(1.0);
+        scene.palettes[entry] = super::super::avatar_snow::header(glam::Mat3::IDENTITY, 1.0);
         assert_eq!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
         scene.palette_free.push(0);
 

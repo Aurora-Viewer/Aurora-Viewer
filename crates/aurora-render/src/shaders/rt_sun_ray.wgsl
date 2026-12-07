@@ -11,7 +11,41 @@ fn sun_direction(light: vec3<f32>, radius: f32, u: vec2<f32>) -> vec3<f32> {
     return dir;
 }
 
-fn sun_ray(origin: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, dist: f32, reach: f32, posed: bool) -> vec4<f32> {
+// The width on the screen (pixels) of the penumbra of a shadow cast from
+// `far` along the ray (m), under a sun whose disc's radius has the tangent
+// `radius`, where a pixel is `pixel` wide (m).
+fn penumbra_pixels(far: f32, radius: f32, pixel: f32) -> f32 {
+    return 2.0 * far * radius / max(pixel, 1e-6);
+}
+
+// That width as the sun's ray image keeps it (rt_shadows.wgsl, 8 bits): 0
+// is a ray nothing stopped, so the sharpest shadow is the least above it.
+const PENUMBRA_SPAN: f32 = 32.0;
+
+fn pack_penumbra(pixels: f32) -> f32 {
+    return clamp(pixels / PENUMBRA_SPAN, 1.0 / 255.0, 1.0);
+}
+
+fn unpack_penumbra(kept: f32) -> f32 {
+    return kept * PENUMBRA_SPAN;
+}
+
+// `stopped_at`: how far along the ray what stopped it stands (m), left as it
+// is where nothing did. The first face met, not the nearest
+// (`RAY_FLAG_TERMINATE_ON_FIRST_HIT`): enough to tell a shadow cast from
+// close by, whose edge is sharp, from one cast from afar
+// (`penumbra_pixels`). `moving`: set where it is one of the posed level's
+// (an avatar, what it wears, a part that moves), left as it is otherwise.
+fn sun_ray(
+    origin: vec3<f32>,
+    n: vec3<f32>,
+    dir: vec3<f32>,
+    dist: f32,
+    reach: f32,
+    posed: bool,
+    stopped_at: ptr<function, f32>,
+    moving: ptr<function, bool>,
+) -> vec4<f32> {
     // a triangle turned from the sun on a rounded mesh: rt_common.wgsl `shadows`
     let curved = dot(n, dir) <= 0.0;
     // the faces turned from the sun let it through (#3895, rt_common.wgsl
@@ -40,8 +74,10 @@ fn sun_ray(origin: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, dist: f32, reach: f3
             rayQueryConfirmIntersection(&rq);
         }
     }
-    if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
+    let met = rayQueryGetCommittedIntersection(&rq);
+    if (met.kind != RAY_QUERY_INTERSECTION_NONE) {
         shadow = 1.0;
+        *stopped_at = met.t;
     } else if (posed) {
         rayQueryInitialize(&rq, posed_tlas, ray);
         while (rayQueryProceed(&rq)) {
@@ -49,8 +85,11 @@ fn sun_ray(origin: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, dist: f32, reach: f3
                 rayQueryConfirmIntersection(&rq);
             }
         }
-        if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
+        let worn = rayQueryGetCommittedIntersection(&rq);
+        if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
             shadow = 1.0;
+            *stopped_at = worn.t;
+            *moving = true;
         }
     }
     // a curved pixel's glass, where nothing stopped its ray: every pane is

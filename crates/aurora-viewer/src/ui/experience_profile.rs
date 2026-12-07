@@ -524,7 +524,8 @@ impl ExperienceProfileUi {
                         .size(12.0)
                         .color(p.muted),
                 );
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(&mut e.description)
                         .char_limit(DESCRIPTION_CHARS)
                         .desired_rows(4)
