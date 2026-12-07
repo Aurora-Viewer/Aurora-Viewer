@@ -46,6 +46,9 @@ mod auto_height_tests;
 pub mod color;
 mod copy_on_click;
 pub mod demo;
+mod drag_autoscroll;
+#[cfg(test)]
+mod drag_autoscroll_tests;
 #[cfg(test)]
 pub(crate) mod elide_tests;
 pub(crate) mod hero;
@@ -76,6 +79,7 @@ mod volume;
 mod workspace;
 pub use color::color_button;
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
+pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
     chip_row, clearable_search_box, dot_pill, dot_pill_width, filter_field, filter_pill, filter_pill_at, filter_pill_width, pill_tab,
@@ -5024,6 +5028,16 @@ pub fn action_button_fit(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
         (false, false) => 22.0,
     };
     lead + text + 24.0
+}
+
+/// The message of a dialog, which selects and copies (#5416) where the
+/// theme keeps labels unselectable (`theme.rs`). Only the message: a
+/// selectable label takes the clicks and drags of a row drawn under it, so
+/// the names and values of a dialog's lists stay as they are. A deliberate
+/// difference: Firestorm's alerts (LLToastAlertPanel) do not select their
+/// text, only its notification panels do.
+pub fn dialog_text(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(true))
 }
 
 /// The buttons that end a dialog, against the right edge in the order

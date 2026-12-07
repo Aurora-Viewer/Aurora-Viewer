@@ -82,6 +82,7 @@ pub mod environment;
 pub mod exit;
 pub mod experience_profile;
 pub mod experiences;
+pub mod far_regions;
 pub mod find_shortcut;
 mod floating_text;
 pub mod fly_override;
@@ -225,6 +226,8 @@ pub struct Panels {
     pub snapshot_pano: bool,
     /// The World filters window (`ui/world_look.rs`).
     pub world_look: bool,
+    /// The far terrain's Saved regions window (`ui/far_regions.rs`).
+    pub far_regions: bool,
     pub people: bool,
     pub minimap: bool,
     /// World map (Ctrl+M).
@@ -348,6 +351,7 @@ impl Panels {
             snapshot: false,
             snapshot_pano: false,
             world_look: false,
+            far_regions: false,
             people: settings.show_people,
             minimap: settings.show_minimap,
             world_map: false,

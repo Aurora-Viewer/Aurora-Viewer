@@ -3305,9 +3305,10 @@ fn shown_text(world: &World, scope: NameScope, line: &crate::world::ChatLine, na
         .collect()
 }
 
-/// What a copied line starts with when it is taken from its start, as
-/// Firestorm's transcript lines: "[12:34] Name: " ("[12:34] " for an emote
-/// or a notice, whose text says who).
+/// What a line starts with in a transcript copy (Ctrl+A, or "Copy the
+/// message" with nothing selected), as Firestorm's transcript lines:
+/// "[12:34] Name: " ("[12:34] " for an emote or a notice, whose text says
+/// who). A drag never takes it (#5416).
 fn copy_prefix(line: &crate::world::ChatLine, name: &str) -> String {
     let time = if line.time == std::time::UNIX_EPOCH {
         String::new()
@@ -3518,7 +3519,7 @@ fn select_lines(
     // triple-click block of LLTextBase::handleMouseDown
     // (indra/llui/lltextbase.cpp) selects the logical line in the Legacy
     // Viewer's transcript (FSChatHistory, an LLTextEditor); it is copied as a
-    // drag over it, the first paragraph with the "[time] Name: " prefix
+    // drag over it: its text alone, never the "[time] Name: " prefix (#5416)
     if content.triple_clicked()
         && let Some(pos) = content.interact_pointer_pos().filter(|p| area.contains(*p))
         && let Some((seq, range, text)) = select::paragraph_at(drawn, pos)
@@ -8470,9 +8471,9 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        assert!(lines[0].starts_with('[') && lines[0].ends_with("] Jane: hello there"), "{text:?}");
-        assert!(lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
-        // Ctrl+A: the whole conversation
+        // a drag copies the texts, never the times and names (#5416)
+        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,
