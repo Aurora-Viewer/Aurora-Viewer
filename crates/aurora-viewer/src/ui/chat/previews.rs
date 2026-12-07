@@ -27,6 +27,7 @@
 //! from the menu is saved in the settings.
 
 use super::{LineEnv, Seg, segments, web_target};
+use crate::link_preview::video_save::{Command as SaveCommand, Outcome as SaveOutcome, Phase as SavePhase, Progress as SaveProgress};
 use crate::link_preview::{self as lp, Content, Failure, Place, Start, Target};
 use crate::theme::Palette;
 use crate::ui::web_view::WebView;
@@ -156,6 +157,10 @@ enum Entry {
         aspect: f32,
         /// A direct clip or hosted video. YouTube has its own player.
         clip: Option<lp::Clip>,
+    },
+    OversizedVideo {
+        clip: lp::Clip,
+        size: u64,
     },
     Failed(Failure),
 }
@@ -561,6 +566,7 @@ impl Previews {
                     aspect: c.aspect.unwrap_or(DEFAULT_ASPECT),
                     clip: Some(c.clip),
                 },
+                Ok(Content::OversizedVideo { clip, size }) => Entry::OversizedVideo { clip, size },
                 Err(f) => Entry::Failed(f),
             };
             if let Some(c) = self.cache.get_mut(&url) {
@@ -687,12 +693,13 @@ impl Previews {
         self.in_flight += 1;
         rt.spawn(async move {
             let fetch = async {
-                match &target {
+                let content = match &target {
                     Target::Picture => lp::fetch_picture(&client, &url).await.map(Content::Picture),
                     Target::Video(v) => lp::fetch_video(&client, v).await.map(Content::Video),
                     Target::Clip(clip) => lp::fetch_clip(&client, clip).await.map(Content::Clip),
                     Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
-                }
+                }?;
+                Ok(lp::check_video_preview_size(&client, content).await)
             };
             let result = if let Some((_, mut cancel)) = adult_request {
                 tokio::select! {
@@ -1173,6 +1180,23 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
         // A hosted video, a direct clip, or a clip found on a service page.
         (Entry::Video { .. }, _) => {
             video_card(ui, p, pv, k, url, target, width, start == Start::Load && !blur);
+            return;
+        }
+        (Entry::OversizedVideo { clip, size }, _) => {
+            let id = egui::Id::unique(("save_chat_video", k));
+            let limit = megabytes(lp::MAX_VIDEO_PREVIEW_BYTES);
+            let bytes = megabytes(*size);
+            let title = aurora_i18n::tr!("ui-chat-preview-large-video", size = bytes.as_str());
+            let note = aurora_i18n::tr!("ui-chat-preview-large-video-open", limit = limit.as_str());
+            compact_card(ui, p, width, "player-play-filled", &title, &note, |ui| {
+                if crate::ui::widgets::icon_button(ui, p, "external-link-filled", &link_tip(url, false), true) {
+                    open_preview_in_system_browser(ui.ctx(), url);
+                }
+                if let Some(source) = clip.download_url() {
+                    video_save_button(ui, p, id, source);
+                }
+            });
+            show_video_save(ui, id);
             return;
         }
         (Entry::Failed(Failure::TooLarge(size)), _) => {
@@ -1771,12 +1795,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                                     ui.ctx().copy_text(url.to_owned());
                                 }
                                 if let Some(source) = download {
-                                    let status = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(save_id));
-                                    let saving = status == Some(VideoSaveStatus::Saving);
-                                    let tip = status.map_or_else(|| aurora_i18n::tr!("ui-chat-preview-save-video"), VideoSaveStatus::label);
-                                    if crate::ui::widgets::icon_button(ui, p, "download-filled", tip, !saving) {
-                                        save_video(ui.ctx().clone(), save_id, source.to_owned());
-                                    }
+                                    video_save_button(ui, p, save_id, source);
                                 }
                                 if here == Some(true) && fits_inline && visible {
                                     dock = crate::ui::widgets::icon_button(
@@ -1815,6 +1834,9 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                         }
                     });
                 });
+            if download.is_some() {
+                show_video_save(ui, save_id);
+            }
         })
         .response;
     ui.ctx().data_mut(|d| d.insert_temp(hover_id, resp.rect));
@@ -1951,32 +1973,97 @@ fn native_video_control(ui: &mut egui::Ui, web: &mut WebView) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone)]
 enum VideoSaveStatus {
-    Saving,
-    Saved,
-    DestinationExists,
-    Failed,
+    ChoosingFile,
+    Active(tokio::sync::watch::Sender<SaveCommand>, SaveProgress),
+    Finished(SaveOutcome),
 }
 
-impl VideoSaveStatus {
-    fn label(self) -> &'static str {
-        use aurora_i18n::tr;
-        match self {
-            Self::Saving => tr!("ui-chat-preview-saving-video"),
-            Self::Saved => tr!("ui-chat-preview-video-saved"),
-            Self::DestinationExists => tr!("ui-chat-preview-video-exists"),
-            Self::Failed => tr!("ui-chat-preview-save-failed"),
-        }
+fn video_save_label(outcome: SaveOutcome) -> &'static str {
+    use aurora_i18n::tr;
+    match outcome {
+        SaveOutcome::Saved => tr!("ui-chat-preview-video-saved"),
+        SaveOutcome::Cancelled => tr!("ui-chat-preview-save-cancelled"),
+        SaveOutcome::Exists => tr!("ui-chat-preview-video-exists"),
+        SaveOutcome::DiskFull => tr!("ui-chat-preview-save-disk-full"),
+        SaveOutcome::FileTooLarge => tr!("ui-chat-preview-save-file-too-large"),
+        SaveOutcome::FileError => tr!("ui-chat-preview-save-file-error"),
+        SaveOutcome::Unavailable => tr!("ui-chat-preview-save-unavailable"),
+        SaveOutcome::Changed => tr!("ui-chat-preview-save-changed"),
+        SaveOutcome::Offline => tr!("ui-chat-preview-save-connection"),
+        SaveOutcome::Idle => tr!("ui-chat-preview-save-idle"),
     }
+}
+
+fn video_save_button(ui: &mut egui::Ui, p: &Palette, id: egui::Id, url: &str) {
+    let status = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(id));
+    let (tip, enabled) = match status {
+        Some(VideoSaveStatus::Finished(outcome)) => (video_save_label(outcome), true),
+        Some(_) => (aurora_i18n::tr!("ui-chat-preview-saving-video"), false),
+        None => (aurora_i18n::tr!("ui-chat-preview-save-video"), true),
+    };
+    if crate::ui::widgets::icon_button(ui, p, "download-filled", tip, enabled) {
+        save_video(ui.ctx().clone(), id, url.to_owned());
+    }
+}
+
+fn show_video_save(ui: &mut egui::Ui, id: egui::Id) {
+    let Some(status) = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(id)) else {
+        return;
+    };
+    let VideoSaveStatus::Active(command, progress) = status else {
+        if let VideoSaveStatus::Finished(outcome) = status {
+            ui.label(video_save_label(outcome));
+        }
+        return;
+    };
+    let requested = *command.borrow();
+    let label = match (requested, progress.phase) {
+        (SaveCommand::Cancel, _) => aurora_i18n::tr!("ui-chat-preview-save-cancelling"),
+        (SaveCommand::Pause, _) => aurora_i18n::tr!("ui-chat-preview-save-paused"),
+        (_, SavePhase::Reconnecting) => aurora_i18n::tr!("ui-chat-preview-save-reconnecting"),
+        _ => aurora_i18n::tr!("ui-chat-preview-saving-video"),
+    };
+    ui.label(label);
+    let written = megabytes(progress.written);
+    if let Some(total) = progress.total.filter(|total| *total > 0) {
+        let length = megabytes(total);
+        let text = aurora_i18n::tr!("ui-chat-preview-save-progress", written = written.as_str(), total = length.as_str());
+        ui.add(egui::ProgressBar::new(progress.written as f32 / total as f32).text(text));
+    } else if progress.written > 0 {
+        ui.label(written);
+    }
+    let enabled = requested != SaveCommand::Cancel;
+    ui.horizontal_wrapped(|ui| {
+        if progress.can_pause {
+            let (label, next) = if requested == SaveCommand::Pause {
+                (aurora_i18n::tr!("ui-chat-preview-save-resume"), SaveCommand::Run)
+            } else {
+                (aurora_i18n::tr!("ui-chat-preview-pause"), SaveCommand::Pause)
+            };
+            if ui.add_enabled(enabled, egui::Button::new(label).small()).clicked() {
+                let _ = command.send(next);
+            }
+        }
+        if ui
+            .add_enabled(enabled, egui::Button::new(aurora_i18n::tr!("common-cancel")).small())
+            .clicked()
+        {
+            let _ = command.send(SaveCommand::Cancel);
+        }
+    });
 }
 
 fn save_video(ctx: egui::Context, id: egui::Id, url: String) {
     let start = ctx.data_mut(|data| {
-        if data.get_temp::<VideoSaveStatus>(id) == Some(VideoSaveStatus::Saving) {
+        if matches!(
+            data.get_temp::<VideoSaveStatus>(id),
+            Some(VideoSaveStatus::ChoosingFile | VideoSaveStatus::Active(..))
+        ) {
             return false;
         }
-        data.insert_temp(id, VideoSaveStatus::Saving);
+        data.insert_temp(id, VideoSaveStatus::ChoosingFile);
         true
     });
     if !start {
@@ -1998,23 +2085,27 @@ fn save_video(ctx: egui::Context, id: egui::Id, url: String) {
             .set_file_name(name)
             .save_file()
             .map(|path| {
-                let result = tokio::runtime::Builder::new_current_thread()
+                let (command, receiver) = tokio::sync::watch::channel(SaveCommand::Run);
+                let report = |progress| {
+                    ctx.data_mut(|data| data.insert_temp(id, VideoSaveStatus::Active(command.clone(), progress)));
+                    ctx.request_repaint();
+                };
+                report(SaveProgress {
+                    written: 0,
+                    total: None,
+                    can_pause: false,
+                    phase: SavePhase::Downloading,
+                });
+                tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|runtime| runtime.block_on(lp::save_video(&url, &path)));
-                match result {
-                    Ok(lp::VideoSave::Saved) => VideoSaveStatus::Saved,
-                    Ok(lp::VideoSave::DestinationExists) => VideoSaveStatus::DestinationExists,
-                    Err(error) => {
-                        log::warn!("chat video could not be saved: {error}");
-                        VideoSaveStatus::Failed
-                    }
-                }
+                    .map_or(SaveOutcome::FileError, |runtime| {
+                        runtime.block_on(lp::video_save::save(&url, &path, receiver, report))
+                    })
             });
         ctx.data_mut(|data| {
-            if let Some(saved) = result {
-                data.insert_temp(id, saved);
+            if let Some(outcome) = result {
+                data.insert_temp(id, VideoSaveStatus::Finished(outcome));
             } else {
                 data.remove::<VideoSaveStatus>(id);
             }
@@ -2068,10 +2159,7 @@ fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url:
         }
         if let Some(url) = &direct {
             let status = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(status_id));
-            if let Some(status) = status {
-                ui.label(status.label());
-            }
-            if status != Some(VideoSaveStatus::Saving) {
+            if !matches!(status, Some(VideoSaveStatus::ChoosingFile | VideoSaveStatus::Active(..))) {
                 if crate::ui::menu::item(ui, p, "download-filled", aurora_i18n::tr!("ui-chat-preview-save-video")) {
                     save_video(ui.ctx().clone(), status_id, url.clone());
                 }
