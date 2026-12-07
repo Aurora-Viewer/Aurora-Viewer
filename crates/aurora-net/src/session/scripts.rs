@@ -387,6 +387,8 @@ mod tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),

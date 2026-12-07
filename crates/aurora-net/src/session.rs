@@ -52,7 +52,8 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
 //   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp, newview/llworld.cpp,
 //   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
-//   llmessage/net.cpp
+//   llmessage/net.cpp, llmessage/message.cpp,
+//   llmessage/lltemplatemessagereader.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
@@ -382,6 +383,24 @@ struct DefaultPerms {
     sent: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// apply_udp_blacklist (indra/newview/llstartup.cpp) and
+/// LLMessageSystem::banUdpMessage (indra/llmessage/message.cpp): the login
+/// reply's `udp_blacklist`, message names separated by commas. A name the
+/// template does not know is logged and skipped.
+fn udp_banned(csv: &str) -> std::collections::HashSet<aurora_msg::MsgId> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| {
+            let id = aurora_msg::message_id(name);
+            if id.is_none() {
+                log::warn!("udp_blacklist names an unknown message: {name}");
+            }
+            id
+        })
+        .collect()
+}
+
 struct Session<'a> {
     sh: &'a Shared,
     sock: Arc<CircuitSocket>,
@@ -459,6 +478,11 @@ struct Session<'a> {
     terrain_raw: terrain_raw::RawXfers,
     /// Decode failures per message name, to rate-limit their warnings.
     decode_failures: HashMap<&'static str, u64>,
+    /// Messages the login reply's `udp_blacklist` names: dropped when they
+    /// come by UDP (`udp_banned`).
+    udp_banned: std::collections::HashSet<aurora_msg::MsgId>,
+    /// Those received by UDP, per name, to rate-limit their warnings.
+    udp_banned_seen: HashMap<&'static str, u64>,
     /// ObjectUpdate blocks `objects::parse_full` did not read, by simulator
     /// and size: warned once each (issue #2747).
     rejected_full: std::collections::HashSet<(SocketAddr, usize)>,
@@ -694,6 +718,8 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         estate_invoice: Uuid::nil(),
         terrain_raw: Default::default(),
         decode_failures: HashMap::new(),
+        udp_banned: udp_banned(login.raw["udp_blacklist"].as_str()),
+        udp_banned_seen: HashMap::new(),
         rejected_full: Default::default(),
         inventory_uploads: Default::default(),
         asset_imports: Default::default(),
@@ -4624,6 +4650,11 @@ impl Session<'_> {
             }
             "TeleportFinish" => {
                 let info = &b["Info"][0];
+                // process_teleport_finish: only our own agent's
+                if info["AgentID"].as_uuid() != self.login.agent_id {
+                    log::warn!("TeleportFinish for another agent ({}): ignored", info["AgentID"].as_uuid());
+                    return;
+                }
                 transition::step(|| {
                     format!(
                         "TeleportFinish to region {}, flags {:#x}",
@@ -4655,6 +4686,12 @@ impl Session<'_> {
             }
             "CrossedRegion" => {
                 let rd = &b["RegionData"][0];
+                // process_crossed_region: only our own agent and session
+                let agent = &b["AgentData"][0];
+                if agent["AgentID"].as_uuid() != self.login.agent_id || agent["SessionID"].as_uuid() != self.login.session_id {
+                    log::warn!("CrossedRegion with another agent or session id: ignored");
+                    return;
+                }
                 transition::begin(
                     transition::Kind::Crossing,
                     || format!("CrossedRegion to region {}", transition::grid(rd["RegionHandle"].as_u64())),
@@ -4819,6 +4856,19 @@ impl Session<'_> {
                 crate::viewer_stats::Download::Object => stats.object_bytes.fetch_add(bytes, Ordering::Relaxed),
                 crate::viewer_stats::Download::World => stats.world_bytes.fetch_add(bytes, Ordering::Relaxed),
             };
+        }
+        // LLTemplateMessageReader::validateMessage: a message the template
+        // marks UDPBlackListed, or the login reply's udp_blacklist names,
+        // comes through the event queue only. One that arrives by UDP is
+        // neither read nor acked (LLMessageSystem::checkMessages).
+        if aurora_msg::message_info(pkt.id).is_some_and(|i| i.udp_blacklisted) || self.udp_banned.contains(&pkt.id) {
+            let name = aurora_msg::message_info(pkt.id).map(|i| i.name).unwrap_or("?");
+            let n = self.udp_banned_seen.entry(name).or_default();
+            *n += 1;
+            if *n <= 3 || n.is_multiple_of(100) {
+                log::warn!("received {name} by UDP from {from}, which the grid sends only through the event queue: ignored (#{n})");
+            }
+            return;
         }
         match self.dispatch(from, &pkt) {
             // ack only now (the handler may also have removed the circuit)
@@ -7507,7 +7557,8 @@ mod event_queue_tests {
                 body: aurora_llsd::llsd_map! {
                     "Info" => Llsd::Array(vec![aurora_llsd::llsd_map! {
                         "RegionHandle" => 10,
-                        "TeleportFlags" => flags
+                        "TeleportFlags" => flags,
+                        "AgentID" => session.agent_id()
                     }])
                 },
             });
@@ -7652,6 +7703,8 @@ mod event_queue_tests {
             estate_invoice: Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
@@ -7984,6 +8037,11 @@ mod event_queue_tests {
     }
 
     fn region_change(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64) -> EqEvent {
+        // the agent and session of `two_regions`' login
+        region_change_as(sim, message, block, to, handle, Uuid::from_u128(1), Uuid::from_u128(2))
+    }
+
+    fn region_change_as(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64, agent: Uuid, session: Uuid) -> EqEvent {
         let SocketAddr::V4(to) = to else {
             panic!("an IPv4 simulator");
         };
@@ -8002,10 +8060,105 @@ mod event_queue_tests {
                     ip_key => Llsd::Binary(to.ip().octets().to_vec()),
                     port_key => i32::from(to.port()),
                     "SeedCapability" => "http://127.0.0.1:9/seed",
-                    "TeleportFlags" => 0x2010
+                    "TeleportFlags" => 0x2010,
+                    "AgentID" => agent
+                }]),
+                "AgentData" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "AgentID" => agent,
+                    "SessionID" => session
                 }])
             },
         }
+    }
+
+    /// process_teleport_finish and process_crossed_region
+    /// (indra/newview/llviewermessage.cpp) act only on our own agent's ids.
+    #[tokio::test]
+    async fn a_region_change_for_another_agent_or_session_is_ignored() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+
+        let (us, our_session, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(9));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "TeleportFinish",
+            "Info",
+            neighbour_addr,
+            20,
+            other,
+            our_session,
+        ));
+        assert_eq!(session.main, Some(main_addr));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "CrossedRegion",
+            "RegionData",
+            neighbour_addr,
+            20,
+            us,
+            other,
+        ));
+        assert_eq!(session.main, Some(main_addr));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "CrossedRegion",
+            "RegionData",
+            neighbour_addr,
+            20,
+            Uuid::nil(),
+            Uuid::nil(),
+        ));
+        assert_eq!(session.main, Some(main_addr));
+
+        session.on_eq_event(region_change(main_addr, "CrossedRegion", "RegionData", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+    }
+
+    /// apply_udp_blacklist (indra/newview/llstartup.cpp): names separated
+    /// by commas; LLMessageSystem::banUdpMessage skips unknown names.
+    #[test]
+    fn the_login_udp_list_is_read_by_name() {
+        let banned = udp_banned("ChatFromSimulator, NoSuchMessage,,ImprovedInstantMessage");
+        assert_eq!(banned.len(), 2);
+        assert!(banned.contains(&ChatFromSimulator::ID));
+        assert!(banned.contains(&ImprovedInstantMessage::ID));
+        assert!(udp_banned("").is_empty());
+    }
+
+    /// LLTemplateMessageReader::validateMessage: a message the login reply
+    /// bans from UDP is neither read nor acked when it comes that way.
+    #[tokio::test]
+    async fn a_message_banned_from_udp_is_ignored_when_it_comes_by_udp() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        let mut chat = ChatFromSimulator::default();
+        chat.chat_data.chat_type = 1;
+        chat.chat_data.audible = 1;
+        chat.chat_data.message = b"hello\0".to_vec();
+        let mut bytes = Vec::new();
+
+        session.udp_banned = udp_banned("ChatFromSimulator");
+        aurora_msg::build_packet(&chat, 1, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_none());
+
+        session.udp_banned.clear();
+        bytes.clear();
+        aurora_msg::build_packet(&chat, 2, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_some());
     }
 
     /// process_teleport_finish sends UseCircuitCode to the destination
@@ -8220,6 +8373,8 @@ mod script_dialog_tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
