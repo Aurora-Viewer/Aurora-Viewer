@@ -26,6 +26,13 @@
 //! driver's present, minimized, after hours with a VR runtime on the card).
 //! The rate of the last screen is kept and looked at again on restore.
 //!
+//! The name in the log is not winit's `MonitorHandle::name` on Windows:
+//! that unwraps `GetMonitorInfoW` and panics when the handle is stale
+//! (`platform_impl/windows/monitor.rs:155`, #5507). A missing name is
+//! "unknown". When `GetMonitorInfoW` fails, winit's
+//! `refresh_rate_millihertz` returns `None`, so `rate_hz` falls back to
+//! `FALLBACK_HZ` (60 Hz) until a later read succeeds, the same as on `main`.
+//!
 //! Firestorm reads the rate once, of the primary display, when its window is
 //! created (`LLWindowWin32`, indra/llwindow/llwindowwin32.cpp: `mRefreshRate`
 //! from `EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS)`) and only bounds
@@ -50,6 +57,12 @@ pub fn rate_hz(millihertz: Option<u32>) -> f32 {
         Some(hz) if hz >= MIN_HZ => hz,
         _ => FALLBACK_HZ,
     }
+}
+
+/// Log label of a monitor name. A missing name (the handle went stale, or
+/// the window is on no screen) is `unknown`.
+fn screen_log_name(name: Option<String>) -> String {
+    name.unwrap_or_else(|| "unknown".into())
 }
 
 /// The screen is looked at again once `PERIOD` has passed since `checked`,
@@ -91,7 +104,7 @@ impl ScreenRate {
         let monitor = window.current_monitor();
         let hz = rate_hz(monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()));
         if monitor != self.monitor || hz != self.hz {
-            let name = monitor.as_ref().and_then(|m| m.name()).unwrap_or_else(|| "unknown".into());
+            let name = screen_log_name(monitor.as_ref().and_then(crate::window_display::monitor_name));
             log::info!("screen under the window: {name}, {hz:.0} Hz");
             self.monitor = monitor;
             self.hz = hz;
@@ -137,5 +150,19 @@ mod tests {
         // systems that cannot tell (Wayland): as before
         assert!(due(Some(t0), later, None));
         assert!(!due(Some(t0), t0, None));
+    }
+
+    #[test]
+    fn a_missing_monitor_name_is_logged_as_unknown() {
+        assert_eq!(screen_log_name(None), "unknown");
+        assert_eq!(screen_log_name(Some(r"\\.\DISPLAY1".into())), r"\\.\DISPLAY1");
+    }
+
+    /// `GetMonitorInfoW` failed. winit 0.30.13 unwraps that inside
+    /// `MonitorHandle::name` (monitor.rs:155); the log must still be written.
+    #[test]
+    fn a_stale_monitor_name_is_logged_as_unknown_without_panicking() {
+        let name = screen_log_name(crate::window_display::name_from_monitor_info(None));
+        assert_eq!(name, "unknown");
     }
 }

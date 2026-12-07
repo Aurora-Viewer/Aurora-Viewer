@@ -14,7 +14,7 @@
 // Each shader that takes it declares `depth_tex` and a `params` uniform with
 // `world_from_clip` (this frame's projection inverted, with the prepass's
 // jitter), `camera` (xyz the eye) and `screen` (width, height and their
-// inverses).
+// inverses), and comes after rt_common.wgsl (`tex_clock`).
 
 fn unproject(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0)
@@ -114,6 +114,51 @@ fn normal_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     return n;
 }
 
+// A pixel's footprint: the part of its surface it shows, half a pixel each
+// way around `here`, its centre's place from the eye. `left`, `right`, `up`
+// and `down` are what a whole pixel that way moves the place by, zero where
+// the surface does not go on that way: across an edge or a crease, where
+// the next pixels are another surface's (`normal_at`'s test). A point
+// taken beyond such a side would stand in the air past an edge, or within
+// the wall a floor meets, whose lit face would stop its ray to the sun.
+struct Footprint {
+    here: vec3<f32>,
+    left: vec3<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    down: vec3<f32>,
+};
+
+// What a pixel towards `step` moves the place by, zero where the two
+// pixels that way do not lie on the plane of `pixel`. Depth is affine
+// across a plane's pixels (`normal_at`): 2·d1 − d2 = depth, to a float's
+// rounding and, on a curved mesh, to a small part of its slope.
+fn footprint_side(pixel: vec2<i32>, depth: f32, here: vec3<f32>, step: vec2<i32>) -> vec3<f32> {
+    let d1 = depth_at(pixel + step);
+    let d2 = depth_at(pixel + 2 * step);
+    if (d1 <= 0.0 || d2 <= 0.0 || abs(2.0 * d1 - d2 - depth) > 0.05 * abs(d1 - depth) + 1e-6 * depth) {
+        return vec3<f32>(0.0);
+    }
+    return from_eye(pixel + step, d1) - here;
+}
+
+fn footprint(pixel: vec2<i32>, depth: f32) -> Footprint {
+    let here = from_eye(pixel, depth);
+    return Footprint(
+        here,
+        footprint_side(pixel, depth, here, vec2<i32>(-1, 0)),
+        footprint_side(pixel, depth, here, vec2<i32>(1, 0)),
+        footprint_side(pixel, depth, here, vec2<i32>(0, -1)),
+        footprint_side(pixel, depth, here, vec2<i32>(0, 1)),
+    );
+}
+
+// The place from the eye of the footprint's point `at` from its centre
+// (pixels, within half a pixel each way).
+fn footprint_point(f: Footprint, at: vec2<f32>) -> vec3<f32> {
+    return f.here + select(f.left, f.right, at.x > 0.0) * abs(at.x) + select(f.up, f.down, at.y > 0.0) * abs(at.y);
+}
+
 // The mesh's smooth normal, the shading's without its normal map, from
 // the xy of the depth prepass's normals target (object.wgsl `depth_normal`,
 // as gtao.wgsl `oct_decode` reads it).
@@ -131,13 +176,44 @@ fn mesh_normal(packed: vec2<f32>) -> vec3<f32> {
 // tagging a direct-only fiber receiver. Binary16 represents 2048 exactly.
 fn direct_only_layer(code: f32) -> bool { return abs(code) > 1024.0; }
 
+// How far off its surface a ray from a pixel starts (m), and how much
+// further by metre from the eye. The least that keeps the start outside
+// the level its surface is traced in: an avatar's follows its pose to
+// rt_shadows.rs `DRIFT_LEAST` and `DRIFT_FAR` a metre, and the part of
+// the lift along the normal is cos 45° of it at least (`ray_origin`); far
+// away the depth is coarser. It was a centimetre, and 2 mm a metre, which
+// hid a pose a centimetre late; a shadow then began that far from what
+// cast it. What stood nearer a surface than the lift cast nothing on it
+// (a nose's wing on the cheek, a collar on the neck), and in a crease
+// narrower than the lift the start went through the other side, where
+// every ray is stopped by the face it leaves through: a ragged dark edge
+// (`AURORA_DEMO_LAMP_WALK=crease`).
+const LIFT_LEAST: f32 = 0.0003;
+const LIFT_FAR: f32 = 0.0015;
+// The same where a skeleton's level is late: one that waits its turn to be
+// built again is traced in an older pose than it is drawn in (a group, on
+// a card with no time to pose it whole each frame), so its skin took the
+// shadow of its own level. From where the nearest such skeleton stands, a
+// ray starts where it did before, which hides a pose that late; what is
+// nearer the eye keeps its start, and all does again once every level is
+// in its pose (rt_shadows.rs `ray_late`, by rt_common.wgsl `tex_clock`).
+// `LATE_EDGE`: the distance the one start takes to become the other (m).
+const LIFT_LATE: f32 = 0.01;
+const LIFT_LATE_FAR: f32 = 0.002;
+const LATE_EDGE: f32 = 1.0;
+
 // Where a ray from the pixel at `world` starts: off the surface along its
 // normal bent towards the eye (the depth's normal is a face's, so on curved
-// meshes, avatars most of all, the eye's side is the one surely outside),
-// by more far away, where depth is coarser.
+// meshes, avatars most of all, the eye's side is the one surely outside).
 fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let off = normalize(n + normalize(params.camera.xyz - world));
-    return world + off * (0.01 + 0.002 * dist);
+    var lift = LIFT_LEAST + LIFT_FAR * dist;
+    // (a float's bits: no level is late, as on most frames)
+    if (tex_clock.z != 0u) {
+        let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));
+        lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);
+    }
+    return world + off * lift;
 }
 
 // How far along a ray from a pixel the layers lying on its surface reach

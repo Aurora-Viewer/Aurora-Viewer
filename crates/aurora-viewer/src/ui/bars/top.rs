@@ -416,7 +416,7 @@ fn composed(
                 body(ui, ui.max_rect());
             });
     } else {
-        let screen = ui.ctx().content_rect();
+        let screen = crate::ui::bar_scale::screen(ui.ctx());
         let rect = Rect::from_min_size(
             screen.min + Vec2::splat(islands::MARGIN),
             Vec2::new(screen.width() - islands::MARGIN * 2.0, height),

@@ -121,7 +121,7 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Sta
     if let Some(anchor) = ctx.data(|data| data.get_temp::<Option<Anchor>>(anchor_id())).flatten() {
         state.anchor = Some(anchor);
     }
-    let screen = ctx.content_rect();
+    let screen = crate::ui::bar_scale::screen(&ctx);
     let anchor = state.anchor.unwrap_or(Anchor {
         rect: Rect::from_min_size(screen.min + Vec2::splat(8.0), Vec2::splat(28.0)),
         bar: Bar::Top,
@@ -140,7 +140,9 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Sta
     }
     let mut open = true;
     let mut action = None;
+    crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, state_id()));
     let shown = egui::Area::new(state_id())
+        .constrain_to(crate::ui::bar_scale::screen(&ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
         .constrain(false)
@@ -177,10 +179,11 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Sta
         });
     let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(&ctx);
     let outside = ctx.input(|input| input.pointer.any_pressed())
-        && ctx.pointer_interact_pos().is_some_and(|pos| {
+        && crate::ui::bar_scale::pointer(&ctx).is_some_and(|pos| {
             !shown.response.rect.contains(pos)
                 && !anchor.rect.contains(pos)
-                && ctx.layer_id_at(pos) != Some(egui::LayerId::new(egui::Order::Foreground, field_id().with("suggestions")))
+                && crate::ui::bar_scale::layer_at(&ctx, pos)
+                    != Some(egui::LayerId::new(egui::Order::Foreground, field_id().with("suggestions")))
         })
         && !egui::Popup::is_any_open(&ctx);
     if !open || escape || outside {
