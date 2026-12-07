@@ -7665,7 +7665,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_OIIA=<seconds>` | The spinning cat's show, started without its warning from that second of its music, without the video |
 | `AURORA_DEMO_ATTENTION=1\|front\|capture` | Taskbar flashes and system notifications for messages, mentions and offers arriving in the background |
 | `AURORA_DEMO_BUSY_PAUSE=<frame>` | From that frame, the window counts as behind on a busy card: the Render pauses, with its notice and window title, until a click |
-| `AURORA_DEMO_GAMING_MODE=<frame>` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front |
+| `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
 | `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
@@ -9388,6 +9388,21 @@ failure. Grid validation and any paid upload are performed by the human.
   typed; back to the game, it falls to 5 fps again. A capture run pauses
   too but keeps its frame
   rate: `AURORA_DEMO_GAMING_MODE=900` and `AURORA_CAPTURE_FRAMES=1000`.
+  With `,<end>` (`AURORA_DEMO_GAMING_MODE=900,1200`), it ends at that frame
+  as from the button (`gaming mode off`): the world is drawn again from
+  where it is, the avatars posed, the particles, flexible prims and local
+  lights going on, and a capture after it
+  (`AURORA_CAPTURE_FRAMES=1300`) shows the same world as a run without the
+  pause, nothing missing (the particles and flexible prims are where they
+  were when it began).
+  While it lasts, the frame runs none of the drawing's CPU work either
+  (`perf summary` with `AURORA_PROFILE=1`, which leaves the loop's cap
+  off): no culling nor draw lists (`lists`), only our own avatar posed
+  (`poses`), no particle simulation (`p_part_sim`, `p_part_list`), local
+  lights (`p_lights`), mirror search (`p_mirror`), water effects nor
+  flexible prims' sway (`s_sync_flexibles`); the network, the chat, the
+  sounds, our own animations' stops and the textures' wants (every 30
+  frames, so gaming mode still gives their video memory back) go on.
   Memory: within a second the log says `texture memory: the window was
   in gaming mode for 1 s, freeing up video memory`, and 3 s in `gaming mode: memory
   given back, working set … MB, private … MB`, before and after; the
@@ -14834,6 +14849,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
+| `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
@@ -15503,8 +15519,24 @@ What the inventory must show with these scenarios:
   one scaler line per size and no `has not finished a frame` line.
   `AURORA_METALFX_JITTER=xy` must blur the still plaza (doubled edges on
   the dotted panel): the default sign is the one that resolves it sharp.
-  Like DLSS, MetalFX gets no reactive mask yet: glass and particles may
-  leave short trails that FSR's mask removes.
+- **`AURORA_METALFX_REACTIVE`**: MetalFX's experimental reactive mask
+  (Preferences › Graphics › "MetalFX reactive mask", off by default) for
+  this launch, without changing the setting: `1` on, `0` off. On (macOS
+  14.4 and later), the scaler reads FSR's generated mask, made by its
+  `fsr autogen reactive` pass, and the blended faces, the particles and
+  the water take this frame's pixels instead of the history; the scaler
+  line of the log ends `reactive mask on` or `off`. Switching it makes a
+  new scaler, FSR drawing meanwhile. To see that the mask is read, force
+  the pass's output to 1 (`fs_autogen_reactive`, shaders/fsr/pyramids.wgsl):
+  the still plaza's edges turn jagged, MetalFX keeping no history. On an
+  Apple M2 Max (2133x1200 to 3200x1800) it costs about 0.3 ms a frame
+  (Instruments' Metal System Trace: the pass 0.05 to 0.09 ms, MetalFX's
+  `MetalFX_Temporal_PostProcessing` 0.85 to 1.10 ms), and the plaza, its
+  fountain and `AURORA_DEMO_CROWD=200` showed no difference with it off.
+  FSR's own mask and `AURORA_FSR_REACTIVE` are not concerned.
+  `AURORA_DEMO_OPTIONS=graphics:metalfx-reactive`, with MetalFX chosen
+  (`AURORA_METALFX=1`, `AURORA_AA=7`), opens Preferences on its switch,
+  with the experimental mark.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR
   (`AURORA_AA=5` or `7`) on Vulkan,

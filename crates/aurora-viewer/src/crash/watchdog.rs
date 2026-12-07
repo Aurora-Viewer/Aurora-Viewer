@@ -202,6 +202,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "aa",
     "dlss",
     "metalfx",
+    "metalfx-reactive",
     "overlays",
     "scale-auto",
     "scale",

@@ -1798,6 +1798,10 @@ pub struct RenderSettings {
     /// upscaled frame in FSR's place, where the device has it
     /// (`MetalFxSupport::Ready`).
     pub metalfx: bool,
+    /// With MetalFX: it reads FSR's generated reactive mask, so the blended
+    /// faces, the particles and the water leave no trail (experimental, off
+    /// by default; macOS 14.4 and later, metalfx.rs).
+    pub metalfx_reactive: bool,
     /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
@@ -1929,6 +1933,7 @@ impl Default for RenderSettings {
             fsr_sharpness: Some(0.8),
             dlss: false,
             metalfx: false,
+            metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
             dlss_reflex: DlssReflex::Off,

@@ -10518,15 +10518,25 @@ impl Backend {
             self.metalfx_maker.forget();
             return;
         }
-        if taa.metalfx.is_some() {
-            return;
+        // (the experimental reactive mask: a scaler made with or without
+        // it, so one made otherwise is let go when the setting changes, FSR
+        // drawing until the new one is there)
+        let reactive = crate::metalfx::reactive_wanted(self.settings.metalfx_reactive);
+        match &taa.metalfx {
+            Some((metalfx, _)) if metalfx.reads_reactive() == reactive => return,
+            Some(_) => {
+                if let Some(taa) = &mut self.taa {
+                    taa.metalfx = None;
+                }
+            }
+            None => {}
         }
         let (render, display) = (self.scene_size(), self.taa_display());
-        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display) else {
+        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display, reactive) else {
             return;
         };
         let Some((texture, view)) = self.targets.ao_depth.as_ref() else {
-            self.metalfx_maker.refuse(render, display);
+            self.metalfx_maker.refuse(render, display, reactive);
             return;
         };
         let motion = match &self.targets.gtao {
@@ -10534,15 +10544,19 @@ impl Backend {
             None => match self.taa.as_ref().and_then(|t| t.motion.as_ref()) {
                 Some(m) => m,
                 None => {
-                    self.metalfx_maker.refuse(render, display);
+                    self.metalfx_maker.refuse(render, display, reactive);
                     return;
                 }
             },
+        };
+        let Some((fsr, _)) = self.taa.as_ref().and_then(|t| t.fsr.as_ref()) else {
+            return;
         };
         let inputs = crate::metalfx::Inputs {
             color: &self.targets.color,
             depth: (texture, view),
             motion,
+            reactive: fsr.reactive(),
         };
         // (an out-of-memory scope of its own, as DLSS's: a refusal leaves
         // FSR drawing)
@@ -10560,7 +10574,7 @@ impl Backend {
                     taa.metalfx = Some((metalfx, bg));
                 }
             }
-            None => self.metalfx_maker.refuse(render, display),
+            None => self.metalfx_maker.refuse(render, display, reactive),
         }
     }
 
@@ -17994,6 +18008,9 @@ impl Backend {
                 let metalfx_drawn = match (&drawn, taa.metalfx.as_mut()) {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
+                        if metalfx.reads_reactive() {
+                            fsr.encode_reactive(&self.queue, &mut encoder);
+                        }
                         let frame = crate::metalfx::Frame {
                             motion_reproj: main.motion_reproj,
                             jitter: self.taa_jitter,
