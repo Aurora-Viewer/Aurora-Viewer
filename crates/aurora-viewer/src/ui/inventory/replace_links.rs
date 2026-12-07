@@ -66,7 +66,8 @@ pub struct ReplaceLinks {
     /// none is made in their place.
     pub(super) delete_only: bool,
     /// A first click on Delete links for a body part, waiting for the
-    /// second one that confirms it, as Firestorm's ConfirmReplaceLink does.
+    /// second one that confirms it. Firestorm asks with its
+    /// ConfirmReplaceLink notification; see `delete_needs_confirm`.
     armed: bool,
 }
 
@@ -267,7 +268,11 @@ fn delete_plan(inv: &Inventory, old: Uuid) -> Mutation {
 
 /// Whether deleting the links to `old` asks a second click first: a body
 /// part, which Firestorm's ConfirmReplaceLink asks about when nothing of
-/// the same wearable type takes its place.
+/// the same wearable type takes its place (onStartClicked). A visible
+/// difference: Firestorm opens a modal notification that names the body
+/// part type and offers to ignore it from then on; here a warning shows
+/// above the button and a second click on it confirms, without the type
+/// and without an ignore option.
 fn delete_needs_confirm(inv: &Inventory, old: Uuid) -> bool {
     inv.items.get(&old).is_some_and(|it| it.asset_type == 13)
 }
