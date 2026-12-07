@@ -77,6 +77,69 @@ fn fps_of(ms: f32) -> f32 {
     1000.0 / ms.max(0.1)
 }
 
+/// The frames shown and drawn a second while DLSS or FSR frame generation
+/// shows frames (shown, drawn), else None: the top bar counts the shown
+/// ones, the Resource monitor the drawn ones beside the shown. The two
+/// never run together (DLSS's needs DLSS, FSR's TAA or FSR).
+pub(crate) fn fg_rates() -> Option<(f32, f32)> {
+    use aurora_render::DlssFgShown as S;
+    let fg = aurora_render::dlss_fg_status();
+    (matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.shown_fps > 0.0)
+        .then_some((fg.shown_fps, fg.drawn_fps))
+        .or_else(aurora_render::fsr_fg_rates)
+}
+
+/// Frames shown per frame drawn by frame generation over the last second,
+/// while it shows frames: DLSS's from its frames shown per real frame
+/// presented (frames drawn that its presenter did not take do not lower
+/// it), FSR's from its pacing thread's rates.
+pub(crate) fn fg_shown_per_drawn() -> Option<f32> {
+    use aurora_render::DlssFgShown as S;
+    let fg = aurora_render::dlss_fg_status();
+    if matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.per_drawn > 0.0 {
+        return Some(fg.per_drawn);
+    }
+    aurora_render::fsr_fg_rates()
+        .filter(|(_, drawn)| *drawn > 0.0)
+        .map(|(shown, drawn)| shown / drawn)
+}
+
+/// Frame generation's tag, "FG" on the colour of the rate it follows, laid out
+/// for a frame rate of `size` points: it follows each rate that counts the
+/// frames shown (the top bars, the Performance card, the Resource monitor).
+pub(crate) fn fg_tag_galley(ui: &egui::Ui, size: f32) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::new((size * 0.8).max(9.0), crate::ui::fonts::semibold(ui.ctx()));
+    // its ink is given when painted (`paint_fg_tag`)
+    ui.painter()
+        .layout_no_wrap(aurora_i18n::tr!("fg-tag").to_owned(), font, Color32::PLACEHOLDER)
+}
+
+/// The tag's size around its text.
+pub(crate) fn fg_tag_size(galley: &egui::Galley) -> egui::Vec2 {
+    vec2((galley.size().x + 8.0).round(), (galley.size().y + 1.0).round())
+}
+
+/// Paints the tag in `rect`, on `fill`: the colour of the frames shown
+/// (teal, amber or red, as the counter beside it).
+pub(crate) fn paint_fg_tag(ui: &egui::Ui, p: &Palette, galley: std::sync::Arc<egui::Galley>, rect: egui::Rect, fill: Color32) {
+    ui.painter().rect_filled(rect, crate::ui::widgets::inner_radius(ui.visuals()), fill);
+    let left = rect.center().x - galley.size().x / 2.0;
+    crate::ui::widgets::paint_row_text(ui.painter(), galley, left, rect.center().y, p.bar);
+}
+
+/// The tag in a layout, with its hover.
+pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -> egui::Response {
+    let galley = fg_tag_galley(ui, size);
+    let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
+    paint_fg_tag(ui, p, galley, rect, fill);
+    // (FSR's frame generation when it is the one that runs)
+    resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
+        aurora_i18n::tr!("fg-tag-tip-fsr")
+    } else {
+        aurora_i18n::tr!("fg-tag-tip")
+    })
+}
+
 /// Top of the graph scale (images/s) for these frames: above the fast
 /// ones, ignoring the 2 % fastest (a lone very short frame after a long
 /// one would squash the whole graph).
@@ -279,6 +342,9 @@ impl PerfData {
     }
 }
 
+/// The window's id, in both its views.
+pub(crate) const WINDOW: &str = "perf";
+
 pub struct PerfView<'a> {
     pub data: &'a PerfData,
     pub gpu: &'a GpuInfo,
@@ -334,6 +400,12 @@ fn shown_id() -> egui::Id {
 /// Where the full view stood and its size when last shown (persisted).
 fn monitor_rect_id() -> egui::Id {
     egui::Id::unique(("perf", "monitor-rect"))
+}
+
+/// "Reset window positions and sizes": the full view opens again at its
+/// default place and size.
+pub(crate) fn forget_monitor_rect(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Rect>(monitor_rect_id()));
 }
 
 /// Performance opened from the system island of Aurora's bars (its frame
@@ -459,7 +531,7 @@ pub fn show(
             vram_mb: v.gpu.vram_mb,
         };
         let mut floater = Floater::new(
-            "perf",
+            WINDOW,
             aurora_i18n::tr!("monitor-title"),
             work.center() - super::monitor::DEFAULT_SIZE / 2.0,
             super::monitor::DEFAULT_SIZE,
@@ -491,7 +563,7 @@ pub fn show(
     } else {
         let mut toggle = false;
         Floater::new(
-            "perf",
+            WINDOW,
             aurora_i18n::tr!("common-performance"),
             default_pos(work, COMPACT_W),
             vec2(COMPACT_W, 0.0),
@@ -527,34 +599,70 @@ fn fps_color(p: &Palette, fps: f32) -> Color32 {
 }
 
 /// Frame rate on the left, average / min / max frame time on the right.
+/// While frame generation shows frames, the card reads like the top bar:
+/// the frames shown and their time apart (60 images/s, 16.7 ms), the
+/// frames drawn and their time under them (30 drawn, 33.3 ms), so that
+/// turning it on does not read as frames twice as slow.
 fn headline(ui: &mut egui::Ui, p: &Palette, d: &PerfData) {
+    let fg = fg_rates();
+    let fps = fg.map_or(d.fps, |(shown, _)| shown);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         ui.label(
-            RichText::new(aurora_i18n::number((d.fps) as f64, 0))
+            RichText::new(aurora_i18n::number(fps as f64, 0))
                 .size(28.0)
                 .strong()
-                .color(fps_color(p, d.fps)),
+                .color(fps_color(p, fps)),
         );
+        if fg.is_some() {
+            fg_tag(ui, p, 15.0, fps_color(p, fps));
+        }
         ui.vertical(|ui| {
-            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(if fg.is_some() { 4.0 } else { 12.0 });
             ui.label(RichText::new("images/s").size(11.0).color(p.muted));
+            if let Some((_, drawn)) = fg {
+                let drawn = aurora_i18n::number(f64::from(drawn), 0);
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("perf-drawn", drawn = drawn.as_str()))
+                        .size(11.0)
+                        .color(p.muted),
+                );
+            }
         });
         ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(3.0);
-            ui.label(RichText::new(format!("{:.1} ms", d.frames.avg)).size(15.0).color(p.ink));
-            ui.label(
-                RichText::new(aurora_i18n::tr!(
-                    "status-min-max",
-                    value0 = aurora_i18n::number_text(&format!("{:.1}", d.frames.min)),
-                    value1 = aurora_i18n::number_text(&format!("{:.1}", d.frames.max))
-                ))
-                .size(11.0)
-                .color(p.muted),
-            );
+            match fg {
+                Some((shown, _)) => {
+                    ui.label(RichText::new(format!("{:.1} ms", frame_ms_at(shown))).size(15.0).color(p.ink));
+                    let ms = aurora_i18n::number_text(&format!("{:.1}", d.frames.avg));
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("perf-drawn-ms", ms = ms.as_str()))
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                }
+                None => {
+                    ui.label(RichText::new(format!("{:.1} ms", d.frames.avg)).size(15.0).color(p.ink));
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!(
+                            "status-min-max",
+                            value0 = aurora_i18n::number_text(&format!("{:.1}", d.frames.min)),
+                            value1 = aurora_i18n::number_text(&format!("{:.1}", d.frames.max))
+                        ))
+                        .size(11.0)
+                        .color(p.muted),
+                    );
+                }
+            }
         });
     });
+}
+
+/// The time between frames at this rate (ms).
+fn frame_ms_at(fps: f32) -> f32 {
+    1000.0 / fps.max(0.1)
 }
 
 /// Images/s of the last seconds, frame by frame (a dip is a hitch): a line
@@ -806,7 +914,12 @@ mod tests {
             max_texture_size: 0,
             adapters: vec!["Test GPU".into()],
             notice: None,
+            software: None,
             vulkan: None,
+            ray_tracing: Default::default(),
+            dlss: Default::default(),
+            dlss_folder: None,
+            metalfx: Default::default(),
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {
@@ -823,6 +936,7 @@ mod tests {
                             cpu: None,
                             probes: None,
                             fps,
+                            fg_shown_fps: None,
                             frame_ms: 1000.0 / fps,
                             parts: FrameParts::default(),
                             memory: None,

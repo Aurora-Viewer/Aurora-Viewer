@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaccountingcostmanager.cpp, newview/llaccountingcostmanager.h,
+//   newview/llfloaterobjectweights.cpp, newview/llfloaterobjectweights.h,
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Land impact and weights of the selection, and the parcel capacity, as
 //! the build floater shows them (LLFloaterTools::refresh / updateLandImpacts,
 //! LLFloaterObjectWeights, LLViewerObjectList::fetchObjectCosts /
@@ -64,7 +81,20 @@ impl Costs {
     }
 }
 
+impl Costs {
+    /// Whether an object's cost is still to be asked for: true once each.
+    pub fn ask_once(&mut self, root: Uuid) -> bool {
+        !self.objects.contains_key(&root) && self.hover_asked.insert(root)
+    }
+}
+
 impl BuildTool {
+    /// GetObjectCost for several objects of a region.
+    pub fn ask_costs(&mut self, handle: RegionHandle, ids: Vec<Uuid>) {
+        let body = llsd_map! { "object_ids" => Llsd::Array(ids.iter().map(|u| Llsd::from(*u)).collect()) };
+        self.cap(handle, "GetObjectCost", false, body, CapPurpose::ObjectCost(ids));
+    }
+
     /// Land impact of the selection: the linkset cost of each distinct root
     /// (LLSelectMgr::getSelectedLinksetCost, attachments excluded), or
     /// None while one is unknown.

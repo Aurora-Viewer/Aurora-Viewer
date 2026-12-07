@@ -148,7 +148,8 @@ fn check_part_rasterization(instance: wgpu::Instance) {
             a2c: false,
             samples: 1,
             format: None,
-            gbuf: false,
+            gbuf: None,
+            albedo: false,
             range: None,
             depth_format: Some(DEPTH_FORMAT),
             depth_bias: Default::default(),
@@ -160,7 +161,7 @@ fn check_part_rasterization(instance: wgpu::Instance) {
             &device,
             &module,
             &pipeline_layout,
-            part_desc(
+            overlay_depth_desc(
                 base,
                 if mask {
                     wgpu::TextureFormat::Rg8Unorm

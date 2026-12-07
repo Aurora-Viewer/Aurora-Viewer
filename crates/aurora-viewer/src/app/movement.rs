@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Enhancer orchestration. No position prediction is changed on a real grid.
 use super::*;
 use crate::movement::{Frame, Style};
@@ -281,11 +292,13 @@ impl App {
             flying: self.world.agent.flying,
             can_fly,
             seated: self.world.agent.is_sitting(),
-            suspended: self.world.teleporting
-                || !self.world.movement_complete
-                || !self.focused
-                || self.camera.free().is_some()
-                || self.autopilot.is_some(),
+            suspended: crate::movement::aids_suspended(
+                self.world.teleporting,
+                !self.world.movement_complete,
+                self.camera.free().is_some(),
+                self.autopilot.is_some(),
+                self.focused,
+            ),
             locked: self.settings.bridge.get(&self.world.agent_id).is_some_and(|prefs| prefs.enabled)
                 && self.bridge_runtime.locked()
                 && !(self.input.forward
@@ -565,13 +578,11 @@ impl App {
     }
     pub(super) fn open_movement(&mut self) {
         self.ao_ui.tab = 1;
-        self.panels.ao = true;
-        if let Some(prototype) = &mut self.ao_ui.prototype {
-            prototype.open_movement();
-        }
+        crate::ui::widgets::open_floater(&self.egui_ctx, "ao", &mut self.panels.ao);
     }
 
     pub(super) fn ao_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        self.ao_preview_stage(ctx);
         self.movement_ui.measured_speed = self.world.agent.velocity.length();
         let mut prefs = self.settings.movements.get(&self.world.agent_id).cloned().unwrap_or_default();
         self.movement_ui.motor_status =
@@ -592,7 +603,10 @@ impl App {
         if let Some(saved) = self.settings.ao.accounts.get(&self.world.agent_id) {
             account.enabled = saved.enabled;
             account.selected = saved.selected;
+            account.mini_open = saved.mini_open;
+            account.set_order = saved.set_order.clone();
         }
+        let prior_mini_open = account.mini_open;
         let mut actions = self.toolbar_ui.ao_quick.show(
             ctx,
             p,
@@ -604,6 +618,18 @@ impl App {
             &mut open,
             self.ao_ui.busy(),
         );
+        let mini_actions = crate::ui::ao::mini::show(
+            ctx,
+            p,
+            &self.ao_catalog,
+            &self.world.inventory,
+            &mut self.ao_runtime,
+            &mut account,
+            &mut prefs,
+            &mut open,
+            self.ao_ui.busy(),
+        );
+        actions.extend(mini_actions);
         actions.extend(crate::ui::ao::show(
             ctx,
             p,
@@ -615,10 +641,10 @@ impl App {
             &mut open,
             &mut self.movement_ui,
             &mut prefs,
-            &self.settings.keybinds,
             status,
         ));
         self.panels.ao = open;
+        self.panels.ao_mini = account.mini_open;
         self.toolbar_ui.movement_active = prefs.swimming;
         self.toolbar_ui.water_walk_active = prefs.water_walk;
         if actions.iter().any(|a| matches!(a, crate::ui::ao::Action::MovementPreferences)) {
@@ -628,6 +654,14 @@ impl App {
             let saved = self.settings.ao.accounts.entry(self.world.agent_id).or_default();
             saved.enabled = account.enabled;
             saved.selected = account.selected;
+            // (the order "Your sets" was dragged into)
+            saved.set_order = account.set_order.clone();
+        }
+        if prior_mini_open != account.mini_open {
+            self.settings.ao.accounts.entry(self.world.agent_id).or_default().mini_open = account.mini_open;
+            if !self.demo {
+                self.settings.save();
+            }
         }
         for action in actions {
             self.apply_ao_action(action);

@@ -6,7 +6,7 @@ use crate::world::World;
 use aurora_llsd::{Llsd, llsd_map};
 use aurora_net::NetEvent;
 use aurora_net::build::{BuildCmd, ObjectProps, PhysicsParams, TaskItem, perm, perm_field};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -30,11 +30,36 @@ pub struct DemoSim {
     /// The inventory folder each object rezzed from inventory came from,
     /// sent back in its ObjectProperties (FolderID) as a simulator does.
     rezzed_from: HashMap<Uuid, Uuid>,
+    /// The inventory item each object rezzed from inventory came from,
+    /// sent back in its ObjectProperties (ItemID) as a simulator does.
+    rezzed_item: HashMap<Uuid, Uuid>,
     /// The object each object rezzed from an object's contents came from,
     /// sent back in its ObjectProperties (FromTaskID).
     rezzed_from_task: HashMap<Uuid, Uuid>,
     /// Groups supplied by creation requests, including an explicitly empty group.
     rezzed_groups: HashMap<Uuid, Uuid>,
+    /// Prims made with the Create tool (ObjectAdd): our own work, so their
+    /// creator and last owner are us, as on a grid.
+    created: HashSet<Uuid>,
+    /// What an object item holds (`AURORA_DEMO_DEEP_PERMS`), by item id: a
+    /// rez from contents gets it, a save back keeps the copy's contents.
+    stored: HashMap<Uuid, Vec<TaskItem>>,
+    /// What the child prims of a stored object item hold, in link order.
+    stored_links: HashMap<Uuid, Vec<Vec<TaskItem>>>,
+    /// The item each object rezzed from a stored item came from.
+    stored_copies: HashMap<Uuid, Uuid>,
+    /// The child prims of such a copy.
+    copy_children: HashMap<Uuid, Vec<Uuid>>,
+    /// The parts rezzed together from a coalesced item, by part.
+    copy_parts: HashMap<Uuid, Vec<Uuid>>,
+    /// What each part of a stored coalesced item holds (several objects
+    /// saved as one), in order.
+    stored_group: HashMap<Uuid, Vec<Vec<TaskItem>>>,
+    /// `AURORA_DEMO_DEEP_PERMS=run-replace` / `run-refuse`, or set by a test.
+    pub(crate) deep_in_place: bool,
+    pub(crate) deep_refuse: bool,
+    /// A coalesced item saved back as a single object (its first part).
+    pub(crate) deep_split: bool,
 }
 
 /// An object's position, rotation and scale.
@@ -49,6 +74,10 @@ struct History {
     undo: Vec<Placement>,
     redo: Vec<Placement>,
     last: Option<Instant>,
+    /// Where the simulator holds the object. The viewer moves an object
+    /// before it sends the edit, so the world's placement is already the
+    /// new one when the edit arrives: noted on ObjectSelect, then kept here.
+    placed: Option<Placement>,
 }
 
 /// `AURORA_DEMO_BUILD_ECHO=<ms>`: the demo answers a transform edit that
@@ -62,6 +91,24 @@ fn echo_delay() -> Option<Duration> {
             .filter(|&ms| ms > 0)
             .map(Duration::from_millis)
     })
+}
+
+/// The owner a simulator reports for the object `id`: its own when the
+/// update names one, else an attachment's wearer (a linked prim of it hangs
+/// from its root, which hangs from the avatar), else us.
+fn owner_of(world: &World, id: Uuid) -> Uuid {
+    world
+        .objects
+        .index_of_uuid(&id)
+        .and_then(|i| {
+            let o = world.objects.get(i)?;
+            Some(o.owner_id).filter(|owner| !owner.is_nil()).or_else(|| {
+                let root = world.objects.get(super::root_of(world, i))?;
+                let parent = world.objects.get(world.objects.parent_of(root)?)?;
+                parent.is_avatar().then_some(parent.full_id)
+            })
+        })
+        .unwrap_or(crate::demo::DEMO_AGENT)
 }
 
 fn demo_item(object: Uuid, n: u128, name: &str, asset_type: i8, inv_type: i8) -> TaskItem {
@@ -112,6 +159,15 @@ fn script_copy_demo() -> bool {
 }
 
 impl DemoSim {
+    /// Ends every object's current edit, as if `EDIT_GAP` had passed: the
+    /// next update starts a new undo step (tests, without a sleep).
+    #[cfg(test)]
+    pub(crate) fn end_edits(&mut self) {
+        for h in self.history.values_mut() {
+            h.last = None;
+        }
+    }
+
     pub fn save_script(
         &mut self,
         target: aurora_net::scripts::ScriptTarget,
@@ -129,8 +185,10 @@ impl DemoSim {
     }
     fn props_of(&mut self, world: &World, id: Uuid) -> &mut ObjectProps {
         let folder_id = self.rezzed_from.get(&id).copied().unwrap_or_default();
+        let item_id = self.rezzed_item.get(&id).copied().unwrap_or_default();
         let from_task_id = self.rezzed_from_task.get(&id).copied().unwrap_or_default();
         let group = self.rezzed_groups.get(&id).copied();
+        let created = self.created.contains(&id);
         self.props.entry(id).or_insert_with(|| {
             let name = world
                 .objects
@@ -150,15 +208,25 @@ impl DemoSim {
                 .and_then(|i| world.objects.get(i))
                 .map(|o| o.key.local_id);
             let (touch_name, sit_name) = local_id.and_then(crate::demo::object_menu::texts).unwrap_or_default();
-            let owner_id = world
-                .objects
-                .index_of_uuid(&id)
-                .and_then(|i| world.objects.get(i))
-                .map(|o| o.owner_id)
-                .filter(|owner| !owner.is_nil())
-                .unwrap_or(crate::demo::DEMO_AGENT);
+            let owner_id = owner_of(world, id);
             // the lamp of AURORA_DEMO_OBJECT_EXPORT: mostly our own work
-            let creator_id = local_id.and_then(crate::demo::object_export::creator).unwrap_or(DEMO_CREATOR);
+            let creator_id = if created {
+                crate::demo::DEMO_AGENT
+            } else {
+                local_id.and_then(crate::demo::object_export::creator).unwrap_or(DEMO_CREATOR)
+            };
+            // Violet Wolf's outfit of AURORA_DEMO_INSPECT: named and credited
+            let outfit = local_id.and_then(crate::demo::inspect::props);
+            let creator_id = outfit.map_or(creator_id, |o| o.2);
+            let name = outfit.map_or(name, |o| o.0.to_owned());
+            // the market of AURORA_DEMO_AREA_SEARCH: several owners and creators
+            let market = local_id.and_then(crate::demo::market::props);
+            let (name, owner_id, creator_id, group) = match market {
+                Some((name, _, creator, Some(group))) => (name, group, creator, Some(group)),
+                Some((name, owner, creator, None)) => (name, owner, creator, group),
+                None => (name, owner_id, creator_id, group),
+            };
+            let description = outfit.map_or_else(String::new, |o| o.1.to_owned());
             ObjectProps {
                 object_id: id,
                 full: true,
@@ -171,7 +239,7 @@ impl DemoSim {
                         Uuid::nil()
                     }
                 }),
-                last_owner_id: DEMO_CREATOR,
+                last_owner_id: if created { owner_id } else { DEMO_CREATOR },
                 creation_date: 1_700_000_000_000_000,
                 base_mask: PERM_ALL,
                 owner_mask: PERM_ALL,
@@ -182,10 +250,11 @@ impl DemoSim {
                 sale_price: 10,
                 category: 0,
                 inventory_serial: 1,
+                item_id,
                 folder_id,
                 from_task_id,
                 name,
-                description: String::new(),
+                description,
                 touch_name: touch_name.into(),
                 sit_name: sit_name.into(),
             }
@@ -199,6 +268,13 @@ impl DemoSim {
     }
 
     fn contents_of(&mut self, id: Uuid) -> &mut (i16, Vec<TaskItem>) {
+        if id == super::deep_perms::demo::id(super::deep_perms::demo::CHEST) && !self.contents.contains_key(&id) {
+            let (items, stored, links, groups) = super::deep_perms::demo::contents(id);
+            self.stored.extend(stored);
+            self.stored_links.extend(links);
+            self.stored_group.extend(groups);
+            self.contents.insert(id, (1, items));
+        }
         if id == super::replace::demo::id(super::replace::demo::SOURCE) {
             return self.contents.entry(id).or_insert((1, Vec::new()));
         }
@@ -275,6 +351,7 @@ impl DemoSim {
             BuildCmd::Add(p) => {
                 let object = crate::demo::build_rez(p);
                 self.rezzed_groups.insert(object.full_id, p.group_id);
+                self.created.insert(object.full_id);
                 vec![NetEvent::ObjectUpdates {
                     handle: p.handle,
                     objects: vec![object],
@@ -327,6 +404,7 @@ impl DemoSim {
                     .into_iter()
                     .collect();
                 let mut events = vec![NetEvent::InventoryUpdated {
+                    bulk: false,
                     folders: Vec::new(),
                     items,
                 }];
@@ -348,9 +426,13 @@ impl DemoSim {
                 destination_id,
                 ..
             } if *destination == aurora_net::build::derez::SAVE_INTO_TASK_INVENTORY => {
-                let Some(id) = Self::uuids(world, *handle, local_ids).first().copied() else {
+                let ids = Self::uuids(world, *handle, local_ids);
+                let Some(id) = ids.first().copied() else {
                     return Vec::new();
                 };
+                if let Some(events) = self.save_stored(world, &ids, *destination_id) {
+                    return events;
+                }
                 let name = self.props_of(world, id).name.clone();
                 let entry = self.contents_of(*destination_id);
                 entry.0 = entry.0.wrapping_add(1);
@@ -402,7 +484,7 @@ impl DemoSim {
                     let history = self.history.entry(id).or_default();
                     let now = Instant::now();
                     if history.last.is_none_or(|at| now - at > EDIT_GAP) {
-                        history.undo.push((o.position, o.rotation, o.scale));
+                        history.undo.push(history.placed.unwrap_or((o.position, o.rotation, o.scale)));
                         history.redo.clear();
                     }
                     history.last = Some(now);
@@ -416,6 +498,7 @@ impl DemoSim {
                     if let Some(s) = update.scale {
                         o.scale = s;
                     }
+                    history.placed = Some((o.position, o.rotation, o.scale));
                     objects.push(o);
                 }
                 let echo = NetEvent::ObjectUpdates { handle: *handle, objects };
@@ -443,7 +526,8 @@ impl DemoSim {
                     let Some((position, rotation, scale)) = from.pop() else {
                         continue;
                     };
-                    to.push((o.position, o.rotation, o.scale));
+                    to.push(history.placed.unwrap_or((o.position, o.rotation, o.scale)));
+                    history.placed = Some((position, rotation, scale));
                     history.last = None;
                     let mut o = super::replace::demo_update(o);
                     (o.position, o.rotation, o.scale) = (position, rotation, scale);
@@ -454,6 +538,8 @@ impl DemoSim {
             BuildCmd::Delink { handle, local_ids } => {
                 let mut objects = Vec::new();
                 for id in Self::uuids(world, *handle, local_ids) {
+                    // its placements were offsets from the root: stale now
+                    self.history.remove(&id);
                     let Some(idx) = world.objects.index_of_uuid(&id) else { continue };
                     let Some(o) = world.objects.get(idx) else { continue };
                     let Some((p, r)) = super::replace::region_transform(world, idx) else {
@@ -478,6 +564,9 @@ impl DemoSim {
                 };
                 let mut objects = Vec::new();
                 for id in &ids {
+                    // its placements were in the region (or another root's
+                    // frame): stale once it is part of this linkset
+                    self.history.remove(id);
                     let Some(idx) = world.objects.index_of_uuid(id) else { continue };
                     let Some(o) = world.objects.get(idx) else { continue };
                     let Some((op, or)) = super::replace::region_transform(world, idx) else {
@@ -575,10 +664,16 @@ impl DemoSim {
                 }
                 events
             }
+            BuildCmd::RezInventory(rez)
+                if !rez.from_task.is_nil() && (self.stored.contains_key(&rez.item.id) || self.stored_group.contains_key(&rez.item.id)) =>
+            {
+                self.rez_stored(world, rez)
+            }
             BuildCmd::RezInventory(rez) => {
                 let object = crate::demo::inventory_rez(rez);
                 if rez.from_task.is_nil() {
                     self.rezzed_from.insert(object.full_id, rez.item.parent);
+                    self.rezzed_item.insert(object.full_id, rez.item.id);
                 } else {
                     self.rezzed_from_task.insert(object.full_id, rez.from_task);
                 }
@@ -590,6 +685,15 @@ impl DemoSim {
             }
             BuildCmd::Select { handle, local_ids } => {
                 let ids = Self::uuids(world, *handle, local_ids);
+                for id in &ids {
+                    if let Some(o) = world.objects.index_of_uuid(id).and_then(|i| world.objects.get(i)) {
+                        self.history
+                            .entry(*id)
+                            .or_default()
+                            .placed
+                            .get_or_insert((o.position, o.rotation, o.scale));
+                    }
+                }
                 self.reply_props(world, &ids)
             }
             BuildCmd::SetName { handle, local_ids, name } => {
@@ -635,6 +739,26 @@ impl DemoSim {
                 }
                 self.reply_props(world, &ids)
             }
+            BuildCmd::SetNewObjectNextOwner {
+                handle,
+                local_id,
+                modify,
+                copy,
+                transfer,
+            } => {
+                let ids = Self::uuids(world, *handle, &[*local_id]);
+                for id in &ids {
+                    let p = self.props_of(world, *id);
+                    for (set, mask) in [(*modify, perm::MODIFY), (*copy, perm::COPY), (*transfer, perm::TRANSFER)] {
+                        if set {
+                            p.next_owner_mask |= mask;
+                        } else {
+                            p.next_owner_mask &= !mask;
+                        }
+                    }
+                }
+                self.reply_props(world, &ids)
+            }
             BuildCmd::SetGroup {
                 handle,
                 local_ids,
@@ -675,7 +799,13 @@ impl DemoSim {
                 self.reply_props(world, &ids)
             }
             BuildCmd::RequestTaskInventory { object_id, .. } => {
-                let (serial, items) = self.contents_of(*object_id).clone();
+                let (serial, mut items) = self.contents_of(*object_id).clone();
+                // the demo's stock items are ours; in someone else's object
+                // (another avatar's attachment) they are its owner's
+                let owner = owner_of(world, *object_id);
+                for item in items.iter_mut().filter(|i| i.owner_id == crate::demo::DEMO_AGENT) {
+                    item.owner_id = owner;
+                }
                 let root = TaskItem {
                     item_id: *object_id,
                     is_folder: true,
@@ -873,6 +1003,223 @@ impl DemoSim {
         }
     }
 
+    /// RezObject of a stored object item (`AURORA_DEMO_DEEP_PERMS`): a copy
+    /// holding what the item holds, under new item ids, with the item's
+    /// name and masks, and its child prims with theirs; `run-refuse`
+    /// answers with an alert instead.
+    fn rez_stored(&mut self, world: &World, rez: &aurora_net::inventory::rez::RezInventory) -> Vec<NetEvent> {
+        if self.deep_refuse || super::deep_perms::demo::refuse() {
+            return vec![NetEvent::Alert {
+                message: format!(
+                    "Can't rez object '{}' at {{ {:.1}, {:.1}, {:.1} }} because the owner of this land does not allow it.",
+                    rez.item.name, rez.ray_end.x, rez.ray_end.y, rez.ray_end.z
+                ),
+            }];
+        }
+        if let Some(parts) = self.stored_group.get(&rez.item.id).cloned() {
+            return self.rez_group(world, rez, parts);
+        }
+        let object = crate::demo::inventory_rez(rez);
+        let id = object.full_id;
+        self.rezzed_from_task.insert(id, rez.from_task);
+        self.rezzed_groups.insert(id, rez.group);
+        self.stored_copies.insert(id, rez.item.id);
+        let held = self.stored.get(&rez.item.id).cloned().unwrap_or_default();
+        let items = self.adopt(held, id);
+        self.contents.insert(id, (1, items));
+        let mut objects = vec![object.clone()];
+        let mut children = Vec::new();
+        for (n, held) in self
+            .stored_links
+            .get(&rez.item.id)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+        {
+            let child_id = Uuid::new_v4();
+            let mut child = object.clone();
+            child.full_id = child_id;
+            child.local_id = crate::demo::next_rez_local_id();
+            child.parent_id = object.local_id;
+            // (a child's position is its parent's frame)
+            child.position = glam::Vec3::new(0.6 * (n as f32 + 1.0), 0.0, 0.0);
+            child.scale = glam::Vec3::splat(0.5);
+            let items = self.adopt(held, child_id);
+            self.contents.insert(child_id, (1, items));
+            children.push(child_id);
+            objects.push(child);
+        }
+        self.copy_children.insert(id, children);
+        let item = &rez.item;
+        let p = self.props_of(world, id);
+        p.name.clone_from(&item.name);
+        p.base_mask = item.base_mask;
+        p.owner_mask = item.owner_mask;
+        p.group_mask = item.group_mask;
+        p.everyone_mask = item.everyone_mask;
+        p.next_owner_mask = item.next_owner_mask;
+        vec![NetEvent::ObjectUpdates {
+            handle: rez.handle,
+            objects,
+        }]
+    }
+
+    /// A coalesced item rezzed: one root per part, side by side, each with
+    /// its own contents and the item's masks.
+    fn rez_group(&mut self, world: &World, rez: &aurora_net::inventory::rez::RezInventory, parts: Vec<Vec<TaskItem>>) -> Vec<NetEvent> {
+        let mut objects = Vec::new();
+        let mut ids = Vec::new();
+        for (n, held) in parts.into_iter().enumerate() {
+            let mut object = crate::demo::inventory_rez(rez);
+            object.position.x += 1.5 * n as f32;
+            let id = object.full_id;
+            self.rezzed_from_task.insert(id, rez.from_task);
+            self.rezzed_groups.insert(id, rez.group);
+            self.stored_copies.insert(id, rez.item.id);
+            let items = self.adopt(held, id);
+            self.contents.insert(id, (1, items));
+            let item = &rez.item;
+            let p = self.props_of(world, id);
+            p.name.clone_from(&item.name);
+            p.base_mask = item.base_mask;
+            p.owner_mask = item.owner_mask;
+            p.group_mask = item.group_mask;
+            p.everyone_mask = item.everyone_mask;
+            p.next_owner_mask = item.next_owner_mask;
+            ids.push(id);
+            objects.push(object);
+        }
+        for id in &ids {
+            self.copy_parts.insert(*id, ids.clone());
+        }
+        vec![NetEvent::ObjectUpdates {
+            handle: rez.handle,
+            objects,
+        }]
+    }
+
+    /// Items of a stored listing in a rezzed prim: new ids, what their
+    /// object items hold following them.
+    fn adopt(&mut self, held: Vec<TaskItem>, prim: Uuid) -> Vec<TaskItem> {
+        let mut items = Vec::new();
+        for mut it in held {
+            let old = it.item_id;
+            it.item_id = Uuid::new_v4();
+            it.parent_id = prim;
+            if let Some(inner) = self.stored.get(&old).cloned() {
+                self.stored.insert(it.item_id, inner);
+            }
+            if let Some(links) = self.stored_links.get(&old).cloned() {
+                self.stored_links.insert(it.item_id, links);
+            }
+            if let Some(parts) = self.stored_group.get(&old).cloned() {
+                self.stored_group.insert(it.item_id, parts);
+            }
+            items.push(it);
+        }
+        items
+    }
+
+    /// Save back of a copy rezzed from a stored item: a new object item
+    /// holding the copy's contents, its child prims' and its masks, next
+    /// to the original (as the demo always did), or in its place with
+    /// `run-replace`.
+    fn save_stored(&mut self, world: &World, ids: &[Uuid], destination: Uuid) -> Option<Vec<NetEvent>> {
+        let copy = *ids.first()?;
+        let original = *self.stored_copies.get(&copy)?;
+        // several objects saved together: one coalesced item (only the
+        // first with `deep_split`, as a simulator that kept one)
+        let group: Option<Vec<Vec<TaskItem>>> = (ids.len() > 1 && !self.deep_split).then(|| {
+            ids.iter()
+                .map(|id| self.contents.get(id).map(|c| c.1.clone()).unwrap_or_default())
+                .collect()
+        });
+        let held = self.contents.get(&copy).map(|c| c.1.clone()).unwrap_or_default();
+        let links: Vec<Vec<TaskItem>> = self
+            .copy_children
+            .get(&copy)
+            .map(|children| {
+                children
+                    .iter()
+                    .map(|c| self.contents.get(c).map(|c| c.1.clone()).unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let p = self.props_of(world, copy).clone();
+        let in_place = self.deep_in_place || super::deep_perms::demo::replace_in_place();
+        let entry = self.contents_of(destination);
+        entry.0 = entry.0.wrapping_add(1);
+        let existing = entry.1.iter().position(|i| i.item_id == original);
+        let mut item = existing.and_then(|i| entry.1.get(i).cloned()).unwrap_or_else(|| TaskItem {
+            parent_id: destination,
+            creator_id: DEMO_CREATOR,
+            owner_id: crate::demo::DEMO_AGENT,
+            last_owner_id: DEMO_CREATOR,
+            asset_type: 6,
+            inv_type: 6,
+            creation_date: 1_700_000_000,
+            ..Default::default()
+        });
+        if group.is_some() {
+            // a coalesced item keeps its name (the parts each have theirs)
+            if existing.is_none() {
+                item.name.clone_from(&p.name);
+            }
+            item.flags |= crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
+        } else {
+            item.name.clone_from(&p.name);
+            item.flags &= !crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
+        }
+        item.asset_id = Uuid::new_v4();
+        item.base_mask = p.base_mask;
+        item.owner_mask = p.owner_mask;
+        item.group_mask = p.group_mask;
+        item.everyone_mask = p.everyone_mask;
+        item.next_owner_mask = p.next_owner_mask;
+        match existing {
+            Some(i) if in_place => entry.1[i] = item.clone(),
+            _ => {
+                item.item_id = Uuid::new_v4();
+                entry.1.push(item.clone());
+            }
+        }
+        let (serial, items) = entry.clone();
+        if let Some(parts) = group {
+            self.stored.remove(&item.item_id);
+            self.stored_group.insert(item.item_id, parts);
+        } else {
+            self.stored_group.remove(&item.item_id);
+            self.stored.insert(item.item_id, held);
+        }
+        if !links.is_empty() {
+            self.stored_links.insert(item.item_id, links);
+        }
+        Some(vec![NetEvent::TaskInventory {
+            object: destination,
+            serial: Some(serial),
+            result: Ok(items),
+        }])
+    }
+
+    /// What a stored object item holds (tests).
+    #[cfg(test)]
+    pub(crate) fn stored(&self, item: Uuid) -> Option<&Vec<TaskItem>> {
+        self.stored.get(&item)
+    }
+
+    /// What each part of a stored coalesced item holds (tests).
+    #[cfg(test)]
+    pub(crate) fn stored_group(&self, item: Uuid) -> Option<&Vec<Vec<TaskItem>>> {
+        self.stored_group.get(&item)
+    }
+
+    /// What the child prims of a stored object item hold (tests).
+    #[cfg(test)]
+    pub(crate) fn stored_links(&self, item: Uuid) -> Option<&Vec<Vec<TaskItem>>> {
+        self.stored_links.get(&item)
+    }
+
     /// Capability answers: costs from the prim counts, default physics.
     fn cap_reply(&mut self, world: &World, cap: &str, body: &Llsd) -> Llsd {
         let prims_of = |id: &Uuid| {
@@ -887,7 +1234,12 @@ impl DemoSim {
                 let mut m = Llsd::new_map();
                 for v in body["object_ids"].as_array() {
                     let id = v.as_uuid();
-                    let n = prims_of(&id);
+                    let n = world
+                        .objects
+                        .index_of_uuid(&id)
+                        .and_then(|i| world.objects.get(i))
+                        .and_then(|o| crate::demo::market::land_impact(o.key.local_id))
+                        .unwrap_or_else(|| prims_of(&id));
                     m.insert(
                         id.to_string(),
                         llsd_map! {

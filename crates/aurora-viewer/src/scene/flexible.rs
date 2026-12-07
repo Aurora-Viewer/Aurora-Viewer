@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llflexibleobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Per-object flexies: world-space physics and swept geometry in parallel;
 //! vertex allocations and face records stay in place between frames.
 //! Source: LLVolumeImplFlexible (indra/newview/llflexibleobject.cpp, LGPL 2.1).
@@ -17,7 +28,6 @@
 //! `AURORA_FLEXI_CULL=0` sweeps every one each frame, as before.
 
 use super::*;
-use crate::build::silhouette::{self, Topology};
 use aurora_prim::flexible::Flexible;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -113,27 +123,26 @@ pub(super) struct State {
     id: Uuid,
     pub(super) sim: Flexible,
     last: Instant,
-    outline: Option<Topology>,
 }
 
 impl Scene {
     /// LLVolumeImplFlexible::getPivotPosition / getAnchorPosition: the
     /// negative-Z end, independent of the bent geometry's bounds.
-    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<Vec3> {
+    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<glam::DVec3> {
         let o = world.objects.get(idx)?;
-        let (pos, rot, _) = Self::object_transform(world, idx, now, 0)?;
+        let (pos, rot, _) = super::anchors::edit_transform(world, idx, now)?;
         Some(if o.is_flexible() {
-            pos - rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)
+            pos - (rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)).as_dvec3()
         } else {
             pos
         })
     }
 
-    pub(crate) fn flexible_outline(&self, idx: usize) -> Option<&Topology> {
-        self.flexibles.get(&idx)?.outline.as_ref()
-    }
-
     pub(super) fn sync_flexibles(&mut self, renderer: &mut Renderer, world: &World, synced: &[usize], now: Instant, view: &CullView) {
+        // (the weather wind's unevenness drifts with the hour's seconds)
+        let clock = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| (d.as_secs() % 3600) as f32 + d.subsec_millis() as f32 * 1e-3);
         self.flexibles
             .retain(|&idx, s| world.objects.get(idx).is_some_and(|o| o.full_id == s.id && o.is_flexible()));
         for &idx in synced {
@@ -148,8 +157,15 @@ impl Scene {
                 id: o.full_id,
                 sim: Flexible::new(p.softness, world.visual_scale(idx).z, pos, rot),
                 last: now,
-                outline: None,
             });
+        }
+        // the 3D drawing paused (`drawing_paused`): no sway and no geometry
+        // nobody sees; each flexi goes on from its shape once it is drawn
+        // again (its step is capped, `Flexible::update`)
+        if self.drawing_paused {
+            self.stats.flexies = 0;
+            self.stats.flexies_held = 0;
+            return;
         }
         let views = FlexiViews {
             view,
@@ -158,6 +174,7 @@ impl Scene {
         };
         let cull = flexi_cull();
         let held = AtomicUsize::new(0);
+        let weather = self.weather_wind;
         let mut states: Vec<(usize, &mut State)> = self.flexibles.iter_mut().map(|(&idx, state)| (idx, state)).collect();
         let updates = frame_par::filter_map_mut(&mut states, FLEXIBLE_GRAIN, |(idx, state)| {
             let idx = *idx;
@@ -183,15 +200,18 @@ impl Scene {
             state.last = now;
             let region = world.regions.get(&o.key.region);
             let offset = world.region_offset(o.key.region).unwrap_or(Vec3::ZERO);
-            state.sim.update(p, pos, rot, dt, |sample| {
-                if hud {
-                    Vec3::ZERO
-                } else {
-                    region.map_or(Vec3::ZERO, |r| r.wind.velocity(sample - offset, r.heightmap.size_x as f32))
-                }
-            });
-            // (a selected one keeps its outline in step with its mesh)
-            if cull && !hud && !self.selection_silhouettes.contains(&idx) {
+            // the air's wind: Aurora Weather's while it blows, drawn for this
+            // viewer only, a little uneven from place to place so that flexis
+            // side by side do not sway in step; the region's otherwise, as in
+            // Firestorm
+            let air = |sample: Vec3| match weather {
+                Some(w) => weather_gusting(w, sample, clock),
+                None => region.map_or(Vec3::ZERO, |r| r.wind.velocity(sample - offset, r.heightmap.size_x as f32)),
+            };
+            state
+                .sim
+                .update(p, pos, rot, dt, |sample| if hud { Vec3::ZERO } else { air(sample) });
+            if cull && !hud {
                 let water = region.and_then(|r| r.info.as_ref()).map(|i| i.water_height);
                 if !views.show(pos, flexi_bounds(scale), water) {
                     held.fetch_add(1, Ordering::Relaxed);
@@ -205,16 +225,13 @@ impl Scene {
                 &path,
                 scale,
             );
-            // Only selected flexies need silhouette topology. Build it
-            // from the exact rendered mesh on the same thread.
-            let outline = self.selection_silhouettes.contains(&idx).then(|| silhouette::from_mesh(&mesh));
             let (faces, min, max) = jobs::volume_to_faces(&mesh);
             let prepared = jobs::PreparedGeom::new(faces, min, max, true, None);
-            Some((idx, key, prepared, outline, pos, rot, scale))
+            Some((idx, key, prepared, pos, rot, scale))
         });
         self.stats.flexies = updates.len();
         self.stats.flexies_held = held.into_inner();
-        for (idx, key, prepared, outline, pos, rot, scale) in updates {
+        for (idx, key, prepared, pos, rot, scale) in updates {
             let Some(GeomEntry {
                 state: GeomState::Ready(geom),
                 ..
@@ -244,9 +261,6 @@ impl Scene {
             geom.min = prepared.min;
             geom.max = prepared.max;
             geom.pick_faces = prepared.pick_faces;
-            if let Some(state) = self.flexibles.get_mut(&idx) {
-                state.outline = outline;
-            }
             let model = Mat4::from_scale_rotation_translation(scale, rot, pos);
             let g = &mut self.gpu[idx];
             g.center = model.transform_point3((geom.min + geom.max) * 0.5);
@@ -336,5 +350,41 @@ mod tests {
         let scale = Vec3::new(0.2, 0.3, 4.0);
         let far = (scale.z * 0.5 + scale.z) + scale.truncate().length() * 0.5;
         assert!(flexi_bounds(scale) >= far);
+    }
+}
+
+/// Aurora Weather's wind `w` (m/s, one for the whole view) at `at`, `clock`
+/// seconds: a little stronger or weaker and turned a little from place to
+/// place and moment to moment (a few metres and seconds apart), so that
+/// flexis side by side do not sway in step.
+fn weather_gusting(w: Vec3, at: Vec3, clock: f32) -> Vec3 {
+    let speed = w.length();
+    if speed < 1e-3 {
+        return w;
+    }
+    let a = (at.x * 0.37 + at.y * 0.29 + clock * 1.7).sin() + 0.5 * (at.x * -0.21 + at.y * 0.53 + clock * 2.9).sin();
+    let b = (at.x * 0.23 - at.y * 0.41 + clock * 1.3).cos();
+    let across = Vec3::new(-w.y, w.x, 0.0) / speed;
+    w * (1.0 + 0.2 * a / 1.5) + across * (0.15 * speed * b)
+}
+
+#[cfg(test)]
+mod weather_wind_tests {
+    use super::*;
+
+    #[test]
+    fn the_weather_wind_varies_a_little_and_keeps_its_way() {
+        let w = Vec3::new(6.0, 0.0, 0.0);
+        let mut seen = Vec::new();
+        for i in 0..50 {
+            let v = weather_gusting(w, Vec3::new(i as f32 * 1.7, i as f32 * 0.9, 20.0), i as f32 * 0.3);
+            assert!(v.is_finite());
+            // the same way, within a fifth or so of its strength
+            assert!(v.x > 4.0 && v.x < 8.0 && v.y.abs() < 1.2, "{v}");
+            seen.push(v.x);
+        }
+        let spread = seen.iter().cloned().fold(f32::MIN, f32::max) - seen.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(spread > 0.5, "it varies: {spread}");
+        assert_eq!(weather_gusting(Vec3::ZERO, Vec3::ONE, 1.0), Vec3::ZERO);
     }
 }

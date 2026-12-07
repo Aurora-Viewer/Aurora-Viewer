@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterwearablefavorites.cpp,
+//   newview/fsfloaterwearablefavorites.h
+//     Copyright (c) 2018 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llinventoryfunctions.h, newview/llinventorylistitem.cpp,
+//   newview/llviewerinventory.cpp, newview/llwearableitemslist.cpp,
+//   newview/llwearableitemslist.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Favorite Wearables: a folder of links to wearables and attachments,
 //! with subfolders, listed by its own window (`ui/appearance/wearable_favorites.rs`).
 //! Port of FSFloaterWearableFavorites::{getWearableFavoritesFolderID,
@@ -324,6 +341,26 @@ fn outfit_link(it: &aurora_net::inventory::InvItem) -> OutfitLink {
     }
 }
 
+/// Links per AIS CreateInventory request. The Legacy Viewer links each
+/// dropped favorite by its own request (onItemDAD → link_inventory_object);
+/// one request for a whole import of a thousand links outlasted the server's
+/// reply time, while a hundred keep each reply to seconds, in a few requests.
+pub const LINKS_PER_REQUEST: usize = 100;
+
+/// The CreateInventory requests that link `links` into `parent`, in order,
+/// `LINKS_PER_REQUEST` at most each.
+fn link_operations(parent: Uuid, links: Vec<OutfitLink>) -> Vec<Operation> {
+    let mut links = links.into_iter().peekable();
+    let mut out = Vec::new();
+    while links.peek().is_some() {
+        out.push(Operation::Links {
+            parent,
+            links: links.by_ref().take(LINKS_PER_REQUEST).collect(),
+        });
+    }
+    out
+}
+
 /// link_inventory_object for each original, into `to`.
 pub fn link(inv: &Inventory, targets: &[Uuid], to: Uuid) -> Option<Mutation> {
     let links: Vec<OutfitLink> = targets.iter().filter_map(|id| inv.items.get(id)).map(outfit_link).collect();
@@ -331,7 +368,7 @@ pub fn link(inv: &Inventory, targets: &[Uuid], to: Uuid) -> Option<Mutation> {
         return None;
     }
     Some(Mutation {
-        operations: vec![Operation::Links { parent: to, links }],
+        operations: link_operations(to, links),
         refresh: vec![to],
         ..Default::default()
     })
@@ -400,7 +437,7 @@ fn import_folder(inv: &Inventory, from: Uuid, to: Uuid, existing: bool, plan: &m
     if !links.is_empty() {
         plan.links += links.len();
         plan.change.refresh.push(to);
-        plan.change.operations.push(Operation::Links { parent: to, links });
+        plan.change.operations.extend(link_operations(to, links));
     }
     let mut subfolders: Vec<_> = f
         .children
@@ -559,6 +596,10 @@ pub fn delete_folder(inv: &Inventory, id: Uuid) -> Option<Mutation> {
 /// (`appearance::seed_demo`): worn and spare clothing, attachments and body
 /// parts, and an "Evening" folder holding two of them.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     use super::inventory::{FetchState, Folder};
     let folder = |inv: &mut Inventory, id: Uuid, parent: Uuid, name: &str| {
         inv.folders.insert(
@@ -649,6 +690,10 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
 /// one it lacks, a broken link, an "Evening" subfolder (ours exists) and a
 /// "Party" one (ours does not).
 pub fn seed_demo_legacy(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     use super::inventory::{FetchState, Folder};
     let root = inv.root;
     let folder = |inv: &mut Inventory, id: u128, parent: Uuid, name: &str| {

@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's workspace (the conversations' "Aurora" and "Compact" styles,
 //! the human's choice of 2026-10-15): the window of conversations laid
 //! out as a desktop chat. The column of conversations (`sidebar.rs`) at
@@ -179,16 +198,17 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
     ui.interact(all, ui.scope_id().with("workspace_still"), egui::Sense::drag());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let contacts_sub = if friends.is_some() {
-            sidebar::ContactsSub::Friends
-        } else {
-            sidebar::ContactsSub::Lists
+        let contacts_sub = match &friends {
+            Some(f) if f.st.pane_groups => sidebar::ContactsSub::Groups,
+            Some(_) => sidebar::ContactsSub::Friends,
+            None => sidebar::ContactsSub::Lists,
         };
         let contacts_clicked = sidebar::show(
             ui,
             p,
             pics,
             images,
+            emoji,
             world,
             st,
             actions,
@@ -275,6 +295,8 @@ pub(super) fn pane(
     narrow: bool,
     h: f32,
 ) {
+    // the conversation may have changed since the pass began (Ctrl+W, a tab)
+    super::popout::pickers_follow_view(st);
     let pane = ui.available_rect_before_wrap();
     let pane = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), h));
     // the mockup's `.main`: the field's colour at 55 %, its bottom right
@@ -380,7 +402,7 @@ pub(super) fn pane(
         // the hint over the faded messages; over the pane, where `drops`
         // outlines the zone, it takes the ink
         let area = egui::Rect::from_min_size(egui::pos2(pane.left(), body_top), egui::vec2(lines_w, lines_h));
-        let over = ui.rect_contains_pointer(pane) && crate::ui::inventory::drag::carried_count(ui.ctx()).is_some();
+        let over = ui.rect_contains_pointer(pane) && crate::ui::inventory::drag::give_count(ui.ctx()).is_some();
         give_drop::hint(ui.painter(), p, give_id, area, over, &world.session_title(&id), fade);
     }
     let mut quote = None;
@@ -460,14 +482,14 @@ pub(super) fn drops(
     }
 }
 
-/// `AURORA_DEMO_CONV_GIVE=away|over|many|drop|give` (with `AURORA_DEMO_CONV=aurora`).
+/// `AURORA_DEMO_CONV_GIVE=away|over|many|drop|give|worn|next-owner` (with `AURORA_DEMO_CONV=aurora`).
 fn give_demo() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     MODE.get_or_init(|| {
         (std::env::var("AURORA_DEMO").as_deref() == Ok("1"))
             .then(|| std::env::var("AURORA_DEMO_CONV_GIVE").ok())
             .flatten()
-            .filter(|mode| matches!(mode.as_str(), "away" | "over" | "many" | "drop" | "give"))
+            .filter(|mode| matches!(mode.as_str(), "away" | "over" | "many" | "drop" | "give" | "worn" | "next-owner"))
     })
     .as_deref()
 }
@@ -484,13 +506,15 @@ const GIVE_DEMO_ITEMS: [u128; 7] = [8100, 8103, 8109, 8110, 8111, 8104, 8105];
 /// (`away`), or on the conversation with one entry (`over`) or three
 /// (`many`), never released; `drop` releases seven entries of the demo
 /// inventory on it at frame 720, which opens the give confirmation, and
-/// `give` then answers it with Enter at frame 740. No button is pressed:
+/// `give` then answers it with Enter at frame 740. `worn` and `next-owner`
+/// drop the selected single item of the matching demo inventory at frame 720.
+/// No button is pressed:
 /// the payload alone lasts until a release.
 pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let Some(mode) = give_demo().filter(|_| frame >= 700) else {
         return Vec::new();
     };
-    let drop = matches!(mode, "drop" | "give");
+    let drop = matches!(mode, "drop" | "give" | "worn" | "next-owner");
     if mode == "give" && frame == 740 {
         return [true, false]
             .map(|pressed| egui::Event::Key {
@@ -504,6 +528,8 @@ pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Eve
     }
     if frame == 700 {
         let ids = match mode {
+            "worn" => vec![Uuid::from_u128(720)],
+            "next-owner" => vec![Uuid::from_u128(8100)],
             _ if drop => GIVE_DEMO_ITEMS.iter().map(|&n| Uuid::from_u128(n)).collect(),
             "many" => (1..=3)
                 .map(|k| Uuid::from_u128(0xde40_9170_0000_0000_0000_0000_0000_0000 + k))
@@ -515,6 +541,7 @@ pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Eve
     let pane = ctx.data(|d| d.get_temp::<egui::Rect>(give_demo_id()));
     let pos = match (mode, pane) {
         ("away", _) | (_, None) => egui::pos2(4.0, 4.0),
+        ("worn" | "next-owner", Some(pane)) => egui::pos2(pane.left() + pane.width() * 0.2, pane.center().y),
         (_, Some(pane)) => pane.center(),
     };
     let mut events = vec![egui::Event::PointerMoved(pos)];
@@ -543,8 +570,14 @@ fn note_new_line(ui: &egui::Ui, world: &World, st: &mut ChatUi, read: Option<(us
     };
     let unread = read.map_or(0, |(unread, _)| unread);
     let looked = ui.input(|i| i.focused) && !st.views.get(&st.selected).is_some_and(view::View::is_paused);
-    st.new_lines
-        .frame(st.selected, ui.ctx().cumulative_frame_nr(), looked, first, lines, unread);
+    st.new_lines.frame(
+        st.selected,
+        ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
+        looked,
+        first,
+        lines,
+        unread,
+    );
 }
 
 /// Where the "New" line of each conversation sits (the human's rule of

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's "Search" (the default; Preferences › Aurora gives back the
 //! Legacy Viewer's tabs, `ui/search.rs`): one field for every directory,
 //! chips for the type with the number of results, the filters of the type
@@ -14,13 +29,14 @@
 //! and its rating: the lists of the Legacy Viewer's places panels do the
 //! same for each landmark they show (LLRemoteParcelInfoProcessor).
 
-use super::{SearchAction, SearchUi, WebEnv, aurora_details, combo, event_categories, place_categories, status_text, unix_now};
+use super::{SearchAction, SearchUi, WebEnv, aurora_details, combo, event_categories, status_text, unix_now};
 use crate::settings::ClockZone;
 use crate::theme::Palette;
 use crate::ui::place_card::{self, RowSize, Thumb};
 use crate::ui::place_details::Ctx;
 use crate::ui::widgets::{self, ActionKind};
 use crate::world::search::{Key, Request, Row, RowIcon, Search, SearchSettings, Status, Tab, Value};
+use aurora_i18n::UiUpper;
 use aurora_net::search::{
     AgentAccess, EventsMode, LandFilter, LandKind, LandSort, PLACE_CATEGORY_ANY, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE, SIM_ACCESS_PG,
 };
@@ -380,7 +396,9 @@ impl SearchUi {
             return None;
         }
         let n = list.rows.len();
-        Some(if list.has_next {
+        Some(if let Some(total) = list.web_total {
+            total.to_string()
+        } else if list.has_next {
             aurora_i18n::tr!("search-aurora-count-more", count = n as i64)
         } else {
             n.to_string()
@@ -428,16 +446,11 @@ impl SearchUi {
             } else {
                 aurora_i18n::tr!("search-aurora-hint")
             };
-            let clear = if self.aurora.text.is_empty() { 0.0 } else { 28.0 };
-            let field = widgets::search_box(ui, p, &mut self.aurora.text, hint, ui.available_width() - clear);
+            let field = widgets::clearable_search_box(ui, p, &mut self.aurora.text, hint, ui.available_width());
             if std::mem::take(&mut self.focus) {
                 field.request_focus();
             }
             find |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if clear > 0.0 && widgets::icon_button(ui, p, "x", aurora_i18n::tr!("search-aurora-clear"), true) {
-                self.aurora.text.clear();
-                self.focus = true;
-            }
         });
         ui.add_space(6.0);
         // Counts and translated labels can exceed the minimum width. Wrap
@@ -546,6 +559,7 @@ impl SearchUi {
             let room = Vec2::new((ui.available_width() - count_w - 12.0).max(80.0), 28.0);
             ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                let web_places = world.search.web_places_enabled();
                 if matches!(kind, Kind::All | Kind::Places | Kind::Events | Kind::Classifieds | Kind::Land) {
                     let boxes = &mut settings.aurora_ratings;
                     for (on, name, allowed) in [
@@ -584,9 +598,12 @@ impl SearchUi {
                             ui,
                             "aurora-search-place-category",
                             &mut self.places_category,
-                            &place_categories(),
+                            &super::place_categories(),
                             180.0,
                         );
+                        if web_places {
+                            super::web_sort_combo(ui, "aurora-places-sort", &world.search, actions);
+                        }
                     }
                     Kind::Classifieds => {
                         ui.add_space(6.0);
@@ -692,7 +709,9 @@ impl SearchUi {
                 results(n, lists.iter().any(|l| l.has_next))
             }
             kind => match kind.tab().and_then(|t| search.list(t)) {
-                Some(list) if self.aurora_shows(list.tab) => results(list.rows.len(), list.has_next),
+                Some(list) if self.aurora_shows(list.tab) => {
+                    results(list.web_total.unwrap_or(list.rows.len()), list.web_total.is_none() && list.has_next)
+                }
                 _ => String::new(),
             },
         }
@@ -756,17 +775,25 @@ impl SearchUi {
                             continue;
                         };
                         let rows = list.sorted();
+                        if list.web_fallback && rows.is_empty() {
+                            note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
+                        }
                         if rows.is_empty() {
                             continue;
                         }
                         any = true;
-                        let total = if list.has_next {
+                        let total = if let Some(total) = list.web_total {
+                            total.to_string()
+                        } else if list.has_next {
                             aurora_i18n::tr!("search-aurora-count-more", count = rows.len() as i64)
                         } else {
                             rows.len().to_string()
                         };
                         if section_head(ui, p, Kind::of(tab), &total, rows.len() > SECTION_ROWS) {
                             goto = Some(Kind::of(tab));
+                        }
+                        if list.web_fallback {
+                            note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
                         }
                         for row in rows.iter().take(SECTION_ROWS) {
                             self.aurora_row(ui, c, tab, row, selection, &mut asks, actions);
@@ -786,6 +813,9 @@ impl SearchUi {
                 if !self.aurora_shows(tab) {
                     note(ui, aurora_i18n::tr!("search-aurora-start").to_owned());
                     return;
+                }
+                if list.web_fallback {
+                    note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
                 }
                 let rows = list.sorted();
                 if rows.is_empty() {
@@ -855,7 +885,39 @@ impl SearchUi {
                 actions.push(action);
             }
         };
+        let web_place = (tab == Tab::Places)
+            .then(|| world.search.list(tab).and_then(|list| list.web_results.get(&row.key)))
+            .flatten();
         let resp = match (tab, row.key) {
+            (Tab::Places, _) if web_place.is_some() => {
+                let place = web_place.expect("web Places row");
+                let parcel = if let Key::Id(id) = row.key {
+                    let data = world.profiles.parcels.get(&id);
+                    if data.is_none() {
+                        ask(&mut self.aurora.asked, id, SearchAction::WantParcel(id));
+                    }
+                    data
+                } else {
+                    None
+                };
+                let snapshot = parcel.map(|d| d.snapshot).filter(|s| !s.is_nil());
+                if let Some(snapshot) = snapshot {
+                    c.wanted_images.insert(snapshot);
+                }
+                let subtitle = super::web_place_location(world, place);
+                let card = place_card::Row {
+                    thumb: Thumb::Picture(snapshot.and_then(|s| c.images.get(&s))),
+                    title: &row.name,
+                    subtitle: &subtitle,
+                    rating: Some(super::web_place_rating(place)),
+                    selected,
+                };
+                place_card::row(ui, p, size, &card, |ui| {
+                    if let Some(Value::Int(traffic)) = row.values.first() {
+                        meta(ui, p, Some("walk"), &aurora_i18n::integer(*traffic));
+                    }
+                })
+            }
             (Tab::Places | Tab::Land, Key::Id(id)) => {
                 let parcel = world.profiles.parcels.get(&id);
                 if parcel.is_none() {
@@ -948,7 +1010,7 @@ impl SearchUi {
                 let date = start.map(|unix| {
                     let (_, month, day, ..) = super::event_parts(unix, zone);
                     (
-                        crate::ui::land::months()[month - 1].trim_end_matches('.').to_uppercase(),
+                        crate::ui::land::months()[month - 1].trim_end_matches('.').ui_upper(),
                         day.to_string(),
                     )
                 });
@@ -1042,11 +1104,13 @@ impl SearchUi {
             (Tab::People, Key::Id(id)) => {
                 // LLAvatarActions::showProfile on a double click;
                 // gFSAvatarSearchMenu on a right click
+                // (FSFloaterSearch has no `@shownames` test: its results
+                // name their residents, `NameScope::Roster`)
                 if resp.double_clicked() {
-                    crate::ui::profile::request_open(ui.ctx(), id);
+                    crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::RosterProfile(id));
                 }
                 crate::ui::menu::context_menu(&resp, p, |ui| {
-                    crate::ui::context::avatar_list_menu(ui, p, world, id, crate::ui::context::AvatarList::Name)
+                    crate::ui::context::avatar_roster_menu(ui, p, world, id, crate::ui::context::AvatarList::Search)
                 });
             }
             (Tab::Groups, Key::Id(id)) if resp.double_clicked() => crate::ui::group_profile::request_open(ui.ctx(), id),
@@ -1097,7 +1161,7 @@ fn section_head(ui: &mut egui::Ui, p: &Palette, kind: Kind, count: &str, more: b
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         widgets::glyph(ui, kind.icon(), p.muted, 13.0);
-        let caps = RichText::new(kind.label().to_uppercase())
+        let caps = RichText::new(kind.label().ui_upper())
             .size(11.0)
             .color(p.muted)
             .family(crate::ui::fonts::semibold(ui.ctx()));

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llxml/llcontrol.cpp, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The settings by name, for the Debug Settings window (`ui/debug_settings.rs`):
 //! the role of LLControlGroup (indra/llxml/llcontrol.cpp, originally LGPL 2.1)
 //! for typed settings.
@@ -29,6 +44,10 @@ const HIDDEN: &[&str] = &[
     "settings_version",
     "cache_location",
     "chat_log_location",
+    "log_legacy_layout",
+    "chat_log_accounts",
+    "chat_log_legacy_default",
+    "custom_language_file",
     "window_fullscreen",
     "new_profile",
 ];
@@ -113,7 +132,9 @@ impl Locks {
             "camera.preset" | "camera.camera_offset" | "camera.focus_offset" | "camera.offset_scale" => self.camera_preset,
             "camera.fov" => self.camera_fov,
             "autoresponse.dnd_text" => self.sendim,
-            "rlva_enabled" => self.restricted,
+            // (RLVa's own switch is free: a change applies at the next
+            // start, world/rlva/switch.rs)
+            "rlva_enabled" => false,
             _ => self.restricted && key.starts_with("rlva."),
         }
     }
@@ -161,7 +182,13 @@ fn document(settings: &Settings) -> Value {
 /// Every setting that can be edited, sorted by key.
 pub fn entries(settings: &Settings, defaults: &Value) -> Vec<Entry> {
     let mut out = Vec::new();
-    let current = document(&settings.to_saved());
+    // The file's form: the user's own values where a hold raises them. The
+    // automatic responses are the exception: the file keeps the shared ones
+    // (autoresponse_account.rs) while `set` changes those of the account
+    // logged in, so these are the ones listed.
+    let mut listed = settings.to_saved();
+    listed.autoresponse.clone_from(&settings.autoresponse);
+    let current = document(&listed);
     if let (Value::Object(values), Value::Object(defaults)) = (&current, defaults) {
         walk("", values, defaults, &mut out);
     }
@@ -232,8 +259,14 @@ impl Settings {
     fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
+        self.autoresponse_account = current.autoresponse_account.clone();
+        self.interface_account = current.interface_account.clone();
+        self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
         self.draw_stepping = current.draw_stepping;
+        // (Autotune's hold: without it, the tuned values would become the
+        // user's and be saved)
+        self.autotune_hold = current.autotune_hold;
         self.newer_file = current.newer_file.clone();
         self.new_profile = current.new_profile;
         self.camera_limits_restored = current.camera_limits_restored;
@@ -281,6 +314,30 @@ mod tests {
         assert_eq!(entry_of(&Settings::default(), "language").kind, Kind::Text);
     }
 
+    /// Debug Settings lists and changes the responses of the account logged
+    /// in (#5024); the shared ones the file keeps are not what it shows.
+    #[test]
+    fn the_responses_listed_are_those_of_the_account_logged_in() {
+        // (a file that does not exist, and nothing here saves it)
+        let file = std::env::temp_dir()
+            .join(format!("aurora-registry-{}", uuid::Uuid::new_v4()))
+            .join(crate::settings::autoresponse_account::FILE);
+        let key = "autoresponse.autorespond";
+        let mut s = Settings::default();
+        s.select_autoresponse_account(file);
+        assert_eq!(entry_of(&s, key).value, json!(false));
+        // turned on from Preferences or the Online status menu
+        s.autoresponse.autorespond = true;
+        assert_eq!(entry_of(&s, key).value, json!(true), "the account's, not the shared one");
+        // and off from the list: the switch shows it
+        set(&mut s, key, json!(false)).expect("set");
+        assert!(!s.autoresponse.autorespond);
+        assert_eq!(entry_of(&s, key).value, json!(false));
+        set(&mut s, key, json!(true)).expect("set");
+        assert!(s.autoresponse.autorespond && s.autoresponse_account.is_some());
+        assert!(!s.to_saved().autoresponse.autorespond, "the file keeps the shared value");
+    }
+
     #[test]
     fn the_login_this_pc_and_keys_are_never_listed() {
         let mut s = Settings {
@@ -305,6 +362,10 @@ mod tests {
             "window_x",
             "cache_location",
             "chat_log_location",
+            "log_legacy_layout",
+            "chat_log_accounts",
+            "chat_log_legacy_default",
+            "custom_language_file",
             "settings_version",
             "gifs.giphy_key",
             "gifs.klipy_key",
@@ -416,6 +477,7 @@ mod tests {
             new_profile: true,
             camera_limits_restored: true,
             hover_height_account: Some(uuid::Uuid::from_u128(7)),
+            chat_log_account: Some(crate::settings::chat_log::account_key("agni", uuid::Uuid::from_u128(9))),
             mfa_hash: "kept".into(),
             ..Settings::default()
         };
@@ -430,8 +492,36 @@ mod tests {
         assert!(s.build.select_probes && s.radar.alert_sounds);
         assert!(s.world_overlays.land_owners && s.world_overlays.hide_particles);
         assert_eq!(s.hover_height_account, Some(uuid::Uuid::from_u128(7)));
+        assert_eq!(
+            s.chat_log_account,
+            Some(crate::settings::chat_log::account_key("agni", uuid::Uuid::from_u128(9)))
+        );
         assert_eq!(s.mfa_hash, "kept");
         assert_eq!(s.username, "someone");
+    }
+
+    #[test]
+    fn autotunes_hold_survives_a_change_and_the_users_values_stay_theirs() {
+        use crate::settings::autotune::{Hold, Tuned};
+        let mut s = Settings {
+            draw_distance: 256.0,
+            max_avatars: 16,
+            ..Settings::default()
+        };
+        let mut hold = Hold::new(&s);
+        hold.write(
+            &mut s,
+            Tuned {
+                draw_distance: 64.0,
+                max_avatars: 6,
+            },
+        );
+        s.autotune_hold = Some(hold);
+        set(&mut s, "show_huds", json!(false)).expect("set");
+        assert!(s.autotune_hold.is_some());
+        assert_eq!((s.draw_distance, s.max_avatars), (64.0, 6), "still tuned");
+        let saved = s.to_saved();
+        assert_eq!((saved.draw_distance, saved.max_avatars), (256.0, 16), "the file keeps the user's");
     }
 
     #[test]
@@ -465,7 +555,9 @@ mod tests {
             restricted: true,
             ..Locks::default()
         };
-        assert!(held.locked("rlva_enabled") && held.locked("rlva.allow_ooc"));
+        assert!(held.locked("rlva.allow_ooc"));
+        // the switch waits for the next start instead
+        assert!(!held.locked("rlva_enabled"));
         assert!(!held.locked("rlva_something_else") && !held.locked("show_huds"));
     }
 }

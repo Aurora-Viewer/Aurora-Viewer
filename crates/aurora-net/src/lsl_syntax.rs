@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llkeywords.cpp, llui/llkeywords.h, newview/llsyntaxid.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The LSL keywords of the simulator: SimulatorFeatures names the syntax in
 //! use (`LSLSyntaxId`), the LSLSyntax capability serves it, and the viewer
 //! keeps it in its cache under that id.
@@ -338,7 +349,7 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("aurora-defs-{}", Uuid::new_v4()));
         let id = Uuid::from_u128(0xdef);
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let defs = load_definitions(&http, &url, &dir, id).await.expect("definitions");
         server.await.expect("server");
         assert!(keywords(defs.lsl.as_ref().expect("LSL")).is_some_and(|k| k.iter().any(|k| k.name == "llSay")));
@@ -358,7 +369,7 @@ mod tests {
         let id = Uuid::from_u128(0xdee);
         std::fs::create_dir_all(&dir).expect("test folder");
         std::fs::write(cache_file(&dir, id), aurora_llsd::to_xml(&doc())).expect("cached LSL");
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let defs = load_definitions(&http, "http://127.0.0.1:9/none", &dir, id)
             .await
             .expect("cached LSL");

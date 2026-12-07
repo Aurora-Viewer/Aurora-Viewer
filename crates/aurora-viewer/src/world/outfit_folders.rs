@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   newview/lloutfitslist.cpp, newview/lloutfitslist.h,
+//   newview/llviewerinventory.cpp, newview/llwearableitemslist.cpp,
+//   newview/llwearableitemslist.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Folders of My Outfits that group outfits. The Legacy Viewer accepts
 //! plain folders there (can_move_to_my_outfits_as_subfolder and
 //! myoutfit_object_subfolder_type, indra/newview/llinventoryfunctions.cpp)
@@ -9,14 +27,27 @@
 
 use super::appearance::{FT_MY_OUTFITS, FT_OUTFIT, base, system_folder};
 use super::inventory::actions;
-use super::inventory::{Folder, Inventory};
+use super::inventory::{FetchState, Folder, Inventory};
 use aurora_llsd::llsd_map;
 use aurora_net::inventory::operations::{Mutation, Operation};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Levels of groups under My Outfits: a folder moved there may hold three
-/// levels of folders below it (can_move_to_my_outfits_as_subfolder).
-pub const MAX_DEPTH: usize = 4;
+/// The levels of plain folders a group may bring into My Outfits, itself
+/// included: can_move_to_my_outfits_as_subfolder refuses a folder whose
+/// plain subfolders go more than three levels below it. It limits what is
+/// moved, not where it goes: an outfit or a group may sit at any depth, as
+/// LLFolderBridge::dragCategoryIntoFolder accepts any plain folder that
+/// myoutfit_object_subfolder_type finds under My Outfits, and
+/// LLOutfitListBase::refreshList lists the outfits at every depth (#5488).
+pub const GROUP_LEVELS: usize = 4;
+
+/// The levels of groups Appearance walks below My Outfits, as many as the
+/// Inventory window lists (`ui::inventory::rows::MAX_DEPTH`): far past any
+/// wardrobe, it bounds the recursion of `tree` on the frame's thread. A
+/// group deeper still is neither listed nor a place to move to, where
+/// Firestorm walks without a bound.
+pub const MAX_LEVELS: usize = 24;
 
 /// LLFolderType::FT_NONE, the type of a plain folder.
 const FT_NONE: i32 = -1;
@@ -52,12 +83,14 @@ fn plain_group(inv: &Inventory, id: Uuid) -> bool {
 
 /// How many groups lead from My Outfits to `id`, `id` included: 0 for My
 /// Outfits itself, `None` when `id` is neither My Outfits nor a group in it.
+/// Any depth counts up to `MAX_LEVELS`, which also ends the walk of a cycle
+/// of parents (a malformed inventory).
 pub fn depth(inv: &Inventory, id: Uuid) -> Option<usize> {
     let my = my_outfits(inv)?;
     let mut depth = 0;
     let mut at = id;
     while at != my {
-        if !plain_group(inv, at) || depth > MAX_DEPTH {
+        if !plain_group(inv, at) || depth >= MAX_LEVELS {
             return None;
         }
         depth += 1;
@@ -86,8 +119,62 @@ pub fn in_my_outfits(inv: &Inventory, id: Uuid) -> bool {
             .is_some_and(|parent| parent.children.contains(&id) && container(inv, parent.info.id))
 }
 
-/// The groups and outfits a container holds, each sorted by name.
-fn children(inv: &Inventory, id: Uuid, reverse: bool) -> (Vec<(String, Uuid)>, Vec<(String, Uuid)>) {
+/// The main order of the outfit list and gallery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SortBy {
+    #[default]
+    NameAscending,
+    NameDescending,
+    /// The Legacy Viewer's "Sort newest first".
+    Newest,
+    /// An Aurora addition: the same date, the other way (#2347).
+    Oldest,
+}
+
+/// How outfits are sorted: `by`, under the two groupings that can be added
+/// to it. The Legacy Viewer has separate settings for its list
+/// (FSOutfitListSortOrder: newest first, favorites to top) and its gallery
+/// (OutfitGallerySortOrder: favorites or images to top, one at a time).
+/// Aurora has one choice for both views, and the two can be combined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sort {
+    pub by: SortBy,
+    pub favorites_first: bool,
+    pub images_first: bool,
+}
+
+/// What an outfit's date is: the newest creation date of the items directly
+/// in it. Folders have no date of their own, and saving an outfit makes new
+/// links, so this is when it was last saved (get_outfit_tab_creation_date,
+/// indra/newview/lloutfitslist.cpp). 0 for an outfit with no dated item.
+fn outfit_date(inv: &Inventory, id: Uuid) -> i64 {
+    let items = inv.folders.get(&id).into_iter().flat_map(|f| &f.items);
+    items
+        .filter_map(|item| inv.items.get(item))
+        .map(|it| it.created_at)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The date part of an outfit's sort key. An outfit with no date (not loaded yet) stays at the end in
+/// both directions; its place then comes with its links.
+fn date_rank(inv: &Inventory, id: Uuid, by: SortBy) -> i64 {
+    let newest_first = match by {
+        SortBy::NameAscending | SortBy::NameDescending => return 0,
+        SortBy::Newest => true,
+        SortBy::Oldest => false,
+    };
+    match outfit_date(inv, id) {
+        ..=0 => i64::MAX,
+        date if newest_first => -date,
+        date => date,
+    }
+}
+
+/// The groups and outfits a container holds, each in order: groups by name
+/// (only Name: Z to A reverses them), outfits by `sort`.
+fn children(inv: &Inventory, id: Uuid, sort: Sort) -> (Vec<(String, Uuid)>, Vec<(String, Uuid)>) {
     let mut groups = Vec::new();
     let mut outfits = Vec::new();
     for child in inv.folders.get(&id).into_iter().flat_map(|f| &f.children) {
@@ -99,18 +186,31 @@ fn children(inv: &Inventory, id: Uuid, reverse: bool) -> (Vec<(String, Uuid)>, V
         }
         let named = (f.info.name.to_lowercase(), *child);
         if outfit(inv, *child) {
-            outfits.push(named);
+            let rank = (
+                sort.favorites_first && !f.info.favorite,
+                sort.images_first && f.info.thumbnail.is_nil(),
+                date_rank(inv, *child, sort.by),
+            );
+            outfits.push((rank, named));
         } else if plain_group(inv, *child) {
             groups.push(named);
         }
     }
-    for list in [&mut groups, &mut outfits] {
-        list.sort();
-        if reverse {
-            list.reverse();
-        }
+    let descending = sort.by == SortBy::NameDescending;
+    // names, and the ties of a date order, in dictionary order, as the Legacy
+    // Viewer's LLOutfitTabNameComparator and LLOutfitTabDateComparator
+    // (indra/newview/lloutfitslist.cpp, LLStringUtil::compareDict)
+    let by_name = |a: &(String, Uuid), b: &(String, Uuid)| crate::natural_order::cmp_folded(&a.0, &b.0).then(a.1.cmp(&b.1));
+    outfits.sort_by(|(a_rank, a), (b_rank, b)| {
+        a_rank
+            .cmp(b_rank)
+            .then_with(|| if descending { by_name(b, a) } else { by_name(a, b) })
+    });
+    groups.sort();
+    if descending {
+        groups.reverse();
     }
-    (groups, outfits)
+    (groups, outfits.into_iter().map(|(_, named)| named).collect())
 }
 
 /// How `tree` orders a folder's groups and outfits.
@@ -123,20 +223,15 @@ pub enum Order {
     Gallery,
 }
 
-/// The outfit tree of My Outfits in display order (`Order`), each kind by
-/// name (`reverse` for Z to A). A filter (`needle`, lower case) keeps the
+/// The outfit tree of My Outfits in display order (`Order`), its groups by
+/// name and its outfits by `sort`. A filter (`needle`, lower case) keeps the
 /// outfits whose name, one of whose groups' names or one of whose items'
 /// names holds it, and the groups that keep one; without a filter every
 /// group shows, empty ones too, so that a new one can be used.
-pub fn tree(inv: &Inventory, needle: &str, reverse: bool, order: Order) -> Vec<Entry> {
+pub fn tree(inv: &Inventory, needle: &str, sort: Sort, order: Order) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Some(my) = my_outfits(inv) {
-        let walk = Walk {
-            inv,
-            needle,
-            reverse,
-            order,
-        };
+        let walk = Walk { inv, needle, sort, order };
         walk.folder(my, 0, needle.is_empty(), &mut entries);
     }
     entries
@@ -145,14 +240,14 @@ pub fn tree(inv: &Inventory, needle: &str, reverse: bool, order: Order) -> Vec<E
 struct Walk<'a> {
     inv: &'a Inventory,
     needle: &'a str,
-    reverse: bool,
+    sort: Sort,
     order: Order,
 }
 
 impl Walk<'_> {
     /// Adds what the container `id` shows; how many outfits that is.
     fn folder(&self, id: Uuid, depth: usize, matched: bool, out: &mut Vec<Entry>) -> usize {
-        let (groups, outfits) = children(self.inv, id, self.reverse);
+        let (groups, outfits) = children(self.inv, id, self.sort);
         let outfits_first = self.order == Order::Gallery && depth > 0;
         let mut count = 0;
         if outfits_first {
@@ -213,7 +308,9 @@ impl Walk<'_> {
     fn groups(&self, groups: &[(String, Uuid)], depth: usize, matched: bool, out: &mut Vec<Entry>) -> usize {
         let mut count = 0;
         for (name, group) in groups {
-            if depth >= MAX_DEPTH {
+            // (`children` keeps a folder only under its own parent, so a
+            // cycle of parents is never entered again)
+            if depth >= MAX_LEVELS {
                 break;
             }
             let at = out.len();
@@ -264,12 +361,13 @@ pub fn folders(inv: &Inventory) -> Vec<Uuid> {
     let Some(my) = my_outfits(inv) else {
         return out;
     };
+    let mut seen = std::collections::HashSet::from([my]);
     let mut stack = vec![(my, 0)];
     while let Some((id, depth)) = stack.pop() {
         for child in inv.folders.get(&id).into_iter().flat_map(|f| &f.children) {
             if outfit(inv, *child) {
                 out.push(*child);
-            } else if plain_group(inv, *child) && depth < MAX_DEPTH {
+            } else if plain_group(inv, *child) && depth < MAX_LEVELS && seen.insert(*child) {
                 out.push(*child);
                 stack.push((*child, depth + 1));
             }
@@ -278,35 +376,94 @@ pub fn folders(inv: &Inventory) -> Vec<Uuid> {
     out
 }
 
-/// The levels of groups `id` holds, itself included (0 for an outfit),
-/// counted no further than one past `MAX_DEPTH`: a group so deep is never
-/// moved, and the walk of a cycle stops there.
-fn height(inv: &Inventory, id: Uuid) -> usize {
-    fn below(inv: &Inventory, id: Uuid, level: usize) -> usize {
-        if level > MAX_DEPTH || !plain_group(inv, id) {
-            return 0;
-        }
-        let deepest = inv
-            .folders
-            .get(&id)
-            .into_iter()
-            .flat_map(|f| &f.children)
-            .map(|child| below(inv, *child, level + 1))
-            .max()
-            .unwrap_or(0);
-        deepest + 1
-    }
-    below(inv, id, 0)
+/// The most folders a group may hold: MAX_CONTENT of
+/// can_move_to_my_outfits_as_subfolder.
+pub const GROUP_CONTENT_LIMIT: usize = 255;
+
+/// can_move_to_my_outfits_as_subfolder (llinventoryfunctions.cpp): whether
+/// the plain folder `id` can sit in My Outfits as a group, brought in or
+/// moved inside it. It holds no item and at most `GROUP_CONTENT_LIMIT`
+/// folders, each an outfit or such a group itself, with no more than
+/// `GROUP_LEVELS` levels of groups, its own included. The moves and the
+/// pastes share it. Like Firestorm, it reads the folders as the inventory
+/// holds them: one not read yet counts as empty, and one marked for a new
+/// read keeps what it held (Appearance loads every group, `folders`).
+pub fn group_fits(inv: &Inventory, id: Uuid) -> bool {
+    fits(inv, id, 0, false)
+}
+
+/// `group_fits`, every plain folder of it read: what a copy needs, which
+/// must know what it copies.
+pub fn group_fits_read(inv: &Inventory, id: Uuid) -> bool {
+    fits(inv, id, 0, true)
+}
+
+fn fits(inv: &Inventory, id: Uuid, level: usize, read: bool) -> bool {
+    let Some(f) = inv.folders.get(&id) else {
+        return false;
+    };
+    (!read || f.state == FetchState::Fetched)
+        && f.items.is_empty()
+        && f.info.type_default == FT_NONE
+        && f.children.len() <= GROUP_CONTENT_LIMIT
+        && level < GROUP_LEVELS
+        // an outfit folder of any owner passes, Library ones included
+        && f.children.iter().all(|child| {
+            inv.folders.get(child).is_some_and(|c| c.info.type_default == FT_OUTFIT) || fits(inv, *child, level + 1, read)
+        })
+}
+
+/// can_move_to_my_outfits_as_outfit as LLFolderBridge::dragCategoryIntoFolder
+/// applies it to a plain folder already in My Outfits, which it then moves
+/// as it is: no folder in it, and 1 to WearFolderLimit items, each one
+/// can_move_to_outfit takes (wearables, objects, attachments, gestures,
+/// textures and snapshots, and no coalesced object). A link is read as what
+/// it points to, a broken one as itself
+/// (LLViewerInventoryItem::getInventoryType and getFlags). Old-style
+/// outfits and small groups of wearables.
+pub fn moves_as_outfit(inv: &Inventory, id: Uuid) -> bool {
+    inv.folders.get(&id).is_some_and(|f| {
+        f.info.type_default == FT_NONE
+            && !f.library
+            && f.children.is_empty()
+            && (1..=super::outfit_paste::WEAR_FOLDER_LIMIT).contains(&f.items.len())
+            && f.items.iter().all(|item| {
+                let target = actions::original(inv, *item).and_then(|o| inv.items.get(&o));
+                target
+                    .or_else(|| inv.items.get(item))
+                    .is_some_and(|it| matches!(it.inv_type, 0 | 6 | 15 | 17 | 18 | 20) && !super::appearance::coalesced(it))
+            })
+            && container(inv, f.info.parent)
+    })
+}
+
+/// Whether `id` can move within My Outfits at all, as
+/// LLFolderBridge::dragCategoryIntoFolder takes a folder there: an outfit
+/// of My Outfits, a group that `group_fits`, or a plain folder that
+/// `moves_as_outfit`. A group holding loose items beside its folders, an
+/// old-style outfit below it, or more than `GROUP_CONTENT_LIMIT` folders
+/// stays where it is, as in Firestorm.
+///
+/// Aurora difference: an outfit moves whatever it holds, where Firestorm's
+/// drag refuses one with a folder, more than WearFolderLimit items, or an
+/// item can_move_to_outfit refuses (a notecard, a landmark, a folder link,
+/// a coalesced object): Aurora lists an outfit's folders
+/// (`contents_folders`), and refusing would strand such an outfit where it
+/// is.
+pub fn movable(inv: &Inventory, id: Uuid) -> bool {
+    in_my_outfits(inv, id) || (is_group(inv, id) && group_fits(inv, id)) || moves_as_outfit(inv, id)
+}
+
+/// Where a `movable` outfit or group may go: My Outfits or one of its
+/// groups, at any depth, never itself nor below itself.
+pub fn can_go(inv: &Inventory, id: Uuid, to: Uuid) -> bool {
+    container(inv, to) && id != to && !actions::under(inv, to, id)
 }
 
 /// Whether `id` (an outfit or a group) can be moved into the container
-/// `to`: never into itself nor below itself, nor deeper than `MAX_DEPTH`.
+/// `to`: `movable` and `can_go`.
 pub fn can_move(inv: &Inventory, id: Uuid, to: Uuid) -> bool {
-    let Some(depth) = depth(inv, to) else {
-        return false;
-    };
-    let movable = in_my_outfits(inv, id) || is_group(inv, id);
-    movable && id != to && !actions::under(inv, to, id) && depth + height(inv, id) <= MAX_DEPTH
+    movable(inv, id) && can_go(inv, id, to)
 }
 
 /// Moves outfits and groups into the container `to`; those already there
@@ -339,13 +496,12 @@ pub fn move_into(inv: &Inventory, ids: &[Uuid], to: Uuid) -> Result<Mutation, St
     Ok(change)
 }
 
-/// A new, empty group in the container `parent`.
+/// A new, empty group in the container `parent`, at any depth.
 pub fn create(inv: &Inventory, parent: Uuid, name: &str) -> Result<Mutation, String> {
-    match depth(inv, parent) {
-        Some(depth) if depth < MAX_DEPTH => actions::create_folder(parent, name),
-        Some(_) => Err(aurora_i18n::tr!("world-outfit-folders-too-deep").into()),
-        None => Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into()),
+    if !container(inv, parent) {
+        return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
     }
+    actions::create_folder(parent, name)
 }
 
 /// A new group in `parent` and these outfits or groups moved into it, in
@@ -356,10 +512,8 @@ pub fn create_and_move(inv: &Inventory, parent: Uuid, name: &str, ids: &[Uuid]) 
     let Some(Operation::Folder { id: new, .. }) = change.operations.first().cloned() else {
         return Err(aurora_i18n::tr!("common-item-not-found").into());
     };
-    let level = depth(inv, parent).unwrap_or(MAX_DEPTH) + 1;
     for id in actions::roots(inv, ids) {
-        let movable = in_my_outfits(inv, id) || is_group(inv, id);
-        if !movable || id == parent || actions::under(inv, parent, id) || level + height(inv, id) > MAX_DEPTH {
+        if !movable(inv, id) || id == parent || actions::under(inv, parent, id) {
             return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
         }
         let Some(from) = inv.folders.get(&id).map(|f| f.info.parent) else {
@@ -407,7 +561,7 @@ pub fn trash(inv: &Inventory, id: Uuid) -> Result<Mutation, String> {
 pub fn targets(inv: &Inventory) -> Vec<(Uuid, usize)> {
     let mut out: Vec<_> = my_outfits(inv).map(|my| (my, 0)).into_iter().collect();
     out.extend(
-        tree(inv, "", false, Order::List)
+        tree(inv, "", Sort::default(), Order::List)
             .into_iter()
             .filter(|e| e.group)
             .map(|e| (e.id, e.depth + 1)),
@@ -433,7 +587,10 @@ pub fn path(inv: &Inventory, id: Uuid) -> String {
 /// with two outfits, a "Beach" group with one and a "Night" subgroup with
 /// one, and an empty "Spring" group, beside the four demo outfits.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
-    use super::inventory::{FetchState, Folder};
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let Some(my) = my_outfits(inv) else {
         return;
     };
@@ -481,6 +638,68 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
             .collect();
         super::appearance::demo_replace(inv, agent, Uuid::from_u128(outfit), &links);
     }
+}
+
+/// Offline fixture for `AURORA_DEMO_APPEARANCE=folders-deep…`, on top of
+/// `seed_demo`: groups six levels deep, as a resident sorts a large wardrobe
+/// (avatar, look, hair, colour, store, season), two outfits at the bottom
+/// and an empty group beside them (#5488); and a group holding a loose
+/// notecard, which cannot move.
+pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
+    let Some(my) = my_outfits(inv) else {
+        return;
+    };
+    let Some(template) = inv.folders.get(&Uuid::from_u128(743)).cloned() else {
+        return;
+    };
+    let layout = [
+        (750, my, "Avatar", FT_NONE),
+        (751, Uuid::from_u128(750), "Main look", FT_NONE),
+        (752, Uuid::from_u128(751), "Long hair", FT_NONE),
+        (753, Uuid::from_u128(752), "Silver hair", FT_NONE),
+        (754, Uuid::from_u128(753), "Store, July", FT_NONE),
+        (755, Uuid::from_u128(754), "Summer", FT_NONE),
+        (756, Uuid::from_u128(754), "Store Look 1", FT_OUTFIT),
+        (757, Uuid::from_u128(754), "Store Look 2", FT_OUTFIT),
+        (770, my, "Shopping list", FT_NONE),
+        (771, Uuid::from_u128(770), "Later", FT_NONE),
+    ];
+    for (id, parent, name, kind) in layout {
+        let mut folder = template.clone();
+        folder.info.id = Uuid::from_u128(id);
+        folder.info.parent = parent;
+        folder.info.name = name.into();
+        folder.info.type_default = kind;
+        inv.folders.insert(folder.info.id, folder);
+        if let Some(f) = inv.folders.get_mut(&parent) {
+            f.children.push(Uuid::from_u128(id));
+        }
+    }
+    let items: Vec<_> = (710..717).map(Uuid::from_u128).filter(|id| inv.items.contains_key(id)).collect();
+    for (outfit, take) in [(756, 5), (757, 3)] {
+        let links: Vec<_> = items
+            .iter()
+            .take(take)
+            .filter_map(|id| inv.items.get(id))
+            .map(super::appearance::item_link)
+            .collect();
+        super::appearance::demo_replace(inv, agent, Uuid::from_u128(outfit), &links);
+    }
+    // A loose notecard beside a group: Shopping list cannot move (no group
+    // holds items, `group_fits`), where the group Later inside it can.
+    inv.add_items(vec![aurora_net::inventory::InvItem {
+        id: Uuid::from_u128(772),
+        parent: Uuid::from_u128(770),
+        name: "Stores to visit".into(),
+        asset_type: 7,
+        inv_type: 7,
+        ..Default::default()
+    }]);
+    inv.generation = inv.generation.wrapping_add(1);
 }
 
 /// A wardrobe with 320 destination groups for the long Move to folder menu.
@@ -563,7 +782,8 @@ mod tests {
         let trash = system_folder(&inv, 14).expect("Trash");
         assert!(actions::move_selection(&inv, &[current], trash, &empty, &empty).is_err());
         assert!(actions::move_selection(&inv, &[id(744)], trash, &empty, &empty).is_ok());
-        // Four group levels are allowed; an existing subtree cannot make five.
+        // A group goes into a fourth level and deeper, as in Firestorm
+        // (#5488); only what a group brings is limited.
         let mut inv = inv;
         let mut folder = inv.folders[&id(743)].clone();
         folder.info.id = id(748);
@@ -574,7 +794,15 @@ mod tests {
         folder.info.parent = id(748);
         inv.folders.get_mut(&id(748)).expect("third level").children.push(id(749));
         inv.folders.insert(id(749), folder);
-        assert!(actions::move_selection(&inv, &[id(740)], id(749), &empty, &empty).is_err());
+        assert!(actions::move_selection(&inv, &[id(740)], id(749), &empty, &empty).is_ok());
+        let mut deeper = inv.folders[&id(743)].clone();
+        deeper.info.id = id(758);
+        deeper.info.parent = id(749);
+        inv.folders.get_mut(&id(749)).expect("fourth level").children.push(id(758));
+        inv.folders.insert(id(758), deeper);
+        // Beach › Night › 748 › 749 › 758: five levels, more than a group brings
+        assert!(actions::move_selection(&inv, &[id(741)], id(740), &empty, &empty).is_err());
+        assert!(actions::move_selection(&inv, &[id(742)], id(740), &empty, &empty).is_ok());
         assert!(actions::move_selection(&inv, &[id(744)], id(749), &empty, &empty).is_ok());
         let mut current_folder = inv.folders[&current].info.clone();
         current_folder.parent = id(740);
@@ -585,7 +813,7 @@ mod tests {
     #[test]
     fn the_tree_lists_groups_first_then_outfits_by_name() {
         let inv = demo();
-        let all = rows(&tree(&inv, "", false, Order::List));
+        let all = rows(&tree(&inv, "", Sort::default(), Order::List));
         assert_eq!(
             all[..8],
             [
@@ -603,7 +831,11 @@ mod tests {
         let mut loose: Vec<_> = all[8..].iter().map(|r| (r.0, r.1, r.2)).collect();
         loose.sort();
         assert_eq!(loose, (702..706).map(|n| (n, 0, false)).collect::<Vec<_>>());
-        let reversed = tree(&inv, "", true, Order::List);
+        let z_to_a = Sort {
+            by: SortBy::NameDescending,
+            ..Sort::default()
+        };
+        let reversed = tree(&inv, "", z_to_a, Order::List);
         assert_eq!(reversed[0].id, id(743), "Z to A: Spring first");
         assert!(reversed.last().is_some_and(|e| e.depth == 0 && !e.group), "loose outfits last");
     }
@@ -611,7 +843,7 @@ mod tests {
     #[test]
     fn the_gallery_puts_a_groups_outfits_before_its_subgroups() {
         let inv = demo();
-        let all = rows(&tree(&inv, "", false, Order::Gallery));
+        let all = rows(&tree(&inv, "", Sort::default(), Order::Gallery));
         assert_eq!(
             all[..4],
             [
@@ -630,13 +862,13 @@ mod tests {
         let inv = demo();
         // "night" names a group (its outfit stays) and the outfit itself
         assert_eq!(
-            rows(&tree(&inv, "night", false, Order::List)),
+            rows(&tree(&inv, "night", Sort::default(), Order::List)),
             vec![(741, 0, true, 1), (742, 1, true, 1), (747, 2, false, 0)]
         );
         // a group's name keeps all its outfits; empty groups go
-        let club = rows(&tree(&inv, "club", false, Order::List));
+        let club = rows(&tree(&inv, "club", Sort::default(), Order::List));
         assert_eq!(club, vec![(740, 0, true, 2), (745, 1, false, 0), (744, 1, false, 0)]);
-        assert!(tree(&inv, "nothing", false, Order::List).is_empty());
+        assert!(tree(&inv, "nothing", Sort::default(), Order::List).is_empty());
     }
 
     #[test]
@@ -647,7 +879,7 @@ mod tests {
         // (LLOutfitsList::applyFilterToTab with list->hasMatchedItems).
         let earrings = inv.items[&id(718)].name.to_lowercase();
         for order in [Order::List, Order::Gallery] {
-            let rows = rows(&tree(&inv, &earrings, false, order));
+            let rows = rows(&tree(&inv, &earrings, Sort::default(), order));
             let mut found: Vec<_> = rows.iter().map(|r| (r.0, r.2)).collect();
             found.sort();
             assert_eq!(found, vec![(704, false), (705, false)]);
@@ -672,10 +904,10 @@ mod tests {
         inv.items.insert(item.id, item.clone());
         inv.folders.get_mut(&inner).expect("inner").items.push(item.id);
         inv.folders.get_mut(&outfit).expect("outfit").children.push(inner);
-        assert_eq!(rows(&tree(&inv, "zebra", false, Order::List)), vec![(702, 0, false, 0)]);
+        assert_eq!(rows(&tree(&inv, "zebra", Sort::default(), Order::List)), vec![(702, 0, false, 0)]);
         inv.folders.get_mut(&inner).expect("inner").library = true;
         assert!(
-            tree(&inv, "zebra", false, Order::List).is_empty(),
+            tree(&inv, "zebra", Sort::default(), Order::List).is_empty(),
             "the Library is outside the outfit"
         );
     }
@@ -699,10 +931,10 @@ mod tests {
         folder_link.name = "Referenced folder".into();
         inv.add_items(vec![link, folder_link]);
         assert_eq!(
-            rows(&tree(&inv, "unresolved garment", false, Order::List)),
+            rows(&tree(&inv, "unresolved garment", Sort::default(), Order::List)),
             vec![(704, 0, false, 0)]
         );
-        assert!(tree(&inv, "referenced folder", false, Order::List).is_empty());
+        assert!(tree(&inv, "referenced folder", Sort::default(), Order::List).is_empty());
     }
 
     #[test]
@@ -717,7 +949,7 @@ mod tests {
         // old-style outfit (isOutfitFolder), not a group
         inv.folders.get_mut(&id(743)).expect("spring").items = (900..904).map(Uuid::from_u128).collect();
         assert!(!is_group(&inv, id(743)));
-        assert!(!tree(&inv, "", false, Order::List).iter().any(|e| e.id == id(743)));
+        assert!(!tree(&inv, "", Sort::default(), Order::List).iter().any(|e| e.id == id(743)));
         // the Current Outfit is not under My Outfits
         let cof = super::super::appearance::cof(&inv).expect("current outfit");
         assert!(!container(&inv, cof));
@@ -759,26 +991,273 @@ mod tests {
         assert!(change.move_only());
     }
 
+    /// Adds a plain group `n` to `parent`, as the inventory would list it.
+    fn add_group(inv: &mut Inventory, n: u128, parent: Uuid) {
+        let mut f = inv.folders[&id(743)].clone();
+        f.info.id = id(n);
+        f.info.parent = parent;
+        f.children.clear();
+        f.items.clear();
+        inv.folders.insert(id(n), f);
+        if let Some(p) = inv.folders.get_mut(&parent) {
+            p.children.push(id(n));
+        }
+    }
+
+    /// Puts the folder `n` in `to`, as the server's move would.
+    fn reparent(inv: &mut Inventory, n: Uuid, to: Uuid) {
+        let from = inv.folders[&n].info.parent;
+        if let Some(f) = inv.folders.get_mut(&from) {
+            f.children.retain(|c| *c != n);
+        }
+        inv.folders.get_mut(&n).expect("folder").info.parent = to;
+        inv.folders.get_mut(&to).expect("folder").children.push(n);
+    }
+
+    /// Firestorm takes an outfit or a group into a plain folder of My Outfits
+    /// at any depth and lists the outfits there; only a group moved in is
+    /// limited, to three levels of plain folders below it (#5488).
     #[test]
-    fn groups_go_no_deeper_than_the_legacy_limit() {
+    fn groups_and_outfits_sit_at_any_depth_like_firestorm() {
         let mut inv = demo();
+        let my = my_outfits(&inv).expect("My Outfits");
+        // Beach › Night (742) is two levels down; six more below it
         let mut parent = id(742);
-        for (n, level) in (760..).zip(3..=MAX_DEPTH) {
-            assert!(create(&inv, parent, "Deeper").is_ok(), "level {level}");
-            let mut f = inv.folders[&id(743)].clone();
-            f.info.id = id(n);
-            f.info.parent = parent;
-            inv.folders.insert(id(n), f);
-            if let Some(p) = inv.folders.get_mut(&parent) {
-                p.children.push(id(n));
-            }
+        for n in 760..766 {
+            assert!(create(&inv, parent, "Deeper").is_ok(), "a new group below {n}");
+            add_group(&mut inv, n, parent);
             parent = id(n);
         }
-        assert_eq!(depth(&inv, parent), Some(MAX_DEPTH));
-        assert!(create(&inv, parent, "Too deep").is_err());
-        // Beach holds three levels now: it cannot go below Club
-        assert!(!can_move(&inv, id(741), id(740)));
+        assert_eq!(depth(&inv, parent), Some(8));
+        assert!(is_group(&inv, parent) && container(&inv, parent));
+        assert!(create(&inv, parent, "Deeper still").is_ok());
+        assert!(folders(&inv).contains(&parent));
+        // an outfit and a small group go there, and show there
+        assert!(can_move(&inv, id(744), parent));
+        assert!(can_move(&inv, id(743), parent));
+        assert!(move_into(&inv, &[id(744), id(743)], parent).is_ok());
+        assert!(create_and_move(&inv, parent, "Store", &[id(744)]).is_ok());
+        reparent(&mut inv, id(744), parent);
+        assert!(in_my_outfits(&inv, id(744)));
+        assert!(folders(&inv).contains(&id(744)));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        assert!(entries.iter().any(|e| e.id == id(744) && e.depth == 8 && !e.group));
+        assert!(entries.iter().any(|e| e.id == parent && e.depth == 7 && e.group));
+        let night = entries.iter().find(|e| e.id == id(742)).expect("Night");
+        assert_eq!(night.outfits, 2, "Beach Night and the outfit eight levels down");
+        // filtered, it is still found
+        let found = tree(&inv, "club red", Sort::default(), Order::Gallery);
+        assert!(found.iter().any(|e| e.id == id(744)));
+        // a group moved brings at most four levels of groups, itself included
+        // (can_move_to_my_outfits_as_subfolder): 762 holds 763 › 764 › 765
+        assert!(can_move(&inv, id(762), id(740)));
+        assert!(can_move(&inv, id(762), my));
+        assert!(!can_move(&inv, id(761), id(740)), "five levels");
+        assert!(!can_move(&inv, id(741), my), "Beach holds eight levels");
+        assert!(create_and_move(&inv, my, "Odd", &[id(761)]).is_err());
+        // never below itself, however deep
+        assert!(!can_move(&inv, id(762), parent));
         assert!(create(&inv, super::super::appearance::cof(&inv).expect("cof"), "x").is_err());
+    }
+
+    /// Whether a cut and paste of `group` into `to` moves it, as the move
+    /// of `can_move` does.
+    fn paste_moves(inv: &Inventory, group: Uuid, to: Uuid) -> bool {
+        let none = std::collections::HashSet::new();
+        matches!(
+            super::super::outfit_paste::plan(inv, &[group], to, true, &none),
+            Ok(super::super::outfit_paste::Paste::Edit(change))
+                if change.move_only()
+                    && change.operations.iter().any(|op| matches!(op, Operation::Patch { id, .. } if *id == group))
+        )
+    }
+
+    /// Whether a copy and paste of `group` into `to` goes through.
+    fn paste_copies(inv: &Inventory, group: Uuid, to: Uuid) -> bool {
+        let none = std::collections::HashSet::new();
+        matches!(
+            super::super::outfit_paste::plan(inv, &[group], to, false, &none),
+            Ok(super::super::outfit_paste::Paste::Edit(_))
+        )
+    }
+
+    /// Puts a new item of this inventory type in the folder `parent`.
+    fn add_item(inv: &mut Inventory, n: u128, parent: Uuid, inv_type: i32) {
+        inv.add_items(vec![aurora_net::inventory::InvItem {
+            id: id(n),
+            parent,
+            name: format!("item {n}"),
+            asset_type: if inv_type == 7 { 7 } else { 0 },
+            inv_type,
+            ..Default::default()
+        }]);
+    }
+
+    /// A group moves inside My Outfits on the rule of
+    /// can_move_to_my_outfits_as_subfolder, the paste's: no loose items, no
+    /// old-style outfit below it, at most 255 folders. A plain folder with
+    /// no folder in it and items an outfit may hold moves too, as
+    /// Firestorm's drag takes it for an outfit
+    /// (can_move_to_my_outfits_as_outfit).
+    #[test]
+    fn a_group_moves_on_the_same_rule_as_its_paste() {
+        let spring = id(743);
+        let club = id(740);
+        // Spring holding a group (780) that holds the outfit Club Black
+        let nested = || {
+            let mut inv = demo();
+            add_group(&mut inv, 780, spring);
+            reparent(&mut inv, id(745), id(780));
+            inv
+        };
+        let base = demo();
+        let my = my_outfits(&base).expect("My Outfits");
+        let wearables: Vec<_> = (710..717).map(id).filter(|n| base.items.contains_key(n)).collect();
+        assert!(wearables.len() >= 4, "the demo's clothes");
+        // the demo's empty group, and one holding a group of outfits
+        assert!(movable(&base, spring) && paste_moves(&base, spring, club));
+        let inv = nested();
+        assert!(group_fits(&inv, spring) && can_move(&inv, spring, club));
+        assert!(paste_moves(&inv, spring, club) && paste_copies(&inv, spring, club));
+
+        // loose items beside its folders: neither a group nor an outfit
+        let mut loose = nested();
+        loose.folders.get_mut(&spring).expect("Spring").items.push(wearables[0]);
+        assert!(!movable(&loose, spring) && !can_move(&loose, spring, club));
+        assert!(!paste_moves(&loose, spring, club));
+        assert!(move_into(&loose, &[spring], club).is_err());
+        assert!(create_and_move(&loose, club, "New", &[spring]).is_err());
+        // its outfits and subgroups still move on their own
+        assert!(can_move(&loose, id(780), club) && can_move(&loose, id(745), club));
+
+        // no folder, and what an outfit may hold: Firestorm's drag moves it
+        // as it is, a texture included (can_move_to_outfit)
+        let mut few = demo();
+        few.folders.get_mut(&spring).expect("Spring").items.extend(&wearables[..2]);
+        add_item(&mut few, 790, spring, 0);
+        assert!(few.folders[&spring].items.contains(&id(790)));
+        assert!(is_group(&few, spring) && !group_fits(&few, spring));
+        assert!(can_move(&few, spring, club));
+        // a cut and paste moves it the same way (Firestorm's paste makes a
+        // new outfit of it, as of a cut outfit)
+        assert!(paste_moves(&few, spring, club));
+        // a link is read as what it points to: one to a coalesced object
+        // is refused, as can_move_to_outfit refuses the object
+        let mut linked = demo();
+        let object = |n: u128, flags: u32, parent: Uuid| aurora_net::inventory::InvItem {
+            id: id(n),
+            parent,
+            name: format!("object {n}"),
+            asset_type: 6,
+            inv_type: 6,
+            flags,
+            ..Default::default()
+        };
+        let link = |n: u128, to: u128| aurora_net::inventory::InvItem {
+            id: id(n),
+            parent: spring,
+            name: format!("link {n}"),
+            asset_type: 24,
+            inv_type: 6,
+            asset_id: id(to),
+            ..Default::default()
+        };
+        let coalesced = crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
+        linked.add_items(vec![object(791, 0, club), object(792, coalesced, club), link(793, 791)]);
+        assert!(linked.folders[&spring].items.contains(&id(793)));
+        assert!(can_move(&linked, spring, id(742)), "a link to an object");
+        linked.add_items(vec![link(794, 792)]);
+        assert!(!can_move(&linked, spring, id(742)), "a link to a coalesced object");
+        // a notecard is not something an outfit holds
+        let mut note = demo();
+        add_item(&mut note, 790, spring, 7);
+        assert!(!can_move(&note, spring, club) && !paste_moves(&note, spring, club));
+        // an old-style outfit of My Outfits (more than three items, no
+        // folder) is not a group, and moves the same way
+        let mut old_style = demo();
+        old_style.folders.get_mut(&spring).expect("Spring").items.extend(&wearables[..4]);
+        assert!(!is_group(&old_style, spring) && can_move(&old_style, spring, club));
+        assert!(paste_moves(&old_style, spring, club));
+
+        // an old-style outfit below a group is not a group
+        let mut old = demo();
+        add_group(&mut old, 780, spring);
+        old.folders.get_mut(&id(780)).expect("group").items.extend(&wearables[..4]);
+        assert!(!can_move(&old, spring, club) && !paste_moves(&old, spring, club));
+
+        // at most 255 folders
+        let mut many = demo();
+        for n in 0..GROUP_CONTENT_LIMIT as u128 {
+            add_group(&mut many, 3_000 + n, spring);
+        }
+        assert!(can_move(&many, spring, club) && paste_moves(&many, spring, club));
+        add_group(&mut many, 3_000 + GROUP_CONTENT_LIMIT as u128, spring);
+        assert!(!group_fits(&many, spring) && depth(&many, id(3_000)) == Some(2));
+        assert!(!can_move(&many, spring, club) && !paste_moves(&many, spring, club));
+
+        // a group marked for a new read keeps what it held: it still moves,
+        // as in Firestorm; a copy waits for the read, to copy what it holds
+        let mut unread = nested();
+        unread.mark_unread([spring, id(780)]);
+        assert!(can_move(&unread, spring, club) && paste_moves(&unread, spring, club));
+        assert!(!paste_copies(&unread, spring, club));
+        assert!(can_move(&unread, id(745), my), "an outfit inside it moves");
+    }
+
+    /// The walks stop at `MAX_LEVELS`, the Inventory window's own bound: a
+    /// chain of groups deeper than that lists and takes nothing past it.
+    #[test]
+    fn the_walks_stop_past_the_inventory_windows_depth() {
+        let mut inv = demo();
+        let mut parent = my_outfits(&inv).expect("My Outfits");
+        for n in 0..MAX_LEVELS as u128 + 3 {
+            add_group(&mut inv, 2_000 + n, parent);
+            parent = id(2_000 + n);
+        }
+        let last = id(2_000 + MAX_LEVELS as u128 - 1);
+        assert_eq!(depth(&inv, last), Some(MAX_LEVELS));
+        assert!(can_move(&inv, id(744), last));
+        assert_eq!(depth(&inv, id(2_000 + MAX_LEVELS as u128)), None);
+        assert!(!can_move(&inv, id(744), id(2_000 + MAX_LEVELS as u128)));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        assert!(entries.iter().any(|e| e.id == last && e.depth == MAX_LEVELS - 1));
+        assert!(entries.iter().all(|e| e.depth < MAX_LEVELS));
+        let kept = folders(&inv);
+        assert!(kept.contains(&last) && !kept.contains(&id(2_000 + MAX_LEVELS as u128)));
+    }
+
+    /// A malformed inventory whose parents and children loop ends the walks
+    /// instead of hanging them.
+    #[test]
+    fn a_cycle_of_parents_ends_the_walk() {
+        let mut inv = demo();
+        add_group(&mut inv, 760, id(743));
+        inv.folders.get_mut(&id(743)).expect("Spring").info.parent = id(760);
+        inv.folders.get_mut(&id(760)).expect("group").children.push(id(743));
+        assert_eq!(depth(&inv, id(760)), None);
+        assert!(!container(&inv, id(743)));
+        assert!(!can_move(&inv, id(744), id(760)));
+        let _ = tree(&inv, "", Sort::default(), Order::List);
+        let kept = folders(&inv);
+        assert_eq!(kept.iter().filter(|f| **f == id(743)).count(), 1, "listed once");
+    }
+
+    /// The deep demo wardrobe (`AURORA_DEMO_APPEARANCE=folders-deep`).
+    #[test]
+    fn the_deep_demo_wardrobe_lists_its_outfits() {
+        let mut inv = demo();
+        seed_demo_deep(&mut inv, id(1));
+        assert_eq!(depth(&inv, id(755)), Some(6));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        for (outfit, level) in [(756, 5), (757, 5)] {
+            assert!(entries.iter().any(|e| e.id == id(outfit) && e.depth == level), "{outfit}");
+        }
+        assert!(can_move(&inv, id(744), id(755)));
+        assert!(can_move(&inv, id(756), id(740)));
+        // Shopping list holds a loose notecard: it stays, its group moves
+        assert!(inv.folders[&id(770)].items.contains(&id(772)));
+        assert!(is_group(&inv, id(770)) && !movable(&inv, id(770)));
+        assert!(can_move(&inv, id(771), id(740)));
     }
 
     #[test]
@@ -825,5 +1304,131 @@ mod tests {
         assert_eq!(targets(&inv), vec![(my, 0), (id(741), 1), (id(742), 2), (id(740), 1), (id(743), 1)]);
         assert_eq!(path(&inv, id(742)), "Beach › Night");
         assert_eq!(path(&inv, my), "");
+    }
+
+    /// The demo outfits, dated by the links added to them.
+    fn dated(dates: &[(u128, i64)]) -> Inventory {
+        let mut inv = Inventory::default();
+        super::super::appearance::seed_demo(&mut inv, id(1));
+        let items = dates.iter().enumerate().flat_map(|(n, (outfit, date))| {
+            // the outfit's date is its newest link, whatever the order
+            [date / 2, *date].map(|created_at| aurora_net::inventory::InvItem {
+                id: Uuid::new_v4(),
+                parent: id(*outfit),
+                name: format!("link {n}"),
+                created_at,
+                ..Default::default()
+            })
+        });
+        let items: Vec<_> = items.collect();
+        inv.add_items(items);
+        inv
+    }
+
+    fn sorted(inv: &Inventory, sort: Sort) -> Vec<u128> {
+        tree(inv, "", sort, Order::List).iter().map(|e| e.id.as_u128()).collect()
+    }
+
+    fn by(by: SortBy) -> Sort {
+        Sort { by, ..Sort::default() }
+    }
+
+    #[test]
+    fn date_orders_use_the_newest_link_and_keep_undated_outfits_last() {
+        // 702 has no dated link: not loaded yet, in both directions
+        let inv = dated(&[(703, 300), (704, 100), (705, 200)]);
+        assert_eq!(sorted(&inv, by(SortBy::Newest)), [703, 705, 704, 702]);
+        assert_eq!(sorted(&inv, by(SortBy::Oldest)), [704, 705, 703, 702]);
+    }
+
+    #[test]
+    fn outfits_saved_at_the_same_time_keep_name_order() {
+        let inv = dated(&[(702, 100), (703, 100), (704, 100), (705, 100)]);
+        let names = sorted(&inv, Sort::default());
+        assert_eq!(sorted(&inv, by(SortBy::Newest)), names);
+        assert_eq!(sorted(&inv, by(SortBy::Oldest)), names);
+    }
+
+    #[test]
+    fn outfit_names_compare_their_numbers_by_value_in_every_order() {
+        let mut inv = dated(&[(702, 100), (703, 100)]);
+        for (outfit, name) in [(702, "Look 10"), (703, "Look 2")] {
+            inv.folders.get_mut(&id(outfit)).expect("a demo outfit").info.name = name.into();
+        }
+        let ours = |inv: &Inventory, sort| -> Vec<u128> { sorted(inv, sort).into_iter().filter(|n| [702, 703].contains(n)).collect() };
+        assert_eq!(ours(&inv, Sort::default()), [703, 702]);
+        assert_eq!(ours(&inv, by(SortBy::Newest)), [703, 702]);
+        assert_eq!(ours(&inv, by(SortBy::Oldest)), [703, 702]);
+        assert_eq!(ours(&inv, by(SortBy::NameDescending)), [702, 703]);
+    }
+
+    #[test]
+    fn favorites_and_images_go_on_top_of_any_order_and_combine() {
+        let mut inv = dated(&[(702, 400), (703, 300), (704, 200), (705, 100)]);
+        inv.folders.get_mut(&id(704)).expect("outfit").info.favorite = true;
+        inv.folders.get_mut(&id(705)).expect("outfit").info.favorite = true;
+        inv.folders.get_mut(&id(703)).expect("outfit").info.thumbnail = id(9);
+        inv.folders.get_mut(&id(705)).expect("outfit").info.thumbnail = id(9);
+        let sort = |favorites_first, images_first| Sort {
+            by: SortBy::Newest,
+            favorites_first,
+            images_first,
+        };
+        assert_eq!(sorted(&inv, sort(false, false)), [702, 703, 704, 705]);
+        assert_eq!(sorted(&inv, sort(true, false)), [704, 705, 702, 703]);
+        assert_eq!(sorted(&inv, sort(false, true)), [703, 705, 702, 704]);
+        assert_eq!(sorted(&inv, sort(true, true)), [705, 704, 703, 702]);
+        // on a name order, each part stays reversed
+        let z_to_a = Sort {
+            by: SortBy::NameDescending,
+            favorites_first: true,
+            images_first: false,
+        };
+        let names = sorted(&inv, by(SortBy::NameDescending));
+        let (top, rest): (Vec<u128>, Vec<u128>) = names.iter().partition(|n| [704, 705].contains(*n));
+        assert_eq!(sorted(&inv, z_to_a), [top, rest].concat());
+    }
+
+    #[test]
+    fn groups_stay_by_name_under_a_date_order_and_each_group_sorts_its_outfits() {
+        let mut inv = demo();
+        // Club holds two outfits: the later name gets the newer date
+        let club: Vec<_> = inv.folders[&id(740)].children.clone();
+        assert_eq!(club, [id(744), id(745)]);
+        let names = |inv: &Inventory, sort| -> Vec<Uuid> {
+            tree(inv, "", sort, Order::List)
+                .iter()
+                .map(|e| e.id)
+                .filter(|e| club.contains(e))
+                .collect()
+        };
+        let by_name = names(&inv, Sort::default());
+        let links: Vec<_> = by_name
+            .iter()
+            .enumerate()
+            .map(|(n, outfit)| aurora_net::inventory::InvItem {
+                id: Uuid::new_v4(),
+                parent: *outfit,
+                created_at: 100 + n as i64,
+                ..Default::default()
+            })
+            .collect();
+        inv.add_items(links);
+        let reversed: Vec<_> = by_name.iter().rev().copied().collect();
+        assert_eq!(names(&inv, by(SortBy::Newest)), reversed);
+        assert_eq!(names(&inv, by(SortBy::Oldest)), by_name);
+        let groups = |sort| -> Vec<Uuid> { tree(&inv, "", sort, Order::List).iter().filter(|e| e.group).map(|e| e.id).collect() };
+        assert_eq!(groups(by(SortBy::Newest)), groups(Sort::default()));
+        assert_eq!(groups(by(SortBy::Oldest)), groups(Sort::default()));
+    }
+
+    #[test]
+    fn the_filter_applies_to_date_orders_too() {
+        let inv = dated(&[(702, 400), (703, 100), (704, 200), (705, 300)]);
+        let found = |sort| -> Vec<u128> { tree(&inv, "o", sort, Order::List).iter().map(|e| e.id.as_u128()).collect() };
+        // "Cop" and "Neurolab" hold the letter, "Leather Jacket" in its
+        // items' names; the newest outfit, empty, does not
+        assert_eq!(found(by(SortBy::Newest)), [705, 704, 703]);
+        assert_eq!(found(by(SortBy::Oldest)), [703, 704, 705]);
     }
 }

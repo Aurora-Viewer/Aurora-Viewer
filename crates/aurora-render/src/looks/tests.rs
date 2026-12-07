@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimagefilter.cpp, llimage/llimagefilter.h
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::looks::parse::AuroraSection;
 
@@ -696,6 +707,31 @@ fn looks_shader_is_valid() {
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .expect("valid");
+}
+
+/// The viewer stacks up to `MAX_LAYERS` looks, the same one as often as
+/// wanted: that many of the heaviest still fit in a frame's passes and
+/// histogram curves, so no layer is ever left out of the picture.
+#[test]
+fn eight_of_the_heaviest_look_fit_in_a_frame() {
+    assert_eq!(MAX_LAYERS, 8);
+    let plans: Vec<(&str, Plan)> = legacy_looks()
+        .iter()
+        .map(|(name, ops)| (*name, plan(ops)))
+        .chain(aurora_looks().iter().map(|look| (look.id, plan(&look.ops))))
+        .collect();
+    let (name, passes) = plans
+        .iter()
+        .map(|(n, p)| (*n, p.passes.len()))
+        .max_by_key(|(_, n)| *n)
+        .expect("looks");
+    assert!(MAX_LAYERS * passes <= MAX_PASSES, "{MAX_LAYERS} x {name}: {passes} passes each");
+    let (name, curves) = plans
+        .iter()
+        .map(|(n, p)| (*n, p.curves.len()))
+        .max_by_key(|(_, n)| *n)
+        .expect("looks");
+    assert!(MAX_LAYERS * curves <= MAX_SLOTS, "{MAX_LAYERS} x {name}: {curves} curves each");
 }
 
 #[test]

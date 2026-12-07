@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLViewerInventory{Item,Category}::updateParentOnServer, Firestorm
 //! indra/newview/llviewerinventory.cpp (originally LGPL 2.1).
 //! HTTP mutation tasks hand moves to the session owning the reliable circuit.
@@ -7,6 +18,7 @@ use crate::circuit::Circuit;
 use crate::inventory::operations::InventoryMove;
 use crate::stats::NetStats;
 use aurora_msg::msgs::{MoveInventoryFolder, MoveInventoryItem, move_inventory_folder, move_inventory_item};
+#[cfg(test)]
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -52,7 +64,14 @@ impl Session<'_> {
     }
 }
 
-fn send(circuit: &mut Circuit, socket: &UdpSocket, stats: &NetStats, agent: Uuid, session: Uuid, movement: InventoryMove) -> u32 {
+fn send(
+    circuit: &mut Circuit,
+    socket: &impl crate::circuit_socket::DatagramOut,
+    stats: &NetStats,
+    agent: Uuid,
+    session: Uuid,
+    movement: InventoryMove,
+) -> u32 {
     if movement.folder {
         let mut message = MoveInventoryFolder::default();
         message.agent_data.agent_id = agent;

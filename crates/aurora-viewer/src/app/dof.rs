@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The depth of field of a frame (LLPipeline::renderDoF's focus point:
 //! the camera's focus, the point under the pointer or the crosshair, a
 //! clicked or locked point), and its demo (`AURORA_DEMO_DOF`).
@@ -156,6 +167,56 @@ impl App {
             });
         }
         Some(lens)
+    }
+
+    /// "Show focus point" (FSFocusPointRender, LLPipeline::renderFocusPoint,
+    /// pipeline.cpp, originally LGPL 2.1): the Legacy Viewer's triad, three
+    /// segments of 4 cm along the world's axes centred on the point the
+    /// lens focuses on, one colour (yellow when the focus is free, red when
+    /// it is locked), over everything (no depth test), on the screen only,
+    /// never in a photo. It shows under the conditions that the effect
+    /// itself does (`dof_frame`).
+    pub(super) fn draw_focus_point(&self, ctx: &egui::Context, proj: &crate::ui::hud::Projector) {
+        if !self.settings.dof.show_focus_point {
+            return;
+        }
+        let photo = &self.settings.snapshot.dof;
+        let (s, manual) = if self.panels.snapshot {
+            photo.applied(&self.settings.dof)
+        } else {
+            (self.settings.dof.clone(), None)
+        };
+        let lens_on = s.enabled
+            && !(self.build.open && !s.in_edit)
+            && !posing_turns_dof_off(self.ik_editor.posing(), self.ik_editor.poser_dof(), self.panels.snapshot)
+            && self.in_world();
+        // the Director's lens, a 360° picture (no depth of field), and the
+        // viewfinder's AF-S (its own mark, no point of ours)
+        let blocked = self.director_dof().is_some()
+            || self.pano_open()
+            || self.capture_360.drawing_face()
+            || (self.viewfinder_on() && photo.enabled && photo.focus == crate::dof::PhotoFocus::Click);
+        let input = dof::FocusMarkInput {
+            show: true,
+            lens_on,
+            blocked,
+            manual: manual.is_some(),
+            focus: s.focus,
+            point: self.dof_focus.point,
+            target: self.camera.target,
+        };
+        let Some((point, [r, g, b, a])) = dof::focus_mark(&input) else {
+            return;
+        };
+        // theme-guard: content: the Legacy Viewer's own colours of the mark
+        let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let painter = crate::ui::hud::world_painter(ctx);
+        for axis in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
+            let end = |sign: f32| proj.project(point + axis * (sign * dof::FOCUS_MARK_HALF)).map(|(at, _)| at);
+            if let (Some(from), Some(to)) = (end(-1.0), end(1.0)) {
+                painter.line_segment([from, to], egui::Stroke::new(1.0, color));
+            }
+        }
     }
 }
 

@@ -1,12 +1,18 @@
 //! The weather of this viewer: what the Environment window's "Weather"
 //! section sets, kept in the settings. It is drawn for your view only.
 
-pub mod region;
-pub mod sky_mark;
-
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
+
+pub mod debris;
+pub mod fog;
+pub mod presets;
+pub mod tint;
+pub use debris::DebrisChoice;
+pub use fog::{FogDrift, FogTier};
+pub use presets::{CurrentPreset, PRESET_NAME_MAX, SavedWeather};
+pub use tint::WeatherPreset;
 
 /// What falls from the sky.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -26,17 +32,26 @@ pub enum AuroraColours {
     Violet,
     /// Green under red: a strong storm's.
     Red,
+    /// The brand's: teal under violet, an indigo lower fringe (as the login
+    /// screen's aurora), on the same curtains.
+    Aurora,
 }
 
 impl AuroraColours {
-    pub const ALL: [AuroraColours; 3] = [AuroraColours::Green, AuroraColours::Violet, AuroraColours::Red];
+    pub const ALL: [AuroraColours; 4] = [
+        AuroraColours::Green,
+        AuroraColours::Violet,
+        AuroraColours::Red,
+        AuroraColours::Aurora,
+    ];
 
-    /// Its number in the code and for the shader (env.wgsl `aurora_sky`).
+    /// Its number in the code and for the shader (aurora_map.wgsl `emission`).
     pub fn index(self) -> u8 {
         match self {
             AuroraColours::Green => 0,
             AuroraColours::Violet => 1,
             AuroraColours::Red => 2,
+            AuroraColours::Aurora => 3,
         }
     }
 
@@ -44,6 +59,7 @@ impl AuroraColours {
         match i {
             1 => AuroraColours::Violet,
             2 => AuroraColours::Red,
+            3 => AuroraColours::Aurora,
             _ => AuroraColours::Green,
         }
     }
@@ -72,13 +88,25 @@ pub const SNOW_DISTANCE_DEFAULT: f32 = 60.0;
 /// (RTX 3090, 1080p, 2026-11-15).
 pub const DEEP_SNOW_REACH: std::ops::RangeInclusive<f32> = 10.0..=40.0;
 pub const DEEP_SNOW_REACH_DEFAULT: f32 = 15.0;
+/// The wind's defaults, its lulls and its gusts (0..1): a breeze, gusting
+/// to a steady wind (`ui/weather_window.rs` `wind_word`).
+pub const WIND_MIN_DEFAULT: f32 = 0.1;
+pub const WIND_MAX_DEFAULT: f32 = 0.35;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WeatherSettings {
+    /// The window's main switch: off, none of its weather is drawn (its
+    /// settings are kept, greyed). Off by default.
+    pub enabled: bool,
+    /// The "Falling" card's switch: rain or snow falls (and thunder comes
+    /// with the rain). Off by default.
+    pub precipitation_on: bool,
     pub precipitation: Precipitation,
     /// How much falls, 0 (none) to 1 (a downpour).
     pub amount: f32,
+    /// The "Wind" card's switch: the weather's wind blows. Off by default.
+    pub wind_on: bool,
     /// How hard the wind blows in its lulls, 0 (calm) to 1 (a gale).
     pub wind_min: f32,
     /// How hard it blows in its gusts (the files of the single Wind slider
@@ -100,9 +128,6 @@ pub struct WeatherSettings {
     /// How often lightning strikes, 0 (seldom) to 1 (often); 0.5 is the
     /// storm's own pace.
     pub thunder_frequency: f32,
-    /// Let regions set the weather through their environment
-    /// (weather/region.rs).
-    pub region_weather: bool,
     /// How big the snowflakes are, 0 (fine powder) to 1 (big wet flakes);
     /// 0.5 is the middle.
     pub snow_size: f32,
@@ -115,8 +140,9 @@ pub struct WeatherSettings {
     /// How far around my avatar footprints are kept (m, the width of their
     /// map: 32 to 64, the wider the coarser).
     pub snow_footprints_reach: f32,
-    /// Snow gathers on avatars out in the open while it snows, and melts
-    /// away under cover, in rain or once it stops (`scene/avatar_snow.rs`).
+    /// Snow gathers on what faces the sky on avatars out in the open while
+    /// it snows, and melts away under cover, in rain, once it stops or
+    /// turned away; it slides off what turns steep (`scene/avatar_snow.rs`).
     pub snow_on_avatars: bool,
     /// Puddles freeze while it snows (or snow lies): ice sheets.
     pub ice: bool,
@@ -133,26 +159,98 @@ pub struct WeatherSettings {
     /// How high its foot is seen, 0 (on the horizon) to 1 (overhead).
     pub aurora_height: f32,
     pub aurora_colours: AuroraColours,
+    /// The "Fog" card's switch (weather/fog.rs): fog that pools low,
+    /// drifts with the wind and scatters the light. Off by default.
+    pub fog_on: bool,
+    /// How thick it is, 0 (a light mist) to 1 (a pea-souper).
+    pub fog_density: f32,
+    /// How high it reaches before it thins to a third (m).
+    pub fog_height: f32,
+    /// How much of the wind's speed carries it (0..1).
+    pub fog_drift: f32,
+    /// It takes the sky's light alone, as the haze does; off, `fog_colour`.
+    pub fog_follow_sky: bool,
+    /// Its own colour (sRGB) when it does not follow the sky.
+    pub fog_colour: [f32; 3],
+    /// The region's sky haze scales it: a hazy sky, a thicker fog.
+    pub fog_from_sky: bool,
+    /// How it is drawn: height fog, a volume, a volume lit by the lights.
+    pub fog_tier: FogTier,
+    /// The glow around the lights and the sun (0 even, 0.9 tight).
+    pub fog_anisotropy: f32,
+    /// The rain's colour (sRGB, weather/tint.rs): white is clear water.
+    pub rain_tint: [f32; 3],
+    /// How much of the drops is seen (0..2; 1 as before, 2 twice as much).
+    pub rain_opacity: f32,
+    /// How thick the rain's liquid is (0 clear water, as before; 1 as thick
+    /// as paint): the drops are no longer seen through, the puddles show
+    /// its own colour, rough, hardly a mirror.
+    #[serde(alias = "puddle_opacity")]
+    pub liquid_thickness: f32,
+    /// The snow's colour (sRGB): falling, lying and on avatars.
+    pub snow_tint: [f32; 3],
+    /// How much of the snow is seen (0..2; 1 as before).
+    pub snow_opacity: f32,
+    /// How fast what falls falls (a scale, 1 as before; ash falls slower).
+    pub fall_speed: f32,
+    /// How far flakes swing as they fall (a scale, 1 as before).
+    pub flutter: f32,
+    /// Snow lying melts once it stops falling (off: ash stays).
+    pub fall_melts: bool,
+    /// The fog takes the colour of what falls (when it is not white).
+    pub fog_follows_fall: bool,
+    /// The "Debris" card's switch (weather/debris.rs): the wind blows
+    /// leaves, sand, paper or embers about. Off by default.
+    pub debris_on: bool,
+    pub debris_kind: DebrisChoice,
+    /// How much of it (0..1).
+    pub debris_density: f32,
+    /// Leaves with no foliage near come on the wind from upwind.
+    pub debris_stream: bool,
+    /// Tumbleweeds roll across open ground (their own switch, with any
+    /// debris or none).
+    pub tumbleweeds: bool,
+    /// Textures never taken as foliage (false positives of the classifier,
+    /// `scene::jobs::classify_foliage`): kept on this computer only.
+    pub debris_not_foliage: Vec<uuid::Uuid>,
+    /// The user's own pictures for the leaves and the paper (image files on
+    /// this computer, up to `scene::debris_textures::MAX` each; none: the
+    /// drawn shapes).
+    pub debris_pictures_leaves: Vec<std::path::PathBuf>,
+    pub debris_pictures_paper: Vec<std::path::PathBuf>,
     pub quality: WeatherQuality,
+    /// The user's own presets (weather/presets.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<SavedWeather>,
     /// The menu was used this session: `AURORA_RAIN` no longer applies.
     #[serde(skip)]
     pub touched: bool,
+    /// The former switch "Let regions set the weather" (removed with the
+    /// region weather, #4280), read once by `upgrade_to_switches`: on, none
+    /// of these settings was drawn.
+    #[serde(rename = "region_weather", skip_serializing)]
+    pub(crate) former_region_weather: Option<bool>,
 }
 
 impl Default for WeatherSettings {
     fn default() -> Self {
         Self {
+            enabled: false,
+            precipitation_on: false,
             precipitation: Precipitation::Rain,
-            amount: 0.0,
-            wind_min: 0.0,
-            wind_max: 0.0,
+            // the switches turn the weather on: once on, it falls at full
+            // strength
+            amount: 1.0,
+            wind_on: false,
+            // and once the wind is on, it blows: a breeze
+            wind_min: WIND_MIN_DEFAULT,
+            wind_max: WIND_MAX_DEFAULT,
             wind_follow_region: true,
             wind_from: 270.0,
             puddles: true,
             puddle_distance: PUDDLE_DISTANCE_DEFAULT,
             thunder: false,
             thunder_frequency: 0.5,
-            region_weather: false,
             snow_size: 0.5,
             snow_settles: true,
             snow_distance: SNOW_DISTANCE_DEFAULT,
@@ -167,37 +265,158 @@ impl Default for WeatherSettings {
             aurora_heading: 0.0,
             aurora_height: 0.25,
             aurora_colours: AuroraColours::Green,
+            fog_on: false,
+            fog_density: fog::FOG_DENSITY_DEFAULT,
+            fog_height: fog::FOG_HEIGHT_DEFAULT,
+            fog_drift: fog::FOG_DRIFT_DEFAULT,
+            fog_follow_sky: true,
+            fog_colour: fog::FOG_COLOUR_DEFAULT,
+            fog_from_sky: true,
+            fog_tier: FogTier::VolumetricLights,
+            fog_anisotropy: fog::FOG_ANISOTROPY_DEFAULT,
+            rain_tint: tint::WHITE,
+            rain_opacity: 1.0,
+            liquid_thickness: 0.0,
+            snow_tint: tint::WHITE,
+            snow_opacity: 1.0,
+            fall_speed: 1.0,
+            flutter: 1.0,
+            fall_melts: true,
+            fog_follows_fall: false,
+            debris_on: false,
+            debris_kind: DebrisChoice::Leaves,
+            debris_density: debris::DEBRIS_DENSITY_DEFAULT,
+            debris_stream: false,
+            tumbleweeds: false,
+            debris_not_foliage: Vec::new(),
+            debris_pictures_leaves: Vec::new(),
+            debris_pictures_paper: Vec::new(),
             quality: WeatherQuality::High,
+            saved: Vec::new(),
             touched: false,
+            former_region_weather: None,
         }
     }
 }
 
-/// Who sets the weather drawn now (`App::update_weather_now`): the Weather
-/// window shows it, since its own settings then wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WeatherSource {
-    /// The Weather window's settings.
-    #[default]
-    Mine,
-    /// An environment editor's preview of a sky's Aurora Weather.
-    Preview,
-    /// A sky or day with Aurora Weather applied to myself.
-    MySky,
-    /// The region or parcel ("Let regions set the weather").
-    Region,
-    /// The same, where the region sets none: clear and calm.
-    RegionClear,
+/// A teleport to another region (#3664): whether what the weather left on
+/// the ground (lying snow, wet ground and puddles, footprints, snow on the
+/// avatars) goes, as with the Weather window's clean-up button. It belongs
+/// to the place left, and kept, it lay on the new region for many minutes
+/// while it melted. Only rain or snow falling now keeps it: it falls the
+/// same everywhere, and cleaned up, the ground went bare or dry under it and
+/// filled again.
+pub fn clean_on_arrival(now: &WeatherSettings) -> bool {
+    now.fall() <= 0.0
+}
+
+/// The Weather window's main switch turned off (`was_on`: the weather drawn
+/// the frame before): whether what the weather left (lying snow, wet ground
+/// and puddles, footprints, snow on the avatars) goes at once, as with the
+/// clean-up button. Off is no weather at all: left to melt, it lay for half
+/// an hour, and took no footprints (`footprints_pressed`). The Falling card
+/// turned off is snow or rain stopping: what lies melts and dries as usual.
+pub fn clean_on_switch_off(was_on: bool, now: &WeatherSettings) -> bool {
+    was_on && !now.enabled
 }
 
 impl WeatherSettings {
+    /// The weather drawn: these settings with what their switches turn off
+    /// taken out (`App::update_weather_now`, the window's summary). Off is
+    /// what it was before the switches: nothing falling, no wind, no aurora.
+    /// `AURORA_RAIN`, `AURORA_SNOW` and `AURORA_NORTHERN_LIGHTS` still win
+    /// until the window is used (they are read before these values).
+    pub fn in_effect(&self) -> WeatherSettings {
+        let mut w = self.clone();
+        // (only the window shows them)
+        w.saved.clear();
+        // a preset first: the variables below override what it sets
+        // (`AURORA_FOG=off` keeps a Dust storm's fog away)
+        if !w.touched
+            && let Some(preset) = tint::env_preset()
+        {
+            w.apply_preset(preset);
+        }
+        // what the variables set is on, for the summary's words too
+        if !w.touched && (env_rain().is_some() || env_snow().is_some()) {
+            w.enabled = true;
+            w.precipitation_on = true;
+        }
+        if !w.touched && env_northern_lights().is_some_and(|l| l.on) {
+            w.enabled = true;
+        }
+        if !w.touched && fog::env_fog().is_some() {
+            w.enabled = true;
+            w.fog_on = true;
+        }
+        if !w.touched && fog::env_fog_off() {
+            w.fog_on = false;
+        }
+        if !w.touched
+            && let Some((kind, stream)) = debris::env_debris()
+        {
+            w.enabled = true;
+            w.debris_on = true;
+            w.debris_kind = kind;
+            w.debris_stream = stream;
+        }
+        if !w.touched
+            && let Some(files) = debris::env_pictures()
+        {
+            w.debris_pictures_leaves = files.clone();
+            w.debris_pictures_paper = files;
+        }
+        if !(w.enabled && w.precipitation_on) {
+            w.amount = 0.0;
+            w.thunder = false;
+        }
+        if !(w.enabled && w.wind_on) {
+            w.wind_min = 0.0;
+            w.wind_max = 0.0;
+        }
+        if !w.enabled {
+            w.aurora = false;
+            w.fog_on = false;
+            w.debris_on = false;
+            w.tumbleweeds = false;
+        }
+        w
+    }
+
+    /// A file from before the switches (settings version 43): what it drew
+    /// stays on. Nothing falling, no wind and no aurora was how it was off;
+    /// a fall at 0 then starts at full strength, as a new one does. With
+    /// "Let regions set the weather" on, none of it was drawn (the region's
+    /// weather, or a clear and calm sky where it set none): the main switch
+    /// stays off, the cards keep these settings for when it is turned on.
+    pub fn upgrade_to_switches(&mut self) {
+        let regions_set_it = self.former_region_weather.take() == Some(true);
+        self.precipitation_on = self.amount > 0.0;
+        self.wind_on = self.wind_max > 0.0;
+        self.enabled = !regions_set_it && (self.precipitation_on || self.wind_on || self.aurora);
+        if self.amount <= 0.0 {
+            self.amount = 1.0;
+        }
+    }
+
+    /// A file from before the wind's defaults (settings version 44): a wind
+    /// switched off and left still takes them, so that switching it on
+    /// blows, as a new one does.
+    pub fn upgrade_wind_defaults(&mut self) {
+        if !self.wind_on && self.wind_max <= 0.0 {
+            self.wind_min = WIND_MIN_DEFAULT;
+            self.wind_max = WIND_MAX_DEFAULT;
+        }
+    }
+
     /// How hard it rains, 0 to 1: the menu's, or `AURORA_RAIN` until the
     /// menu is used (demo captures).
     pub fn rain(&self) -> f32 {
         if !self.touched
             && let Some(v) = env_rain()
         {
-            return v;
+            // AURORA_SNOW_AFTER: the rain stops when the snow starts
+            return if env_snow_now().is_some() { 0.0 } else { v };
         }
         match self.precipitation {
             Precipitation::Rain => self.amount.clamp(0.0, 1.0),
@@ -208,17 +427,35 @@ impl WeatherSettings {
 
     /// Snow is chosen (the menu's, or `AURORA_SNOW` until the menu is used).
     pub fn snowing(&self) -> bool {
-        if !self.touched && env_snow().is_some() {
+        if !self.touched && env_snow_now().is_some() {
             return true;
         }
         self.precipitation == Precipitation::Snow
+    }
+
+    /// Snow falls now: chosen, and something falls. `snowing` alone is only
+    /// the card's choice, still Snow with the main switch or the "Falling"
+    /// card off (`in_effect` takes the amount out, not the choice).
+    pub fn snow_falling(&self) -> bool {
+        self.snowing() && self.fall() > 0.0
+    }
+
+    /// The footprints are pressed this frame (`SnowTrails::press`: the
+    /// avatars' skeletons, a scan of the moving prims and ground rays):
+    /// with the window's main switch on, while snow falls or still lies
+    /// (`snow_lying`, the renderer's memory). With the main switch off
+    /// none of it runs, even over snow still melting: it ran every frame
+    /// with weather off and Snow left chosen, and cost a car's driver most
+    /// of the frame (#4399).
+    pub fn footprints_pressed(&self, snow_lying: bool) -> bool {
+        self.enabled && self.snow_footprints && self.snow_settles && (self.snow_falling() || snow_lying)
     }
 
     /// How hard whatever falls falls, rain or snow (0..1): what the drops
     /// pass draws.
     pub fn fall(&self) -> f32 {
         if !self.touched
-            && let Some(v) = env_snow()
+            && let Some(v) = env_snow_now()
         {
             return v;
         }
@@ -232,7 +469,7 @@ impl WeatherSettings {
     /// the menu is used.
     pub fn rain_or_amount(&self) -> f32 {
         if !self.touched
-            && let Some(v) = env_snow().or_else(env_rain)
+            && let Some(v) = env_snow_now().or_else(env_rain)
         {
             return v;
         }
@@ -252,11 +489,28 @@ impl WeatherSettings {
         if self.precipitation == before.precipitation && before.snowing() {
             self.precipitation = Precipitation::Snow;
         }
+        // and what they made fall stays on, unless a switch was just used
+        if (env_rain().is_some() || env_snow().is_some())
+            && self.enabled == before.enabled
+            && self.precipitation_on == before.precipitation_on
+        {
+            self.enabled = true;
+            self.precipitation_on = true;
+        }
     }
 
     /// The flakes' size scale for the renderer (0.5 to 2, 1 in the middle).
     pub fn flake_scale(&self) -> f32 {
         0.5 * 4.0f32.powf(self.snow_size.clamp(0.0, 1.0))
+    }
+
+    /// Where the weather's wind stands between its lulls and gusts, for what
+    /// the gusts lift and churn (the debris, the drops): none with the wind
+    /// off or steady (its lulls as strong as its gusts), all of the curve
+    /// once the gusts are well above the lulls.
+    pub fn gust(&self, wind: &Wind) -> f32 {
+        let (lo, hi) = self.wind_range();
+        wind.gust * ((hi - lo) * 4.0).clamp(0.0, 1.0)
     }
 
     /// The wind's range, lulls to gusts (0..1, the lower first).
@@ -280,13 +534,20 @@ impl WeatherSettings {
     /// The aurora for the renderer (`RainLook::aurora`): none while off.
     pub fn aurora_look(&self) -> [f32; 4] {
         if !self.touched
-            && let Some((brightness, heading, colours)) = env_northern_lights()
+            && let Some(NorthernLights {
+                on,
+                brightness,
+                heading,
+                colours,
+                height,
+            }) = env_northern_lights()
         {
             let lit = WeatherSettings {
-                aurora: true,
+                aurora: on,
                 aurora_intensity: brightness,
                 aurora_heading: heading,
                 aurora_colours: AuroraColours::from_index(colours),
+                aurora_height: height.unwrap_or(self.aurora_height),
                 touched: true,
                 ..self.clone()
             };
@@ -317,6 +578,19 @@ impl WeatherSettings {
         if self.snow_settles { wet.max(snow) } else { wet }
     }
 
+    /// How wide the footprints' map is (m).
+    pub fn footprints_reach(&self) -> f32 {
+        env_footprints_reach()
+            .filter(|_| !self.touched)
+            .unwrap_or(self.snow_footprints_reach)
+            .clamp(32.0, 64.0)
+    }
+
+    /// Whether deep snow is asked for (the setting, or AURORA_SNOW_DEEP).
+    pub fn deep_snow_wanted(&self) -> bool {
+        env_snow_deep().filter(|_| !self.touched).unwrap_or(self.snow_deep)
+    }
+
     pub fn rain_look(&self, wind: &Wind) -> aurora_render::RainLook {
         // in snow, the puddles' switch and distance are the lying snow's
         let snowing = self.snowing();
@@ -332,7 +606,8 @@ impl WeatherSettings {
             snow: if self.snowing() { self.flake_scale() } else { 0.0 },
             // the app gives the detail texture's slot (scene/snow_detail.rs)
             snow_detail: 0,
-            // and a region's snow so far (weather/region.rs)
+            snow_rough: 0,
+            // the app gives AURORA_SNOW_LYING's floor (demo captures)
             snow_lying: 0.0,
             memory_reach: self.memory_reach(),
             // the same while it melts as while it fell
@@ -345,7 +620,7 @@ impl WeatherSettings {
             // puddles' own switch, and the snow melting away still showed
             snow_settles: self.snow_settles,
             footprints: self.snow_footprints && self.snow_settles,
-            trail_extent: self.snow_footprints_reach.clamp(32.0, 64.0),
+            trail_extent: self.footprints_reach(),
             // the app centres it on my avatar
             trail_centre: [0.0; 2],
             ice: self.ice && self.puddles,
@@ -361,11 +636,25 @@ impl WeatherSettings {
             // button is pressed
             clean: false,
             fill: false,
-            quality: match env_quality().filter(|_| !self.touched).unwrap_or(self.quality) {
-                WeatherQuality::Low => 0,
-                WeatherQuality::Medium => 1,
-                WeatherQuality::High => 2,
-            },
+            quality: self.quality_index(),
+            // (the app draws what lies in the sand's colour while it is
+            // the sand's, `App::lying_sand`)
+            tint: self.tint(),
+            sand: self.sand_blowing(),
+            gust: self.gust(wind),
+            fall_speed: self.fall_speed.clamp(*tint::FALL_SPEED.start(), *tint::FALL_SPEED.end()),
+            flutter: self.flutter.clamp(*tint::FLUTTER.start(), *tint::FLUTTER.end()),
+            fall_melts: self.fall_melts,
+        }
+    }
+
+    /// The weather's quality as the renderer takes it: 0 low, 1 medium, 2
+    /// high (`AURORA_WEATHER_QUALITY` until the window is used).
+    pub fn quality_index(&self) -> u32 {
+        match env_quality().filter(|_| !self.touched).unwrap_or(self.quality) {
+            WeatherQuality::Low => 0,
+            WeatherQuality::Medium => 1,
+            WeatherQuality::High => 2,
         }
     }
 }
@@ -385,6 +674,9 @@ pub struct Wind {
     heading: Vec2,
     /// The wind now (m/s).
     pub now: Vec2,
+    /// Where it stands between its lulls (0) and its gusts (1): the one
+    /// gust curve the drops, the fog and the debris share.
+    pub gust: f32,
     /// How far it has carried a drop so far (m).
     pub drift: Vec2,
 }
@@ -396,6 +688,7 @@ impl Default for Wind {
             clock: 0.0,
             heading: Vec2::new(0.94, 0.34),
             now: Vec2::ZERO,
+            gust: 0.0,
             drift: Vec2::ZERO,
         }
     }
@@ -433,10 +726,11 @@ impl Wind {
         let (lo, hi) = (range.0.clamp(0.0, 1.0), range.1.clamp(0.0, 1.0));
         let (lo, hi) = (lo.min(hi), lo.max(hi));
         let t = self.clock;
-        let level = lo + (hi - lo) * gustiness(t);
+        self.gust = gustiness(t);
+        let level = lo + (hi - lo) * self.gust;
         let speed = WIND_MAX * level.powf(1.5);
         // the direction swings a little, more in the gusts
-        let swing = (0.12 * (t * 0.23 + 0.7).sin() + 0.06 * (t * 0.71).sin()) * (0.6 + 0.4 * gustiness(t));
+        let swing = (0.12 * (t * 0.23 + 0.7).sin() + 0.06 * (t * 0.71).sin()) * (0.6 + 0.4 * self.gust);
         let dir = Vec2::from_angle(swing).rotate(self.heading);
         self.now = dir * speed;
         self.drift += self.now * dt;
@@ -447,6 +741,23 @@ impl Wind {
     pub fn speed(&self) -> f32 {
         self.now.length()
     }
+}
+
+/// `AURORA_SNOW` once `AURORA_SNOW_AFTER=<s>` seconds have passed since
+/// launch (at once without it): before, `AURORA_RAIN` falls, so that a
+/// capture shows the puddles it left frozen.
+fn env_snow_now() -> Option<f32> {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static AFTER: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    let after = *AFTER.get_or_init(|| {
+        std::env::var("AURORA_SNOW_AFTER")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    });
+    env_snow().filter(|_| start.elapsed().as_secs_f32() >= after)
 }
 
 /// `AURORA_SNOW=<0..1>`: snow of this strength until the menu is used
@@ -483,6 +794,17 @@ fn env_snow_deep() -> Option<bool> {
     *DEEP.get_or_init(|| std::env::var("AURORA_SNOW_DEEP").ok().map(|v| v.trim() == "1"))
 }
 
+/// `AURORA_SNOW_FOOTPRINTS_REACH=<m>`: the footprints' reach until the menu
+/// is used (demo captures: whatever the shared settings hold).
+fn env_footprints_reach() -> Option<f32> {
+    static REACH: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| {
+        std::env::var("AURORA_SNOW_FOOTPRINTS_REACH")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    })
+}
+
 /// `AURORA_SNOW_DEEP_REACH=<m>`: deep snow's reach until the menu is used
 /// (demo captures: the terrain past the plaza's floor).
 fn env_snow_deep_reach() -> Option<f32> {
@@ -490,14 +812,35 @@ fn env_snow_deep_reach() -> Option<f32> {
     *REACH.get_or_init(|| std::env::var("AURORA_SNOW_DEEP_REACH").ok().and_then(|v| v.trim().parse().ok()))
 }
 
-/// `AURORA_NORTHERN_LIGHTS=<0..1>[,<deg>[,<colours>]]`: the northern lights
-/// until the menu is used (demo captures).
-fn env_northern_lights() -> Option<(f32, f32, u8)> {
-    static LIGHTS: std::sync::OnceLock<Option<(f32, f32, u8)>> = std::sync::OnceLock::new();
+/// What `AURORA_NORTHERN_LIGHTS` asks for: `off`, or the lights; the
+/// height (0..1) keeps the settings' when left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NorthernLights {
+    on: bool,
+    brightness: f32,
+    heading: f32,
+    colours: u8,
+    height: Option<f32>,
+}
+
+/// `AURORA_NORTHERN_LIGHTS=off|<0..1>[,<deg>[,<colours>[,<height>]]]`: the
+/// northern lights until the menu is used (demo captures; `off` for a
+/// profile's night without them, whatever the settings say).
+fn env_northern_lights() -> Option<NorthernLights> {
+    static LIGHTS: std::sync::OnceLock<Option<NorthernLights>> = std::sync::OnceLock::new();
     *LIGHTS.get_or_init(|| std::env::var("AURORA_NORTHERN_LIGHTS").ok().and_then(|v| parse_northern_lights(&v)))
 }
 
-fn parse_northern_lights(spec: &str) -> Option<(f32, f32, u8)> {
+fn parse_northern_lights(spec: &str) -> Option<NorthernLights> {
+    if spec.trim().eq_ignore_ascii_case("off") {
+        return Some(NorthernLights {
+            on: false,
+            brightness: 0.0,
+            heading: 0.0,
+            colours: 0,
+            height: None,
+        });
+    }
     let mut parts = spec.split(',').map(str::trim);
     let brightness = parts.next()?.parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(0.0, 1.0);
     let heading = parts
@@ -505,8 +848,19 @@ fn parse_northern_lights(spec: &str) -> Option<(f32, f32, u8)> {
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
-    let colours = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(2);
-    Some((brightness, heading, colours))
+    let colours = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(3);
+    let height = parts
+        .next()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0));
+    Some(NorthernLights {
+        on: true,
+        brightness,
+        heading,
+        colours,
+        height,
+    })
 }
 
 fn env_rain() -> Option<f32> {
@@ -522,6 +876,69 @@ fn env_rain() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_teleport_cleans_up_unless_rain_or_snow_is_falling() {
+        let weather = |precipitation, amount| WeatherSettings {
+            precipitation,
+            amount,
+            touched: true,
+            ..WeatherSettings::default()
+        };
+        assert!(!clean_on_arrival(&weather(Precipitation::Snow, 0.6)));
+        assert!(!clean_on_arrival(&weather(Precipitation::Rain, 0.6)));
+        assert!(clean_on_arrival(&weather(Precipitation::Snow, 0.0)), "snow at amount 0");
+        assert!(clean_on_arrival(&weather(Precipitation::Rain, 0.0)), "rain at amount 0");
+    }
+
+    #[test]
+    fn no_footprint_work_with_the_weather_off_whatever_was_chosen() {
+        // Snow chosen and falling: pressed; with the main switch or the
+        // "Falling" card off, the choice stays Snow and nothing falls
+        let snow = WeatherSettings {
+            enabled: true,
+            precipitation_on: true,
+            precipitation: Precipitation::Snow,
+            amount: 0.8,
+            touched: true,
+            ..WeatherSettings::default()
+        };
+        assert!(snow.in_effect().snow_falling());
+        assert!(snow.in_effect().footprints_pressed(false));
+        let main_off = WeatherSettings {
+            enabled: false,
+            ..snow.clone()
+        }
+        .in_effect();
+        assert!(main_off.snowing() && !main_off.snow_falling(), "the choice stays, nothing falls");
+        assert!(!main_off.footprints_pressed(false));
+        // off, not even over snow still lying from before: none is left,
+        // the main switch turned off cleans the ground up at once
+        assert!(!main_off.footprints_pressed(true));
+        assert!(clean_on_switch_off(true, &main_off), "turned off: cleaned up");
+        assert!(!clean_on_switch_off(false, &main_off), "already off: once only");
+        assert!(!clean_on_switch_off(true, &snow.in_effect()), "still on");
+        // the "Falling" card off with the main switch on: only while snow lies
+        let card_off = WeatherSettings {
+            precipitation_on: false,
+            ..snow.clone()
+        }
+        .in_effect();
+        assert!(!card_off.footprints_pressed(false));
+        assert!(card_off.footprints_pressed(true), "melting snow keeps its footprints");
+        assert!(!clean_on_switch_off(true, &card_off), "snow stopping: it melts as usual");
+        // the footprints' own switches
+        let no_prints = WeatherSettings {
+            snow_footprints: false,
+            ..snow.clone()
+        };
+        assert!(!no_prints.in_effect().footprints_pressed(true));
+        let no_settling = WeatherSettings {
+            snow_settles: false,
+            ..snow
+        };
+        assert!(!no_settling.in_effect().footprints_pressed(true));
+    }
 
     #[test]
     fn the_renderer_gets_both_distances_and_deep_snows_reach() {
@@ -592,7 +1009,6 @@ mod tests {
 
     #[test]
     fn snow_settles_off_hides_the_lying_snow_whatever_falls() {
-        use super::region::{RegionDay, SkyWeather};
         for precipitation in [Precipitation::Rain, Precipitation::Snow] {
             let off = WeatherSettings {
                 precipitation,
@@ -604,9 +1020,6 @@ mod tests {
             let look = off.rain_look(&Wind::default());
             assert!(!look.snow_settles, "{precipitation:?}");
             assert!(!look.footprints && !look.deep_snow);
-            // a region or a sky setting the weather keeps my switch
-            let applied = RegionDay::fixed(SkyWeather::CLEAR).apply(&off, uuid::Uuid::nil(), 0.0, false);
-            assert!(!applied.rain_look(&Wind::default()).snow_settles);
             let on = WeatherSettings { snow_settles: true, ..off };
             assert!(on.rain_look(&Wind::default()).snow_settles, "{precipitation:?}");
         }
@@ -630,9 +1043,27 @@ mod tests {
         assert!(look[0] > 0.0, "the faintest is still seen");
         assert!((look[1] - 90f32.to_radians()).abs() < 1e-5);
         assert_eq!(look[3], 2.0);
-        assert_eq!(parse_northern_lights("0.8, 270, 1"), Some((0.8, 270.0, 1)));
-        assert_eq!(parse_northern_lights("2"), Some((1.0, 0.0, 0)));
+        let lights = |brightness, heading, colours, height| {
+            Some(NorthernLights {
+                on: true,
+                brightness,
+                heading,
+                colours,
+                height,
+            })
+        };
+        assert_eq!(parse_northern_lights("0.8, 270, 1"), lights(0.8, 270.0, 1, None));
+        assert_eq!(parse_northern_lights("2"), lights(1.0, 0.0, 0, None));
         assert_eq!(parse_northern_lights("x"), None);
+        // the brand's colours, and nothing past them; a height
+        assert_eq!(parse_northern_lights("1,0,3"), lights(1.0, 0.0, 3, None));
+        assert_eq!(parse_northern_lights("1,0,9,0.8"), lights(1.0, 0.0, 3, Some(0.8)));
+        assert_eq!(parse_northern_lights("1,0,0,7"), lights(1.0, 0.0, 0, Some(1.0)));
+        // off, whatever the settings say
+        assert!(parse_northern_lights(" OFF ").is_some_and(|l| !l.on));
+        for c in AuroraColours::ALL {
+            assert_eq!(AuroraColours::from_index(c.index()), c);
+        }
     }
 
     #[test]
@@ -726,9 +1157,110 @@ mod tests {
     }
 
     #[test]
+    fn the_switches_turn_off_what_they_hold_and_keep_its_settings() {
+        // off by default, at full strength once on
+        let d = WeatherSettings::default();
+        assert!(!d.enabled && !d.precipitation_on && !d.wind_on && !d.aurora);
+        assert_eq!(d.amount, 1.0);
+        let on = WeatherSettings {
+            enabled: true,
+            precipitation_on: true,
+            wind_on: true,
+            amount: 0.8,
+            wind_min: 0.2,
+            wind_max: 0.6,
+            thunder: true,
+            aurora: true,
+            touched: true,
+            ..Default::default()
+        };
+        assert_eq!(on.in_effect(), on);
+        // the main switch: nothing at all, its settings kept
+        let all_off = WeatherSettings {
+            enabled: false,
+            ..on.clone()
+        };
+        let drawn = all_off.in_effect();
+        assert_eq!((drawn.fall(), drawn.wind_range(), drawn.thunder), (0.0, (0.0, 0.0), false));
+        assert_eq!(drawn.aurora_look(), [0.0; 4]);
+        assert_eq!(all_off.amount, 0.8);
+        // a card's switch: its own part only
+        let dry = WeatherSettings {
+            precipitation_on: false,
+            ..on.clone()
+        }
+        .in_effect();
+        assert_eq!((dry.fall(), dry.thunder, dry.wind_range()), (0.0, false, (0.2, 0.6)));
+        assert!(dry.aurora);
+        let calm = WeatherSettings {
+            wind_on: false,
+            ..on.clone()
+        }
+        .in_effect();
+        assert_eq!((calm.wind_range(), calm.fall()), ((0.0, 0.0), 0.8));
+    }
+
+    #[test]
+    fn a_file_from_before_the_switches_keeps_what_it_drew() {
+        let read = |json: &str| {
+            let mut w: WeatherSettings = serde_json::from_str(json).expect("parse");
+            w.upgrade_to_switches();
+            w
+        };
+        let rain = read("{\"amount\": 0.4, \"wind_max\": 0.0, \"aurora\": false}");
+        assert!(rain.enabled && rain.precipitation_on && !rain.wind_on);
+        assert_eq!(rain.amount, 0.4);
+        let night = read("{\"amount\": 0.0, \"wind_max\": 0.3, \"aurora\": true}");
+        assert!(night.enabled && !night.precipitation_on && night.wind_on);
+        // turned on later, it falls at full strength
+        assert_eq!(night.amount, 1.0);
+        let clear = read("{\"amount\": 0.0, \"wind_max\": 0.0, \"aurora\": false}");
+        assert!(!clear.enabled && !clear.precipitation_on && !clear.wind_on);
+        // "Let regions set the weather" off: its own weather was drawn
+        let own = read("{\"amount\": 0.4, \"wind_max\": 0.3, \"aurora\": true, \"region_weather\": false}");
+        assert!(own.enabled && own.precipitation_on && own.wind_on);
+    }
+
+    #[test]
+    fn a_file_where_regions_set_the_weather_stays_off() {
+        // the region decided, and where it set none the sky was clear: none
+        // of these settings was drawn, so the main switch stays off and the
+        // cards keep them for when it is turned on
+        let mut w: WeatherSettings =
+            serde_json::from_str("{\"amount\": 0.6, \"wind_max\": 0.3, \"aurora\": true, \"region_weather\": true}").expect("parse");
+        w.upgrade_to_switches();
+        assert!(!w.enabled && w.precipitation_on && w.wind_on && w.aurora);
+        assert_eq!((w.amount, w.former_region_weather), (0.6, None));
+        assert_eq!(w.in_effect().fall(), 0.0);
+        // read once, never written again
+        let saved = serde_json::to_value(&w).expect("serialize");
+        assert!(saved.get("region_weather").is_none());
+    }
+
+    #[test]
+    fn a_still_wind_switched_off_takes_the_breeze_and_a_set_one_is_kept() {
+        let d = WeatherSettings::default();
+        assert_eq!(d.wind_range(), (WIND_MIN_DEFAULT, WIND_MAX_DEFAULT));
+        let read = |json: &str| {
+            let mut w: WeatherSettings = serde_json::from_str(json).expect("parse");
+            w.upgrade_wind_defaults();
+            w
+        };
+        // still and off: switched on, it blows
+        let still = read("{\"wind_on\": false, \"wind_min\": 0.0, \"wind_max\": 0.0}");
+        assert_eq!(still.wind_range(), (WIND_MIN_DEFAULT, WIND_MAX_DEFAULT));
+        // set by hand, or on: kept as it is
+        let set = read("{\"wind_on\": false, \"wind_min\": 0.0, \"wind_max\": 0.6}");
+        assert_eq!(set.wind_range(), (0.0, 0.6));
+        let on = read("{\"wind_on\": true, \"wind_min\": 0.0, \"wind_max\": 0.0}");
+        assert_eq!(on.wind_range(), (0.0, 0.0));
+    }
+
+    #[test]
     fn old_settings_files_keep_their_wind_as_the_gusts() {
         let read: WeatherSettings = serde_json::from_str("{\"wind\": 0.6}").expect("parse");
-        assert_eq!(read.wind_range(), (0.0, 0.6));
+        // the lulls they had not are the default's
+        assert_eq!(read.wind_range(), (WIND_MIN_DEFAULT, 0.6));
         assert!(read.wind_follow_region);
         assert_eq!(read.thunder_frequency, 0.5);
     }

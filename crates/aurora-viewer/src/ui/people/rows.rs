@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lllistcontextmenu.cpp, newview/lllistcontextmenu.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The pieces the lists of People share in Aurora's look (the mock-up's
 //! rows): a row's face, its round picture and status dot, its two lines of
 //! names, the fixed controls laid out from the right edge (what does not
@@ -40,14 +55,15 @@ pub(super) fn allocate(ui: &mut egui::Ui, id: Uuid, size: Vec2) -> (Rect, egui::
     (rect, response)
 }
 
-/// The name a row shows: the display name as the name preferences make it
-/// (a contact set nickname included), as Near you's rows do.
-pub(super) fn display_name(world: &World, id: &Uuid) -> String {
+/// The name a row of a list shown in `scope` gives: the display name as the
+/// name preferences make it (a contact set nickname included), as Near
+/// you's rows do.
+pub(super) fn display_name(world: &World, scope: NameScope, id: &Uuid) -> String {
     let names = &world.social.avatar_names;
     names
-        .get(id)
+        .get_in(scope, id)
         .map(|n| n.display(&names.options))
-        .unwrap_or_else(|| world.social.name_of(id))
+        .unwrap_or_else(|| world.social.name_in(scope, id))
 }
 
 /// A semi-bold text format (the mock-up's weight 600).
@@ -535,30 +551,39 @@ pub(super) fn select(
     action
 }
 
-pub(super) fn contact_tip(resp: egui::Response, detail: Option<&str>) {
-    let hint = aurora_i18n::tr!("people-edit-contact-hold");
-    resp.on_hover_text(detail.map_or_else(|| hint.to_owned(), |detail| format!("{detail}\n{hint}")));
+pub(super) fn contact_tip(resp: egui::Response, detail: Option<&str>, extra: impl FnOnce() -> Option<String>) {
+    resp.on_hover_ui(|ui| {
+        if let Some(detail) = detail {
+            ui.label(detail);
+        }
+        if let Some(extra) = extra() {
+            ui.label(extra);
+        }
+        ui.label(aurora_i18n::tr!("people-edit-contact-hold"));
+    });
 }
 
 /// The right-click menu of a resident's row: the menu of several when the
 /// row is part of a selection of several (menu_fs_radar_multiselect.xml),
-/// else the resident's own.
-pub(super) fn person_menu(resp: &egui::Response, p: &Palette, world: &World, sel: &[Uuid], id: Uuid) {
+/// else the resident's own, as the list shown in `scope` names them.
+pub(super) fn person_menu(resp: &egui::Response, p: &Palette, world: &World, scope: NameScope, sel: &[Uuid], id: Uuid) {
     let kind = if world.social.is_friend(&id) {
         AvatarList::Friend
     } else {
         AvatarList::Nearby
     };
-    list_menu(resp, p, world, sel, id, kind);
+    list_menu(resp, p, world, scope, sel, id, kind);
 }
 
 /// Also called for clipped rows: an open popup stays at its original click
 /// while its resident moves out of the visible part of the list.
-pub(super) fn list_menu(resp: &egui::Response, p: &Palette, world: &World, sel: &[Uuid], id: Uuid, kind: AvatarList) {
+pub(super) fn list_menu(resp: &egui::Response, p: &Palette, world: &World, scope: NameScope, sel: &[Uuid], id: Uuid, kind: AvatarList) {
     let several = sel.len() > 1 && sel.contains(&id);
     menu::context_menu(resp, p, |ui| {
         if several {
             context::avatars_menu(ui, p, world, sel);
+        } else if scope == NameScope::Roster {
+            context::avatar_roster_menu(ui, p, world, id, kind);
         } else {
             context::avatar_list_menu(ui, p, world, id, kind);
         }
@@ -626,7 +651,7 @@ mod tests {
                     let (rect, resp) = allocate(ui, id, Vec2::new(300.0, RICH_H));
                     self.rects.insert(id, rect);
                     self.popups.insert(id, egui::Popup::default_response_id(&resp));
-                    person_menu(&resp, &p, &self.world, &[], id);
+                    person_menu(&resp, &p, &self.world, NameScope::World, &[], id);
                 }
             });
         }

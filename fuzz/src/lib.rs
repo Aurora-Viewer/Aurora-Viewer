@@ -22,6 +22,11 @@ pub const TARGETS: &[Target] = &[
         seeds: j2k_seeds,
     },
     Target {
+        name: "openjpeg",
+        run: openjpeg,
+        seeds: j2k_seeds,
+    },
+    Target {
         name: "mesh",
         run: mesh,
         seeds: mesh_seeds,
@@ -81,6 +86,11 @@ pub const TARGETS: &[Target] = &[
         run: misc,
         seeds: misc_seeds,
     },
+    Target {
+        name: "editor",
+        run: aurora_editor_sync::fuzz_input,
+        seeds: editor_seeds,
+    },
 ];
 
 pub fn target(name: &str) -> Option<&'static Target> {
@@ -102,6 +112,15 @@ fn j2k(data: &[u8]) {
         let _ = aurora_assets::bytes_for_discard(&info, discard % 6);
     }
     let _ = aurora_assets::decode_j2k(body, discard % 6);
+}
+
+// The same codestreams decoded by OpenJPEG alone, behind the viewer's checks.
+// The `j2k` target reaches OpenJPEG's C only with what pnj2k refuses;
+// this one with every input. The Fuzz workflow builds that C with
+// AddressSanitizer and coverage, which `cargo fuzz` gives only to Rust.
+fn openjpeg(data: &[u8]) {
+    let Some((&discard, body)) = data.split_first() else { return };
+    let _ = aurora_assets::j2k::decode_j2k_openjpeg(body, discard % 6);
 }
 
 fn j2k_seeds() -> Vec<Vec<u8>> {
@@ -660,6 +679,23 @@ fn misc_seeds() -> Vec<Vec<u8>> {
     ]
 }
 
+// ---- the external script editor sync: JSON-RPC messages from a local
+// editor, an upgrade's Origin and Host, compiler lines and the chat of a
+// followed script
+
+fn editor_seeds() -> Vec<Vec<u8>> {
+    vec![
+        br#"{"jsonrpc":"2.0","id":1,"method":"script.subscribe","params":{"script_id":"0123456789abcdef0123456789abcdef"}}"#.to_vec(),
+        br#"{"jsonrpc":"2.0","id":"rpc_1000","result":{"challenge_response":"00000000-0000-0000-0000-000000000001","client_name":"editor","languages":["lsl","luau"],"features":{"live_sync":true}}}"#.to_vec(),
+        br#"{"jsonrpc":"2.0","method":"language.syntax.get","params":{"filename":"lua_keywords.xml","as_json":true}}"#.to_vec(),
+        b"
+127.0.0.1:9020
+".to_vec(),
+        b"(12, 4) : ERROR : Syntax error".to_vec(),
+        b"Box [script:door] Script run-time error (3, 7) : ERROR : Math Error Stack: state_entry".to_vec(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,6 +721,7 @@ mod tests {
         assert!(j2k.len() >= 4, "{} j2k seeds", j2k.len());
         for s in &j2k {
             aurora_assets::decode_j2k(&s[1..], 0).expect("j2k seed");
+            aurora_assets::j2k::decode_j2k_openjpeg(&s[1..], 0).expect("j2k seed, OpenJPEG alone");
         }
         let mesh = mesh_seeds();
         let assets: Vec<_> = mesh.iter().filter(|s| aurora_assets::parse_mesh_header(s).is_ok()).collect();
@@ -728,5 +765,13 @@ mod tests {
         aurora_assets::wearable::Wearable::parse(&misc[2]).expect("wearable");
         aurora_assets::gesture::Gesture::decode(&misc[3]).expect("gesture");
         aurora_assets::parse_llm(&misc[4]).expect("llm");
+        let editor = editor_seeds();
+        for s in &editor[..3] {
+            let text = std::str::from_utf8(s).expect("utf-8");
+            assert!(
+                matches!(aurora_editor_sync::rpc::decode(text), aurora_editor_sync::rpc::Decoded::Message(_)),
+                "editor seed"
+            );
+        }
     }
 }

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaisapi.cpp, newview/llaisapi.h,
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryfunctions.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/llviewerinventory.cpp,
+//   newview/llviewerinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Outfit category metadata, following AISAPI::UpdateCategory, favorite_send,
 //! LLFloaterChangeItemThumbnail::setThumbnailId and LLInventoryModel::removeCategory
 //! (Firestorm indra/newview, originally LGPL 2.1). Deletion moves to Trash
@@ -228,7 +244,7 @@ mod tests {
         ] {
             let (url, task) = server(vec![(200, Llsd::new_map()), (200, reply(folder, parent, parent, &update))]).await;
             let result = mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 &format!("{url}/fetch"),
                 Uuid::nil(),
@@ -273,7 +289,7 @@ mod tests {
         let (url, task) = server(vec![(200, stale), (200, reply(folder, trash, parent, &update))]).await;
         let moves = std::sync::Mutex::new(Vec::new());
         let result = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
@@ -309,7 +325,7 @@ mod tests {
     async fn refused_trash_move_stops_before_any_request() {
         let (url, task) = server(Vec::new()).await;
         let error = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
@@ -337,7 +353,7 @@ mod tests {
         ])
         .await;
         let result = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
@@ -358,7 +374,7 @@ mod tests {
     async fn refused_category_update_stops_before_refresh_and_hides_private_data() {
         let (url, task) = server(vec![(403, llsd_map! { "error" => "private server information" })]).await;
         let error = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),

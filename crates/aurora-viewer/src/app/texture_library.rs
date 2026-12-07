@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Library lifecycle and world drops. Behaviour follows Firestorm
 //! LLToolDragAndDrop::{dad3dApplyToObject,handleDropMaterialProtections,
 //! dropTextureOneFace,dropMaterialOneFace} (LGPL 2.1): Shift all faces,
@@ -511,11 +524,11 @@ impl App {
                         egui::pos2(20.0 + (index % 2) as f32 * 340.0, 60.0 + (index / 2) as f32 * 345.0),
                         egui::vec2(300.0, 290.0),
                     );
-                    self.texture_library.open_preview(ctx, &self.world, item);
+                    self.open_library_preview(ctx, item);
                 }
             }
             if self.frame_count == 720 {
-                self.texture_library.open_preview(ctx, &self.world, items[0]);
+                self.open_library_preview(ctx, items[0]);
             }
             if self.frame_count >= 760 && std::env::var("AURORA_DEMO_TEXTURE_LIBRARY").as_deref() == Ok("multi-preview-closed") {
                 self.panels.texture_library = false;
@@ -543,7 +556,7 @@ impl App {
                     egui::pos2(20.0, 60.0),
                     egui::vec2(720.0, 480.0),
                 );
-                self.texture_library.open_preview(ctx, &self.world, item);
+                self.open_library_preview(ctx, item);
             }
             if self.frame_count == 700 {
                 self.texture_library.demo_panorama(&mode);
@@ -553,7 +566,7 @@ impl App {
             let items = crate::demo::texture_library::preview_items();
             for (item, frame) in items.into_iter().zip([620, 670, 690, 740]) {
                 if self.frame_count == frame {
-                    self.texture_library.open_preview(ctx, &self.world, item);
+                    self.open_library_preview(ctx, item);
                 }
             }
             if self.frame_count == 780 {
@@ -581,7 +594,7 @@ impl App {
             self.settings.texture_library.texture_display = Default::default();
             let items = crate::demo::texture_library::preview_items();
             for (index, item) in [items[0], items[2]].into_iter().enumerate() {
-                self.texture_library.open_preview(ctx, &self.world, item);
+                self.open_library_preview(ctx, item);
                 ui::widgets::place_floater(
                     ctx,
                     &library::preview_window_id(item),
@@ -667,7 +680,9 @@ impl App {
                 }
                 library::Action::SaveMaterial { item, material, name } => self.resource_material_save(item, material, name),
                 library::Action::RefreshTexture(asset) => {
-                    self.ui_images.remove(&asset);
+                    if let Some(image) = self.ui_images.remove(&asset) {
+                        self.ui_image_cache.forget(&asset, image.id());
+                    }
                     self.scene.textures.refresh(&asset);
                     self.texture_library.refresh_texture(&self.world, asset);
                 }
@@ -960,7 +975,7 @@ impl App {
                     && (if ctrl {
                         // A world drop follows willObjectAcceptInventory;
                         // the Contents panel's New script rule is narrower.
-                        super::inventory_drag::target_allowed(&self.world, idx, item, true).is_ok()
+                        contents_drop::contents_allowed(&self.world, idx, item).is_ok()
                     } else {
                         self.build.can_modify(&self.world, idx)
                     })
@@ -979,6 +994,11 @@ impl App {
             });
         }
         let worn_refused = !ctrl && allowed && target.is_some_and(|(idx, _)| contents_drop::worn_refused(&self.world, idx, item));
+        // dad3dApplyToObject asks willObjectAcceptInventory before anything
+        // else (indra/newview/lltooldraganddrop.cpp): the seat the agent is
+        // held on under @unsit or @sittp takes no drop, not even a texture
+        // its faces could show (ACCEPT_NO_LOCKED).
+        let seat_refused = !ctrl && allowed && target.is_some_and(|(idx, _)| self.world.rlva_restrained_seat(idx));
         // dad3dApplyToObject: a texture without copy and transfer has nowhere
         // to go when every face it covers carries a material
         let pbr_refused = !ctrl
@@ -993,6 +1013,8 @@ impl App {
             });
         if worn_refused {
             reason = Some(contents_drop::worn_refusal_text(item, self.world.agent_id));
+        } else if seat_refused {
+            reason = Some(aurora_i18n::tr!("texture-library-locked"));
         } else if pbr_refused {
             reason = Some(aurora_i18n::tr!("build-ui-texture-drop-restricted"));
         } else if allowed
@@ -1020,7 +1042,7 @@ impl App {
                         reason = Some(aurora_i18n::tr!("texture-library-locked"));
                     }
                 }
-            } else if super::inventory_drag::target_allowed(&self.world, idx, item, true).is_err() {
+            } else if contents_drop::contents_allowed(&self.world, idx, item).is_err() {
                 reason = Some(aurora_i18n::tr!("texture-library-locked"));
             }
         }
@@ -1147,13 +1169,14 @@ impl App {
         }
         let mut applied = false;
         for idx in drop_prims(&self.world, drop.object, drop.all && drop.linkset) {
-            let Some(object) = self.world.objects.get(idx) else { continue };
-            let object_id = object.full_id;
+            if self.world.objects.get(idx).is_none() {
+                continue;
+            }
             let count = self
                 .media
                 .face_count(&self.world, &self.scene, idx)
                 .unwrap_or_else(|| self.build.num_faces(&self.world, idx));
-            self.build.face_counts.insert(object_id, count);
+            self.build.set_face_count(&self.world, idx, count);
             let faces: Vec<_> = if drop.all {
                 (0..count.min(256)).map(|i| i as u8).collect()
             } else {
@@ -1177,13 +1200,11 @@ impl App {
         // The expanded texture entry is not a geometry face count (notably
         // on meshes). Refresh bounds before collecting the selected faces.
         for idx in self.build.sel_prims(&self.world) {
-            if let Some(object) = self.world.objects.get(idx) {
-                let count = self
-                    .media
-                    .face_count(&self.world, &self.scene, idx)
-                    .unwrap_or_else(|| self.build.num_faces(&self.world, idx));
-                self.build.face_counts.insert(object.full_id, count);
-            }
+            let count = self
+                .media
+                .face_count(&self.world, &self.scene, idx)
+                .unwrap_or_else(|| self.build.num_faces(&self.world, idx));
+            self.build.set_face_count(&self.world, idx, count);
         }
         let targets = self.build.inventory_surface_selection(&self.world);
         if targets.is_empty() {
@@ -1270,7 +1291,12 @@ impl App {
         }
         let retained = self.contents_retain(object_id, item);
         if contents || requires_contents(&self.world.inventory, item, self.world.agent_id) && !retained {
-            if super::inventory_drag::target_allowed(&self.world, idx, item, true).is_err() {
+            let target = if contents {
+                contents_drop::contents_allowed(&self.world, idx, item)
+            } else {
+                super::inventory_drag::target_allowed(&self.world, idx, item, true)
+            };
+            if target.is_err() {
                 return false;
             }
             let task = crate::build::task_inventory::from_inventory(object_id, item);
@@ -1307,14 +1333,13 @@ impl App {
         true
     }
 
+    /// The resource joins the library's recent ones. Nothing is posted: like
+    /// LLToolDragAndDrop::dropTextureOneFace / dropMaterialOneFace, only a
+    /// refusal or the no-copy confirmation speaks (ApplyInventoryToObject).
     fn texture_resource_applied(&mut self, id: Uuid) {
         self.settings.texture_library.activate(self.world.agent_id);
         self.settings.texture_library.record(id);
         self.settings.save();
-        self.world.system_notice(
-            aurora_i18n::tr!("texture-library-applied"),
-            crate::world::notice_topics::Topic::Items,
-        );
     }
 }
 

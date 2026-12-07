@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcorehttp/_httpoprequest.cpp, llcorehttp/_httppolicy.cpp,
+//   llcorehttp/httpcommon.cpp, newview/llappcorehttp.cpp,
+//   newview/llappcorehttp.h, newview/llmeshrepository.cpp,
+//   newview/llmeshrepository.h, newview/lltexturefetch.cpp,
+//   newview/lltexturefetch.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Prioritised, concurrency-limited HTTP fetcher for assets (textures,
 //! meshes, materials). Results are delivered on a crossbeam channel so the
 //! render thread can poll them without blocking.
@@ -278,7 +293,7 @@ pub fn redact_urls(text: &str) -> String {
 
 /// Kind of a transport error, without the URL that reqwest's own message
 /// includes, followed by the underlying causes.
-fn describe_transport_error(e: &reqwest::Error) -> String {
+pub(crate) fn describe_transport_error(e: &reqwest::Error) -> String {
     let kind = if e.is_timeout() {
         "timeout"
     } else if e.is_connect() {
@@ -289,6 +304,9 @@ fn describe_transport_error(e: &reqwest::Error) -> String {
         // content decoding is off: reqwest reports short or broken bodies
         // as decode errors
         "body read failed"
+    } else if e.is_builder() {
+        // A URL libcurl would also refuse (a path with no host). Not retried.
+        aurora_i18n::tr!("fetch-invalid-url")
     } else if e.is_request() {
         aurora_i18n::tr!("fetch-request-failed")
     } else {
@@ -306,7 +324,7 @@ fn describe_transport_error(e: &reqwest::Error) -> String {
 
 /// llcorehttp retries these transport failures (connect, timeouts,
 /// send/receive errors, short bodies); not redirect loops.
-fn transport_retryable(e: &reqwest::Error) -> bool {
+pub(crate) fn transport_retryable(e: &reqwest::Error) -> bool {
     !e.is_redirect() && !e.is_builder()
 }
 
@@ -687,9 +705,11 @@ enum Attempt {
 
 async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, paced: Option<&Paced>) -> Attempt {
     // Like llcorehttp's GET: Accept from the caller, Range when asked, and
-    // no Accept-Encoding (the client does not decode content).
+    // no Accept-Encoding (the client does not decode content). The URL gets
+    // the scheme libcurl would guess when the grid omitted it.
+    let url = crate::curl_url::ensure_scheme(&req.url);
     let mut rb = http
-        .get(&req.url)
+        .get(url.as_ref())
         .header(reqwest::header::ACCEPT, req.accept)
         .timeout(Duration::from_secs(60));
     if let Some(range) = req.range {
@@ -710,7 +730,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, pace
             if let Some(p) = paced {
                 p.answer(Answer::Refused);
             }
-            let host = host_of(&req.url);
+            let host = host_of(&url);
             probe::host_response(&host, 0, sent.elapsed(), 0);
             let why = format!("status none, {}, host {host}", describe_transport_error(&e));
             if transport_retryable(&e) {
@@ -1098,6 +1118,25 @@ mod tests {
             accept: "image/x-j2c",
         };
         do_fetch(&client(), &req, policy, &sem, permit, &NetStats::default(), None).await
+    }
+
+    #[tokio::test]
+    async fn a_path_only_capability_is_an_invalid_url() {
+        let r = fetch("/cap/x".into(), None, FAST).await;
+        let err = r.data.expect_err("no host");
+        assert!(err.contains(aurora_i18n::tr!("fetch-invalid-url")), "{err}");
+        assert_eq!(r.status, 0);
+    }
+
+    #[tokio::test]
+    async fn a_capability_without_a_scheme_is_fetched_as_http() {
+        let body = b"j2c";
+        let (base, server) = serve(vec![response("200 OK", &[], body)]).await;
+        let schemeless = base.trim_start_matches("http://");
+        let r = fetch(format!("{schemeless}/cap/?texture_id=1"), None, FAST).await;
+        assert_eq!(r.status, 200, "{:?}", r.data);
+        assert_eq!(r.data.as_deref().ok(), Some(&body[..]));
+        server.await.expect("server");
     }
 
     #[tokio::test]

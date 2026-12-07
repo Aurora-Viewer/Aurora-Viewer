@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLAgentWearables::saveWearable/saveWearableAs and update_inventory_item
 //! (Firestorm indra/newview, originally LGPL 2.1). Upload the asset, preserve
 //! permissions through CopyInventoryItem, then use the transaction hash_id
@@ -355,7 +368,7 @@ mod tests {
         let pending = pending();
         let (base, task) = server(vec![(200, Llsd::default()), (200, saved(pending.asset))]).await;
         let item = commit_asset(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &format!("{base}/ais"),
             &format!("{base}/fetch"),
             pending.item.owner,
@@ -396,7 +409,7 @@ mod tests {
         let pending = pending();
         // the first read still has the old asset
         let (base, task) = server(vec![(200, saved(Uuid::from_u128(6))), (200, saved(pending.asset))]).await;
-        let item = confirm_udp(&reqwest::Client::new(), &format!("{base}/fetch"), pending.item.owner, &pending)
+        let item = confirm_udp(&crate::test_http_client(), &format!("{base}/fetch"), pending.item.owner, &pending)
             .await
             .expect("confirmed on the second read");
         assert_eq!(item.asset_id, pending.asset);
@@ -409,7 +422,7 @@ mod tests {
         let (base, task) = server(vec![(200, Llsd::default()), (200, saved(Uuid::from_u128(6)))]).await;
         assert!(
             commit_asset(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &base,
                 &format!("{base}/fetch"),
                 pending.item.owner,
@@ -422,7 +435,7 @@ mod tests {
         let (base, task) = server(vec![(403, Llsd::default())]).await;
         assert!(
             commit_asset(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &base,
                 &format!("{base}/fetch"),
                 pending.item.owner,

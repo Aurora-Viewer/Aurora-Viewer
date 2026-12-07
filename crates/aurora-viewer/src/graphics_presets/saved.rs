@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/graphic_preset_controls.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llpresetsmanager.cpp, newview/llpresetsmanager.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Named quality snapshots, following LLPresetsManager::savePreset/loadPreset
 //! (indra/newview/llpresetsmanager.cpp). Only an explicit set of rendering
 //! controls is stored: never account data, environment, hardware selection,
@@ -46,6 +60,7 @@ quality_fields! {
     tonemapper: u8,
     tonemap_mix: f32,
     dof: crate::dof::Settings,
+    motion_blur: crate::motion_blur::Settings,
     occlusion_culling: bool,
     // FSR's mode and sharpening, with the anti-aliasing of `quality`: the
     // levels never choose FSR, a saved profile can
@@ -71,6 +86,7 @@ impl Saved {
         self.write(&mut quality);
         quality.shadows = quality.shadow_quality > 0;
         Self::read(&quality.sanitized()).write(s);
+        crate::settings::autotune::Hold::chosen(s);
     }
 }
 

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/llvolume.cpp, llmath/llvolume.h, llprimitive/llprimitive.h,
+//   newview/llmeshrepository.cpp, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Placement of the objects the scene sync visits: what each one needs
 //! this frame (a transform-only update, or the full sync), computed in
 //! parallel over a read-only view of the world and the scene.
@@ -253,6 +266,8 @@ pub(super) struct SyncCtx<'a> {
     lod_lighten: bool,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
+    /// A level is kept within the margin of lod_fade.rs (its setting).
+    lod_margin: bool,
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
@@ -320,6 +335,19 @@ impl SyncCtx<'_> {
         )
     }
 
+    /// The detail level of object `idx` at this size and distance
+    /// (`object_lod`): the Second Life viewer's, kept within the margin of
+    /// lod_fade.rs while its setting is on (from the level the object asked
+    /// for last, `ObjGpu::level`).
+    pub(super) fn level_for(&self, idx: usize, o: &Object, radius: f32, distance: f32) -> u8 {
+        let shown = if self.lod_margin {
+            self.gpu.get(idx).and_then(ObjGpu::level)
+        } else {
+            None
+        };
+        super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y, shown)
+    }
+
     /// What the debug overlay shows of the detail level of object `idx`
     /// (ui/debug_overlay.rs): None for what has no level of its own
     /// (avatars, HUD attachments, objects not drawn yet).
@@ -331,15 +359,7 @@ impl SyncCtx<'_> {
         }
         let (pos, _, _) = self.transform(idx)?;
         let (radius, distance) = self.lod_metrics(idx, o, pos);
-        let level = |key: Option<GeomKey>| match key? {
-            GeomKey::Prim { lod, .. }
-            | GeomKey::Flexible { lod, .. }
-            | GeomKey::Sculpt { lod, .. }
-            | GeomKey::SculptPlaceholder { lod, .. }
-            | GeomKey::Mesh { lod, .. }
-            | GeomKey::Tree { lod, .. } => Some(lod),
-            GeomKey::Grass { .. } | GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => None,
-        };
+        let level = |key: Option<GeomKey>| key?.level();
         Some(LodInfo {
             at: g.center,
             bounds: g.radius,
@@ -349,7 +369,7 @@ impl SyncCtx<'_> {
                 self.mesh_lod_resets,
                 o,
                 false,
-                super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y),
+                self.level_for(idx, o, radius, distance),
             ),
             radius,
             distance,
@@ -498,7 +518,7 @@ impl SyncCtx<'_> {
             self.mesh_lod_resets,
             o,
             hud,
-            super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y),
+            self.level_for(idx, o, radius, distance),
         );
         Some(self.variant(o, lod, (radius, distance, worn)))
     }
@@ -562,7 +582,7 @@ impl SyncCtx<'_> {
             self.mesh_lod_resets,
             o,
             hud,
-            super::object_lod(o, metrics.0, metrics.1, self.lod_factor, self.tree_lod_factor, self.fov_y),
+            self.level_for(idx, o, metrics.0, metrics.1),
         );
         let Some(key) = self.variant(o, lod, metrics) else {
             return full();
@@ -676,6 +696,7 @@ impl Scene {
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
             worn_near: self.worn_near,
+            lod_margin: self.lod_fade.enabled,
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,

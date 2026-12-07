@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsdata.cpp
+//     Copyright (C) 2011-2013 Techwolf Lupindo
+//     Portions Copyright (C) 2011 Wolfspirit Magic
+//     Portions Copyright (C) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsdata.h
+//     Copyright (C) 2011-2013 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llappviewer.cpp,
+//   newview/llappviewer.h, newview/llfloaterabout.cpp,
+//   newview/llfloaterabout.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The app's side of Help › About Aurora Viewer (`ui/about.rs`): the
 //! information LLFloaterAbout::getInfo gathers (indra/newview/
 //! llfloaterabout.cpp, originally LGPL 2.1) — the viewer, the computer,
@@ -5,7 +29,8 @@
 //! window is open. The computer is read in the background
 //! (`system_info.rs`) when the window opens, then again every few seconds
 //! for the viewer's memory. The region and the position follow RLVa's
-//! @showloc, as the Legacy Viewer's AboutPositionRLVShowLoc.
+//! @showloc, as the Legacy Viewer's AboutPositionRLVShowLoc
+//! (`place_rows`).
 //!
 //! The same text, in English, goes to a resident in a conversation: the
 //! conversation menu's "Send system information", asked first
@@ -178,8 +203,10 @@ impl App {
                 ),
                 Row::text("about-language", aurora_i18n::language()),
                 Row::text("about-window-size", format!("{w} × {h} px")),
-                Row::text("about-ui-scale", format!("{:.0} %", s.ui_scale * 100.0)),
-                if s.rlva_enabled {
+                Row::text("about-window-scale", format!("{:.0} %", s.ui_scale * 100.0)),
+                Row::text("about-bar-scale", format!("{:.0} %", s.bar_scale * 100.0)),
+                // (RlvHandler::isEnabled: what runs, not the preference)
+                if self.rlva_switch.running() {
                     Row::text("about-rlva", crate::world::rlva::VERSION)
                 } else {
                     Row::key("about-rlva", "about-off")
@@ -199,10 +226,7 @@ impl App {
                 None => vec![Row::key("about-os", "about-reading")],
             },
         });
-        let aa = ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
-            .get(s.antialiasing as usize)
-            .copied()
-            .unwrap_or("?");
+        let aa = aa_name(s.antialiasing, renderer.dlss_drawing());
         sections.push(Section {
             icon: "photo-filled",
             title: "about-section-graphics",
@@ -253,13 +277,6 @@ impl App {
         });
         if let Some(region) = self.world.main() {
             let hidden = self.world.rlva.has("showloc");
-            let place = |text: String| {
-                if hidden {
-                    crate::ui::about::Value::Key("about-hidden-rlva")
-                } else {
-                    crate::ui::about::Value::Text(text)
-                }
-            };
             let at = self.world.agent.position;
             // On OpenSim, the grid we are on now: after a Hypergrid teleport
             // the visited one, by its saved name or its address.
@@ -269,21 +286,13 @@ impl App {
             sections.push(Section {
                 icon: "map-pin-filled",
                 title: "about-section-location",
-                rows: vec![
-                    Row::text("about-grid", grid),
-                    Row {
-                        label: "about-region",
-                        value: place(region.name.clone()),
-                    },
-                    Row {
-                        label: "about-position",
-                        value: place(format!("{:.1}, {:.1}, {:.1}", at.x, at.y, at.z)),
-                    },
-                    match self.world.estate.versions.get(&region.handle) {
+                rows: std::iter::once(Row::text("about-grid", grid))
+                    .chain(place_rows(hidden, &region.name, at))
+                    .chain(std::iter::once(match self.world.estate.versions.get(&region.handle) {
                         Some(version) => Row::text("about-simulator", version.clone()),
                         None => Row::key("about-simulator", "about-unknown"),
-                    },
-                ],
+                    }))
+                    .collect(),
             });
             let ping = self.net.stats.ping_ms.load(std::sync::atomic::Ordering::Relaxed);
             let loss = crate::net_profile::loss_percent(&self.net_profile.last);
@@ -303,6 +312,39 @@ impl App {
 
 /// The demo sends a made-up computer and graphics card: a demo capture of
 /// the text never shows the PC it runs on.
+/// The region and the position of the Location card. Under RLVa
+/// `@showloc` the region is "(Hidden region)" and the position is left
+/// out, the server version kept (LLAppViewer::getViewerInfo with
+/// AboutPositionRLVShowLoc, indra/newview/llappviewer.cpp: "You are in
+/// [REGION]").
+/// The anti-aliasing a frame is drawn with, for Help › About and the
+/// Dev Toolbox: the setting's, except FSR 3.1's place taken by DLSS, which
+/// the setting cannot tell from the FSR that stands in for a DLSS that
+/// failed or is still being made (`Renderer::dlss_drawing`); Apple MetalFX
+/// on a Mac likewise.
+pub(super) fn aa_name(antialiasing: u8, dlss: Option<aurora_render::DlssDrawing>) -> &'static str {
+    match (antialiasing, dlss) {
+        (7, Some(aurora_render::DlssDrawing::Dlss)) => "NVIDIA DLSS",
+        (7, Some(aurora_render::DlssDrawing::Dlaa)) => "NVIDIA DLAA",
+        (7, Some(aurora_render::DlssDrawing::Rr)) => "NVIDIA DLSS Ray Reconstruction",
+        (7, Some(aurora_render::DlssDrawing::MetalFx)) => "Apple MetalFX",
+        _ => ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
+            .get(antialiasing as usize)
+            .copied()
+            .unwrap_or("?"),
+    }
+}
+
+pub(super) fn place_rows(hidden: bool, region: &str, at: glam::Vec3) -> Vec<Row> {
+    if hidden {
+        return vec![Row::key("about-region", "rlva-hidden-region")];
+    }
+    vec![
+        Row::text("about-region", region),
+        Row::text("about-position", format!("{:.1}, {:.1}, {:.1}", at.x, at.y, at.z)),
+    ]
+}
+
 fn demo_hardware(sections: &mut [Section]) {
     for row in sections.iter_mut().flat_map(|section| section.rows.iter_mut()) {
         let text = match row.label {

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_fs_tools_texture.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! FSPanelFace / panel_fs_tools_texture.xml: visible material tabs, maps
 //! beside their parameters, channel tabs and three compact UV columns.
 use super::*;
@@ -20,7 +35,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: 
                     1 => 0,
                     _ => 2,
                 };
-                if widgets::compact_tabs(
+                let (clicked, rects) = widgets::compact_tabs_at(
                     ui,
                     p,
                     &mut tab,
@@ -29,7 +44,18 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: 
                         (aurora_i18n::tr!("build-ui-texture-blinn-phong"), true),
                         (aurora_i18n::tr!("extra-media"), true),
                     ],
-                ) {
+                );
+                // inventory held over PBR or Blinn-Phong opens it (the texture
+                // panel's open_tabs_on_drag_and_drop, panel_fs_tools_texture.xml)
+                let mut held = false;
+                for (index, rect) in rects.iter().enumerate().take(2) {
+                    let id = egui::Id::unique("legacy-build-drag-open-texture").with(index);
+                    if crate::ui::inventory::drag::navigation::tab_held_over(ui, *rect, id) {
+                        tab = index;
+                        held = true;
+                    }
+                }
+                if clicked || held {
                     tool.ui.tex_tab = match tab {
                         0 => 1,
                         1 => 0,
@@ -117,7 +143,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         .map(|x| {
             let mut material = tool.face_legacy(env, world, x.idx, x.face, &x.te);
             if let Some(appearance) = world.objects.get(x.idx).and_then(|object| object.local_appearance(x.face as usize)) {
-                appearance.apply_legacy(material.get_or_insert_with(|| default_legacy(env, &x.te)));
+                appearance.apply_legacy(material.get_or_insert_with(|| default_legacy_for_face(env, world, x)));
             }
             material
         })
@@ -403,8 +429,13 @@ pub(super) fn pbr_surface(
     mat: &aurora_assets::material::PbrMaterial,
     asset: Option<Uuid>,
     mixed: bool,
+    maps_mixed: [bool; 4],
     model: Option<std::sync::Arc<aurora_render::preview::Model>>,
     editable: bool,
+    (save_material, save): (
+        &aurora_assets::material::PbrMaterial,
+        Option<crate::build::texture_copy::MaterialSave>,
+    ),
 ) {
     let scale = super::super::common::font_scale(ui);
     let map_step = 74.0 * scale;
@@ -433,13 +464,16 @@ pub(super) fn pbr_surface(
             world,
             env,
             id.filter(|_| editable),
-            false,
+            editable && maps_mixed[channel],
             caption,
             PickTarget::PbrMap(channel),
             editable,
             60.0,
         );
     }
+    // Save to inventory, in the free cell under Emissive, as in Aurora's layout.
+    let mut cell = child(ui, canvas, 64.0, map_step * 2.0, 60.0, map_h, "legacy-pbr-save");
+    super::save_button(&mut cell, p, tool, save_material, save, 60.0);
     for (y, target, color) in [
         (
             0.0,
@@ -529,11 +563,11 @@ pub(super) fn pbr_surface(
     });
 }
 
-fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, sel: &[Sel], env: &Env) {
+fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, sel: &[Sel], env: &mut Env) {
     let (canvas, _) = ui.allocate_exact_size(vec2(ui.available_width(), 68.0), egui::Sense::hover());
     let mut left = child(ui, canvas, 0.0, 0.0, canvas.width() - 96.0, 68.0, "legacy-face-parameters");
     left.spacing_mut().interact_size.y = 16.0;
-    repeats_meter(&mut left, p, tool, world, sel);
+    repeats_meter(&mut left, p, tool, world, env, sel);
     if let Some(value) = check(
         &mut left,
         p,
@@ -544,16 +578,16 @@ fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Worl
     ) {
         s.sync_materials = value;
     }
-    let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
+    let align_enabled = update_planar_align(tool, sel);
     if let Some(value) = check(
         &mut left,
         p,
         tool.ui.planar_align,
         false,
         aurora_i18n::tr!("build-ui-texture-align-planar-faces"),
-        planar,
+        align_enabled,
     ) {
-        tool.ui.planar_align = value;
+        set_planar_align(tool, world, env, sel, value);
     }
     let mut right = child(ui, canvas, canvas.width() - 90.0, 0.0, 90.0, 68.0, "legacy-face-mapping");
     right.spacing_mut().interact_size.y = 16.0;
@@ -589,15 +623,15 @@ fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Worl
     ) {
         tool.edit_faces(world, |f, _, _| f.media_flags = (f.media_flags & !TEM_TEX_GEN_MASK) | value);
     }
-    let objects = sel.iter().map(|x| x.idx).collect::<std::collections::BTreeSet<_>>().len();
     if right
         .add_enabled(
-            planar && tool.ui.planar_align && objects > 1,
+            align_button_enabled(align_enabled, sel),
             egui::Button::new(aurora_i18n::tr!("common-align")),
         )
+        .on_hover_text(aurora_i18n::tr!("build-ui-texture-align-current-layer"))
         .clicked()
     {
-        tool.align_planar_faces(world, sel.iter().map(|x| (x.idx, x.face)).collect());
+        tool.align_planar_faces(world, env, sel, AlignLayer::of_tab(tool));
     }
 }
 

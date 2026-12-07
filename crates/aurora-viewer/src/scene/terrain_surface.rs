@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llgltfmaterial.cpp, llprimitive/llgltfmaterial.h,
+//   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llviewertexture.h, newview/llvlcomposition.cpp, newview/pipeline.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Four-layer terrain, following LLTerrainMaterials and LLDrawPoolTerrain
 //! (indra/newview/llvlcomposition.cpp, lldrawpoolterrain.cpp, LGPL 2.1).
 //! Geometry survives material edits: only the region's shared layer records
@@ -15,9 +32,28 @@ pub(super) const DECODE_PIXELS: f32 = 2048.0;
 struct Input {
     ids: [Uuid; 4],
     materials: Option<bool>,
+    /// `@setcam_textures` (`camera_override`).
+    camera_texture: Option<Uuid>,
     transforms: [TerrainTransform; 4],
     paintmap: Option<Uuid>,
     size: [u32; 2],
+}
+
+/// What `@setcam_textures` does to the ground: the four detail textures of
+/// a textured ground are all replaced by the override, as
+/// LLDrawPoolTerrain::renderFullShaderTextures binds
+/// `LLViewerFetchedTexture::sDefaultDiffuseImagep` for each of them while
+/// `LLPipeline::sRenderTextures` is off
+/// (LLViewerObjectList::setAllObjectDefaultTextures, llviewerobjectlist.cpp,
+/// called by the RLVa handler of `RLV_MODIFIER_SETCAM_TEXTURE`,
+/// rlvhandler.cpp). A ground painted with PBR materials keeps them, as
+/// renderFullShaderPBR has no such switch. `None` leaves the region's own
+/// textures.
+fn camera_override(ids: [Uuid; 4], pbr: bool, texture: Option<Uuid>) -> [Uuid; 4] {
+    match texture {
+        Some(id) if !pbr => [id; 4],
+        _ => ids,
+    }
 }
 
 #[derive(Default)]
@@ -54,10 +90,11 @@ impl SurfaceGpu {
         textures: &mut textures::TextureStreamer,
         materials: &mut meshes::MaterialStreamer,
         paintmap: Option<&mut terrain::PaintMap>,
+        jobs: &super::jobs::Jobs,
     ) -> bool {
         if let Some(paintmap) = paintmap {
             if self.paint_slot.map(|v| v.0) != Some(paintmap.id) {
-                let Some(staged) = paintmap.prepare(renderer.staging_pool()) else {
+                let Some(staged) = paintmap.prepare(renderer.staging_pool(), jobs) else {
                     return false;
                 };
                 let Some(slot) = renderer.textures.create_placeholder() else {
@@ -117,7 +154,7 @@ impl SurfaceGpu {
             }
             self.slots = layers;
         } else {
-            self.slots = input.ids.map(|id| {
+            self.slots = camera_override(input.ids, false, input.camera_texture).map(|id| {
                 if !id.is_nil() {
                     wanted.push(id);
                 }
@@ -259,6 +296,7 @@ impl Scene {
             }
         }
         let handles = terrain_region_order(world, eye);
+        let camera_texture = world.rlva.camera_texture();
         let mut built = 0;
         for handle in handles {
             let Some(offset) = world.region_offset(handle) else { continue };
@@ -276,14 +314,19 @@ impl Scene {
                 origin_y: (handle & 0xffff_ffff) as f64,
             };
             if region.terrain_surface.paint_busy() {
-                region
-                    .terrain_surface
-                    .poll_paint(&region.heightmap, comp, renderer.staging_pool(), renderer.max_texture_dimension());
+                region.terrain_surface.poll_paint(
+                    &region.heightmap,
+                    comp,
+                    renderer.staging_pool(),
+                    renderer.max_texture_dimension(),
+                    &self.jobs,
+                );
             }
             let local = region.terrain_surface.effective();
             let input = Input {
                 ids: local.map_or(info.terrain_detail, |s| s.ids),
                 materials: local.map(|s| s.materials),
+                camera_texture,
                 transforms: local.map_or(region.terrain_surface.transforms, |s| s.transforms),
                 paintmap: region.terrain_surface.paintmap.as_ref().map(|p| p.id),
                 size: [region.heightmap.size_x, region.heightmap.size_y],
@@ -300,6 +343,7 @@ impl Scene {
                 &mut self.textures,
                 &mut self.materials,
                 region.terrain_surface.paintmap.as_mut(),
+                &self.jobs,
             );
             let record = gpu.surface.record(offset);
             if changed || gpu.offset != offset {
@@ -355,6 +399,21 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_texture_replaces_every_ground_texture_and_leaves_the_region_alone_without_one() {
+        let region = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4)];
+        let grey = aurora_prim::te::IMG_DEFAULT;
+        // no @setcam_textures: the region's own textures
+        assert_eq!(camera_override(region, false, None), region);
+        assert_eq!(camera_override(region, true, None), region);
+        // the empty form is the flat grey, an explicit id is used as given
+        assert_eq!(camera_override(region, false, Some(grey)), [grey; 4]);
+        let given = Uuid::from_u128(9);
+        assert_eq!(camera_override(region, false, Some(given)), [given; 4]);
+        // a PBR-material ground keeps its materials (renderFullShaderPBR)
+        assert_eq!(camera_override(region, true, Some(grey)), region);
+    }
 
     #[test]
     fn terrain_layer_records_preserve_factors_and_reference_texture_transforms() {

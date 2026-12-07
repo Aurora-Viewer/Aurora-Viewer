@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   llcharacter/llmultigesture.cpp, llcharacter/llmultigesture.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Active gestures and nonblocking playback, port of LLGestureMgr
 //! (Firestorm indra/newview/llgesturemgr.cpp, originally LGPL 2.1).
 
@@ -146,6 +159,18 @@ impl Manager {
         self.choose(&matching)
     }
 
+    /// The keys the active gestures play from, none while gestures are off:
+    /// the item, its key and mask, and its trigger. For the toolbar's
+    /// shortcut window, which names the gesture a shortcut takes a key from.
+    pub fn keys(&self) -> impl Iterator<Item = (Uuid, u8, u32, &str)> {
+        self.active
+            .iter()
+            .filter(|_| self.enabled)
+            .filter_map(|id| Some((*id, &self.entries.get(id)?.definition)))
+            .filter(|(_, definition)| definition.key != KEY_NONE)
+            .map(|(id, definition)| (id, definition.key, definition.mask, definition.trigger.as_str()))
+    }
+
     /// LLViewerInput::handleKey: a key held down repeats, and its repeats
     /// trigger gestures too, except the function keys F1 to F12.
     pub fn repeat_triggers(key: u8) -> bool {
@@ -251,19 +276,19 @@ impl Manager {
         (words.join(" "), found)
     }
 
-    pub fn similar(&self, item: Uuid, definition: &Gesture) -> Vec<Uuid> {
-        self.active
-            .iter()
-            .copied()
-            .filter(|id| {
-                *id != item
-                    && self.entries.get(id).is_some_and(|entry| {
-                        let g = &entry.definition;
-                        (!g.trigger.is_empty() && g.trigger == definition.trigger)
-                            || (g.key != KEY_NONE && g.key == definition.key && g.mask == definition.mask)
-                    })
-            })
-            .collect()
+    /// LLGestureMgr::replaceGesture, after a save from the editor: the
+    /// gesture's playback stops and its new definition takes its place. The
+    /// other active gestures stay as they are, even with the same shortcut
+    /// or trigger (#4167): replaceGesture loads with mDeactivateSimilar off,
+    /// and the one caller that asks for it (activateGestures, an outfit's
+    /// gestures) has already marked each item active, so its
+    /// deactivateSimilarGestures never runs. Two gestures on one key both
+    /// stay, and a press plays one of them at random ([`Manager::key_trigger`]).
+    pub fn replace(&mut self, item: Uuid, entry: Entry) -> Vec<Effect> {
+        let effects = self.stop(item);
+        self.entries.insert(item, entry);
+        self.changed();
+        effects
     }
 
     /// Requested animations remain pending until a simulator signal confirms

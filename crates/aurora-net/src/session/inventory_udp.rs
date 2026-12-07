@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory changes over the circuit on a grid without AIS: the UDP paths of
 //! llviewerinventory.cpp (`[UDP-Msg]`, the Legacy Viewer's indra/newview, originally
 //! LGPL 2.1). OpenSim has no `InventoryAPIv3`, and takes these messages in
@@ -109,8 +121,9 @@ impl Session<'_> {
                 message.inventory_block.old_item_id = target;
                 message.inventory_block.type_ = if folder { LINK_FOLDER } else { LINK };
                 message.inventory_block.inv_type = inv_type;
-                message.inventory_block.name = aurora_msg::str_field(&name);
-                message.inventory_block.description = aurora_msg::str_field(&desc);
+                // the same plain-ASCII strings as over AIS (link_inventory_array)
+                message.inventory_block.name = aurora_msg::str_field(&crate::outfits::link_name(&name));
+                message.inventory_block.description = aurora_msg::str_field(&crate::outfits::link_desc(&desc));
                 self.send_main(&message, true);
             }
             UdpEdit::RemoveItem(id) => {

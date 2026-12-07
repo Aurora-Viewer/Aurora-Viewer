@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatercreatelandmark.cpp, newview/llfloatercreatelandmark.h,
+//   newview/llfloatersearch.cpp, newview/llfloatersearch.h
+//     Copyright (C) 2011-2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's Destinations window (Preferences › Aurora › Destinations): the
 //! Destination Guide's places drawn by the viewer, from the feed the guide's
 //! page reads (`destination_guide.rs`). It opens compact (search, category
@@ -466,19 +478,22 @@ impl AuroraState {
         ui.add_space(8.0);
         // the categories, in chips
         let mut pick = None;
-        egui::ScrollArea::horizontal()
-            .id_salt("destinations-chips")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for &ci in &cache.shown {
-                        if widgets::filter_pill(ui, p, "", &cache.labels[ci], ci == cache.key.category).clicked() {
-                            pick = Some(ci);
-                        }
-                    }
-                });
-            });
+        // the same row as the folders of Places: the wheel moves it (#3872)
+        widgets::chip_row(ui, "destinations-chips", |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let mut chosen = None;
+            for &ci in &cache.shown {
+                let on = ci == cache.key.category;
+                let chip = widgets::filter_pill(ui, p, "", &cache.labels[ci], on);
+                if on {
+                    chosen = Some((egui::Id::unique(ci), chip.rect));
+                }
+                if chip.clicked() {
+                    pick = Some(ci);
+                }
+            }
+            chosen
+        });
         ui.add_space(6.0);
         // maturity and order
         ui.horizontal(|ui| {

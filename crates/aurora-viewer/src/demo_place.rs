@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/lllandmark.cpp, llinventory/lllandmark.h,
+//   newview/llpanelplaceinfo.cpp, newview/llpanelplaceinfo.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Places of the demo (`AURORA_DEMO_PLACE`, `AURORA_DEMO_PLACES`): the
 //! RemoteParcelRequest, ParcelInfoRequest and RegionHandleRequest answers
 //! for the regions of the demo map, the landmarks of the Landmarks and
@@ -573,7 +585,16 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
         .map(|(i, (_, name, _, _, created))| {
             let (id, own) = landmark_ids(i);
             // a favourite of a landmark is its copy: the same asset
-            let asset = if n == FAVORITES_FOLDER {
+            let original = (n == FAVORITES_FOLDER)
+                .then(|| landmarks().iter().position(|l| l.0 != FAVORITES_FOLDER && l.1 == *name))
+                .flatten();
+            let link = original.filter(|_| {
+                std::env::var("AURORA_DEMO_PLACES")
+                    .is_ok_and(|v| v.split_once(':').is_some_and(|(_, flags)| flags.split(',').any(|f| f == "links")))
+            });
+            let asset = if let Some(original) = link {
+                landmark_ids(original).0
+            } else if n == FAVORITES_FOLDER {
                 landmarks()
                     .iter()
                     .position(|l| l.0 != FAVORITES_FOLDER && l.1 == *name)
@@ -590,7 +611,7 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
                 } else {
                     String::new()
                 },
-                asset_type: 3,
+                asset_type: if link.is_some() { 24 } else { 3 },
                 inv_type: 3,
                 asset_id: asset,
                 flags: 0,

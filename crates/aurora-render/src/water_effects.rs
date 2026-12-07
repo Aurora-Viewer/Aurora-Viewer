@@ -148,7 +148,7 @@ pub struct RainGround {
     pub heights: std::sync::Arc<[f32]>,
 }
 
-pub const RAIN_GROUND_SIZE: u32 = 128;
+pub const RAIN_GROUND_SIZE: u32 = 256;
 /// Rain prototype: cells a side of the wetness memory (`fs_rain_wet_update`).
 pub const RAIN_WET_SIZE: u32 = 512;
 
@@ -185,10 +185,120 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
     let read_view = read.create_view(&Default::default());
     (target, target_view, read, read_view)
 }
+
+/// Deep snow's textures, made and dropped together (`WaterGpu::install_base`):
+/// its base map, its grid points' reading of it and the ground under them,
+/// its triangles judged, its points' pillows and banks.
+pub(crate) struct SnowBaseTextures {
+    pub base: WetTextures,
+    pub points: WetTextures,
+    pub ground: WetTextures,
+    pub cells: WetTextures,
+    pub pillow: WetTextures,
+    pub bank: WetTextures,
+}
+
+impl SnowBaseTextures {
+    /// Their size while deep snow is drawn (`full`), one texel otherwise.
+    pub(crate) fn new(device: &wgpu::Device, full: bool) -> Self {
+        let (base, wide, tall, cells_wide, cells_tall) = if full {
+            (SNOW_BASE_SIZE, SNOW_POINTS_WIDE, SNOW_POINTS_TALL, SNOW_CELLS_WIDE, SNOW_CELLS_TALL)
+        } else {
+            (1, 1, 1, 1, 1)
+        };
+        Self {
+            base: wet_textures(device, base),
+            points: points_textures(device, wide, tall),
+            ground: points_textures(device, wide, tall),
+            cells: points_textures(device, cells_wide, cells_tall),
+            pillow: points_textures(device, wide, tall),
+            bank: points_textures(device, wide, tall),
+        }
+    }
+}
+
+/// Deep snow's grid points' two textures, `wide` by `tall` (`fs_snow_points`):
+/// the one drawn each frame and the copy the deep snow's vertices read.
+pub(crate) fn points_textures(device: &wgpu::Device, wide: u32, tall: u32) -> WetTextures {
+    let points = |label, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: wide,
+                height: tall,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let target = points(
+        "deep snow points (drawn)",
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let target_view = target.create_view(&Default::default());
+    let read = points(
+        "deep snow points",
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    let read_view = read.create_view(&Default::default());
+    (target, target_view, read, read_view)
+}
+
+/// The footprints' map's two textures `size` texels a side: the one drawn
+/// each frame and its view, the copy the shaders read and its view (x how
+/// deep a print presses, y the snow pushed up round it).
+pub(crate) fn trail_textures(device: &wgpu::Device, size: u32) -> WetTextures {
+    let trail = |label, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg16Float,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let target = trail(
+        "snow footprints (drawn)",
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let target_view = target.create_view(&Default::default());
+    let read = trail(
+        "snow footprints",
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    let read_view = read.create_view(&Default::default());
+    (target, target_view, read, read_view)
+}
+
 /// Snow footprints: texels a side of the trail map (`fs_snow_trail_update`)
-/// and the metres it covers around the camera (3 cm a texel).
-pub const SNOW_TRAIL_SIZE: u32 = 1024;
+/// and the metres it covers around the camera (1.6 cm a texel over 32 m,
+/// 3 cm over 64: at 1024, 6 cm a texel there, half a sole's width, and every
+/// print's walls came out in ragged streaks).
+pub const SNOW_TRAIL_SIZE: u32 = 2048;
 pub const SNOW_TRAIL_EXTENT: f32 = 32.0;
+/// Deep snow's base map: texels a side, and the metres a texel (8 cm).
+pub const SNOW_BASE_SIZE: u32 = 1024;
+/// Deep snow's grid points (`fs_snow_points`): one texel each, as wide as
+/// the most cells a side plus one (High's 192), as tall as that for each of
+/// the most squares (8).
+pub const SNOW_POINTS_WIDE: u32 = 193;
+pub const SNOW_POINTS_TALL: u32 = 193 * 8;
+/// Deep snow's grid triangles (`fs_snow_cells`): two texels a cell.
+pub const SNOW_CELLS_WIDE: u32 = 192 * 2;
+pub const SNOW_CELLS_TALL: u32 = 192 * 8;
+pub const SNOW_BASE_TEXEL: f32 = 0.08;
 
 #[derive(Debug, Clone, Default)]
 pub struct WaterGround {
@@ -299,6 +409,48 @@ pub(crate) struct WaterGpu {
     pub snow_trail_target_view: wgpu::TextureView,
     pub snow_trail: wgpu::Texture,
     pub snow_trail_view: wgpu::TextureView,
+    /// What deep snow lies on round my avatar (`fs_snow_base`): drawn into
+    /// `snow_base_target` and copied into `snow_base` (frame binding 39).
+    pub snow_base_target: wgpu::Texture,
+    pub snow_base_target_view: wgpu::TextureView,
+    pub snow_base: wgpu::Texture,
+    pub snow_base_view: wgpu::TextureView,
+    /// Texels a side of the footprints' map and of deep snow's base map:
+    /// `SNOW_TRAIL_SIZE` and `SNOW_BASE_SIZE` while they are drawn, 1
+    /// otherwise.
+    pub snow_trail_size: u32,
+    pub snow_base_size: u32,
+    /// Deep snow's grid points (`fs_snow_points`): drawn into
+    /// `snow_points_target` and copied into `snow_points` (frame binding
+    /// 40); made and dropped with the base map.
+    pub snow_points_target: wgpu::Texture,
+    pub snow_points_target_view: wgpu::TextureView,
+    pub snow_points: wgpu::Texture,
+    pub snow_points_view: wgpu::TextureView,
+    /// The same points' ground (`fs_snow_points`' second output): drawn
+    /// into `snow_ground_target`, copied into `snow_ground` (frame binding
+    /// 41).
+    pub snow_ground_target: wgpu::Texture,
+    pub snow_ground_target_view: wgpu::TextureView,
+    pub snow_ground: wgpu::Texture,
+    pub snow_ground_view: wgpu::TextureView,
+    /// Deep snow's grid triangles judged this frame (`fs_snow_cells`):
+    /// drawn into `snow_cells_target`, copied into `snow_cells` (frame
+    /// binding 42).
+    pub snow_cells_target: wgpu::Texture,
+    pub snow_cells_target_view: wgpu::TextureView,
+    pub snow_cells: wgpu::Texture,
+    pub snow_cells_view: wgpu::TextureView,
+    /// Deep snow's grid points' shape (`fs_snow_point_shape`): pillows and
+    /// banks, drawn into the targets and copied (frame bindings 43, 44).
+    pub snow_pillow_target: wgpu::Texture,
+    pub snow_pillow_target_view: wgpu::TextureView,
+    pub snow_pillow: wgpu::Texture,
+    pub snow_pillow_view: wgpu::TextureView,
+    pub snow_bank_target: wgpu::Texture,
+    pub snow_bank_target_view: wgpu::TextureView,
+    pub snow_bank: wgpu::Texture,
+    pub snow_bank_view: wgpu::TextureView,
     ground_snapshot: Option<std::sync::Arc<[[f32; 2]]>>,
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
@@ -309,9 +461,194 @@ pub(crate) struct WaterGpu {
     flags: u32,
     quality: u8,
     pub particles: u32,
+    /// Which one this is (`WATER_MADE`): a reload's shaders are for it only.
+    made: u64,
+}
+
+/// The water's shaders (water_sim, water_caustics, water_wake) and the
+/// groups their own layouts bind, apart from the textures they work on: a
+/// shader reload (shader_reload.rs) makes them again for the same textures,
+/// so the ripples, the wetness memory and the snow trails go on.
+pub(crate) struct WaterShaders {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    caustics_pipeline: wgpu::RenderPipeline,
+    caustics_group: wgpu::BindGroup,
+    wake: crate::water_wake::WakeGpu,
+}
+
+/// What [`WaterShaders`] bind, taken from a [`WaterGpu`] for a worker thread.
+#[derive(Clone)]
+pub(crate) struct WaterBindings {
+    uniform: wgpu::Buffer,
+    events: wgpu::Buffer,
+    view: wgpu::TextureView,
+    output: wgpu::TextureView,
+    ground_view: wgpu::TextureView,
+    /// The [`WaterGpu`] they come from (`WaterGpu::made`).
+    made: u64,
+}
+
+impl WaterBindings {
+    pub fn shaders(&self, device: &wgpu::Device) -> WaterShaders {
+        WaterShaders::new(device, &self.uniform, &self.events, &self.view, &self.output, &self.ground_view)
+    }
+}
+
+/// The water simulation's source (water_sim.wgsl).
+pub(crate) fn sim_source() -> std::borrow::Cow<'static, str> {
+    crate::water_shader_source(&["water_sim.wgsl"], include_str!("shaders/water_sim.wgsl"))
+}
+
+/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl).
+pub(crate) fn caustics_source() -> std::borrow::Cow<'static, str> {
+    crate::water_shader_source(
+        &["water_spectrum.wgsl", "water_caustics.wgsl"],
+        concat!(
+            include_str!("shaders/water_spectrum.wgsl"),
+            "\n",
+            include_str!("shaders/water_caustics.wgsl")
+        ),
+    )
+}
+
+/// Tells the [`WaterGpu`]s apart: a resize makes a new one.
+static WATER_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl WaterShaders {
+    fn new(
+        device: &wgpu::Device,
+        uniform: &wgpu::Buffer,
+        events: &wgpu::Buffer,
+        view: &wgpu::TextureView,
+        output: &wgpu::TextureView,
+        ground_view: &wgpu::TextureView,
+    ) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water simulation"),
+            source: wgpu::ShaderSource::Wgsl(sim_source()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("water simulation"),
+            layout: None,
+            module: &module,
+            entry_point: Some("simulate"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water simulation"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: events.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(output),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(ground_view),
+                },
+            ],
+        });
+        let caustics_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("refracted water caustics"),
+            source: wgpu::ShaderSource::Wgsl(caustics_source()),
+        });
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let caustics_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("refracted water caustics"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &caustics_shader,
+                entry_point: Some("vs_caustic"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &caustics_shader,
+                entry_point: Some("fs_caustic"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: Some(wgpu::BlendState {
+                        color: additive,
+                        alpha: additive,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let caustics_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("caustics controls"),
+            layout: &caustics_pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let wake = crate::water_wake::WakeGpu::new(device, uniform, events, ground_view);
+        Self {
+            pipeline,
+            group,
+            caustics_pipeline,
+            caustics_group,
+            wake,
+        }
+    }
 }
 
 impl WaterGpu {
+    /// What its shaders bind, for a reload on a worker thread.
+    pub fn bindings(&self) -> WaterBindings {
+        WaterBindings {
+            uniform: self.uniform.clone(),
+            events: self.events.clone(),
+            view: self.view.clone(),
+            output: self.textures[1].create_view(&Default::default()),
+            ground_view: self.ground_view.clone(),
+            made: self.made,
+        }
+    }
+
+    /// Takes reloaded shaders made from its own [`bindings`](Self::bindings);
+    /// false (and nothing changed) when it was made again meanwhile (a
+    /// resize): its shaders may be older than the reload.
+    pub fn set_shaders(&mut self, from: &WaterBindings, shaders: WaterShaders) -> bool {
+        if from.made != self.made {
+            return false;
+        }
+        self.pipeline = shaders.pipeline;
+        self.group = shaders.group;
+        self.caustics_pipeline = shaders.caustics_pipeline;
+        self.caustics_group = shaders.caustics_group;
+        self.wake = shaders.wake;
+        true
+    }
+
     /// Rain prototype: the terrain heights around the camera, when they
     /// changed.
     pub fn upload_rain_ground(&mut self, queue: &wgpu::Queue, ground: &RainGround) {
@@ -348,6 +685,60 @@ impl WaterGpu {
                 depth_or_array_layers: 1,
             },
         );
+    }
+
+    /// The footprints' map at `size` texels a side (`trail_textures`).
+    pub(crate) fn install_trail(&mut self, made: WetTextures, size: u32) {
+        let (target, target_view, read, read_view) = made;
+        self.snow_trail_target = target;
+        self.snow_trail_target_view = target_view;
+        self.snow_trail = read;
+        self.snow_trail_view = read_view;
+        self.snow_trail_size = size;
+    }
+
+    /// Deep snow's base map at `size` texels a side (`wet_textures`), and its
+    /// grid points' textures (`points_textures`) with it.
+    pub(crate) fn install_base(&mut self, made: SnowBaseTextures, size: u32) {
+        let SnowBaseTextures {
+            base: made,
+            points,
+            ground,
+            cells,
+            pillow,
+            bank,
+        } = made;
+        let (target, target_view, read, read_view) = pillow;
+        self.snow_pillow_target = target;
+        self.snow_pillow_target_view = target_view;
+        self.snow_pillow = read;
+        self.snow_pillow_view = read_view;
+        let (target, target_view, read, read_view) = bank;
+        self.snow_bank_target = target;
+        self.snow_bank_target_view = target_view;
+        self.snow_bank = read;
+        self.snow_bank_view = read_view;
+        let (target, target_view, read, read_view) = cells;
+        self.snow_cells_target = target;
+        self.snow_cells_target_view = target_view;
+        self.snow_cells = read;
+        self.snow_cells_view = read_view;
+        let (target, target_view, read, read_view) = ground;
+        self.snow_ground_target = target;
+        self.snow_ground_target_view = target_view;
+        self.snow_ground = read;
+        self.snow_ground_view = read_view;
+        let (target, target_view, read, read_view) = points;
+        self.snow_points_target = target;
+        self.snow_points_target_view = target_view;
+        self.snow_points = read;
+        self.snow_points_view = read_view;
+        let (target, target_view, read, read_view) = made;
+        self.snow_base_target = target;
+        self.snow_base_target_view = target_view;
+        self.snow_base = read;
+        self.snow_base_view = read_view;
+        self.snow_base_size = size;
     }
 
     /// The wetness memory at `size` texels a side (`wet_textures`, made by
@@ -411,21 +802,6 @@ impl WaterGpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("water simulation"),
-            source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
-                &["water_sim.wgsl"],
-                include_str!("shaders/water_sim.wgsl"),
-            )),
-        });
-        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-            label: Some("water simulation"),
-            layout: None,
-            module: &module,
-            entry_point: Some("simulate"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let ground_view = ground.create_view(&Default::default());
         let rain_ground = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rain ground heights"),
@@ -443,58 +819,16 @@ impl WaterGpu {
         });
         let rain_ground_view = rain_ground.create_view(&Default::default());
         let (rain_wet_target, rain_wet_target_view, rain_wet, rain_wet_view) = wet_textures(device, RAIN_WET_SIZE);
-        let trail = |label, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: SNOW_TRAIL_SIZE,
-                    height: SNOW_TRAIL_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Float,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let snow_trail_target = trail(
-            "snow footprints (drawn)",
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        );
-        let snow_trail_target_view = snow_trail_target.create_view(&Default::default());
-        let snow_trail = trail(
-            "snow footprints",
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
-        let snow_trail_view = snow_trail.create_view(&Default::default());
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("water simulation"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: events.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&output),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&ground_view),
-                },
-            ],
-        });
+        // (one texel a side until snow lies: `Renderer` makes them their
+        // size while they are drawn: 32 MB the footprints' map, about 90 MB
+        // deep snow's, `SnowBaseTextures`)
+        let (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view) = trail_textures(device, 1);
+        let (snow_base_target, snow_base_target_view, snow_base, snow_base_view) = wet_textures(device, 1);
+        let (snow_points_target, snow_points_target_view, snow_points, snow_points_view) = points_textures(device, 1, 1);
+        let (snow_ground_target, snow_ground_target_view, snow_ground, snow_ground_view) = points_textures(device, 1, 1);
+        let (snow_cells_target, snow_cells_target_view, snow_cells, snow_cells_view) = points_textures(device, 1, 1);
+        let (snow_pillow_target, snow_pillow_target_view, snow_pillow, snow_pillow_view) = points_textures(device, 1, 1);
+        let (snow_bank_target, snow_bank_target_view, snow_bank, snow_bank_view) = points_textures(device, 1, 1);
         let caustics = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("refracted water light"),
             size: wgpu::Extent3d {
@@ -510,62 +844,13 @@ impl WaterGpu {
             view_formats: &[],
         });
         let caustics_view = caustics.create_view(&Default::default());
-        let caustics_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("refracted water caustics"),
-            source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
-                &["water_spectrum.wgsl", "water_caustics.wgsl"],
-                concat!(
-                    include_str!("shaders/water_spectrum.wgsl"),
-                    "\n",
-                    include_str!("shaders/water_caustics.wgsl")
-                ),
-            )),
-        });
-        let additive = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let caustics_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-            label: Some("refracted water caustics"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &caustics_shader,
-                entry_point: Some("vs_caustic"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &caustics_shader,
-                entry_point: Some("fs_caustic"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState {
-                        color: additive,
-                        alpha: additive,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let caustics_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("caustics controls"),
-            layout: &caustics_pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
-        let wake = crate::water_wake::WakeGpu::new(device, &uniform, &events, &ground_view);
+        let WaterShaders {
+            pipeline,
+            group,
+            caustics_pipeline,
+            caustics_group,
+            wake,
+        } = WaterShaders::new(device, &uniform, &events, &view, &output, &ground_view);
         Self {
             wake,
             event_count: 0,
@@ -591,6 +876,32 @@ impl WaterGpu {
             snow_trail_target_view,
             snow_trail,
             snow_trail_view,
+            snow_base_target,
+            snow_base_target_view,
+            snow_base,
+            snow_base_view,
+            snow_trail_size: 1,
+            snow_base_size: 1,
+            snow_points_target,
+            snow_points_target_view,
+            snow_points,
+            snow_points_view,
+            snow_ground_target,
+            snow_ground_target_view,
+            snow_ground,
+            snow_ground_view,
+            snow_cells_target,
+            snow_cells_target_view,
+            snow_cells,
+            snow_cells_view,
+            snow_pillow_target,
+            snow_pillow_target_view,
+            snow_pillow,
+            snow_pillow_view,
+            snow_bank_target,
+            snow_bank_target_view,
+            snow_bank,
+            snow_bank_view,
             ground_snapshot: None,
             group,
             pipeline,
@@ -601,6 +912,7 @@ impl WaterGpu {
             flags: 0,
             quality: 0,
             particles: 0,
+            made: WATER_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llhudtext.cpp, newview/llhudtext.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The photo's isolation on the app's side (issue #977): the isolation
 //! opens and closes with the photo mode, and while choosing in the scene
 //! the viewfinder's clicks and the pointer become choices once the
@@ -143,11 +154,9 @@ impl App {
             .get(id)
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
-            .or_else(|| {
-                object
-                    .map(|o| o.text.lines().next().unwrap_or("").to_owned())
-                    .filter(|n| !n.is_empty())
-            })
+            // the floating text as it is shown: none under @showhovertext*,
+            // the names and places hidden (LLHUDText::setString, llhudtext.cpp)
+            .or_else(|| crate::ui::hud::hover_text_title(&self.world, *id))
             .unwrap_or_else(|| aurora_i18n::tr!("photo-isolate-object").to_owned());
         (name, false)
     }

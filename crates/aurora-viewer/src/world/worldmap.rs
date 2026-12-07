@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llcallingcard.cpp,
+//   newview/llfloaterlandholdings.cpp, newview/llfloaterlandholdings.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llpanellandmarks.cpp, newview/llpanelplaces.cpp,
+//   newview/llpanelplaces.h, newview/lltracker.cpp, newview/lltracker.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewermessage.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerparceloverlay.cpp,
+//   newview/llviewerparceloverlay.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llworldmap.cpp, newview/llworldmap.h,
+//   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
+//   newview/llworldmapview.cpp, newview/llworldmapview.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World map data (LLWorldMap / LLWorldMapMessage): regions known by grid
 //! position, map items (hubs, people, land for sale, events), the tracked
 //! location (LLTracker), the friend the map follows (LLAvatarTracker) and
@@ -16,6 +39,13 @@ use uuid::Uuid;
 const MAP_BLOCK_SIZE: u32 = 16;
 /// MAP_MAX_SIZE / MAP_BLOCK_SIZE.
 const MAP_BLOCK_RES: u32 = 1024;
+/// Regions of one MapBlockRequest at most (MAX_REQUEST_REGIONS, "Server side
+/// enforced limit", LLWorldMap::updateRegions).
+const MAX_REQUEST_REGIONS: u32 = 64;
+/// The far terrain's blocks: one at most this often, each once an hour. Far
+/// under what the open map asks (every block in view, each minute).
+const AROUND_EVERY: Duration = Duration::from_secs(1);
+const AROUND_UPDATE: Duration = Duration::from_secs(3600);
 /// A block is asked again after this long (BLOCK_UPDATE_TIMER).
 const BLOCK_UPDATE: Duration = Duration::from_secs(60);
 /// Agent counts of a region are refreshed this often (AGENTS_UPDATE_TIMER).
@@ -137,10 +167,13 @@ impl super::World {
     /// Loaded or coarse avatar position in render space. Remote friends
     /// require FindAgent instead; map rights alone cannot enable a camera zoom.
     pub fn avatar_map_position(&self, id: Uuid) -> Option<glam::Vec3> {
+        // a seated avatar's position is relative to its seat: resolve the
+        // chain, as LLVOAvatar::getPositionGlobal does, or a radar Teleport
+        // To lands near the region's corner, or in the tile next to it
         if let Some(o) = self.objects.index_of_uuid(&id).and_then(|i| self.objects.get(i))
-            && let Some(off) = self.region_offset(o.key.region)
+            && let Some(position) = super::radar::native_position(self, o)
         {
-            return Some(off + o.position);
+            return Some(position);
         }
         self.coarse
             .iter()
@@ -157,7 +190,9 @@ impl super::World {
     pub fn locate_avatar(&mut self, id: Uuid, teleport: bool) -> bool {
         let can_map = self.social.can_map_friend(id);
         if can_map && !teleport {
-            let name = self.social.name_of(&id);
+            // LLAvatarActions::showOnMap (indra/newview/llavataractions.cpp)
+            // tracks under the name of the cache, with no RLVa test
+            let name = self.social.name_in(super::names::NameScope::Roster, &id);
             self.map.track_avatar(id, &name);
             self.map.focus_track = true;
         } else if let Some(p) = self.avatar_map_position(id) {
@@ -168,12 +203,49 @@ impl super::World {
                 self.map.friend_teleport = Some(id);
             }
         } else if can_map {
-            let name = self.social.name_of(&id);
+            // LLAvatarActions::showOnMap (indra/newview/llavataractions.cpp)
+            // tracks under the name of the cache, with no RLVa test
+            let name = self.social.name_in(super::names::NameScope::Roster, &id);
             self.map.teleport_to_avatar(id, &name);
         } else {
             return false;
         }
         true
+    }
+
+    /// LLAgent::teleportViaLocation (indra/newview/llagent.cpp): a point
+    /// inside our current region uses its real handle and full local XY.
+    /// Only remote destinations keep the map's 256-metre tile addressing.
+    pub(crate) fn normalize_map_teleport(&self, command: &mut NetCommand) {
+        let NetCommand::TeleportTo { handle, position, look_at } = command else {
+            return;
+        };
+        let Some(main) = self.main_region else {
+            return;
+        };
+        let Some(region) = self.regions.get(&main) else {
+            return;
+        };
+        let (x, y) = aurora_net::handle_to_origin(*handle);
+        let (ox, oy) = aurora_net::handle_to_origin(main);
+        let local_x = f64::from(x) + f64::from(position.x) - f64::from(ox);
+        let local_y = f64::from(y) + f64::from(position.y) - f64::from(oy);
+        if !position.is_finite()
+            || !look_at.is_finite()
+            || local_x < 0.0
+            || local_y < 0.0
+            || local_x >= f64::from(region.heightmap.size_x)
+            || local_y >= f64::from(region.heightmap.size_y)
+        {
+            return;
+        }
+        let offset = glam::Vec3::new((f64::from(x) - f64::from(ox)) as f32, (f64::from(y) - f64::from(oy)) as f32, 0.0);
+        *handle = main;
+        position.x = local_x as f32;
+        position.y = local_y as f32;
+        // Map teleports use position + X as the native look field: move it
+        // into the same region frame without changing height or direction.
+        *look_at += offset;
     }
 
     /// Recheck rights/presence before sending a delayed lookup or teleport:
@@ -230,6 +302,10 @@ pub struct WorldMap {
     pub sims: HashMap<(u32, u32), SimInfo>,
     /// Slots known to hold no region.
     pub null_sims: HashSet<(u32, u32)>,
+    /// Raised at each map answer (the far terrain follows it).
+    pub generation: u64,
+    /// The last block asked for the far terrain.
+    around_asked: Option<Instant>,
     blocks: HashMap<(u32, u32), Instant>,
     /// Grid-wide items by type (telehubs/infohubs, land for sale, events).
     pub items: HashMap<u32, Vec<MapItem>>,
@@ -250,6 +326,11 @@ pub struct WorldMap {
     /// Centre the open map on `track` once its region is known
     /// (llMapDestination's BEACON_FOCUS_MAP, LLFloaterWorldMap autofocus).
     pub focus_track: bool,
+    /// RLVa `@showloc`, set by the app each frame: a spot tracked from now on
+    /// is labelled "(Hidden)" (LLFloaterWorldMap::trackLocation,
+    /// indra/newview/llfloaterworldmap.cpp: Hidden::Generic). The label is
+    /// taken when the spot is tracked, as LLTracker keeps it.
+    pub hide_location_labels: bool,
     /// Region name search in progress (lowercase) and when it was sent.
     pub search: Option<(String, Instant)>,
     /// Place link waiting for its region by name (lowercase name, position in
@@ -462,6 +543,7 @@ impl WorldMap {
     }
 
     pub fn apply_blocks(&mut self, blocks: Vec<MapBlock>) {
+        self.generation += 1;
         // slots of this reply with no region, named or not: a tracked spot
         // in one of them is invalid (insertRegion)
         let mut no_region = Vec::new();
@@ -508,7 +590,11 @@ impl WorldMap {
                 t.pending = false;
                 t.invalid = s.is_down();
                 if t.label.is_empty() {
-                    t.label = location_label(&s.name, t.x - sx as f64 * 256.0, t.y - sy as f64 * 256.0, t.z);
+                    t.label = if self.hide_location_labels {
+                        aurora_i18n::tr!("rlva-hidden-generic").to_owned()
+                    } else {
+                        location_label(&s.name, t.x - sx as f64 * 256.0, t.y - sy as f64 * 256.0, t.z)
+                    };
                 }
                 if t.teleport && !t.invalid {
                     teleport = Some((t.x, t.y, t.z));
@@ -593,15 +679,60 @@ impl WorldMap {
                 if fresh {
                     continue;
                 }
-                self.blocks.insert((bx, by), now);
+                self.ask_block((bx, by), now);
+            }
+        }
+    }
+
+    /// LLWorldMap::updateRegions: one block, in requests the server takes
+    /// whole (MAX_REQUEST_REGIONS).
+    fn ask_block(&mut self, (bx, by): (u32, u32), now: Instant) {
+        self.blocks.insert((bx, by), now);
+        let (x, y) = (bx * MAP_BLOCK_SIZE, by * MAP_BLOCK_SIZE);
+        let width = MAP_BLOCK_SIZE.min(MAX_REQUEST_REGIONS);
+        let height = MAX_REQUEST_REGIONS / width;
+        for dy in (0..MAP_BLOCK_SIZE).step_by(height as usize) {
+            for dx in (0..MAP_BLOCK_SIZE).step_by(width as usize) {
                 self.out.push(NetCommand::MapBlockRequest {
-                    min_x: (bx * MAP_BLOCK_SIZE) as u16,
-                    min_y: (by * MAP_BLOCK_SIZE) as u16,
-                    max_x: (bx * MAP_BLOCK_SIZE + MAP_BLOCK_SIZE - 1) as u16,
-                    max_y: (by * MAP_BLOCK_SIZE + MAP_BLOCK_SIZE - 1) as u16,
+                    min_x: (x + dx) as u16,
+                    min_y: (y + dy) as u16,
+                    max_x: (x + (dx + width - 1).min(MAP_BLOCK_SIZE - 1)) as u16,
+                    max_y: (y + (dy + height - 1).min(MAP_BLOCK_SIZE - 1)) as u16,
                     null_sims: false,
                 });
             }
+        }
+    }
+
+    /// The regions within `reach` (regions) of `centre`, for the far terrain:
+    /// the nearest block not known yet, one at a time (`AROUND_EVERY`).
+    pub fn want_around(&mut self, centre: (u32, u32), reach: f32, now: Instant) {
+        if self.around_asked.is_some_and(|t| now.duration_since(t) < AROUND_EVERY) {
+            return;
+        }
+        let size = f64::from(MAP_BLOCK_SIZE);
+        let (cx, cy, reach) = (f64::from(centre.0), f64::from(centre.1), f64::from(reach));
+        let span = |c: f64| {
+            let last = MAP_BLOCK_RES - 1;
+            let at = |v: f64| ((v / size).max(0.0) as u32).min(last);
+            (at(c - reach), at(c + reach))
+        };
+        let ((x0, x1), (y0, y1)) = (span(cx), span(cy));
+        let distance = |(bx, by): (u32, u32)| {
+            let off = |b: u32, c: f64| {
+                let lo = f64::from(b) * size;
+                (lo - c).max(c - (lo + size)).max(0.0)
+            };
+            off(bx, cx).hypot(off(by, cy))
+        };
+        let next = (y0..=y1)
+            .flat_map(|by| (x0..=x1).map(move |bx| (bx, by)))
+            .filter(|b| self.blocks.get(b).is_none_or(|t| now.duration_since(*t) >= AROUND_UPDATE))
+            .filter(|b| distance(*b) <= reach)
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        if let Some(block) = next {
+            self.around_asked = Some(now);
+            self.ask_block(block, now);
         }
     }
 
@@ -903,7 +1034,11 @@ impl WorldMap {
         match self.sim_at(gx, gy).map(|(k, s)| (k, s.clone())) {
             Some(((sx, sy), s)) => {
                 t.invalid = s.is_down();
-                t.label = location_label(&s.name, x - sx as f64 * 256.0, y - sy as f64 * 256.0, z);
+                t.label = if self.hide_location_labels {
+                    aurora_i18n::tr!("rlva-hidden-generic").to_owned()
+                } else {
+                    location_label(&s.name, x - sx as f64 * 256.0, y - sy as f64 * 256.0, z)
+                };
                 if teleport && !t.invalid {
                     self.out.push(teleport_command(x, y, z));
                 }
@@ -1023,8 +1158,10 @@ pub fn location_label(region: &str, x: f64, y: f64, z: f32) -> String {
     format!("{region} ({}, {}, {})", x.round() as i64, y.round() as i64, z.round() as i64)
 }
 
-/// LLAgent::teleportViaLocation: handle of the 256 m slot, position inside it
-/// (the simulator of a variable region accepts its own slots).
+/// Remote form of LLAgent::teleportViaLocation: handle of the 256 m slot,
+/// position inside it. Map commands use this frame until friend intents are
+/// resolved; normalize_map_teleport restores current-region coordinates
+/// before the app's teleport preflight and send.
 pub fn teleport_command(x: f64, y: f64, z: f32) -> NetCommand {
     let (gx, gy) = ((x / 256.0).floor().max(0.0) as u32, (y / 256.0).floor().max(0.0) as u32);
     let lx = (x - gx as f64 * 256.0) as f32;
@@ -1060,6 +1197,135 @@ mod tests {
         });
         w.social.names.insert(id, "Remote friend".into());
         (w, id)
+    }
+
+    #[test]
+    fn radar_map_teleport_preserves_full_current_region_coordinates() {
+        for (width, height) in [(256, 256), (512, 256), (256, 1024), (1024, 512)] {
+            for loaded in [false, true] {
+                for delayed_map in [false, true] {
+                    let (mut w, id) = remote_friend();
+                    let mut block = yiff();
+                    block.name = "Test region".into();
+                    block.size_x = width;
+                    block.size_y = height;
+                    let main = aurora_net::origin_to_handle(u32::from(block.x) * 256, u32::from(block.y) * 256);
+                    w.main_region = Some(main);
+                    w.ensure_region(main, (u32::from(width), u32::from(height)));
+                    let position = glam::Vec3::new(f32::from(width) - 5.5, f32::from(height) - 7.25, 40.0);
+                    if loaded {
+                        let mut avatar = crate::demo::action_avatar(false);
+                        avatar.full_id = id;
+                        avatar.position = position;
+                        w.objects.upsert_at(main, avatar, Some(Instant::now()), Instant::now());
+                    } else {
+                        w.coarse.insert(main, vec![(id, position)]);
+                    }
+                    if !delayed_map {
+                        w.map.apply_blocks(vec![block.clone()]);
+                    }
+                    assert_eq!(w.avatar_map_position(id), Some(position));
+                    assert!(w.locate_avatar(id, true));
+                    if delayed_map {
+                        assert!(w.map.track.as_ref().unwrap().pending);
+                        w.map.apply_blocks(vec![block]);
+                    }
+                    let mut commands = w.take_map_commands();
+                    let command = commands.iter_mut().find(|c| matches!(c, NetCommand::TeleportTo { .. })).unwrap();
+                    // The app identifies the friend before changing frames,
+                    // preserving arrival-flight and unknown-height handling.
+                    assert_eq!(w.friend_teleport_avatar(command), Some(id));
+                    assert!(w.prepare_friend_join(command).is_none());
+                    w.normalize_map_teleport(command);
+                    assert!(matches!(command, NetCommand::TeleportTo { handle, position: at, look_at }
+                        if *handle == main && *at == position && *look_at == position + glam::Vec3::X));
+                    w.normalize_map_teleport(command);
+                    assert!(
+                        matches!(command, NetCommand::TeleportTo { handle, position: at, look_at }
+                        if *handle == main && *at == position && *look_at == position + glam::Vec3::X),
+                        "idempotent"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A friend sitting 30 m away: the avatar's position is relative to its
+    /// seat. Resolved through the seat (LLVOAvatar::getPositionGlobal), the
+    /// radar teleport stays in our region; read as a region position it went
+    /// to the tile west of the region's corner, in another region.
+    #[test]
+    fn radar_teleport_to_a_seated_friend_goes_to_the_seat_not_the_corner() {
+        let (mut w, id) = remote_friend();
+        let mut block = yiff();
+        block.size_x = 1024;
+        block.size_y = 1024;
+        let main = aurora_net::origin_to_handle(u32::from(block.x) * 256, u32::from(block.y) * 256);
+        w.main_region = Some(main);
+        w.ensure_region(main, (1024, 1024));
+        w.map.apply_blocks(vec![block]);
+        let mut seat = crate::demo::action_avatar(false);
+        seat.local_id = 970;
+        seat.full_id = Uuid::from_u128(970);
+        seat.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        seat.position = glam::Vec3::new(650.0, 400.0, 30.0);
+        seat.rotation = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        w.objects.upsert_at(main, seat.clone(), Some(Instant::now()), Instant::now());
+        let mut avatar = crate::demo::action_avatar(true);
+        avatar.full_id = id;
+        avatar.position = glam::Vec3::new(-0.4, 0.2, 1.2);
+        w.objects.upsert_at(main, avatar.clone(), Some(Instant::now()), Instant::now());
+        let expected = seat.position + seat.rotation * avatar.position;
+        let found = w.avatar_map_position(id).expect("seated friend");
+        assert!(found.distance(expected) < 1e-3, "{found:?} != {expected:?}");
+        assert!(w.locate_avatar(id, true));
+        let mut commands = w.take_map_commands();
+        let command = commands
+            .iter_mut()
+            .find(|c| matches!(c, NetCommand::TeleportTo { .. }))
+            .expect("teleport");
+        w.normalize_map_teleport(command);
+        let NetCommand::TeleportTo { handle, position, .. } = command else {
+            unreachable!();
+        };
+        assert_eq!(*handle, main, "our own region, not the one west of its corner");
+        assert!(position.distance(expected) < 1e-2, "{position:?} != {expected:?}");
+    }
+
+    #[test]
+    fn radar_map_teleport_keeps_remote_tiles_and_region_edges() {
+        let (mut w, _) = remote_friend();
+        let (ox, oy) = (256_000, 256_256);
+        let main = aurora_net::origin_to_handle(ox, oy);
+        w.main_region = Some(main);
+        w.ensure_region(main, (1024, 512));
+        for (x, y) in [(-0.5, 100.0), (100.0, -0.5), (1024.0, 100.0), (100.0, 512.0), (2048.0, 1536.0)] {
+            let mut command = teleport_command(f64::from(ox) + x, f64::from(oy) + y, 25.0);
+            let NetCommand::TeleportTo { handle, position, look_at } = command else {
+                unreachable!();
+            };
+            w.normalize_map_teleport(&mut command);
+            assert!(
+                matches!(command, NetCommand::TeleportTo { handle: h, position: p, look_at: l }
+                if h == handle && p == position && l == look_at),
+                "outside ({x}, {y}) stays remote"
+            );
+        }
+    }
+
+    #[test]
+    fn radar_map_teleport_does_not_guess_an_unknown_current_region_size() {
+        let (mut w, _) = remote_friend();
+        let mut command = teleport_command(256_800.0, 256_600.0, 40.0);
+        let NetCommand::TeleportTo { handle, position, look_at } = command else {
+            unreachable!();
+        };
+        for main in [None, Some(aurora_net::origin_to_handle(256_000, 256_256))] {
+            w.main_region = main;
+            w.normalize_map_teleport(&mut command);
+            assert!(matches!(command, NetCommand::TeleportTo { handle: h, position: p, look_at: l }
+                if h == handle && p == position && l == look_at));
+        }
     }
 
     #[test]
@@ -1164,7 +1430,7 @@ mod tests {
         let mut avatar = crate::demo::action_avatar(false);
         avatar.full_id = id;
         avatar.position = glam::Vec3::new(12.0, 10.0, 2048.0);
-        w.objects.upsert_at(handle, avatar, Some(Instant::now()));
+        w.objects.upsert_at(handle, avatar, Some(Instant::now()), Instant::now());
         w.apply(aurora_net::NetEvent::CoarseLocations {
             handle,
             positions: vec![(id, glam::Vec3::new(12.0, 10.0, 1020.0))],
@@ -1753,5 +2019,130 @@ mod overlay_tests {
         map.apply_overlay(1, (256, 256), 4, &[9; 1024]);
         map.apply_overlay(1, (256, 256), -1, &[7; 1024]);
         assert!(map.overlays[&1].2[1024..].iter().all(|cell| *cell == 0));
+    }
+
+    /// LLFloaterWorldMap::trackLocation (indra/newview/llfloaterworldmap.cpp):
+    /// under RLVa `@showloc` the tracked spot is labelled "(Hidden)", on a
+    /// known region and on one that answers later; the label stays as taken.
+    #[test]
+    fn showloc_labels_a_tracked_spot_hidden() {
+        let block = MapBlock {
+            x: 1000,
+            y: 1001,
+            name: "Track Test".into(),
+            access: 21,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: uuid::Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        };
+        let mut m = WorldMap {
+            hide_location_labels: true,
+            ..Default::default()
+        };
+        m.apply_blocks(vec![block.clone()]);
+        m.track_location(1000.0 * 256.0 + 10.0, 1001.0 * 256.0 + 20.0, 30.0, false);
+        assert_eq!(
+            m.track.as_ref().map(|t| t.label.as_str()),
+            Some(aurora_i18n::tr!("rlva-hidden-generic"))
+        );
+        let mut m = WorldMap {
+            hide_location_labels: true,
+            ..Default::default()
+        };
+        m.track_location(1000.0 * 256.0 + 10.0, 1001.0 * 256.0 + 20.0, 30.0, false);
+        m.apply_blocks(vec![block.clone()]);
+        assert_eq!(
+            m.track.as_ref().map(|t| t.label.as_str()),
+            Some(aurora_i18n::tr!("rlva-hidden-generic"))
+        );
+        m.hide_location_labels = false;
+        m.apply_blocks(vec![block.clone()]);
+        assert_eq!(
+            m.track.as_ref().map(|t| t.label.as_str()),
+            Some(aurora_i18n::tr!("rlva-hidden-generic"))
+        );
+        let mut m = WorldMap::default();
+        m.apply_blocks(vec![block]);
+        m.track_location(1000.0 * 256.0 + 10.0, 1001.0 * 256.0 + 20.0, 30.0, false);
+        assert_eq!(m.track.as_ref().map(|t| t.label.as_str()), Some("Track Test (10, 20, 30)"));
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    /// The regions each request sent covers: (x, y, width, height).
+    fn sent(map: &mut WorldMap) -> Vec<(u16, u16, u16, u16)> {
+        std::mem::take(&mut map.out)
+            .into_iter()
+            .filter_map(|c| match c {
+                NetCommand::MapBlockRequest {
+                    min_x,
+                    min_y,
+                    max_x,
+                    max_y,
+                    ..
+                } => Some((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// LLWorldMap::updateRegions: 64 regions a request, the block whole.
+    #[test]
+    fn a_block_is_asked_in_requests_the_server_takes_whole() {
+        let mut map = WorldMap::default();
+        map.want_regions(1000, 1000, 1000, 1000);
+        let asked = sent(&mut map);
+        assert_eq!(asked.len(), 4);
+        let mut cells = HashSet::new();
+        for (x, y, w, h) in asked {
+            assert!(u32::from(w) * u32::from(h) <= MAX_REQUEST_REGIONS);
+            for dy in 0..h {
+                for dx in 0..w {
+                    assert!(cells.insert((x + dx, y + dy)), "asked twice");
+                }
+            }
+        }
+        assert_eq!(cells.len(), 256);
+        assert!((992..1008).all(|y| (992..1008).all(|x| cells.contains(&(x, y)))));
+        map.want_regions(1000, 1000, 1000, 1000);
+        assert!(sent(&mut map).is_empty(), "once a minute");
+    }
+
+    #[test]
+    fn the_regions_around_are_asked_slowly_the_nearest_first_and_once() {
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        map.want_around((1000, 1000), 32.0, start);
+        assert!(sent(&mut map).iter().all(|b| b.0 / 16 == 62 && b.1 / 16 == 62), "our own block");
+        map.want_around((1000, 1000), 32.0, start + Duration::from_millis(900));
+        assert!(sent(&mut map).is_empty(), "too soon");
+        let (mut blocks, mut last) = (1, 0.0f64);
+        for k in 1..200u64 {
+            map.want_around((1000, 1000), 32.0, start + AROUND_EVERY * k as u32);
+            let asked = sent(&mut map);
+            if let Some((x, y, ..)) = asked.first() {
+                blocks += 1;
+                let off = |v: u16| {
+                    let lo = f64::from(v / 16 * 16);
+                    (lo - 1000.0).max(1000.0 - lo - 16.0).max(0.0)
+                };
+                let d = off(*x).hypot(off(*y));
+                assert!(d >= last && d <= 32.0, "{d} after {last}");
+                last = d;
+            }
+        }
+        // 5 x 5 blocks without the corners out of reach
+        assert!((21..=25).contains(&blocks), "{blocks}");
+        // not again within the hour, then again
+        map.want_around((1000, 1000), 1.0, start + Duration::from_secs(1800));
+        assert!(sent(&mut map).is_empty());
+        map.want_around((1000, 1000), 1.0, start + AROUND_UPDATE + Duration::from_secs(60));
+        assert!(!sent(&mut map).is_empty());
     }
 }

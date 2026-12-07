@@ -1,0 +1,1970 @@
+// Ray-traced indirect light of the main view (rt_shadows.rs `Gi`): one
+// bounce off the surfaces around, in place of GTAO's screen-space indirect
+// light (frame binding 14, common.wgsl `screen_indirect`), in its units:
+// irradiance over pi, which the shading multiplies by the diffuse colour.
+// The sky's own light stays the hemisphere's and the probes'.
+//
+// `cs_gi`, at half resolution (the High ray tracing quality; Medium and Low
+// trace one pixel of each 3×3 or 4×4, `params.grid`, and every pass below
+// runs at that size; "half resolution" below says the traced pixels): one
+// cosine-weighted ray per pixel and frame
+// from the receiver depth, including the solid texels of blended faces
+// (the first pixel of each 2×2, always: see `cs_gi`),
+// nearest hit. The light is gathered about the mesh's smooth normal where
+// the prepass drew it (rt_history.wgsl `smooth_normal`), as the shading
+// takes it: about the triangle's, a mesh drawn smooth over few triangles
+// showed each one as a block of its own light (#993, as GTAO's). The rays
+// start off the triangle's. A hit the view sees takes last frame's lit colour from the
+// scene copy (so the local lights and the light already bounced come back
+// too); one it does not see is shaded here (gi_hit.wgsl `gi_hit_radiance`,
+// by the sky's lighting model as the view's pixels are: the sun, the sky's
+// ambient by what the traced probes see of the sky, the probes' bounced
+// light at the indirect light's strength (gi.rs; the light bounced more
+// than once), what a mirroring face mirrors, and the point lights, a ray to the sun and one to a
+// lamp drawn among them where the view traces their shadows; measured in a
+// room its lamps light, such hits gave half the light of the same seen on
+// screen before the lamps were counted, and 85 % with them, the rest being
+// the light bounced once already);
+// a miss brings nothing. The ray is not the pixel's light as it is: a face
+// lit by a few bright places (a patch of sun on the ground beside it) finds
+// them with a ray in many, and its pixels disagree for as long. ReSTIR GI
+// (Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path
+// Tracing") keeps for each pixel the hit worth the most to it, its `Pick`:
+// the ray's hit is weighed against the pixel's pick of last frame by the
+// light each brings (resampled importance sampling, as rt_lights.wgsl
+// chooses its lamps), and one of the two stays.
+// `cs_gi_reuse`: the picks of `NEIGHBOURS` pixels around on the same face
+// are weighed in too, each as this pixel would receive its hit (the paper's
+// Jacobian), so the light found by one pixel serves those around; shadow
+// rays keep it from crossing what stands between, and count only the
+// neighbours that could have found the hit themselves (the paper's
+// unbiased form), each by how likely it was to find it (the balance
+// heuristic), so no light is lost or gained by it and a hit lights no
+// pixel more than the one that found it. The pick left
+// lights the pixel this frame and goes no further: a pixel's pick of last
+// frame is of its own rays alone. (Kept for the next frame, as ReSTIR
+// does for lamps, a pick taken from a neighbour is weighed again by the
+// pixels around it at every frame: measured, the plaza's indirect light
+// ended a third too bright.) That light
+// is blended with last frame's, reprojected (`kept`), until
+// `params.half.w` frames; a pixel that finds its surface in none of the
+// history's pixels around starts again. Last frame's is taken as the
+// denoiser's first pass left it (`prev_fed`), as SVGF feeds its history.
+// Where the light changed lately (`light_changed`: a lamp switched, moved
+// or dimmed, the sun's or the sky's light jumped; rt_light_changes.rs),
+// the history holds two frames and a pick whose hit is there is left: a
+// lamp gone out would go on lighting the room for the history's length.
+// Near a lamp that moves both hold fewer frames (`lamps_fresh`).
+// Its guide keeps the luminance's second moment beside, for the denoiser
+// (rt_denoise.wgsl), which then filters the half resolution.
+// `cs_gi_filter`, at full resolution: the denoised half resolution brought
+// up, through the nearest half resolution pixels at the same depth.
+// `cs_gi_sky`, at half resolution, with the traced probes: what each pixel
+// sees of the sky, the share of the sky's ambient that reaches it
+// (`cs_gi_filter` brings it up in the result's alpha), and what its
+// reflection sees of the place, the share of the default reflection probe
+// it keeps. Each is the pixel's own rays, a ray a frame, kept from frame to
+// frame (`gi_sky_pixel`), and pooled with those of its surface around
+// before it is brought up (rt_denoise.wgsl `cs_atrous_shares`).
+
+// After rt_common.wgsl, rt_view.wgsl, rt_light.wgsl, rt_history.wgsl and
+// wgpu_ray_query's enable (rt_shadows.rs `source`).
+
+struct Params {
+    // This frame's projection (with the prepass's jitter), its inverse, and
+    // last frame's.
+    clip_from_world: mat4x4<f32>,
+    world_from_clip: mat4x4<f32>,
+    prev_clip_from_world: mat4x4<f32>,
+    // xyz the eye, this frame's and last frame's.
+    camera: vec4<f32>,
+    prev_camera: vec4<f32>,
+    lit: HitLight,
+    // full resolution: width, height, 1 / width, 1 / height
+    screen: vec4<f32>,
+    // half resolution: width, height; z: the strength (Indirect light
+    // intensity, as GTAO's); w: the frames the history averages at most
+    // (rt_shadows.rs `gi_history_frames`: half a second of them)
+    half: vec4<f32>,
+    // x: the rays' reach (m), y: 1 when the avatars' top level is traced,
+    // z: the frame's number, w: 1 when last frame's history is valid.
+    mode: vec4<f32>,
+    // Where the light changed lately (rt_light_changes.rs): xyz a ball's
+    // centre, w its radius.
+    changed: array<vec4<f32>, 8>,
+    // x: how many of them, y: 1 when it changed everywhere, z: the frames
+    // the history averages at most where it did.
+    changes: vec4<f32>,
+    // x: the point lights (`lights`), y: 1 when their shadows are traced,
+    // z: 1 when one of them moved since the last frame, w: the view has
+    // a receiver texture for fading materials.
+    lamps: vec4<f32>,
+    // The view `scene_tex` was drawn with, and xy: its size, z: 1 when
+    // there is one, w: 1 when `scene_depth_tex` is its depth. Last frame's
+    // and the screen's, but for a frame with no history: the view's last
+    // frame kept for a photo, with its depth, or none.
+    scene_clip_from_world: mat4x4<f32>,
+    scene_world_from_clip: mat4x4<f32>,
+    scene: vec4<f32>,
+    // The places the reflection passes are drawn from (`gi_points`): xyz,
+    // w 1 when there is one. 0: the reflection probe captured this frame,
+    // 1: in front of the mirror.
+    points: array<vec4<f32>, 2>,
+    // The traced pixels' grid (RtTuning, the ray tracing quality): x the
+    // screen pixels a side of one (`params.half` is the screen over it,
+    // each the first pixel of its block), y one over x, z the neighbours
+    // whose picks `cs_gi_reuse` weighs (`NEIGHBOURS` at most); w the
+    // diagnosis of the passes' cost (`AURORA_RT_GI_DIAG`, rt_shadows.rs
+    // `GiDiag`), 0 without one: `DIAG_*`.
+    grid: vec4<f32>,
+    // Last frame's clip position of this frame's (x, y, depth, 1) on a
+    // still surface, through neither eye's place in the region and with
+    // neither frame's jitter (rt_shadows.rs `prev_clip_from_clip`).
+    prev_clip_from_clip: mat4x4<f32>,
+    // xy: last frame's jitter less this frame's, in pixels: how far from
+    // that place last frame's pixels showed the surface.
+    jitter_back: vec4<f32>,
+    // Where the see-through rigged layers of each skeleton take the place's
+    // light (`fiber_place`, rt_shadows.rs `fiber_places`): xyz the place, w
+    // its palette's first entry plus one, 0 for an empty slot.
+    fibers: array<vec4<f32>, FIBER_SLOTS>,
+};
+
+// rt_shadows.rs `FIBER_SLOTS`.
+const FIBER_SLOTS: u32 = 64u;
+
+// Frames the history averages at most on a surface that moved on its own,
+// whose light changes as it goes.
+const HISTORY_MOVING: f32 = 8.0;
+// Rays a pixel traces on a frame with no history.
+const RESET_RAYS: u32 = 16u;
+// The brightest a sample counts (its luminance, in the lit colour's units):
+// a rare ray that meets a lamp would leave a bright speck for the history's
+// length.
+const SAMPLE_MAX: f32 = 8.0;
+// The rays a pick of last frame stands for at most (ReSTIR's M): past it a
+// new ray would no longer weigh against it, and a light that changed would
+// stay. Fewer on a surface that moved on its own.
+const PICK_RAYS: f32 = 20.0;
+// How far a lamp may go while the history holds its light at a place, over
+// its distance to the place (`lamps_fresh`). Measured with a lamp carried
+// at 3 m/s across a room at night, 60 frames a second: the room's indirect
+// light 2.2 levels of 255 off on average with the whole history, 1.9 with a
+// tenth, 0.9 with this (0.3 between two runs of the same), for a twentieth
+// more grain.
+const LAMP_LAG: f32 = 0.03;
+const PICK_RAYS_MOVING: f32 = 8.0;
+// The pixels around whose picks a pixel weighs at most (`params.grid.z`
+// says how many), and how far they are taken (screen pixels). Two: four
+// took a tenth more of the grain out for half as much time again in the
+// reuse.
+const NEIGHBOURS: u32 = 2u;
+const NEIGHBOUR_REACH: f32 = 60.0;
+// A pixel whose history averages fewer frames than this (one that just lost
+// it: the view moved, or a jitter of the projection put another leaf there)
+// shows its few rays nearly as they are; their light is held to
+// `FRESH_GAIN` times what last frame's pixels around it had (`around`).
+const FRESH_FRAMES: f32 = 4.0;
+const FRESH_GAIN: f32 = 3.0;
+// How many frames history borrowed from the leaves around may count for
+// (`kept`): with only `FRESH_FRAMES` the edges of leaves and twigs kept too
+// little and still sparkled. Clamped all the while (`cs_gi_reuse`).
+const LOOSE_FRAMES: f32 = 16.0;
+
+// The screen pixels a side of a traced pixel (`params.grid`).
+fn grid_step() -> i32 {
+    return i32(params.grid.x + 0.5);
+}
+
+// `AURORA_RT_GI_DIAG`'s variants (`params.grid.w`), each leaving out one
+// part of the work to measure it, the image with it: the view's rays take
+// the posed faces as opaque (no alpha test), or leave them out (and so do
+// the reuse's shadow rays), the hits the view does not see are lit with
+// no shadow ray, or the probes are read with no visibility ray.
+const DIAG_POSED_OPAQUE: u32 = 1u;
+const DIAG_NO_POSED: u32 = 2u;
+const DIAG_NO_HIT_SHADOWS: u32 = 3u;
+const DIAG_NO_PROBE_RAYS: u32 = 4u;
+// The views of what the probes give a pixel of the screen, in the indirect
+// light's place (`cs_gi_filter`): where its read took its answer from
+// (gi_sample.wgsl `gi_shares`: black the first cascade, green a coarser
+// one, blue shut away by hidden probes, red nothing, the open sky's
+// ambient), the sky's share alone, and the traced light alone.
+const DIAG_VIEW_SHARES: u32 = 5u;
+const DIAG_VIEW_SKY: u32 = 6u;
+const DIAG_VIEW_LIGHT: u32 = 7u;
+// The sky's share of each pixel as the probes alone give it, with no ray of
+// the pixel's own (`gi_sky_pixel`): to compare the image and the cost.
+const DIAG_SKY_PROBES: u32 = 8u;
+// A view, as `DIAG_VIEW_*`: the frames each pixel's share of the sky
+// averages (`gi_sky_pixel`), green with its whole history, red with none,
+// and blue over a surface taken for one that moved on its own.
+const DIAG_VIEW_SKY_FRAMES: u32 = 9u;
+// The sky's share each traced pixel's own rays give, `SKY_REFERENCE_RAYS`
+// of them summed with none of its neighbours': what `gi_sky_pixel` should
+// come to, to compare a still view with.
+const DIAG_SKY_REFERENCE: u32 = 10u;
+// The viewer's share on the left half of the screen and
+// `DIAG_SKY_REFERENCE`'s on the right: where they differ, the middle of
+// the screen shows a line.
+const DIAG_SKY_SPLIT: u32 = 11u;
+// What each pixel's reflection sees of the place as the probes alone give
+// it (how open the place is, gi_sample.wgsl `gi_sky_view`), with no ray of
+// the pixel's own (`open_seen`): to compare the image and the cost.
+const DIAG_OPEN_PROBES: u32 = 12u;
+// Both shares as each pixel's own rays and its history give them, with none
+// of its surface's around (rt_denoise.wgsl `cs_atrous_shares` pools
+// nothing): to compare the image and the cost.
+const DIAG_SKY_ALONE: u32 = 13u;
+
+fn diag() -> u32 {
+    return u32(params.grid.w + 0.5);
+}
+
+// Whether the avatars' level is traced: there are posed faces, and no
+// diagnosis leaves them out.
+fn posed_traced() -> bool {
+    return params.mode.y > 0.5 && diag() != DIAG_NO_POSED;
+}
+// The most a neighbour's pick gains or loses by this pixel being nearer its
+// hit or more in front of it than the neighbour is (past it the pick is
+// left), and the most a pick's weight is kept at: past them one pick would
+// outshine the rest for its whole stay.
+const JACOBIAN_MAX: f32 = 4.0;
+const WEIGHT_MAX: f32 = 1.0e4;
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var depth_tex: texture_depth_2d;
+
+// cs_gi, cs_gi_reuse and cs_gi_sky
+// the guide (rt_history.wgsl `pack_normal`): z the distance, w the
+// luminance's second moment
+@group(0) @binding(3) var prev_guide: texture_2d<f32>;
+@group(0) @binding(4) var scene_tlas: acceleration_structure;
+@group(0) @binding(5) var posed_tlas: acceleration_structure;
+// the depth prepass's motion (rt_history.wgsl), or black without it
+@group(0) @binding(12) var motion_tex: texture_2d<f32>;
+
+// cs_gi
+// last frame's lit scene (the scene copy, not yet made this frame)
+@group(0) @binding(8) var scene_tex: texture_2d<f32>;
+// the depth `scene_tex` was drawn with, when it is kept beside it
+// (`params.scene.w`); this frame's opaque prepass otherwise
+@group(0) @binding(21) var scene_depth_tex: texture_depth_2d;
+// last frame's picks (`Pick`): xyz the hit, w its rays and normal
+// (`pack_tail`); rgb the hit's light, a the pick's weight
+@group(0) @binding(14) var prev_hit: texture_2d<f32>;
+@group(0) @binding(15) var prev_pick: texture_2d<f32>;
+// this frame's
+@group(0) @binding(16) var out_hit: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(17) var out_pick: texture_storage_2d<rgba16float, write>;
+// The frame's point lights: for the hits the view does not see (cs_gi), and
+// for those that move (`lamps_fresh`).
+@group(0) @binding(20) var<storage, read> lights: array<Light>;
+
+// cs_gi_reuse
+// last frame's history: a the frames it averages (its rgb is `prev_fed`'s
+// before the denoiser)
+@group(0) @binding(2) var prev_color: texture_2d<f32>;
+@group(0) @binding(6) var out_color: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var out_guide: texture_storage_2d<rgba16float, write>;
+// last frame's history after the denoiser's first pass (rt_denoise.wgsl
+// `cs_atrous` at a step of one pixel): rgb
+@group(0) @binding(13) var prev_fed: texture_2d<f32>;
+// this frame's picks, as `cs_gi` left them (cs_gi_sky reads the hits' too,
+// for `ray_missed`)
+@group(0) @binding(18) var hit_tex: texture_2d<f32>;
+@group(0) @binding(19) var pick_tex: texture_2d<f32>;
+
+// cs_gi_filter (its own bind group: it reads what the denoiser wrote)
+@group(0) @binding(9) var gi_color: texture_2d<f32>;
+@group(0) @binding(10) var gi_guide: texture_2d<f32>;
+@group(0) @binding(11) var out_gi: texture_storage_2d<rgba16float, write>;
+// `cs_gi_sky`'s traced pixels: x what each sees of the sky and y what its
+// reflection sees of the place, z and w the rays each is the mean of
+// (w: `DIAG_VIEW_SKY_FRAMES`'s, in its view). `cs_gi_filter` reads them
+// (`sky_tex`) as rt_denoise.wgsl `cs_atrous_shares` leaves them.
+@group(0) @binding(21) var out_sky: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(22) var sky_tex: texture_2d<f32>;
+// What the reflection of each pixel of the screen sees of the place, read
+// by the shading (common.wgsl `screen_open`): `cs_gi_filter` brings it up
+// from the traced pixels as it does the light and the sky's share. Read
+// from the traced pixels as they are, a ray a frame showed as grain on a
+// shiny face for as long as the eye moved, when its history is shortest.
+@group(0) @binding(24) var out_open: texture_storage_2d<rgba8unorm, write>;
+// how open the places of `params.points` are, in r (`gi_points`)
+@group(0) @binding(23) var out_points: texture_storage_2d<rgba16float, write>;
+// cs_gi_sky: the translucent layer's surface (the layer prepass's), and
+// what the shading reads of each traced pixel: the layer's distance, how
+// open the opaque surface is, and what the layer sees of the sky and of
+// the place; under them (a second image's height down) the light bounced
+// onto the layer
+@group(0) @binding(25) var sky_layer: texture_2d<f32>;
+@group(0) @binding(26) var out_shading_sky: texture_storage_2d<rgba16float, write>;
+// cs_gi_sky: each traced pixel's share of the sky in r and its reflection's
+// share of the place in g, each with the frames it averages (`pack_sky`),
+// last frame's and this one's
+@group(0) @binding(27) var prev_sky: texture_2d<f32>;
+@group(0) @binding(28) var out_sky_kept: texture_storage_2d<rg32float, write>;
+// cs_gi_sky: one per 8×8 tile of the traced pixels, row by row: 1 when
+// its pixels' shares have rays to pool (`shares_differ`; rt_denoise.wgsl
+// `tiles`, which `cs_atrous_shares` reads: the others are left as they
+// are), from what each pixel says of them (`share_marks`)
+@group(0) @binding(29) var<storage, read_write> sky_tiles: array<u32>;
+var<workgroup> sky_tile_marks: atomic<u32>;
+// The sky's pass: its group's pixels with their own rays, and those of them
+// with no history (`gi_sky_start`, `SKY_ALONE_PART`).
+var<workgroup> sky_group_own: atomic<u32>;
+var<workgroup> sky_group_fresh: atomic<u32>;
+
+// `c` no brighter than `SAMPLE_MAX`, its colour kept: held channel by
+// channel, a strong coloured light turned towards white.
+fn capped(c: vec3<f32>) -> vec3<f32> {
+    // (a light past any a lamp gives first: scaling it would leave no number)
+    let bounded = min(c, vec3<f32>(1.0e4));
+    return bounded * min(1.0, SAMPLE_MAX / max(luma(bounded), 1e-6));
+}
+
+// `c` as a 16-bit float holds it, each channel rounded up or down by the
+// chance `u` so that its mean is `c`, for a value kept from frame to frame.
+// A store rounds as the card does, and one that rounds down takes a little
+// of the light at every frame: measured over the 128 frames the history
+// holds at 240 frames a second, a room's wall was 3 levels of 255 darker
+// than at 60, and 4 darker than with no history. (rt_denoise.wgsl has the
+// same.)
+fn dithered(c: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(65504.0));
+    // a 16-bit float's steps: 1024 to each power of two, down to 2^-24
+    let e = max(floor(log2(max(x, vec3<f32>(1.0e-30)))), vec3<f32>(-14.0));
+    let step = exp2(e - vec3<f32>(10.0));
+    let q = x / step;
+    let lo = floor(q);
+    return (lo + vec3<f32>(u < (q - lo))) * step;
+}
+
+// The share of a frame in the history of the light at `p`, `slowest` where
+// no lamp moves: the light a lamp that moves carries with it goes as far,
+// and a history of half a second trailed it across a room. Each lamp's share
+// is its step over what `LAMP_LAG` of its distance allows, and they are
+// weighed by their light at `p` among the lamps', the sky's and the sun's:
+// under the day's light a lamp that moves shortens nothing.
+fn lamps_fresh(p: vec3<f32>, slowest: f32) -> f32 {
+    // the frames no lamp moves, which is most of them, read no light
+    if (params.lamps.z < 0.5) {
+        return slowest;
+    }
+    // what the sky and the sun give a face, as `lamp_light` counts a lamp's
+    var all = luma(params.lit.sky_zenith.rgb);
+    if (params.lit.light.w > 0.5) {
+        all += luma(params.lit.sun_color.rgb) / PI;
+    }
+    var fresh = all * slowest;
+    let count = min(u32(params.lamps.x), HIT_LIGHTS);
+    for (var i = 0u; i < count; i++) {
+        let lt = lights[i];
+        let d = distance(lt.pos_radius.xyz, p);
+        if (lt.source.y > 0.5 || d >= lt.pos_radius.w) {
+            continue;
+        }
+        let f = max(lt.color_falloff.w, 0.0);
+        let x = 1.0 - clamp((d / lt.pos_radius.w + f) / (1.0 + f), 0.0, 1.0);
+        let w = luma(lt.color_falloff.rgb) * 2.0 * x * x / PI;
+        all += w;
+        fresh += w * clamp(lt.source.z / (LAMP_LAG * max(d, 0.5)), slowest, 1.0);
+    }
+    return fresh / max(all, 1e-6);
+}
+
+// A direction about `n`, more of them where the cosine is larger.
+fn cosine_dir(n: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
+    let r = sqrt(u.x);
+    let phi = 2.0 * PI * u.y;
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    let bt = vec3<f32>(b, s + n.y * n.y * a, -n.y);
+    return normalize(t * (r * cos(phi)) + bt * (r * sin(phi)) + n * sqrt(max(1.0 - u.x, 0.0)));
+}
+
+// Where `p` is in `scene_tex`, the lit scene of a frame before this one
+// (its pixels), or negative where that frame did not show it.
+fn scene_pixel(p: vec3<f32>) -> vec2<f32> {
+    if (params.scene.z < 0.5) {
+        return vec2<f32>(-1.0);
+    }
+    let clip = params.scene_clip_from_world * vec4<f32>(p, 1.0);
+    if (clip.w <= 0.0) {
+        return vec2<f32>(-1.0);
+    }
+    let ndc = clip.xy / clip.w;
+    if (any(abs(ndc) >= vec2<f32>(1.0))) {
+        return vec2<f32>(-1.0);
+    }
+    return (ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.scene.xy;
+}
+
+// What the view shows of a hit: last frame's lit colour there, and the
+// normal of what it shows.
+struct Seen {
+    light: vec3<f32>,
+    normal: vec3<f32>,
+    seen: bool,
+};
+
+// Last frame's lit colour where the view sees `p` (the view's depth this
+// frame finds it in front), met along `dir`; `seen` false where it does
+// not. Its normal is the depth's there, turned to face the ray: the hit's
+// own (rt_common.wgsl `surface_at`) reads its face's vertices, a quarter
+// of the pass's time when every hit asked for it.
+fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
+    var out = Seen(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), false);
+    if (params.scene.w > 0.5) {
+        // A photo: what the view kept for it shows of `p`, by that view's
+        // own depth and not this frame's. A tile of a photo sees its part
+        // alone, and a hit lit one way in a tile and another in the next
+        // drew the tiles' edges on the walls. (The caller reads the hit's
+        // own normal: this depth is not `normal_at`'s.)
+        let at = scene_pixel(p);
+        if (at.x < 0.0) {
+            return out;
+        }
+        let px = vec2<i32>(at);
+        let d = textureLoad(scene_depth_tex, px, 0);
+        if (d <= 0.0) {
+            return out;
+        }
+        let ndc = (vec2<f32>(px) + vec2<f32>(0.5)) / params.scene.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        let shown = params.scene_world_from_clip * vec4<f32>(ndc, d, 1.0);
+        if (distance(shown.xyz / shown.w, p) > 0.05 + 0.01 * distance(p, params.camera.xyz)) {
+            return out;
+        }
+        out.light = textureLoad(scene_tex, px, 0).rgb;
+        out.seen = true;
+        return out;
+    }
+    let clip = params.clip_from_world * vec4<f32>(p, 1.0);
+    if (clip.w <= 0.0) {
+        return out;
+    }
+    let ndc = clip.xy / clip.w;
+    if (any(abs(ndc) >= vec2<f32>(1.0))) {
+        return out;
+    }
+    let px = vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy);
+    let d = textureLoad(depth_tex, px, 0);
+    // A blended receiver is absent from scene_tex. Its guide must never
+    // turn the colour behind it into a second bounce from its surface.
+    if (d <= 0.0 || d != textureLoad(scene_depth_tex, px, 0)) {
+        return out;
+    }
+    let there = unproject(px, d);
+    if (distance(there, p) > 0.05 + 0.01 * distance(p, params.camera.xyz)) {
+        return out;
+    }
+    let before = scene_pixel(p);
+    if (before.x < 0.0) {
+        return out;
+    }
+    let n = normal_at(px, d);
+    // Last frame showed `p` there only if its surface there was `p`, as its
+    // guide says (half resolution: the distance from last frame's eye and
+    // the normal, which faced that eye). A view that went through a thin
+    // wall saw its other side there, and its outer light lit the room for
+    // a second. (Looser than the photo's: the guide is of the 2×2's first
+    // pixel, a little off `p` on a face seen aslant.)
+    let q = min(vec2<i32>(before * params.grid.y), vec2<i32>(params.half.xy) - vec2<i32>(1));
+    let was = textureLoad(prev_guide, q, 0);
+    let expected = distance(p, params.prev_camera.xyz);
+    if (params.mode.w < 0.5 || was.z <= 0.0 || abs(was.z - expected) > 0.05 + 0.03 * expected
+        || dot(unpack_normal(was.xy), n) < 0.5) {
+        return out;
+    }
+    // The colour of the pixel the guide describes, not of `before`: on a
+    // leaf or a twig against the sky the two differ under a jittered
+    // projection, and `before` showed the sky behind (the clouds' light
+    // crawled over the leaves).
+    let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
+    out.light = textureLoad(scene_tex, shown_at, 0).rgb;
+    out.normal = select(n, -n, dot(n, dir) > 0.0);
+    out.seen = true;
+    return out;
+}
+
+// The guide's normal (rt_history.wgsl `pack_normal`).
+fn unpack_normal(e: vec2<f32>) -> vec3<f32> {
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
+        n = vec3<f32>((vec2<f32>(1.0) - abs(n.yx)) * s, n.z);
+    }
+    return normalize(n);
+}
+
+// A surface's light of last frame: rgb, the frames it averages (0 without
+// any) and the second moment of its luminance.
+struct Kept {
+    color: vec3<f32>,
+    count: f32,
+    moment: f32,
+    // the history came from the leaves around (`kept`'s last resort)
+    loose: bool,
+};
+
+// Whether last frame's half resolution pixel `q` held the surface `back`
+// describes, facing `n`: its guide in `g`.
+fn held(q: vec2<i32>, back: Back, n: vec3<f32>, g: ptr<function, vec4<f32>>) -> bool {
+    if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.half.xy))) {
+        return false;
+    }
+    let was = textureLoad(prev_guide, q, 0);
+    *g = was;
+    return was.z > 0.0 && abs(was.z - back.expected) < back.tolerance && dot(unpack_normal(was.xy), n) > 0.9;
+}
+
+// How much of its worth a surface's history keeps this frame, in
+// [`SPREAD_LEAST`, 1]. A face seen edge-on that turns to the eye (the eye
+// going round it, or a limb turning) spreads each pixel of its history over
+// several of this frame's, and that pixel's light with it: a few rays'
+// worth, drawn where the face grazed the view, as wide as the face turned.
+// Counted for all the frames it averaged, it stayed for as long: bands
+// along the turn across a sphere or a body's skin, and the skin beside an
+// arm darker than it is. The history counts for how much less of a pixel
+// the face filled last frame, squared, so that this frame's rays take over
+// as fast as it thins; a face that turns away or does not turn keeps all
+// of it. After a quarter turn round the neon room's ball in 30 frames
+// (`AURORA_DEMO_CAMERA=drift,956,1220,30,-30,660`) the ball was 4.2 / 255
+// from its settled image (rms of the luminance) and banded; 1.5 so, with no
+// band (2026-12-05). `n` is the face's normal, last frame's read from the
+// guide on a surface that moved on its own.
+const SPREAD_LEAST: f32 = 0.1;
+fn spread(world: vec3<f32>, n: vec3<f32>, back: Back) -> f32 {
+    var was_n = n;
+    if (back.moving) {
+        var g = vec4<f32>(0.0);
+        let q = vec2<i32>(round((back.at - vec2<f32>(0.5)) * params.grid.y));
+        if (back.at.x < 0.0 || !held(q, back, n, &g)) {
+            return 1.0;
+        }
+        was_n = unpack_normal(g.xy);
+    }
+    let now = max(dot(n, normalize(params.camera.xyz - world)), 0.0) + 1e-3;
+    let then = max(dot(was_n, normalize(params.prev_camera.xyz - world)), 0.0) + 1e-3;
+    let share = min(then / now, 1.0);
+    return max(share * share, SPREAD_LEAST);
+}
+
+// Last frame's light of the surface at `back`, facing `n`: the history
+// filtered between the four half resolution pixels around where the
+// surface was, those that held it. Beside an outline none may have, once
+// the view moves: the neighbours' of the same face serve then, where
+// starting again leaves one ray's noise.
+fn kept(back: Back, n: vec3<f32>) -> Kept {
+    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, false);
+    if (params.mode.w < 0.5 || back.at.x < 0.0) {
+        return k;
+    }
+    // a half resolution pixel is the first of its 2×2
+    let c = (back.at - vec2<f32>(0.5)) * params.grid.y;
+    let corner = vec2<i32>(floor(c));
+    let f = c - floor(c);
+    var weight = 0.0;
+    var g = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let w = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        if (w < 1e-3 || !held(corner + o, back, n, &g)) {
+            continue;
+        }
+        k.color += textureLoad(prev_fed, corner + o, 0).rgb * w;
+        k.count += textureLoad(prev_color, corner + o, 0).a * w;
+        k.moment += g.w * w;
+        weight += w;
+    }
+    if (weight < 1e-3) {
+        weight = 0.0;
+        let near = vec2<i32>(round(c));
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let q = near + vec2<i32>(x, y);
+                if (!held(q, back, n, &g)) {
+                    continue;
+                }
+                k.color += textureLoad(prev_fed, q, 0).rgb;
+                k.count += textureLoad(prev_color, q, 0).a;
+                k.moment += g.w;
+                weight += 1.0;
+            }
+        }
+    }
+    // None of the same face either: in foliage, where a jitter of the
+    // projection or a turn of the view puts each pixel on another leaf, the
+    // leaves around at about the same distance, whatever they face, for
+    // `LOOSE_FRAMES` at most. Starting again there left one ray's light on
+    // each, and the leaves sparkled.
+    var loose = false;
+    if (weight < 1e-3) {
+        weight = 0.0;
+        let near = vec2<i32>(round(c));
+        // a 3 x 3 first, then a 5 x 5 (a twig's tip, the sky all around it)
+        for (var reach = 1; reach <= 2 && weight < 0.5; reach++) {
+            for (var y = -reach; y <= reach; y++) {
+                for (var x = -reach; x <= reach; x++) {
+                    let q = near + vec2<i32>(x, y);
+                    if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.half.xy))) {
+                        continue;
+                    }
+                    let was = textureLoad(prev_guide, q, 0);
+                    if (was.z <= 0.0 || abs(was.z - back.expected) >= 2.0 * back.tolerance) {
+                        continue;
+                    }
+                    k.color += textureLoad(prev_fed, q, 0).rgb;
+                    k.count += textureLoad(prev_color, q, 0).a;
+                    k.moment += was.w;
+                    weight += 1.0;
+                }
+            }
+        }
+        loose = true;
+    }
+    if (weight > 0.0) {
+        k.color /= weight;
+        k.count /= weight;
+        k.moment /= weight;
+    }
+    if (loose) {
+        k.count = min(k.count, LOOSE_FRAMES);
+    }
+    k.loose = loose && weight > 0.0;
+    return k;
+}
+
+// The light of last frame's half resolution pixels around where the
+// surface at `back` was whose history averaged `FRESH_FRAMES` or more, any
+// face but the sky's, at about its distance (as `kept`'s leaves around: a
+// twig before a shadowed wall was held to the wall's light, and a lit face
+// a turn of the view uncovered behind a dark one to the dark one's), their
+// luminance's mean without the brightest, so
+// that one speck among them does not raise it; negative with fewer than
+// three of them. Fresh ones are left out: held to their own level, a
+// foliage that stays fresh would darken frame after frame. The 3 x 3 first,
+// then the 5 x 5: a twig or a leaf's edge against the sky has too few of its
+// own in the first, and went unclamped.
+fn around(back: Back) -> f32 {
+    let level = around_within(back, 1);
+    if (level >= 0.0) {
+        return level;
+    }
+    return around_within(back, 2);
+}
+
+fn around_within(back: Back, reach: i32) -> f32 {
+    if (params.mode.w < 0.5 || back.at.x < 0.0) {
+        return -1.0;
+    }
+    let near = vec2<i32>(round((back.at - vec2<f32>(0.5)) * params.grid.y));
+    var sum = 0.0;
+    var most = 0.0;
+    var seen = 0.0;
+    for (var y = -reach; y <= reach; y++) {
+        for (var x = -reach; x <= reach; x++) {
+            let q = near + vec2<i32>(x, y);
+            if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.half.xy))) {
+                continue;
+            }
+            let z = textureLoad(prev_guide, q, 0).z;
+            if (z <= 0.0 || abs(z - back.expected) >= 2.0 * back.tolerance
+                || textureLoad(prev_color, q, 0).a < FRESH_FRAMES) {
+                continue;
+            }
+            let l = luma(textureLoad(prev_fed, q, 0).rgb);
+            sum += l;
+            most = max(most, l);
+            seen += 1.0;
+        }
+    }
+    if (seen < 3.0) {
+        return -1.0;
+    }
+    return (sum - most) / (seen - 1.0);
+}
+
+// A pixel's pick (ReSTIR GI's reservoir): the hit kept, the light it
+// sends, its normal (facing where it was traced from), the weight the
+// light takes at the pixel (the paper's W) and the rays it stands for (M).
+struct Pick {
+    hit: vec3<f32>,
+    normal: vec3<f32>,
+    light: vec3<f32>,
+    weight: f32,
+    rays: f32,
+};
+
+fn no_pick() -> Pick {
+    return Pick(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0), 0.0, 0.0);
+}
+
+// A pick's rays (31 at most) and its normal (9 bits a side) as one whole
+// number, which a 32-bit float holds as it is. One bit over them is no part
+// of the pick: `missed`, whether the frame's ray met no face of the scene
+// (`ray_missed`).
+const TAIL_MISSED: u32 = 8388608u;
+fn pack_tail(rays: f32, n: vec3<f32>, missed: bool) -> f32 {
+    let e = clamp(pack_normal(n) * 0.5 + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    let q = vec2<u32>(e * 511.0 + vec2<f32>(0.5));
+    return f32(u32(clamp(rays, 0.0, 31.0)) + 32u * (q.x + 512u * q.y) + select(0u, TAIL_MISSED, missed));
+}
+
+fn unpack_pick(hit: vec4<f32>, light: vec4<f32>) -> Pick {
+    let bits = u32(hit.w);
+    let e = vec2<f32>(f32((bits >> 5u) & 511u), f32((bits >> 14u) & 511u)) / 511.0;
+    return Pick(hit.xyz, unpack_normal(e * 2.0 - vec2<f32>(1.0)), light.rgb, light.a, f32(bits & 31u));
+}
+
+// Whether the ray `gi_trace_pixel` traced this frame for the pixel whose
+// pick's hit is `hit` met no face of the scene within its reach: what
+// `sky_seen` asks of a ray of its own, which this one is (cosine-weighted
+// about the same normal, from the same place, as far, stopped by the same
+// faces). `gi_sky_pixel` reads it in the place of a ray.
+fn ray_missed(hit: vec4<f32>) -> bool {
+    return (u32(hit.w) & TAIL_MISSED) != 0u;
+}
+
+// What the light `light` from `hit` is worth to the surface at `seat`
+// facing `n` (ReSTIR's target): its luminance as the surface receives it,
+// over pi.
+fn worth(light: vec3<f32>, hit: vec3<f32>, seat: vec3<f32>, n: vec3<f32>) -> f32 {
+    return luma(light) * max(dot(n, normalize(hit - seat)), 0.0) / PI;
+}
+
+// Numbers in [0, 1) for pixel `p` on frame `frame`, apart from `random2`'s
+// of the ray and from one `stream` to the next.
+fn chance(p: vec2<u32>, frame: u32, stream: u32) -> vec2<f32> {
+    return random2(vec2<u32>(p.x, p.y + stream * 65536u), frame);
+}
+
+// Last frame's half resolution pixel that held the surface at `back`
+// facing `n`, the nearest of the four around where it was; negative
+// without one. A pick is one hit: it is taken whole, not filtered.
+fn held_at(back: Back, n: vec3<f32>) -> vec2<i32> {
+    var best = vec2<i32>(-1);
+    if (back.at.x < 0.0) {
+        return best;
+    }
+    let c = (back.at - vec2<f32>(0.5)) * params.grid.y;
+    let corner = vec2<i32>(floor(c));
+    let f = c - floor(c);
+    var most = 0.0;
+    var g = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let w = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        if (w > most && held(corner + o, back, n, &g)) {
+            most = w;
+            best = corner + o;
+        }
+    }
+    return best;
+}
+
+// The trace's pass: `gi_trace_pixel`, its reads of the probes counted for
+// `AURORA_RT_GI_DIAG=count` (gi.rs `PLAIN_HOOKS` count nothing,
+// shaders/gi_count.wgsl), whatever `return` it ends on.
+@compute @workgroup_size(8, 8)
+fn cs_gi(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
+    gi_count_start(0u, group);
+    gi_trace_pixel(id);
+    gi_count_flush();
+}
+
+struct GiSurface {
+    world: vec3<f32>,
+    depth: f32,
+    layer: vec3<f32>,
+};
+
+fn layer_offset(hp: vec2<i32>, dist: f32) -> vec3<f32> {
+    let ndc = (vec2<f32>(hp) + 0.5) / params.half.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    return normalize(from_eye_ndc(ndc, 0.5)) * dist;
+}
+
+// Where fur fades in front of another receiver, trace the two surfaces on
+// alternate, fixed grid points. Both keep their own depth-guided lighting.
+fn gi_surface(hp: vec2<i32>) -> GiSurface {
+    let pixel = hp * grid_step();
+    let depth = textureLoad(depth_tex, pixel, 0);
+    var world = params.camera.xyz;
+    if (depth > 0.0) { world = unproject(pixel, depth); }
+    if (params.lamps.w > 0.5 && ((hp.x + hp.y) & 1) == 1) {
+        let layer = textureLoad(sky_layer, hp, 0);
+        if (!direct_only_layer(layer.w) && layer.z > 0.0 && (depth <= 0.0 || layer.z < distance(world, params.camera.xyz))) {
+            return GiSurface(params.camera.xyz + layer_offset(hp, layer.z), depth, layer.xyz);
+        }
+    }
+    return GiSurface(world, depth, vec3<f32>(0.0));
+}
+
+fn gi_flat(s: GiSurface, pixel: vec2<i32>) -> vec3<f32> {
+    if (s.layer.z > 0.0) { return mesh_normal(s.layer.xy); }
+    return normal_at(pixel, s.depth);
+}
+
+fn gi_normal(s: GiSurface, pixel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
+    if (s.layer.z > 0.0) { return flat; }
+    return smooth_normal(pixel, flat);
+}
+
+fn gi_back(s: GiSurface, pixel: vec2<i32>, dist: f32) -> Back {
+    if (s.layer.z > 0.0) {
+        let expected = distance(s.world, params.prev_camera.xyz);
+        return Back(prev_pixel(s.world), expected, 0.02 + 0.03 * expected, false);
+    }
+    return back_of(pixel, s.world, dist);
+}
+
+fn gi_trace_pixel(id: vec3<u32>) {
+    let hp = vec2<i32>(id.xy);
+    if (any(hp >= vec2<i32>(params.half.xy))) {
+        return;
+    }
+    let frame = u32(params.mode.z);
+    // The same pixel of each 2×2 at every frame. Taking each in turn, a
+    // 2×2 across an edge was one face then the other: its history and what
+    // `cs_gi_filter` spread from it changed with the frame, and the edges
+    // glittered with the view still.
+    let pixel = hp * grid_step();
+    let surface = gi_surface(hp);
+    // reversed depth: 0 is the sky
+    if (surface.depth <= 0.0 && surface.layer.z <= 0.0) {
+        textureStore(out_hit, hp, vec4<f32>(0.0));
+        textureStore(out_pick, hp, vec4<f32>(0.0));
+        return;
+    }
+    let world = surface.world;
+    let flat = gi_flat(surface, pixel);
+    let n = gi_normal(surface, pixel, flat);
+    let dist = distance(world, params.camera.xyz);
+    let origin = ray_origin(world, flat, dist);
+    let posed = posed_traced();
+    gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
+    let posed_flags = select(0u, RAY_FLAG_FORCE_OPAQUE, diag() == DIAG_POSED_OPAQUE);
+    // with no history (a photo, a new size), more rays at once
+    let rays = select(1u, RESET_RAYS, params.mode.w < 0.5);
+    var pick = no_pick();
+    // (`ray_missed`: of the first ray, the only one of a frame with a history)
+    var missed = false;
+    // the worths weighed so far, each over how likely its hit was drawn
+    var sum = 0.0;
+    // The ray queries are declared out of the loop and initialised again at
+    // each ray. naga 30 gives a variable declared in a loop's body a store of
+    // its zero value at each turn, and a ray query's is an `OpConstantNull`
+    // of `OpTypeRayQueryKHR`, which SPIR-V forbids (an opaque type has no
+    // null): AMD's compiler (LLPC, an RX 9070 XT) crashed on it in
+    // vkCreateComputePipelines (#4596), and it is an assignment Metal's
+    // compiler refuses for a ray query. `rt_shaders_have_no_null_ray_query`
+    // and `no_ray_query_is_declared_in_a_loop` check every traced pass.
+    var rq: ray_query;
+    var rp: ray_query;
+    for (var ray = 0u; ray < rays; ray++) {
+        let dir = cosine_dir(n, random2(vec2<u32>(id.xy), frame * RESET_RAYS + ray));
+
+        var t = -1.0;
+        var record = 0u;
+        var primitive = 0u;
+        var bary = vec2<f32>(0.0);
+        rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
+        while (rayQueryProceed(&rq)) {
+            if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        let hs = rayQueryGetCommittedIntersection(&rq);
+        if (hs.kind != RAY_QUERY_INTERSECTION_NONE) {
+            t = hs.t;
+            let h = hit_of(false, hs.instance_custom_data, hs.geometry_index, hs.primitive_index);
+            record = h.record;
+            primitive = h.primitive;
+            bary = hs.barycentrics;
+        } else if (ray == 0u) {
+            // (the scene's faces alone: the avatars hide no sky, `sky_seen`)
+            missed = true;
+        }
+        if (posed) {
+            let reach = select(params.mode.x, t, t >= 0.0);
+            rayQueryInitialize(&rp, posed_tlas, RayDesc(posed_flags, SOLID, 0.0, reach, origin, dir));
+            while (rayQueryProceed(&rp)) {
+                if (stops(rayQueryGetCandidateIntersection(&rp), true, dir)) {
+                    rayQueryConfirmIntersection(&rp);
+                }
+            }
+            let hp2 = rayQueryGetCommittedIntersection(&rp);
+            if (hp2.kind != RAY_QUERY_INTERSECTION_NONE) {
+                t = hp2.t;
+                let h = hit_of(true, hp2.instance_custom_data, hp2.geometry_index, hp2.primitive_index);
+                record = h.record;
+                primitive = h.primitive;
+                bary = hp2.barycentrics;
+            }
+        }
+        // a miss brings nothing: it counts as a ray and is never the pick
+        if (t < 0.0) {
+            continue;
+        }
+        let hit = origin + dir * t;
+        var one = vec3<f32>(0.0);
+        var facing = vec3<f32>(0.0);
+        let before = seen_before(hit, dir);
+        if (before.seen && params.scene.w < 0.5) {
+            one = before.light;
+            facing = before.normal;
+        } else {
+            let s = surface_at(record, primitive, bary, dir);
+            if (before.seen) {
+                one = before.light;
+            } else {
+                // (the diagnosis with no shadow ray: no lamp's, and a reach
+                // of 0 for the sun's)
+                let shadows = diag() != DIAG_NO_HIT_SHADOWS;
+                let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
+                let reach = select(0.0, params.mode.x, shadows);
+                one = gi_hit_radiance(params.lit, s, hit, dir * t, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
+            }
+            facing = s.normal;
+        }
+        let light = capped(one);
+        // the ray was drawn with a density of its cosine over pi
+        let w = worth(light, hit, origin, n) * PI / max(dot(n, dir), 1e-4);
+        sum += w;
+        if (w > 0.0 && chance(id.xy, frame, 1u + ray).x * sum < w) {
+            pick.hit = hit;
+            pick.normal = facing;
+            pick.light = light;
+        }
+    }
+    pick.rays = f32(rays);
+
+    // last frame's pick at the same surface, as this pixel receives its hit
+    if (params.mode.w > 0.5) {
+        let back = gi_back(surface, pixel, dist);
+        let q = held_at(back, n);
+        var was: Pick;
+        if (q.x >= 0) {
+            was = unpack_pick(textureLoad(prev_hit, q, 0), textureLoad(prev_pick, q, 0));
+        }
+        // (a hit where the light changed kept the light it had: left)
+        if (q.x >= 0 && !light_changed(was.hit)) {
+            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);
+            was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
+            let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
+            sum += w;
+            pick.rays += was.rays;
+            if (w > 0.0 && chance(id.xy, frame, 20u).x * sum < w) {
+                pick.hit = was.hit;
+                pick.normal = was.normal;
+                pick.light = was.light;
+            }
+        }
+    }
+    let p = worth(pick.light, pick.hit, origin, n);
+    pick.weight = select(0.0, min(sum / (pick.rays * p), WEIGHT_MAX), p > 0.0);
+    textureStore(out_hit, hp, vec4<f32>(pick.hit, pack_tail(pick.rays, pick.normal, missed)));
+    textureStore(out_pick, hp, vec4<f32>(pick.light, pick.weight));
+}
+
+// What the weight of a hit at `hit` facing `hn` gains when it passes from
+// the pixel whose rays start at `a` on a surface facing `an`, which drew
+// it, to the one whose rays start at `b`, facing `bn`: the hit lights `b`
+// as it faces it and by how near it is, not as it lit `a` (the paper's
+// Jacobian, its eq. 11). Negative where it does not pass: behind one of
+// the two or past the rays' reach from it, edge-on, or a gain or a loss
+// past `JACOBIAN_MAX`. Both pixels are taken where their rays start
+// (rt_view.wgsl `ray_origin`), which is where a hit's direction was drawn
+// from: taken at the surface, the hits nearest a pixel weighed more than
+// they brought, and what stands beside a wall lit it too much.
+fn carried(hit: vec3<f32>, hn: vec3<f32>, a: vec3<f32>, an: vec3<f32>, b: vec3<f32>, bn: vec3<f32>) -> f32 {
+    let to_a = a - hit;
+    let to_b = b - hit;
+    let da = dot(to_a, to_a);
+    let db = dot(to_b, to_b);
+    let reach = params.mode.x * params.mode.x;
+    if (dot(an, to_a) >= 0.0 || dot(bn, to_b) >= 0.0 || da > reach || db > reach) {
+        return -1.0;
+    }
+    let facing_a = dot(hn, to_a) * inverseSqrt(max(da, 1e-8));
+    let facing_b = dot(hn, to_b) * inverseSqrt(max(db, 1e-8));
+    if (facing_a <= 1e-3 || facing_b <= 1e-3) {
+        return -1.0;
+    }
+    let gain = facing_b / facing_a * da / max(db, 1e-8);
+    if (gain > JACOBIAN_MAX || gain * JACOBIAN_MAX < 1.0) {
+        return -1.0;
+    }
+    return gain;
+}
+
+// Whether the pixel whose rays start at `origin`, `dist` from the eye, sees
+// `hit`: one shadow ray.
+fn sees(origin: vec3<f32>, dist: f32, hit: vec3<f32>) -> bool {
+    let to = hit - origin;
+    let far = length(to);
+    let reach = far - (0.02 + 0.004 * (dist + far));
+    return reach <= 0.0 || unblocked(origin, to / far, reach, posed_traced());
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
+    let hp = vec2<i32>(id.xy);
+    if (any(hp >= vec2<i32>(params.half.xy))) {
+        return;
+    }
+    let frame = u32(params.mode.z);
+    let pixel = hp * grid_step();
+    let surface = gi_surface(hp);
+    if (surface.depth <= 0.0 && surface.layer.z <= 0.0) {
+        textureStore(out_color, hp, vec4<f32>(0.0));
+        textureStore(out_guide, hp, vec4<f32>(0.0));
+        return;
+    }
+    let world = surface.world;
+    let flat = gi_flat(surface, pixel);
+    let n = gi_normal(surface, pixel, flat);
+    let dist = distance(world, params.camera.xyz);
+    let origin = ray_origin(world, flat, dist);
+
+    let own = unpack_pick(textureLoad(hit_tex, hp, 0), textureLoad(pick_tex, hp, 0));
+    var pick = own;
+    var sum = worth(own.light, own.hit, origin, n) * own.weight * own.rays;
+    // the neighbours taken: where their rays start, facing what, how far
+    // from the eye, the rays of their pick
+    // (0: not taken); and the one the pick came from, if not the pixel's own
+    var near_at: array<vec3<f32>, NEIGHBOURS>;
+    var near_n: array<vec3<f32>, NEIGHBOURS>;
+    var near_dist: array<f32, NEIGHBOURS>;
+    var near_rays: array<f32, NEIGHBOURS>;
+    var source = NEIGHBOURS;
+    // one in each ring of equal area about the pixel, the rings turned by
+    // the golden angle and all of them anew each frame
+    let u = chance(id.xy, frame, 21u);
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    let taken = min(u32(params.grid.z + 0.5), NEIGHBOURS);
+    for (var k = 0u; k < NEIGHBOURS; k++) {
+        near_rays[k] = 0.0;
+    }
+    for (var k = 0u; k < taken; k++) {
+        let radius = NEIGHBOUR_REACH * params.grid.y * sqrt((f32(k) + u.x) / f32(taken));
+        let angle = 2.0 * PI * (u.y + f32(k) * 0.61803399);
+        let q = hp + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
+        if (any(q < vec2<i32>(0)) || any(q > last) || all(q == hp)) {
+            continue;
+        }
+        let neighbor = gi_surface(q);
+        if (neighbor.depth <= 0.0 && neighbor.layer.z <= 0.0) {
+            continue;
+        }
+        // on this pixel's face: in its plane and facing as it does, where
+        // the two receive most of the same light
+        let at_q = neighbor.world;
+        if (abs(dot(flat, at_q - world)) > 0.01 + 0.01 * dist) {
+            continue;
+        }
+        let flat_q = gi_flat(neighbor, q * grid_step());
+        let n_q = gi_normal(neighbor, q * grid_step(), flat_q);
+        if (dot(n, n_q) < 0.9) {
+            continue;
+        }
+        let theirs = unpack_pick(textureLoad(hit_tex, q, 0), textureLoad(pick_tex, q, 0));
+        let dist_q = distance(at_q, params.camera.xyz);
+        let origin_q = ray_origin(at_q, flat_q, dist_q);
+        near_at[k] = origin_q;
+        near_n[k] = n_q;
+        near_dist[k] = dist_q;
+        near_rays[k] = theirs.rays;
+        if (theirs.weight <= 0.0) {
+            continue;
+        }
+        let gain = carried(theirs.hit, theirs.normal, origin_q, n_q, origin, n);
+        if (gain < 0.0) {
+            continue;
+        }
+        let w = worth(theirs.light, theirs.hit, origin, n) * theirs.weight * theirs.rays * gain;
+        sum += w;
+        if (w > 0.0 && chance(id.xy, frame, 22u + k).x * sum < w) {
+            pick.hit = theirs.hit;
+            pick.normal = theirs.normal;
+            pick.light = theirs.light;
+            source = k;
+        }
+    }
+    // The pixel's light this frame: its pick's, at the weight it took. A
+    // neighbour's hit that is behind something from here brings none (its
+    // share of the weights was for a light that does not arrive): left
+    // unchecked, the light went round the corners and under what stands
+    // on the ground.
+    let p = worth(pick.light, pick.hit, origin, n);
+    var sample = vec3<f32>(0.0);
+    if (p > 0.0 && sum > 0.0 && (source == NEIGHBOURS || sees(origin, dist, pick.hit))) {
+        // The rays the weights are shared between: those of the pixels
+        // that could have drawn this hit, the pixel's own and each
+        // neighbour that sees it (a shadow ray each; the one it came from
+        // drew it). Counting every neighbour, as the paper's cheaper form
+        // does, a pixel beside a wall or under an arm lost the light its
+        // neighbours could not see from where they are: a third of the
+        // indirect light over the demo's plaza, most of it on the avatars
+        // and in the corners.
+        //
+        // Each of them counts by how likely it was to draw the hit: its
+        // rays times how the hit stands before it (its own target; the
+        // hit's light is the same for all and goes out), in this pixel's
+        // measure (`carried`). That is the balance heuristic between the
+        // pixels (Bitterli et al. 2020, "Spatiotemporal reservoir
+        // resampling", section 4.4's weights). Shared by the rays alone, a
+        // hit that grazed a neighbour, drawn there once in many rays and
+        // heavy for it, came here at that weight where the surface is
+        // turned towards it: on a curved surface (an avatar, a pillar) a
+        // frame had hundreds of pixels lit many times their mean. Weighed
+        // so, a neighbour's hit lights this pixel no more than it lights
+        // the neighbour, by the rays of each.
+        let facing = max(dot(n, normalize(pick.hit - origin)), 0.0);
+        var among = own.rays * facing;
+        var drawn = facing;
+        for (var k = 0u; k < NEIGHBOURS; k++) {
+            if (near_rays[k] <= 0.0) {
+                continue;
+            }
+            let gain = carried(pick.hit, pick.normal, near_at[k], near_n[k], origin, n);
+            if (gain < 0.0) {
+                continue;
+            }
+            if (k != source && !sees(near_at[k], near_dist[k], pick.hit)) {
+                continue;
+            }
+            let there = max(dot(near_n[k], normalize(pick.hit - near_at[k])), 0.0) / gain;
+            among += near_rays[k] * there;
+            if (k == source) {
+                drawn = there;
+            }
+        }
+        let weight = min(sum * drawn / (among * p), WEIGHT_MAX);
+        sample = capped(pick.light * (facing / PI * weight));
+    }
+    let back = gi_back(surface, pixel, dist);
+    var past = kept(back, n);
+    past.count *= spread(world, n, back);
+    // A pixel with little or no history: its few rays, held to the light
+    // around it, so that one which met a bright face does not light the
+    // whole leaf for a frame. Dense foliage loses its history at every frame
+    // under a jittered projection (TAA, FSR, DLSS), each pixel on another
+    // leaf or the sky between them, and sparkled; a turn of the view did it
+    // everywhere. Not where the light changed: that light is new.
+    if ((past.count < FRESH_FRAMES || past.loose)
+        && params.mode.w > 0.5
+        && params.half.w >= FRESH_FRAMES
+        && !light_changed(world)) {
+        let level = around(back);
+        let l = luma(sample);
+        if (level >= 0.0 && l > level * FRESH_GAIN) {
+            sample *= level * FRESH_GAIN / l;
+        }
+    }
+    var moment = luma(sample) * luma(sample);
+
+    // last frame's at the same surface
+    var color = sample;
+    let rays = select(1.0, f32(RESET_RAYS), params.mode.w < 0.5);
+    var count = min(rays, params.half.w);
+    if (past.count > 0.0) {
+        // (a moving surface's few frames, never more than `half.w`: that is
+        // AURORA_RT_RAW's cap of one, rt_shadows.rs `history_cap`, and
+        // otherwise at least 32, above HISTORY_MOVING)
+        var most = min(select(params.half.w, HISTORY_MOVING, back.moving), params.half.w);
+        most = 1.0 / lamps_fresh(world, 1.0 / most);
+        if (light_changed(world)) {
+            most = min(most, params.changes.z);
+        }
+        count = min(past.count + 1.0, most);
+        color = mix(past.color, sample, 1.0 / count);
+        moment = mix(past.moment, moment, 1.0 / count);
+    }
+    let toss = vec3<f32>(chance(id.xy, u32(params.mode.z), 30u), chance(id.xy, u32(params.mode.z), 31u).x);
+    textureStore(out_color, hp, vec4<f32>(dithered(color, toss), count));
+    textureStore(out_guide, hp, vec4<f32>(pack_normal(n), dist, moment));
+}
+
+// How open the places the reflection passes are drawn from are (texel i
+// for `params.points[i]`), 1 where there is none: the passes see no screen
+// of their own, so their faces take the openness of the place they are
+// seen from (common.wgsl `reflection_open`). A probe's capture and the
+// mirror otherwise lit a closed room with the whole sky's ambient and
+// mirrored the outside on its shiny faces, which the view's shiny faces
+// reflect in turn.
+fn gi_points() {
+    for (var i = 0u; i < 2u; i++) {
+        var open = 1.0;
+        if (params.points[i].w > 0.0) {
+            open = gi_open_at(params.points[i].xyz);
+        }
+        textureStore(out_points, vec2<i32>(i32(i), 0), vec4<f32>(open, open, 0.0, 0.0));
+    }
+}
+
+// The light of the place the see-through rigged layers of the skeleton of
+// `slot` take (strands of hair, lashes, a gloss on the lips: common.wgsl
+// `read_fiber_place`), along the axis `a` (x, y, z, then their opposites),
+// in the rows under the layers' light (`sky_layer_store`), the slot's
+// column. Such layers overlap, and the screen's light describes one surface
+// a pixel: they took the whole sky's ambient and none of the bounced light,
+// and glowed in a dark room (#5729). The first row, written with the first
+// axis: the skeleton's palette entry in r (its low eleven bits) and g (the
+// others: a 16-bit float holds 2048 whole), and 1 in a, 0 for an empty
+// slot. The six after, one an axis: the light the faces around bounce onto
+// a face turned that way, at the Indirect light intensity, and in a the
+// share of the sky it sees. The six last: how open the place is that way
+// (`GiRead::open`, 1 where the volume does not cover it). The probes' own
+// answer, their visibility by rays: they stand a metre and a half apart, so
+// one place a skeleton is all they tell apart, and every strand takes the
+// same light. One axis a call: a pixel that read the six kept its whole
+// group waiting, 0.08 ms more a frame before a crowd of twenty.
+fn fiber_place(slot: u32, a: u32) {
+    let at = vec2<i32>(i32(slot), 2 * i32(params.half.y));
+    let place = params.fibers[slot];
+    if (place.w <= 0.0) {
+        if (a == 0u) {
+            textureStore(out_shading_sky, at, vec4<f32>(0.0));
+        }
+        return;
+    }
+    let axis = a % 3u;
+    let s = select(-1.0, 1.0, a < 3u);
+    let n = vec3<f32>(select(0.0, s, axis == 0u), select(0.0, s, axis == 1u), select(0.0, s, axis == 2u));
+    let r = gi_read(place.xyz, n, vec3<f32>(0.0), 0.0);
+    textureStore(out_shading_sky, at + vec2<i32>(0, 1 + i32(a)), vec4<f32>(gi_bounced(r) * params.half.z, gi_sky_share(r)));
+    textureStore(out_shading_sky, at + vec2<i32>(0, 7 + i32(a)), vec4<f32>(clamp(mix(1.0, r.open, r.weight), 0.0, 1.0), 0.0, 0.0, 1.0));
+    if (a == 0u) {
+        let base = u32(place.w) - 1u;
+        textureStore(out_shading_sky, at, vec4<f32>(f32(base & 2047u), f32(base >> 11u), 0.0, 1.0));
+    }
+}
+
+// The sky's pass: `gi_sky_pixel`, counted as `cs_gi`, and its tile's mark
+// (`sky_tiles`).
+@compute @workgroup_size(8, 8)
+fn cs_gi_sky(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    if (local == 0u) {
+        atomicStore(&sky_tile_marks, 0u);
+        atomicStore(&sky_group_own, 0u);
+        atomicStore(&sky_group_fresh, 0u);
+    }
+    workgroupBarrier();
+    gi_count_start(1u, group);
+    let start = gi_sky_start(id);
+    if (start.x != 0u) {
+        atomicAdd(&sky_group_own, 1u);
+    }
+    if (start.y != 0u) {
+        atomicAdd(&sky_group_fresh, 1u);
+    }
+    workgroupBarrier();
+    let counted = vec2<u32>(atomicLoad(&sky_group_own), atomicLoad(&sky_group_fresh));
+    atomicOr(&sky_tile_marks, gi_sky_pixel(id, counted));
+    gi_count_flush();
+    workgroupBarrier();
+    if (local == 0u) {
+        let marks = atomicLoad(&sky_tile_marks);
+        let pooled = shares_differ(marks & 15u) || shares_differ(marks >> 4u);
+        sky_tiles[group.x + group.y * ((u32(params.half.x) + 7u) / 8u)] = select(0u, 1u, pooled);
+    }
+}
+
+// The frames a pixel's share of the sky averages at least, whatever the
+// frame rate (the light's history is half a second of them, `params.half.w`):
+// the share changes with the faces around, not with the lights, and at a
+// ray a frame fewer leave their grain in the shadows.
+const SKY_FRAMES: f32 = 32.0;
+// The frames the reflection's share averages at least, however fast the
+// eye goes (`gi_sky_pixel`).
+const OPEN_FRAMES: f32 = 4.0;
+// How sure of its mean a share is to be, as a part of it, and the share
+// under which that part is of `SHARE_LEAST` (a thousandth of the sky's
+// ambient more or less shows nowhere): `share_lack`.
+const SHARE_SURE: f32 = 0.015;
+const SHARE_LEAST: f32 = 0.002;
+// `pack_sky`: what the share is multiplied by, to stay under the frames'
+// whole number.
+const SKY_PACK: f32 = 0.99;
+// (`DIAG_SKY_REFERENCE`; `pack_sky` holds the share to a 4000th beside it)
+const SKY_REFERENCE_RAYS: f32 = 2048.0;
+// GGX's alpha (the roughness squared, of a roughness of 0.3) of the face
+// `open_seen` spreads its rays as. The pass runs before the frame's faces
+// are drawn and knows no pixel's own roughness. The rays tell what stands
+// in a reflection's way, which the roughness changes little; a mirror's,
+// all one way, would draw what stands there in steps of the traced pixels.
+const OPEN_ALPHA: f32 = 0.09;
+
+// What the shares `m`, each the mean of `n` rays that passed or did not,
+// lack of rays to be sure of their means, from 0 (none) to 1 (as many
+// again, or more): rt_denoise.wgsl `cs_atrous_shares` pools the rays of
+// the surface around by as much, and has the same function (rt_shadows.rs
+// `the_shares_lack_the_same_rays_in_both_shaders`). A mean of `n` rays
+// deviates by the root of m (1 - m) / n: it is sure once that is under
+// `SHARE_SURE` of it. The share is taken as likely as its rays leave it
+// (Krichevsky and Trofimov's estimate): no ray of a few that passed is not
+// a share of nothing. A share that is no ray's mean (`n` 0) lacks none.
+fn share_lack(m: vec2<f32>, n: vec2<f32>) -> vec2<f32> {
+    let likely = (m * n + vec2<f32>(0.5)) / (n + vec2<f32>(1.0));
+    let allowed = SHARE_SURE * (likely + vec2<f32>(SHARE_LEAST));
+    let wanted = likely * (vec2<f32>(1.0) - likely) / (allowed * allowed);
+    return clamp(wanted / max(n, vec2<f32>(1e-3)) - vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(1.0)) * step(vec2<f32>(0.5), n);
+}
+
+// What a share, the mean of `rays` rays, says of its tile's (`cs_gi_sky`),
+// in four bits: 4, it is not nothing, and 1, it lacks rays as well
+// (`share_lack`); 8, it is not everything, and 2, it lacks rays as well.
+fn share_marks(share: f32, rays: f32, lack: f32) -> u32 {
+    if (rays < 0.5) {
+        return 0u;
+    }
+    var marks = 0u;
+    if (share > 0.5 * SHARE_LEAST) {
+        marks |= select(4u, 5u, lack > 0.0);
+    }
+    if (share < 1.0 - 0.5 * SHARE_LEAST) {
+        marks |= select(8u, 10u, lack > 0.0);
+    }
+    return marks;
+}
+
+// Whether a tile whose pixels' `share_marks` are `marks`, together, has
+// rays to pool: one of its shares lacks some, and they are not all nothing
+// or all everything. Those, pooled, are themselves again: a room no ray
+// leaves, open ground. A pixel the view just uncovered in a shadow, whose
+// single ray passed, is a share of everything among shares of nothing, and
+// the brightest dot there is: its tile is pooled.
+fn shares_differ(marks: u32) -> bool {
+    return ((marks & 1u) != 0u && (marks & 8u) != 0u) || ((marks & 2u) != 0u && (marks & 4u) != 0u);
+}
+
+// A share of the sky and the frames it averages in one number (the
+// history is one channel): the frames, whole, and the share in the rest.
+fn pack_sky(share: f32, count: f32) -> f32 {
+    return round(count) + clamp(share, 0.0, 1.0) * SKY_PACK;
+}
+
+// The share of `rays` cosine-weighted rays from `origin` about `n` that meet
+// no face of the scene within the rays' reach: what the pixel sees of the
+// sky. Any face stops a ray, from either side, as it stops the view's rays
+// (`gi_trace_pixel`); the avatars stop none, as they hide no probe.
+fn sky_seen(id: vec2<u32>, origin: vec3<f32>, n: vec3<f32>, rays: u32) -> f32 {
+    let frame = u32(params.mode.z);
+    var rq: ray_query;
+    var seen = 0.0;
+    for (var k = 0u; k < rays; k++) {
+        let dir = cosine_dir(n, chance(id, frame, 50u + k));
+        rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, params.mode.x, origin, dir));
+        while (rayQueryProceed(&rq)) {
+            if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE) {
+            seen += 1.0;
+        }
+    }
+    return seen / f32(rays);
+}
+
+// The share of `rays` rays from `origin` that no face of the scene stops:
+// what the reflection of the pixel, seen from `v`, sees of the place the
+// default reflection probe shows (common.wgsl `default_probe_outside`).
+// The rays go about `v` mirrored by `n`, spread as a face of `OPEN_ALPHA`
+// spreads the light (`ggx_facet`); one that would leave under the triangle
+// `flat` is folded back over it. Each goes to its nearest face: the terrain
+// stops none, the probe shows it from wherever the eye is. A face stops
+// less from half the rays' reach on and nothing at the reach, where it
+// would otherwise show at once as the view nears it. The avatars stop
+// none, as for `sky_seen`.
+fn open_seen(id: vec2<u32>, origin: vec3<f32>, v: vec3<f32>, n: vec3<f32>, flat: vec3<f32>, rays: u32) -> f32 {
+    let frame = u32(params.mode.z);
+    let reach = params.mode.x;
+    var rq: ray_query;
+    var seen = 0.0;
+    for (var k = 0u; k < rays; k++) {
+        var dir = reflect(-v, ggx_facet(n, v, OPEN_ALPHA, chance(id, frame, 80u + k)));
+        let under = dot(dir, flat);
+        if (under < 0.0) {
+            dir -= 2.0 * under * flat;
+        }
+        rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, reach, origin, dir));
+        while (rayQueryProceed(&rq)) {
+            if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        let hit = rayQueryGetCommittedIntersection(&rq);
+        if (hit.kind == RAY_QUERY_INTERSECTION_NONE) {
+            seen += 1.0;
+            continue;
+        }
+        let record = hit_of(false, hit.instance_custom_data, hit.geometry_index, hit.primitive_index).record;
+        if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) != 0u) {
+            seen += 1.0;
+        } else {
+            seen += smoothstep(0.5 * reach, reach, hit.t);
+        }
+    }
+    return seen / f32(rays);
+}
+
+// rt_view.wgsl `from_eye` at a place between the pixels: `p` in pixels, a
+// pixel's centre at its number.
+fn from_eye_at(p: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = (p + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let m = params.world_from_clip;
+    let eye = params.camera.xyz;
+    let place = (m[0].xyz - eye * m[0].w) * ndc.x + (m[1].xyz - eye * m[1].w) * ndc.y
+        + (m[2].xyz - eye * m[2].w) * depth + (m[3].xyz - eye * m[3].w);
+    return place / (m[0].w * ndc.x + m[1].w * ndc.y + m[2].w * depth + m[3].w);
+}
+
+// rt_history.wgsl `back_of` for the sky's share, whose history is the
+// longest and is read again each frame: a place a pixel off, the same way
+// each frame, carries the open floor's share into a shadow, in patches.
+// `prev_pixel` is that far off close to the eye, far from the region's
+// corner (`prev_clip_from_clip`), so the still place comes from the clip
+// positions; and the prepass's motion, coarse by as much there, only tells
+// a surface that moved from it by more than that. The place is the one the
+// view's move gives, without the jitter of either frame, as the prepass's
+// motion is: a still view's pixel was itself (`sky_kept`).
+fn sky_back(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32) -> Back {
+    let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let clip = params.prev_clip_from_clip * vec4<f32>(ndc, depth, 1.0);
+    var still = vec2<f32>(-1.0);
+    if (clip.w > 0.0) {
+        let was = clip.xy / clip.w;
+        if (all(abs(was) < vec2<f32>(1.0))) {
+            still = (was * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy;
+        }
+    }
+    let expected = distance(world, params.prev_camera.xyz);
+    var b = Back(still, expected, 0.02 + 0.03 * expected, false);
+    let m = textureLoad(motion_tex, pixel, 0).zw;
+    if (params.camera.w < 1.5 && any(m != vec2<f32>(0.0))) {
+        let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw - m;
+        let at = uv * params.screen.xy;
+        let eye = abs(params.camera.xyz);
+        // a float's step at the eye's place, in pixels at this distance
+        let coarse = 1.2e-7 * max(eye.x, max(eye.y, eye.z)) * params.screen.y / max(dist, 1e-3);
+        if (still.x < 0.0 || distance(at, still) > 1.5 + coarse) {
+            b.moving = true;
+            b.at = select(vec2<f32>(-1.0), at, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
+            b.expected = dist;
+            b.tolerance = 0.05 + 0.03 * dist + distance(params.camera.xyz, params.prev_camera.xyz);
+        }
+    }
+    return b;
+}
+
+// A surface's share of the sky last frame and the frames it averages (0
+// without any), and the same of its reflection's share of the place.
+struct SkyKept {
+    share: f32,
+    count: f32,
+    open: f32,
+    open_count: f32,
+};
+
+// Whether last frame's traced pixel `q` held the face at `pixel` (`back`, at
+// `dist` from the eye and `height` from it along the triangle's normal
+// `flat`, the shading's `n`), `exact` being where the face was among last
+// frame's traced pixels: its guide is at the distance the face's plane has
+// there and faces the same way. The plane's own slope is counted, to the
+// place between this frame's pixels that `q` showed: seen from near the
+// ground, a floor's distance changes by more than `held`'s tolerance within
+// one traced pixel, and a view that moved lost the history of the pixels
+// that fell between two of last frame's (grain, for as long as it moved).
+fn sky_held(q: vec2<i32>, exact: vec2<f32>, pixel: vec2<i32>, back: Back, dist: f32, height: f32, flat: vec3<f32>, n: vec3<f32>) -> bool {
+    // how far the plane is along the ray of the place as far from this
+    // pixel as `q` is from where the face was
+    let through = from_eye_at(vec2<f32>(pixel) + (vec2<f32>(q) - exact) * params.grid.x, 0.5);
+    let slant = dot(through, flat);
+    if (abs(slant) < 1e-6 * length(through)) {
+        return false;
+    }
+    let there = length(through) * height / slant;
+    let was = textureLoad(prev_guide, q, 0);
+    return there > 0.0 && was.z > 0.0 && abs(was.z - (back.expected + there - dist)) <= back.tolerance
+        && dot(unpack_normal(was.xy), n) >= 0.9;
+}
+
+// Last frame's shares of the face at `pixel` (`back`, `world` at `dist`
+// from the eye, the triangle's normal `flat`, the shading's `n`): those of
+// the four traced pixels the face was between, each as near as it is, of
+// those that held it (`sky_held`); with `nearest`, the nearest's alone (the
+// reference's rays are one pixel's). Each share counts by the rays it is
+// the mean of: beside a pixel of thirty frames, one the view just
+// uncovered, whose single ray passed, is not half of their mean.
+//
+// Where the face was is `back`'s place, which leaves the jitter aside: a
+// still view's pixel reads itself alone, and its history is the mean of
+// its own rays. Read where the jitter puts the face, between two pixels at
+// every frame, the history spreads further at each frame and a share's
+// edge with it: the floor beside a shadow lights the shadow's rim. Nothing
+// here smooths a ray a frame: the rays a pixel lacks are its surface's
+// around, pooled by what each pixel's say (rt_denoise.wgsl
+// `cs_atrous_shares`) and not by how near they are.
+fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec3<f32>, n: vec3<f32>, nearest: bool) -> SkyKept {
+    var k = SkyKept(0.0, 0.0, 0.0, 0.0);
+    if (params.mode.w < 0.5 || back.at.x < 0.0) {
+        return k;
+    }
+    // a traced pixel is the first of its block
+    let c = (back.at - vec2<f32>(0.5)) * params.grid.y;
+    // (where last frame's pixels showed the face: the jitter's move further)
+    let exact = c + params.jitter_back.xy * params.grid.y;
+    let corner = vec2<i32>(floor(c));
+    var f = c - floor(c);
+    if (nearest) {
+        f = step(vec2<f32>(0.5), f);
+    }
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    let height = dot(world - params.camera.xyz, flat);
+    var weight = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let q = corner + o;
+        let w = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        // (a still view's three other pixels weigh nothing, and are not read)
+        if (w < 0.01 || any(q < vec2<i32>(0)) || any(q > last) || !sky_held(q, exact, pixel, back, dist, height, flat, n)) {
+            continue;
+        }
+        let kept_there = textureLoad(prev_sky, q, 0).rg;
+        let rays_there = floor(kept_there) * w;
+        k.share += fract(kept_there.x) / SKY_PACK * rays_there.x;
+        k.count += rays_there.x;
+        k.open += fract(kept_there.y) / SKY_PACK * rays_there.y;
+        k.open_count += rays_there.y;
+        weight += w;
+    }
+    if (weight < 1e-3) {
+        return sky_kept_beside(pixel, back, c, exact, corner, f, dist, height, flat, n, nearest);
+    }
+    // (the shares over their rays, then the rays a pixel has of them)
+    k.share /= max(k.count, 1e-6);
+    k.open /= max(k.open_count, 1e-6);
+    k.count /= weight;
+    k.open_count /= weight;
+    return k;
+}
+
+// `sky_kept` where none of the pixels it read held the face: a strand of
+// lace, a vine or a leaf's edge, thinner than a traced pixel, which the
+// jittered pixel shows one frame and misses the next (what stands behind it
+// the other). Such a pixel had no history at any frame and traced
+// `RESET_RAYS` of each share at every one: in a skybox hung with lace, 37 ms
+// of the sky's pass (41 ms; 4 ms with one ray). The nearest of last frame's
+// traced pixels around the place (`c`, among last frame's pixels; `corner`
+// and `f` as `sky_kept` read them) that held the same face lends its
+// shares: the face's own, as `cs_atrous_shares` pools them, a pixel's alone
+// and not a blend that spreads at each frame. They count as no more rays than
+// a reset traces, so the pixel's own rays soon outweigh them where it keeps
+// its history after all. The reference keeps its own pixel's.
+fn sky_kept_beside(pixel: vec2<i32>, back: Back, c: vec2<f32>, exact: vec2<f32>, corner: vec2<i32>, f: vec2<f32>, dist: f32, height: f32, flat: vec3<f32>, n: vec3<f32>, nearest: bool) -> SkyKept {
+    var k = SkyKept(0.0, 0.0, 0.0, 0.0);
+    if (nearest) {
+        return k;
+    }
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    let mid = vec2<i32>(floor(c + vec2<f32>(0.5)));
+    var best = 1e9;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let q = mid + vec2<i32>(x, y);
+            let o = q - corner;
+            // (the four `sky_kept` read, and failed)
+            if (all(o >= vec2<i32>(0)) && all(o <= vec2<i32>(1))
+                && mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y)) >= 0.01) {
+                continue;
+            }
+            let d = distance(vec2<f32>(q), c);
+            if (d >= best || any(q < vec2<i32>(0)) || any(q > last) || !sky_held(q, exact, pixel, back, dist, height, flat, n)) {
+                continue;
+            }
+            let kept_there = textureLoad(prev_sky, q, 0).rg;
+            let rays_there = min(floor(kept_there), vec2<f32>(f32(RESET_RAYS)));
+            if (rays_there.x < 1.0) {
+                continue;
+            }
+            best = d;
+            k = SkyKept(fract(kept_there.x) / SKY_PACK, rays_there.x, fract(kept_there.y) / SKY_PACK, rays_there.y);
+        }
+    }
+    return k;
+}
+
+// What the shading reads of the translucent layer before the traced pixel
+// `hp` (common.wgsl `sky_at_layer`): its distance, what it sees of the sky
+// and what its reflection sees of the place, from the probes (`sky`, the
+// pixel's own, where the pixel traced the layer itself and `probes` says
+// the probes gave it: a pixel's own rays are a ray a frame, pooled only
+// after this pass); and, a second image's height down, the light bounced
+// onto it, from the traced pixels around that are as far. (g was how open
+// the opaque surface is, which the shading now reads at the screen's size,
+// `out_open`.)
+fn sky_layer_store(hp: vec2<i32>, guide: vec4<f32>, sky: vec2<f32>, probes: bool) {
+    var layer_distance = 0.0;
+    var visibility = vec2<f32>(1.0);
+    if (params.lamps.w > 0.5) {
+        let layer = textureLoad(sky_layer, hp, 0);
+        if (!direct_only_layer(layer.w) && layer.z > 0.0 && (guide.z <= 0.0 || layer.z <= guide.z + max(0.03, 0.01 * layer.z))) {
+            layer_distance = layer.z;
+            let n = mesh_normal(layer.xy);
+            if (probes && abs(guide.z - layer.z) <= max(0.01, 0.002 * layer.z) && dot(n, unpack_normal(guide.xy)) > 0.98) {
+                visibility = sky;
+            } else {
+                let offset = layer_offset(hp, layer.z);
+                visibility = gi_sky_view(params.camera.xyz + offset, n, -offset);
+            }
+        }
+    }
+    textureStore(out_shading_sky, hp, vec4<f32>(layer_distance, 1.0, visibility));
+    if (layer_distance > 0.0) {
+        var bounced = vec3<f32>(0.0);
+        var total = 0.0;
+        let reach = max(0.03, 0.01 * layer_distance);
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let q = clamp(hp + vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(params.half.xy) - 1);
+                let dist = textureLoad(gi_guide, q, 0).z;
+                let w = (1.0 - smoothstep(reach, 2.0 * reach, abs(layer_distance - dist))) / f32(1 + x*x + y*y);
+                if (dist > 0.0 && w > 0.0) {
+                    bounced += textureLoad(gi_color, q, 0).rgb * w;
+                    total += w;
+                }
+            }
+        }
+        textureStore(out_shading_sky, hp + vec2<i32>(0, i32(params.half.y)),
+            vec4<f32>(bounced * (params.half.z / max(total, 1e-5)), 1.0));
+    }
+}
+
+// What `gi_sky_start` found of an invocation's traced pixel, for
+// `gi_sky_pixel` once its group has counted the pixels without history.
+struct SkyStart {
+    // in the image
+    live: bool,
+    s: GiSurface,
+    guide: vec4<f32>,
+    // its shares are its own rays' (`gi_sky_pixel`), and what follows is set
+    own: bool,
+    flat: vec3<f32>,
+    back: Back,
+    // the reference's 2048 rays (`DIAG_SKY_REFERENCE`, `DIAG_SKY_SPLIT`)
+    truth: bool,
+    past: SkyKept,
+    // no history
+    fresh: bool,
+};
+var<private> sky_start: SkyStart;
+
+// A pixel without history traces `RESET_RAYS` where at least one pixel in
+// this many of its group's with their own rays has none either: what a view
+// uncovers comes in patches (the screen's edge, the side of a body), where
+// the pooling finds no rays around. Scattered pixels, a strand at a time,
+// stay under it.
+const SKY_ALONE_PART: u32 = 2u;
+
+// The first half of `gi_sky_pixel`: the traced pixel `id`'s surface and
+// last frame's shares of it (`sky_kept`), in `sky_start`. Returns
+// (whether the pixel has its own rays, whether it has no history), for its
+// group to count.
+fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
+    gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
+    if (all(id.xy == vec2<u32>(0u))) {
+        gi_points();
+    }
+    if (id.y < 6u && id.x < FIBER_SLOTS) {
+        fiber_place(id.x, id.y);
+    }
+    let hp = vec2<i32>(id.xy);
+    sky_start.live = all(hp < vec2<i32>(params.half.xy));
+    sky_start.own = false;
+    sky_start.fresh = false;
+    if (!sky_start.live) {
+        return vec2<u32>(0u);
+    }
+    let pixel = hp * grid_step();
+    let s = gi_surface(hp);
+    let guide = textureLoad(gi_guide, hp, 0);
+    sky_start.s = s;
+    sky_start.guide = guide;
+    if (guide.z <= 0.0) {
+        return vec2<u32>(0u);
+    }
+    let view = diag();
+    let pos = s.world;
+    let n = unpack_normal(guide.xy);
+    let dist = distance(pos, params.camera.xyz);
+    // (`gi_sky_pixel` says why a layer has its own rays where it lies on
+    // its surface)
+    var lies = s.layer.z <= 0.0;
+    if (!lies && s.depth > 0.0) {
+        let behind = distance(unproject(pixel, s.depth), params.camera.xyz);
+        // (rt_view.wgsl `LAYER_REACH`)
+        lies = abs(behind - s.layer.z) <= max(LAYER_REACH, 0.01 * s.layer.z);
+    }
+    sky_start.own = gi.frame.y != 0u && view != DIAG_SKY_PROBES && view != DIAG_VIEW_SHARES && lies;
+    if (!sky_start.own) {
+        return vec2<u32>(0u);
+    }
+    sky_start.flat = gi_flat(s, pixel);
+    sky_start.back = sky_back(pixel, s.depth, pos, dist);
+    sky_start.truth = view == DIAG_SKY_REFERENCE
+        || (view == DIAG_SKY_SPLIT && f32(pixel.x) >= params.screen.x * 0.5);
+    sky_start.past = sky_kept(pixel, sky_start.back, pos, dist, sky_start.flat, n, sky_start.truth);
+    sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
+    return vec2<u32>(1u, select(0u, 1u, sky_start.fresh));
+}
+
+// What a traced pixel sees of the sky and what its reflection sees of the
+// place (common.wgsl `screen_sky`, `screen_open`), at the place and with the
+// normal its guide holds: both whole where it holds no face, and the
+// probes' own (gi_sample.wgsl `gi_sky_view`) without their rays. The
+// probes stand metres apart: a pixel under a parked car read the light of
+// those beside the car, in patches of their size. Its own rays say it, a
+// ray a frame for each share, averaged with last frame's (`sky_kept`): the
+// sky's is the indirect light's ray of the frame, one of the same rays
+// (`ray_missed`), and the reflection's is traced here.
+//
+// A ray passes or does not. Under that car one in a hundred sees the sky,
+// and a pixel's mean of the frames it keeps is nothing or a bright dot, the
+// brighter the fewer its frames (a face the view just uncovered): no
+// history is long enough. Each share goes out with the rays it is the mean
+// of, for the pixels of its surface around to pool theirs with it
+// (rt_denoise.wgsl `cs_atrous_shares`) before `cs_gi_filter` brings it up.
+// Returns what its shares say of its tile's (`share_marks`, the sky's then
+// the reflection's four bits higher), for the tile's mark.
+//
+// `group` is how many of its group's pixels have their own rays and how
+// many of those have no history (`gi_sky_start`).
+fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
+    if (!sky_start.live) {
+        return 0u;
+    }
+    let hp = vec2<i32>(id.xy);
+    let pixel = hp * grid_step();
+    let s = sky_start.s;
+    let guide = sky_start.guide;
+    var sky = vec2<f32>(1.0);
+    var kept_now = vec2<f32>(pack_sky(1.0, 0.0));
+    // (`sky` is the probes' answer, or none)
+    var probes = true;
+    // The rays each share is the mean of. 0: it is no ray's mean (the
+    // probes' own, the reference's), and is left as it is.
+    var rays_of = vec2<f32>(0.0);
+    // (for `DIAG_VIEW_SKY_FRAMES`: the share of its whole history)
+    var frames = 0.0;
+    var moved = 0.0;
+    let view = diag();
+    if (guide.z > 0.0) {
+        let pos = s.world;
+        let n = unpack_normal(guide.xy);
+        let dist = distance(pos, params.camera.xyz);
+        // The pixel's own rays say both shares, with the probes
+        // (`gi.frame.y`; without them the whole sky's ambient reaches every
+        // place, as before them). The probes are read only where their own
+        // answer is shown: eight of them a cascade, and a ray to those
+        // whose distances do not settle whether they see the pixel.
+        // A pixel that traced the translucent layer before it
+        // (`gi_surface`) has its own rays too where the layer lies on the
+        // solid surface behind it (a shell of fur, a layer of clothing: as
+        // near as common.wgsl `layer_on_surface` asks), which sees the same
+        // sky: its ray is one of that surface's. A layer that stands off
+        // (a pane before a room) keeps the probes' answer, as the shading
+        // reads the layer's own from them (`sky_layer_store`).
+        let own = sky_start.own;
+        if (!own || view == DIAG_OPEN_PROBES) {
+            sky = gi_sky_view(pos, n, params.camera.xyz - pos);
+        }
+        if (view == DIAG_VIEW_SHARES) {
+            textureStore(out_sky, hp, vec4<f32>(gi_shares, 1.0));
+            sky_layer_store(hp, guide, sky, probes);
+            return 0u;
+        }
+        if (own) {
+            probes = view == DIAG_OPEN_PROBES;
+            let flat = sky_start.flat;
+            let back = sky_start.back;
+            let truth = sky_start.truth;
+            let past = sky_start.past;
+            let fresh = sky_start.fresh;
+            // With no history (a photo, a new size, and each pixel a moving
+            // view uncovers: what comes in at the screen's edge, what stood
+            // behind an avatar, the side of a body the view turns to), as
+            // many rays as the light's, the pass's own. One ray a frame
+            // left such a pixel black or white, and the pixels uncovered
+            // with it too: splotches over the skin of an avatar the view
+            // turns around, for the half second their history took.
+            //
+            // A pixel alone without one among pixels that kept theirs (a
+            // strand of lace or a leaf's edge that no pixel around held,
+            // `sky_kept_beside`) traces one ray: its share goes out as one
+            // ray's mean, and the pooling gives it those of its surface
+            // around (rt_denoise.wgsl `cs_atrous_shares`). Scattered over
+            // lace and ivy, such pixels had nearly every group of the pass
+            // wait on one pixel's `RESET_RAYS`.
+            let reset = truth || params.mode.w < 0.5 || (fresh && group.y * SKY_ALONE_PART >= group.x);
+            let origin = ray_origin(pos, flat, dist);
+            let rays = select(1u, RESET_RAYS, reset);
+            var seen = 0.0;
+            if (fresh) {
+                seen = sky_seen(id.xy, origin, n, rays);
+            } else if (ray_missed(textureLoad(hit_tex, hp, 0))) {
+                seen = 1.0;
+            }
+            // (as many frames on a surface that moved on its own: what it
+            // sees of the sky changes no faster for it, and the light's
+            // eight frames leave its grain for as long as it moves)
+            let most = select(max(params.half.w, SKY_FRAMES), SKY_REFERENCE_RAYS, truth);
+            let count = min(past.count + f32(rays), max(most, f32(rays)));
+            sky.x = mix(past.share, seen, f32(rays) / count);
+            kept_now = vec2<f32>(pack_sky(sky.x, count), pack_sky(1.0, 0.0));
+            rays_of.x = select(count, 0.0, truth);
+            // The reflection's rays go where the eye's direction sends
+            // them. Its history holds the frames in which the eye went, as
+            // the face sees it, by no more than the rays are spread: more
+            // would show what stood in the reflection's way from where the
+            // eye was.
+            if (view != DIAG_OPEN_PROBES) {
+                let open = open_seen(id.xy, origin, (params.camera.xyz - pos) / max(dist, 1e-4), n, flat, rays);
+                let went = distance(params.camera.xyz, params.prev_camera.xyz) / max(dist, 1e-4);
+                let open_most = clamp(2.0 * OPEN_ALPHA / max(went, 1e-9), OPEN_FRAMES, most);
+                let open_count = min(past.open_count + f32(rays), max(open_most, f32(rays)));
+                sky.y = mix(past.open, open, f32(rays) / open_count);
+                kept_now.y = pack_sky(sky.y, open_count);
+                rays_of.y = select(open_count, 0.0, truth);
+            }
+            frames = min(count / max(params.half.w, SKY_FRAMES), 1.0);
+            moved = select(0.0, 1.0, back.moving);
+        }
+    }
+    textureStore(out_sky_kept, hp, vec4<f32>(kept_now, 0.0, 0.0));
+    if (view == DIAG_VIEW_SKY_FRAMES) {
+        // (its view reads the frames in the rays' place: nothing is pooled)
+        textureStore(out_sky, hp, vec4<f32>(sky, 0.0, 0.5 * frames + moved));
+        sky_layer_store(hp, guide, sky, probes);
+        return 0u;
+    }
+    textureStore(out_sky, hp, vec4<f32>(sky, rays_of));
+    sky_layer_store(hp, guide, sky, probes);
+    if (view == DIAG_SKY_ALONE) {
+        return 0u;
+    }
+    let lack = share_lack(sky, rays_of);
+    return share_marks(sky.x, rays_of.x, lack.x) | (share_marks(sky.y, rays_of.y, lack.y) << 4u);
+}
+
+// `cs_gi_filter`'s traced pixels, read once by its workgroup: the 8 x 8
+// screen pixels of a workgroup take their 4 x 4 taps among 7 x 7 traced
+// pixels at most (5 x 5 at a step of 4), each read here by one invocation
+// in the place of up to sixteen. Each holds what the traced pixel at
+// `GiTile`'s place, clamped to the image, gives: the guide's distance, the
+// light, the sky's share and the reflection's. The same values in the same
+// order: the image is the same as with each tap read on its own.
+const GI_TILE: u32 = 8u;
+var<workgroup> gi_tile_dist: array<f32, 64>;
+var<workgroup> gi_tile_light: array<vec3<f32>, 64>;
+var<workgroup> gi_tile_sky: array<vec2<f32>, 64>;
+
+@compute @workgroup_size(8, 8)
+fn cs_gi_filter(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    // The tile's first traced pixel: the one before the first the
+    // workgroup's first pixel takes (its taps go from -1 to 2).
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    let first = vec2<i32>(floor(vec2<f32>(group.xy * GI_TILE) * params.grid.y)) - vec2<i32>(1);
+    {
+        let q = clamp(first + vec2<i32>(i32(local % GI_TILE), i32(local / GI_TILE)), vec2<i32>(0), last);
+        gi_tile_dist[local] = textureLoad(gi_guide, q, 0).z;
+        gi_tile_light[local] = textureLoad(gi_color, q, 0).rgb;
+        gi_tile_sky[local] = textureLoad(sky_tex, q, 0).rg;
+    }
+    workgroupBarrier();
+    let pixel = vec2<i32>(id.xy);
+    if (any(pixel >= vec2<i32>(params.screen.xy))) {
+        return;
+    }
+    let depth = textureLoad(depth_tex, pixel, 0);
+    if (depth <= 0.0) {
+        // (a: the whole sky, so that a face's edge sampled towards the sky
+        // keeps its ambient)
+        textureStore(out_gi, pixel, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        textureStore(out_open, pixel, vec4<f32>(1.0));
+        return;
+    }
+    let dist = distance(unproject(pixel, depth), params.camera.xyz);
+    // a half resolution pixel is the first of its 2×2
+    let centre = vec2<f32>(pixel) * params.grid.y;
+    let base = vec2<i32>(floor(centre));
+    var sum = vec3<f32>(0.0);
+    var sky_sum = vec2<f32>(0.0);
+    var weight = 0.0;
+    for (var y = -1; y <= 2; y++) {
+        for (var x = -1; x <= 2; x++) {
+            let at = base + vec2<i32>(x, y);
+            let q = clamp(at, vec2<i32>(0), last);
+            let k = u32(at.x - first.x) + GI_TILE * u32(at.y - first.y);
+            let qd = gi_tile_dist[k];
+            if (qd <= 0.0) {
+                continue;
+            }
+            let off = vec2<f32>(q) - centre;
+            // nearer and of the same depth weigh more
+            let w_space = exp(-dot(off, off));
+            let w_depth = exp(-abs(qd - dist) / (0.01 + 0.02 * dist));
+            let w = w_space * w_depth;
+            sum += gi_tile_light[k] * w;
+            sky_sum += gi_tile_sky[k] * w;
+            weight += w;
+        }
+    }
+    let gi = select(vec3<f32>(0.0), sum / max(weight, 1e-6), weight > 1e-4);
+    // a: the share of the sky's ambient the traced probes let through
+    // (`cs_gi_sky`, upsampled as the light; common.wgsl `screen_sky`), the
+    // whole sky where no half resolution pixel holds the face
+    let shares = select(vec2<f32>(1.0), sky_sum / max(weight, 1e-6), weight > 1e-4);
+    let sky = shares.x;
+    let view = diag();
+    // (`DIAG_VIEW_SHARES` keeps something else in the traced pixels)
+    textureStore(out_open, pixel, vec4<f32>(select(shares.y, 1.0, view == DIAG_VIEW_SHARES)));
+    if (view == DIAG_VIEW_SHARES) {
+        // (the traced pixel of this one's block, unfiltered: a share has
+        // hard edges, which are what is looked for)
+        let s = textureLoad(sky_tex, clamp(base, vec2<i32>(0), last), 0);
+        let nothing = max(1.0 - s.x - s.y - s.z, 0.0);
+        textureStore(out_gi, pixel, vec4<f32>(vec3<f32>(nothing, s.y, s.z) * s.a * 2.0, 0.0));
+        return;
+    }
+    if (view == DIAG_VIEW_SKY_FRAMES) {
+        // (`gi_sky_pixel`: half the frames' share, and 1 more when moving)
+        let f = textureLoad(sky_tex, clamp(base, vec2<i32>(0), last), 0).a;
+        let moving = select(0.0, 1.0, f > 0.75);
+        let frames = (f - moving) * 2.0;
+        textureStore(out_gi, pixel, vec4<f32>(vec3<f32>(1.0 - frames, frames, moving * 2.0) * 0.5, 0.0));
+        return;
+    }
+    if (view == DIAG_VIEW_SKY) {
+        textureStore(out_gi, pixel, vec4<f32>(0.0, 0.0, 0.0, sky));
+        return;
+    }
+    if (view == DIAG_VIEW_LIGHT) {
+        textureStore(out_gi, pixel, vec4<f32>(gi * params.half.z, 0.0));
+        return;
+    }
+    textureStore(out_gi, pixel, vec4<f32>(gi * params.half.z, sky));
+}

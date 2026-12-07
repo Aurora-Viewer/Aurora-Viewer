@@ -33,10 +33,12 @@ fn spans(text: &str, links: &[NameLink]) -> Vec<(Range<usize>, NameTarget)> {
     candidates
 }
 
-pub(crate) fn open(ctx: &egui::Context, target: NameTarget) {
+/// A name clicked in a notice shown in `scope` (`Kind::names`: the kinds that
+/// name their resident open it whoever is around).
+pub(crate) fn open(ctx: &egui::Context, scope: crate::world::names::NameScope, target: NameTarget) {
     use crate::ui::context::{CtxAction, request};
     match target {
-        NameTarget::Avatar(id) => crate::ui::profile::request_open(ctx, id),
+        NameTarget::Avatar(id) => crate::ui::profile::request_open_in(ctx, scope, id),
         NameTarget::Group(id) => request(ctx, CtxAction::AppLink(crate::slapp::AppLink::Group(id))),
         NameTarget::Experience(id) => request(ctx, CtxAction::AppLink(crate::slapp::AppLink::Experience(id))),
         NameTarget::Object(id) => request(ctx, CtxAction::Inspect(id)),
@@ -49,17 +51,51 @@ pub(super) fn person_body(
     emoji: &mut crate::ui::emoji::Emoji,
     text: &str,
     links: &[NameLink],
+    scope: crate::world::names::NameScope,
+) -> Option<NameTarget> {
+    emoji_body(ui, p, emoji, text, links, 12.0, p.muted, false, scope)
+}
+
+/// Script messages use the same name targets and activation as plain notices.
+pub(crate) fn show_emoji(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
+    text: &str,
+    links: &[NameLink],
+    size: f32,
+    color: Color32,
+    scope: crate::world::names::NameScope,
+) {
+    if text.chars().any(|c| emoji.has(c)) {
+        emoji_body(ui, p, emoji, text, links, size, color, true, scope);
+    } else {
+        show(ui, p, text, links, size, color, false, true, scope);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emoji_body(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
+    text: &str,
+    links: &[NameLink],
+    size: f32,
+    color: Color32,
+    activate: bool,
+    scope: crate::world::names::NameScope,
 ) -> Option<NameTarget> {
     let spans = spans(text, links);
     if spans.is_empty() {
-        emoji.rich_text(ui, text, 12.0, p.muted, false);
+        emoji.rich_text(ui, text, size, color, false);
         return None;
     }
     let mut hovered = None;
-    crate::ui::emoji::text_rows(ui, 12.0, |ui| {
+    crate::ui::emoji::text_rows(ui, size, |ui| {
         let mut at = 0;
         for (range, target) in spans {
-            emoji.inline(ui, &text[at..range.start], 12.0, p.muted, false);
+            emoji.inline(ui, &text[at..range.start], size, color, false);
             let name = &text[range.clone()];
             hovered = hovered.or(show(
                 ui,
@@ -69,14 +105,15 @@ pub(super) fn person_body(
                     name: name.to_owned(),
                     target,
                 }],
-                12.0,
-                p.muted,
+                size,
+                color,
                 false,
-                false,
+                activate,
+                scope,
             ));
             at = range.end;
         }
-        emoji.inline(ui, &text[at..], 12.0, p.muted, false);
+        emoji.inline(ui, &text[at..], size, color, false);
     });
     hovered
 }
@@ -93,6 +130,7 @@ pub(crate) fn show(
     color: Color32,
     truncate: bool,
     activate: bool,
+    scope: crate::world::names::NameScope,
 ) -> Option<NameTarget> {
     let spans = spans(text, links);
     if spans.is_empty() {
@@ -100,7 +138,7 @@ pub(crate) fn show(
         if truncate {
             ui.add(egui::Label::new(rich.strong()).truncate()).on_hover_text(text);
         } else {
-            ui.add(egui::Label::new(rich).wrap().selectable(true));
+            super::super::chat::select::label(ui, rich);
         }
         return None;
     }
@@ -130,11 +168,19 @@ pub(crate) fn show(
         job.wrap = egui::text::TextWrapping::truncate_at_width(job.wrap.max_width);
     }
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let response = ui.add(
-        egui::Label::new(galley.clone())
-            .selectable(activate && !truncate)
-            .sense(if activate { egui::Sense::click() } else { egui::Sense::hover() }),
-    );
+    let response = if !truncate && super::super::chat::select::current_seq().is_some() {
+        super::super::chat::select::label_with_sense(
+            ui,
+            galley.clone().into(),
+            if activate { egui::Sense::click() } else { egui::Sense::hover() },
+        )
+    } else {
+        ui.add(
+            egui::Label::new(galley.clone())
+                .selectable(activate && !truncate)
+                .sense(if activate { egui::Sense::click() } else { egui::Sense::hover() }),
+        )
+    };
     let hovered = ui
         .input(|i| i.pointer.hover_pos())
         .filter(|pos| response.rect.intersect(ui.clip_rect()).contains(*pos))
@@ -152,7 +198,7 @@ pub(crate) fn show(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(aurora_i18n::tr!("common-view-profile"));
         if activate && response.clicked() {
-            open(ui.ctx(), target);
+            open(ui.ctx(), scope, target);
         }
     }
     hovered
@@ -161,7 +207,21 @@ pub(crate) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::names::NameScope;
     use uuid::Uuid;
+
+    /// A name clicked in a notice opens in the scope of its kind: the kinds
+    /// that name their resident (an IM, an offer of friendship) open it
+    /// whoever is around, under RLVa's `@shownames` too (issue #3547).
+    #[test]
+    fn a_name_clicked_in_a_notice_opens_in_the_scope_of_its_kind() {
+        let ctx = egui::Context::default();
+        let id = Uuid::from_u128(0x35476);
+        for scope in [NameScope::Roster, NameScope::World] {
+            open(&ctx, scope, NameTarget::Avatar(id));
+            assert_eq!(crate::ui::profile::take_open_request_in(&ctx), Some((scope, id)));
+        }
+    }
 
     #[test]
     fn names_match_whole_unicode_names_and_prefer_the_longest_identity() {
@@ -215,7 +275,17 @@ mod tests {
                         },
                         |ui| {
                             ui.set_width(190.0);
-                            show(ui, &p, value, &links, 12.0, p.ink, truncate, true);
+                            show(
+                                ui,
+                                &p,
+                                value,
+                                &links,
+                                12.0,
+                                p.ink,
+                                truncate,
+                                true,
+                                crate::world::names::NameScope::Roster,
+                            );
                         },
                     );
                     out.textures_delta.clear();

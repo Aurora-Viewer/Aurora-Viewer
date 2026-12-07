@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llinventorybridge.cpp,
+//   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Per-inventory-item windows, following LLFloaterReg::showInstance in
 //! LLTextureBridgeAction::doIt and LLMaterialBridgeAction::doIt (Legacy Viewer,
 //! indra/newview/llinventorybridge.cpp). The library and inventory share them.
@@ -363,9 +378,9 @@ impl LibraryUi {
         let Some(item) = catalogue::resource(&world.inventory, window.id).cloned() else {
             return false;
         };
-        if !world.inventory.can_preview(item.asset_type) {
-            return true;
-        }
+        // (`open_preview` refuses @viewtexture; a preview already open stays
+        // open, as RlvUIEnabler::filterFloaterViewXXX in rlvui.cpp validates
+        // the opening of LLPreviewTexture alone)
         let material = item.asset_type == 57;
         let asset = catalogue::asset(&item);
         let path = super::super::inventory::inventory_path(&world.inventory, item.parent);
@@ -566,7 +581,7 @@ impl LibraryUi {
             self.wanted_images.extend(editor.show_picker(ctx, p, world, images));
             if editor.confirm_close {
                 widgets::Modal::new(egui::Id::unique(("material_close", item.id))).show(ctx, |ui| {
-                    ui.label(aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));
+                    crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));
                     ui.horizontal(|ui| {
                         if widgets::default_button(ui.add_enabled(
                             material_editor::can_edit(world, &item) && editor.dirty() && editor.saving.is_none(),

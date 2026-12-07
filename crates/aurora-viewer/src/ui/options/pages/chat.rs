@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llchathistory.cpp, newview/llchathistory.h, llui/llconsole.cpp,
+//   llui/llconsole.h, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_preferences_general.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Chat: nearby chat and conversations, the notifications
 //! of messages (Legacy Viewer: Chat › Notifications, Notifications), the
 //! keyword alerts (panel_preferences_chat.xml, "ChatKeywordAlerts"), the
@@ -37,6 +59,19 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // FSShowTimestampsNearbyChat (on): the lines and the cards
                 // over the world
                 cx.toggle(tr!("ui-options-show-time"), "", &field!(chat_timestamps_nearby));
+                // the username beside the display name on the message lines
+                // of the nearby chat and every conversation (off, the
+                // human's decision). An Aurora option: Firestorm's chat header
+                // follows the name tags' NameTagShowUsernames alone, so it
+                // shows them (FSChatHistoryHeader). Greyed
+                // while Avatars › Names shows no username anywhere.
+                cx.greyed(!cx.s.use_display_names || !cx.s.show_usernames);
+                cx.toggle(
+                    tr!("ui-options-chat-usernames"),
+                    tr!("ui-options-chat-usernames-hint"),
+                    &field!(chat_show_usernames),
+                );
+                cx.greyed(false);
                 // FSShowChatChannel: the "/0" chip of the field (off, as in
                 // the Legacy Viewer)
                 cx.toggle(
@@ -44,9 +79,9 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-show-chat-channel-hint"),
                     &field!(show_chat_channel),
                 );
-                // the row of FSFloaterNearbyChat's recent emojis, a switch
-                // in place of its arrow: on, off with the Legacy chat style
-                // (its own switch, the one of the style in use shown)
+                // the row of FSFloaterNearbyChat's recent emojis, the switch
+                // its arrow turns (`emoji::recent`), off; the Legacy chat
+                // style has its own, the one of the style in use shown
                 let legacy = cx.s.chat_style == crate::settings::ChatStyle::Legacy;
                 cx.conditional(!legacy, |cx| {
                     cx.toggle(
@@ -58,16 +93,34 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 cx.conditional(legacy, |cx| {
                     cx.toggle(
                         tr!("ui-options-show-recent-emojis-legacy"),
-                        tr!("ui-options-show-recent-emojis-legacy-hint"),
+                        tr!("ui-options-show-recent-emojis-legacy-places-hint"),
                         &field!(show_recent_emojis_legacy),
                     );
                 });
-                // an Aurora addition: favourites first in that row and a
-                // star tab in the picker, off
-                cx.toggle(
-                    tr!("ui-options-favorite-emojis"),
-                    tr!("ui-options-favorite-emojis-hint"),
-                    &field!(favorite_emojis),
+                // what turns the switch above from the fields: a right click
+                // on the emoji button (the default, the human's choice of
+                // 2026-12-03), the arrow before it (as the Legacy Viewer
+                // always draws it), or neither; both chat styles
+                use crate::settings::RecentEmojisToggle;
+                cx.combo(
+                    tr!("ui-options-recent-emojis-toggle"),
+                    tr!("ui-options-recent-emojis-toggle-hint"),
+                    &field!(recent_emojis_toggle),
+                    &[
+                        (RecentEmojisToggle::RightClick, tr!("ui-options-recent-emojis-toggle-right-click")),
+                        (RecentEmojisToggle::Arrow, tr!("ui-options-recent-emojis-toggle-arrow")),
+                        (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
+                    ],
+                );
+                // #4942: the people's messages follow the Conversations
+                // style (Preferences › Aurora › Windows, Compact for one row
+                // per message), which the two compact rows below leave alone:
+                // the row that sets it, reached from here
+                cx.link_setting(
+                    tr!("ui-options-chat-people-look"),
+                    tr!("ui-options-chat-people-look-hint"),
+                    super::super::Page::Aurora.name(),
+                    "chat_style",
                 );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
@@ -105,6 +158,18 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-mark-unnamed-objects-hint"),
                     &field!(mark_unnamed_objects),
                 );
+                // emotes in their sender's group in the Aurora style, off.
+                // The Legacy Viewer groups them: a line from the same sender
+                // within 60 s shares the header, emotes included
+                // (LLChatHistory::appendMessage, FSChatHistory::appendMessage);
+                // the Classic layout here groups them too, within 5 minutes.
+                cx.conditional(cx.s.chat_style == crate::settings::ChatStyle::Aurora, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-group-emotes"),
+                        tr!("ui-options-group-emotes-hint"),
+                        &field!(group_emotes),
+                    );
+                });
                 cx.toggle(
                     tr!("ui-options-chat-keep-focus"),
                     tr!("ui-options-chat-keep-focus-hint"),
@@ -180,6 +245,20 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     0..=50,
                     "",
                 );
+                // the lines follow the chat bar wherever the interface's
+                // edit mode put it (Aurora's own: the Legacy Viewer's
+                // console and chat bar stay at the bottom left)
+                use crate::settings::ChatLinesDirection;
+                cx.combo(
+                    tr!("ui-options-chat-lines-direction"),
+                    tr!("ui-options-chat-lines-direction-hint"),
+                    &field!(chat_lines_direction),
+                    &[
+                        (ChatLinesDirection::Auto, tr!("ui-options-chat-lines-direction-auto")),
+                        (ChatLinesDirection::Up, tr!("ui-options-chat-lines-direction-up")),
+                        (ChatLinesDirection::Down, tr!("ui-options-chat-lines-direction-down")),
+                    ],
+                );
                 // the Legacy Viewer's Chat › Visuals (UseChatBubbles and what
                 // depends on it; ChatBubbleOpacity is in Appearance › Skin,
                 // as it is in its Colors), #673
@@ -206,11 +285,15 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("ui-options-conversations"), |cx| {
                 // FSShowTimestampsIM (on): private and group conversations
                 cx.toggle(tr!("ui-options-show-time"), "", &field!(chat_timestamps_im));
-                cx.toggle(
+                if cx.toggle(
                     tr!("ui-options-show-contacts-tab"),
                     tr!("ui-options-show-contacts-tab-hint"),
                     &field!(show_contacts_tab),
-                );
+                ) && cx.s.show_contacts_tab
+                {
+                    // a torn-off Contacts goes back into Conversations
+                    cx.r.show_contacts_tab_on = true;
+                }
                 // FSChatWindow: separate IM windows (0) or the tabbed one (1,
                 // the default)
                 cx.toggle(
@@ -253,6 +336,23 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-flash-unread-hint"),
                     &field!(flash_unread_conversations),
                 );
+                // how the workspace's list of conversations (Aurora and
+                // Compact styles) marks an unread one, wide or narrowed to
+                // its rail; Firestorm's tabs keep their flash colour, the
+                // other styles' too
+                cx.conditional(cx.s.chat_style.workspace(), |cx| {
+                    use crate::settings::UnreadMark;
+                    cx.combo(
+                        tr!("ui-options-unread-mark"),
+                        tr!("ui-options-unread-mark-hint"),
+                        &field!(conversation_unread_mark),
+                        &[
+                            (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
+                        ],
+                    );
+                });
                 // Aurora's button back to the latest messages (#558); the
                 // Legacy Viewer has none
                 cx.toggle(
@@ -309,6 +409,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-chat-thumbnails-flash"),
                         tr!("ui-options-chat-thumbnails-flash-hint"),
                         &field!(chat_thumbnails_flash),
+                    );
+                });
+                // #3552, off by default: arrows scroll the thumbnails that
+                // do not fit and a screen-centred dock stays put; off, a
+                // "+N" slot lists them and the strip moves the dock
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-chat-thumbnails-scroll"),
+                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        &field!(chat_thumbnails_scroll),
                     );
                 });
                 conversation_rows(cx);
@@ -1147,6 +1257,13 @@ fn history(cx: &mut Cx) {
             tr!("ui-options-chat-logs-show-help"),
             &field!(log_show_history),
         );
+        // ChatServiceEnabled (LL viewer 26.5), beside the transcripts it
+        // completes; read at login
+        cx.toggle(
+            tr!("ui-options-chat-service-history"),
+            tr!("ui-options-chat-service-history-help"),
+            &field!(chat_service_history),
+        );
         // FSIMChatHistoryFade, adapted (`conversation_options::faded`)
         cx.slider(
             tr!("ui-options-history-fade"),
@@ -1163,11 +1280,21 @@ fn history(cx: &mut Cx) {
             tr!("ui-options-open-on-offline-help"),
             &field!(conversation_options.open_on_offline),
         );
+        // in a shared folder the Legacy Viewer's files decide, dated or not
+        // (`names::shared_file_path`): greyed there, its value kept for
+        // Aurora's own folder
+        let shared = cx.st.chat_log_shared;
+        cx.greyed(shared);
         cx.toggle(
             tr!("ui-options-chat-logs-dated"),
-            tr!("ui-options-chat-logs-dated-help"),
+            if shared {
+                tr!("ui-options-chat-logs-dated-shared")
+            } else {
+                tr!("ui-options-chat-logs-dated-help")
+            },
             &field!(log_dated_names),
         );
+        cx.greyed(false);
         cx.toggle(
             tr!("ui-options-chat-logs-import-login"),
             tr!("ui-options-chat-logs-import-login-help"),
@@ -1240,7 +1367,8 @@ fn history(cx: &mut Cx) {
                             st.confirm_erase_logs = true;
                         }
                         // Clear log… (Pref.ClearLog), enabled while the log
-                        // has entries
+                        // has entries and not sharing the Legacy Viewer's
+                        // folder: its conversation log is the Legacy Viewer's
                         if action_button_if(
                             ui,
                             &p,
@@ -1248,7 +1376,7 @@ fn history(cx: &mut Cx) {
                             tr!("ui-options-chat-logs-clear"),
                             ActionKind::FlatDanger,
                             size,
-                            st.conversation_log_entries > 0,
+                            st.conversation_log_entries > 0 && !st.chat_log_shared,
                         )
                         .clicked()
                         {
@@ -1280,21 +1408,98 @@ fn history(cx: &mut Cx) {
                             None,
                         );
                     }
-                    if !st.chat_log_status.is_empty() {
-                        ui.label(RichText::new(&st.chat_log_status).size(11.5).color(p.muted));
-                    }
+                    chat_log_notices(ui, &p, st, r);
                 });
                 false
             },
         );
-        // an Aurora addition: the folder of the Legacy Viewer's own layout,
-        // shared with it (`world::chat_log`, `shared`)
-        cx.toggle(
-            tr!("ui-options-chat-logs-legacy-layout"),
-            tr!("ui-options-chat-logs-legacy-layout-help"),
-            &field!(log_legacy_layout),
-        );
+        // An Aurora addition: when a Legacy Viewer account folder is shared,
+        // display the active folder and append-only rule below the row.
+        if cx.st.chat_log_shared
+            && let Some(folder) = cx
+                .st
+                .chat_log_dir
+                .as_deref()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+        {
+            let line1 = tr!("ui-options-chat-logs-legacy-sharing", folder = folder);
+            cx.status(&line1, tr!("ui-options-chat-logs-legacy-append-only"));
+            // why Dated files is greyed above
+            cx.note(tr!("ui-options-chat-logs-dated-shared"));
+        }
     });
+}
+
+/// The notices under the folder row (shared notices of `ui/widgets.rs`):
+/// whether to share a Legacy Viewer's folder just picked (Share or
+/// Cancel; an Aurora addition), a refusal or an error (with the account's
+/// own folder beside a refused one to switch to), or the line of a folder
+/// action that went through.
+fn chat_log_notices(ui: &mut egui::Ui, p: &crate::theme::Palette, st: &mut super::super::OptionsUi, r: &mut super::super::OptionsResult) {
+    use crate::ui::widgets::{ActionKind, NoticeKind, action_button, action_button_if, glyph, notice};
+    use aurora_i18n::tr;
+
+    let size = Vec2::new(0.0, 24.0);
+    let idle = st.chat_log_importing.is_none();
+    if let Some(offer) = st.chat_log_share_offer.clone() {
+        let question = if offer.count > 0 {
+            tr!(
+                "ui-options-chat-logs-legacy-found",
+                folder = offer.folder.as_str(),
+                count = offer.count
+            )
+        } else {
+            tr!("ui-options-chat-logs-legacy-folder-found", folder = offer.folder.as_str())
+        };
+        ui.add_space(4.0);
+        notice(ui, p, NoticeKind::Question, |ui| {
+            ui.add(egui::Label::new(RichText::new(question).size(12.0).strong().color(p.ink)).wrap());
+            ui.horizontal(|ui| {
+                if action_button_if(ui, p, "link-filled", tr!("common-share"), ActionKind::Primary, size, idle).clicked() {
+                    st.chat_log_share_offer = None;
+                    r.share_chat_log = Some(offer.clone());
+                }
+                if action_button(ui, p, "x", tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                    // nothing changes: the folder and sharing stay as they were
+                    st.chat_log_share_offer = None;
+                }
+            });
+        });
+    }
+
+    let offer = st.chat_log_switch_offer.as_ref().map(|(_, f)| f.clone());
+    if st.chat_log_status.is_empty() && offer.is_none() {
+        return;
+    }
+    ui.add_space(4.0);
+    if st.chat_log_status_warn || offer.is_some() {
+        notice(ui, p, NoticeKind::Warning, |ui| {
+            if !st.chat_log_status.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&st.chat_log_status).size(12.0).strong().color(p.ink)).wrap());
+            }
+            if let Some(folder) = offer
+                && action_button_if(
+                    ui,
+                    p,
+                    "folder-filled",
+                    &tr!("ui-options-chat-logs-switch-to", folder = folder),
+                    ActionKind::Primary,
+                    size,
+                    idle,
+                )
+                .clicked()
+            {
+                r.accept_chat_log_offer = true;
+            }
+        });
+    } else {
+        ui.horizontal_top(|ui| {
+            glyph(ui, "circle-check-filled", p.success, 14.0);
+            ui.add(egui::Label::new(RichText::new(&st.chat_log_status).size(11.5).color(p.ink)).wrap());
+        });
+    }
 }
 
 /// Away (Legacy Viewer › General: AvatarSitOnAway, QuitAfterSecondsOfAFK)
@@ -1352,8 +1557,7 @@ fn away_and_replies(cx: &mut Cx) {
     fn text(cx: &mut Cx, label: &str, f: &super::super::cx::F<String>) {
         let get = f.get_mut;
         cx.below().row(label, "", f, |ui, s| {
-            ui.add(egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY))
-                .changed()
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY)).changed()
         });
     }
     cx.group(tr!("ui-options-auto-replies"), |cx| {

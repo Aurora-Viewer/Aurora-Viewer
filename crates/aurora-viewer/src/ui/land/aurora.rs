@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterland.cpp, newview/llfloaterland.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's About Land (the default; Preferences › Aurora gives Firestorm's
 //! nine tabs back, `Settings::classic_about_land`): the parcel at a glance
 //! in a header shared by three pages, "Overview" for everyone
@@ -159,14 +170,16 @@ fn picture(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel: &Pa
             icon_at(ui, "mountain-filled", rect.center(), 48.0, p.muted_dim);
         }
     }
-    s.texture.drop_target_slot(ui, rect, false, overview::can_change_picture(v), 1);
+    s.texture
+        .drop_target_slot_copy_transfer(ui, rect, overview::can_change_picture(v), 1);
     if overview::can_change_picture(v) {
         let slot = Rect::from_min_size(rect.right_bottom() - Vec2::splat(8.0 + 28.0), Vec2::splat(28.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot));
         let r = widgets::action_button(&mut child, p, "camera-filled", "", widgets::ActionKind::Flat, Vec2::splat(28.0));
         if r.on_hover_text(aurora_i18n::tr!("ui-land-overview-change-picture")).clicked() {
             s.texture_snapshot = true;
-            s.texture.open(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
+            s.texture
+                .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
         }
     }
 }
@@ -193,7 +206,10 @@ fn owner(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parc
             (world.land.group_name(&group, &groups).unwrap_or_else(|| "…".to_owned()), None)
         } else {
             world.social.want_name(parcel.owner_id);
-            (world.social.name_of(&parcel.owner_id), Some(parcel.owner_id))
+            (
+                world.social.name_in(crate::world::names::NameScope::Roster, &parcel.owner_id),
+                Some(parcel.owner_id),
+            )
         };
         match person {
             Some(id) => {
@@ -223,7 +239,7 @@ fn owner(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parc
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.clicked() {
                 if let Some(id) = person {
-                    crate::ui::profile::request_open(ui.ctx(), id);
+                    crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, id);
                 } else if parcel.is_group_owned {
                     let group = if parcel.group_id.is_nil() {
                         parcel.owner_id
@@ -288,7 +304,13 @@ fn main_column(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
             let pending = s.name.after(&r);
             s.apply_name(world, pending);
         } else {
-            ui.add(egui::Label::new(semibold(ui, &parcel.name, 19.0, p.ink)).truncate());
+            // selectable and copyable, as Firestorm's read-only name field
+            // (LLLineEditor::setReadOnly) and the Legacy layout's (#5416)
+            ui.add(
+                egui::Label::new(semibold(ui, &parcel.name, 19.0, p.ink))
+                    .truncate()
+                    .selectable(true),
+            );
         }
         if let Some(r) = v.region.as_ref() {
             widgets::maturity_badge_of(ui, p, r.sim_access, 15.0);
@@ -318,7 +340,7 @@ fn main_column(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
         if r.clicked() && !region.is_empty() {
             ui.ctx().copy_text(crate::slurl::make(region, point));
         }
-        ui.label(RichText::new(format!("· {rest}")).size(12.0).color(p.muted));
+        ui.add(egui::Label::new(RichText::new(format!("· {rest}")).size(12.0).color(p.muted)).selectable(true));
     });
     owner(ui, p, s, world, parcel, pics);
     // objects, access, arrival
@@ -330,8 +352,8 @@ fn main_column(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
                 let (main, rest) = overview::objects_fact(usage.used, usage.max);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(semibold(ui, &main, 14.0, p.ink));
-                    ui.label(RichText::new(format!(" · {rest}")).size(12.0).color(p.muted));
+                    ui.add(egui::Label::new(semibold(ui, &main, 14.0, p.ink)).selectable(true));
+                    ui.add(egui::Label::new(RichText::new(format!(" · {rest}")).size(12.0).color(p.muted)).selectable(true));
                 });
                 let tint = match usage.room() {
                     PrimRoom::Plenty => None,
@@ -346,7 +368,7 @@ fn main_column(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
             pill(ui, p, tone, "door-enter", label);
         });
         fact(ui, p, aurora_i18n::tr!("ui-land-overview-arrival"), |ui| {
-            ui.label(semibold(ui, &overview::arrival(parcel), 12.5, p.ink));
+            ui.add(egui::Label::new(semibold(ui, &overview::arrival(parcel), 12.5, p.ink)).selectable(true));
         });
     });
     // what visitors may do

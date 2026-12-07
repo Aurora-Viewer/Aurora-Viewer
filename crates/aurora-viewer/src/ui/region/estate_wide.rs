@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llestateinfomodel.cpp, newview/llestateinfomodel.h,
+//   newview/llfloaterregioninfo.cpp, newview/llpanelenvironment.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Manage › Environment", "Experiences" and "Covenant" of the Region /
 //! Estate window: what holds for the whole region or estate, as the Legacy
 //! Viewer's Environment, Experiences and Covenant tabs change it
@@ -733,9 +745,13 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                     answer = Some(false);
                 }
                 let loading = crate::world::env_select::scan_step(&mut world.inventory) > 0;
-                let order = crate::ui::inventory::view::picker_order(ui.ctx(), &world.inventory);
-                let catalog = SettingsCatalog::build(&world.inventory, |id| order.rank(id));
-                ui.horizontal(|ui| widgets::clearable_search_box(ui, p, filter, aurora_i18n::tr!("common-search"), ui.available_width()));
+                let ranks = crate::ui::environment::list_ranks(ui.ctx(), &world.inventory);
+                let catalog = SettingsCatalog::build(&world.inventory, |id| ranks.rank(id));
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 20.0 - ui.spacing().item_spacing.x;
+                    widgets::clearable_search_box(ui, p, filter, aurora_i18n::tr!("common-search"), width);
+                    crate::ui::environment::order_toggle(ui, p);
+                });
                 ui.add_space(4.0);
                 let needle = filter.trim().to_lowercase();
                 let mut double = false;
@@ -746,7 +762,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let mut any = false;
-                        for (kind, c) in catalog.choices(settings_kinds(*track), |id| order.rank(id)) {
+                        for (kind, c) in catalog.choices(settings_kinds(*track), |id| ranks.rank(id)) {
                             let icon = match kind {
                                 SettingsKind::Day => "sunrise-filled",
                                 SettingsKind::Sky => "sun-filled",
@@ -771,7 +787,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                             } else {
                                 aurora_i18n::tr!("ui-land-picker-environment-none")
                             };
-                            ui.label(RichText::new(text).size(12.0).color(p.muted));
+                            crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.0).color(p.muted));
                         }
                     });
                 let ok = selected.is_some();

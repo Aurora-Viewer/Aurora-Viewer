@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorypanel.cpp, newview/llinventorypanel.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory picture tooltips: LLInventoryPanel::handleToolTip,
 //! LLViewerInventoryItem::getThumbnailUUID and LLInspectTextureUtil::createInventoryToolTip
 //! (indra/newview, originally LGPL 2.1). Object pictures are metadata;
@@ -99,34 +110,16 @@ impl State {
     }
 }
 
-fn asset(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+/// The picture a row's tooltip shows, the preview pane's too.
+pub(super) fn asset(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     if !inv.can_preview(0) {
         return None;
     }
-    let thumbnail = thumbnail::image(inv, id);
-    if !thumbnail.is_nil() {
-        return Some(thumbnail);
-    }
-    let original = rules::original(inv, id)?;
-    let thumbnail = thumbnail::image(inv, original);
-    if !thumbnail.is_nil() {
-        return Some(thumbnail);
-    }
-    if let Some(item) = inv.items.get(&original) {
-        return (item.asset_type == 0 && !item.asset_id.is_nil()).then_some(item.asset_id);
-    }
-    let folder = inv.folders.get(&original)?;
-    if folder.info.type_default != 47 || folder.state != FetchState::Fetched {
-        return None;
-    }
-    // Legacy outfit pictures: exactly one direct texture, including links.
-    // Never walk or fetch a folder tree just because its row is hovered.
-    let mut textures = folder.items.iter().filter_map(|id| {
-        let item = inv.items.get(&rules::original(inv, *id)?)?;
-        (item.asset_type == 0).then_some(item.asset_id)
-    });
-    let texture = textures.next()?;
-    (!texture.is_nil() && textures.next().is_none()).then_some(texture)
+    // the entry's picture, else a texture shows itself
+    thumbnail::shown(inv, id).or_else(|| {
+        let item = inv.items.get(&rules::original(inv, id)?)?;
+        (item.asset_type == 0 && !item.asset_id.is_nil()).then_some(item.asset_id)
+    })
 }
 
 fn mode() -> Option<&'static str> {
