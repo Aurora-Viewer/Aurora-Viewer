@@ -287,6 +287,7 @@ render-types-animesh = Animesh
 render-types-trees = Trees
 render-types-grass = Grass
 render-types-particles = Particles
+render-types-load-objects = Load objects
 render-types-show-all = Show all
 keybinds-render-trees = Rendering type: Trees
 keybinds-render-avatars = Rendering type: Avatars
@@ -1032,6 +1033,8 @@ login-accounts-title = Choose your account
 login-accounts-first-title = Add your first account
 login-accounts-last-place = Last visited place
 login-accounts-place-after-visit = Available after your first visit
+login-news-all = All news
+login-news-read = Read the article
 login-accounts-count = { $count ->
     [0] No saved accounts
     [one] { $count } saved account
@@ -1340,6 +1343,13 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L${ $cost }
 import-quick-free-full-size = Upload free images at 2048 × 2048 without asking
 import-quick-free-full-size-help = "Import textures" and "Import materials" then ask 1024 or 2048 only when the upload costs L$.
+import-quick-preview = Show an image preview before "Import textures" uploads
+import-quick-preview-help = Each pick opens its pictures, names, descriptions and upload size, then Upload or Cancel, even when the upload is free. Off: free images go up at once and paid ones ask only their price.
+import-quick-preview-position = Image { $index } of { $count }
+import-quick-preview-upload = { $count ->
+    [one] Upload (L${ $cost })
+   *[other] Upload { $count } images (L${ $cost })
+}
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = This region does not provide the required upload service.
 import-rejected = The server refused the import. Your draft is preserved.
@@ -2483,6 +2493,10 @@ ui-options-dlss-fallback = DLSS cannot start, so FSR draws instead: { $why }
 ui-options-dlss-no-device = The DLSS files are installed, but this graphics card or its driver did not open DLSS. The log says why.
 ui-options-dlss-failed = NVIDIA's library refused DLSS on this graphics card while the viewer was running. The log says why.
 ui-options-dlss-off = DLSS is off for this run (AURORA_DLSS=0).
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-fallback = MetalFX cannot draw, so FSR draws instead: { $why }
+ui-options-metalfx-no-device = This Mac's graphics or its version of macOS has no MetalFX upscaler.
+ui-options-metalfx-failed = MetalFX could not upscale at this window size or quality mode. The log says why.
 ui-options-dlss-model = DLSS model
 ui-options-dlss-model-help = The neural network DLSS draws with. Automatic lets NVIDIA pick the one for each mode, and a driver update may change it. K is the lightest. L and M give a sharper, steadier image at a higher cost, best on RTX 40 cards and later.
 ui-options-dlss-model-auto = Automatic (NVIDIA's choice)
@@ -2572,6 +2586,9 @@ dlss-update-later = Later
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronization, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
 ui-options-fsr-fg-needs = FSR Frame Generation needs TAA or FSR 3.1 in Anti-aliasing.
+ui-options-metalfx-reactive = MetalFX reactive mask
+ui-options-metalfx-reactive-help = MetalFX takes the glass, particles and water of each frame as they are drawn, so that they leave no trail behind them. Experimental and off by default: it costs a few percent of the frame, and no visible gain has been shown yet.
+ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 or later.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calms the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free
 ui-options-transparency = Transparency
@@ -2594,6 +2611,29 @@ ui-options-planet-curvature = Planet curvature
 ui-options-planet-curvature-help = Draws the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimeters; it shows on the far sea. Differs from the Legacy Viewer
 ui-options-planet-radius = Planet radius
 ui-options-planet-radius-help = The radius of the planet drawn, in kilometers. The Earth's is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer
+ui-options-far-terrain = Far terrain
+ui-options-far-terrain-help = Shows distant land past the draw distance: coastlines, hills and mountains in place of the fog. At first it is all flat: a region takes its real shape once you have visited it with this option on, and this PC keeps it for next time. Regions you have not visited stay flat land drawn from the world map. Avatars are not shown that far, objects only with Objects on the far terrain, and nothing there can be clicked. Differs from Firestorm
+ui-options-far-terrain-distance = Far terrain distance
+ui-options-far-terrain-distance-help = How far the distant land goes, in kilometers. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
+ui-options-far-objects = Objects on the far terrain
+ui-options-far-objects-help = Shows simple copies of the buildings and other large objects of the regions you have visited, up to about 2.5 km away, and no farther than the far terrain distance. They are saved on this PC while you are there, so they can be out of date. They cannot be clicked. Differs from Firestorm
+ui-options-far-regions = Saved regions
+ui-options-far-regions-help = The regions whose land and objects this PC keeps for the far terrain, on the grid you are on: when each was seen and how much room it takes. Forget one to delete it; it is saved again at your next visit
+ui-options-far-regions-open = Show
+far-regions-title = Saved regions
+far-regions-help = The regions this PC keeps for the far terrain on this grid, the latest seen first. Forget deletes what is kept of a region, for example one saved while it was still loading; it is saved again when you next visit it.
+far-regions-offline = Log in to see the regions saved for that grid.
+far-regions-reading = Reading the saved regions…
+far-regions-none = Nothing is saved for { $grid } yet. Regions are saved as you visit them with the far terrain on.
+far-regions-summary = { $count ->
+    [one] 1 region, { $size }
+   *[other] { $count } regions, { $size }
+    }
+far-regions-search = Search by region name
+far-regions-land = Land
+far-regions-land-objects = Land and objects
+far-regions-forget = Forget
+far-regions-forget-sure = Delete?
 ui-profile-preview-with-links = Preview with links
 build-land-flatten = Flatten
 common-appearance = Appearance
@@ -2861,6 +2901,35 @@ app-gpu-stall =
     • at the next start, choose the safe graphics that Aurora will offer.
 
     Keep waiting? Yes keeps waiting; No closes Aurora (you are logged out properly).
+app-gpu-stall-software-title = Aurora Viewer is drawing very slowly
+app-gpu-stall-software =
+    No new image for { $seconds } seconds. No graphics card is drawing the viewer, so the processor (CPU) is doing it instead, and a busy scene can take this long. Aurora is still running: the world, sound and chat carry on.
+
+    What you can do:
+    • Wait a little: the image will come back, slowly.
+    • Next time you start Aurora, choose the safe graphics it offers.
+    • To use your graphics card again, find out why it isn't being used: the login screen and Preferences › Graphics › Graphics card explain.
+
+    Keep waiting? Yes keeps waiting; No closes Aurora and logs you out properly.
+app-gpu-stall-software-chosen =
+    No new image for { $seconds } seconds. You've chosen a software renderer, so the processor (CPU) is drawing the viewer, and a busy scene can take this long. Aurora is still running: the world, sound and chat carry on.
+
+    What you can do:
+    • Wait a little: the image will come back, slowly.
+    • To use your graphics card from the next start, choose Automatic in Preferences › Graphics › Graphics card, and remove AURORA_GPU if it is set.
+
+    Keep waiting? Yes keeps waiting; No closes Aurora and logs you out properly.
+app-gpu-software-title = The processor is drawing the viewer instead of a graphics card
+app-gpu-software-failed = Aurora couldn't open { $gpu }, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. The reason is below. A newer graphics driver may help, unless the card is incompatible with Aurora.
+app-gpu-software-cannot-present = { $gpu } can't draw to the viewer's window, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. Plug your monitor into the graphics card rather than the motherboard.
+app-gpu-software-no-gpu = Vulkan can't find a graphics card, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. The graphics driver may be missing or not loaded: reinstall it, then restart your computer.
+app-gpu-software-asked-gone = { $gpu }, the card chosen in Preferences or with AURORA_GPU, can't be found, and Vulkan sees no other graphics card, so the processor (CPU) is drawing every image instead. The viewer will be very slow and may stop responding. Its driver may be missing or not loaded: reinstall it, then restart your computer.
+app-gpu-software-chosen = You've chosen a software renderer (here or with AURORA_GPU), so the processor (CPU) draws every image and the viewer is very slow. To use the graphics card from the next start, choose Automatic here and remove AURORA_GPU if it is set.
+app-gpu-software-reason = Reason: { $why }
+app-gpu-software-lacks-descriptor-indexing = its graphics driver lacks descriptor indexing (texture binding arrays), which Aurora needs.
+app-gpu-software-lacks-first-instance = its graphics driver can't start an indirect draw at a chosen instance (indirect first instance), which Aurora needs.
+app-gpu-software-lacks-storage-buffers = its graphics driver allows { $found } storage buffers per shader stage; Aurora needs { $needed }.
+app-gpu-software-dismiss = Got it
 app-gpu-recovered-title = The graphics card was reset
 app-gpu-recovered = The graphics card's driver was reset (an image took too long to draw, its video memory was full, or another program took the card). Aurora reopened its window on the card again: you stayed logged in, and the world reloads in a moment.
 app-gpu-recovered-safe = The graphics card's driver was reset again within a few minutes. Aurora reopened its window with the safe graphics (the Potato level) so that it does not happen again: you stayed logged in. Your graphics settings are kept: the login screen offers them back.
@@ -3846,7 +3915,6 @@ ui-environment-blue-density = Blue density
 ui-environment-haze-density = Haze density
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Since last logout
-ui-login-latest = Latest
 ui-land-covenant-last-modified = Last modified: { $when }
 ui-login-last-location = Last location
 ui-login-favorites = Favorites
@@ -5351,7 +5419,6 @@ inspect-land-others = Others { $n }
 inspect-land-these = These { $n }
 inspect-land-free = Free { $n }
 inspect-land-unknown = The parcel’s room shows when the objects are all on the parcel you are on.
-ui-login-installed = Installed
 world-inventory-demo-instructions = Instructions
 build-ui-features-intensity = Intensity
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensity of lighting effects such as realistic bright skies and dynamic exposure. Default is 1.0; 0 disables it; values between 0 and 1 blend ambient and HDR lighting.
@@ -5793,6 +5860,14 @@ ui-options-gpu-recovery = Reopen after a graphics card reset
 ui-options-gpu-recovery-tip = When the graphics card's driver is reset (often by another program that keeps the card busy), Aurora reopens its window on the card and you stay logged in, instead of closing. A second reset within a few minutes reopens with the safe graphics, a third closes. Turned off, Aurora closes with "the graphics card was lost". Enabled by default
 busy-pause-window-title = { $title } — Paused
 video-memory-full-notice = Video memory is full and the world cannot be drawn. Close programs that use the graphics card: it comes back on its own.
+shader-notice-compiling = Compiling shader
+shader-notice-loading = Loading shader
+shader-notice-compiling-lines =
+    Compiling
+    shader
+shader-notice-loading-lines =
+    Loading
+    shader
 video-memory-full-window-title = { $title } — Video memory full
 busy-pause-forced-notice = Render paused from the Dev Toolbox (R13). Press R13 again to resume.
 toolbar-command-gaming-mode = Gaming mode
@@ -5818,7 +5893,7 @@ ui-options-stream-title-announce = Send the title to a channel
 ui-options-stream-title-announce-help = Also whisper the title on this channel, for the scripts listening to it
 ui-options-stream-title-channel = Channel
 ui-options-mute-when-minimized = Mute when minimized
-ui-options-mute-when-minimized-help = No sound at all while the viewer is minimized to the taskbar (losing the focus is not enough). Not on Wayland, which does not tell a window that it is minimized
+ui-options-mute-when-minimized-or-hidden-help = No sound at all while the viewer is minimized (losing the focus is not enough). On Wayland, also while its window is not shown: on another workspace or, on some desktops, entirely covered by another window. The microphone is off meanwhile.
 ui-options-camera-smoothing = Smoothing
 build-land-smooth = Smooth
 ui-bars-block-list = Block list
@@ -8101,6 +8176,7 @@ ui-options-my-look-at-is-private = What others see of where you look: Preference
 ui-options-look-at-distance = Distance
 ui-options-typing = Typing
 ui-options-feet = Feet
+ui-options-ground-sit = Ground sit
 ui-options-typing-and-voice = Typing and voice
 ui-options-conversations = Conversations
 ui-options-recording = Recording
@@ -8330,7 +8406,6 @@ build-ui-features-glass = Glass
 build-ui-object-locked = Locked
 ui-options-commands-to-an-avatar = To an avatar
 ui-options-commands-to-a-region = To a region
-ui-login-version = Version
 ui-perf-compact-version = Compact version
 ui-login-development-version = Development version
 ui-minimap-green = Green
@@ -8540,6 +8615,9 @@ hover-height-separate-crouching = Separate height when crouching
 hover-height-separate-crouching-tip = Sent to the region each time you crouch or stop crouching, in place or while crouch-walking. When off, the standing height applies.
 hover-height-crouch-glide = Glide time (seconds)
 hover-height-crouch-glide-tip = How long your avatar takes to move between the standing and crouching heights in this viewer. 0 moves it at once. Other residents see the change as their own viewer draws it.
+hover-height-ground-automatic = Automatic ground sit height
+hover-height-ground-automatic-tip = Aurora only. Each time you sit on the ground, on a slope or a prim floor too, adjusts the height sent to the region so your body rests on the ground instead of floating or sinking. Everyone sees it, whatever their viewer. Limited by Maximum adjustment (Preferences › Avatars › Animations › Ground sit, 0.25 m by default). While it is on, it keeps the body on the ground, so a change to the on-ground height above is taken back at the next sit or animation.
+hover-height-ground-automatic-now = Automatic adjustment now: { $value } m
 hover-tips-bubble = Bubble
 hover-tips-card = Card
 hover-tips-readout = Readout
@@ -9385,7 +9463,11 @@ ui-worldmap-layer-options = Layer options
 ui-worldmap-moderate-events = Moderate events
 ui-worldmap-adult-events = Adult events
 ui-worldmap-grid-coordinates = Grid coordinates
+ui-worldmap-globe = Globe
+ui-worldmap-globe-hint = Show the map as a globe at every zoom
 ui-worldmap-double-click-teleport = Double-click to teleport
+ui-worldmap-keep-place-on-teleport = Keep the place after a teleport
+ui-worldmap-keep-place-on-teleport-help = After a teleport, the map keeps showing the place it showed instead of moving to your new position.
 ui-worldmap-zoom-in = Zoom in
 ui-worldmap-zoom-out = Zoom out
 ui-worldmap-hide-card = Hide (the marker stays)
@@ -10210,6 +10292,11 @@ monitor-status-cost = Monitor cost: { $cost } per frame
 monitor-status-exported = Report: { $file }
 monitor-overview-sub = Everything the viewer consumes, over the last 60 seconds
 monitor-alert-texture-pressure = Texture budget under pressure: reduction { $step } / { $steps }, { $lowered } textures lowered. Video memory is close to the driver's budget.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimized: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
 monitor-alert-vram-over = Video memory over the driver's budget: { $usage } of { $budget }. Rendering may slow down.
 monitor-alert-losses = Network losses: { $loss } of the packets over the last second.
 monitor-see-memory = See memory
@@ -10414,6 +10501,7 @@ monitor-of-value = of { $value }
 monitor-vram-render = Rendering (targets, shadows, tables)
 monitor-vram-driver = Free room and driver
 monitor-no-reduction = no reduction
+monitor-textures-given-back = given back
 monitor-pages-target = { $pages } for a target of { $target }
 monitor-lowered = Textures lowered
 monitor-lowered-count = { $count } this session
@@ -10495,6 +10583,7 @@ monitor-read-value = Read { $value }
 monitor-written-value = Written { $value }
 monitor-cache-title = Disk cache
 monitor-folder-objects = Region objects
+monitor-folder-terrain = Far terrain
 monitor-last-trim = Last trim { $minutes } min ago: { $files } files, { $freed } freed
 monitor-hits-title = Cache hit rate
 monitor-since-open = since this view opened
@@ -10649,13 +10738,9 @@ update-title = An update is available
 update-downloading-title = Downloading the update
 update-ready-title = Ready to update
 update-intro = A new version of Aurora is waiting for you.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+update-installed-version = You have { $version }
+update-released-installed = Released { $date } · you have { $version }
 update-release-notes = What’s new
-update-demo-notes =
-    • A more welcoming interface, in English and French.
-    • Stability and performance improvements.
-    • Verified installation with rollback if startup fails.
 update-downloading = Download in progress…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = The download is complete.
@@ -10688,6 +10773,13 @@ update-login-required = Sign-in blocked: install the required update to continue
 update-login-checking = Checking for updates before sign-in…
 update-login-test = Test installation: grid sign-in is disabled.
 update-no-notes = See the release page for what’s new.
+update-notes-breaking = Breaking changes
+update-notes-features = New features
+update-notes-fixes = Fixes
+update-notes-performance = Performance
+update-notes-maintenance = Maintenance
+update-notes-docs = Documentation
+update-notes-other = Other changes
 update-preparing = Verifying and preparing files…
 update-restart = Install and restart Aurora
 update-restarting = Preparing to restart…
@@ -10850,6 +10942,8 @@ script-preferences-include-path = Include directory
 script-preferences-choose-directory = Choose the folder…
 script-preferences-owner-say = Route llOwnerSay to script debug
 script-preferences-recompile = Allow recompilation without source changes
+script-recompile = Recompile
+script-recompile-hint = Compile the script again, even without changes
 script-preferences-external = External editor command
 script-preferences-external-hint = Use %s for the file; quote paths that contain spaces.
 script-preferences-websocket = Enable WebSocket sync
@@ -10885,6 +10979,7 @@ script-color-preprocessor = Preprocessor
 script-color-variable = Variables
 
 script-preproc-processing = Preprocessing script…
+script-error-in-include = (in { $file }, line { $line })
 script-preproc-failed = Preprocessing failed. Your source is preserved.
 script-preproc-expression = Invalid integer expression in a preprocessor condition.
 script-preproc-macro = Invalid macro definition or arguments.
@@ -11486,6 +11581,8 @@ ui-options-windows-were-reset = The windows are back to their default places
 ui-options-edge-left = Left
 ui-options-edge-right = Right
 ui-options-edge-bottom = Bottom
+ui-options-windows-tear-off = Drag a window outside the viewer's window
+ui-options-windows-tear-off-help = On, dragging a window's title bar past the viewer's edge makes it a window of its own, which you can move to another screen. Off, it slides off the screen like in Firestorm. The "Move outside the viewer's window" button of its title bar works either way.
 ui-snap-alt-no-snap = do not snap
 ui-snap-alt-snap = snap and attach
 ui-snap-alt-detach = detach this window
@@ -11644,6 +11741,12 @@ ui-options-aurora-ground-feet-avatars = Maximum other avatars
 ui-options-aurora-ground-feet-avatars-help = Apply leg correction to the nearest avatars in view. Your own avatar does not count toward this limit. 0: only your avatar. Default: 5.
 ui-options-aurora-ground-feet-height-help = Maximum vertical movement of each foot relative to the animation. A larger value reaches more distant supports. Default: 0.4 m; maximum: 1 m.
 ui-options-aurora-ground-feet-help = Replace standard Legacy Viewer foot placement with Aurora's adaptation to slopes and individual steps. Foot lifts and high-priority poses keep control. When off, native standing, crouching and recovery animations use the standard behavior. The two corrections never accumulate.
+ui-options-aurora-ground-sit = Dynamic ground sit
+ui-options-aurora-ground-sit-help = Aurora only. Custom ground-sit animations are made for one body size and flat ground, so avatars float above the ground or sink into it. Brings the body down until its first contact (seat, knee or foot) touches the ground, in every phase of the animation, then bends a leg still floating over a slope (or sinking into one) to it. Squats and crouches on the feet keep foot placement when it is on. Applies to your avatar and to the nearest other avatars (Maximum other avatars, under Feet). Only Aurora users see it; Automatic ground sit height (Hover height window) sends your own sit's height so everyone does. Off by default.
+ui-options-aurora-ground-sit-experimental = Fit hands, knees and back (experimental)
+ui-options-aurora-ground-sit-experimental-help = Aurora only, experimental. On top of Dynamic ground sit: hands resting on the ground reach it, a raised knee straightens to bring its foot down, and a lying back bends to the slope. Some poses still look wrong with it; only upright and lying-on-the-back poses are fitted. Off by default.
+ui-options-aurora-ground-sit-height = Maximum adjustment
+ui-options-aurora-ground-sit-height-help = Largest vertical correction of a ground sit, up or down, for Dynamic ground sit and Automatic ground sit height. Default: 0.25 m; maximum: 0.5 m.
 ui-options-aurora-animation-clock = Animation timing
 ui-options-aurora-animation-clock-experimental = Experimental: synchronized playback is still being validated on the grid for avatars and animesh. Legacy remains the default.
 ui-options-aurora-clouds = Clouds
@@ -16368,6 +16471,57 @@ ui-weather-fog-from-sky-tip = The region’s sky haze scales the fog: a hazy sky
 ui-weather-fog-follow-sky = Color of the sky’s light
 ui-weather-fog-follow-sky-tip = The fog takes the color of the sky’s light, as the haze does; off, it takes its own color
 ui-weather-fog-colour-tip = The fog’s own color
+ui-weather-tint = Color
+ui-weather-rain-colour = Rain color
+ui-weather-snow-colour = Snow color
+ui-weather-fall-colour-tip = The color of what falls, and of what it leaves on the ground and on avatars. White is the plain rain or snow
+ui-weather-presets = Presets
+ui-weather-presets-tip = Sets the color of what falls, how it falls, the puddles, the fog, the wind’s strength and the debris together; Plain puts them all back as they were at first
+ui-weather-preset-saved-tip = Your saved preset: sets the whole weather, with the wind’s direction and the pictures; how far and how well it is drawn stays as it is
+ui-weather-preset-forget-tip = Delete this saved preset
+ui-weather-preset-save = Save as
+ui-weather-preset-save-tip = Save the weather as it is now as a preset (a preset of the same name is replaced)
+ui-weather-preset-save-hint = Preset name
+ui-weather-fall-opacity = Opacity
+ui-weather-fall-opacity-tip = How much of what falls is seen: 100 % as before, lower fainter, up to twice as much
+ui-weather-thickness = Thickness
+ui-weather-thickness-tip = How thick the rain is: clear water is seen through and mirrors the sky; a thick liquid (blood, paint) is not seen through, and its puddles show its own color, darker and duller
+ui-weather-thickness-clear = Clear water
+ui-weather-thickness-thick = Thick
+ui-weather-fall-speed = Fall speed
+ui-weather-fall-speed-tip = How fast the flakes fall: ash drifts down slower than snow
+ui-weather-flutter = Flutter
+ui-weather-flutter-tip = How far the flakes swing from side to side as they fall
+ui-weather-fall-melts = Melts
+ui-weather-fall-melts-tip = What lies on the ground melts away once it stops falling. Off, it stays (ash); rain still washes it away
+ui-weather-fog-follows-fall = Fog takes this color
+ui-weather-fog-follows-fall-tip = While it falls, the fog takes the color of the rain or snow (not when it is white)
+ui-weather-debris = Debris
+ui-weather-debris-on-tip = The wind blows leaves, sand, paper or embers about: the Wind card's wind (sand and paper only move in a wind). Drawn for your view only
+ui-weather-debris-leaves = Leaves
+ui-weather-debris-sand = Sand
+ui-weather-debris-paper = Paper
+ui-weather-debris-embers = Embers
+ui-weather-debris-motes = Dust
+ui-weather-debris-pictures = Pictures
+ui-weather-debris-pictures-tip = Your own images (up to 8), each piece taking one at random, cut out by its transparency; for leaves, the stem at the bottom of the image. None: the leaves and paper drawn by the viewer. The files stay on this computer
+ui-weather-debris-pictures-add = Add…
+ui-weather-debris-pictures-type = Images
+ui-weather-debris-pictures-remove = Take this picture out
+ui-weather-debris-density = Amount
+ui-weather-debris-density-tip = How much the wind carries; more in strong wind and in its gusts
+ui-weather-debris-few = A few
+ui-weather-debris-many = Many
+ui-weather-debris-stream = Leaves on the wind
+ui-weather-debris-stream-tip = Where no tree is near, a few leaves still come on the wind from upwind. Off, leaves only fall from trees nearby
+ui-weather-tumbleweeds = Tumbleweeds
+ui-weather-tumbleweeds-tip = Tumbleweeds roll across open ground with the wind, stopping against walls
+weather-preset-clear = Plain
+weather-preset-blood-rain = Blood rain
+weather-preset-ash = Ash
+weather-preset-acid-rain = Acid rain
+weather-preset-dust-storm = Dust storm
+weather-preset-autumn = Autumn
 ui-weather-northern-lights-faint = Faint glow
 ui-weather-northern-lights-display = Great display
 ui-weather-northern-lights-night = Seen only after sunset.
@@ -17256,3 +17410,53 @@ toolbar-item-source = Inventory item: { $name }
 toolbar-item-place = Looked for by its name in this account’s inventory, in: { $folder }
 toolbar-item-missing = This account has no “{ $name }” in { $folder }.
 toolbar-item-loading = Its folder of the inventory is not loaded yet.
+
+# Vehicle instruments (wolf menu › Vehicles)
+vehicle-menu = Vehicles
+vehicle-mode-boating = Boating
+vehicle-mode-flying = Flying
+vehicle-mode-driving = Driving
+vehicle-show-boating = Show the boating instruments
+vehicle-show-flying = Show the flying instruments
+vehicle-show-driving = Show the driving instruments
+vehicle-speed = Speed
+vehicle-wind = Wind
+vehicle-depth = Water depth
+vehicle-heel = Heel
+vehicle-horizon = Horizon
+vehicle-altitude = Altitude
+vehicle-lap = Lap timer
+vehicle-drift = Drift
+vehicle-navigation = Navigation
+vehicle-radar = Vehicle radar
+vehicle-unit-knots = knots
+vehicle-unit-kmh = km/h
+vehicle-unit-mph = mph
+vehicle-unit-ms = m/s
+vehicle-unit-metres = m
+vehicle-unit-feet = ft
+vehicle-calibrate = Calibrate: straight and level now
+vehicle-aboard = Only aboard a vehicle
+vehicle-feet = Heights and distances in feet
+vehicle-top-speed = max { $speed }
+vehicle-top-speed-clear = Reset the top speed
+vehicle-hide-instrument = Hide this instrument
+vehicle-hide-all = Hide all the instruments
+vehicle-wind-true = Region { $speed }
+vehicle-wind-felt = Felt { $speed }
+vehicle-depth-dry = dry land
+vehicle-depth-ahead = ahead { $depth }
+vehicle-pitch-bank = pitch { $pitch }° bank { $bank }°
+vehicle-terrain = TERRAIN { $seconds } s
+vehicle-above-ground = { $height } above ground
+vehicle-lap-last = Last { $time }
+vehicle-lap-best = Best { $time }
+vehicle-lap-count = Laps { $laps }
+vehicle-lap-set = Put the finish line here and start a lap
+vehicle-lap-clear = Remove the finish line
+vehicle-course = course { $course }
+vehicle-no-waypoint = No map destination
+vehicle-no-region = No region ahead
+vehicle-next-region = Next region
+vehicle-radar-restricted = RLVa restriction
+vehicle-radar-risk = COLLISION COURSE

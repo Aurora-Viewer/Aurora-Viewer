@@ -114,7 +114,10 @@ fn gloss_share(roughness: f32) -> f32 {
 // alone: the pixel's own light, its highlights and its colour stay, where
 // a plain mix over the lit colour dimmed a lamp's highlight on a metal as
 // much as it showed the reflection. The shading's reflection is worked out
-// again here, as a share of the lit colour (the scene copy's): what the
+// again here, with the G-buffer's roughness, which the shading takes for it
+// while these are on (object.wgsl `env_roughness`: the specular
+// anti-aliasing's wider one cut the mirror images of a polished relief up),
+// as a share of the lit colour (the scene copy's): what the
 // G-buffer does not tell (a material's own occlusion) can only make that
 // share too large, which a share of 1 bounds, the plain mix of before.
 @fragment

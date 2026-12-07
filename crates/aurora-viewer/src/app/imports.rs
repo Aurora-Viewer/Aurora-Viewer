@@ -790,7 +790,10 @@ impl App {
                 self.scene.textures.want_ui_image(&mut gfx.renderer, asset, &self.scene.jobs);
                 self.scene.textures.want_sculpt(&asset);
                 if let Some(pixels) = self.scene.textures.sculpt_map(&asset) {
-                    self.imports.request_remote_map(asset, pixels, &self.scene.jobs, ctx);
+                    let god = self.world.god_level > 0;
+                    let name = crate::world::inventory::actions::asset_label(&self.world.inventory, asset, god)
+                        .unwrap_or_else(|| aurora_i18n::tr!("resource-preview-map-protected").into());
+                    self.imports.request_remote_map(asset, name, pixels, &self.scene.jobs, ctx);
                 }
             }
         }

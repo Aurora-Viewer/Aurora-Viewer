@@ -12,7 +12,7 @@
 //! [`crate::gpu_alloc::scoped_apart`] (`gpu_alloc::on_worker`): a pipeline
 //! refused at the start still makes the renderer again.
 
-use super::{PipeDesc, make_pipeline};
+use super::{PipeDesc, make_pipeline_folded};
 use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,22 +26,26 @@ const MAX_WORKERS: usize = 12;
 pub(super) struct Slot(usize);
 
 /// A [`PipeDesc`] whose texts outlive the closure that wrote it.
-struct Owned {
+#[derive(Clone)]
+pub(super) struct Owned {
     label: String,
     vs: String,
     fs: Option<String>,
     constants: Vec<(String, f64)>,
+    /// More constants for the fragment stage alone (pipeline_fold.rs).
+    fold: Vec<(String, f64)>,
     /// The rest of the description (its texts left empty).
     rest: PipeDesc<'static>,
 }
 
 impl Owned {
-    fn new(d: PipeDesc<'_>) -> Self {
+    pub(super) fn new(d: PipeDesc<'_>) -> Self {
         Self {
             label: d.label.to_owned(),
             vs: d.vs.to_owned(),
             fs: d.fs.map(str::to_owned),
             constants: d.constants.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+            fold: Vec::new(),
             rest: PipeDesc {
                 label: "",
                 vs: "",
@@ -55,6 +59,9 @@ impl Owned {
 
 struct Job<'a> {
     module: &'a wgpu::ShaderModule,
+    /// The fragment stage's module where it is not `module`
+    /// ([`Batch::add_folded`]).
+    fragment: Option<&'a wgpu::ShaderModule>,
     layout: &'a wgpu::PipelineLayout,
     desc: Owned,
 }
@@ -62,10 +69,14 @@ struct Job<'a> {
 impl Job<'_> {
     fn make(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let d = &self.desc;
-        let constants: Vec<(&str, f64)> = d.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        make_pipeline(
+        fn borrowed(c: &[(String, f64)]) -> Vec<(&str, f64)> {
+            c.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+        }
+        let constants = borrowed(&d.constants);
+        make_pipeline_folded(
             device,
             self.module,
+            self.fragment,
             self.layout,
             PipeDesc {
                 label: &d.label,
@@ -74,6 +85,7 @@ impl Job<'_> {
                 constants: &constants,
                 ..d.rest
             },
+            &borrowed(&d.fold),
         )
     }
 }
@@ -89,8 +101,34 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            fragment: None,
             layout,
             desc: Owned::new(d),
+        });
+        Slot(jobs.len() - 1)
+    }
+
+    /// A pipeline already described, made again with `fold` as constants of
+    /// its fragment stage (pipeline_fold.rs). `fragment`: that stage's
+    /// module when it has one made for these very constants
+    /// (`shader_prune::folded_module`), `module` otherwise.
+    pub(super) fn add_folded(
+        &self,
+        module: &'a wgpu::ShaderModule,
+        fragment: Option<&'a wgpu::ShaderModule>,
+        layout: &'a wgpu::PipelineLayout,
+        desc: &Owned,
+        fold: &[(&str, f64)],
+    ) -> Slot {
+        let mut jobs = self.jobs.borrow_mut();
+        jobs.push(Job {
+            module,
+            fragment,
+            layout,
+            desc: Owned {
+                fold: fold.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+                ..desc.clone()
+            },
         });
         Slot(jobs.len() - 1)
     }
@@ -237,5 +275,7 @@ mod tests {
         assert!(owned.rest.unclipped_depth && !owned.rest.depth_write);
         assert_eq!(owned.rest.cull, Some(wgpu::Face::Back));
         assert_eq!(owned.rest.format, Some(wgpu::TextureFormat::Rgba16Float));
+        // (no constant of the fragment stage alone unless folded)
+        assert!(owned.fold.is_empty());
     }
 }

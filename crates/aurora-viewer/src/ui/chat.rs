@@ -3305,9 +3305,10 @@ fn shown_text(world: &World, scope: NameScope, line: &crate::world::ChatLine, na
         .collect()
 }
 
-/// What a copied line starts with when it is taken from its start, as
-/// Firestorm's transcript lines: "[12:34] Name: " ("[12:34] " for an emote
-/// or a notice, whose text says who).
+/// What a line starts with in a transcript copy (Ctrl+A, or "Copy the
+/// message" with nothing selected), as Firestorm's transcript lines:
+/// "[12:34] Name: " ("[12:34] " for an emote or a notice, whose text says
+/// who). A drag never takes it (#5416).
 fn copy_prefix(line: &crate::world::ChatLine, name: &str) -> String {
     let time = if line.time == std::time::UNIX_EPOCH {
         String::new()
@@ -3518,7 +3519,7 @@ fn select_lines(
     // triple-click block of LLTextBase::handleMouseDown
     // (indra/llui/lltextbase.cpp) selects the logical line in the Legacy
     // Viewer's transcript (FSChatHistory, an LLTextEditor); it is copied as a
-    // drag over it, the first paragraph with the "[time] Name: " prefix
+    // drag over it: its text alone, never the "[time] Name: " prefix (#5416)
     if content.triple_clicked()
         && let Some(pos) = content.interact_pointer_pos().filter(|p| area.contains(*p))
         && let Some((seq, range, text)) = select::paragraph_at(drawn, pos)
@@ -3700,6 +3701,8 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
     let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    // our own live line brings the end back; others stay put (#5590)
+    let mut follow_own = false;
     let out = area
         .stick_to_bottom(!paused)
         // the view moves the offset before this frame's wheel (`View::show`)
@@ -3711,6 +3714,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             let Some(lines) = lines else {
                 return;
             };
+            follow_own = view.note_own_send(lines, clock, !ui.is_sizing_pass());
             let width = (ui.available_width() * 2.0).round() / 2.0;
             let clearing_filter = view.is_filtered() && filter.is_empty();
             view.set_group_emotes(st.group_emotes);
@@ -3841,7 +3845,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         })
     });
     let latest_id = ui.scope_id().with(("latest", st.selected));
-    if resume || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
+    if resume || follow_own || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
         // past the end: the scroll area stops there and sticks to it again
         offset.y = out.content_size.y;
         store = true;
@@ -8467,9 +8471,9 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        assert!(lines[0].starts_with('[') && lines[0].ends_with("] Jane: hello there"), "{text:?}");
-        assert!(lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
-        // Ctrl+A: the whole conversation
+        // a drag copies the texts, never the times and names (#5416)
+        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,
