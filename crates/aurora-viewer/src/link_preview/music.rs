@@ -390,7 +390,10 @@ pub(super) fn player_answer(request: &str) -> Option<String> {
         "<iframe src=\"{src}\" title=\"{name}\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe>"
     );
     let (scripts, body) = if music.provider == Provider::Spotify {
-        let uri = music.app_uri()?;
+        // The provider's embedded controller takes a catalog identifier in URI
+        // form. It is data for the player, never passed to an OS launcher.
+        let (kind, item) = music.embed.path().strip_prefix("/embed/")?.split_once('/')?;
+        let uri = format!("spotify:{kind}:{item}");
         let nonce = uuid::Uuid::new_v4().simple();
         let api = "https://open.spotify.com/embed/iframe-api/v1";
         // Spotify's public loader fetches an eval-based bundle from this directory.
@@ -428,7 +431,7 @@ mod tests {
             spotify_catalog_from_click("spotify:track:0F1G4ssr0RMdm9h0GEbt40").as_deref(),
             Some(page)
         );
-        assert_eq!(spotify_catalog_from_click(&format!("{page}?si=embed")).as_deref(), Some(page));
+        assert_eq!(spotify_catalog_from_click(&format!("{page}?si=embed&go=1")).as_deref(), Some(page));
         for url in [
             "spotify:app:0F1G4ssr0RMdm9h0GEbt40",
             "spotify:track:0F1G4ssr0RMdm9h0GEbt40:extra",
