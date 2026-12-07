@@ -319,3 +319,61 @@ fn the_root_layer_is_never_scaled() {
 fn ui_layer(ctx: &Context) -> Option<TSTransform> {
     ctx.layer_transform_to_global(LayerId::background())
 }
+
+/// A menu of sub-menus opened from the bars: the sub-menu that opens is the
+/// one of the row under the pointer, as shown on the screen, at every scale
+/// (#6015).
+#[test]
+fn the_sub_menu_of_the_row_under_the_pointer_opens() {
+    const ROWS: usize = 10;
+    let p = crate::theme::Theme::default().palette();
+    for ratio in [0.75, 1.0, 1.5, 2.0] {
+        let ctx = Context::default();
+        set_ratio(&ctx, ratio);
+        // where each row is on the screen, and the sub-menus shown
+        let draw = |events: Vec<Event>| {
+            let mut rows = Vec::new();
+            let mut shown = Vec::new();
+            let _ = test_output(ctx.run_ui(input(events), |ui| {
+                rows.clear();
+                shown.clear();
+                scope(ui.ctx(), || {
+                    let mut open = true;
+                    crate::ui::menu::popup_at(
+                        ui.ctx(),
+                        Id::unique("test_menu"),
+                        local_pos(&ctx, pos2(100.0, 60.0)),
+                        &mut open,
+                        &p,
+                        |ui| {
+                            for i in 0..ROWS {
+                                let row = crate::ui::menu::submenu_heading(ui, &p, "copy", &format!("Menu {i}"), true, |ui| {
+                                    crate::ui::menu::item(ui, &p, "copy", &format!("Entry {i}"));
+                                    shown.push(i);
+                                });
+                                rows.push(layer_rect_on_screen(ui.ctx(), row.layer_id, row.rect));
+                            }
+                        },
+                    );
+                });
+                end_frame(ui.ctx());
+            }));
+            (rows, shown)
+        };
+        // the pointer away from the menu, so that it grows from its corner
+        for _ in 0..4 {
+            draw(vec![Event::PointerMoved(pos2(90.0, 50.0))]);
+        }
+        for i in [1, 4, ROWS - 1, 6, 0] {
+            let (rows, _) = draw(Vec::new());
+            // along the left of the menu: not towards the open sub-menu
+            let at = pos2(rows[i].left() + 12.0, rows[i].center().y);
+            draw(vec![Event::PointerMoved(at)]);
+            let mut shown = Vec::new();
+            for _ in 0..20 {
+                shown = draw(Vec::new()).1;
+            }
+            assert_eq!(shown, vec![i], "the pointer on row {i} at {ratio}");
+        }
+    }
+}
