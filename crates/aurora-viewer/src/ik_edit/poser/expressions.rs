@@ -68,7 +68,7 @@ const JAW_OPEN: f32 = 15.0;
 pub(super) const EXPRESSIONS: [Expression; 8] = [
     Expression {
         label: "poser-expression-smile",
-        icon: "mood-smile",
+        icon: "mood-smile-filled",
         sided: false,
         keys: &[
             // the corners up, back and apart (the left corner is "Right")
@@ -84,7 +84,7 @@ pub(super) const EXPRESSIONS: [Expression; 8] = [
     },
     Expression {
         label: "poser-expression-laugh",
-        icon: "mood-happy",
+        icon: "mood-happy-filled",
         sided: false,
         keys: &[
             shift("mFaceLipCornerRight", -2.5, 2.0, 5.0),
@@ -101,7 +101,7 @@ pub(super) const EXPRESSIONS: [Expression; 8] = [
     },
     Expression {
         label: "poser-expression-sad",
-        icon: "mood-sad",
+        icon: "mood-sad-filled",
         sided: false,
         keys: &[
             shift("mFaceLipCornerRight", 0.0, 0.0, -3.0),
@@ -118,7 +118,7 @@ pub(super) const EXPRESSIONS: [Expression; 8] = [
     },
     Expression {
         label: "poser-expression-angry",
-        icon: "mood-angry",
+        icon: "mood-angry-filled",
         sided: false,
         keys: &[
             // the inner brows down and together
