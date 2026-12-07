@@ -731,8 +731,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     let mut buf = vec![0u8; 16384];
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut paced_moves = task_move_pacing::Pacer::new(task_move_pacing::SPACING, Instant::now());
-    let mut paced_transfer: Option<(RegionHandle, task_move_pacing::Transfer)> = None;
+    let mut paced_moves = task_move_pacing::Transfers::new(Instant::now());
     while !s.finished {
         // What woke the loop is handled before anything else is read: the
         // longest of these is how long the circuits went unserved
@@ -774,36 +773,12 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
                     Some(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
                         handle, local_id, item_id, folder_id, progress: Some(progress),
                     })) => {
-                        if !progress.cancelled() {
-                            let current = s.task_move_circuit(handle);
-                            let ending = s.logout_started.is_some();
-                            if ending {
-                                progress.interrupt(crate::build::TaskMoveInterruption::SessionEnded);
-                            } else if let Some(circuit) = current {
-                                // Only one folder copy is active at a time. Keep its
-                                // circuit identity even while the staging queue is empty.
-                                if paced_transfer.as_ref().is_none_or(|(_, transfer)| {
-                                    !Arc::ptr_eq(&transfer.progress, &progress)
-                                }) {
-                                    if let Some((_, previous)) = paced_transfer.take() {
-                                        previous.progress.cancel();
-                                    }
-                                    paced_moves.drain().for_each(drop);
-                                    paced_transfer = Some((handle, task_move_pacing::Transfer {
-                                        progress: progress.clone(), circuit,
-                                    }));
-                                }
-                                if let Some((_, transfer)) = &paced_transfer
-                                    && transfer.valid(current, ending)
-                                {
-                                    paced_moves.push(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
-                                        handle, local_id, item_id, folder_id, progress: None,
-                                    }));
-                                }
-                            } else {
-                                progress.interrupt(crate::build::TaskMoveInterruption::CircuitChanged);
-                            }
-                        }
+                        paced_moves.enqueue(
+                            handle, progress, s.task_move_circuit(handle), s.logout_started.is_some(),
+                            NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                                handle, local_id, item_id, folder_id, progress: None,
+                            }), woke,
+                        );
                     }
                     Some(c) => s.on_command(c),
                     None => break,
@@ -811,11 +786,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             }
             _ = tokio::time::sleep_until(paced_moves.deadline().into()), if !paced_moves.is_empty() => {
                 woke = Instant::now();
-                if let Some(command) = paced_moves.pop_due(woke)
-                    && let Some((handle, transfer)) = &paced_transfer
-                    && transfer.dispatch(s.task_move_circuit(*handle), s.logout_started.is_some(), || s.on_command(command)) {
-                        paced_moves.sent_at(Instant::now());
-                    }
+                let current = paced_moves.handle().and_then(|handle| s.task_move_circuit(handle));
+                paced_moves.dispatch_due(woke, current, s.logout_started.is_some(), |command| {
+                    s.on_command(command);
+                    Instant::now()
+                });
             }
             Some(m) = eq_rx.recv() => {
                 woke = Instant::now();
@@ -845,17 +820,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
                 s.on_object_cache_loaded(file);
             }
         }
-        if let Some((handle, transfer)) = &paced_transfer
-            && !transfer.valid(s.task_move_circuit(*handle), s.logout_started.is_some() || s.finished)
-        {
-            paced_moves.drain().for_each(drop);
-            paced_transfer = None;
-        }
+        let current = paced_moves.handle().and_then(|handle| s.task_move_circuit(handle));
+        paced_moves.validate(current, s.logout_started.is_some() || s.finished);
         sh.stats.loop_busy(woke);
     }
-    if let Some((_, transfer)) = paced_transfer {
-        transfer.progress.interrupt(crate::build::TaskMoveInterruption::SessionEnded);
-    }
+    paced_moves.validate(None, true);
     s.object_cache.save();
     // Close every circuit politely.
     for (addr, sim) in s.sims.iter_mut() {

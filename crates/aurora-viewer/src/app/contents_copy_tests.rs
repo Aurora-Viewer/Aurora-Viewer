@@ -690,3 +690,82 @@ fn contents_copy_snapshot_regression_does_not_reset_inactivity() {
     assert_eq!(copy.since, received_at);
     assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
 }
+
+#[test]
+fn contents_copy_final_dispatch_survives_circuit_change_until_arrivals_complete() {
+    let (mut copy, mut inv, now) = fixture(false);
+    assert_eq!(copy.progress.dispatched(), copy.count);
+    copy.progress.interrupt(TaskMoveInterruption::CircuitChanged);
+    assert_eq!(copy.progress.interruption(), None);
+    assert!(!copy.progress.cancelled());
+    let folder = copy.folder;
+    receive(&mut inv, folder, 90001, "Instructions", 7, 7);
+    assert_eq!(copy.poll(&inv, now + Duration::from_secs(1)), CopyState::Pending);
+    assert_eq!(copy.arrived, 1);
+    receive(&mut inv, folder, 90002, "Instructions", 7, 7);
+    receive(&mut inv, folder, 90003, "Outfit", 5, 18);
+    assert_eq!(copy.poll(&inv, now + Duration::from_secs(2)), CopyState::Complete);
+    assert_eq!(copy.arrived, copy.count);
+}
+
+#[test]
+fn contents_copy_final_dispatch_survives_cancellation_until_arrival_timeout() {
+    let (mut copy, mut inv, now) = fixture(false);
+    assert_eq!(copy.progress.dispatched(), copy.count);
+    copy.progress.interrupt(TaskMoveInterruption::CircuitChanged);
+    assert_eq!(copy.progress.interruption(), None);
+    // Even a stopped local ticket must not turn missing arrivals into a
+    // dispatch interruption once every original request has left.
+    copy.progress.cancel();
+    let folder = copy.folder;
+    let received_at = now + Duration::from_secs(1);
+    receive(&mut inv, folder, 90001, "Instructions", 7, 7);
+    assert_eq!(copy.poll(&inv, received_at), CopyState::Pending);
+    assert_eq!(
+        copy.poll(&inv, received_at + COPY_TIMEOUT - Duration::from_millis(1)),
+        CopyState::Pending
+    );
+    assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
+    assert_eq!(copy.arrived, 1);
+    assert_eq!(copy.progress.dispatched(), copy.count);
+}
+
+#[test]
+fn contents_copy_arrival_confirmed_batches_refill_at_the_next_frame() {
+    for cadence in [Duration::from_millis(16), Duration::from_millis(100)] {
+        for wear in [false, true] {
+            let (mut copy, mut inv, now) = large_copy(48);
+            if wear {
+                copy.wear = Some(WearMode::Append);
+            } else {
+                copy.source.transfer.moved = vec![copy.source.items[0].item_id];
+            }
+            let mut time = now;
+            let mut seen = HashSet::new();
+            for batch_index in 0..3 {
+                let mut batch = copy.batch().unwrap();
+                assert_eq!(batch.items.len(), COPY_WINDOW);
+                // As dispatch_contents_batch does, record only moves in this batch.
+                batch.transfer.moved.retain(|id| batch.items.iter().any(|item| item.item_id == *id));
+                copy.record_batch(&batch, time);
+                for item in &batch.items {
+                    assert!(seen.insert(item.item_id));
+                    assert!(copy.progress.dispatch(|| {}));
+                    receive(&mut inv, copy.folder, 10000 + item.item_id.as_u128(), &item.name, 7, 7);
+                    assert!(copy.batch().is_none(), "unobserved arrivals must not refill the queue");
+                }
+                time += cadence;
+                let expected = if batch_index == 2 {
+                    CopyState::Complete
+                } else {
+                    CopyState::Pending
+                };
+                assert_eq!(copy.poll(&inv, time), expected);
+                assert_eq!(copy.arrived, (batch_index + 1) * COPY_WINDOW);
+                assert_eq!(copy.batch().is_some(), batch_index != 2);
+            }
+            assert_eq!(seen.len(), copy.count);
+            assert_eq!(copy.progress.dispatched(), copy.count);
+        }
+    }
+}

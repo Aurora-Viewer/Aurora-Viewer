@@ -5063,7 +5063,7 @@ fn rlva_paced_contents_copy_refusal_cancels_the_shared_ticket() {
     let chest = worn_attachment(&mut world, 9101, 1);
     let worn = world.objects.iter().find(|(_, o)| o.attachment_item_id() == Some(chest)).unwrap().1;
     let (handle, local_id) = (worn.key.region, worn.key.local_id);
-    let progress = std::sync::Arc::new(TaskMoveProgress::default());
+    let progress = std::sync::Arc::new(TaskMoveProgress::new(2));
     let mut move_item = NetCommand::Build(BuildCmd::MoveTaskInventory {
         handle,
         local_id,

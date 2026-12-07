@@ -4240,20 +4240,29 @@ MoveTaskInventory requests by at least four milliseconds without catch-up
 bursts or changes to reliable retransmission. Entirely copyable transfers
 queue every request once in the network session, independently of the viewer's
 polling cycle and inventory arrivals. Mixed/no-copy transfers and Copy and wear
-retain arrival confirmation in batches of up to 16 items. Each submission
-rechecks source permissions and the send boundary still enforces RLVa.
-A shared local dispatch ticket counts attempted sends, not arrivals, and
-cancels undispatched requests on failure, timeout, logout, region crossing or circuit loss.
-It logs one summary per transfer: original dispatch attempts, first-to-last
-elapsed time and mean spacing, independent of acknowledgement or arrival.
+retain arrival confirmation in batches of up to 16 items, refilled at the next
+viewer frame instead of the half-second social poll. Each submission rechecks
+source permissions (mapping only the ready batch's rows) and the send boundary
+still enforces RLVa. A shared local dispatch ticket knows the total requested
+count and counts attempted sends, not arrivals. The network session retains
+the original circuit across empty queues between batches, cancels undispatched
+requests on failure, timeout, logout, main-region change or circuit loss, and
+releases the circuit binding after the final original send. The stricter
+main-region rule prevents sending delayed requests using a stale source
+context; after the last send a region change does not stop receipt tracking.
+It logs one pacing summary per transfer: original dispatch attempts,
+first-to-last elapsed time, mean spacing, and queue starvation count/time past
+the send deadline when submitted work is absent (not intentional waits for
+arrivals). The viewer logs the terminal state, requested, received and
+dispatched counts and elapsed time separately; logout ends observation.
 Single-item transfers retain their existing immediate request path.
 A stalled copy requests a fresh destination snapshot every ten seconds;
 sixty seconds without exceeding the previous arrival high-water mark ends the transfer with received and dispatched
 counts. Ambiguous items are not resent. Confirmed no-copy moves are removed
 from both local contents lists at each completed batch, with a final
-simulator source readback. Firestorm's `move_task_inventory_callback`
-(indra/newview/llinventorybridge.cpp) sends an unbounded
-burst. The measured simulator load rejections and missing items justify
+simulator source readback. The Second Life viewer's `move_task_inventory_callback`
+(indra/newview/llinventorybridge.cpp), shared by Firestorm and Alchemy, sends
+an unbounded burst. The measured simulator load rejections and missing items justify
 Aurora's pacing, readback, inactivity stop and same-source duplicate refusal
 (#5250). Folder creation has its own bounded wait; late
 creation replies cannot start a timed-out transfer. Queued copies report that
