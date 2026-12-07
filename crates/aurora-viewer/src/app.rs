@@ -14331,7 +14331,14 @@ impl App {
             snow_prints_gen: self.scene.snow_trails.generation,
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
-                snow_detail: self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0),
+                // (made at the first frame with the weather on: its three
+                // images were decoded at start and kept in video memory with
+                // the weather off, where nothing of the snow is drawn)
+                snow_detail: if self.weather_now.enabled {
+                    self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0)
+                } else {
+                    0
+                },
                 snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
                 // AURORA_SNOW_LYING=<0..1>: snow held at least that deep
                 // (demo captures of deep snow, which takes minutes to gather).

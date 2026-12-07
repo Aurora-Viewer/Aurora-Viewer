@@ -3678,7 +3678,7 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
         "{}\n{}\n{}\n{}",
         common_shader_for(paths),
         crate::oit_stochastic::without_st(&crate::object_shader_source(features)),
-        crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl")),
+        crate::env_shader_source(features),
         include_str!("shaders/debris.wgsl")
     );
     let mut src = crate::blend_exact::scene_source(src, features);
@@ -3853,7 +3853,18 @@ struct SnowTrail {
     /// The footprints' instances: the buffer, the generation it holds,
     /// how many.
     prints: Option<(wgpu::Buffer, u64, u32)>,
+    /// What the map was last drawn from (the prints' generation, its corner
+    /// and size, the shelter map it reads) and when (`redraw`).
+    drawn: Option<SnowTrailDrawn>,
 }
+
+/// `SnowTrail::drawn`: the prints' generation, the map's corner and size,
+/// the shelter map drawn, and when the map was drawn.
+type SnowTrailDrawn = (u64, [f32; 3], Option<(Mat4, Instant)>, Instant);
+
+/// How often the footprints' map is drawn again when nothing it is drawn
+/// from changed (`SnowTrail::redraw`): for what changes slowly.
+const SNOW_TRAIL_REDRAW: Duration = Duration::from_millis(500);
 
 impl SnowTrail {
     /// One frame, `on` while footprints are kept (snow lying, the setting
@@ -3867,6 +3878,7 @@ impl SnowTrail {
             self.origin = None;
             self.last = None;
             self.uniform = [0.0; 4];
+            self.drawn = None;
             return;
         }
         let now = Instant::now();
@@ -3887,6 +3899,24 @@ impl SnowTrail {
 
     fn active(&self) -> bool {
         self.last.is_some()
+    }
+
+    /// Whether the map is drawn again this frame: when its prints, its
+    /// square or the shelter map it reads changed (`generation`, `shelter`:
+    /// what is drawn now), else every `SNOW_TRAIL_REDRAW` for what changes
+    /// slowly (the snow fallen since each print, which fills it in over
+    /// minutes; the memory a lying body sinks into). Drawn every frame, its
+    /// prints' thousands of texels each and its 16 MB copy cost the same
+    /// while everyone stood still.
+    fn redraw(&mut self, generation: u64, shelter: Option<(Mat4, Instant)>) -> bool {
+        let square = [self.uniform[0], self.uniform[1], self.uniform[2]];
+        let due = self
+            .drawn
+            .is_none_or(|(g, s, sh, at)| (g, s, sh) != (generation, square, shelter) || at.elapsed() >= SNOW_TRAIL_REDRAW);
+        if due {
+            self.drawn = Some((generation, square, shelter, Instant::now()));
+        }
+        due
     }
 
     /// Every position moved by `by` (a border crossing): the map stays on
@@ -4967,7 +4997,7 @@ impl Impostors {
             "{}\n{}\n{}",
             common_shader_for(paths),
             crate::object_shader_source(features),
-            crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
+            crate::env_shader_source(features)
         )
     }
 
@@ -13636,6 +13666,7 @@ impl Backend {
                     self.remake_frame_groups();
                     // (started again: its texels are new)
                     self.snow_trail.last = None;
+                    self.snow_trail.drawn = None;
                 }
             }
             let base_texels = if f.rain_look.deep_snow && snow_about {
@@ -16913,7 +16944,10 @@ impl Backend {
                 size,
             );
         }
-        if self.snow_trail.active() && !f.scene_paused {
+        // (again only when what it is drawn from changed, `SnowTrail::redraw`)
+        let prints_drawn = self.snow_trail.prints.as_ref().map_or(u64::MAX, |p| p.1);
+        let shelter_now = self.shelter_drawn;
+        if self.snow_trail.active() && !f.scene_paused && self.snow_trail.redraw(prints_drawn, shelter_now) {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow footprints"),
@@ -17004,6 +17038,20 @@ impl Backend {
             && base_made
             && self.rain_shelter(f);
         if points_on {
+            // (only the texels of the levels drawn: the textures are made for
+            // 8 levels of 192 cells, and deep snow draws 3 at the default
+            // reach. The rest is cleared, and nothing reads it)
+            let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
+            let size = wgpu::Extent3d {
+                width: (mesh.cells + 1).min(crate::water_effects::SNOW_POINTS_WIDE),
+                height: ((mesh.cells + 1) * mesh.levels).min(crate::water_effects::SNOW_POINTS_TALL),
+                depth_or_array_layers: 1,
+            };
+            let cells_size = wgpu::Extent3d {
+                width: (mesh.cells * 2).min(crate::water_effects::SNOW_CELLS_WIDE),
+                height: (mesh.cells * mesh.levels).min(crate::water_effects::SNOW_CELLS_TALL),
+                depth_or_array_layers: 1,
+            };
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow points"),
@@ -17034,13 +17082,9 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_pipeline(&self.pipelines.snow_points);
+                pass.set_scissor_rect(0, 0, size.width, size.height);
                 pass.draw(0..3, 0..1);
             }
-            let size = wgpu::Extent3d {
-                width: crate::water_effects::SNOW_POINTS_WIDE,
-                height: crate::water_effects::SNOW_POINTS_TALL,
-                depth_or_array_layers: 1,
-            };
             encoder.copy_texture_to_texture(
                 self.water_effects.snow_points_target.as_image_copy(),
                 self.water_effects.snow_points.as_image_copy(),
@@ -17080,6 +17124,7 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_pipeline(&self.pipelines.snow_point_shape);
+                pass.set_scissor_rect(0, 0, size.width, size.height);
                 pass.draw(0..3, 0..1);
             }
             encoder.copy_texture_to_texture(
@@ -17112,16 +17157,13 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_pipeline(&self.pipelines.snow_cells);
+                pass.set_scissor_rect(0, 0, cells_size.width, cells_size.height);
                 pass.draw(0..3, 0..1);
             }
             encoder.copy_texture_to_texture(
                 self.water_effects.snow_cells_target.as_image_copy(),
                 self.water_effects.snow_cells.as_image_copy(),
-                wgpu::Extent3d {
-                    width: crate::water_effects::SNOW_CELLS_WIDE,
-                    height: crate::water_effects::SNOW_CELLS_TALL,
-                    depth_or_array_layers: 1,
-                },
+                cells_size,
             );
         }
         mark(&mut encoder, MARK_WEATHER_MEMORY_END);
@@ -20033,6 +20075,34 @@ mod tests {
         assert!(x + w <= size && y + h <= size);
     }
 
+    /// The footprints' map is drawn again when what it is drawn from
+    /// changes, not every frame; what changes slowly waits for the refresh.
+    #[test]
+    fn footprints_map_redraws_only_when_its_sources_change() {
+        let mut trail = SnowTrail {
+            uniform: [16.0, 32.0, 64.0, 0.0],
+            ..Default::default()
+        };
+        assert!(trail.redraw(1, None), "first frame");
+        assert!(!trail.redraw(1, None), "nothing changed");
+        assert!(trail.redraw(2, None), "a print pressed");
+        trail.uniform[0] = 20.0;
+        assert!(trail.redraw(2, None), "the map moved on");
+        let shelter = Some((Mat4::IDENTITY, Instant::now()));
+        assert!(trail.redraw(2, shelter), "the shelter map drawn again");
+        assert!(!trail.redraw(2, shelter));
+        // the snow fallen fills the prints in over minutes: at the refresh
+        trail.uniform[3] = 5.0;
+        assert!(!trail.redraw(2, shelter));
+        trail.drawn = trail
+            .drawn
+            .map(|(g, s, sh, at)| (g, s, sh, at.checked_sub(SNOW_TRAIL_REDRAW).expect("half a second ago")));
+        assert!(trail.redraw(2, shelter), "the refresh");
+        // footprints off: drawn again from scratch when they come back
+        trail.advance(false, 0.0, Vec2::ZERO, 0.0, 64.0);
+        assert!(trail.drawn.is_none());
+    }
+
     #[test]
     fn deep_snow_has_enough_levels_for_its_reach() {
         // High at the default 15 m: three squares (the finest 7.68 m across,
@@ -21004,7 +21074,7 @@ mod tests {
                     "{}\n{}\n{}",
                     crate::common_shader_source(),
                     crate::object_shader_source(device.features()),
-                    crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
+                    crate::env_shader_source(device.features())
                 )
                 .into(),
             ),

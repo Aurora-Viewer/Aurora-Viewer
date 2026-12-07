@@ -160,6 +160,26 @@ struct Foot {
     /// Whether it stayed down since that print (dragged, or turning on
     /// its sole): its next print is joined to it (`drag_join`).
     dragging: bool,
+    /// The ground last looked for under it (`Scene::ground_below`): from
+    /// where, what was found, and when (`GROUND_STILL`).
+    ray: Option<(Vec3, Option<f32>, f32)>,
+}
+
+/// A foot within this of where the ground was last looked for under it
+/// (m), and for `GROUND_KEPT` s at most, keeps what was found: a standing
+/// foot, and the planted foot of a walk, sway by less. The ray goes through
+/// every triangle of what stands under the foot, and ran for each foot of
+/// each avatar every frame: in a crowd on a detailed floor, the snow's
+/// largest cost on the processor.
+const GROUND_STILL: f32 = 0.01;
+const GROUND_KEPT: f32 = 0.5;
+
+/// What a foot's last ray found (`Foot::ray`), if it still holds for a
+/// ray from `from` at `time`: within `GROUND_STILL` of it, and since less
+/// than `GROUND_KEPT`.
+fn kept_ground(ray: Option<(Vec3, Option<f32>, f32)>, from: Vec3, time: f32) -> Option<Option<f32>> {
+    ray.filter(|(p, _, t)| p.distance(from) <= GROUND_STILL && (0.0..GROUND_KEPT).contains(&(time - t)))
+        .map(|(_, ground, _)| ground)
 }
 
 /// A foot down presses another print once it has moved this far (m), or
@@ -445,7 +465,13 @@ impl SnowTrails {
                 seen.insert(key);
                 // what it stands on: from a little above the sole (an
                 // animation's sole sinks into it), up to 1.5 m down
-                let ground = scene.ground_below(world, at + Vec3::Z * 0.3, 1.8);
+                // (the last ray's, for a foot that has not moved: `GROUND_STILL`)
+                let from = at + Vec3::Z * 0.3;
+                let kept = kept_ground(scene.snow_trails.feet.get(&key).and_then(|f| f.ray), from, time);
+                let ground = match kept {
+                    Some(g) => g,
+                    None => scene.ground_below(world, from, 1.8),
+                };
                 let foot = scene.snow_trails.feet.entry(key).or_insert(Foot {
                     time,
                     low: at.z,
@@ -454,7 +480,11 @@ impl SnowTrails {
                     at,
                     last_print: None,
                     dragging: false,
+                    ray: None,
                 });
+                if kept.is_none() {
+                    foot.ray = Some((from, ground, time));
+                }
                 let step = foot.advance(at, ground, time);
                 if step == Step::None {
                     foot.dragging = false;
@@ -823,6 +853,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_still_foot_keeps_the_ground_its_last_ray_found() {
+        let ray = Some((Vec3::new(1.0, 2.0, 3.0), Some(2.5), 10.0));
+        assert_eq!(kept_ground(ray, Vec3::new(1.005, 2.0, 3.0), 10.2), Some(Some(2.5)));
+        // (nothing found is kept too: a foot in the air)
+        assert_eq!(kept_ground(Some((Vec3::ZERO, None, 1.0)), Vec3::ZERO, 1.1), Some(None));
+        assert_eq!(kept_ground(ray, Vec3::new(1.05, 2.0, 3.0), 10.2), None, "moved");
+        assert_eq!(kept_ground(ray, Vec3::new(1.0, 2.0, 3.0), 10.6), None, "too old");
+        assert_eq!(kept_ground(ray, Vec3::new(1.0, 2.0, 3.0), 9.0), None, "the clock went back");
+        assert_eq!(kept_ground(None, Vec3::ZERO, 0.0), None);
+    }
+
+    #[test]
     fn a_body_part_presses_an_oval_of_its_shape_only_near_the_ground() {
         // a shin lying along x: 25 cm long, 6 cm thick, its centre 7 cm up
         let shin = Mat4::from_scale_rotation_translation(Vec3::new(0.25, 0.06, 0.06), glam::Quat::IDENTITY, Vec3::new(1.0, 2.0, 0.07));
@@ -1034,6 +1076,7 @@ mod tests {
             at: Vec3::ZERO,
             last_print: None,
             dragging: false,
+            ray: None,
         };
         let mut t = 0.0;
         // standing: down every frame (the same print)
@@ -1070,6 +1113,7 @@ mod tests {
             at: Vec3::ZERO,
             last_print: None,
             dragging: false,
+            ray: None,
         };
         // up a 20° slope at 3 m/s: the ground under the foot rises about
         // 1.1 m/s; each step lifts the foot 15 cm, a third of the time down
@@ -1103,6 +1147,7 @@ mod tests {
             at: Vec3::ZERO,
             last_print: None,
             dragging: false,
+            ray: None,
         };
         let mut blind_down = 0;
         let mut t = 0.0;
@@ -1132,6 +1177,7 @@ mod tests {
             at: Vec3::ZERO,
             last_print: None,
             dragging: false,
+            ray: None,
         };
         // teleported 50 m away onto ground 20 m higher, without a pause:
         // down from the next frame (not after a minute of the low rising)

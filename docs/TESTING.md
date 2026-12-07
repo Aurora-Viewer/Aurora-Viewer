@@ -15059,7 +15059,7 @@ What the inventory must show with these scenarios:
   copy stays until a reload validates. The renderer reads `common.wgsl`,
   `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
   `water_caustics.wgsl` and `water_wake.wgsl` once, puts them together as
-  the build does (`object_shader_source`, `scene_shader_source`, the
+  the build does (`object_shader_source`, `env_shader_source`, `scene_shader_source`, the
   soft-shadow and early-depth rewrites), has naga validate every module
   (SSR's, the fog's and the stochastic transparency's too, even off, as they are made
   later from the same files), then compiles on a worker thread the scene's
