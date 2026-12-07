@@ -612,8 +612,9 @@ setLock(integer yes) {
         llSetVehicleFloatParam(VEHICLE_LINEAR_FRICTION_TIMESCALE, 0.05);
         llSetVehicleFloatParam(VEHICLE_ANGULAR_FRICTION_TIMESCALE, 0.05);
         llMoveToTarget(gAnchor, 0.05);
-        // movelockMe sets the target once; one settle tick later the viewer
-        // is told that the hold is confirmed, and the timer stops.
+        // As movelockMe: the target is set at acquisition and re-asserted
+        // only inside the bounded settle window, which reports the confirmed
+        // hold and then stops the timer.
         gSettleUntil = llGetTime() + 0.6;
         gSettleTries = 2;
     } else {
