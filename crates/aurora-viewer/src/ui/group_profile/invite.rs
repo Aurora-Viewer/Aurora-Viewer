@@ -362,7 +362,7 @@ impl InviteUi {
         let mut done = false;
         let modal = widgets::Modal::new(egui::Id::unique("group_invite_notice")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new(text).size(12.5).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, egui::RichText::new(text).size(12.5).color(p.ink));
             ui.add_space(10.0);
             if widgets::action_button(
                 ui,

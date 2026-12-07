@@ -2265,10 +2265,12 @@ pub(crate) mod tests {
             max_texture_size: 0,
             adapters: Vec::new(),
             notice: None,
+            software: None,
             vulkan: None,
             ray_tracing: Default::default(),
             dlss: Default::default(),
             dlss_folder: None,
+            metalfx: Default::default(),
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),
