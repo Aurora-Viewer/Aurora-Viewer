@@ -998,7 +998,10 @@ fn a_copied_link_is_not_pasted_as_another_link() {
             !paste_allowed(&inv, &[original, copied], id(8000), false, true, &none, &none),
             "{copied}"
         );
+        // pasted or dropped as a link, the plan refuses it too
+        assert!(paste(&inv, &[copied], id(8000), false, true, &none, &none).is_err(), "{copied}");
     }
+    assert!(paste(&inv, &[original], id(8000), false, true, &none, &none).is_ok());
 }
 
 #[test]

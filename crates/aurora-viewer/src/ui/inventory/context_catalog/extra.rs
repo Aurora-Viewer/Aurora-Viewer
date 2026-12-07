@@ -25,6 +25,10 @@ pub(in crate::ui::inventory) struct FolderCache {
     key: Option<(Uuid, u64)>,
     contacts: Vec<Uuid>,
     complete: bool,
+    /// The selected folders and the inventory's generation `outfits` was
+    /// gathered for: the menu is built at every frame while it is open.
+    outfits_key: Option<(Vec<Uuid>, u64)>,
+    outfits: Vec<Result<Vec<Uuid>, ()>>,
 }
 
 impl FolderCache {
@@ -44,6 +48,29 @@ impl FolderCache {
                 .collect();
         }
         &self.contacts
+    }
+
+    /// What each of `folders` would take off (`wearable_contents`: the
+    /// originals of its wearables, objects and gestures), or an error while
+    /// it cannot be planned yet, walked again only once the inventory
+    /// changes.
+    pub(in crate::ui::inventory) fn outfits(&mut self, inv: &Inventory, folders: &[Uuid]) -> &[Result<Vec<Uuid>, ()>] {
+        if self
+            .outfits_key
+            .as_ref()
+            .is_none_or(|(ids, generation)| ids != folders || *generation != inv.generation)
+        {
+            self.outfits_key = Some((folders.to_vec(), inv.generation));
+            self.outfits = folders
+                .iter()
+                .map(|id| {
+                    crate::world::appearance::wearable_contents(inv, *id)
+                        .map(|links| links.into_iter().map(|l| l.target).collect())
+                        .map_err(|_| ())
+                })
+                .collect();
+        }
+        &self.outfits
     }
 }
 

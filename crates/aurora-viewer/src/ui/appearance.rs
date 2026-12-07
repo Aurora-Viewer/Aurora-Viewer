@@ -2039,14 +2039,18 @@ pub fn show(
         // so a frame whose rows outgrew the measure (a section opening, its
         // height growing at every frame of its animation) made the window
         // that much taller for good, the list taking the new room (#6027).
-        // That frame is clipped and discarded instead.
+        // That frame is clipped and discarded instead. Only rows the list
+        // cannot make room for, at its least height, grow the window, from
+        // the frame that measured them (many temporary attachments, a large
+        // text scale).
         let room = ui.available_rect_before_wrap();
+        let height = (room.height() - reserved).max(100.0);
+        let room = room.with_max_y(room.max.y.max(room.min.y + height + reserved));
         let outer = ui;
         let mut rows = outer.new_child(egui::UiBuilder::new().id_salt("appearance_list_rows").max_rect(room));
         rows.shrink_clip_rect(room);
         let ui = &mut rows;
         let list_top = ui.cursor().top();
-        let height = (ui.available_height() - reserved).max(100.0);
         let showcase = view == ListView::Showcase;
         if showcase {
             // the framed list's height: its own and its margins
@@ -3418,15 +3422,30 @@ mod tests {
         }
     }
 
-    /// #6027: the Worn tab with Temporary attachments opened keeps its size.
+    /// #6027: the Worn tab with Temporary attachments opened keeps its size,
+    /// the list making room for the section, and the section shows.
     #[test]
     fn worn_tab_keeps_its_size_with_temporary_attachments_open() {
         for scale in [1.0, 1.1, 1.15, 1.25, 1.35] {
-            worn_tab_keeps_its_size_at(scale);
+            let (before, sizes, shown) = worn_tab_with_temporary_attachments_open(scale);
+            assert!(shown, "scale {scale}: the section's line is inside the window");
+            assert!(
+                sizes.windows(2).all(|w| w[0] == w[1]),
+                "scale {scale}: {before:?} -> {:?} … {:?}",
+                sizes[0],
+                sizes[59]
+            );
+            assert_eq!(
+                sizes[59],
+                before.size(),
+                "scale {scale}: opening the section leaves the window as it was"
+            );
         }
     }
 
-    fn worn_tab_keeps_its_size_at(scale: f32) {
+    /// The window's rect before, its sizes over the 60 frames after the
+    /// section is opened, and whether its empty line is then inside it.
+    fn worn_tab_with_temporary_attachments_open(scale: f32) -> (egui::Rect, Vec<Vec2>, bool) {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, scale);
         let _icons = icons::Icons::load(&ctx, None);
@@ -3469,18 +3488,9 @@ mod tests {
             sizes.push(area(&ctx).size());
         }
         let label = aurora_i18n::tr!("ui-appearance-no-temporary-items").to_string();
-        label_position(&ctx, &mut world, &mut st, &label);
-        assert!(
-            sizes.windows(2).all(|w| w[0] == w[1]),
-            "scale {scale}: {before:?} -> {:?} … {:?}",
-            sizes[0],
-            sizes[59]
-        );
-        assert_eq!(
-            sizes[59],
-            before.size(),
-            "scale {scale}: opening the section leaves the window as it was"
-        );
+        let line = label_position(&ctx, &mut world, &mut st, &label);
+        let shown = area(&ctx).contains(line);
+        (before, sizes, shown)
     }
 
     #[test]

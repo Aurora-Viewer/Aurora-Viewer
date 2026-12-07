@@ -921,6 +921,9 @@ fn center_card(
             cards::card(ui, p, icons, world, env.images, env.emoji, wanted_images, n, false, true)
         }
     });
+    if window {
+        super::notifications::script_prompt_drawn(ui, n, inner.response.rect);
+    }
     // a new version of Aurora: the aurora's edge, read or not
     if matches!(n.data, Data::Update { .. }) {
         aurora::paint_edge(ui, p, inner.response.rect);
