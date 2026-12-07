@@ -66,6 +66,10 @@ const time = document.querySelector('#time');
 const labels = document.body.dataset;
 let volume = @VOLUME@;
 video.volume = volume / 100;
+const seekInterval = 80;
+let pendingSeek = null;
+let seekTimer = null;
+let lastSeek = -Infinity;
 
 function action(button, label, glyph) {
   button.title = label;
@@ -158,14 +162,37 @@ controls.addEventListener('keydown', event => {
   openRates(false);
   speed.focus();
 });
+function commitSeek() {
+  clearTimeout(seekTimer);
+  seekTimer = null;
+  const target = pendingSeek;
+  pendingSeek = null;
+  if (target === null || seek.disabled) return;
+  lastSeek = performance.now();
+  video.currentTime = target;
+}
+
+function continueScrubbing() {
+  if (pendingSeek === null || seekTimer !== null || video.seeking) return;
+  const wait = seekInterval - (performance.now() - lastSeek);
+  if (wait <= 0) commitSeek();
+  else seekTimer = setTimeout(() => {
+    seekTimer = null;
+    continueScrubbing();
+  }, wait);
+}
+
 seek.addEventListener('input', () => {
-  // Preview the time while dragging. Each media seek can interrupt decoding
-  // and fetch another range, so wait for the native slider's commit event.
-  if (!seek.disabled) showTime(Number(seek.value) * video.duration);
+  if (seek.disabled) return;
+  pendingSeek = Number(seek.value) * video.duration;
+  showTime(pendingSeek);
+  // A drag can generate input faster than the decoder can seek. Preview the
+  // first position immediately, then keep just the newest target.
+  if (seek.matches(':active')) continueScrubbing();
+  else commitSeek();
 });
-seek.addEventListener('change', () => {
-  if (!seek.disabled) video.currentTime = Number(seek.value) * video.duration;
-});
+seek.addEventListener('change', commitSeek);
+video.addEventListener('seeked', continueScrubbing);
 video.addEventListener('loadedmetadata', () => {
   if (video.videoWidth && video.videoHeight) {
     new Image().src = '/aspect?k=@KEY@&w=' + video.videoWidth + '&h=' + video.videoHeight;
