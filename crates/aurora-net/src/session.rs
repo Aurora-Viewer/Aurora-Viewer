@@ -8523,9 +8523,6 @@ mod script_dialog_tests {
         }
     }
 
-    /// #2810: AgentUpdate's Far is the draw distance of the viewer's
-    /// controls (the simulator connects the neighbours within it), not a
-    /// value of the session's own that stayed at 128 m.
     #[tokio::test]
     async fn a_region_announced_on_a_new_host_replaces_the_old_one() {
         const HERE: RegionHandle = 10;
@@ -8561,6 +8558,9 @@ mod script_dialog_tests {
         assert_eq!(session.main, Some(main_addr));
     }
 
+    /// #2810: AgentUpdate's Far is the draw distance of the viewer's
+    /// controls (the simulator connects the neighbours within it), not a
+    /// value of the session's own that stayed at 128 m.
     #[tokio::test]
     async fn agent_update_asks_for_the_viewers_draw_distance() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
