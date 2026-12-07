@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
-//   newview/llagentlanguage.h, newview/llaisapi.cpp, newview/llappearancemgr.cpp,
+//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llchatservicehistory.cpp,
 //   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
 //   llmessage/llcorehttputil.h, newview/llenvironment.cpp,
@@ -21,10 +21,18 @@
 //   newview/llnearbyvoicemoderation.h, newview/llpanelcontents.cpp,
 //   newview/llpanelcontents.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofileclassifieds.h, newview/llpanelsnapshotpostcard.cpp,
-//   newview/llpbrterrainfeatures.cpp,
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llaisapi.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpbrterrainfeatures.cpp
+//     Copyright (C) 2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
