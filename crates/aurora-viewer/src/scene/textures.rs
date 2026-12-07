@@ -2559,13 +2559,24 @@ impl TextureStreamer {
     /// on a copy that outlived its interest takes the texture back: a
     /// preview only streams finer what something references.
     pub fn keep_ui_image(&mut self, renderer: &mut Renderer, id: Uuid) {
-        if id.is_nil() || self.hold_ui_image(&id) {
+        if id.is_nil() || self.renew_ui_image(&id) {
             return;
         }
         self.ui_permanent.insert(id);
         self.ui_asked.insert(id, Instant::now());
         self.take_ui_interest(renderer, id);
-        self.note_usage_fixed(&id, 256.0);
+        self.note_usage_fixed(&id, self.ui_side(&id) as f32);
+    }
+
+    /// Renews the interest in `id` and its UI size, if it has one: each
+    /// `recompute_wants` halves the fixed demand, and a picture shown for
+    /// minutes whose interest only was renewed stopped loading finer (#5453).
+    pub fn renew_ui_image(&mut self, id: &Uuid) -> bool {
+        if !self.hold_ui_image(id) {
+            return false;
+        }
+        self.note_usage_fixed(id, self.ui_side(id) as f32);
+        true
     }
 
     /// Renews the interest in `id`, if it has one.
@@ -3715,6 +3726,49 @@ impl TextureStreamer {
         let mut e = tests::entry(decoded, 0.0);
         e.refs = refs;
         self.entries.insert(id, e);
+    }
+
+    /// For the tests of its users: an interface image streamed with the
+    /// UI's interest (as `want_ui_image` leaves it), its header known or not.
+    #[cfg(test)]
+    pub(crate) fn test_ui_image(&mut self, id: Uuid, size: Option<(u32, u32)>) {
+        let mut e = tests::entry(None, 0.0);
+        e.info = size.map(|(width, height)| J2kInfo {
+            width,
+            height,
+            components: 3,
+            levels: 5,
+        });
+        self.entries.insert(id, e);
+        self.ui_wanted.insert(id);
+        self.ui_permanent.insert(id);
+        self.ui_asked.insert(id, Instant::now());
+    }
+
+    /// For the tests of its users: the header of an interface image read.
+    #[cfg(test)]
+    pub(crate) fn test_ui_header(&mut self, id: Uuid, width: u32, height: u32) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.info = Some(J2kInfo {
+                width,
+                height,
+                components: 3,
+                levels: 5,
+            });
+        }
+    }
+
+    /// For the tests of its users: a decoded UI copy waiting to be taken.
+    #[cfg(test)]
+    pub(crate) fn test_ui_copy(&mut self, id: Uuid, width: u32, height: u32) {
+        self.ui_ready.insert(id, (width, height, vec![200; (width * height * 4) as usize]));
+    }
+
+    /// For the tests of its users: the fixed demand on a texture, and
+    /// whether the UI still holds it.
+    #[cfg(test)]
+    pub(crate) fn test_ui_demand(&self, id: &Uuid) -> (f32, bool) {
+        (self.entries.get(id).map_or(0.0, |e| e.fixed_px), self.ui_asked.contains_key(id))
     }
 
     /// For the tests of its users: the texture's sculpt map decoded.
@@ -5090,6 +5144,28 @@ mod tests {
         streamer.release_ui_image(&kept);
         assert!(!streamer.ui_wanted.contains(&kept), "the next want_ui_image delivers a copy again");
         assert_eq!(streamer.entries[&kept].refs, 0);
+    }
+
+    /// A picture still shown keeps its UI size: `recompute_wants` halves the
+    /// fixed demand at each pass, and each renewal of its interest (the
+    /// `keep_ui_image` of a window that still shows it) notes it again (#5453).
+    #[test]
+    fn a_kept_ui_image_keeps_its_fixed_demand_across_recomputes() {
+        let image = Uuid::from_u128(0x5453);
+        let mut streamer = pressed(0, vec![(image.as_u128(), entry(None, 0.0))]);
+        assert!(!streamer.renew_ui_image(&image), "no interest yet: keep_ui_image takes it");
+        streamer.ui_wanted.insert(image);
+        streamer.ui_permanent.insert(image);
+        streamer.ui_asked.insert(image, Instant::now());
+        for _ in 0..6 {
+            assert!(streamer.renew_ui_image(&image));
+            assert_eq!(streamer.entries[&image].fixed_px, 256.0);
+            streamer.recompute_wants();
+        }
+        assert!(streamer.entries[&image].fixed_px < 256.0, "unrenewed, it decays");
+        streamer.show_outfit_portrait(Some(image));
+        assert!(streamer.renew_ui_image(&image));
+        assert_eq!(streamer.entries[&image].fixed_px, 1024.0, "the large outfit portrait's own size");
     }
 
     #[test]
