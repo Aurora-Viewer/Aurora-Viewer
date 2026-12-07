@@ -346,6 +346,13 @@ impl Clip {
         matches!(&self.0, ClipSource::Hosted(hosted::Hosted::TikTok { .. }))
     }
 
+    pub fn tiktok_post(&self) -> Option<String> {
+        match &self.0 {
+            ClipSource::Hosted(video @ hosted::Hosted::TikTok { .. }) => Some(video.page()),
+            _ => None,
+        }
+    }
+
     pub fn minimum_width(&self) -> f32 {
         match &self.0 {
             ClipSource::Hosted(video) => video.minimum_width(),
@@ -409,22 +416,31 @@ fn attribute_text(s: &str) -> String {
 }
 
 const TIKTOK_PLAYBACK_ERROR: &str = "tiktok-playback-error";
+const TIKTOK_RATE_LIMIT: &str = "tiktok-rate-limit";
 
-/// Only the local player wrapper can report a TikTok playback failure.
-pub fn tiktok_playback_failed(location: &str) -> bool {
-    if !location.ends_with(TIKTOK_PLAYBACK_ERROR) {
-        return false;
-    }
-    let Some(port) = player_server() else {
-        return false;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TikTokFailure {
+    Playback,
+    RateLimited,
+}
+
+/// Only the local player wrapper can report a TikTok failure.
+pub fn tiktok_failure(location: &str) -> Option<TikTokFailure> {
+    let failure = if location.ends_with(TIKTOK_PLAYBACK_ERROR) {
+        TikTokFailure::Playback
+    } else if location.ends_with(TIKTOK_RATE_LIMIT) {
+        TikTokFailure::RateLimited
+    } else {
+        return None;
     };
-    reqwest::Url::parse(location).is_ok_and(|url| {
-        url.scheme() == "http"
-            && url.host_str() == Some("127.0.0.1")
-            && url.port() == Some(port)
-            && url.path() == "/clip"
-            && url.fragment() == Some(TIKTOK_PLAYBACK_ERROR)
-    })
+    let port = player_server()?;
+    let url = reqwest::Url::parse(location).ok()?;
+    (url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(port)
+        && url.path() == "/clip"
+        && matches!(url.fragment(), Some(TIKTOK_PLAYBACK_ERROR | TIKTOK_RATE_LIMIT)))
+    .then_some(failure)
 }
 
 /// The page holding a clip (checked), looping as a GIF does, with the
@@ -466,14 +482,21 @@ fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
             ClipSource::Hosted(hosted::Hosted::TikTok { .. }) => {
                 r#"<script>(function(){
                 const playbackError = '#tiktok-playback-error';
+                const rateLimit = '#tiktok-rate-limit';
                 window.addEventListener('message', function(event) {
                     const frame = document.querySelector('iframe');
                     const data = event.data;
                     if (event.origin !== 'https://www.tiktok.com' || !frame ||
                         event.source !== frame.contentWindow || data?.['x-tiktok-player'] !== true) return;
-                    if (data.type === 'onPlayerError' && data.value?.errorCode === 3001) {
-                        if (location.hash !== playbackError) location.replace(playbackError);
-                    } else if (data.type === 'onStateChange' && data.value === 1 && location.hash === playbackError) {
+                    if (data.type === 'onPlayerError') {
+                        const code = data.value?.errorCode;
+                        if (code === 2005 || data.value?.errorType === 'TOO_MANY_REQUESTS') {
+                            if (location.hash !== rateLimit) location.replace(rateLimit);
+                        } else if ([1001, 2001, 3001].includes(code) && !location.hash) {
+                            location.replace(playbackError);
+                        }
+                    } else if (data.type === 'onCurrentTime' && data.value?.currentTime > 0 &&
+                               (location.hash === playbackError || location.hash === rateLimit)) {
                         location.replace(location.pathname + location.search + '#');
                     }
                 });
@@ -1000,13 +1023,15 @@ fn new_video_providers_wait_for_consent_under_known_sites() {
 #[test]
 fn tiktok_opens_the_provider_controls_without_asking_it_to_autoplay() {
     let url = "https://www.tiktok.com/@scout2015/video/6718335390845095173";
-    let clip = Clip::of(url).unwrap();
+    let clip = Clip::of(&format!("{url}?tracking=keep-out")).unwrap();
+    assert_eq!(clip.tiktok_post().as_deref(), Some(url));
     assert!(clip.requires_player_click());
     assert!(clip.player().contains("autoplay=0"));
     let page = clip_page(&clip, 100, 1);
     assert!(!page.contains("postMessage"));
     assert!(page.contains(TIKTOK_PLAYBACK_ERROR));
-    assert!(page.contains("data.value?.errorCode === 3001"));
+    assert!(page.contains("code === 2005"));
+    assert!(page.contains("[1001, 2001, 3001].includes(code)"));
     assert!(page.contains("event.source !== frame.contentWindow"));
     assert!(page.contains("event.origin !== 'https://www.tiktok.com'"));
 }
@@ -1015,12 +1040,15 @@ fn tiktok_opens_the_provider_controls_without_asking_it_to_autoplay() {
 fn tiktok_failure_is_read_only_from_the_local_clip_page() {
     let clip = Clip::of("https://www.tiktok.com/@scout2015/video/6718335390845095173").unwrap();
     let page = clip.player_page(&PlayerOptions::default(), 1);
-    assert!(!tiktok_playback_failed(&page));
-    assert!(tiktok_playback_failed(&format!("{page}#{TIKTOK_PLAYBACK_ERROR}")));
-    assert!(!tiktok_playback_failed(&format!(
-        "https://www.tiktok.com/clip#{TIKTOK_PLAYBACK_ERROR}"
-    )));
-    assert!(!tiktok_playback_failed(&format!("{page}#{TIKTOK_PLAYBACK_ERROR}-other")));
+    assert_eq!(tiktok_failure(&page), None);
+    for (marker, reason) in [
+        (TIKTOK_PLAYBACK_ERROR, TikTokFailure::Playback),
+        (TIKTOK_RATE_LIMIT, TikTokFailure::RateLimited),
+    ] {
+        assert_eq!(tiktok_failure(&format!("{page}#{marker}")), Some(reason));
+        assert_eq!(tiktok_failure(&format!("https://www.tiktok.com/clip#{marker}")), None);
+        assert_eq!(tiktok_failure(&format!("{page}#{marker}-other")), None);
+    }
 }
 
 pub fn adult_link(url: &str) -> bool {

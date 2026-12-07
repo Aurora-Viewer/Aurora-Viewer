@@ -222,8 +222,37 @@ struct Playing {
 }
 
 impl Playing {
-    fn browser_fallback(&self) -> bool {
-        self.tiktok && lp::tiktok_playback_failed(&self.web.location)
+    fn tiktok_failure(&self) -> Option<lp::TikTokFailure> {
+        self.tiktok.then(|| lp::tiktok_failure(&self.web.location)).flatten()
+    }
+
+    fn tiktok_fallback(&mut self, ui: &mut egui::Ui, failure: lp::TikTokFailure) {
+        let Some(post) = lp::Clip::of(&self.link).and_then(|clip| clip.tiktok_post()) else {
+            return;
+        };
+        let message = match failure {
+            lp::TikTokFailure::Playback => aurora_i18n::tr!("ui-chat-preview-tiktok-unavailable"),
+            lp::TikTokFailure::RateLimited => aurora_i18n::tr!("ui-chat-preview-tiktok-rate-limited"),
+        };
+        ui.label(message);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(aurora_i18n::tr!("ui-chat-preview-tiktok-open-here")).clicked() {
+                self.web.navigate(&post);
+                // The full publisher page needs more room than the portrait embed.
+                self.window = true;
+                self.minimum_width = 500.0_f32.min(crate::ui::layout::work_area(ui.ctx()).width());
+                self.aspect = 4.0 / 3.0;
+                self.inline_target = None;
+                self.fitted = false;
+            }
+            if ui
+                .button(aurora_i18n::tr!("ui-chat-preview-open"))
+                .on_hover_text(link_tip(&post, false))
+                .clicked()
+            {
+                open_preview_in_system_browser(ui.ctx(), &post);
+            }
+        });
     }
 }
 
@@ -817,7 +846,7 @@ impl Previews {
         let mut open = true;
         let (mut browser, mut copy_link, mut settings, mut toggle_sound, mut dock) = (false, false, false, false, false);
         let work = crate::ui::layout::work_area(ctx);
-        let fallback = v.browser_fallback();
+        let fallback = v.tiktok_failure();
         let can_dock = v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
         let dock_height = if can_dock { 27.0 } else { 0.0 };
         let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
@@ -848,10 +877,10 @@ impl Previews {
                     dock = ui.small_button(aurora_i18n::tr!("ui-chat-preview-dock")).clicked();
                 });
             }
-            let mut size = ui.available_size();
-            if fallback {
-                size.y -= ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            if let Some(failure) = fallback {
+                v.tiktok_fallback(ui, failure);
             }
+            let mut size = ui.available_size();
             if v.native_video {
                 size.y -= ui.spacing().interact_size.y;
             }
@@ -859,9 +888,6 @@ impl Previews {
             web.show(v, ui, p, size);
             if v.native_video {
                 native_video_control(ui, &mut v.web);
-            }
-            if fallback {
-                ui.vertical_centered(|ui| player_browser_fallback(ui, &v.link));
             }
             size
         });
@@ -1436,16 +1462,6 @@ fn open_preview_in_system_browser(ctx: &egui::Context, url: &str) {
     crate::ui::context::request(ctx, crate::ui::context::CtxAction::OpenUrlExternal(url.to_owned()));
 }
 
-fn player_browser_fallback(ui: &mut egui::Ui, url: &str) {
-    if ui
-        .button(aurora_i18n::tr!("ui-chat-preview-open"))
-        .on_hover_text(link_tip(url, false))
-        .clicked()
-    {
-        open_preview_in_system_browser(ui.ctx(), url);
-    }
-}
-
 fn link_tip(url: &str, copy: bool) -> String {
     let action = if copy {
         aurora_i18n::tr!("ui-chat-preview-copy-link")
@@ -1606,11 +1622,12 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         (None, true) => "YouTube".to_owned(),
         (None, false) => format!("{channel} · YouTube"),
     };
-    let here = pv.playing.as_ref().filter(|v| v.key == k).map(|v| v.window);
+    let active = pv.playing.as_ref().filter(|v| v.key == k);
+    let here = active.map(|v| v.window);
     // Provider minimums apply only while using that provider in the chat.
     // A clip coming into view must not resize its own card by starting.
     let playing_width = width.max(minimum_width).min(ui.available_width().max(width));
-    let fits_inline = video_size(playing_width, aspect).x >= minimum_width;
+    let fits_inline = video_size(playing_width, aspect).x >= active.map_or(minimum_width, |v| v.minimum_width);
     let width = if here == Some(false) { playing_width } else { width };
     // the video in its own shape; the card no narrower than its text needs
     let size = video_size(width, aspect);
@@ -1751,8 +1768,11 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                     bottom: 10,
                 })
                 .show(ui, |ui| {
-                    if here == Some(false) && pv.playing.as_ref().is_some_and(Playing::browser_fallback) {
-                        player_browser_fallback(ui, url);
+                    if here == Some(false)
+                        && let Some(player) = pv.playing.as_mut().filter(|v| v.key == k)
+                        && let Some(failure) = player.tiktok_failure()
+                    {
+                        player.tiktok_fallback(ui, failure);
                     }
                     ui.horizontal(|ui| {
                         // room kept for the buttons while it plays here, so
