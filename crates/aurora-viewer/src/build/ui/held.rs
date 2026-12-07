@@ -2,7 +2,10 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llviewerwindow.cpp, newview/llfloatertools.cpp,
 //   newview/lltoolcomp.cpp, newview/lltoolselectrect.cpp,
-//   newview/lltoolface.cpp, newview/lltoolplacer.cpp
+//   newview/lltoolface.cpp, newview/lltoolplacer.cpp,
+//   newview/lltoolpipette.cpp, newview/lltoolgrab.cpp,
+//   newview/lltoolselectland.cpp, newview/lltoolbrush.cpp,
+//   newview/lltoolfocus.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/qtoolalign.cpp
@@ -30,11 +33,27 @@
 //!   handle goes to the manipulator, any other press to `LLToolSelectRect`
 //!   (lltoolselectrect.cpp), which captures it too, a plain click on an
 //!   object included;
-//! - Grab, Land (select and brush) and the camera (`LLToolCamera`, the Focus
-//!   tool and Alt drags);
+//! - Grab (`LLToolGrab`, lltoolgrab.cpp), Land (`LLToolSelectLand`,
+//!   lltoolselectland.cpp, and `LLToolBrushLand`, lltoolbrush.cpp) and the
+//!   camera (`LLToolCamera`, lltoolfocus.cpp: the Focus tool and Alt drags);
+//! - the texture and colour pipette (`LLToolPipette::handleMouseDown`,
+//!   lltoolpipette.cpp), whatever the edit mode;
+//! - Create with Shift or Ctrl, which selects instead of placing
+//!   (`LLToolCompCreate::handleMouseDown` hands the press to
+//!   `LLToolSelectRect`, which captures it);
 //! - not Select Face (`LLToolFace`, lltoolface.cpp), Align (`QToolAlign`,
-//!   qtoolalign.cpp) nor Create (`LLToolPlacer`, lltoolplacer.cpp): they pick
-//!   on the press and capture nothing, so the window stays.
+//!   qtoolalign.cpp) nor a Create press that places (`LLToolPlacer`,
+//!   lltoolplacer.cpp): they pick on the press and capture nothing, so the
+//!   window stays.
+//!
+//! A value typed in a build field is committed before the windows step
+//! aside. egui forgets the focus of a widget that is not drawn and reports
+//! `lost_focus` only in the pass right after the focus went, so a field
+//! hidden in that pass would never commit. It is drawn in it: a world press
+//! made while a field has the keyboard takes the focus at once and waits for
+//! one interface pass before the world tool runs (`press_while_typing`,
+//! app/click_pick.rs), and only then does the world hold the mouse. Test
+//! `a_value_typed_before_a_world_drag_is_kept_while_the_windows_step_aside`.
 //!
 //! Firestorm's Build window holds every tool's panel; Aurora's are the main
 //! window, its sections in windows of their own and the tool windows, which
@@ -57,19 +76,24 @@ pub struct WorldHold {
     pub camera: bool,
     /// A worn HUD is being moved by hand (`hud_drag.rs`).
     pub hud: bool,
+    /// The press samples with the texture or colour pipette
+    /// (`LLToolPipette`).
+    pub pipette: bool,
 }
 
 /// Whether the build windows step aside this frame (LLViewerWindow::updateLayout).
-pub fn hides(tool: Tool, mode: EditMode, manip_drag: bool, hold: WorldHold) -> bool {
+/// `create_selects`: the Create tool's press was made with Shift or Ctrl.
+pub fn hides(tool: Tool, mode: EditMode, manip_drag: bool, create_selects: bool, hold: WorldHold) -> bool {
     if manip_drag || hold.camera || hold.hud {
         return true;
     }
     hold.press
-        && match tool {
-            Tool::Edit => mode.is_manip(),
-            Tool::Grab | Tool::Land | Tool::Focus => true,
-            Tool::Create => false,
-        }
+        && (hold.pipette
+            || match tool {
+                Tool::Edit => mode.is_manip(),
+                Tool::Grab | Tool::Land | Tool::Focus => true,
+                Tool::Create => create_selects,
+            })
 }
 
 /// Every build window that steps aside: the main one, its sections in
@@ -83,7 +107,7 @@ fn window_ids() -> impl Iterator<Item = &'static str> {
 /// Keep the build windows off screen this frame when the world holds the
 /// mouse. Returns whether it does.
 pub(super) fn apply(ctx: &egui::Context, tool: &BuildTool, hold: WorldHold) -> bool {
-    let hidden = hides(tool.tool, tool.edit_mode, tool.manip.dragging(), hold);
+    let hidden = hides(tool.tool, tool.edit_mode, tool.manip.dragging(), tool.create_selects, hold);
     if hidden {
         for id in window_ids() {
             crate::ui::widgets::hide_this_frame(ctx, id);
@@ -100,49 +124,63 @@ mod tests {
         press: true,
         camera: false,
         hud: false,
+        pipette: false,
     };
 
     #[test]
     fn move_rotate_and_stretch_hide_the_windows_while_the_world_is_pressed() {
         for mode in [EditMode::Move, EditMode::Rotate, EditMode::Stretch] {
             assert!(
-                hides(Tool::Edit, mode, false, PRESS),
+                hides(Tool::Edit, mode, false, false, PRESS),
                 "{mode:?}: a press, a click or a drag selection"
             );
-            assert!(hides(Tool::Edit, mode, true, PRESS), "{mode:?}: a handle dragged");
-            assert!(!hides(Tool::Edit, mode, false, WorldHold::default()), "{mode:?}: released");
+            assert!(hides(Tool::Edit, mode, true, false, PRESS), "{mode:?}: a handle dragged");
+            assert!(!hides(Tool::Edit, mode, false, false, WorldHold::default()), "{mode:?}: released");
         }
     }
 
     #[test]
     fn select_face_align_and_create_capture_nothing_and_keep_the_windows() {
-        assert!(!hides(Tool::Edit, EditMode::Face, false, PRESS));
-        assert!(!hides(Tool::Edit, EditMode::Align, false, PRESS));
-        assert!(!hides(Tool::Create, EditMode::Move, false, PRESS));
+        assert!(!hides(Tool::Edit, EditMode::Face, false, false, PRESS));
+        assert!(!hides(Tool::Edit, EditMode::Align, false, false, PRESS));
+        assert!(!hides(Tool::Create, EditMode::Move, false, false, PRESS));
+    }
+
+    #[test]
+    fn the_pipette_and_a_create_press_that_selects_hide_the_windows() {
+        let pipette = WorldHold { pipette: true, ..PRESS };
+        // LLToolPipette captures the press, whatever the edit mode
+        for mode in [EditMode::Face, EditMode::Align, EditMode::Move] {
+            assert!(hides(Tool::Edit, mode, false, false, pipette), "{mode:?}");
+        }
+        assert!(hides(Tool::Create, EditMode::Move, false, false, pipette));
+        // Create with Shift or Ctrl goes to LLToolSelectRect
+        assert!(hides(Tool::Create, EditMode::Move, false, true, PRESS));
+        assert!(!hides(Tool::Create, EditMode::Move, false, true, WorldHold::default()), "released");
     }
 
     #[test]
     fn grab_land_and_the_camera_hide_the_windows_like_any_world_capture() {
         for tool in [Tool::Grab, Tool::Land, Tool::Focus] {
-            assert!(hides(tool, EditMode::Move, false, PRESS), "{tool:?}");
+            assert!(hides(tool, EditMode::Move, false, false, PRESS), "{tool:?}");
         }
         let camera = WorldHold {
             camera: true,
             ..WorldHold::default()
         };
         // an Alt drag, whatever the tool
-        assert!(hides(Tool::Create, EditMode::Face, false, camera));
+        assert!(hides(Tool::Create, EditMode::Face, false, false, camera));
         let hud = WorldHold {
             hud: true,
             ..WorldHold::default()
         };
-        assert!(hides(Tool::Edit, EditMode::Face, false, hud));
+        assert!(hides(Tool::Edit, EditMode::Face, false, false, hud));
     }
 
     #[test]
     fn nothing_held_keeps_the_windows() {
         for tool in [Tool::Edit, Tool::Grab, Tool::Land, Tool::Focus, Tool::Create] {
-            assert!(!hides(tool, EditMode::Move, false, WorldHold::default()), "{tool:?}");
+            assert!(!hides(tool, EditMode::Move, false, false, WorldHold::default()), "{tool:?}");
         }
     }
 

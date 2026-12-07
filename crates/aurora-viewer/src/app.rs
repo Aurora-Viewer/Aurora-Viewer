@@ -21383,6 +21383,8 @@ impl App {
                         .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
                     self.build
                         .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
+                    // (read before `env` borrows the media)
+                    let pipette_press = self.left_down && (self.texture_pipette() || self.color_pipette());
                     let mut env = crate::build::ui::Env {
                         images: &self.ui_images,
                         media: &mut self.media,
@@ -21398,6 +21400,7 @@ impl App {
                         press: self.left_down,
                         camera: self.mouse_mode != MouseMode::None,
                         hud: self.hud_drag.is_some(),
+                        pipette: pipette_press,
                     };
                     if crate::build::ui::show(&ctx, &p, &mut self.build, &mut self.world, &mut self.settings.build, mods, &mut env) {
                         self.settings.save();
