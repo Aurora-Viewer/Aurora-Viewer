@@ -2592,6 +2592,9 @@ dlss-update-later = Plus tard
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = Interpolation d'images AMD FidelityFX : jusqu'à deux fois plus d'images à l'écran (avec la synchronisation verticale, les images dessinées se fixent à la moitié de la fréquence de l'écran). Ajoute environ une demi-image de délai ; les mouvements rapides et les nouvelles particules peuvent laisser des défauts. Non utilisée en VR ni pour les photos.
 ui-options-fsr-fg-needs = FSR Frame Generation nécessite TAA ou FSR 3.1 dans l'anticrénelage.
+ui-options-metalfx-reactive = Masque réactif de MetalFX
+ui-options-metalfx-reactive-help = MetalFX prend le verre, les particules et l'eau de chaque image tels qu'ils sont dessinés, pour qu'ils ne laissent pas de traînée derrière eux. Expérimental, désactivé par défaut : coûte quelques pour cent de l'image, et aucun gain visible n'a encore été constaté.
+ui-options-metalfx-reactive-needs = Le masque réactif de MetalFX nécessite macOS 14.4 ou une version ultérieure.
 ui-options-specular-aa = Anticrénelage des reflets
 ui-options-specular-aa-help = Calme le scintillement des petits reflets brillants (relief fin, métal, cheveux brillants) quand la caméra bouge, en élargissant un reflet là où la surface tourne plus vite qu’un pixel ne peut le montrer. Presque gratuit
 ui-options-transparency = Transparence
@@ -3654,6 +3657,8 @@ ui-options-script-errors-to-channel-hint = Chaque erreur de script est aussi dit
 ui-options-script-errors-channel-hint = N'importe quel canal, négatifs compris. 0 est le chat public : tout le monde autour de vous les entend.
 ui-options-group-emotes = Grouper les emotes avec les messages de leur auteur
 ui-options-group-emotes-hint = Une emote (« /me salue ») se place sous le même en-tête que les messages que son auteur a dits juste avant ou après, au lieu d'ouvrir le sien. Style Aurora.
+ui-options-chat-people-look = Aspect des messages des personnes
+ui-options-chat-people-look-hint = Les messages des personnes suivent le style Conversations de Préférences › Aurora › Fenêtres ; les deux lignes « compactes » de cette page ne les changent pas. Compacte affiche une ligne par message, sans photo, dans le chat local et dans chaque conversation.
 ui-options-compact-automated-chat = Messages compacts pour tout ce qui ne vient pas d'une personne
 ui-options-compact-automated-chat-hint = Ce que disent les objets et les scripts, et les avis du viewer, tiennent sur une petite ligne avec une icône de leur type ; seuls les messages des personnes gardent leur taille normale. Ils ne comptent plus comme non lus et ne vous alertent plus (son des mots-clés, clignotement, notification système) : seuls les messages des personnes le font.
 ui-options-compact-im-system-lines = Compacter aussi les lignes système des IM
@@ -8803,7 +8808,7 @@ photo-quality-warning-title = Pousser les graphismes au maximum ?
 photo-quality-warning-text = La qualité photo pousse tous les réglages graphiques au maximum tant que la fenêtre photo est ouverte : distance d'affichage, niveau de détail (LOD), ombres, reflets, textures en pleine résolution, MSAA 8x et image rendue au double. Sur un ordinateur ou une carte graphique modeste, le viewer peut beaucoup ralentir, se figer ou planter. Vos réglages reviennent quand vous la coupez ou fermez la fenêtre photo.
 photo-quality-warning-ok = Activer quand même
 photo-quality-loading = Chargement des détails… ({ $count } textures)
-photo-quality-reduced = Qualité réduite : mémoire vidéo presque pleine
+photo-quality-capped = Qualité photo plafonnée pour garder de la marge de mémoire vidéo
 photo-quality-off-after-crash = Couper la qualité photo après un plantage
 photo-quality-off-after-crash-help = Si Aurora plante ou est arrêté pendant que la qualité photo est active, le démarrage suivant la coupe et le signale sur l'écran de connexion.
 photo-freeze-hint = Prise tout de suite et gardée à l'écran jusqu'à l'enregistrement
@@ -10292,6 +10297,11 @@ monitor-status-cost = Coût du moniteur : { $cost } par image
 monitor-status-exported = Rapport : { $file }
 monitor-overview-sub = Tout ce que consomme le viewer, sur les 60 dernières secondes
 monitor-alert-texture-pressure = Budget des textures sous pression : réduction { $step } / { $steps }, { $lowered } textures abaissées. La mémoire vidéo approche du budget du pilote.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Mode jeu : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à la fin du mode jeu.
+    [minimized] Fenêtre réduite : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+   *[behind] Fenêtre en arrière-plan : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+}
 monitor-alert-vram-over = Mémoire vidéo au-delà du budget du pilote : { $usage } sur { $budget }. Le rendu peut ralentir.
 monitor-alert-losses = Pertes réseau : { $loss } des paquets sur la dernière seconde.
 monitor-see-memory = Voir la mémoire
@@ -10493,6 +10503,7 @@ monitor-of-value = sur { $value }
 monitor-vram-render = Rendu (cibles, ombres, tables)
 monitor-vram-driver = Espace libre et pilote
 monitor-no-reduction = aucune réduction
+monitor-textures-given-back = mémoire rendue
 monitor-pages-target = { $pages } pour une cible de { $target }
 monitor-lowered = Textures abaissées
 monitor-lowered-count = { $count } depuis la connexion
@@ -16921,6 +16932,8 @@ debug-settings-type-color = Couleur
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = Arbres
 ui-options-trees-hint = Détail des arbres Linden à distance (0,5 par défaut). À 0, les arbres et l'herbe ne sont pas affichés.
+ui-options-smooth-lod = Changements de détail en douceur
+ui-options-smooth-lod-hint = Quand un objet change de niveau de détail, les deux niveaux se fondent en un quart de seconde au lieu de changer d'un coup, et un objet à la limite ne passe plus sans cesse de l'un à l'autre.
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = Ce que devient un prim créé avec l'outil Créer.

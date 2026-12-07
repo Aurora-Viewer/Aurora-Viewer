@@ -112,6 +112,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
                     ],
                 );
+                // #4942: the people's messages follow the Conversations
+                // style (Preferences › Aurora › Windows, Compact for one row
+                // per message), which the two compact rows below leave alone:
+                // the row that sets it, reached from here
+                cx.link_setting(
+                    tr!("ui-options-chat-people-look"),
+                    tr!("ui-options-chat-people-look-hint"),
+                    super::super::Page::Aurora.name(),
+                    "chat_style",
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(

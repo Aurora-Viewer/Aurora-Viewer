@@ -8057,7 +8057,6 @@ photo-quality-warning-title = Grafikler en üst düzeye çıkarılsın mı?
 photo-quality-warning-text = Fotoğraf kalitesi, fotoğraf penceresi açıkken her grafik ayarını en üst düzeye çıkarır: çizme mesafesi, ayrıntı düzeyi (LOD), gölgeler, yansımalar, tam çözünürlüklü dokular, MSAA 8x ve iki kat boyutta çizilen bir görüntü. Mütevazı bir bilgisayarda veya grafik kartında görüntüleyici çok yavaşlayabilir, donabilir ya da çökebilir. Kapattığınızda veya fotoğraf penceresini kapattığınızda ayarlarınız geri gelir.
 photo-quality-warning-ok = Yine de aç
 photo-quality-loading = Ayrıntılar yükleniyor… ({ $count } doku)
-photo-quality-reduced = Kalite düşürüldü: video belleği neredeyse dolu
 photo-quality-off-after-crash = Çökmeden sonra fotoğraf kalitesini kapat
 photo-quality-off-after-crash-help = Fotoğraf kalitesi açıkken Aurora çöker veya durdurulursa, bir sonraki başlangıçta kapatılır ve oturum açma ekranında bu belirtilir.
 photo-freeze-hint = Şimdi çekilir ve kaydedilene kadar ekranda kalır

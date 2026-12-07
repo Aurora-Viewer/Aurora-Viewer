@@ -8032,7 +8032,6 @@ photo-quality-warning-title = 將圖形設定調到最高？
 photo-quality-warning-text = 在開啟拍照視窗期間，照片級畫質會將所有圖形設定調至最高，包括：繪製距離、細節層次 (LOD)、陰影、反射、全解析度紋理、8x MSAA，並以兩倍大小繪製畫面。若電腦或顯示卡的配置較低，檢視器可能會變得非常卡頓、凍結或崩潰。當您關閉此功能或關閉拍照視窗時，您原有的設定將會恢復。
 photo-quality-warning-ok = 仍然開啟
 photo-quality-loading = 正在載入細節…（{ $count } 個紋理）
-photo-quality-reduced = 畫質已降低：顯示記憶體幾乎用盡
 photo-quality-off-after-crash = 崩潰後關閉照片級畫質
 photo-quality-off-after-crash-help = 照片級畫質開啟時若 Aurora 崩潰或被停止，下次啟動會將其關閉，並在登入畫面說明。
 photo-freeze-hint = 即刻拍攝，儲存前一直留在螢幕上

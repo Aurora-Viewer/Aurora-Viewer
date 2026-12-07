@@ -8043,7 +8043,6 @@ photo-quality-warning-title = Skru grafikken opp til maksimum?
 photo-quality-warning-text = Fotokvalitet hever alle grafikkinnstillinger til maksimum mens fotovinduet er åpent: visningsavstand, detaljnivå (LOD), skygger, refleksjoner, teksturer i full oppløsning, MSAA 8x og et bilde tegnet i dobbel størrelse. På en enkel datamaskin eller et enkelt grafikkort kan vieweren bli mye tregere, fryse eller krasje. Innstillingene dine kommer tilbake når du slår det av eller lukker fotovinduet.
 photo-quality-warning-ok = Slå på likevel
 photo-quality-loading = Laster inn detaljene… ({ $count } teksturer)
-photo-quality-reduced = Redusert kvalitet: videominnet er nesten fullt
 photo-quality-off-after-crash = Slå av fotokvalitet etter et krasj
 photo-quality-off-after-crash-help = Når Aurora krasjer eller stoppes mens Fotokvalitet er på, slår neste oppstart den av og sier fra om det på påloggingsskjermen.
 photo-freeze-hint = Tatt nå og holdt på skjermen til det er lagret

@@ -545,6 +545,12 @@ ui-env-editor-sun-color = Sun & Moon Colour
 
 ui-env-editor-fog-color = Water Fog Colour
 
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimised: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
+
 monitor-row-scene = Scene and synchronisation
 
 monitor-row-sync = Object synchronisation

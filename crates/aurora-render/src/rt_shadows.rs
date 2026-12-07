@@ -209,7 +209,92 @@ pub struct PosedGroup {
     /// where it was posed to where its anchor is now ([`Skeleton::follow`]),
     /// the identity on the frame it is built again.
     pub place: [f32; 12],
+    /// How it moved since last frame.
+    pub motion: Motion,
 }
+
+/// How an instance of the posed top level (a skeleton, a placed face that
+/// moves) moved since last frame, for the history of the shadows it casts
+/// (rt_common.wgsl `caster_shift`). The traced passes took every shadow of
+/// that level for one that moves, and kept little of its history: an avatar
+/// that stands and breathes, a door that opened a minute ago, the faces
+/// that wait for the next still set. Grain under the hair and between the
+/// limbs of every avatar whenever the view moved (2026-12-04, grid report).
+/// A shadow now keeps its history for as long as what casts it lets it.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Motion {
+    /// Three rows (3×4, row-major) that give, from a point of it now (x,
+    /// y, z, 1), where it was last frame less where it is (m), as its
+    /// level was placed: all zero for one that kept its place.
+    pub came: [f32; 12],
+    /// How far its pose moves its points a frame besides, lately (m): a
+    /// skeleton built again ([`Skeleton::pace`]).
+    pub pace: f32,
+}
+
+impl Motion {
+    /// Of an instance whose place last frame is not known (a face that
+    /// just came among the moving ones): past what any shadow keeps.
+    const UNKNOWN: Self = Self {
+        came: [0.0; 12],
+        pace: PACE_UNKNOWN,
+    };
+
+    /// Of an instance placed by `then` last frame and by `now` this one
+    /// (each from its own space to the world). In doubles: a place is
+    /// hundreds of metres from the region's corner, and a step a part of a
+    /// millimetre.
+    fn between(then: &glam::Mat4, now: &glam::Mat4) -> Self {
+        if then == now {
+            return Self::default();
+        }
+        let now = now.as_dmat4();
+        if now.determinant().abs() < 1e-12 {
+            return Self::UNKNOWN;
+        }
+        let was = then.as_dmat4() * now.inverse() - glam::DMat4::IDENTITY;
+        Self {
+            came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
+            pace: 0.0,
+        }
+    }
+
+    /// As the posed records keep it, before the instance's own
+    /// ([`MOTION_WORDS`]).
+    fn words(&self) -> [u32; MOTION_WORDS] {
+        let mut words = [0; MOTION_WORDS];
+        for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
+            *word = value.to_bits();
+        }
+        words
+    }
+
+    /// How far the point `at` of the instance moved since last frame (m),
+    /// as rt_common.wgsl `caster_shift` reads it.
+    #[cfg(test)]
+    fn shift(&self, at: glam::Vec3) -> f32 {
+        let p = at.extend(1.0);
+        let row = |r: usize| glam::Vec4::from_slice(&self.came[4 * r..4 * r + 4]).dot(p);
+        glam::Vec3::new(row(0), row(1), row(2)).length() + self.pace
+    }
+}
+
+/// Words before the records of each instance of the posed top level: its
+/// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
+const MOTION_WORDS: usize = 13;
+/// How far a live morph at its full weight usually moves a vertex (m): an
+/// eyelid, a lip.
+const MORPH_REACH: f32 = 0.005;
+/// Frames a pose's jump counts over in a skeleton's pace: an idle
+/// animation's poses are built a few frames apart, each a jump of its own.
+const PACE_FRAMES: f32 = 8.0;
+/// The pace of a level whose pose before is not known (one just made, one
+/// of other faces), and the most a pace counts for (m): past what any
+/// shadow keeps.
+const PACE_UNKNOWN: f32 = 1.0;
+/// A pace under this is none (m): a tenth of a pixel's width a hand from
+/// the eye.
+const PACE_LEAST: f32 = 1e-5;
 
 /// The small still faces of a cell of the world ([`CELL`]), merged into one
 /// bottom level: the pose pass writes them where they stand, as it does a
@@ -257,6 +342,8 @@ pub struct Faces {
     /// The placed faces that moved lately, or wait for the next still set:
     /// placed anew each frame, in the top level of the posed faces.
     pub moving: Vec<Instance>,
+    /// How each of them moved since last frame, in their order.
+    pub steps: Vec<Motion>,
     /// The faces of the skeletons built again this frame, by skeleton.
     pub posed: Vec<Posed>,
     pub groups: Vec<PosedGroup>,
@@ -266,6 +353,13 @@ pub struct Faces {
     /// shadow is.
     pub waiting: u32,
     pub behind: f32,
+    /// The frames the one of them that waited longest has waited.
+    pub waited: u32,
+    /// How far from the eye the nearest of them that has a level stands
+    /// (m), if any has: the frame traces it in the pose its level was built
+    /// in, and a ray from there on starts further off its surface
+    /// ([`ray_late`]).
+    pub late: Option<f32>,
     /// The times the world's origin changed since the start (a border
     /// crossing, a teleport): every place the frames before it knew is
     /// elsewhere now (the probes of the global illumination start again).
@@ -360,8 +454,216 @@ impl Faces {
 /// which is always built: the most pressing avatars first ([`pressing`]),
 /// and the first of them whatever its size that the frame can pose with
 /// the nearest ([`POSED_VERTICES`]); the others keep an earlier frame's
-/// pose.
+/// pose. The least a frame builds: a card with time to spare builds more
+/// ([`pose_budget`]).
 const REBUILD_TRIANGLES: u64 = 1 << 19;
+
+/// The share of a frame's time the card may spend on the avatars' new
+/// poses (their pose pass and their levels' builds). Five detailed avatars
+/// dancing in a room took 2.7 ms of a 13.9 ms frame to be built whole at
+/// every frame (RTX 5090, 10.5 million vertices). A fifth of the frame
+/// cost a crowd of six heavy avatars 4.5 to 9 % of its frame rate, the cap
+/// off and everything traced, and 0.15 about 2.5 %, with three skeletons
+/// left waiting a frame or two against four or five for three or four at
+/// the fixed count. On the grid among 190 avatars at 52 frames a second
+/// (2026-12-06) it gave 10.3 million vertices a frame: the far ones waited
+/// 5 to 14 frames, and nothing of it was seen.
+const POSE_SHARE: f64 = 0.15;
+
+/// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
+/// compare (1 to 50).
+fn pose_share() -> f64 {
+    static SHARE: OnceLock<f64> = OnceLock::new();
+    *SHARE.get_or_init(|| {
+        let percent = std::env::var("AURORA_RT_POSE_SHARE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok());
+        percent.filter(|p| p.is_finite()).map_or(POSE_SHARE, |p| p.clamp(1.0, 50.0) / 100.0)
+    })
+}
+/// The longest frame [`POSE_SHARE`] is taken of (ms): a window that stood
+/// still, or was loading, gives no time away.
+const POSE_FRAME_MS: f64 = 50.0;
+
+/// The posed vertices a frame may build again ([`choose_rebuilds`]):
+/// [`POSED_VERTICES`] at the least, which is what every card was given, and
+/// more where the card is measured to pose and build them within
+/// [`POSE_SHARE`] of a frame ([`next_budget`]). At the fixed count, in a
+/// room of six detailed avatars dancing, two to four of 44 skeletons were
+/// built at a frame and five or six waited at every frame (on the grid,
+/// 2026-12-05): each was drawn in its pose and traced in an earlier one, so
+/// its skin took the shadow of its own stale level, in hard patches that
+/// changed at every frame between the thighs and on a raised arm, and at
+/// times over a whole face and chest; the card spent 1 ms on it.
+/// A card without timestamps keeps the least.
+static POSE_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(POSED_VERTICES);
+
+/// `AURORA_RT_POSE_BUDGET=<millions of vertices>`: the budget held there,
+/// for a comparison (`4`: the fixed count of before).
+fn forced_budget() -> Option<u64> {
+    static FORCED: OnceLock<Option<u64>> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let millions = std::env::var("AURORA_RT_POSE_BUDGET").ok()?.trim().parse::<f64>().ok()?;
+        (millions.is_finite() && millions >= 0.0).then(|| ((millions * 1e6) as u64).clamp(POSED_VERTICES, NEAREST_VERTICES))
+    })
+}
+
+/// `AURORA_RT_POSE_EVERY=<frames>`: the skeletons' levels built again on
+/// one frame in that many only, the nearest avatar's and one's own with the
+/// others, for this launch (1 to 600). It shows on the avatar in view what
+/// a group does to a card with no time to pose it whole: that avatar never
+/// waits otherwise ([`choose_rebuilds`]).
+fn pose_every() -> u64 {
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let frames = std::env::var("AURORA_RT_POSE_EVERY")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        frames.map_or(1, |n| n.clamp(1, 600))
+    })
+}
+
+/// The ceiling [`choose_rebuilds`] is given at `frame` when the levels are
+/// built again one frame in `every` ([`pose_every`]): none on the frames
+/// between, which leaves every skeleton waiting.
+fn ceiling_at(frame: u64, every: u64, ceiling: u64) -> u64 {
+    if frame.is_multiple_of(every.max(1)) { ceiling } else { 0 }
+}
+
+/// Frames a ray's start takes to come back to the skin once no level is
+/// late any more ([`ray_late`]): two seconds at 60 frames a second.
+const LATE_FRAMES: f32 = 120.0;
+
+/// Where a ray starts further off its surface, for the skeletons whose
+/// levels are late (rt_view.wgsl `ray_origin`, `LIFT_LATE`): how much of
+/// the way (0 to 1), and from how far from the eye (m). `nearest`: how far
+/// the nearest skeleton stands that the frame traces in an older pose than
+/// it is drawn in ([`Faces::late`]), if any does.
+/// A ray starts a fraction of a millimetre off the skin, which takes each
+/// level to be in the pose drawn ([`drift_allowed`]). A level that waits
+/// its turn is not (a group, on a card with no time to pose it whole each
+/// frame, [`POSE_BUDGET`]): its old pose stands through the skin by more
+/// than that and shadows it (thin dark lines along a nose and a mouth seen
+/// close, for a level built one frame in sixty). From where the nearest such
+/// skeleton's faces begin ([`JOINT_REACH`] before it), a ray starts where
+/// it did before, a centimetre off, which hid a pose that late; what is
+/// nearer the eye keeps its start at the skin (the avatars nearest the eye
+/// are the first built again, [`choose_rebuilds`]: in a crowd the far ones
+/// wait). It comes back slowly, and no further out while it does: a card
+/// that leaves a skeleton waiting every few frames keeps the centimetre,
+/// and the shadows' contact does not jump between the two.
+fn ray_late(was: [f32; 2], nearest: Option<f32>) -> [f32; 2] {
+    let [late, from] = was;
+    match nearest {
+        Some(distance) => {
+            let begins = (distance - JOINT_REACH).max(0.0);
+            [1.0, if late > 0.0 { from.min(begins) } else { begins }]
+        }
+        None => [(late - 1.0 / LATE_FRAMES).max(0.0), from],
+    }
+}
+
+/// `AURORA_RT_LIFT=skin` or `late`: where a ray starts held for this
+/// launch, at the skin whatever waits or as far off everywhere as where a
+/// level is late ([`ray_late`]), to compare the two.
+fn forced_late() -> Option<[f32; 2]> {
+    static FORCED: OnceLock<Option<[f32; 2]>> = OnceLock::new();
+    *FORCED.get_or_init(|| match std::env::var("AURORA_RT_LIFT").ok()?.trim() {
+        "skin" => Some([0.0, 0.0]),
+        "late" => Some([1.0, 0.0]),
+        _ => None,
+    })
+}
+
+/// The video memory that must be free, past the margin every growth ahead
+/// of need leaves ([`crate::gpu_alloc::ahead_allowance`]), for a budget
+/// past the least: twice what the posed buffer then adds at the most (16
+/// bytes a vertex; the scratch memory of the builds grows with it).
+const POSE_MEMORY: u64 = 2 * (NEAREST_VERTICES - POSED_VERTICES) * POSED_BYTES;
+
+/// Whether the budget is held at the least for the video memory
+/// ([`budget_memory`]): 0 before any reading, 1 free, 2 held.
+static POSE_HELD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the budget is held at the least, `allowance` bytes of video
+/// memory being free past the margin: from the reading that leaves none
+/// (the viewer is past what the driver gives it) until one leaves
+/// [`POSE_MEMORY`], which the first reading must leave too. One threshold
+/// alone would let the budget go: the posed buffer it gives back is the
+/// room the next reading finds.
+fn memory_holds(held: Option<bool>, allowance: u64) -> bool {
+    match held {
+        Some(false) => allowance == 0,
+        _ => allowance < POSE_MEMORY,
+    }
+}
+
+/// What the video memory leaves free past the margin, at each frame that
+/// gathers (the main thread; None without a reading, which changes
+/// nothing: a driver that gives none keeps the budget its time gives).
+pub(crate) fn budget_memory(allowance: Option<u64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(allowance) = allowance else {
+        return;
+    };
+    let was = match POSE_HELD.load(Relaxed) {
+        0 => None,
+        state => Some(state == 2),
+    };
+    let held = memory_holds(was, allowance);
+    if was == Some(held) {
+        return;
+    }
+    POSE_HELD.store(if held { 2 } else { 1 }, Relaxed);
+    if held {
+        log::info!(
+            "rt shadows: {} MB of video memory free past the margin, a frame poses the least ({POSED_VERTICES} vertices)",
+            allowance >> 20
+        );
+    } else if was == Some(true) {
+        log::info!("rt shadows: video memory free again, a frame poses what the card has the time for");
+    }
+}
+
+/// The posed vertices a frame may build again, within `ceiling`
+/// ([`posed_ceiling`]): the least while the video memory is short
+/// ([`budget_memory`]).
+fn pose_budget(ceiling: u64) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let timed = || {
+        if POSE_HELD.load(Relaxed) == 2 {
+            POSED_VERTICES
+        } else {
+            POSE_BUDGET.load(Relaxed)
+        }
+    };
+    forced_budget()
+        .unwrap_or_else(timed)
+        .clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
+}
+
+/// The budget after a measure: the frames posed `posed` vertices each and
+/// the card took `ms` to pose and build them, in frames of `frame_ms`, of
+/// which `share` is theirs ([`POSE_SHARE`]).
+/// Within its share the budget goes up to what the card would pose in that
+/// share at the same pace, four times as much at most (a small load's time
+/// is mostly the top level's, and promises less than the card does); past
+/// its share it comes down to what fits, by half at most (the builds of an
+/// arrival are in the same time). A measure of nothing posed changes
+/// nothing: a budget is not taken back because the avatars stood.
+fn next_budget(budget: u64, posed: f64, ms: f64, frame_ms: f64, share: f64, ceiling: u64) -> u64 {
+    if !(posed >= 1.0 && ms > 0.0 && frame_ms > 0.0 && ms.is_finite() && frame_ms.is_finite()) {
+        return budget;
+    }
+    let share = frame_ms.min(POSE_FRAME_MS) * share;
+    let fits = posed * share / ms;
+    let next = if ms <= share {
+        fits.clamp(budget as f64, budget as f64 * 4.0)
+    } else {
+        fits.clamp(budget as f64 / 2.0, budget as f64)
+    };
+    (next as u64).clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
+}
 /// How far from its joint a vertex is taken to be when a joint turns (m).
 const JOINT_REACH: f32 = 1.0;
 
@@ -1204,6 +1506,9 @@ pub(crate) struct PoseTracker {
     far: f32,
     /// `Faces::spent`.
     spent: [u64; 3],
+    /// Where each placed face among the moving ones stood last frame, by
+    /// its record ([`Faces::steps`]).
+    movers_were: HashMap<u32, [[f32; 4]; 4]>,
 }
 
 /// A skeleton's faces, and the pose its bottom level was last built in: a
@@ -1248,6 +1553,17 @@ struct Skeleton {
     /// its anchor then ([`Skeleton::anchor`]).
     built_at: glam::Vec3,
     built_anchor: Option<glam::Mat4>,
+    /// Its anchor last frame: how its level moved since
+    /// ([`Motion::between`]).
+    anchor_was: Option<glam::Mat4>,
+    /// How far its pose moves its points a frame, lately (m): the jumps of
+    /// the poses it was built again in ([`Skeleton::jump`]), each counted
+    /// over [`PACE_FRAMES`] frames. Its level keeps a pose until it is
+    /// built again: its shadow moves by jumps, a few frames apart under an
+    /// idle animation, at every frame when it walks.
+    pace: f32,
+    /// One of its faces has live morphs (the system avatar's).
+    morphed: bool,
 }
 
 impl Skeleton {
@@ -1258,10 +1574,12 @@ impl Skeleton {
         self.faces.clear();
         self.models.clear();
         self.vertices = 0;
+        self.morphed = false;
         for (face, model, rf) in faces {
             if self.faces.is_empty() {
                 self.first = rf;
             }
+            self.morphed |= rf & flags::LIP_SYNC != 0;
             (face.record, face.base_vertex, face.first_index, face.index_count, face.opaque).hash(&mut hasher);
             self.vertices += face.index_count;
             self.faces.push(face);
@@ -1342,6 +1660,53 @@ impl Skeleton {
         }
     }
 
+    /// How far its pose now is from the one its level was built in (m), as
+    /// its shadow shows it: the furthest a joint went from its place, a
+    /// face's own model moved its face, or a live morph the faces that have
+    /// them. A joint that turns moves what hangs on it, and the joints that
+    /// hang on it with it: their places tell how far. One that turns where
+    /// it is with no joint on it (an eye, an eyelid, a finger's end) moves
+    /// next to nothing, and often: counted by [`JOINT_REACH`], as for what
+    /// must be built again, an avatar's every glance was a jump of
+    /// centimetres. [`PACE_UNKNOWN`] for one never built, or built for
+    /// other faces. Read on the frames it is built again: all its joints,
+    /// where [`joint_drift`] stops at the first past what a shadow shows.
+    fn jump(&self, joints: &[[[f32; 4]; 4]]) -> f32 {
+        if !self.built || self.joints.len() != joints.len() || self.built_models.len() != self.models.len() {
+            return PACE_UNKNOWN;
+        }
+        let [bones, morphs] = self.posing(joints.len());
+        let moved = |range: std::ops::Range<usize>, by: fn(&[[f32; 4]; 4], &[[f32; 4]; 4]) -> f32| {
+            self.joints[range.clone()]
+                .iter()
+                .zip(&joints[range])
+                .fold(0.0f32, |d, (a, b)| d.max(by(a, b)))
+        };
+        let mut most = self
+            .built_models
+            .iter()
+            .zip(&self.models)
+            .fold(0.0f32, |d, (a, b)| d.max(drift(a, b)));
+        most = most.max(moved(bones, |a, b| {
+            glam::Vec3::from_slice(&a[3][..3]).distance(glam::Vec3::from_slice(&b[3][..3]))
+        }));
+        if self.morphed {
+            most = most.max(moved(morphs, morph_drift));
+        }
+        most.min(PACE_UNKNOWN)
+    }
+
+    /// Counts this frame's jump of its pose (0 on a frame it keeps its
+    /// level) in its pace, and gives what its shadow moved by this frame
+    /// besides its level's own move: the jump itself, or its pace.
+    fn paced(&mut self, jump: f32) -> f32 {
+        self.pace += (jump - self.pace) / PACE_FRAMES;
+        if self.pace < PACE_LEAST {
+            self.pace = 0.0;
+        }
+        self.pace.max(jump)
+    }
+
     /// How far it stands from where its level puts it (m): its level built,
     /// and followed since ([`Skeleton::follow`]).
     fn lag(&self, key: u32, palettes: &[[[f32; 4]; 4]]) -> f32 {
@@ -1364,6 +1729,13 @@ fn drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
     d
 }
 
+/// How far a vertex moved between two sets of live morph weights (sixteen
+/// to a palette entry, `types::LIVE_MORPH_WEIGHTS`).
+fn morph_drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
+    let weights = a.iter().flatten().zip(b.iter().flatten());
+    weights.fold(0.0f32, |d, (a, b)| d.max((a - b).abs())) * MORPH_REACH
+}
+
 /// The most a vertex can have moved between the joints `built` and `now`:
 /// infinite past `allowed` (a skeleton that moves is past it at its first
 /// joints: most are not read).
@@ -1378,10 +1750,29 @@ fn joint_drift(built: &[[[f32; 4]; 4]], now: &[[[f32; 4]; 4]], allowed: f32) -> 
     most
 }
 
-/// The drift a skeleton at `distance` may have before its shadow shows it:
-/// the trace's ray start offset there (rt_shadows.wgsl).
+/// The least drift a skeleton's level is built again for (m): what a pixel
+/// shows of a face seen from 20 cm.
+const DRIFT_LEAST: f32 = 0.0002;
+/// The drift a skeleton may have besides, by metre from the eye: a pixel
+/// of a view 1,000 high, and under what a ray's start is lifted by there
+/// along its surface's normal (rt_view.wgsl `LIFT_FAR`).
+const DRIFT_FAR: f32 = 0.001;
+
+/// The drift a skeleton whose anchor is `distance` from the eye may have
+/// before its shadow shows it: about a pixel where it is nearest the eye,
+/// its vertices taken within [`JOINT_REACH`] of its anchor. It was the
+/// whole lift of a ray's start, then a centimetre and more: a level kept
+/// its pose until a vertex had gone that far, then jumped to the new one.
+/// Seen close, the old pose stood through the drawn skin in places and
+/// shadowed it: pale patches under the eyes and over the lip of a mesh
+/// head, in the sun and under the lamps, which grew and jumped while the
+/// avatar's idle animation went on (2026-12-04, grid report: "the shadow
+/// does not follow the animation"). A level so stays under the part of a
+/// ray's lift that is along the surface's normal, at any distance: the
+/// lift is the least that keeps it so (rt_view.wgsl `LIFT_LEAST`,
+/// `LIFT_FAR`), which a test holds.
 fn drift_allowed(distance: f32) -> f32 {
-    0.01 + 0.002 * distance
+    DRIFT_LEAST + DRIFT_FAR * (distance - JOINT_REACH).max(0.0)
 }
 
 fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
@@ -1649,6 +2040,7 @@ pub(crate) fn gather(
         tracker.placed.rebase(frame);
         tracker.by_object = ByObject::default();
         tracker.skeletons.clear();
+        tracker.movers_were.clear();
         tracker.still = Arc::default();
         tracker.cells = Arc::default();
         tracker.set += 1;
@@ -1729,7 +2121,7 @@ pub(crate) fn gather(
                     record: id as u32,
                     base_vertex: face.base_vertex as u32,
                     first_index: face.first_index,
-                    index_count: face.index_count - face.index_count % 3,
+                    index_count: whole_triangles(face.index_count),
                     opaque,
                 },
             });
@@ -1755,6 +2147,14 @@ pub(crate) fn gather(
             .then(|| instance_of(id as usize, face, record))
     }));
     tracker.placed.moving = moving;
+    out.steps.clear();
+    out.steps
+        .extend(out.moving.iter().map(|i| match tracker.movers_were.get(&i.record) {
+            Some(then) => Motion::between(&glam::Mat4::from_cols_array_2d(then), &glam::Mat4::from_cols_array_2d(&i.model)),
+            None => Motion::UNKNOWN,
+        }));
+    tracker.movers_were.clear();
+    tracker.movers_were.extend(out.moving.iter().map(|i| (i.record, i.model)));
     for s in tracker.skeletons.values_mut().filter(|s| s.dirty) {
         let ids = std::mem::take(&mut s.ids);
         s.read(ids.iter().filter_map(|&id| {
@@ -1764,7 +2164,7 @@ pub(crate) fn gather(
                 record: id,
                 base_vertex: face.base_vertex as u32,
                 first_index: face.first_index,
-                index_count: face.index_count - face.index_count % 3,
+                index_count: whole_triangles(face.index_count),
                 opaque: rf & flags::ALPHA_MASK == 0,
             };
             Some((face, record.model, rf))
@@ -1783,7 +2183,9 @@ pub(crate) fn gather(
             }
         }
     }
-    choose_rebuilds(palettes, written, camera, tracker.own, ceiling, &mut tracker.skeletons, out);
+    let budget = pose_budget(ceiling);
+    let ceiling = ceiling_at(frame, pose_every(), ceiling);
+    choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -1862,6 +2264,7 @@ fn choose_rebuilds(
     camera: glam::Vec3,
     own: Option<u32>,
     ceiling: u64,
+    budget: u64,
     skeletons: &mut BTreeMap<u32, Skeleton>,
     out: &mut Faces,
 ) {
@@ -1937,10 +2340,13 @@ fn choose_rebuilds(
         rest.sort_by(|a, b| pressing(b.distance, b.waited).total_cmp(&pressing(a.distance, a.waited)));
         // (what the render thread poses in a frame, `Poser::pose`: a level
         // past it would not be built, nor asked for again)
-        let room = (POSED_VERTICES / 3).saturating_sub(nearest.triangles);
+        let budget = budget.max(POSED_VERTICES);
+        let room = (budget / 3).saturating_sub(nearest.triangles);
+        // (what the budget holds past the least goes to the others)
+        let others = REBUILD_TRIANGLES + (budget - POSED_VERTICES) / 3;
         let mut triangles = 0u64;
         for u in rest.iter() {
-            if triangles + u.triangles > room || (triangles > 0 && triangles + u.triangles > REBUILD_TRIANGLES) {
+            if triangles + u.triangles > room || (triangles > 0 && triangles + u.triangles > others) {
                 continue;
             }
             triangles += u.triangles;
@@ -1953,7 +2359,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.behind) = (0, 0.0);
+    (out.waiting, out.waited, out.behind, out.late) = (0, 0, 0.0, None);
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -1964,13 +2370,26 @@ fn choose_rebuilds(
         }
         s.waited += 1;
         out.waiting += 1;
+        out.waited = out.waited.max(s.waited);
         if s.built {
             out.behind = out.behind.max(s.lag(key, palettes));
+            let distance = s.origin(key, palettes).distance(camera);
+            out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
+        // how its level moved since last frame, with its anchor, and its
+        // pose with the level built again
+        let anchor = s.anchor(key, palettes);
+        let mut motion = match (&s.anchor_was, &anchor) {
+            (Some(then), Some(now)) => Motion::between(then, now),
+            _ => Motion::default(),
+        };
+        s.anchor_was = anchor;
+        let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
+        motion.pace = motion.pace.max(s.paced(jump));
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -1993,6 +2412,7 @@ fn choose_rebuilds(
             } else {
                 row_major(&s.follow(key, palettes).to_cols_array_2d())
             },
+            motion,
         });
     }
 }
@@ -2092,9 +2512,10 @@ const REACH: f32 = 512.0;
 /// bright as the shade itself.
 const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The most posed vertices (one per index) a frame traces: the faces past
-/// it are left out. The nearest avatar alone may pass it
-/// ([`posed_ceiling`]).
+/// The posed vertices (one per index) every card poses in a frame, and the
+/// most where its time is not measured or has none to spare
+/// ([`pose_budget`]): the faces past the frame's budget are left out. The
+/// nearest avatar alone may pass it ([`posed_ceiling`]).
 const POSED_VERTICES: u64 = 1 << 22;
 /// The most posed vertices of the nearest avatar when it alone passes
 /// [`POSED_VERTICES`]: 5.6 million triangles, a posed buffer of 256 MB.
@@ -2137,10 +2558,17 @@ pub(crate) fn posed_ceiling(limits: &wgpu::Limits) -> u64 {
         .clamp(POSED_VERTICES, NEAREST_VERTICES)
 }
 
+/// The indices of a face's whole triangles. Every posed face has that many
+/// posed vertices, so each starts on a triangle among them: the pose pass
+/// writes a triangle a thread, from its first vertex (rt_pose.wgsl).
+fn whole_triangles(index_count: u32) -> u32 {
+    index_count - index_count % 3
+}
+
 /// Where each skeleton built again this frame starts in the posed vertices
 /// (`offsets`) and its faces (`table`): every one `choose_rebuilds` chose,
-/// which holds a frame's within [`POSED_VERTICES`] but for the nearest
-/// avatar, whole up to `ceiling`. Returns the vertices posed.
+/// which holds a frame's within its budget ([`pose_budget`]) but for the
+/// nearest avatar, whole up to `ceiling`. Returns the vertices posed.
 fn place_groups(faces: &Faces, ceiling: u64, offsets: &mut Vec<(usize, u32)>, table: &mut Vec<PoseFace>) -> u64 {
     let mut total = 0u64;
     for (g, group) in faces.groups.iter().enumerate() {
@@ -2179,6 +2607,7 @@ struct Poser {
     /// (rt_common.wgsl `posed_records`).
     records: wgpu::Buffer,
     record_list: Vec<u32>,
+    record_scratch: Vec<u32>,
     /// Each skeleton's bottom level, by its palette's first entry.
     levels: HashMap<u32, Level>,
     /// A top level of its own: built again on the frames a skeleton was,
@@ -2282,6 +2711,7 @@ struct Merged {
 struct Mover<'a> {
     blas: &'a wgpu::Blas,
     transform: [f32; 12],
+    motion: Motion,
     record: u32,
     flags: wgpu::TlasInstanceFlags,
     mask: u8,
@@ -2414,6 +2844,9 @@ struct Lights {
     reuse: wgpu::ComputePipeline,
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
+    /// How many pixels asked for further rays to the sun, this frame and
+    /// last (rt_lights.wgsl `sun_asks`).
+    sun_asks: wgpu::Buffer,
     denoise: Denoise,
     /// The lights listed this frame (the timer's log counts them).
     listed: Vec<TracedLightU>,
@@ -3071,9 +3504,11 @@ pub(crate) struct RtShadows {
     merged_records: wgpu::Buffer,
     merged_list: Vec<u32>,
     merged_faces: usize,
-    /// The texture animations' clock (rt_common.wgsl `tex_clock`,
-    /// `write_texture_clock`).
+    /// The texture animations' clock, then where a ray starts further off
+    /// (rt_common.wgsl `tex_clock`; `write_texture_clock`, [`ray_late`]).
     tex_clock: wgpu::Buffer,
+    /// [`ray_late`] of the last frame traced.
+    late: [f32; 2],
     /// The geometries of `still` with no bottom level yet, the next one
     /// last.
     queue: Vec<Key>,
@@ -3085,8 +3520,15 @@ pub(crate) struct RtShadows {
     scene_instances: usize,
     scene_builds: u32,
     /// The most skeletons left waiting in a frame, and the farthest one's
-    /// level stood behind it, since the last log line.
+    /// level stood behind it, since the last log line; and the longest any
+    /// waited, in frames.
     left_waiting: (u32, f32),
+    waited: u32,
+    /// The last frame's start, and since the timer's last report: the
+    /// frames, the vertices they posed and their time (ms, each frame's up
+    /// to [`POSE_FRAME_MS`]: a pause or a load is no slow frame), for
+    /// [`next_budget`].
+    paced: (std::time::Instant, u32, u64, f64),
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
@@ -3160,8 +3602,18 @@ impl Timer {
 
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<Self> {
         // the timings are the profile's: nothing is measured, read back or
-        // logged in a run without AURORA_PROFILE
-        if !crate::renderer::profile() || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        // logged in a run without AURORA_PROFILE (but the shadows' own:
+        // `Timer::pacing`)
+        if !crate::renderer::profile() {
+            return None;
+        }
+        Self::pacing(device, queue, count)
+    }
+
+    /// A timer in every run, on a device with timestamps: the shadows',
+    /// whose pose and build times set what a frame poses ([`next_budget`]).
+    fn pacing(device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -3266,6 +3718,9 @@ impl RtShadows {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, textures: &wgpu::BindGroupLayout, options: crate::RayTracing) -> Self {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
+        // (a renderer made again, after a device lost, measures its card
+        // anew)
+        POSE_BUDGET.store(POSED_VERTICES, std::sync::atomic::Ordering::Relaxed);
         let cull = Override::from_env().cull;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
@@ -3386,12 +3841,14 @@ impl RtShadows {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            late: [0.0; 2],
             queue: Vec::new(),
             stale: true,
             built_at: 0,
             scene_instances: 0,
             scene_builds: 0,
             left_waiting: (0, 0.0),
+            waited: 0,
             fibers: Vec::new(),
             still_sizes: [(0, 0); 5],
             why: [0; 10],
@@ -3411,7 +3868,8 @@ impl RtShadows {
             sun: ParamsU::zeroed(),
             lamps_still: Vec::new(),
             stats: RtStats::default(),
-            timer: Timer::new(device, queue, 4),
+            timer: Timer::pacing(device, queue, 4),
+            paced: (std::time::Instant::now(), 0, 0, 0.0),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -3475,6 +3933,7 @@ impl Poser {
             vertices: None,
             records: posed_records_buffer(device, 4096),
             record_list: Vec::new(),
+            record_scratch: Vec::new(),
             levels: HashMap::new(),
             tlas: None,
             placed: Vec::new(),
@@ -3491,8 +3950,8 @@ impl Poser {
 
     /// Poses the faces of the skeletons built again this frame into the
     /// posed buffer ([`place_groups`]), then those of `cells` in their
-    /// order (`baked`: the ones that fit), up to [`POSED_VERTICES`] in all:
-    /// the skeletons' faces and vertices posed.
+    /// order (`baked`: the ones that fit), up to the frame's budget in all
+    /// ([`pose_budget`]): the skeletons' faces and vertices posed.
     fn pose(
         &mut self,
         device: &wgpu::Device,
@@ -3511,8 +3970,10 @@ impl Poser {
             self.heavy = self.frame;
         }
         let skeletons = (self.table.len(), total as u32);
+        // (the cells in what the skeletons left of the frame's budget)
+        let budget = pose_budget(self.ceiling);
         for cell in cells {
-            if total + cell.vertices as u64 > POSED_VERTICES {
+            if total + cell.vertices as u64 > budget {
                 break;
             }
             self.baked.push(total as u32);
@@ -3563,7 +4024,8 @@ impl Poser {
             return (0, 0);
         };
         queue.write_buffer(table, 0, bytemuck::cast_slice(&self.table));
-        let workgroups = (total as u32).div_ceil(64);
+        // (a thread a triangle, rt_pose.wgsl)
+        let workgroups = (total as u32 / 3).div_ceil(64).max(1);
         let x = workgroups.min(65_535);
         let y = workgroups.div_ceil(x);
         let params = PoseParams {
@@ -3630,6 +4092,7 @@ impl Poser {
                 device,
                 "rt shadows skeleton",
                 posed_build_flags(),
+                posed_update(),
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
@@ -3658,12 +4121,26 @@ impl Poser {
             }
         }
         self.levels.retain(|_, l| l.used == frame);
-        let placed: Vec<(u32, [f32; 12])> = faces
-            .groups
-            .iter()
-            .filter(|g| self.levels.contains_key(&g.key))
-            .map(|g| (g.key, g.place))
-            .collect();
+        let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
+        let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
+        // the faces' records, each skeleton's where its instance says, then
+        // each moving face's own, each after how its instance moved
+        // ([`Motion`]): written on the frames the top level stands too,
+        // which a skeleton's pace outlasts
+        let mut list = std::mem::take(&mut self.record_scratch);
+        list.clear();
+        let of_level = |g: &PosedGroup| self.levels.get(&g.key).map_or(&[][..], |l| &l.records[..]);
+        let starts = motion_records(&mut list, held().map(|g| (g.motion, of_level(g))));
+        let mover_starts = motion_records(&mut list, movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))));
+        if list != self.record_list {
+            let bytes = (list.len().max(1) * 4) as u64;
+            if self.records.size() < bytes {
+                self.records = posed_records_buffer(device, bytes.next_power_of_two());
+            }
+            queue.write_buffer(&self.records, 0, bytemuck::cast_slice(&list));
+            std::mem::swap(&mut self.record_list, &mut list);
+        }
+        self.record_scratch = list;
         // nothing posed, the same skeletons where they were, no face that
         // moves (nor one to take out): the top level stands
         if self.offsets.is_empty() && placed == self.placed && movers.is_empty() && self.movers == 0 {
@@ -3689,23 +4166,6 @@ impl Poser {
             self.tlas = Some(tlas);
             self.filled = 0;
         }
-        // the faces' records, each skeleton's where its instance says,
-        // then each moving face's own
-        self.record_list.clear();
-        let mut starts = Vec::with_capacity(placed.len());
-        for (key, _) in &placed {
-            starts.push(self.record_list.len() as u32);
-            if let Some(level) = self.levels.get(key) {
-                self.record_list.extend_from_slice(&level.records);
-            }
-        }
-        let first_mover = self.record_list.len() as u32;
-        self.record_list.extend(movers.iter().map(|m| m.record));
-        let bytes = (self.record_list.len().max(1) * 4) as u64;
-        if self.records.size() < bytes {
-            self.records = posed_records_buffer(device, bytes.next_power_of_two());
-        }
-        queue.write_buffer(&self.records, 0, bytemuck::cast_slice(&self.record_list));
         let Some(tlas) = self.tlas.as_mut() else {
             return (0, 0);
         };
@@ -3731,7 +4191,7 @@ impl Poser {
                                 .with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE)
                         }),
                     Some(m) => movers.get(m).map(|mover| {
-                        wgpu::TlasInstance::new(mover.blas, mover.transform, (first_mover + m as u32) & 0xff_ffff, mover.mask)
+                        wgpu::TlasInstance::new(mover.blas, mover.transform, mover_starts[m] & 0xff_ffff, mover.mask)
                             .with_flags(mover.flags)
                     }),
                 };
@@ -3793,6 +4253,20 @@ impl Poser {
         self.filled = 0;
         crate::rt_levels::lose_skeletons();
     }
+}
+
+/// Adds to the posed top level's records those of `instances`, each after
+/// how it moved ([`Motion::words`]): where each one's records start, which
+/// its instance carries (rt_common.wgsl `hit_of`, `caster_shift`).
+fn motion_records<'a>(list: &mut Vec<u32>, instances: impl Iterator<Item = (Motion, &'a [u32])>) -> Vec<u32> {
+    instances
+        .map(|(motion, records)| {
+            list.extend_from_slice(&motion.words());
+            let start = list.len() as u32;
+            list.extend_from_slice(records);
+            start
+        })
+        .collect()
 }
 
 fn posed_records_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
@@ -4252,17 +4726,41 @@ impl RtShadows {
         self.frame += 1;
         let frame = self.frame;
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
+        self.waited = self.waited.max(faces.waited);
+        self.late = ray_late(self.late, faces.late);
+        let late = forced_late().unwrap_or(self.late);
+        queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&late));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
-            if let Some((ms, frames)) = timer.harvest() {
+            let last = std::mem::replace(&mut self.paced.0, started);
+            self.paced.1 += 1;
+            self.paced.3 += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
+            let report = timer.harvest();
+            if let Some((ms, _)) = &report {
+                let (_, frames, posed, spent) = std::mem::replace(&mut self.paced, (started, 0, 0, 0.0));
+                let frames = frames.max(1) as f64;
+                let frame_ms = spent / frames;
+                let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+                let next = next_budget(
+                    budget,
+                    posed as f64 / frames,
+                    ms[0] + ms[1],
+                    frame_ms,
+                    pose_share(),
+                    self.poser.ceiling,
+                );
+                POSE_BUDGET.store(next, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some((ms, frames)) = report.filter(|_| crate::renderer::profile()) {
                 let st = &self.stats;
                 let main: [u64; 3] =
                     std::array::from_fn(|i| faces.spent[i].saturating_sub(std::mem::replace(&mut self.spent[i], faces.spent[i])));
                 let sets = faces.set.saturating_sub(std::mem::replace(&mut self.logged_set, faces.set));
                 let cpu = std::mem::take(&mut self.cpu);
                 let left_waiting = std::mem::take(&mut self.left_waiting);
+                let waited = std::mem::take(&mut self.waited);
                 log::info!(
-                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, {:.2} m behind at most); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
+                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, for {} frames at most, {:.2} m behind at most; a frame may pose {} vertices; a ray's start {:.0} % out from {:.1} m); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
                     ms[0],
                     ms[1],
                     ms[2],
@@ -4284,7 +4782,11 @@ impl RtShadows {
                     st.posed_faces,
                     st.posed_vertices,
                     left_waiting.0,
+                    waited,
                     left_waiting.1,
+                    pose_budget(self.poser.ceiling),
+                    late[0] * 100.0,
+                    late[1],
                     main[0] as f64 / 1000.0 / frames.max(1) as f64,
                     main[2] / frames.max(1) as u64,
                     main[1] as f64 / 1000.0 / sets.max(1) as f64,
@@ -4393,6 +4895,7 @@ impl RtShadows {
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
+        self.paced.2 += posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>();
         if let Some(timer) = &self.timer {
             drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows posed"),
@@ -4496,6 +4999,7 @@ impl RtShadows {
                 device,
                 "rt shadows face",
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                false,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: vec![size.clone()],
                 },
@@ -4520,6 +5024,7 @@ impl RtShadows {
                 device,
                 "rt shadows cell",
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                false,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
@@ -4701,10 +5206,12 @@ impl RtShadows {
         let movers: Vec<Mover<'_>> = faces
             .moving
             .iter()
-            .filter_map(|i| {
+            .enumerate()
+            .filter_map(|(n, i)| {
                 self.bottoms.get(&Key::of(i)).map(|b| Mover {
                     blas: &b.blas,
                     transform: row_major(&i.model),
+                    motion: faces.steps.get(n).copied().unwrap_or(Motion::UNKNOWN),
                     record: i.record,
                     flags: i.flags,
                     mask: mask_of(i),
@@ -5157,6 +5664,31 @@ fn history_cap() -> f32 {
     } else {
         0.0
     }
+}
+
+/// A pixel's further rays to the sun at a sharp shadow's edge, at most
+/// (rt_lights.wgsl `SHARP_RAYS`, `sun_more`).
+const SHARP_RAYS: u32 = 3;
+/// The shares the view's pixels that ask for those rays are counted in
+/// (rt_lights.wgsl `SUN_ASK_SLOTS`, `sun_more_count`).
+const SUN_ASK_SLOTS: u32 = 64;
+/// The most `RtTuning::sun_more` asks for: every pixel its `SHARP_RAYS`.
+const SUN_MORE_MOST: u32 = SHARP_RAYS * 1024;
+
+/// The further rays to the sun that the pixels of one share of a view of
+/// `size` may send a frame (rt_lights.wgsl `params.tuning.y`): `more` for
+/// each 1024 of the view's pixels (`RtTuning::sun_more`), over the
+/// shader's shares. What the frame spends on them then follows the view's
+/// size, as the sun's own ray a pixel does, and not what the view shows.
+fn sun_more_budget(size: (u32, u32), more: u32) -> f32 {
+    size.0 as f32 * size.1 as f32 * more.min(SUN_MORE_MOST) as f32 / (1024.0 * SUN_ASK_SLOTS as f32)
+}
+
+/// `AURORA_RT_SUN_MORE=<count>` (docs/TESTING.md): the further rays to the
+/// sun for each 1024 pixels this launch, whatever the ray tracing quality:
+/// 0 for none, 3072 for every pixel that asks.
+fn sun_more_named(value: Option<&str>) -> Option<u32> {
+    value?.trim().parse::<u32>().ok().map(|more| more.min(SUN_MORE_MOST))
 }
 
 impl Denoise {
@@ -5679,6 +6211,7 @@ impl Lights {
                 texture_entry(20, unfiltered),
                 texture_entry(21, unfiltered),
                 storage_texture_entry(22, SHARE_FORMAT),
+                storage_entry(25, false),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5722,7 +6255,8 @@ impl Lights {
             "cs_layer_direct",
         );
         // the reuse traces the sun's further rays at a sharp shadow's edge
-        // (rt_lights.wgsl `sun_more`)
+        // (rt_lights.wgsl `sun_more`), and counts the pixels that ask for
+        // them in `sun_asks`: this frame's and last frame's, by share
         let reuse = pipeline(
             "rt lights reuse",
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
@@ -5733,6 +6267,12 @@ impl Lights {
             label: Some("rt lights"),
             size: std::mem::size_of::<LightsU>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sun_asks = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt lights sun asks"),
+            size: 2 * u64::from(SUN_ASK_SLOTS) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Lights {
@@ -5746,6 +6286,7 @@ impl Lights {
             reuse,
             filter,
             buffer,
+            sun_asks,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_LIGHTS),
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
@@ -5782,6 +6323,9 @@ pub struct LampQuality {
     pub lamps: u32,
     pub reuse: u32,
     pub denoise: u32,
+    /// The further rays the lamps' reuse sends to the sun at sharp
+    /// shadows' edges, for each 1024 pixels (`RtTuning::sun_more`).
+    pub sun_more: u32,
 }
 
 impl LampQuality {
@@ -5789,6 +6333,7 @@ impl LampQuality {
         lamps: 64,
         reuse: 4,
         denoise: 4,
+        sun_more: 64,
     };
     /// Medium and Low filter with High's passes: two reach 3 pixels each
     /// way and three 7, and what the history leaves on a surface under
@@ -5800,11 +6345,13 @@ impl LampQuality {
         lamps: 16,
         reuse: 3,
         denoise: 4,
+        sun_more: 32,
     };
     pub const LOW: Self = Self {
         lamps: 8,
         reuse: 2,
         denoise: 4,
+        sun_more: 16,
     };
 
     /// What `tuning` asks for, within what the passes do.
@@ -5813,6 +6360,7 @@ impl LampQuality {
             lamps: traced_count(tuning) as u32,
             reuse: tuning.lamp_reuse.min(Self::HIGH.reuse),
             denoise: tuning.lamp_denoise.clamp(1, ATROUS_PASSES as u32),
+            sun_more: tuning.sun_more.min(SUN_MORE_MOST),
         }
     }
 
@@ -5822,6 +6370,7 @@ impl LampQuality {
             lamps: self.lamps,
             lamp_reuse: self.reuse,
             lamp_denoise: self.denoise,
+            sun_more: self.sun_more,
             ..tuning
         }
     }
@@ -5839,11 +6388,21 @@ impl LampQuality {
 
 /// `tuning` with the lamps' quality `AURORA_RT_LAMPS` forces for a launch
 /// (a measurement of each quality, whatever the settings and without
-/// changing them); as it is when the variable is unset or names none.
+/// changing them), then with the sun's further rays `AURORA_RT_SUN_MORE`
+/// sets (`sun_more_named`); as it is when a variable is unset or names none.
 pub(crate) fn forced_tuning(tuning: crate::RtTuning) -> crate::RtTuning {
-    static FORCED: OnceLock<Option<LampQuality>> = OnceLock::new();
-    let forced = FORCED.get_or_init(|| std::env::var("AURORA_RT_LAMPS").ok().as_deref().and_then(LampQuality::named));
-    forced.map_or(tuning, |q| q.apply(tuning))
+    static FORCED: OnceLock<(Option<LampQuality>, Option<u32>)> = OnceLock::new();
+    let (quality, more) = *FORCED.get_or_init(|| {
+        (
+            std::env::var("AURORA_RT_LAMPS").ok().as_deref().and_then(LampQuality::named),
+            sun_more_named(std::env::var("AURORA_RT_SUN_MORE").ok().as_deref()),
+        )
+    });
+    let tuning = quality.map_or(tuning, |q| q.apply(tuning));
+    crate::RtTuning {
+        sun_more: more.unwrap_or(tuning.sun_more),
+        ..tuning
+    }
 }
 
 /// The build flags of the skeletons' bottom levels: `PREFER_FAST_BUILD`, as
@@ -5854,6 +6413,29 @@ pub(crate) fn forced_tuning(tuning: crate::RtTuning) -> crate::RtTuning {
 fn posed_build_flags() -> wgpu::AccelerationStructureFlags {
     static FLAGS: OnceLock<wgpu::AccelerationStructureFlags> = OnceLock::new();
     *FLAGS.get_or_init(|| posed_build_named(std::env::var("AURORA_RT_POSED_BUILD").ok().as_deref()))
+}
+
+/// Whether the skeletons' bottom levels are updated in place when they are
+/// built again ([`crate::rt_levels::Making::blas`]): they are, unless
+/// `AURORA_RT_POSED_UPDATE=0` asks for a build from scratch each time, as
+/// before, to compare. A level keeps the faces it was made for, so every
+/// build of it after the first is an update: its tree is the first
+/// build's, with its boxes moved to where the pose put the triangles. Six
+/// avatars of 250,000 triangles posed at every frame took 1.22 ms of the
+/// card's time built from scratch and 0.33 ms updated (RTX 5090); a ray
+/// through such a level costs a little more (the shadows' trace went from
+/// 0.29 to 0.36 ms there), and a full build now and then gave nothing
+/// back. The pose pass writes every triangle at every build
+/// (rt_pose.wgsl), which an update needs.
+fn posed_update() -> bool {
+    static UPDATE: OnceLock<bool> = OnceLock::new();
+    *UPDATE.get_or_init(|| posed_update_named(std::env::var("AURORA_RT_POSED_UPDATE").ok().as_deref()))
+}
+
+/// [`posed_update`] from the variable's value: `0` builds from scratch,
+/// anything else (unset) updates.
+fn posed_update_named(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
 }
 
 /// [`posed_build_flags`] from the variable's value: `trace` the fast
@@ -6066,14 +6648,21 @@ impl RtShadows {
             columns: light.light_sets.columns,
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
-            tuning: {
-                // (y: unused)
-                [tuning.lamp_softness.max(0.0), 0.0, LampQuality::of(tuning).reuse as f32, 0.0]
-            },
+            tuning: [
+                tuning.lamp_softness.max(0.0),
+                sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
+                LampQuality::of(tuning).reuse as f32,
+                0.0,
+            ],
             sun: self.sun.light,
             history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
         };
         put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
+        // this frame's half of the pixels that ask for further rays to the
+        // sun, by its parity as the shader takes it from `mode.z`
+        // (rt_lights.wgsl `sun_more_count`): the other half is last frame's
+        let half = u64::from(SUN_ASK_SLOTS) * 4;
+        encoder.clear_buffer(&l.sun_asks, u64::from(l.frame & 1) * half, Some(half));
         let timer = l.timer.as_ref().filter(|_| round.first());
         let uniform = wgpu::BindGroupEntry {
             binding: 0,
@@ -6165,6 +6754,10 @@ impl RtShadows {
                 view(20, &lt.sun_glass),
                 view(21, &lt.glass[read]),
                 view(22, &lt.glass[write]),
+                wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: l.sun_asks.as_entire_binding(),
+                },
             ],
         });
         let groups = (t.size.0.div_ceil(8), t.size.1.div_ceil(8));
@@ -7038,9 +7631,10 @@ impl RtShadows {
 impl RtShadows {
     /// The texture animations' time of this frame (renderer.rs `anim_now`
     /// zw, the shading's): the rays read an animated face's texture at the
-    /// frame the eye sees (rt_common.wgsl `diffuse_uv`).
+    /// frame the eye sees (rt_common.wgsl `diffuse_uv`). (The words after
+    /// them are `encode`'s.)
     pub fn write_texture_clock(&self, queue: &wgpu::Queue, clock: [u32; 2]) {
-        queue.write_buffer(&self.tex_clock, 0, bytemuck::cast_slice(&[clock[0], clock[1], 0, 0]));
+        queue.write_buffer(&self.tex_clock, 0, bytemuck::cast_slice(&clock));
     }
 
     /// The scene's tables for the ray-traced passes (rt_common.wgsl group
@@ -7397,6 +7991,32 @@ mod tests {
         assert_eq!(block(RT_PROBES, from, to), block(include_str!("shaders/common.wgsl"), from, to));
     }
 
+    /// The traced copy of a face with live morphs (the system avatar's lip
+    /// sync, expressions, hand poses and body physics) is posed as the
+    /// vertex shaders pose it: rt_common.wgsl `live_delta` reads the bank
+    /// and the weights as object.wgsl `lip_delta` does, and the pose pass
+    /// moves each vertex by it before placing it. Left at rest, such a face
+    /// stood through the drawn one where it moves, by more than a ray
+    /// starts off its surface.
+    #[test]
+    fn rt_shadows_the_posed_faces_take_their_live_morphs() {
+        let rt = include_str!("shaders/rt_common.wgsl");
+        let object = include_str!("shaders/object.wgsl");
+        let line = "fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }";
+        assert!(rt.contains(line) && object.contains(line));
+        assert!(rt.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
+        assert!(rt.contains(&format!("const LIVE_MORPH_WEIGHTS: u32 = {}u;", crate::types::LIVE_MORPH_WEIGHTS)));
+        // the same entries, weighed the same
+        for read in [
+            "palette_vector(first + 2u * i)",
+            "min(u32(head.y), 64u)",
+            "[(k >> 2u) & 3u][k & 3u]",
+        ] {
+            assert!(rt.contains(read) && object.contains(read), "{read}");
+        }
+        assert!(include_str!("shaders/rt_pose.wgsl").contains("vertex_pos(v) + live_delta(face.record, v)"));
+    }
+
     /// The rays read a face's texture where the shading draws it:
     /// rt_common.wgsl holds object.wgsl's planar mapping and texture
     /// animation as they are, and reads the draw record's parts they take
@@ -7434,36 +8054,6 @@ mod tests {
         assert_eq!(vec4("RECORD_ANIM") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim));
         assert_eq!(vec4("RECORD_ANIM_XF") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim_xf));
         assert_eq!(vec4("RECORD_FLAGS") * 16, std::mem::offset_of!(crate::types::DrawRecord, flags));
-    }
-
-    /// The traced light tells a face drawn on both sides as the culling's
-    /// passes and the records' flags do (`sides_of`): rt_common.wgsl
-    /// `two_sided` reads them with its own copies of their constants.
-    #[test]
-    fn rt_two_sided_faces_are_the_cullings() {
-        let rt = include_str!("shaders/rt_common.wgsl");
-        for (name, value) in [
-            ("PASS_BITS", pass::BITS),
-            ("PASS_OPAQUE_2S", pass::OPAQUE_2S),
-            ("PASS_MASK_2S", pass::MASK_2S),
-            ("FLAG_DOUBLE_SIDED", flags::DOUBLE_SIDED),
-        ] {
-            assert!(rt.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
-        }
-    }
-
-    /// A pick let go with no weight is stored as `-LEFT_WEIGHT` in a 16-bit
-    /// float and read back as none (rt_gi.wgsl `unpack_pick`): the constant
-    /// is a number such a float holds exactly.
-    #[test]
-    fn rt_gi_a_pick_let_go_without_weight_is_read_back_as_none() {
-        let gi = include_str!("shaders/rt_gi.wgsl");
-        assert!(gi.contains("const LEFT_WEIGHT: f32 = 1.0 / 8192.0;"));
-        assert!(gi.contains("abs(light.a) <= LEFT_WEIGHT"));
-        let left = 1.0f32 / 8192.0;
-        // a power of two among a 16-bit float's normal numbers (2^-14 and up)
-        assert_eq!(left.to_bits() & 0x007f_ffff, 0);
-        assert!(left >= 2.0f32.powi(-14));
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
@@ -7742,7 +8332,7 @@ mod tests {
 
     fn choose(t: &mut BTreeMap<u32, Skeleton>) -> Vec<(u32, bool)> {
         let mut out = Faces::default();
-        choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+        choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
         out.groups.iter().map(|g| (g.key, g.rebuild)).collect()
     }
 
@@ -7753,8 +8343,8 @@ mod tests {
         assert_eq!(choose(&mut t), vec![(0, true)]);
         // its faces are not read again while none changes
         assert_eq!(choose(&mut t), vec![(0, false)]);
-        // less than the ray's start offset at 5 m (0.02 m): kept
-        read(&mut t, 0, &[1], 300, 5.015);
+        // less than a pixel shows at 5 m (`drift_allowed`: 4.2 mm): kept
+        read(&mut t, 0, &[1], 300, 5.003);
         assert_eq!(choose(&mut t), vec![(0, false)]);
         // further: built again
         read(&mut t, 0, &[1], 300, 5.05);
@@ -7766,6 +8356,185 @@ mod tests {
         // its last face gone: no skeleton
         read(&mut t, 0, &[], 300, 5.05);
         assert_eq!(choose(&mut t), vec![]);
+    }
+
+    /// The motions of the groups of one round of [`choose_rebuilds`], with
+    /// `palettes` on the GPU.
+    fn motions(t: &mut BTreeMap<u32, Skeleton>, palettes: &[[[f32; 4]; 4]]) -> Vec<(bool, Motion)> {
+        let mut out = Faces::default();
+        let written = std::iter::once(0..palettes.len()).collect::<Vec<_>>();
+        choose_rebuilds(
+            palettes,
+            &written,
+            glam::Vec3::ZERO,
+            None,
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            t,
+            &mut out,
+        );
+        out.groups.iter().map(|g| (g.rebuild, g.motion)).collect()
+    }
+
+    /// A skinned skeleton of one face, placed by its own anchor.
+    fn skinned(t: &mut BTreeMap<u32, Skeleton>, rf: u32) {
+        let face = Posed {
+            record: 1,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 300,
+            opaque: true,
+        };
+        let model = glam::Mat4::IDENTITY.to_cols_array_2d();
+        t.entry(0)
+            .or_default()
+            .read(std::iter::once((face, model, flags::SKINNED | flags::ANCHORED | rf)));
+    }
+
+    fn palette_at(anchor: glam::Mat4) -> Vec<[[f32; 4]; 4]> {
+        let mut palettes = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); crate::types::PALETTE_STRIDE as usize];
+        palettes[crate::types::SKELETON_ANCHOR as usize] = anchor.to_cols_array_2d();
+        palettes
+    }
+
+    #[test]
+    fn rt_shadows_motion_tells_how_far_each_point_of_an_instance_came() {
+        let wgsl = include_str!("shaders/rt_common.wgsl");
+        assert!(wgsl.contains(&format!("const MOTION_WORDS: u32 = {MOTION_WORDS}u;")));
+        // far from the region's corner, as places are
+        let stood = glam::Mat4::from_translation(glam::Vec3::new(210.0, 97.0, 31.0));
+        let at = glam::Vec3::new(210.3, 97.1, 32.0);
+        // one that kept its place: nothing, to the bit
+        let still = Motion::between(&stood, &stood);
+        assert_eq!(still, Motion::default());
+        assert_eq!(still.shift(at), 0.0);
+        // a step of a tenth of a millimetre shows
+        let step = glam::Vec3::new(0.0, 1e-4, 0.0);
+        let stepped = Motion::between(&stood, &(glam::Mat4::from_translation(step) * stood));
+        assert!((stepped.shift(at) - 1e-4).abs() < 2e-5, "{}", stepped.shift(at));
+        // a turn about its own place moves its points by how far they are
+        // from it: none where it turns, the angle a metre away
+        let turned = stood * glam::Mat4::from_rotation_z(0.01);
+        let turn = Motion::between(&stood, &turned);
+        assert!(turn.shift(glam::Vec3::new(210.0, 97.0, 31.0)) < 1e-5);
+        let out = turn.shift(glam::Vec3::new(211.0, 97.0, 31.0));
+        assert!((out - 0.01).abs() < 1e-4, "{out}");
+        // a place that cannot be turned back, or one not known: past what
+        // any shadow keeps
+        assert_eq!(Motion::between(&stood, &glam::Mat4::ZERO), Motion::UNKNOWN);
+        assert_eq!(Motion::UNKNOWN.shift(at), PACE_UNKNOWN);
+    }
+
+    #[test]
+    fn rt_shadows_the_posed_records_keep_each_instance_s_motion_before_its_own() {
+        let moved = Motion {
+            came: std::array::from_fn(|k| k as f32),
+            pace: 0.25,
+        };
+        let mut list = Vec::new();
+        let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
+        let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
+        // an instance's custom index: its records, its motion just before
+        assert_eq!((starts, more), (vec![13, 28], vec![42]));
+        assert_eq!(list.len(), 43);
+        assert_eq!((&list[..13], &list[13..15]), (&[0u32; 13][..], &[7, 8][..]));
+        let words: Vec<f32> = list[15..28].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!(words[..12], moved.came);
+        assert_eq!((words[12], list[28]), (0.25, 9));
+        assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+    }
+
+    #[test]
+    fn rt_shadows_a_skeleton_that_holds_its_pose_casts_a_still_shadow() {
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let stood = glam::Mat4::from_translation(glam::Vec3::new(100.0, 50.0, 20.0));
+        let mut palettes = palette_at(stood);
+        let at = glam::Vec3::new(100.2, 50.0, 21.0);
+        // its first pose: nothing is known of the one before
+        let first = motions(&mut t, &palettes);
+        assert_eq!((first[0].0, first[0].1.shift(at)), (true, PACE_UNKNOWN));
+        // it holds its pose: its pace falls away, to none
+        let mut last = PACE_UNKNOWN;
+        for frame in 0..90 {
+            let m = motions(&mut t, &palettes)[0];
+            assert!(!m.0 && (m.1.shift(at) < last || last == 0.0), "frame {frame}");
+            last = m.1.shift(at);
+        }
+        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        // it walks, its pose held: its level follows, and its shadow goes
+        // as far as it does at each frame
+        for frame in 1..4 {
+            palettes[crate::types::SKELETON_ANCHOR as usize] =
+                (glam::Mat4::from_translation(glam::Vec3::new(0.05 * frame as f32, 0.0, 0.0)) * stood).to_cols_array_2d();
+            let (rebuilt, motion) = motions(&mut t, &palettes)[0];
+            assert!(
+                !rebuilt && (motion.shift(at) - 0.05).abs() < 1e-4,
+                "frame {frame}: {}",
+                motion.shift(at)
+            );
+        }
+        // it stops: still again at once
+        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+    }
+
+    #[test]
+    fn rt_shadows_a_pose_built_again_counts_in_its_skeleton_s_pace() {
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let mut palettes = palette_at(glam::Mat4::IDENTITY);
+        motions(&mut t, &palettes);
+        for _ in 0..90 {
+            motions(&mut t, &palettes);
+        }
+        // a joint turns where it is (an eye): past what a shadow shows a
+        // metre from it, its level is built again, and no shadow moves
+        palettes[5] = glam::Mat4::from_rotation_x(0.5).to_cols_array_2d();
+        assert_eq!(motions(&mut t, &palettes)[0], (true, Motion::default()));
+        // a joint goes two centimetres from its place (a hand that sways):
+        // its level is built again, and its shadow jumps by as much
+        let jump = 0.02;
+        let hand = |at: f32| glam::Mat4::from_translation(glam::Vec3::new(0.0, at, 0.0)).to_cols_array_2d();
+        palettes[3] = hand(jump);
+        let (rebuilt, motion) = motions(&mut t, &palettes)[0];
+        assert!(rebuilt && (motion.pace - jump).abs() < 1e-6, "{}", motion.pace);
+        // then its pace is that jump over the frames it counts for, less
+        // at each frame its pose holds
+        let (rebuilt, after) = motions(&mut t, &palettes)[0];
+        assert!(
+            !rebuilt && after.pace < jump / PACE_FRAMES && after.pace > jump / PACE_FRAMES / 2.0,
+            "{}",
+            after.pace
+        );
+        // an idle animation: such a jump every ten frames is a pace of a
+        // tenth of it a frame, between two of them
+        for frame in 0..200 {
+            if frame % 10 == 0 {
+                palettes[3] = hand(if frame % 20 == 0 { 0.0 } else { jump });
+            }
+            motions(&mut t, &palettes);
+        }
+        let idle = t[&0].pace;
+        assert!(idle > jump / 20.0 && idle < jump / 5.0, "{idle}");
+    }
+
+    #[test]
+    fn rt_shadows_live_morphs_move_the_faces_that_have_them_only() {
+        let weights = crate::types::LIVE_MORPH_WEIGHTS as usize;
+        for (rf, expected) in [(0, 0.0), (flags::LIP_SYNC, MORPH_REACH)] {
+            let mut t = BTreeMap::new();
+            skinned(&mut t, rf);
+            let mut palettes = palette_at(glam::Mat4::IDENTITY);
+            palettes[weights] = [[0.0; 4]; 4];
+            for _ in 0..92 {
+                motions(&mut t, &palettes);
+            }
+            // a blink: one weight goes to its full
+            palettes[weights][1][3] = 1.0;
+            palettes[weights][0][0] = 1.0;
+            let (rebuilt, motion) = motions(&mut t, &palettes)[0];
+            assert!(rebuilt && (motion.pace - expected).abs() < 1e-6, "{rf}: {}", motion.pace);
+        }
     }
 
     #[test]
@@ -7821,7 +8590,7 @@ mod tests {
         let (large, larger) = ((POSED_VERTICES / 2) as u32, (POSED_VERTICES * 3 / 4) as u32);
         let choose_waiting = |t: &mut BTreeMap<u32, Skeleton>| {
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
             let posed: u64 = out.groups.iter().filter(|g| g.rebuild).map(|g| g.vertices as u64).sum();
             assert!(posed <= POSED_VERTICES, "{posed} vertices to pose");
             (out.groups.iter().map(|g| (g.key, g.rebuild)).collect::<Vec<_>>(), out.waiting)
@@ -7834,6 +8603,100 @@ mod tests {
         }
         read(&mut t, far, &[2], large, 11.0);
         assert_eq!(choose_waiting(&mut t), (vec![(near, false), (far, true)], 0));
+    }
+
+    /// Six detailed avatars that all move: at the least budget two are
+    /// built at a frame and four wait, each in turn; with the budget of a
+    /// card that has the time, all six are built at every frame and none
+    /// waits (their skin took the shadow of their own stale level).
+    #[test]
+    fn rt_shadows_a_budget_past_the_least_builds_the_whole_group() {
+        let stride = crate::types::PALETTE_STRIDE;
+        let each = (POSED_VERTICES * 3 / 8) as u32;
+        let run = |budget: u64| {
+            let mut t = BTreeMap::new();
+            let mut built = [0u32; 6];
+            let (mut waiting, mut waited) = (0, 0);
+            for step in 0..12 {
+                for k in 0..6u32 {
+                    read(&mut t, (k + 1) * stride, &[k + 1], each, 3.0 * (k + 1) as f32 + step as f32 * 0.5);
+                }
+                let mut out = Faces::default();
+                choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, budget, &mut t, &mut out);
+                let posed: u64 = out.groups.iter().filter(|g| g.rebuild).map(|g| g.vertices as u64).sum();
+                assert!(posed <= budget, "{posed} vertices to pose in {budget}");
+                for g in out.groups.iter().filter(|g| g.rebuild) {
+                    built[(g.key / stride - 1) as usize] += 1;
+                }
+                waiting = waiting.max(out.waiting);
+                waited = waited.max(out.waited);
+            }
+            (built, waiting, waited)
+        };
+        let (built, waiting, waited) = run(POSED_VERTICES);
+        assert_eq!(waiting, 4);
+        assert!(waited >= 2, "the longest wait: {waited} frames");
+        assert!(built.iter().all(|&n| n >= 1), "each has its turn: {built:?}");
+        assert_eq!(built.iter().sum::<u32>(), 24);
+        assert_eq!(run(POSED_VERTICES * 4), ([12; 6], 0, 0));
+    }
+
+    /// The budget follows what the card is measured to pose and build in
+    /// its share of a frame, between the least and the device's ceiling.
+    #[test]
+    fn rt_shadows_the_pose_budget_follows_the_cards_time() {
+        let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        // within its share (3.2 million vertices in 1.06 ms of a 13.3 ms
+        // frame): what fits in the share at that pace
+        let fits = next_budget(least, 3.2e6, 1.06, 13.3, POSE_SHARE, ceiling);
+        assert!((5_900_000..6_100_000).contains(&fits), "{fits}");
+        // ... four times as much at most, and no more than the device holds
+        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), least * 4);
+        assert_eq!(next_budget(least * 2, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), ceiling);
+        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, least * 2), least * 2);
+        // past its share: down to what fits, by half at most, never under
+        // the least
+        let down = next_budget(ceiling, 10.5e6, 2.25, 13.3, POSE_SHARE, ceiling);
+        assert!((9_200_000..9_400_000).contains(&down), "{down}");
+        assert_eq!(next_budget(ceiling, 10.5e6, 12.0, 13.3, POSE_SHARE, ceiling), ceiling / 2);
+        assert_eq!(next_budget(least, 3.2e6, 12.0, 13.3, POSE_SHARE, ceiling), least);
+        // a card slower than the least needs keeps the least
+        assert_eq!(next_budget(least, 4.0e6, 9.0, 33.3, POSE_SHARE, ceiling), least);
+        // within its share a budget is never taken back, however little
+        // was posed
+        assert_eq!(next_budget(ceiling, 3000.0, 0.3, 13.3, POSE_SHARE, ceiling), ceiling);
+        // a frame that stood still gives the share of POSE_FRAME_MS
+        assert_eq!(next_budget(least, 4.0e6, 12.0, 5000.0, POSE_SHARE, ceiling), least);
+        let slow = next_budget(least, 4.0e6, 6.0, 5000.0, POSE_SHARE, ceiling);
+        assert!((4_900_000..5_100_000).contains(&slow), "{slow}");
+        // half the share of a frame twice as long: as much
+        let half = next_budget(least, 3.2e6, 1.06, 26.6, POSE_SHARE / 2.0, ceiling);
+        assert!((5_900_000..6_100_000).contains(&half), "{half}");
+        // nothing posed, or no measure: as it was
+        for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
+            assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
+        }
+    }
+
+    /// The budget stays at the least while the video memory is short: from
+    /// a reading with nothing free past the margin until one with room for
+    /// what the budget adds, and so at the first reading (the budget gave
+    /// its buffer back, and the next reading found that room).
+    #[test]
+    fn rt_shadows_the_pose_budget_waits_for_video_memory() {
+        // (12.6 million vertices of 16 bytes, twice)
+        assert_eq!(POSE_MEMORY >> 20, 384);
+        for (held, allowance, holds) in [
+            (None, 0, true),
+            (None, POSE_MEMORY - 1, true),
+            (None, POSE_MEMORY, false),
+            (Some(false), 1, false),
+            (Some(false), 0, true),
+            (Some(true), POSE_MEMORY - 1, true),
+            (Some(true), POSE_MEMORY, false),
+        ] {
+            assert_eq!(memory_holds(held, allowance), holds, "{held:?} {allowance}");
+        }
     }
 
     /// The nearest avatar holds more vertices than a frame poses: it is
@@ -7852,7 +8715,7 @@ mod tests {
             read(&mut t, hat, &[2], 300, 3.0 + walked);
             read(&mut t, other, &[3], 300, 9.0 + walked);
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, &mut t, &mut out);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, &mut t, &mut out);
             let chosen: Vec<_> = out.groups.iter().map(|g| (g.key, g.rebuild)).collect();
             assert_eq!(chosen, vec![(body, true), (hat, true), (other, false)], "frame {step}");
             assert_eq!(out.waiting, 1, "frame {step}");
@@ -7882,7 +8745,7 @@ mod tests {
             read(&mut t, next, &[2], heavy, 6.0 + walked);
             read(&mut t, far, &[3], 300, 9.0 + walked);
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, &mut t, &mut out);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, POSED_VERTICES, &mut t, &mut out);
             let chosen: Vec<_> = out.groups.iter().map(|g| (g.key, g.rebuild)).collect();
             assert_eq!(chosen, vec![(giant, false), (next, true), (far, true)], "frame {step}");
             assert_eq!(out.waiting, 1, "frame {step}");
@@ -7955,7 +8818,16 @@ mod tests {
         read(&mut t, stride as u32, &[2], 300, 5.0);
         let mut choose = |palettes: &[[[f32; 4]; 4]], written: &[std::ops::Range<usize>]| {
             let mut out = Faces::default();
-            choose_rebuilds(palettes, written, glam::Vec3::ZERO, None, NEAREST_VERTICES, &mut t, &mut out);
+            choose_rebuilds(
+                palettes,
+                written,
+                glam::Vec3::ZERO,
+                None,
+                NEAREST_VERTICES,
+                POSED_VERTICES,
+                &mut t,
+                &mut out,
+            );
             out.groups.iter().map(|g| g.rebuild).collect::<Vec<_>>()
         };
         assert_eq!(choose(&palettes, &[]), [true, true]);
@@ -7965,7 +8837,7 @@ mod tests {
         assert_eq!(choose(&palettes, std::slice::from_ref(&(stride + 7..stride + 8))), [false, true]);
         assert_eq!(choose(&palettes, std::slice::from_ref(&(0..2 * stride))), [false, false]);
         // a little: kept, even written
-        palettes[3][3][0] = 0.005;
+        palettes[3][3][0] = 0.003;
         assert_eq!(choose(&palettes, std::slice::from_ref(&(0..stride))), [false, false]);
         // only what was written is read: the first one's anchor alone,
         // then the joint that moved, in a range that starts before it
@@ -7981,6 +8853,138 @@ mod tests {
         merge(&mut ranges);
         assert_eq!(ranges, [0..12, 40..60, 70..71]);
         merge(&mut Vec::new());
+    }
+
+    /// A level follows its skeleton to about a pixel ([`drift_allowed`]):
+    /// one the eye is close to is built again as soon as it moves, one far
+    /// away keeps its level through what no pixel shows.
+    #[test]
+    fn rt_shadows_a_level_follows_its_skeleton_to_a_pixel() {
+        assert_eq!(drift_allowed(0.3), DRIFT_LEAST);
+        assert_eq!(drift_allowed(JOINT_REACH), DRIFT_LEAST);
+        // the lift of a ray's start, whose part along the normal is at
+        // least cos 45° of it (the start leans to the eye by half)
+        let (lift_least, lift_far) = (lift("LIFT_LEAST"), lift("LIFT_FAR"));
+        assert!(RT_VIEW.contains("var lift = LIFT_LEAST + LIFT_FAR * dist;") && RT_VIEW.contains("return world + off * lift;"));
+        // and no more than it takes: a shadow begins that far from what
+        // casts it
+        assert!(lift_least < 2.0 * DRIFT_LEAST && lift_far < 2.0 * DRIFT_FAR);
+        for distance in [0.0f32, 1.0, 2.0, 5.0, 20.0, 100.0, 400.0] {
+            let near = (distance - JOINT_REACH).max(0.0);
+            let allowed = drift_allowed(distance);
+            // a pixel of a view 1,000 high and 60° from top to bottom
+            assert!(
+                allowed <= DRIFT_LEAST + near * 2.0 * 30f32.to_radians().tan() / 1000.0,
+                "{distance}"
+            );
+            assert!(
+                allowed < std::f32::consts::FRAC_1_SQRT_2 * (lift_least + lift_far * near),
+                "{distance}"
+            );
+        }
+        let stride = crate::types::PALETTE_STRIDE as usize;
+        let mut palettes = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); 2 * stride];
+        let mut t = BTreeMap::new();
+        read(&mut t, 0, &[1], 300, 0.5);
+        read(&mut t, stride as u32, &[2], 300, 30.0);
+        let mut choose = |palettes: &[[[f32; 4]; 4]]| {
+            let mut out = Faces::default();
+            let written = 0..2 * stride;
+            choose_rebuilds(
+                palettes,
+                std::slice::from_ref(&written),
+                glam::Vec3::ZERO,
+                None,
+                NEAREST_VERTICES,
+                POSED_VERTICES,
+                &mut t,
+                &mut out,
+            );
+            out.groups.iter().map(|g| g.rebuild).collect::<Vec<_>>()
+        };
+        assert_eq!(choose(&palettes), [true, true]);
+        assert_eq!(choose(&palettes), [false, false]);
+        // a joint of each goes 2 mm: 10 pixels on a face seen close, a
+        // tenth of one at 30 m
+        palettes[3][3][0] = 0.002;
+        palettes[stride + 3][3][0] = 0.002;
+        assert_eq!(choose(&palettes), [true, false]);
+        // then 4 cm more: the far one too
+        palettes[stride + 3][3][0] = 0.042;
+        assert_eq!(choose(&palettes), [false, true]);
+    }
+
+    /// A constant of the lift of a ray's start (rt_view.wgsl).
+    fn lift(name: &str) -> f32 {
+        let line = format!("const {name}: f32 = ");
+        let from = RT_VIEW.find(&line).expect("the lift's constant") + line.len();
+        RT_VIEW[from..].split(';').next().and_then(|n| n.parse().ok()).expect("a number")
+    }
+
+    /// A level that waits its turn is traced in an older pose than its
+    /// skeleton is drawn in, and a ray that starts at the skin takes its
+    /// shadow: while one waits, a ray starts as far off as it did before
+    /// the skin was its start, and comes back slowly ([`ray_late`]). A
+    /// skeleton with no level yet has no old pose to hide.
+    #[test]
+    fn rt_shadows_a_ray_starts_further_off_while_a_level_is_late() {
+        // `AURORA_RT_POSE_EVERY=4`: the frames between leave every
+        // skeleton waiting, the nearest with the others
+        assert_eq!(ceiling_at(8, 4, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(ceiling_at(9, 4, NEAREST_VERTICES), 0);
+        assert_eq!(ceiling_at(9, 1, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(ceiling_at(9, 0, NEAREST_VERTICES), NEAREST_VERTICES);
+        let mut t = BTreeMap::new();
+        let mut choose = |x: f32, frame: u64| {
+            read(&mut t, 0, &[1], 300, x);
+            let mut out = Faces::default();
+            let ceiling = ceiling_at(frame, 4, NEAREST_VERTICES);
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, POSED_VERTICES, &mut t, &mut out);
+            (out.groups[0].rebuild, out.waiting, out.late)
+        };
+        // never built: it waits, with nothing to hide
+        assert_eq!(choose(3.0, 1), (false, 1, None));
+        assert_eq!(choose(3.0, 4), (true, 0, None));
+        // it walks on: late until its turn, that far from the eye
+        assert_eq!(choose(3.5, 5), (false, 1, Some(3.5)));
+        assert_eq!(choose(4.0, 7), (false, 1, Some(4.0)));
+        assert_eq!(choose(4.0, 8), (true, 0, None));
+        // it stands: nothing to build again, nothing late
+        assert_eq!(choose(4.0, 9), (false, 0, None));
+
+        // the start goes out at once, from where the late skeleton's faces
+        // begin, and nearer when a nearer one is late
+        let mut late = ray_late([0.0; 2], Some(6.0));
+        assert_eq!(late, [1.0, 6.0 - JOINT_REACH]);
+        late = ray_late(late, Some(3.0));
+        assert_eq!(late, [1.0, 3.0 - JOINT_REACH]);
+        // it comes back over `LATE_FRAMES`, no further out meanwhile
+        late = ray_late(late, Some(9.0));
+        assert_eq!(late, [1.0, 3.0 - JOINT_REACH]);
+        for _ in 0..LATE_FRAMES as usize / 2 {
+            late = ray_late(late, None);
+        }
+        assert!((late[0] - 0.5).abs() < 1e-3 && late[1] == 3.0 - JOINT_REACH, "{late:?}");
+        for _ in 0..=LATE_FRAMES as usize / 2 {
+            late = ray_late(late, None);
+        }
+        assert_eq!(late[0], 0.0);
+        // then starts from the next one that is late, wherever it stands
+        late = ray_late(late, Some(9.0));
+        assert_eq!(late, [1.0, 9.0 - JOINT_REACH]);
+        // (one within reach of the eye: everywhere)
+        assert_eq!(ray_late([0.0; 2], Some(0.4)), [1.0, 0.0]);
+        // a level late one frame in six keeps it out
+        for frame in 0..60 {
+            late = ray_late(late, (frame % 6 == 0).then_some(9.0));
+            assert!(late[0] > 0.95, "frame {frame}: {late:?}");
+        }
+
+        // out there a ray starts where it did before the skin was its
+        // start: what a card that leaves levels waiting showed then
+        assert_eq!((lift("LIFT_LATE"), lift("LIFT_LATE_FAR")), (0.01, 0.002));
+        assert!(RT_VIEW.contains("let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));"));
+        assert!(RT_VIEW.contains("lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);"));
     }
 
     #[test]
@@ -8014,7 +9018,16 @@ mod tests {
     ) -> Vec<(u32, bool, [f32; 12])> {
         let mut out = Faces::default();
         let written: Vec<_> = written.into_iter().collect();
-        choose_rebuilds(palettes, &written, glam::Vec3::ZERO, None, NEAREST_VERTICES, t, &mut out);
+        choose_rebuilds(
+            palettes,
+            &written,
+            glam::Vec3::ZERO,
+            None,
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            t,
+            &mut out,
+        );
         out.groups.iter().map(|g| (g.key, g.rebuild, g.place)).collect()
     }
 
@@ -8100,7 +9113,16 @@ mod tests {
             read(&mut t, other, &[1], heavy, 3.0 + walked);
             read(&mut t, ours, &[2], heavy, 5.0 + walked);
             let mut out = Faces::default();
-            choose_rebuilds(&[], &[], glam::Vec3::ZERO, Some(ours), NEAREST_VERTICES, &mut t, &mut out);
+            choose_rebuilds(
+                &[],
+                &[],
+                glam::Vec3::ZERO,
+                Some(ours),
+                NEAREST_VERTICES,
+                POSED_VERTICES,
+                &mut t,
+                &mut out,
+            );
             let built: Vec<_> = out.groups.iter().map(|g| (g.key, g.rebuild)).collect();
             assert_eq!(built, [(other, false), (ours, true)], "frame {step}");
         }
@@ -9335,11 +10357,210 @@ mod tests {
         assert_eq!(posed_build_named(Some("fast")), F::PREFER_FAST_BUILD);
     }
 
+    /// `AURORA_RT_POSED_UPDATE`: `0` alone asks a build from scratch.
+    #[test]
+    fn rt_shadows_posed_levels_are_updated_unless_asked_not_to() {
+        assert!(posed_update_named(None));
+        assert!(posed_update_named(Some("1")));
+        assert!(posed_update_named(Some("")));
+        assert!(!posed_update_named(Some("0")));
+        assert!(!posed_update_named(Some(" 0 ")));
+    }
+
+    /// The pose pass writes a triangle whole, a thread each (rt_pose.wgsl):
+    /// every posed face's count of indices is a multiple of three, so that
+    /// each face starts on a triangle.
+    #[test]
+    fn rt_shadows_a_posed_face_starts_on_a_triangle() {
+        assert_eq!([0, 2, 3, 7, 9].map(whole_triangles), [0, 0, 3, 6, 9]);
+        let face = |index_count: u32| Posed {
+            record: 0,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: whole_triangles(index_count),
+            opaque: true,
+        };
+        let faces = Faces {
+            posed: vec![face(7), face(2), face(9), face(5)],
+            groups: vec![
+                PosedGroup {
+                    key: 0,
+                    first: 0,
+                    count: 3,
+                    vertices: 15,
+                    faces: 1,
+                    rebuild: true,
+                    place: IDENTITY,
+                    motion: Motion::default(),
+                },
+                PosedGroup {
+                    key: 300,
+                    first: 3,
+                    count: 1,
+                    vertices: 3,
+                    faces: 2,
+                    rebuild: true,
+                    place: IDENTITY,
+                    motion: Motion::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        let (mut offsets, mut table) = (Vec::new(), Vec::new());
+        let total = place_groups(&faces, 1 << 20, &mut offsets, &mut table);
+        assert_eq!(total, 18);
+        assert_eq!(table.iter().map(|f| f.out_offset).collect::<Vec<_>>(), [0, 6, 6, 15]);
+        assert!(table.iter().all(|f| f.out_offset % 3 == 0 && f.index_count % 3 == 0));
+        // the shader's text: three corners a thread, written together and
+        // through its guard
+        let shader = include_str!("shaders/rt_pose.wgsl").replace("\r\n", "\n");
+        assert!(shader.contains("let n = (id.x + id.y * params.counts.w) * 3u;"));
+        assert!(shader.contains("let t = sound(mat3x3<f32>(posed_at(face, i), posed_at(face, i + 1u), posed_at(face, i + 2u)));"));
+        for (n, corner) in [
+            "posed[n] = vec4<f32>(t[0], 1.0);",
+            "posed[n + 1u] = vec4<f32>(t[1], 1.0);",
+            "posed[n + 2u] = vec4<f32>(t[2], 1.0);",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(shader.matches(corner).count(), 1, "corner {n}");
+        }
+        assert_eq!(shader.matches("posed[").count(), 3, "nothing else writes a posed vertex");
+    }
+
+    /// The pose pass's guard on a GPU (rt_pose.wgsl `sound`, `finite`): a
+    /// triangle of finite corners comes out as it went in, and one with a
+    /// corner that is not a number, or not finite, as a point, so that an
+    /// update in place is given the triangles of the build it updates. The
+    /// corners are read from a buffer: no compiler can fold the test away.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_pose_pass_writes_no_triangle_that_a_build_leaves_out() {
+        use crate::pipeline_cache::CachedPipelines;
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        eprintln!("the pose pass's guard, on {}", adapter.get_info().name);
+        // the guard's own text, with an entry point that hands it corners
+        let shader = include_str!("shaders/rt_pose.wgsl").replace("\r\n", "\n");
+        let (start, end) = (
+            shader.find("fn finite(").expect("finite"),
+            shader.find("fn posed_at(").expect("posed_at"),
+        );
+        let source = format!(
+            "{}{}",
+            r#"
+@group(0) @binding(0) var<storage, read> corners: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> written: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = id.x * 3u;
+    let t = sound(mat3x3<f32>(corners[n].xyz, corners[n + 1u].xyz, corners[n + 2u].xyz));
+    written[n] = vec4<f32>(t[0], 1.0);
+    written[n + 1u] = vec4<f32>(t[1], 1.0);
+    written[n + 2u] = vec4<f32>(t[2], 1.0);
+}
+"#,
+            &shader[start..end]
+        );
+        let (nan, inf) = (f32::NAN, f32::INFINITY);
+        // (a NaN with its sign and other bits set, as a driver may make one)
+        let odd = f32::from_bits(0xffc0_0001);
+        let (a, b, c) = ([1.0, 2.0, 3.0], [-4.0, 5.0, f32::MAX], [7.0, f32::MIN_POSITIVE, -9.0]);
+        let point = |p: [f32; 3]| [p, p, p];
+        let cases: [([[f32; 3]; 3], [[f32; 3]; 3]); 8] = [
+            ([a, b, c], [a, b, c]),
+            ([[nan, 2.0, 3.0], b, c], point(b)),
+            ([a, [-4.0, inf, 0.0], c], point(a)),
+            ([[1.0, 2.0, odd], [-inf, 5.0, 6.0], c], point(c)),
+            ([a, b, [7.0, 8.0, nan]], point(a)),
+            ([[nan, nan, nan], [inf, 0.0, 0.0], [0.0, 0.0, -inf]], point([0.0; 3])),
+            ([[odd, 0.0, 0.0], b, [nan, 0.0, 0.0]], point(b)),
+            ([c, a, b], [c, a, b]),
+        ];
+        let input: Vec<[f32; 4]> = cases.iter().flat_map(|(t, _)| t.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
+        let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("test pose corners"),
+            contents: bytemuck::cast_slice(&input),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bytes = (input.len() * 16) as u64;
+        let written = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test pose written"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test pose read"),
+            size: crate::readback::readback_size(bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test pose guard"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("test pose guard"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test pose guard"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: corners.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: written.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(cases.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&written, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+        let got: &[[f32; 4]] = bytemuck::cast_slice(&data);
+        for (n, (_, expected)) in cases.iter().enumerate() {
+            for (k, corner) in expected.iter().enumerate() {
+                let seen = got[n * 3 + k];
+                // (compared as bits: a number that is none equals nothing)
+                assert_eq!(
+                    [seen[0], seen[1], seen[2]].map(f32::to_bits),
+                    corner.map(f32::to_bits),
+                    "case {n}, corner {k}: {seen:?} for {corner:?}"
+                );
+                assert_eq!(seen[3], 1.0, "case {n}, corner {k}");
+            }
+        }
+    }
+
     /// High is the lamps' pass as it was: the defaults, and the shader's
     /// most; Medium and Low trace fewer lamps and reuse fewer neighbours,
     /// filter with High's passes (fewer let the lamps' noise crawl), and
-    /// keep a ray a pixel; what a setting asks is kept within what the
-    /// passes do.
+    /// keep a ray a pixel; each sends the sun fewer further rays; what a
+    /// setting asks is kept within what the passes do.
     #[test]
     fn rt_shadows_the_lamps_quality_tiers() {
         let default = crate::RtTuning::default();
@@ -9352,6 +10573,7 @@ mod tests {
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
             assert!(worse.lamps < better.lamps, "{worse:?}");
             assert!(worse.reuse < better.reuse, "{worse:?}");
+            assert!(worse.sun_more < better.sun_more && worse.sun_more > 0, "{worse:?}");
             assert_eq!(worse.denoise, LampQuality::HIGH.denoise, "{worse:?}");
             assert_eq!(LampQuality::of(worse.apply(default)), worse);
         }
@@ -9365,10 +10587,126 @@ mod tests {
             lamps: 0,
             lamp_reuse: 9,
             lamp_denoise: 0,
+            sun_more: 1 << 20,
             ..default
         };
         let kept = LampQuality::of(asked);
-        assert_eq!((kept.lamps, kept.reuse, kept.denoise), (1, 4, 1));
+        assert_eq!((kept.lamps, kept.reuse, kept.denoise, kept.sun_more), (1, 4, 1, SUN_MORE_MOST));
+    }
+
+    /// The sun's further rays at sharp shadows' edges keep to the frame's
+    /// (rt_lights.wgsl `sun_more_count`): every pixel that asks has its
+    /// three where few ask, they share the frame's where many do, and a
+    /// view that suddenly asks everywhere spends twice the frame's at most.
+    #[test]
+    fn rt_shadows_the_suns_further_rays_keep_to_the_frames() {
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        // the shader's own numbers and arithmetic, mirrored below
+        assert!(lights.contains(&format!("const SHARP_RAYS: u32 = {SHARP_RAYS}u;")));
+        assert!(lights.contains(&format!("const SUN_ASK_SLOTS: u32 = {SUN_ASK_SLOTS}u;")));
+        assert!(lights.contains(&format!("const SUN_ASK_WORDS: u32 = {}u;", 2 * SUN_ASK_SLOTS)));
+        assert!(lights.contains("let rays = params.tuning.y;"));
+        assert!(lights.contains("if (rays <= 0.0) {"));
+        // the half `encode_lights` empties is the one the frame adds to
+        assert!(lights.contains("let frame = u32(params.mode.z);"));
+        assert!(lights.contains("let half = (frame & 1u) * SUN_ASK_SLOTS;"));
+        assert!(lights.contains("let asked = f32(atomicLoad(&sun_asks[SUN_ASK_SLOTS - half + slot]));"));
+        assert!(lights.contains("let nth = f32(atomicAdd(&sun_asks[half + slot], 1u));"));
+        assert!(lights.contains("if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {"));
+        assert!(lights.contains("let each = min(rays / max(asked, 1.0), f32(SHARP_RAYS));"));
+        assert!(lights.contains("return u32(each + turn);"));
+        // what a share's pixels send over many frames, `asked` of them
+        // having asked last frame and `now` asking this one
+        let sent = |rays: f32, asked: u32, now: u32| {
+            let most = SHARP_RAYS as f32;
+            let served = (now as f32).min((2.0 * (asked as f32).max(rays / most)).ceil());
+            served * (rays / (asked as f32).max(1.0)).min(most)
+        };
+        // a 1600 x 1000 view at High: a ray for each 16 pixels, over the shares
+        let rays = sun_more_budget((1600, 1000), LampQuality::HIGH.sun_more);
+        assert_eq!(rays, 1_600_000.0 / 16.0 / SUN_ASK_SLOTS as f32);
+        // few ask: their three each
+        assert_eq!(sent(rays, 100, 100), 300.0);
+        assert_eq!(sent(rays, 520, 520), 1560.0);
+        // as many as the frame has rays for, then four times as many: the
+        // frame's rays, shared
+        assert!((sent(rays, 1562, 1562) - rays).abs() < 1.0);
+        assert!((sent(rays, 6250, 6250) - rays).abs() < 1.0);
+        // none asked last frame and the whole share asks now: twice the
+        // frame's (to a pixel's rays, where the bound falls between two),
+        // and never more whatever asked and asks
+        let slack = SHARP_RAYS as f32;
+        assert!((sent(rays, 0, 25_000) - 2.0 * rays).abs() <= slack);
+        for asked in [0, 1, 7, 300, 521, 1562, 6250, 25_000] {
+            for now in [0, 1, 300, 1562, 6250, 25_000] {
+                assert!(sent(rays, asked, now) <= 2.0 * rays + slack, "{asked} {now}");
+            }
+        }
+        // the frame's rays follow the view's pixels and the quality's count
+        assert_eq!(sun_more_budget((3200, 1000), 64), 2.0 * rays);
+        assert_eq!(sun_more_budget((1600, 1000), 32), 0.5 * rays);
+        assert_eq!(sun_more_budget((1600, 1000), 0), 0.0);
+        assert_eq!(sun_more_budget((1600, 1000), 1 << 20), sun_more_budget((1600, 1000), SUN_MORE_MOST));
+        // AURORA_RT_SUN_MORE: a count, within every pixel's three
+        assert_eq!(sun_more_named(None), None);
+        assert_eq!(sun_more_named(Some(" 64 ")), Some(64));
+        assert_eq!(sun_more_named(Some("0")), Some(0));
+        assert_eq!(sun_more_named(Some("99999")), Some(SUN_MORE_MOST));
+        for none in ["", "high", "-1", "1.5"] {
+            assert_eq!(sun_more_named(Some(none)), None, "{none}");
+        }
+    }
+
+    /// A lamp's sample says how many frames the share may average of the
+    /// shadow it found (rt_lights.wgsl `lamp_frames`, `MID_FRAMES`): beside
+    /// its other bits, few for a shadow that walks, none said for one that
+    /// stands.
+    #[test]
+    fn rt_shadows_a_lamp_sample_keeps_the_frames_of_the_shadow_it_found() {
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        // the shader's own numbers and arithmetic, mirrored below
+        for line in [
+            "const HISTORY: f32 = 12.0;",
+            "const MID_SEEN: u32 = 0x100u;",
+            "const MID_DRAWN: u32 = 0x200u;",
+            "const MID_MOVING: u32 = 0x400u;",
+            "const MID_FRAMES: u32 = 11u;",
+            "const LAMP_BEHIND: f32 = 0.5;",
+            "const LAMP_FAST: f32 = 4.0;",
+            "return LAMP_BEHIND / max(shadow_haste(shift, penumbra, pixel), 1e-6);",
+            "word |= MID_MOVING | (u32(clamp(ceil(most), 1.0, 15.0)) << MID_FRAMES);",
+            "f32((m.x >> MID_FRAMES) & 15u)",
+            // the shadow goes further than what casts it
+            "*shift = max(*shift, moved * span / max(span - t, 0.05));",
+            "frames = min(frames, lamp_most);",
+        ] {
+            assert!(lights.contains(line), "{line}");
+        }
+        let ray = include_str!("shaders/rt_sun_ray.wgsl");
+        assert!(ray.contains("const HASTE_MOST: f32 = 64.0;"));
+        assert!(ray.contains("return min(shift / max(max(penumbra, pixel), 1e-6), HASTE_MOST);"));
+        const HISTORY: f32 = 12.0;
+        let frames = |shift: f32, penumbra: f32, pixel: f32| 0.5 / (shift / penumbra.max(pixel).max(1e-6)).clamp(1e-6, 64.0);
+        // (the word's bits for one that moves, `None` for a still shadow's)
+        let word = |most: f32| (most < HISTORY).then(|| 0x400 | ((most.ceil().clamp(1.0, 15.0) as u32) << 11));
+        let read = |word: u32| ((word >> 11) & 15) as f32;
+        // the frames sit clear of the light's index and the other bits,
+        // and hold every length under the history's
+        assert_eq!((15u32 << 11) & (0xFF | 0x100 | 0x200 | 0x400), 0);
+        const { assert!(HISTORY <= 15.0) };
+        // a walk, 3 cm a frame under a 12 cm penumbra: two frames, fast
+        // (`LAMP_FAST`)
+        let pixel = 1.0 / 256.0;
+        assert_eq!(word(frames(1.0 / 32.0, 0.125, pixel)).map(read), Some(2.0));
+        // a sharp shadow that crosses a pixel a frame: this frame's rays
+        assert_eq!(word(frames(pixel, 0.0, pixel)).map(read), Some(1.0));
+        // a slow gesture, 8 mm a frame under a 6 cm penumbra: held to its
+        // four frames, and not fast
+        assert_eq!(word(frames(1.0 / 128.0, 0.0625, pixel)).map(read), Some(4.0));
+        // an avatar that breathes, half a millimetre a frame: a still
+        // shadow's, as one that does not move
+        assert_eq!(word(frames(0.0005, 0.04, pixel)), None);
+        assert_eq!(word(frames(0.0, 0.04, pixel)), None);
     }
 
     /// The share's history keeps, with its frames, the frames left to the

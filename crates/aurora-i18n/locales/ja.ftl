@@ -2520,6 +2520,9 @@ dlss-update-later = また後で
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = AMD FidelityFXのフレーム補間です。画面に表示されるフレームが最大で約２倍になります（垂直同期では、描画されるフレームはリフレッシュレートの半分になります）。約半フレームの遅延が加わり、速い動きや新しいパーティクルに乱れが出ることがあります。ＶＲや写真では使われません。
 ui-options-fsr-fg-needs = FSR Frame Generationには、「アンチエイリアシング」でＴＡＡまたはＦＳＲ３．１を選ぶ必要があります。
+ui-options-metalfx-reactive = MetalFXのリアクティブマスク
+ui-options-metalfx-reactive-help = MetalFXが各フレームのガラス、パーティクル、水を描画されたとおりに使うため、それらの後ろに残像が残りません。実験的な機能で、既定ではオフです。フレームの数％の負荷がかかり、目に見える効果はまだ確認されていません。
+ui-options-metalfx-reactive-needs = MetalFXのリアクティブマスクには、macOS１４．４以降が必要です。
 ui-options-specular-aa = 鏡面反射のアンチエイリアシング
 ui-options-specular-aa-help = カメラの移動時に小さく明るいハイライト（細かい凹凸、金属、光沢のある髪）がちらつくのを抑えます。表面の向きが1ピクセルで表せるより速く変わる部分のハイライトを広げます。負荷はほぼありません
 ui-options-transparency = 透明度
@@ -3581,6 +3584,8 @@ ui-options-script-errors-to-channel = エラーを次のチャットチャンネ
 ui-options-script-errors-to-channel-hint = 各スクリプトエラーは、それをリッスンするスクリプトに対して、下記のチャンネルで「オブジェクト：エラー」として通知されます。頻度は最大で毎秒数件までです。
 ui-options-group-emotes = エモートを発言者のメッセージとまとめる
 ui-options-group-emotes-hint = エモート（「/me 手を振る」）を独自の見出しで始めず、発言者が直前または直後に言ったメッセージと同じ見出しの下に表示します。Aurora スタイルで有効です。
+ui-options-chat-people-look = 人のメッセージの見た目
+ui-options-chat-people-look-hint = 人のメッセージは、初期設定 › Aurora › ウィンドウの「会話」のスタイルに従います。このページの2つの「コンパクトに表示」の項目では変わりません。「コンパクト」では、近くのチャットとすべての会話で、写真なしで1メッセージを1行に表示します。
 ui-options-compact-automated-chat = 人以外からのメッセージをコンパクトに表示
 ui-options-compact-automated-chat-hint = オブジェクトやスクリプトの発言、ビューアーの通知を種類ごとのアイコン付きの小さな行で表示します。人のメッセージだけが通常のサイズになります。これらは未読に数えられず、通知（キーワード音、点滅、システム通知）も発生しません。通知されるのは人のメッセージだけです。
 ui-options-compact-im-system-lines = 会話のシステム行もコンパクトに表示
@@ -8687,7 +8692,7 @@ photo-quality-warning-title = グラフィックを最大にしますか？
 photo-quality-warning-text = 写真の品質は、写真ウィンドウが開いている間、すべてのグラフィック設定を最大にします：描画距離、詳細レベル（LOD）、影、反射、フル解像度のテクスチャ、MSAA 8x、2倍のサイズでの描画。性能の低いコンピューターやグラフィックカードでは、ビューアーが大きく遅くなったり、固まったり、クラッシュしたりすることがあります。オフにするか写真ウィンドウを閉じると、設定は元に戻ります。
 photo-quality-warning-ok = それでもオンにする
 photo-quality-loading = 詳細を読み込んでいます…（テクスチャ{ $count }枚）
-photo-quality-reduced = 品質を下げています：ビデオメモリがほぼいっぱいです
+photo-quality-capped = ビデオメモリに余裕を残すため、写真の品質を制限しています
 photo-quality-off-after-crash = クラッシュ後に写真の品質をオフにする
 photo-quality-off-after-crash-help = 写真の品質がオンの間にAuroraがクラッシュまたは停止した場合、次回の起動時にオフにし、ログイン画面でお知らせします。
 photo-freeze-hint = 今撮影し、保存するまで画面に保持します
@@ -10170,6 +10175,11 @@ monitor-status-cost = モニターの負荷：１フレームあたり{ $cost }
 monitor-status-exported = レポート：{ $file }
 monitor-overview-sub = 直近60秒間にビューアが消費したすべて
 monitor-alert-texture-pressure = テクスチャの容量が逼迫しています：削減{ $step }／{ $steps }、{ $lowered }個のテクスチャを低解像度化。ビデオメモリがドライバの限界に近づいています。
+monitor-info-textures-given-back = { $place ->
+    [gaming] ゲームモード：テクスチャのビデオメモリをほかのプログラムに返しました。ゲームモードが終わると再び読み込まれます。
+    [minimized] ウィンドウ最小化中：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+   *[behind] バックグラウンドのウィンドウ：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+}
 monitor-alert-vram-over = ビデオメモリがドライバの容量を超えています：{ $budget }中{ $usage }。描画が遅くなる場合があります。
 monitor-alert-losses = ネットワークの損失：直近１秒間のパケットの{ $loss }。
 monitor-see-memory = メモリを見る
@@ -10374,6 +10384,7 @@ monitor-of-value =／{ $value }
 monitor-vram-render = 描画（ターゲット、影、テーブル）
 monitor-vram-driver = 空き容量とドライバ
 monitor-no-reduction = 削減なし
+monitor-textures-given-back = 返却済み
 monitor-pages-target = 目標{ $target }に対して{ $pages }
 monitor-lowered = 低解像度化したテクスチャ
 monitor-lowered-count = このセッションで{ $count }個
@@ -16709,6 +16720,8 @@ debug-settings-type-color = 色
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = 樹木
 ui-options-trees-hint = 遠くにあるリンデンの樹木の詳細度です（デフォルトは0.5）。0にすると樹木と草は表示されません。
+ui-options-smooth-lod = 詳細レベルの滑らかな切り替え
+ui-options-smooth-lod-hint = オブジェクトの詳細レベルが変わるとき、一瞬で切り替えずに０．２５秒かけて２つのレベルを溶け込ませます。境界付近のオブジェクトが何度も切り替わることもなくなります。
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = 作成ツールで作ったプリムの初期状態です。

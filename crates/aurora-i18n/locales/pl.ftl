@@ -8187,7 +8187,6 @@ photo-quality-warning-title = Podnieść grafikę do maksimum?
 photo-quality-warning-text = Jakość zdjęć podnosi każde ustawienie grafiki do maksimum, dopóki okno zdjęć jest otwarte: pole widzenia, poziom szczegółów (LOD), cienie, odbicia, tekstury w pełnej rozdzielczości, MSAA 8x i obraz rysowany w podwójnym rozmiarze. Na skromnym komputerze lub karcie graficznej przeglądarka może bardzo zwolnić, zawiesić się albo ulec awarii. Ustawienia wracają po wyłączeniu tej opcji lub zamknięciu okna zdjęć.
 photo-quality-warning-ok = Włącz mimo wszystko
 photo-quality-loading = Wczytywanie szczegółów… (tekstury: { $count })
-photo-quality-reduced = Obniżono jakość: pamięć wideo prawie pełna
 photo-quality-off-after-crash = Wyłączaj jakość zdjęć po awarii
 photo-quality-off-after-crash-help = Gdy Aurora ulegnie awarii lub zostanie zatrzymana przy włączonej jakości zdjęć, następne uruchomienie ją wyłącza i informuje o tym na ekranie logowania.
 photo-freeze-hint = Zrobione teraz i trzymane na ekranie do zapisania

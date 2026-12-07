@@ -8110,7 +8110,6 @@ photo-quality-warning-title = Usar a qualidade gráfica máxima?
 photo-quality-warning-text = Enquanto a janela de foto estiver aberta, a qualidade para fotos eleva ao máximo a distância de renderização, nível de detalhe (LOD), sombras, reflexos e resolução das texturas. Também usa MSAA 8× e renderiza a imagem com o dobro do tamanho. Em computadores ou placas de vídeo menos potentes, o viewer pode ficar lento, travar ou fechar inesperadamente. Ao desativar a opção ou fechar a janela, seus ajustes voltam ao normal.
 photo-quality-warning-ok = Ativar mesmo assim
 photo-quality-loading = Carregando os detalhes… ({ $count } texturas)
-photo-quality-reduced = Qualidade reduzida: memória de vídeo quase cheia
 photo-quality-off-after-crash = Desativar a qualidade para fotos após uma falha
 photo-quality-off-after-crash-help = Se o Aurora falhar ou for interrompido com a qualidade para fotos ativada, a próxima inicialização desativa a opção e explica o motivo na tela de login.
 photo-freeze-hint = Tirada agora e mantida na tela até ser salva

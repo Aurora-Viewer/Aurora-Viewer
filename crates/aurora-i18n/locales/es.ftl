@@ -8080,7 +8080,6 @@ photo-quality-warning-title = ¿Usar la calidad gráfica máxima?
 photo-quality-warning-text = La calidad de foto sube cada opción gráfica a su máximo mientras la ventana de fotos está abierta: distancia de dibujo, nivel de detalle (LOD), sombras, reflejos, texturas a resolución completa, MSAA 8x y una imagen dibujada al doble de tamaño. En un equipo o una tarjeta gráfica modestos, el visor puede ralentizarse mucho, congelarse o cerrarse inesperadamente. Su configuración vuelve cuando la desactiva o cierra la ventana de fotos.
 photo-quality-warning-ok = Activar de todos modos
 photo-quality-loading = Cargando los detalles… ({ $count } texturas)
-photo-quality-reduced = Calidad reducida: memoria de vídeo casi llena
 photo-quality-off-after-crash = Desactivar la calidad de foto tras un cierre inesperado
 photo-quality-off-after-crash-help = Si Aurora se cierra inesperadamente o se detiene con la calidad de foto activada, el siguiente inicio la desactiva y lo indica en la pantalla de inicio de sesión.
 photo-freeze-hint = Tomada ahora y mantenida en pantalla hasta que se guarde

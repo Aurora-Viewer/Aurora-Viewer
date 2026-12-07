@@ -823,6 +823,10 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own (scene/lod_fade.rs): the Second Life viewer, Firestorm
+        // and Alchemy swap an object's level of detail at once
+        cx.keywords("LOD fade transition pop")
+            .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,
@@ -1716,6 +1720,24 @@ fn image(cx: &mut Cx) {
                 .toggle(tr!("ui-options-fsr-fg"), tr!("ui-options-fsr-fg-help"), &field!(fsr_fg));
             if !usable {
                 cx.note(tr!("ui-options-fsr-fg-needs"));
+            }
+        });
+        // MetalFX's reactive mask (aurora_render metalfx.rs), an Aurora
+        // addition, experimental, off by default: with MetalFX chosen on a
+        // Mac, greyed before macOS 14.4, which has no reactive mask
+        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs
+            && cx.s.antialiasing == 7
+            && aurora_render::metalfx_wanted(cx.s.metalfx);
+        cx.conditional(metalfx_chosen, |cx| {
+            let usable = aurora_render::metalfx_reactive_supported();
+            cx.also_greyed(!usable);
+            cx.experimental().keywords("MetalFX").toggle(
+                tr!("ui-options-metalfx-reactive"),
+                tr!("ui-options-metalfx-reactive-help"),
+                &field!(metalfx_reactive),
+            );
+            if !usable {
+                cx.note(tr!("ui-options-metalfx-reactive-needs"));
             }
         });
     });
