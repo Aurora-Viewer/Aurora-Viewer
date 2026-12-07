@@ -122,9 +122,9 @@ impl App {
                     egui::pos2(1000.0, 90.0),
                     crate::ik_edit::poser::COMPACT_SIZE,
                 );
-            } else if mode == "frame" {
-                // the framed joint sits at the centre of the view: the
-                // window stays on the left, clear of it
+            } else if mode == "frame" || mode == "expressions" {
+                // the framed joint (the face) sits at the centre of the
+                // view: the window stays on the left, clear of it
                 widgets::place_floater(&self.egui_ctx, "poser", egui::pos2(10.0, 70.0), egui::vec2(700.0, 760.0));
             } else {
                 widgets::place_floater(
@@ -230,6 +230,15 @@ impl App {
                 };
             log::info!("demo poser {mode}: rendered focus {actor:?}, eye {eye:?}, target {focus:?}");
             self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+        }
+        // expressions: the camera in front of the face, 70 cm away
+        if mode == "expressions"
+            && self.frame_count == 501
+            && let Some(head) = self.ik_editor.poser_focus(&self.world, "mHead")
+        {
+            let face = head + Vec3::Z * 0.06;
+            let eye = face + self.world.agent.forward() * 0.7;
+            self.camera.set_view(eye, face, &mut self.world.agent, &self.settings.camera);
         }
     }
     /// AURORA_DEMO_POSER=compact-crowd: five residents around you (400),
