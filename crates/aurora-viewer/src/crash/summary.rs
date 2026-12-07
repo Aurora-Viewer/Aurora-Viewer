@@ -1201,7 +1201,7 @@ fn panic_location(line: &str) -> Option<String> {
 /// printed a `std::io::Error` with `{:?}` (tokio's "unexpected error when
 /// polling the I/O driver", an `unwrap` or `expect` on an I/O result), or
 /// `(os error 10022)` with `{}`. Only the number is read: the message's
-/// text stays on the PC. A line that names several gives its last. The
+/// text stays on the PC. A message that names several gives its last. The
 /// message ends where the panic's stack, or a later panic, begins.
 fn panic_os_error(panic: &str) -> Option<i32> {
     panic
@@ -1214,7 +1214,8 @@ fn panic_os_error(panic: &str) -> Option<i32> {
                 .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
             !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):"
         })
-        .find_map(os_error_code)
+        .filter_map(os_error_code)
+        .last()
 }
 
 fn os_error_code(line: &str) -> Option<i32> {
@@ -2047,6 +2048,11 @@ mod tests {
                 Some(2),
             ),
             ("Rust panic: panicked at a.rs:1:2:\n(os error 5) then (os error x)\n", None),
+            // The last line that names one, for the same reason.
+            (
+                "Rust panic: panicked at a.rs:1:2:\nopen \"x (os error 5)\"\nNo such file or directory (os error 2)\n",
+                Some(2),
+            ),
             // The standard library's own shape, or nothing.
             ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5, name: \"x\" }\n", None),
             ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5 or 6, kind: X }\n", None),
