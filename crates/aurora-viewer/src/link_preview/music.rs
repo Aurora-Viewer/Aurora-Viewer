@@ -169,7 +169,8 @@ impl Music {
                 match category {
                     "song" | "embed" => (Kind::Track, format!("https://suno.com/embed/{item}")),
                     "album" => (Kind::Album, format!("https://suno.com/embed/album/{item}")),
-                    "playlist" => (Kind::Playlist, format!("https://suno.com/playlist/{item}")),
+                    // The provider uses its album embed endpoint for both kinds of collection.
+                    "playlist" => (Kind::Playlist, format!("https://suno.com/embed/album/{item}")),
                     _ => return None,
                 }
             }
@@ -190,12 +191,6 @@ impl Music {
             kind,
             embed: Url::parse(&embed).ok()?,
         })
-    }
-
-    pub fn has_player(&self) -> bool {
-        // Suno playlists use the card's regular external action. Suno's
-        // collection embeds accept album IDs, but do not accept playlist IDs.
-        self.provider != Provider::Suno || self.kind != Kind::Playlist
     }
 
     pub fn height(&self) -> f32 {
@@ -233,8 +228,11 @@ impl Music {
             Provider::Suno if self.kind == Kind::Track => {
                 Url::parse(&format!("https://suno.com/song/{}", path.strip_prefix("/embed/")?)).ok()
             }
-            Provider::Suno if self.kind == Kind::Album => Url::parse(&format!("https://suno.com{}", path.strip_prefix("/embed")?)).ok(),
-            Provider::Suno => Some(self.embed.clone()),
+            Provider::Suno => {
+                let category = if self.kind == Kind::Album { "album" } else { "playlist" };
+                let item = path.strip_prefix("/embed/album/")?;
+                Url::parse(&format!("https://suno.com/{category}/{item}")).ok()
+            }
             Provider::SoundCloud => {
                 let (_, page) = self.embed.query_pairs().find(|(key, _)| key == "url")?;
                 Url::parse(&page).ok()
@@ -415,9 +413,6 @@ pub(super) fn player_answer(request: &str) -> Option<String> {
     let request = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
     let (_, url) = request.query_pairs().find(|(name, _)| name == "url")?;
     let music = Music::of(&Url::parse(&url).ok()?)?;
-    if !music.has_player() {
-        return None;
-    }
     let src = super::attribute_text(music.embed.as_str());
     let origin = music.embed.origin().ascii_serialization();
     let name = music.provider.name();
