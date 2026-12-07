@@ -8361,9 +8361,6 @@ impl App {
         self.world.leak_at_exit();
         self.scene.leak_at_exit();
         self.egui_shadow.leak_at_exit();
-        if let Some(gfx) = &self.gfx {
-            gfx.renderer.leak_device_at_exit();
-        }
     }
 
     fn record_inventory_logout(&mut self) {
@@ -27461,6 +27458,11 @@ impl ApplicationHandler for App {
                 "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
                 usize::from(current)
             );
+        }
+        // Before the renderer goes, which takes the viewer's own reference
+        // to the device with it (#5344).
+        if let Some(gfx) = &self.gfx {
+            gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
