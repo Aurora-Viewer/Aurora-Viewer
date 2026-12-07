@@ -1379,6 +1379,8 @@ struct Pipelines {
     snow_trail_update: wgpu::RenderPipeline,
     /// What deep snow lies on (`fs_snow_base`).
     snow_base: wgpu::RenderPipeline,
+    /// What each of deep snow's grid points lies on (`fs_snow_points`).
+    snow_points: wgpu::RenderPipeline,
     /// Rain prototype's wet ground and puddles (`fs_rain_wet`).
     rain_wet: wgpu::RenderPipeline,
     /// The same with the screen-space reflections' G-buffer (`fs_rain_wet_g`).
@@ -5476,6 +5478,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // deep snow's grid points this frame
+            wgpu::BindGroupLayoutEntry {
+                binding: 40,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // rain prototype: the wetness memory
             wgpu::BindGroupLayoutEntry {
                 binding: 27,
@@ -7326,6 +7339,18 @@ impl Backend {
             depth_format: None,
             ..base("snow base", "vs_rain_wet", "fs_snow_base")
         });
+        let snow_points = pipe(PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba32Float),
+            depth_format: None,
+            ..base("snow points", "vs_rain_wet", "fs_snow_points")
+        });
         let rain_far = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -8200,6 +8225,7 @@ impl Backend {
             rain_wet_update: rain_wet_update.resolve(&mut done),
             snow_trail_update: snow_trail_update.resolve(&mut done),
             snow_base: snow_base.resolve(&mut done),
+            snow_points: snow_points.resolve(&mut done),
             glow: glow.resolve(&mut done),
             glow_water: glow_water.resolve(&mut done),
             glow_max: glow_max.resolve(&mut done),
@@ -8688,6 +8714,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 39,
                         resource: wgpu::BindingResource::TextureView(&water_effects.snow_base_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 40,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_points_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -13490,7 +13520,15 @@ impl Backend {
             if base_texels != self.water_effects.snow_base_size {
                 let lost = self.lost.get();
                 if let Some(made) = extra(&mut self.oom, &self.device, lost, "deep snow base map", |d| {
-                    crate::water_effects::wet_textures(d, base_texels)
+                    let (wide, tall) = if base_texels > 1 {
+                        (crate::water_effects::SNOW_POINTS_WIDE, crate::water_effects::SNOW_POINTS_TALL)
+                    } else {
+                        (1, 1)
+                    };
+                    (
+                        crate::water_effects::wet_textures(d, base_texels),
+                        crate::water_effects::points_textures(d, wide, tall),
+                    )
                 }) {
                     self.water_effects.install_base(made, base_texels);
                     self.remake_frame_groups();
@@ -16839,6 +16877,44 @@ impl Backend {
                 size,
             );
         }
+        // deep snow's grid points, for its draw below (`fs_snow_points`)
+        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
+            && f.rain_look.deep_snow
+            && !f.cutout
+            && base_made
+            && self.rain_shelter(f);
+        if points_on {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow points"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_points_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_points);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_points_target.as_image_copy(),
+                self.water_effects.snow_points.as_image_copy(),
+                wgpu::Extent3d {
+                    width: crate::water_effects::SNOW_POINTS_WIDE,
+                    height: crate::water_effects::SNOW_POINTS_TALL,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         mark(&mut encoder, MARK_WEATHER_MEMORY_END);
         if water_particles > 0 && above_water_possible {
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "submerged water particles", false, false);
@@ -17271,7 +17347,7 @@ impl Backend {
             // drawn there, the wet pass and the blended faces, comes over
             // it); it writes the depth, so the frame group without it
             let snow_on = f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
-            if f.rain_look.deep_snow && snow_on && !f.cutout && self.rain_shelter(f) {
+            if f.rain_look.deep_snow && snow_on && !f.cutout && self.rain_shelter(f) && points_on {
                 let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "deep snow", false, true);
                 bind_mesh(&mut pass, &self.groups.a);

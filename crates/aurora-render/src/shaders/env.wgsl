@@ -5275,6 +5275,43 @@ fn snow_base_terrain(z: f32, xy: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(t, 1.0);
 }
 
+// Deep snow's grid points this frame (`fs_snow_points`): a texel each, its
+// square's (n + 1) rows under the finer one's.
+@group(0) @binding(40) var snow_points: texture_2d<f32>;
+
+// What each of deep snow's grid points lies on (`vs_snow_mesh` reads it for
+// every corner of the cells round it): the base map at the point, after
+// the square's morph (`snow_base_at`), or w -1 for none.
+@fragment
+fn fs_snow_points(in: RainWetOut) -> @location(0) vec4<f32> {
+    let g = snow_mesh_grid();
+    let n = u32(g.x);
+    let levels = u32(g.z);
+    let px = vec2<u32>(in.clip.xy);
+    if (px.x > n || px.y >= (n + 1u) * levels) { return vec4<f32>(-1e9, -1e9, 0.0, -1.0); }
+    let level = px.y / (n + 1u);
+    let point = vec2<u32>(px.x, px.y % (n + 1u));
+    var me = frame.snow_trail_step.xy;
+    if (all(me == vec2<f32>(0.0))) { me = frame.camera_pos.xy; }
+    let s = SNOW_MESH_FIRST / f32(n) * f32(1u << level);
+    let half = f32(n / 2u) * s;
+    let origin = floor(me / (2.0 * s)) * 2.0 - vec2<f32>(f32(n / 2u));
+    let at = snow_mesh_morph(origin + vec2<f32>(point), s, half, me, level + 1u == levels);
+    var b = snow_base_at(at);
+    if (b.w < -0.5) { return b; }
+    // (a point on a steep face stands on none: a statue's head was wrapped
+    // in the snow of its top carried down its sides, a white hood; only
+    // where the surface it takes from beside it stands over the face, a
+    // top's carried down it. A wall's foot takes the ground's, under the
+    // face, and the snow goes on into it, hidden)
+    let face_z = rain_surface_height(at, frame.camera_pos.z);
+    if (face_z > -1e8 && snow_base_own(b) > face_z + 0.05 && snow_base_on(at) < 0.5) {
+        b.x = select(b.x, -1e9, b.z > 0.0);
+        b.y = select(b.y, -1e9, b.z <= 0.0);
+    }
+    return b;
+}
+
 @vertex
 fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) layer: u32) -> SnowMeshOut {
     let g = snow_mesh_grid();
@@ -5337,17 +5374,14 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     var hi_ref = -1e9;
     var lo_ref = 1e9;
     for (var k = 0u; k < 3u; k++) {
-        at[k] = snow_mesh_morph(origin + vec2<f32>(cell_ij + corners[first + k]), s, half, me, last);
-        b[k] = snow_base_at(at[k]);
+        let point = cell_ij + corners[first + k];
+        at[k] = snow_mesh_morph(origin + vec2<f32>(point), s, half, me, last);
+        // (read from the grid's points, `fs_snow_points`: each worked out
+        // once a frame, not again at each of the up to twelve corners that
+        // share it)
+        b[k] = textureLoad(snow_points, vec2<i32>(i32(point.x), i32(level * (n + 1u) + point.y)), 0);
         if (b[k].w < -0.5) { return out; }
-        // (a corner on a steep face stands on none: a statue's head was wrapped
-        // in the snow of its top carried down its sides, a white hood)
-        var own = snow_base_own(b[k]);
-        // (only where the surface it takes from beside it stands over the face:
-        // a top's carried down it. A wall's foot takes the ground's, under
-        // the face, and the snow goes on into it, hidden)
-        let face_z = rain_surface_height(at[k], frame.camera_pos.z);
-        if (face_z > -1e8 && own > face_z + 0.05 && snow_base_on(at[k]) < 0.5) { own = -1e9; b[k].x = select(b[k].x, -1e9, b[k].z > 0.0); b[k].y = select(b[k].y, -1e9, b[k].z <= 0.0); }
+        let own = snow_base_own(b[k]);
         if (own > -1e8) {
             hi_ref = max(hi_ref, own);
             lo_ref = min(lo_ref, own);
