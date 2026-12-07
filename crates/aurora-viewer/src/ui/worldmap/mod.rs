@@ -2199,6 +2199,41 @@ mod size_tests {
         }
     }
 
+    /// #5823: the map opened in a short window scrolls its side list to the
+    /// region search, which takes the keyboard: the field's Search button
+    /// is inside the window and above the Position footer, not under the
+    /// fold. egui animates the scroll, so the frames run long enough for it.
+    #[test]
+    fn the_side_panel_shows_its_search_when_the_map_opens_in_a_short_window() {
+        let library = Arc::new(AvatarLibrary::load());
+        let search = aurora_i18n::tr!("ui-worldmap-search");
+        let footer = aurora_i18n::tr!("ui-worldmap-position");
+        for (zoom, text, height) in [(1.0f32, 1.0f32, 420.0f32), (1.0, 1.0, 480.0), (1.25, 1.0, 480.0), (1.0, 1.4, 520.0)] {
+            let mut side = SidePanel::new(&library, zoom, text, vec2(700.0, height));
+            let (mut window, mut texts) = side.frame(vec![]);
+            for _ in 0..120 {
+                (window, texts) = side.frame(vec![]);
+            }
+            let case = format!("zoom {zoom}, text {text}, window {window:?}");
+            let across = crate::ui::widgets::floater_chrome(&side.frames.ctx).x / 2.0;
+            let room = window.shrink(across).expand(0.5);
+            let footer_top = texts
+                .iter()
+                .find(|t| t.source == footer)
+                .map(|t| t.rect.top())
+                .unwrap_or_else(|| panic!("{case}: the footer's Position heading is drawn"));
+            let button = texts
+                .iter()
+                .find(|t| t.source == search)
+                .unwrap_or_else(|| panic!("{case}: {search:?} is drawn (under the fold, the list leaves it out)"));
+            assert!(
+                room.contains_rect(button.rect) && button.rect.bottom() <= footer_top,
+                "{case}: {search:?} at {:?} is in view above the footer at {footer_top}",
+                button.rect
+            );
+        }
+    }
+
     /// #2669: with a side column wider than its room (the text twice as
     /// large), the right edge dragged in stays where it was let go.
     #[test]
