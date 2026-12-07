@@ -2140,6 +2140,15 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
     posing_self && !alt && !build_open && on_own_body
 }
 
+/// Whether a press on the world is the camera's Alt+click (LLToolCamera: lock
+/// the view on the clicked point): Alt, or the Controls window's "Object
+/// view", both outside mouselook. In first person the press is the pie's —
+/// and in the free pointer mode the camera must not take the cursor for a
+/// drag — so it never becomes the camera's there (#5764).
+fn camera_alt_press(alt: bool, object_view: bool, mouselook: bool) -> bool {
+    !mouselook && (alt || object_view)
+}
+
 impl App {
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
@@ -6531,7 +6540,7 @@ impl App {
         if self.plate_press(picked.tag) {
             return;
         }
-        let alt = self.alt || self.object_view;
+        let alt = camera_alt_press(self.alt, self.object_view, self.camera.mouselook());
         // (the modifiers of the press, which a click run again has restored)
         self.scene.rigged_clicks = self.rigged_clicks();
         // a rigged mesh the click has nothing to do with lets it through
@@ -28501,12 +28510,24 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
+        RightGesture, UiActions, WindowedGeometry, camera_alt_press, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers,
+        frame_cap, frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    /// A press in first person is the pie's: Alt and "Object view" make the
+    /// camera's Alt+click only outside mouselook, so a click in first person
+    /// cannot enter the camera focus (and take the pointer) by accident.
+    #[test]
+    fn the_camera_alt_click_is_outside_mouselook_only() {
+        assert!(camera_alt_press(true, false, false));
+        assert!(camera_alt_press(false, true, false));
+        assert!(!camera_alt_press(true, true, true));
+        assert!(!camera_alt_press(false, false, true));
+        assert!(!camera_alt_press(false, false, false));
+    }
 
     #[test]
     fn sl_ngx_update_opens_its_dialog_once_finished_and_with_dlss_chosen() {

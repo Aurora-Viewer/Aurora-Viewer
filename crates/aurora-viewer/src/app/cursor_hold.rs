@@ -333,6 +333,11 @@ impl App {
             // take the real cursor of someone using the PC
             return;
         }
+        // the free pointer mode never takes the cursor: a camera drag can
+        // begin in mouselook (Alt+click, the focus tool), the pointer stays
+        if self.camera.mouselook() && self.settings.camera.mouselook_free_cursor {
+            return;
+        }
         // the camera's hold takes over from a pointer hidden by typing
         self.typing_pointer.show();
         let mouselook = self.mouselook_capture_enabled();
