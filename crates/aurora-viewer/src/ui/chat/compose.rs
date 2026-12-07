@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The field of a conversation in Aurora's workspace: who is typing above
 //! it, then a wide box with the emoji, the volume of the nearby chat (a
 //! menu of whisper, say, shout, kept at every width: the Shout and Whisper
@@ -173,8 +186,26 @@ pub(super) fn show(
                     // the box as it grows (human request of 2026-11-15)
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let b = box_button(ui, p, "mood-smile-filled", aurora_i18n::tr!("ui-chat-emoji"), st.emoji_open);
+                        // the recent emojis' arrow, before the emoji button
+                        // (`emoji::recent`): up shows the row, down hides
+                        // it; none when Preferences › Chat chooses the
+                        // right click or neither
+                        if st.recent_emojis.arrow_shown() {
+                            let (arrow, tip) = st.recent_emojis.arrow();
+                            if box_button(ui, p, arrow, tip, false).clicked() {
+                                st.recent_emojis.ask_toggle();
+                                st.conv_focus_request = true;
+                            }
+                        }
+                        let tip = st.recent_emojis.emoji_tip();
+                        let b = box_button(ui, p, "mood-smile-filled", &tip, st.emoji_open);
                         emoji_btn = Some(b.rect);
+                        // its right click turns the recent emojis' row when
+                        // Preferences › Chat chooses it over the arrow
+                        if b.secondary_clicked() && st.recent_emojis.right_click_toggles() {
+                            st.recent_emojis.ask_toggle();
+                            st.conv_focus_request = true;
+                        }
                         if b.clicked() {
                             st.emoji_open = !st.emoji_open;
                             st.gif_open = false;
@@ -292,7 +323,9 @@ pub(super) fn show(
                                 st.recent_emojis.toggle_favorite(c);
                             }
                             if let Some(c) = picked.chosen {
-                                draft.push(c);
+                                // at the caret, which follows it (chat.rs,
+                                // the Legacy style, does the same)
+                                crate::ui::emoji::recent::place(ui.ctx(), conv_input, &mut draft, c);
                                 close = !ui.input(|i| i.modifiers.shift);
                             }
                             close |= picked.escape;

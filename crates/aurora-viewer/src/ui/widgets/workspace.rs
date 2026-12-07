@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp, newview/llinventorybridge.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared hierarchy for floaters: navigation, inset surfaces and summaries.
 
 use super::*;
@@ -218,6 +229,42 @@ pub fn surface<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::U
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(10)
         .show(ui, body)
+        .inner
+}
+
+/// What a notice says: a warning (a refusal, an error), or a question the
+/// user answers with the buttons of its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Warning,
+    Question,
+}
+
+/// A notice inside a page or a panel: a surface tinted by its kind, with
+/// the theme's radius and its icon at the left of `body` (the text, then
+/// any buttons below it).
+pub fn notice<R>(ui: &mut egui::Ui, p: &Palette, kind: NoticeKind, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (tint, icon) = match kind {
+        NoticeKind::Warning => (p.warn, "alert-triangle-filled"),
+        NoticeKind::Question => (p.violet, "info-circle-filled"),
+    };
+    egui::Frame::new()
+        .fill(tint.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.75)))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                glyph(ui, icon, tint, 16.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    body(ui)
+                })
+                .inner
+            })
+            .inner
+        })
         .inner
 }
 
@@ -579,6 +626,13 @@ pub(super) fn window_icon(id: &str) -> &'static str {
     if id.starts_with("task_item_props") {
         return "file-info-filled";
     }
+    // One window per group: group_profile-<group>, group_invite-<group>.
+    if id.starts_with("group_profile-") {
+        return "users-group";
+    }
+    if id.starts_with("group_invite-") {
+        return "user-plus";
+    }
     if id == super::super::animation_explorer::WINDOW {
         return "run";
     }
@@ -589,7 +643,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         // the toolbar's conversation_log command
         "conversation_log" => "file-text-filled",
         "people" | "group_picker" | "group_profile" | "contact_set_config" => "users-group",
-        "group_invite" | "group_invite_choice" => "user-plus",
+        "group_invite_choice" => "user-plus",
         "group_titles" => "tags-filled",
         "region_tracker" => "location-filled",
         "wearable_favorites" => "hanger-2-filled",
@@ -686,10 +740,9 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
         ..visuals.window_shadow
     }
     .as_shape(rect, radius);
-    let border = super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)));
+    let border = island_border(p);
     let face = if p.panel_alpha < 255 {
-        let alpha = (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8;
-        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, alpha, opacity)
+        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, island_alpha(p), opacity)
     } else {
         egui::Shape::rect_filled(rect, radius, p.bar.gamma_multiply(opacity))
     };
@@ -702,6 +755,20 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
 
 /// The islands' tint against the bars' (0.80 / 0.90).
 const ISLAND_TINT: f32 = 0.8 / 0.9;
+
+/// The alpha of an island's tint (an opaque skin keeps its own).
+pub(crate) fn island_alpha(p: &Palette) -> u8 {
+    if p.panel_alpha < 255 {
+        (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8
+    } else {
+        p.panel_alpha
+    }
+}
+
+/// An island's hairline border.
+pub(crate) fn island_border(p: &Palette) -> Stroke {
+    super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)))
+}
 
 /// Content-sized island sharing the top bars' glass and vertical inset,
 /// with room for the first and last labels at its sides.
@@ -767,6 +834,23 @@ pub(crate) fn overlay<R>(
     response
 }
 
+/// `overlay` as a disc of `diameter`, without a content of its own: the
+/// windows' tint over their blur of the world, their border and shadow, on a
+/// round ground whose bounds it gives. The shader notice's ring alone
+/// (`ui/shader_notice.rs`): a ground that follows the spinner drawn on it, a
+/// deliberate exception to the theme's corners (human request, 2026-12-04),
+/// as the name plates' round ends are, and not a precedent.
+pub(crate) fn overlay_disc(ui: &mut egui::Ui, p: &Palette, diameter: f32) -> (egui::Rect, egui::Response) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
+    let radius = diameter / 2.0;
+    let round = egui::CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    let painter = ui.painter();
+    painter.add(overlay_frame(ui.ctx(), p).corner_radius(round).paint(rect));
+    let slot = painter.add(egui::Shape::Noop);
+    finish_glass(painter, slot, rect, p, radius);
+    (rect, response)
+}
+
 /// What a modal's glass shows under its tint, besides the world: the glass
 /// samples a blur of the world alone, taken before the interface is drawn,
 /// so a dialog over a full-window picture (the photo reel's quick view) would
@@ -816,16 +900,17 @@ impl ModalGround {
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
-pub struct Modal(egui::Modal, Option<(Palette, f32)>);
+/// The egui modal, the login glass, and whether it can be dragged.
+pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool);
 
 impl Modal {
     pub fn new(id: egui::Id) -> Self {
-        Self(egui::Modal::new(id), None)
+        Self(egui::Modal::new(id), None, false)
     }
     /// For a modal that blurs what is behind it (`aurora_render::blurred_backdrop`)
     /// instead of dimming it.
     pub fn transparent_backdrop(self) -> Self {
-        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1)
+        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2)
     }
 
     /// Login glass includes the sky and account cards, drawn below the modal.
@@ -837,6 +922,16 @@ impl Modal {
         self
     }
 
+    /// A modal that can be dragged by its free space (its margins, title and
+    /// labels; its own controls keep their drags), kept on the screen. It
+    /// opens centred, then where it was last dropped (human request,
+    /// 2026-12-03, for the import image preview). egui's modal senses drags
+    /// over its whole frame, so its area cannot be `movable`: the drag moves
+    /// the anchor's offset instead.
+    pub fn movable(self) -> Self {
+        Self(self.0, self.1, true)
+    }
+
     /// A denser tint for editors with many fields, keeping the skin's glass.
     pub fn stronger_tint(mut self) -> Self {
         if let Some((_, tint)) = &mut self.1 {
@@ -845,7 +940,39 @@ impl Modal {
         self
     }
 
+    /// Asked from a window outside the viewer's (the focus there when it
+    /// opened), it is drawn over that window, in a pass of its own on
+    /// that window's events (`outside::modal_window`); otherwise where it
+    /// is asked. The prompts over the whole viewer (the login screen's,
+    /// and those over a blurred viewer: quit, update, media pack) stay in
+    /// the viewer's window, whose pass holds their backdrop and keys.
     pub fn show<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
+        let window = if of_viewer {
+            None
+        } else {
+            crate::outside::modal_window(ctx, self.0.area.layer().id)
+        };
+        let Some(window) = window else {
+            return self.show_here(ctx, body);
+        };
+        let viewport = crate::outside::overlay(ctx, window);
+        let mut once = Some((self, body));
+        let shown = ctx.show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |ui, _| {
+            once.take().map(|(modal, body)| modal.show_here(ui.ctx(), body))
+        });
+        shown.expect("an immediate viewport runs its pass once")
+    }
+
+    fn show_here<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let layer = self.0.area.layer();
+        let (offset_id, rect_id) = (layer.id.with("modal_offset"), layer.id.with("modal_rect"));
+        let mut modal = self.0;
+        let movable = self.2;
+        if movable {
+            let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+            modal = modal.area(egui::Modal::default_area(layer.id).anchor(egui::Align2::CENTER_CENTER, offset));
+        }
         // Theme supplies skin colors and radii; per-modal frames remain local.
         let mut frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(18)
@@ -853,16 +980,45 @@ impl Modal {
         if let Some((p, tint)) = self.1.filter(|(p, _)| p.panel_alpha < 255) {
             // The world sampler cannot include egui cards. The existing modal
             // backdrop blurs lower UI layers on the GPU before drawing this frame.
-            aurora_render::blurred_backdrop(ctx, self.0.area.layer());
+            aurora_render::blurred_backdrop(ctx, layer);
             frame.fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), (f32::from(p.panel_alpha) * tint) as u8);
         }
         let mut glass_slot = None;
-        let keys = super::modal_keys::begin(ctx, self.0.area.layer());
-        let response = self.0.frame(frame).show(ctx, |ui| {
+        let keys = super::modal_keys::begin(ctx, layer);
+        let response = modal.frame(frame).show(ctx, |ui| {
+            // made before the contents: their own widgets keep their drags
+            if movable && let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(rect_id)) {
+                let drag = ui.interact(rect, layer.id.with("modal_drag"), egui::Sense::drag());
+                let start_id = layer.id.with("modal_drag_start");
+                if drag.drag_started() {
+                    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+                    ctx.data_mut(|d| d.insert_temp(start_id, offset));
+                }
+                if drag.dragged() {
+                    // from where it was grabbed, by the whole drag: stopped at
+                    // an edge, it comes back under the cursor only when the
+                    // cursor does. Read before the data lock: the delta takes
+                    // the context's.
+                    let room = ((ctx.content_rect().size() - rect.size()) / 2.0).max(Vec2::ZERO);
+                    let moved = drag.total_drag_delta().unwrap_or_default();
+                    ctx.data_mut(|d| {
+                        let start = d.get_temp::<Vec2>(start_id).unwrap_or_default();
+                        d.insert_temp(offset_id, (start + moved).clamp(-room, room));
+                    });
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    // a modal never leaves the viewer: the cursor stays in
+                    // its window, as for a window dragged by its title
+                    // (app/window_drag_cursor.rs)
+                    super::super::layout::window_dragged(ctx);
+                }
+            }
             glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
             body(ui)
         });
         super::modal_keys::end(ctx, keys);
+        if movable {
+            ctx.data_mut(|d| d.insert_temp(rect_id, response.response.rect));
+        }
         if let Some((painter, slot)) = glass_slot {
             let style = ctx.global_style();
             if self.1.is_none() && style.visuals.window_fill.a() < 255 {
@@ -890,6 +1046,14 @@ mod tests {
         let item = uuid::Uuid::from_u128(0xb2);
         assert_eq!(window_icon(&format!("task_item_props_{object}_{item}")), "file-info-filled");
         assert_eq!(window_icon("task_item_props"), "file-info-filled");
+    }
+
+    #[test]
+    fn every_group_window_keeps_the_group_icon() {
+        let group = uuid::Uuid::from_u128(0xc3);
+        assert_eq!(window_icon(&format!("group_profile-{group}")), "users-group");
+        assert_eq!(window_icon("group_profile"), "users-group");
+        assert_eq!(window_icon(&format!("group_invite-{group}")), "user-plus");
     }
 
     #[test]

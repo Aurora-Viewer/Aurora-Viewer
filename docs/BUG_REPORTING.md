@@ -8,6 +8,21 @@ template and fills it in on GitHub. "Copy trace" and "Open report folder",
 in the crash window, give the full technical details, to review before
 sharing them (the full trace may contain personal paths).
 
+## Fake fixes in the comments
+
+**The team never hands out a fix or a tool as a download.** A test build
+only ever comes from a
+[release page of the repository](https://github.com/Aurora-Viewer/Aurora-Viewer/releases),
+named on the issue by a team member (the "Member" badge beside their name).
+A comment that offers a file to download as a "fix" or a "diagnostic tool"
+(a zip on a file-sharing site, a chat attachment, a shortened link), above
+all from an account you do not know, is malware: do not open it, and ask on
+the issue when in doubt. If you ran it: delete it, run a full scan with
+your antivirus and change the passwords saved on that PC. The Issue lure
+guard workflow hides such comments when a new account writes them and warns
+the reporter ([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not
+catch everything.
+
 ## Crash reports
 
 After a crash, "Send a crash report" in the standalone window shows the
@@ -45,12 +60,13 @@ default, to its own server; here a report is a public issue in the
 tester's name, hence Ask.
 
 Each crash session folder also holds `public-report.md`: what an automatic
-crash report would publish (version, commit, crash kind, system, GPU, the
-stack as `module+0xoffset` with the modules' PDB identities, the panic
-location inside the sources, recognised warning categories). It never
-contains raw addresses, panic messages, paths or log lines; the
-`<!-- aurora-crash v1 -->` marker at its top is for the repository's crash
-triage.
+crash report would publish (version, commit, crash kind, system, CPU, PC
+memory, GPU, the stack as `module+0xoffset` with the modules' PDB
+identities, the panic location inside the sources, the operating system's
+error number when the panic's message names one, recognised warning
+categories). It never contains raw addresses, the text of panic messages,
+paths or log lines; the `<!-- aurora-crash v1 -->` marker at its top is for the
+repository's crash triage.
 
 What each part tells the one who fixes it:
 
@@ -67,6 +83,14 @@ What each part tells the one who fixes it:
   vanished with no word: killed, or a fast fail other than out of memory).
   A stack overflow is a `Native exception 0xC00000FD` with its stack,
   written by a vectored handler on the stack Windows keeps for it.
+- **OS error**, under "Rust panic" with the location, when the panic's
+  message printed an I/O error of the operating system (`Os { code: … }` or
+  `(os error …)`): its number, and what the standard library calls it on
+  that system, e.g. `10022 (InvalidInput)` on Windows (WSAEINVAL). Only the
+  number is read from the message, whose text stays on the PC. It is what
+  tells apart the causes of a panic such as tokio's "unexpected error when
+  polling the I/O driver", whose location and stack are the same for all
+  of them.
 - **Thread**, when a long-lived background thread the session cannot do
   without panicked (network runtime, texture pages, frees, disk caches,
   chat history): the viewer ends the session at its next frame instead of
@@ -74,16 +98,29 @@ What each part tells the one who fixes it:
   panic's stack.
 - **Exit code**, when the watcher saw the end, with its usual meaning:
   `0x00000001` is what Task Manager's End task gives (often after a
-  freeze), `0xC0000409` a fast fail (abort, out of memory), `0xC00000FD`
-  a stack overflow.
+  freeze), `0xCFFFFFFF` that Windows ended a viewer it judged not
+  responding (the "Close the program" of a window marked "Not
+  responding"), `0xC0000409` a fast fail (abort, out of memory),
+  `0xC00000FD` a stack overflow.
 - **End of session**, when the watcher did not see it (it stopped with the
   viewer): the duration then comes from the last sign of life (`alive.txt`,
   every 5 s), and a Windows start right after it says the system went down
   (system crash, power loss). A shutdown or restart of Windows itself is
   heard by the watcher and never reported. On Linux, a viewer stopped by
   SIGTERM, SIGHUP or SIGINT (log out, shutdown, a closed terminal, Ctrl+C)
-  is not reported either.
+  is not reported either. Nor is a new version that an update's helper
+  ended before its first frame and rolled back, the previous version
+  coming back with its "did not complete" notice; a rollback that could
+  not restore the previous version is still reported.
 - **Window**: answering until the end, or not answering for the last N s.
+  A window that came out of a freeze in the last 60 s reads "answering
+  again M s before the end, after not answering for about N s": Windows
+  may still end a window it took for hung after it answers again (exit
+  code `0xCFFFFFFF`), and without it the report would say it answered
+  until the end. The end is when the watcher saw the viewer stop; with no
+  watcher (Linux) it is the viewer's last note, written every 5 s, so M
+  can read up to 5 s low (0 for a session ended within 5 s of the window
+  answering again).
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
@@ -129,8 +166,11 @@ What each part tells the one who fixes it:
 - **GPU errors**: the errors wgpu reported, first of each in the order they
   came, with their count, ten at most: `out-of-memory`, with the call when
   the log names it (`out-of-memory in Device::create_bind_group (x2)`), or
-  the wgpu operation that failed (`Queue::write_buffer (x155)`). On a GPU
-  loss with none, the row says so. Their messages stay local: in the log,
+  the wgpu operation that failed (`Queue::write_buffer (x155)`). A command
+  buffer refused at `CommandEncoder::finish` or `Queue::submit` also names
+  the kind of object it could not use (`Queue::submit: invalid Texture
+  (x7838)`, or `destroyed Buffer`), never its label. On a GPU loss with
+  none, the row says so. Their messages stay local: in the log,
   and up to 50 distinct ones with their labels, counts and age in
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
@@ -165,8 +205,14 @@ What each part tells the one who fixes it:
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in
-  the last 10 seconds), the window state
-  (focused, background, minimized, occluded), the latest GPU frame time,
+  the last 10 seconds), every option of Preferences › Graphics (a switch's
+  word when it is on, a level or an amount as its word and a number, a
+  fraction in hundredths, an option only while the page lets it be chosen,
+  under its switch and not greyed by another setting:
+  `shadows4,shadow-soft50,…`; with the weather's quality the page's
+  preset levels set; no saved profile names, parcel or place names, or
+  card names), whether the GPU or the CPU sorted what to draw, the window
+  state (focused, background, minimized, occluded), the latest GPU frame time,
   the longest one of the last 10 seconds with the pass that took most of it
   and its ambient occlusion and contact shadows,
   the texture uploads (count, MB), the seconds since the login began, in

@@ -1,8 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   llui/llconsole.cpp, llui/llconsole.h, llui/llfloater.cpp,
+//   llui/llfloater.h, newview/llfloatermap.cpp, newview/llfloatermap.h,
+//   newview/llhudnametag.cpp, newview/llhudnametag.h, llui/llmenugl.cpp,
+//   llui/llmenugl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/piemenu.cpp, newview/piemenu.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! See-through windows and bars (Preferences › Appearance › Skin). Port of
 //! the Legacy Viewer's Floating Window Opacity: ActiveFloaterTransparency and
 //! InactiveFloaterTransparency (LLFloater::updateTransparency,
 //! indra/llui/llfloater.cpp), FSIMOpacity and FSImActiveOpacityOverride
-//! (FSFloaterIMContainer::getCurrentTransparency): `level` has the rules,
+//! (FSFloaterIMContainer::getCurrentTransparency), originally LGPL 2.1:
+//! `level` has the rules,
 //! simpler than the Legacy Viewer's, by the human's choice: Conversations
 //! follows its own slider alone, not the lower of it and the inactive one,
 //! and the Camera and Movement windows follow the other windows' sliders

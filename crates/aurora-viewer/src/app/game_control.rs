@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llappviewer.cpp, newview/llappviewer.h,
+//   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
+//   newview/llpanelpreferencegamecontrol.cpp,
+//   newview/llpanelpreferencegamecontrol.h, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llviewermenu.cpp,
+//   newview/llvoiceclient.cpp, newview/llvoiceclient.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Game Controls in the frame: the controllers read, GameControlData sent
 //! to the region, and what the controller does to the avatar, the flycam and
 //! the cursor. Port of the game-control steps of LLAppViewer::idle
@@ -25,7 +42,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
-/// The cursor mode's pointer at full deflection (agent.cpp).
+/// The cursor mode's pointer at full deflection (llagent.cpp).
 const CURSOR_SPEED: f32 = 1200.0;
 /// Scroll clicks a second at full deflection.
 const SCROLL_CLICKS: f32 = 8.0;

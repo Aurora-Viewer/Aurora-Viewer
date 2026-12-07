@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llagent.cpp, newview/llagent.h, llcharacter/llanimationstates.cpp,
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llimview.cpp,
+//   newview/llviewercontrol.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/skins/default/xui/en/strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Online status and automatic responses, after Firestorm (originally LGPL 2.1):
 //! Communicate > Online status (away, do not disturb, autorespond to
 //! everyone / to non-friends, reject teleports, group invitations and
@@ -52,6 +77,8 @@ pub struct StatusModes {
 }
 
 /// Texts and options (DoNotDisturbModeResponse, FSAutorespondModeResponse...).
+/// Most are per account, like the Legacy Viewer's; which ones and where they
+/// are kept: settings/autoresponse_account.rs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoResponse {
@@ -90,7 +117,9 @@ pub struct AutoResponse {
 
 impl Default for AutoResponse {
     fn default() -> Self {
-        // Firestorm's French defaults (strings.xml), [APP_NAME] = Aurora Viewer
+        // The Legacy Viewer's defaults (strings.xml) without their [APP_NAME]: a
+        // text sent to other residents names no software unless its user wrote
+        // it there (Linden Lab's policy on third-party viewers, 2.j)
         AutoResponse {
             autorespond: false,
             autorespond_nonfriends: false,
@@ -101,15 +130,15 @@ impl Default for AutoResponse {
             report_ignored_adhoc: false,
             adhoc_from_friends: false,
             dnd_text: aurora_i18n::tr!("world-status-this-resident-has-enabled-do-not-disturb-and-will").into(),
-            autorespond_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3").into(),
-            nonfriends_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3").into(),
+            autorespond_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
+            nonfriends_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
             send_away: false,
             away_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-is-away-your-message-will").into(),
             send_muted: false,
             muted_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-blocked-all-messages-from").into(),
-            reject_teleports_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-2").into(),
+            reject_teleports_text: aurora_i18n::tr!("world-status-auto-reply-rejects-teleports").into(),
             dont_reject_friends_teleports: false,
-            reject_friendship_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s").into(),
+            reject_friendship_text: aurora_i18n::tr!("world-status-auto-reply-rejects-friendship").into(),
             away_after_minutes: 0,
             sit_when_away: false,
             quit_after_away_minutes: 0,
