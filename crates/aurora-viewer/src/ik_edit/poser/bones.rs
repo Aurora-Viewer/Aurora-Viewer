@@ -12,6 +12,7 @@
 
 //! Canonical paired Bento/collision rows. Technical names remain data/tooltips.
 use super::*;
+use crate::ui::menu;
 use aurora_i18n::UiUpper;
 use std::collections::BTreeMap;
 
@@ -171,14 +172,15 @@ const PRESETS: [(&str, &str); 5] = [
 /// Expression tiles in a row: four, two rows for the eight.
 const EXPRESSION_ROW: usize = 4;
 
-/// One row of preset tiles, `(label, icon)`: the index of the one clicked.
-fn preset_tiles(ui: &mut egui::Ui, p: &Palette, presets: &[(&'static str, &'static str)]) -> Option<usize> {
-    let count = presets.len().max(1) as f32;
+/// One row of preset tiles, `(label, icon)`, sized for `columns` of them:
+/// each tile's response.
+fn preset_tiles(ui: &mut egui::Ui, p: &Palette, presets: &[(&str, &str)], columns: usize) -> Vec<egui::Response> {
+    let count = columns.max(1) as f32;
     let width = (ui.available_width() - 4.0 * (count - 1.0)) / count;
-    let mut clicked = None;
+    let mut responses = Vec::with_capacity(presets.len());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (index, (key, icon)) in presets.iter().enumerate() {
+        for (label, icon) in presets {
             let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::click());
             let face = if response.hovered() { p.raised } else { p.bar };
             ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);
@@ -189,20 +191,38 @@ fn preset_tiles(ui: &mut egui::Ui, p: &Palette, presets: &[(&'static str, &'stat
             }
             widgets::paint_elided(
                 ui,
-                aurora_i18n::text(key),
+                label,
                 egui::pos2(rect.left() + 2.0, rect.bottom() - 11.0),
                 rect.width() - 4.0,
                 egui::FontId::proportional(10.0),
                 p.ink,
             );
-            let label = aurora_i18n::text(key);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-            if response.on_hover_text(label).clicked() {
-                clicked = Some(index);
-            }
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+            responses.push(response.on_hover_text(*label));
         }
     });
-    clicked
+    responses
+}
+/// A slot's right-click menu (`None`: the add tile's): what was chosen.
+fn expression_menu(ui: &mut egui::Ui, p: &Palette, slot: Option<usize>) -> Option<expressions::Action> {
+    use expressions::Action;
+    let mut chosen = None;
+    if let Some(index) = slot {
+        if menu::item(ui, p, "pencil-filled", aurora_i18n::text("poser-expression-rename")) {
+            chosen = Some(Action::Rename(index));
+        }
+        if menu::item(ui, p, "replace-filled", aurora_i18n::text("poser-expression-replace")) {
+            chosen = Some(Action::Replace(index));
+        }
+        if menu::item(ui, p, "trash-filled", aurora_i18n::text("poser-expression-delete")) {
+            chosen = Some(Action::Delete(index));
+        }
+        menu::separator(ui, p);
+    }
+    if menu::item(ui, p, "restore", aurora_i18n::text("poser-expression-restore")) {
+        chosen = Some(Action::Restore);
+    }
+    chosen
 }
 /// Room of a list row and a finger cell.
 const ROW_H: f32 = 28.0;
@@ -438,23 +458,78 @@ impl Editor {
             .clicked()
     }
     /// The Face tab's expressions above its joints (`expressions`): a click
-    /// puts one on the face; the wink goes to the side chosen.
+    /// puts one on the face, the wink on the side chosen; a right click
+    /// renames, replaces or deletes it; the last tile adds the face posed.
     pub(super) fn expressions_panel(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig) {
         caption(ui, p, aurora_i18n::text("poser-expressions"));
-        let tiles: Vec<_> = expressions::EXPRESSIONS.iter().map(|e| (e.label, e.icon)).collect();
+        let mut tiles: Vec<_> = self.poser.expressions.slots().iter().map(|s| (s.label(), s.icon())).collect();
+        let add = tiles.len();
+        let full = add >= expression_store::MAX_SLOTS;
+        if !full {
+            tiles.push((aurora_i18n::text("poser-expression-add").to_string(), "plus"));
+        }
+        let mut action = None;
         for (row, chunk) in tiles.chunks(EXPRESSION_ROW).enumerate() {
-            if let Some(index) = preset_tiles(ui, p, chunk) {
-                self.face_expression(rig, row * EXPRESSION_ROW + index);
+            let labels: Vec<_> = chunk.iter().map(|(label, icon)| (label.as_str(), *icon)).collect();
+            for (column, response) in preset_tiles(ui, p, &labels, EXPRESSION_ROW).into_iter().enumerate() {
+                let index = row * EXPRESSION_ROW + column;
+                let slot = index < add;
+                if response.clicked() {
+                    action = Some(if slot {
+                        expressions::Action::Apply(index)
+                    } else {
+                        expressions::Action::Add
+                    });
+                }
+                menu::context_menu(&response, p, |ui| {
+                    action = expression_menu(ui, p, slot.then_some(index)).or(action);
+                });
             }
         }
+        self.expression_rename_row(ui, p);
+        if let Some(action) = action {
+            self.expression_action(rig, action);
+        }
         ui.add_space(6.0);
+    }
+    /// The name field of the slot being renamed: Enter keeps it, Escape
+    /// or a click elsewhere leaves the old one.
+    fn expression_rename_row(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some((index, name)) = self.poser.expression_rename.as_mut() else {
+            return;
+        };
+        let index = *index;
+        ui.add_space(4.0);
+        let response = ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text(aurora_i18n::text("poser-expression-name"))
+                .desired_width(f32::INFINITY)
+                .text_color(p.ink),
+        );
+        let id = egui::Id::unique("poser-expression-rename").with(index);
+        if !ui.ctx().data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, true));
+            response.request_focus();
+        }
+        if !response.lost_focus() {
+            return;
+        }
+        ui.ctx().data_mut(|d| d.remove_temp::<bool>(id));
+        let (index, name) = self.poser.expression_rename.take().unwrap_or_default();
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.poser.expressions.rename(index, &name);
+        }
     }
     /// The Hands tab: the five presets, applied to the chosen side (both in
     /// Mirror), and the finger grid (finger × base, middle, tip).
     pub(super) fn hands_panel(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig, frame: &Frame) {
         let side = self.side_word();
         caption(ui, p, &aurora_i18n::tr!("poser-presets-for", side = side));
-        if let Some(index) = preset_tiles(ui, p, &PRESETS) {
+        let presets: Vec<_> = PRESETS.iter().map(|(key, icon)| (aurora_i18n::text(key), *icon)).collect();
+        let clicked = preset_tiles(ui, p, &presets, PRESETS.len())
+            .iter()
+            .position(egui::Response::clicked);
+        if let Some(index) = clicked {
             self.poser.preset = index;
             let sides = match self.poser.side {
                 Side::Left => Some(true),

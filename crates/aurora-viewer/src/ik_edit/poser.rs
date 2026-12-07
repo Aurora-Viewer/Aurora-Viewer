@@ -31,6 +31,7 @@ mod compact;
 mod controls;
 mod data;
 mod document;
+mod expression_store;
 mod expressions;
 mod kinematics;
 mod legacy_pose;
@@ -166,6 +167,10 @@ pub(super) struct State {
     options_anchor: Option<egui::Pos2>,
     library_open: bool,
     storage: storage::Service,
+    /// The Face tab's expression slots, and the one being renamed with the
+    /// name typed so far.
+    expressions: expression_store::Library,
+    expression_rename: Option<(usize, String)>,
     preset: usize,
     drag_checkpoint: bool,
     name: String,
@@ -658,6 +663,8 @@ impl Editor {
         if !self.poser.active {
             return;
         }
+        self.poser.expressions.open(world.agent_id);
+        self.poser.expressions.poll();
         let loaded = self.poser.storage.tick(
             jobs,
             ctx,
@@ -739,7 +746,7 @@ impl Editor {
         }
         // expressions: the Face tab and an expression
         // (AURORA_DEMO_EXPRESSION, its index, Smile by default), the head
-        // turned back
+        // turned back; `add`: the Smile, then added as a slot of its own
         if mode == "poser-expressions"
             && frame == 460
             && let Some(pose) = self.editor_frame(world)
@@ -748,11 +755,11 @@ impl Editor {
             self.pose_operation(rig, &pose, controls::Operation::ResetAll);
             self.poser.group = 1;
             self.select_pose_group(1, rig, &pose);
-            let index = std::env::var("AURORA_DEMO_EXPRESSION")
-                .ok()
-                .and_then(|i| i.parse().ok())
-                .unwrap_or(0);
-            self.face_expression(rig, index);
+            let chosen = std::env::var("AURORA_DEMO_EXPRESSION").unwrap_or_default();
+            self.face_expression(rig, chosen.parse().unwrap_or(0));
+            if chosen == "add" {
+                self.expression_action(rig, expressions::Action::Add);
+            }
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

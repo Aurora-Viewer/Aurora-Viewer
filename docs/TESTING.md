@@ -4485,8 +4485,10 @@ That ignored test creates and removes its own isolated profile.
   stays at the demo's view. `expressions` opens the Face tab at 460, the
   head turned back, and applies an expression (`AURORA_DEMO_EXPRESSION`,
   its index: 0 Smile, 1 Laugh, 2 Sad, 3 Angry, 4 Surprised, 5 Wink, 6 Eyes
-  closed, 7 Kiss); the camera faces the head at 501, the window on the
-  left. Capture 620: the eight tiles above the face joints, the expression's
+  closed, 7 Kiss; `add`: the Smile, then added as a ninth slot, its name
+  field open); the camera faces the head at 501, the window on the
+  left. The demo keeps the slots in memory, never in the account's file.
+  Capture 620: the eight tiles above the face joints, the expression's
   markers violet and moved (the demo's system head does not follow them;
   check the skin on a Bento head on the grid). `together` selects the left
   eye, adds the right eye with Shift + click and turns the left eye at 450:

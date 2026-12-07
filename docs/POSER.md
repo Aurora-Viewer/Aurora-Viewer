@@ -151,7 +151,11 @@ back to its captured pose, then moves the lips, brows, cheeks and eyelids and
 turns the jaw, in one undo step, so expressions replace each other and fit
 any face shape. The Wink closes the left eye, the right one with Side on
 Right. They show on a Bento head only (a system head follows the head joint
-alone). Edited joints have violet dots, including their
+alone). The slots are the user's: the last tile adds the face being posed
+(its turns and moves, not its scales), and a right click on a slot renames
+it, replaces it with the face being posed or deletes it; Restore brings back
+the deleted built-ins. They are kept per account in
+`poser-expressions.json`, written off the frame thread. Edited joints have violet dots, including their
 in-world markers.
 **Several joints at once**: Shift + click a joint's marker, row or finger
 cell (Ctrl + click works in the lists too) adds it to the selected joint, or
