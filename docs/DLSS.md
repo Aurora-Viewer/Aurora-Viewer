@@ -1,23 +1,12 @@
 # NVIDIA DLSS (optional build feature)
 
-> **On Windows, one file does it all: the DLSS Compiler/Updater.**
-> Download
-> [`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
-> (right-click › *Save link as…*), put it in a folder of its own (for
-> example `Aurora DLSS` on the Desktop) and double-click it. It asks which
-> version to build:
->
-> - **Stable**: the latest release.
-> - **Dev**: the development version (`main` on GitHub), with the newest
->   changes. It is not tested as much: **it can be unstable**.
->
-> It installs what the PC lacks (Git, the Visual Studio C++ tools, Rust,
-> CMake: it asks first), builds the viewer with DLSS (45 min to 1 h 30 the
-> first time, 15 to 25 GB of disk), then installs it in its folder with a
-> shortcut, the version before kept aside. Run it again to update. Then
-> install NVIDIA's files from the viewer (*Install*, below), and keep the
-> viewer for yourself (*Build it yourself*, below). An NVIDIA RTX card is
-> needed for DLSS.
+> **The simplest way (Windows only for now):
+> [download the DLSS Compiler/Updater](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)**
+> (right-click › *Save link as…*), put it in a folder of its own and
+> double-click it. It builds and installs the viewer with DLSS, then keeps
+> it up to date. It asks which version: **Stable**, the latest release, or
+> **Dev**, `main` with the newest changes, which **can be unstable**.
+> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater-windows).
 
 A viewer built with the `dlss` feature (off by default:
 `cargo build --features aurora-viewer/dlss`) can draw the world with NVIDIA
@@ -46,7 +35,8 @@ DLSS is not in the published downloads. To use it, build the viewer with the
 generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
 on Windows, the Visual Studio C++ build tools. On Linux, see first
 [Installing on Linux](LINUX.md#building-from-source). On Windows,
-`aurora-dlss-updater.bat` (top of this page) does all of this for you.
+[the DLSS Compiler/Updater](#the-dlss-compilerupdater-windows) does all of
+this for you.
 
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
@@ -64,6 +54,34 @@ On Linux the viewer is `./target/release/aurora-viewer`. Then choose
   permission needed to distribute a viewer with DLSS is not in place.
 - **Do not use the viewer's Update on your own build:** it installs the
   official package, without DLSS. Take the new version's tag and build again.
+
+### The DLSS Compiler/Updater (Windows)
+
+[`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
+does the steps above by itself, and nothing else is needed: no copy of the
+repository, no command to type. Save it in a folder of its own (for example
+`Aurora DLSS` on the Desktop, not the Desktop itself) and double-click it.
+
+- **Which version:** it asks at each launch. **Stable** is the latest
+  release. **Dev** is the development version (`main` on GitHub), with the
+  newest changes: it is not tested as much and **can be unstable**. Enter
+  keeps the version installed; `-Stable` or `-Dev` on its command line skip
+  the question.
+- **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
+  tools, Rust, CMake) through winget, once you say yes.
+- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
+  an update;
+  15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
+  or run it with `-Clean`).
+- **The install:** the viewer goes in a `viewer` folder next to the .bat,
+  with a shortcut; the version before stays in `viewer-previous`. Run the
+  .bat again to update, and decline the viewer's own update.
+- **NVIDIA's files** come from the viewer, as for any build (*Install*,
+  below): the .bat never touches them.
+- **Share the .bat, never the viewer it builds** (above).
+
+`-Check` only says whether an update is there; `-Demo` plays every screen
+without downloading or building anything.
 
 ## Install
 
