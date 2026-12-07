@@ -3634,3 +3634,32 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+#[test]
+fn the_turn_keys_turn_the_selected_joint_and_a_held_key_undoes_at_once() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let elbow = rig.names["mElbowLeft"];
+    editor.select(elbow, &rig, &frame);
+    editor.poser.side = Side::Left;
+    let start = editor.joint_value(&rig, &frame, elbow).unwrap();
+    // the Position transform shown: the keys still turn the joint
+    editor.poser.transform = 1;
+
+    // a press, then two repeats of the held key: 3° about X
+    editor.turn_joint(&rig, &frame, 0, 1.0, false);
+    editor.turn_joint(&rig, &frame, 0, 1.0, true);
+    editor.turn_joint(&rig, &frame, 0, 1.0, true);
+    assert_eq!(editor.poser.transform, 1, "the window keeps its transform");
+    editor.poser.transform = 0;
+    let turned = editor.joint_value(&rig, &frame, elbow).unwrap();
+    assert!((turned.x - start.x - 3.0).abs() < 1e-3, "{start:?} → {turned:?}");
+    assert!((turned.y - start.y).abs() < 1e-3 && (turned.z - start.z).abs() < 1e-3);
+
+    // one undo takes the whole hold back
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    assert!(session.edited(elbow));
+    session.history(false);
+    assert!(!session.edited(elbow));
+}

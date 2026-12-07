@@ -28002,6 +28002,12 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
+                    // the Poser's Q / E, A / D, W / S turn its joint while the
+                    // pointer is over its window, and do not walk
+                    if pressed && self.ik_editor.poser_takes_key(code, mods) {
+                        self.down.remove(&Input::key(code));
+                        return;
+                    }
                     // the Director's keys while it has the keyboard (Delete,
                     // undo, redo), judged by the window the key came from
                     if !self.egui_ctx.egui_wants_keyboard_input()

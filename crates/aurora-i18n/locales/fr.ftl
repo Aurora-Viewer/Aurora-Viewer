@@ -14613,6 +14613,7 @@ poser-mode-rotation = Rotation
 poser-mode-position = Position
 poser-mode-scale = Échelle
 poser-delta = Les curseurs montrent seulement mon changement (intact : 0)
+poser-turn-keys-hint = Q/E, A/D, W/S la tournent, pointeur sur cette fenêtre (Maj ×10, Ctrl ÷10).
 poser-mirror = Copier en miroir de l’autre côté
 poser-flip = Inverser
 poser-symmetry-lr = Gauche → droite

@@ -116,6 +116,7 @@ impl Editor {
             session.history(redo);
             self.refresh = true;
         }
+        self.turn_keys(ctx, rig, frame);
         if let Some((document, pose, bvh, unlock)) = self.poser.storage.overwrite.clone() {
             widgets::Modal::new(egui::Id::unique("poser-overwrite-confirm")).show(ctx, |ui| {
                 ui.heading(aurora_i18n::tr!("poser-overwrite"));
