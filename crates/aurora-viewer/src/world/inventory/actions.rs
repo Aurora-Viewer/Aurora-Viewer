@@ -175,21 +175,9 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
 /// everyone's. An item nobody owns allows nothing. A god's rights are the
 /// caller's (`with_god`). A friend's grant to modify their objects
 /// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+/// The same rule as `task_operation_mask`, without the grant.
 pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
-    let acts_as_owner = if item.group_owned {
-        member && manipulate
-    } else if item.owner_id.is_nil() {
-        return 0;
-    } else {
-        owns(false, item.owner_id, agent)
-    };
-    if acts_as_owner {
-        item.owner_mask
-    } else if member && !item.group_id.is_nil() {
-        item.group_mask | item.everyone_mask
-    } else {
-        item.everyone_mask
-    }
+    task_operation_mask(item, agent, member, manipulate, false)
 }
 
 /// The rights `agent` may use on an item of an object's contents, as
