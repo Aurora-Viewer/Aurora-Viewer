@@ -741,7 +741,11 @@ fn build_mode(
                 c.prepare_outfit = Some(id);
             }
             let content = content.unwrap_or_default();
-            if !content.is_empty() || c.prepare_outfit.is_some() || all {
+            // Several folders selected: Remove from current outfit takes
+            // off each one, as LLFolderBridge::performAction runs
+            // "removefromoutfit" (takeOffOutfit) on every selected folder.
+            let several = several_folders(inv, &ids, facts);
+            if !content.is_empty() || c.prepare_outfit.is_some() || several.is_some() || all {
                 let zone = c.group(
                     "attachments",
                     TEXT,
@@ -783,15 +787,25 @@ fn build_mode(
                         InvAction::Appearance(Wear::WearContents { folder: id, mode }),
                     );
                 }
-                c.invoke(
-                    "remove-outfit",
-                    &zone,
-                    "circle-x-filled",
-                    aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
-                    // getCanRemoveFromCOF: and its remove lock this one.
-                    ready && can_wear && facts.rlva.folder_allows(id, false) && content.iter().any(|l| facts.worn.contains(&l.target)),
-                    InvAction::Appearance(Wear::RemoveOutfit(id)),
-                );
+                match several {
+                    Some((folders, can_remove)) => c.invoke(
+                        "remove-outfit",
+                        &zone,
+                        "circle-x-filled",
+                        aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
+                        ready && can_remove,
+                        InvAction::Appearance(Wear::RemoveOutfits(folders)),
+                    ),
+                    None => c.invoke(
+                        "remove-outfit",
+                        &zone,
+                        "circle-x-filled",
+                        aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
+                        // getCanRemoveFromCOF: and its remove lock this one.
+                        ready && can_wear && facts.rlva.folder_allows(id, false) && content.iter().any(|l| facts.worn.contains(&l.target)),
+                        InvAction::Appearance(Wear::RemoveOutfit(id)),
+                    ),
+                }
             }
         }
         c.divider("metadata", TEXT);
@@ -1096,6 +1110,30 @@ fn build_mode(
         super::listings::restrict(&mut c, inv, id);
     }
     c
+}
+
+/// A selection of several folders, none from the Library: the folders, and
+/// whether Remove from current outfit takes something off (#5943). Firestorm
+/// greys the entry when one folder of the selection has nothing worn
+/// (getCanRemoveFromCOF of each bridge); it is offered here as soon as one
+/// of them has, since taking off a folder with nothing worn changes
+/// nothing. Every folder must be loaded (takeOffOutfit plans on complete
+/// folders) and allowed by its RLVa remove lock.
+fn several_folders(inv: &Inventory, ids: &[Uuid], facts: &Facts) -> Option<(Vec<Uuid>, bool)> {
+    if ids.len() < 2 || !ids.iter().all(|id| inv.folders.contains_key(id) && !rules::library(inv, *id)) {
+        return None;
+    }
+    let mut any_worn = false;
+    for id in ids {
+        let Ok(content) = crate::world::appearance::wearable_contents(inv, *id) else {
+            return Some((ids.to_vec(), false));
+        };
+        if !facts.rlva.folder_allows(*id, false) {
+            return Some((ids.to_vec(), false));
+        }
+        any_worn |= content.iter().any(|l| facts.worn.contains(&l.target));
+    }
+    Some((ids.to_vec(), any_worn && !facts.appearance_busy))
 }
 
 fn navigation(c: &mut Catalog, inv: &Inventory, id: Uuid, single: bool) {
@@ -1467,6 +1505,59 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         inv
+    }
+    /// #5943: several folders selected, Remove from current outfit takes off
+    /// each of them as soon as one has something worn, greyed when none has.
+    #[test]
+    fn remove_from_outfit_takes_off_several_selected_folders() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut inv = inventory();
+        let [a, b] = [Uuid::from_u128(9_500), Uuid::from_u128(9_501)];
+        let [hat, ring] = [Uuid::from_u128(9_510), Uuid::from_u128(9_511)];
+        inv.created_folders(
+            [a, b]
+                .map(|id| InvFolder {
+                    id,
+                    parent: inv.root,
+                    name: "Worn bits".into(),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .into(),
+        );
+        inv.add_items(
+            [(hat, a), (ring, b)]
+                .map(|(id, parent)| InvItem {
+                    id,
+                    parent,
+                    name: "Object".into(),
+                    inv_type: 6,
+                    asset_type: 6,
+                    ..Default::default()
+                })
+                .into(),
+        );
+        let st = InventoryUi {
+            selection: [a, b].into(),
+            ..Default::default()
+        };
+        let prefs = InventoryPreferences::default();
+        let remove = |facts: &Facts| {
+            let c = build(&inv, a, &st, &prefs, facts);
+            let entry = c.entries.iter().find(|e| e.id == "remove-outfit").expect("offered for two folders");
+            let Kind::Action(index) = entry.kind else { panic!() };
+            let folders = match &c.commands[index] {
+                Some(Command::Invoke(InvAction::Appearance(Wear::RemoveOutfits(folders)))) => folders.clone(),
+                _ => panic!("takes off every selected folder"),
+            };
+            (entry.enabled, folders)
+        };
+        let mut facts = facts();
+        assert_eq!(remove(&facts), (false, vec![a, b]), "nothing worn");
+        facts.worn.insert(ring);
+        assert_eq!(remove(&facts), (true, vec![a, b]), "one folder has something worn");
+        facts.appearance_busy = true;
+        assert!(!remove(&facts).0, "an outfit change is running");
     }
     #[test]
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {

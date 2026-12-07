@@ -1240,7 +1240,12 @@ pub fn paste_allowed(
             if cut {
                 relocatable(inv, *id, protected) && !holds_worn.contains(id)
             } else if links {
-                original(inv, *id).is_some_and(|id| {
+                // LLInvFVBridge::isClipboardPasteableAsLink
+                // (indra/newview/llinventorybridge.cpp): a link's actual
+                // type cannot be linked, so a copied link is not pasted as
+                // another link (#6028)
+                inv.items.get(id).is_none_or(|it| !matches!(it.asset_type, 24 | 25))
+                    && original(inv, *id).is_some_and(|id| {
                     !library(inv, id) && !in_type(inv, id, 14) && inv.items.get(&id).is_none_or(|it| !matches!(it.asset_type, 2 | 49))
                 })
             } else {

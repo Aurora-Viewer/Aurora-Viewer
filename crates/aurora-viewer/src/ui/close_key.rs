@@ -4,7 +4,7 @@
 //   newview/llfloatermap.h, llwindow/llkeyboardmacosx.cpp,
 //   llwindow/llkeyboardmacosx.h, llui/llmultifloater.cpp,
 //   llui/llmultifloater.h, newview/llviewerinput.cpp, newview/llviewerinput.h,
-//   newview/llviewermenufile.cpp
+//   newview/llviewermenufile.cpp, newview/llscriptfloater.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -40,6 +40,15 @@
 //! ([`shown_prompt`]); kept in the notification list, Close All still closes
 //! them ([`shown_extra`]).
 //!
+//! What came up on its own does not take Close Window from the window in
+//! use (#6032): a window or prompt that appears more than a second after
+//! the user's last click or key waits until they click in it, and Close
+//! Window takes the window or prompt they opened or clicked in last. Only
+//! with none of those does the order above decide. Firestorm's script
+//! dialogs do not take the focus (LLScriptFloater::show,
+//! indra/newview/llscriptfloater.cpp, `setAutoFocus(false)`), and its
+//! permission questions are toasts Close Window never closes.
+//!
 //! A window in its window outside the viewer's (outside.rs) is the front
 //! one when the keyboard is in it: the keys pressed there are its own
 //! ([`pressed_outside`]) and close it, or every window, at the next frame
@@ -49,7 +58,7 @@
 
 use crate::keybinds::{Input, Mods};
 use egui::{Id, Order};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use winit::keyboard::{Key as NativeKey, KeyCode};
 
 /// Reserve Close Window and Close All Windows before native movement and
@@ -85,7 +94,17 @@ struct State {
     /// Pressed in a window outside the viewer's, for the next frame: that
     /// window to close, or every window (`None`), with the frame.
     outside: Option<(Option<Id>, u64)>,
+    /// When the user last brought each window or prompt forward: opened
+    /// it (it appeared just after a click or a key) or pressed in it. One
+    /// that appeared on its own is absent until pressed in (#6032).
+    active: HashMap<Id, f64>,
+    /// The time of the user's last press, a click or a key.
+    last_input: f64,
 }
+
+/// A window or prompt that appears this long after the user's last press
+/// opened on its own (a script, a notice, a delivery), not at their asking.
+const OPENED_BY_THE_USER: f64 = 1.0;
 
 fn state_id() -> Id {
     Id::unique("close_key_state")
@@ -108,21 +127,56 @@ pub fn shown_extra(ctx: &egui::Context, id: Id) {
 /// `order` tells the newest (the notification id).
 pub fn shown_prompt(ctx: &egui::Context, id: Id, order: u64) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<State>(state_id());
+        let new = !listed_prompt(&state.prompts, id, frame);
         state.prompts.retain(|(other, at, _)| *other != id && at + 1 >= frame);
         state.prompts.push((id, frame, order));
+        if new {
+            state.appeared(id, now);
+        }
     });
 }
 
 fn note(ctx: &egui::Context, id: Id, extra: bool) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<State>(state_id());
         let list = if extra { &mut state.extra } else { &mut state.shown };
+        let new = !listed(list, id, frame);
         list.retain(|(other, at)| *other != id && at + 1 >= frame);
         list.push((id, frame));
+        if new && !extra {
+            state.appeared(id, now);
+        }
     });
+}
+
+impl State {
+    /// `id` shows from this frame on: brought forward by the user when it
+    /// follows their press closely, on its own otherwise.
+    fn appeared(&mut self, id: Id, now: f64) {
+        if self.last_input > 0.0 && now - self.last_input <= OPENED_BY_THE_USER {
+            self.active.insert(id, now);
+        } else {
+            self.active.remove(&id);
+        }
+    }
+
+    /// The window or prompt the user brought forward last, of those shown:
+    /// the newest prompt, else the highest window, among those of the same
+    /// moment. `windows` are back to front.
+    fn last_active(&self, windows: &[Id]) -> Option<Id> {
+        let windows = windows.iter().enumerate().map(|(i, id)| (*id, (0_u8, i as u64)));
+        let prompts = self.prompts.iter().map(|(id, _, order)| (*id, (1_u8, *order)));
+        windows
+            .chain(prompts)
+            .filter_map(|(id, rank)| self.active.get(&id).map(|at| (id, *at, rank)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))
+            .map(|(id, _, _)| id)
+    }
 }
 
 fn listed(list: &[(Id, u64)], id: Id, frame: u64) -> bool {
@@ -145,6 +199,11 @@ pub fn begin(ctx: &egui::Context) {
     state.prompts.retain(|(_, at, _)| at + 1 >= frame);
     state.target = None;
     state.all = false;
+    let State {
+        shown, prompts, active, ..
+    } = &mut state;
+    active.retain(|id, _| shown.iter().any(|(other, _)| other == id) || prompts.iter().any(|(other, _, _)| other == id));
+    note_presses(ctx, &mut state);
     let outside = state.outside.take().filter(|(_, at)| at + 1 >= frame);
     // held down, it closes once, not on each repeat
     if ctx.memory(|m| m.top_modal_layer()).is_none() {
@@ -159,23 +218,34 @@ pub fn begin(ctx: &egui::Context) {
             ctx.input_mut(|i| i.consume_key(shift, egui::Key::W));
             state.all = true;
         } else if pressed_alone(ctx, egui::Key::W, egui::Modifiers::COMMAND) {
-            // a script prompt shows over the windows: the newest one first
-            let prompt = state.prompts.iter().max_by_key(|(_, _, order)| *order).map(|(id, _, _)| *id);
-            // back to front
-            let front = prompt.or_else(|| {
-                ctx.memory(|m| {
-                    m.layer_ids()
-                        // a window's own layer: Middle, or Foreground over the
-                        // photo viewfinder (the poser)
-                        .filter_map(|layer| {
-                            state
-                                .shown
-                                .iter()
-                                .find(|(id, _)| layer.id == *id && layer.order != Order::Background)
-                        })
-                        .map(|(id, _)| *id)
-                        .last()
-                })
+            // back to front: a window's own layer, Middle, or Foreground
+            // over the photo viewfinder (the poser)
+            let windows: Vec<Id> = ctx.memory(|m| {
+                m.layer_ids()
+                    .filter_map(|layer| {
+                        state
+                            .shown
+                            .iter()
+                            .find(|(id, _)| layer.id == *id && layer.order != Order::Background)
+                    })
+                    .map(|(id, _)| *id)
+                    .collect()
+            });
+            // The one the user opened or pressed in last, not what opened
+            // on its own since: a script prompt, a permission question or a
+            // window that came up while they worked elsewhere (#6032).
+            // Firestorm's script dialogs do not take the focus either
+            // (LLScriptFloater::show, setAutoFocus(false)), and its
+            // permission questions are toasts Close Window never takes.
+            // With nothing of the user's, as before: a script prompt shows
+            // over the windows, the newest first, then the window on top.
+            let front = state.last_active(&windows).or_else(|| {
+                state
+                    .prompts
+                    .iter()
+                    .max_by_key(|(_, _, order)| *order)
+                    .map(|(id, _, _)| *id)
+                    .or(windows.last().copied())
             });
             if let Some(id) = front {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W));
@@ -184,6 +254,45 @@ pub fn begin(ctx: &egui::Context) {
         }
     }
     ctx.data_mut(|d| d.insert_temp(state_id(), state));
+}
+
+/// The user's presses of this frame: a click or a key (Close Window and
+/// Close All aside) is their last input, and a click in a window, or among
+/// the toasts where script prompts show, brings it forward for Close Window.
+fn note_presses(ctx: &egui::Context, state: &mut State) {
+    let now = ctx.input(|i| i.time);
+    let (clicks, keys) = ctx.input(|i| {
+        let clicks: Vec<egui::Pos2> = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        let keys = i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                if !(*key == egui::Key::W && modifiers.command))
+        });
+        (clicks, keys)
+    });
+    if clicks.is_empty() && !keys {
+        return;
+    }
+    state.last_input = now;
+    let toasts = Id::unique("notification_toasts");
+    for pos in clicks {
+        let Some(layer) = ctx.layer_id_at(pos) else {
+            continue;
+        };
+        if layer.id == toasts {
+            for (id, _, _) in &state.prompts {
+                state.active.insert(*id, now);
+            }
+        } else if state.shown.iter().any(|(id, _)| *id == layer.id) {
+            state.active.insert(layer.id, now);
+        }
+    }
 }
 
 /// In the pass of the window `id` outside the viewer's, before its fields
@@ -489,6 +598,90 @@ mod tests {
         );
         closed.sort_unstable();
         assert_eq!(closed, vec!["newer", "older", "window"]);
+    }
+
+    /// #6032: a script prompt and a window that came up on their own while
+    /// the user worked in another window are not what Close Window takes;
+    /// a click on one of them makes it the next.
+    #[test]
+    fn ctrl_w_closes_the_window_in_use_not_what_appeared_on_its_own() {
+        let mut frames = Frames::new();
+        let work = Id::unique("work");
+        let late = Id::unique("late");
+        let prompt = Id::NULL.with(("script_prompt", 7_u64));
+        let mut open = vec!["work"];
+        let frame = |frames: &mut Frames, events: Vec<egui::Event>, open: &mut Vec<&'static str>| {
+            frames.run(events, |ui| {
+                let ctx = ui.ctx().clone();
+                begin(&ctx);
+                for (name, id, x) in [("work", work, 0.0), ("late", late, 400.0)] {
+                    if !open.contains(&name) {
+                        continue;
+                    }
+                    egui::Window::new(name).id(id).fixed_pos(egui::pos2(x, 0.0)).show(&ctx, |ui| {
+                        ui.add_space(80.0);
+                    });
+                    shown(&ctx, id);
+                    if take(&ctx, id) {
+                        open.retain(|n| *n != name);
+                    }
+                }
+                if open.contains(&"prompt") {
+                    shown_prompt(&ctx, prompt, 7);
+                    if take(&ctx, prompt) {
+                        open.retain(|n| *n != "prompt");
+                    }
+                }
+            });
+        };
+        let click = |pos: egui::Pos2, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let ctrl_w = |pressed: bool| {
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: if pressed { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE },
+            }]
+        };
+        // a window takes clicks from its second frame (egui's sizing pass)
+        for _ in 0..3 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        // the user works in "work"
+        frame(&mut frames, click(egui::pos2(30.0, 40.0), true), &mut open);
+        frame(&mut frames, click(egui::pos2(30.0, 40.0), false), &mut open);
+        // later, a prompt and a window come up on their own, over it
+        for _ in 0..90 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        open.extend(["late", "prompt"]);
+        for _ in 0..3 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        frame(&mut frames, ctrl_w(true), &mut open);
+        frame(&mut frames, ctrl_w(false), &mut open);
+        assert_eq!(open, vec!["late", "prompt"], "the window in use closes");
+        // a click in the window that came up makes it the one in use
+        frame(&mut frames, click(egui::pos2(430.0, 40.0), true), &mut open);
+        frame(&mut frames, click(egui::pos2(430.0, 40.0), false), &mut open);
+        frame(&mut frames, ctrl_w(true), &mut open);
+        frame(&mut frames, ctrl_w(false), &mut open);
+        assert_eq!(open, vec!["prompt"]);
+        // nothing of the user's left: the prompt, as before
+        frame(&mut frames, ctrl_w(true), &mut open);
+        frame(&mut frames, ctrl_w(false), &mut open);
+        assert!(open.is_empty());
     }
 
     #[test]

@@ -2034,6 +2034,17 @@ pub fn show(
         let below_id = ui.scope_id().with(("appearance_below_list", view));
         let estimate = if st.editing || st.tab == 2 { 130.0 } else { 154.0 };
         let reserved = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(estimate);
+        // The list and its rows are laid out in the room the window has, and
+        // only that room is taken from it: the window follows its content,
+        // so a frame whose rows outgrew the measure (a section opening, its
+        // height growing at every frame of its animation) made the window
+        // that much taller for good, the list taking the new room (#6027).
+        // That frame is clipped and discarded instead.
+        let room = ui.available_rect_before_wrap();
+        let outer = ui;
+        let mut rows = outer.new_child(egui::UiBuilder::new().id_salt("appearance_list_rows").max_rect(room));
+        rows.shrink_clip_rect(room);
+        let ui = &mut rows;
         let list_top = ui.cursor().top();
         let height = (ui.available_height() - reserved).max(100.0);
         let showcase = view == ListView::Showcase;
@@ -2265,11 +2276,16 @@ pub fn show(
             }
         });
         let below = buttons.response.rect.bottom() - list_top - height;
-        // egui's sizing pass of a new window measures them 2 points short
-        if !ui.is_sizing_pass() && (below - reserved).abs() > 0.5 {
+        // egui's sizing pass of a new window measures them 2 points short.
+        // Rows a fraction taller than reserved are taken at once, or their
+        // last fraction of a point stays clipped; rows shorter by less than
+        // half a point only leave a sliver.
+        if !ui.is_sizing_pass() && (below > reserved + 0.01 || below < reserved - 0.5) {
             ui.ctx().data_mut(|d| d.insert_temp(below_id, below));
             ui.ctx().request_discard("appearance rows below the list changed height");
         }
+        let used = rows.min_rect().intersect(room);
+        outer.advance_cursor_after_rect(used);
     });
     st.was_open = *open && !widgets::floater_minimized(ctx, "appearance");
     if let Some(mut name) = st.save_as.clone() {
@@ -3400,6 +3416,71 @@ mod tests {
             assert_eq!(rest.size(), dragged.size(), "the window stops where it was released");
             assert!(rest.height() <= rect.height() + 0.5, "{edge:?}: {rect:?} -> {rest:?}");
         }
+    }
+
+    /// #6027: the Worn tab with Temporary attachments opened keeps its size.
+    #[test]
+    fn worn_tab_keeps_its_size_with_temporary_attachments_open() {
+        for scale in [1.0, 1.1, 1.15, 1.25, 1.35] {
+            worn_tab_keeps_its_size_at(scale);
+        }
+    }
+
+    fn worn_tab_keeps_its_size_at(scale: f32) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, scale);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let mut st = AppearanceUi {
+            tab: 2,
+            ..Default::default()
+        };
+        let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+        for _ in 0..10 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let before = area(&ctx);
+        let title = aurora_i18n::tr!("ui-appearance-temporary-items", count = 0).to_string();
+        let pos = label_position(&ctx, &mut world, &mut st, &title);
+        for pressed in [true, false] {
+            draw_input(
+                &ctx,
+                &mut world,
+                &mut st,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut sizes = Vec::new();
+        for _ in 0..60 {
+            draw(&ctx, &mut world, &mut st, None);
+            sizes.push(area(&ctx).size());
+        }
+        let label = aurora_i18n::tr!("ui-appearance-no-temporary-items").to_string();
+        label_position(&ctx, &mut world, &mut st, &label);
+        assert!(
+            sizes.windows(2).all(|w| w[0] == w[1]),
+            "scale {scale}: {before:?} -> {:?} … {:?}",
+            sizes[0],
+            sizes[59]
+        );
+        assert_eq!(
+            sizes[59],
+            before.size(),
+            "scale {scale}: opening the section leaves the window as it was"
+        );
     }
 
     #[test]
