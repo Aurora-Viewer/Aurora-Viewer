@@ -51,9 +51,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "AgentExperiences",
     "AgentPreferences",
     "AgentProfile",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "AgentState",
-
+    "AgentState", // asked like the Second Life viewer, unused yet
     // the scripts of my attachments (Script info)
     "AttachmentResources",
     "AvatarPickerSearch",
@@ -100,14 +98,11 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the experience profile's Edit (LLFloaterExperienceProfile::
     // experienceIsAdmin, LLExperienceCache::updateExperience)
     "IsExperienceAdmin",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "IsExperienceContributor",
-
+    "IsExperienceContributor", // asked like the Second Life viewer, unused yet
     "UpdateExperience",
     "GetMesh",
     "GetMesh2",
     "GetMetadata",
-
     // build floater: land impact, object weights, physics shape costs
     "GetObjectCost",
     "GetObjectPhysicsData",
@@ -119,9 +114,7 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "GroupAPIv1",
     "GroupExperiences",
     "GroupMemberData",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "GroupProposalBallot",
-
+    "GroupProposalBallot", // asked like the Second Life viewer, unused yet
     // World › Set Home to Here (LLAgent::setStartPosition)
     "HomeLocation",
     // rebake (LLAppearanceMgr::syncCofVersionAndRefresh, Firestorm's
@@ -139,31 +132,24 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // the server's LSL keywords, fetched when SimulatorFeatures' LSLSyntaxId
     // changes (LLSyntaxIdLSL)
     "LSLSyntax",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "MapLayer",
-    "MapLayerGod",
-
+    "MapLayer",    // asked like the Second Life viewer, unused yet
+    "MapLayerGod", // asked like the Second Life viewer, unused yet
     "NewFileAgentInventory",
     "MeshUploadFlag",
     "DirectDelivery",
     "ModifyMaterialParams",
-
     // the PBR terrain transforms, read on every RegionHandshake: the terrain
     // in the world draws with them, and Region / Estate › Terrain edits them
     // (LLPBRTerrainFeatures::queueQuery, session/estate.rs)
     "ModifyRegion",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "NavMeshGenerationStatus",
-
+    "NavMeshGenerationStatus", // asked like the Second Life viewer, unused yet
     // LLViewerRegionImpl::buildCapabilityNames (indra/newview/llviewerregion.cpp,
     // originally LGPL 2.1): advertise support so the simulator sends the
     // ObjectAnimation UDP messages. This capability needs no HTTP request.
     "ObjectAnimation",
     "ObjectMedia",
     "ObjectMediaNavigate",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "ObjectNavMeshProperties",
-
+    "ObjectNavMeshProperties", // asked like the Second Life viewer, unused yet
     // Legacy Viewer: LLViewerRegionImpl::buildCapabilityNames (llviewerregion.cpp).
     "ParcelPropertiesUpdate",
     "ParcelVoiceInfoRequest",
@@ -184,14 +170,10 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // About Land's script resources, and remote place profiles.
     "RemoteParcelRequest",
     "RenderMaterials",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "RequestTextureDownload",
-
+    "RequestTextureDownload", // asked like the Second Life viewer, unused yet
     "RequestTaskInventory",
     "ResourceCostSelected",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "RetrieveNavMeshSrc",
-
+    "RetrieveNavMeshSrc", // asked like the Second Life viewer, unused yet
     // the LSL and SLua keywords together, ahead of LSLSyntax (LLSyntaxDefCache)
     "ScriptDefinitions",
     // the clicks of a classified (LLPanelProfileClassified)
@@ -211,19 +193,14 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // nearby voice moderation by estate managers and parcel owners
     // (LLNearbyVoiceModeration)
     "SpatialVoiceModerationRequest",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "StartGroupProposal",
-    "TerrainNavMeshProperties",
-    "TextureStats",
-    "UntrustedSimulatorMessage",
-
+    "StartGroupProposal",        // asked like the Second Life viewer, unused yet
+    "TerrainNavMeshProperties",  // asked like the Second Life viewer, unused yet
+    "TextureStats",              // asked like the Second Life viewer, unused yet
+    "UntrustedSimulatorMessage", // asked like the Second Life viewer, unused yet
     "UpdateAvatarAppearance",
-
     // our own bakes, where the region does not bake (OpenSim)
     "UploadBakedTexture",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "UploadAgentProfileImage",
-
+    "UploadAgentProfileImage", // asked like the Second Life viewer, unused yet
     // the maturity preference (LLAgent::sendMaturityPreferenceToServer)
     "UpdateAgentInformation",
     "UpdateAgentLanguage",
@@ -232,12 +209,9 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "UpdateNotecardTaskInventory",
     "UpdateNotecardAgentInventory",
     "UpdateGestureAgentInventory",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "UpdateGestureTaskInventory",
-
+    "UpdateGestureTaskInventory", // asked like the Second Life viewer, unused yet
     "UpdateScriptAgent",
     "UpdateScriptTask",
-
     // environment settings items (LLEnvironment::isInventoryEnabled needs both)
     "UpdateSettingsAgentInventory",
     "UpdateSettingsTaskInventory",
@@ -251,11 +225,9 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // (LLViewerRegionImpl::buildCapabilityNames); other grids ignore it.
     "VETPBR",
     "ViewerAsset",
-    // asked like the Second Life viewer, nothing uses it yet (#5948)
-    "ViewerBenefits",
-    "ViewerMetrics",
-    "ViewerStartAuction",
-
+    "ViewerBenefits",     // asked like the Second Life viewer, unused yet
+    "ViewerMetrics",      // asked like the Second Life viewer, unused yet
+    "ViewerStartAuction", // asked like the Second Life viewer, unused yet
     "ViewerStats",
     "VoiceSignalingRequest",
 ];
