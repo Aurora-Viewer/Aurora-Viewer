@@ -488,3 +488,26 @@ fn detached_contents_delete_keeps_the_object_rights() {
         assert_no_object_delete(&inspector);
     }
 }
+
+/// Ctrl+A and F2 reach the list in the detached window too.
+#[test]
+fn detached_contents_select_all_and_rename_work() {
+    let (mut inspector, _, ids) = fixture();
+    inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+    inspector.tool.tab = 1;
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::A, egui::Modifiers::CTRL);
+    assert_eq!(inspector.tool.ui.contents_selection.items.len(), ids.len());
+    click(&mut inspector, 2, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::F2, egui::Modifiers::NONE);
+    assert_eq!(inspector.tool.ui.rename.as_ref().map(|edit| edit.item), Some(ids[2]));
+    inspector.show(vec![egui::Event::Text("Renamed here".into())]);
+    key(&mut inspector, egui::Key::Enter, egui::Modifiers::NONE);
+    let sent = renamed(&inspector);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].item_id, sent[0].name.as_str()), (ids[2], "Renamed here"));
+    assert_no_object_delete(&inspector);
+}
