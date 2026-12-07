@@ -7745,16 +7745,19 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 
 #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
 pub(crate) use imp::win_reflex_sleep;
+// (opened with the device on the systems that have VR, main_thread.rs)
 pub(crate) use imp::{
-    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, reflex_ready,
-    reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe,
-    rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start,
-    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, left_behind, optimal_size, reflex_ready, reflex_restart,
+    reflex_wanted, refused_here, refused_memory, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here,
+    rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_rr_refused,
+    snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
 pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub(crate) use imp::{instance, request_device};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 
