@@ -1117,6 +1117,11 @@ pub enum NetEvent {
         camera_eye: Vec3,
         camera_at: Vec3,
         force_mouselook: bool,
+        /// The simulator asks for the autopilot walk to the seat; the
+        /// session sits us at once instead (AgentSit).
+        auto_pilot: bool,
+        /// SitRotation: where the walk would leave the avatar facing.
+        sit_rotation: glam::Quat,
     },
     /// CameraConstraint: plane (normal, distance) between our head and
     /// the camera, region coordinates.
@@ -1527,6 +1532,8 @@ pub enum NetEvent {
     InventoryTreeFetched {
         request: u64,
         result: Result<Vec<crate::inventory::FolderContents>, crate::inventory::ais::FetchError>,
+        /// Session-owned lifetime of the inventory capability used by this read.
+        read_scope: Option<std::sync::Weak<()>>,
     },
     InventoryFetchFailed {
         folders: Vec<Uuid>,
@@ -1534,6 +1541,7 @@ pub enum NetEvent {
         too_big: bool,
         /// The HTTP status the refusal carried, when one was read.
         status: Option<u16>,
+        read_scope: Option<std::sync::Weak<()>>,
     },
     /// Items fetched by id (FetchInventory2).
     InventoryItems(Vec<crate::inventory::InvItem>),
@@ -1698,7 +1706,8 @@ pub struct AttachRequest {
 
 /// What the simulator sends of its region (LLViewerRegion::setInterestListMode,
 /// indra/newview/llviewerregion.cpp, originally LGPL 2.1): the camera's
-/// view by default, everything while the 360° photo or Area Search is open.
+/// view by default, everything while the 360° photo or Area Search is open,
+/// or while avatars left without what they wear are completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InterestListMode {
     #[default]
@@ -1976,6 +1985,10 @@ pub enum NetCommand {
     /// to the agent's region when its capabilities arrive while the mode is
     /// not the default (the 360° photo, Area Search).
     SetInterestListMode(InterestListMode),
+    /// The regions in the 360 mode whatever `SetInterestListMode` says, the
+    /// previous ones put back: those with avatars left without what they
+    /// wear. One whose capabilities have not come is told when they do.
+    SetInterestListRegions(Vec<RegionHandle>),
     /// Controls that changed enough to be sent now (`NetClient::set_controls`).
     /// Every change of the control flags comes through here, in order: a
     /// key tapped between two ticks of the session is not lost.

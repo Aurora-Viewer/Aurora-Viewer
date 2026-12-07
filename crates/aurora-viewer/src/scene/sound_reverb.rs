@@ -4,22 +4,38 @@
 //! every world sound dry, which the switch turned off keeps.
 //!
 //! A few times a second, [`RAYS`] rays leave the listener (the camera, as
-//! for the panning) in fixed directions spread evenly over the sphere (a
-//! Fibonacci lattice), up to [`RANGE`]. Each stops at the nearest drawn
-//! surface of an object, at the terrain or at the water. From the hits:
-//! the enclosure (the share of the rays at or above the horizon that hit
-//! something: a ceiling and walls), the openness (the share of every ray
-//! that escaped) and the mean distance of the hits. The estimate glides
-//! over about a second ([`SMOOTHING_SECS`]), so that walking through a door
-//! changes the reverb gradually; a teleport takes the new place at once.
+//! for the panning) in directions spread evenly over the sphere (a
+//! Fibonacci lattice), up to [`RANGE`]; the lattice turns about the
+//! vertical by a golden angle at each measure, so that over a few measures
+//! the rays find a doorway or a window between their directions. Each ray
+//! stops at the nearest drawn surface of an object that shapes a room (a
+//! wall, a floor, a ceiling, a door, a log: [`PANEL_AREA`],
+//! [`PANEL_LENGTH`]), at the terrain or at
+//! the water; the furniture it meets first (smaller objects) is noted but
+//! does not stop it. From the hits:
+//! - the room's scale, the median distance of the hits at or above the
+//!   horizon; a ray that goes on much farther than that ([`OUTSIDE_RATIO`])
+//!   left through an opening and counts as escaped: what it met is outside;
+//! - the enclosure: walls round about (the share of the rays near the
+//!   horizon that stayed in) times a roof (the share of the rays above
+//!   that did), a roof alone counting little ([`ROOF_FLOOR`]): an awning or
+//!   a porch is almost dry, a courtyard rings a little, a closed room fully;
+//! - the openness (the share of every ray that escaped), the clutter (the
+//!   share that met furniture first) and the mean distance of the hits.
+//!
+//! The estimate glides over about a second ([`SMOOTHING_SECS`]), so that
+//! walking through a door changes the reverb gradually; a teleport takes
+//! the new place at once.
 //!
 //! The parameters follow Sabine's law: the mean free path is about
-//! [`PATH_PER_MEAN`] times the mean distance, the decay time 0.161 V / (S a)
-//! = 0.04 path / a, with walls absorbing [`WALL_ABSORPTION`] and every ray
-//! that escaped counting as an open window. The level sent to the reverb
-//! rises with the enclosure (the open air: none), the pre-delay is the time
-//! sound takes to reach the walls, and larger rooms damp the highs more (the
-//! air). The mixer glides to them (`aurora_audio`, `reverb.rs`).
+//! [`PATH_PER_MEAN`] times the mean distance, at the size the room is heard
+//! ([`BUILD_SCALE`]), the decay time 0.161 V / (S a) = 0.04 path / a, with
+//! bare walls absorbing [`WALL_ABSORPTION`], furniture more
+//! ([`CLUTTER_ABSORPTION`]) and every ray that escaped counting as an open
+//! window. The level sent to the reverb rises with the enclosure (the open
+//! air: none), the pre-delay is the time sound takes to reach the walls,
+//! and larger rooms damp the highs more (the air). The mixer glides to them
+//! (`aurora_audio`, `reverb.rs`).
 //!
 //! Each world sound playing at a place sends more of itself to the reverb
 //! the farther it is (the direct sound falls with the distance, the
@@ -36,11 +52,8 @@
 //! terrain and water along the rays. A background job finds the nearest hit
 //! of each ray (large mesh faces through their hierarchies, `Accel::nearest`).
 
-use super::pick_accel::MIN_TRIANGLES;
-use super::picking::ray_box;
 use super::sound_occlusion::Surface;
 use super::*;
-use crate::media::pick::ray_triangle;
 use aurora_audio::ReverbParams;
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::OnceLock;
@@ -51,8 +64,28 @@ const PERIOD: Duration = Duration::from_millis(300);
 /// Rays per measure, and how far they look (m).
 pub const RAYS: usize = 48;
 pub const RANGE: f32 = 40.0;
-/// Objects smaller than this (radius, m) do not shape a room.
+/// Objects smaller than this (radius, m) are left out.
 const MIN_RADIUS: f32 = 0.5;
+/// An object whose largest side is at least this (m²) shapes a room (a
+/// wall, a floor, a door: 1 x 2.2 m), or that is at least this long (m: a
+/// log, a plank, a beam of a wall built of many); a smaller one is
+/// furniture, which absorbs and scatters the sound but does not enclose (a
+/// sofa, a table, a lamp, a chair).
+const PANEL_AREA: f32 = 2.0;
+const PANEL_LENGTH: f32 = 3.0;
+/// A ray that goes this many times farther than the room's scale, and at
+/// least [`OUTSIDE_MIN`] m, left the room through an opening. The scale of
+/// the walls and that of the roof are taken apart (each the median of the
+/// hits of its rays, when [`SCALE_HITS`] or more): a wide room with a low
+/// ceiling (a club, a store) keeps its far walls.
+const OUTSIDE_RATIO: f32 = 3.0;
+const OUTSIDE_MIN: f32 = 8.0;
+const SCALE_HITS: usize = 3;
+/// Rays at or above this (the sine) look for a roof, those between the
+/// horizon and it for walls.
+const WALL_TOP: f32 = 0.25;
+/// The enclosure of walls all round with no roof (a courtyard).
+const ROOF_FLOOR: f32 = 0.4;
 /// Objects tested at most per measure: those that look largest.
 const MAX_SURFACES: usize = 160;
 /// Rays this far below the horizon (the sine) or lower are not counted in
@@ -70,13 +103,21 @@ const STALE: Duration = Duration::from_secs(5);
 /// Mean free path over the mean distance of the hits (a room seen from
 /// inside: 1.2 for a small one, 1.4 for a hall).
 const PATH_PER_MEAN: f32 = 1.3;
+/// Builds in Second Life are made about a quarter larger than the rooms
+/// they stand for (avatars are tall, the camera needs the room): a room is
+/// heard at the size it stands for.
+const BUILD_SCALE: f32 = 1.25;
 /// Sabine's 0.161 V / (S a), with V / S = path / 4.
 const SABINE: f32 = 0.161 / 4.0;
-/// Absorption of the walls (plaster, wood and furniture: a lived-in room).
-const WALL_ABSORPTION: f32 = 0.25;
+/// Absorption of bare walls (plaster, wood), and what furniture adds when
+/// every ray meets some first (a furnished room: half that).
+const WALL_ABSORPTION: f32 = 0.22;
+const CLUTTER_ABSORPTION: f32 = 0.5;
 /// Enclosure at which the reverb starts, and at which it is full.
-const ENCLOSURE_FROM: f32 = 0.2;
+const ENCLOSURE_FROM: f32 = 0.25;
 const ENCLOSURE_FULL: f32 = 0.95;
+/// The golden angle (radians): the lattice's turn at each measure.
+const GOLDEN: f32 = 2.399_963;
 /// The damping (decay of the highs over that of the lows) of a small room
 /// and of a hall, and their paths (m).
 const DAMPING_SMALL: (f32, f32) = (3.0, 0.75);
@@ -136,6 +177,12 @@ pub fn directions() -> &'static [Vec3; RAYS] {
     })
 }
 
+/// The rays' directions turned by `turn` (radians) about the vertical.
+pub fn turned(turn: f32) -> [Vec3; RAYS] {
+    let q = Quat::from_rotation_z(turn);
+    directions().map(|d| q * d)
+}
+
 /// How much more of a sound `distance` metres away goes to the reverb.
 pub fn send_factor(distance: f32) -> f32 {
     if distance.is_finite() {
@@ -151,11 +198,53 @@ struct Reflector {
     /// Its bounding sphere in render space.
     center: Vec3,
     radius: f32,
+    /// It shapes a room ([`PANEL_AREA`], [`PANEL_LENGTH`]); else it is
+    /// furniture.
+    panel: bool,
+}
+
+impl Reflector {
+    fn new(surface: Surface, center: Vec3, radius: f32) -> Reflector {
+        let [_, mid, long] = sides(&surface);
+        let panel = mid * long >= PANEL_AREA || long >= PANEL_LENGTH;
+        Reflector {
+            surface,
+            center,
+            radius,
+            panel,
+        }
+    }
+}
+
+/// The sides of `s`'s bounding box (m), as drawn, shortest first.
+fn sides(s: &Surface) -> [f32; 3] {
+    let model = s.inv.inverse();
+    let size = s.geom.max - s.geom.min;
+    let mut sides = [
+        model.x_axis.truncate().length() * size.x,
+        model.y_axis.truncate().length() * size.y,
+        model.z_axis.truncate().length() * size.z,
+    ]
+    .map(|v| if v.is_finite() { v } else { 0.0 });
+    sides.sort_by(f32::total_cmp);
+    sides
+}
+
+/// What one ray met.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Hit {
+    /// The distance of the nearest thing it met, furniture included.
+    pub any: Option<f32>,
+    /// The distance of the nearest surface that shapes a room (or the
+    /// terrain, the water).
+    pub room: Option<f32>,
 }
 
 /// What the job needs, gathered by the main thread.
 struct Request {
     from: Vec3,
+    /// The rays' directions for this measure ([`turned`]).
+    dirs: [Vec3; RAYS],
     /// Distance of the terrain or the water along each ray, if in range.
     ground: [Option<f32>; RAYS],
     reflectors: Vec<Reflector>,
@@ -295,12 +384,12 @@ impl Sky {
         surface: 0.0,
     };
 
-    pub fn of(hits: &[Option<f32>; RAYS]) -> Sky {
+    pub fn of(dirs: &[Vec3; RAYS], hits: &[Option<f32>; RAYS]) -> Sky {
         let sides = [glam::Vec2::X, glam::Vec2::Y, glam::Vec2::NEG_X, glam::Vec2::NEG_Y];
         let (mut open, mut count) = ([0.0f32; 4], [0.0f32; 4]);
         let (mut up, mut roofed, mut upper, mut enclosed) = (0u32, 0u32, 0u32, 0u32);
         let mut roof_sum = 0.0f32;
-        for (dir, hit) in directions().iter().zip(hits) {
+        for (dir, hit) in dirs.iter().zip(hits) {
             if dir.z < HORIZON {
                 continue;
             }
@@ -337,31 +426,69 @@ impl Sky {
 /// The surroundings, as the rays saw them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Estimate {
-    /// Share of the rays at or above the horizon that hit something.
+    /// How closed in the listener is: walls round about times a roof (0..1).
     pub enclosure: f32,
-    /// Share of all the rays that escaped.
+    /// Share of all the rays that escaped, through an opening or to the sky.
     pub open: f32,
-    /// Mean distance of the hits (m; `RANGE` when none).
+    /// Share of all the rays that met furniture before the room's surfaces.
+    pub clutter: f32,
+    /// Mean distance of the hits within the room (m; `RANGE` when none).
     pub mean: f32,
 }
 
+/// The median of `v` (reordered), if any.
+fn median(v: &mut [f32]) -> Option<f32> {
+    if v.is_empty() {
+        return None;
+    }
+    let mid = v.len() / 2;
+    let (_, m, _) = v.select_nth_unstable_by(mid, f32::total_cmp);
+    Some(*m)
+}
+
 impl Estimate {
-    /// From the distance each ray travelled (`None`: it escaped).
-    pub fn of(hits: &[Option<f32>; RAYS]) -> Estimate {
-        let dirs = directions();
-        let (mut upper, mut enclosed, mut escaped) = (0u32, 0u32, 0u32);
+    /// From what each ray in direction `dirs` met.
+    pub fn of(dirs: &[Vec3; RAYS], hits: &[Hit; RAYS]) -> Estimate {
+        // the room's scale, from the hits at or above the horizon (the
+        // floor is always near), the walls' and the roof's apart; a ray
+        // that goes on much farther left it
+        let band = |low: f32, high: f32, least: usize| {
+            let mut v: Vec<f32> = dirs
+                .iter()
+                .zip(hits)
+                .filter(|(d, _)| d.z >= low && d.z < high)
+                .filter_map(|(_, h)| h.room)
+                .collect();
+            (v.len() >= least).then(|| median(&mut v)).flatten()
+        };
+        let all = band(HORIZON, f32::INFINITY, 1);
+        let reach = |m: Option<f32>| m.or(all).map_or(RANGE, |m| (m * OUTSIDE_RATIO).max(OUTSIDE_MIN));
+        let (beyond_walls, beyond_roof) = (
+            reach(band(HORIZON, WALL_TOP, SCALE_HITS)),
+            reach(band(WALL_TOP, f32::INFINITY, SCALE_HITS)),
+        );
+        let (mut walls, mut walled, mut roofs, mut roofed) = (0u32, 0u32, 0u32, 0u32);
+        let (mut escaped, mut cluttered) = (0u32, 0u32);
         // all the hits, and those past the camera's own wall
         let (mut sum, mut n, mut far_sum, mut far_n) = (0.0f32, 0u32, 0.0f32, 0u32);
         for (dir, hit) in dirs.iter().zip(hits) {
-            if dir.z >= HORIZON {
-                upper += 1;
-                enclosed += u32::from(hit.is_some());
+            let beyond = if dir.z >= WALL_TOP { beyond_roof } else { beyond_walls };
+            let inside = hit.room.filter(|d| *d <= beyond);
+            if dir.z >= WALL_TOP {
+                roofs += 1;
+                roofed += u32::from(inside.is_some());
+            } else if dir.z >= HORIZON {
+                walls += 1;
+                walled += u32::from(inside.is_some());
             }
-            match hit {
+            if hit.any.is_some_and(|a| a <= beyond && a < hit.room.unwrap_or(f32::INFINITY)) {
+                cluttered += 1;
+            }
+            match inside {
                 Some(d) => {
                     sum += d;
                     n += 1;
-                    if *d >= NEAR {
+                    if d >= NEAR {
                         far_sum += d;
                         far_n += 1;
                     }
@@ -378,9 +505,12 @@ impl Estimate {
         } else {
             RANGE
         };
+        let walls = walled as f32 / walls.max(1) as f32;
+        let roof = roofed as f32 / roofs.max(1) as f32;
         Estimate {
-            enclosure: enclosed as f32 / upper.max(1) as f32,
+            enclosure: walls * (ROOF_FLOOR + (1.0 - ROOF_FLOOR) * roof),
             open: escaped as f32 / RAYS as f32,
+            clutter: cluttered as f32 / RAYS as f32,
             mean,
         }
     }
@@ -394,20 +524,24 @@ impl Estimate {
         Estimate {
             enclosure: lerp(self.enclosure, to.enclosure),
             open: lerp(self.open, to.open),
+            clutter: lerp(self.clutter, to.clutter),
             mean: lerp(self.mean.max(0.1).ln(), to.mean.max(0.1).ln()).exp(),
         }
     }
 
     /// The reverb's parameters for these surroundings.
     pub fn params(self) -> ReverbParams {
-        let path = (PATH_PER_MEAN * self.mean).clamp(ReverbParams::MIN_PATH, ReverbParams::MAX_PATH);
-        let absorption = WALL_ABSORPTION + (1.0 - WALL_ABSORPTION) * self.open.clamp(0.0, 1.0);
+        // the decay from the room's own path, the mixer's lines within theirs
+        let free = PATH_PER_MEAN * self.mean.max(0.0) / BUILD_SCALE;
+        let path = free.clamp(ReverbParams::MIN_PATH, ReverbParams::MAX_PATH);
+        let walls = (WALL_ABSORPTION + CLUTTER_ABSORPTION * self.clutter.clamp(0.0, 1.0)).min(1.0);
+        let absorption = walls + (1.0 - walls) * self.open.clamp(0.0, 1.0);
         let t = ((self.enclosure - ENCLOSURE_FROM) / (ENCLOSURE_FULL - ENCLOSURE_FROM)).clamp(0.0, 1.0);
         let size = ((path.ln() - DAMPING_SMALL.0.ln()) / (DAMPING_LARGE.0.ln() - DAMPING_SMALL.0.ln())).clamp(0.0, 1.0);
         ReverbParams {
             level: t * t * (3.0 - 2.0 * t),
-            decay: (SABINE * path / absorption).clamp(ReverbParams::MIN_DECAY, ReverbParams::MAX_DECAY),
-            predelay: (self.mean / SOUND_SPEED).clamp(PREDELAY.0, PREDELAY.1),
+            decay: (SABINE * free / absorption).clamp(ReverbParams::MIN_DECAY, ReverbParams::MAX_DECAY),
+            predelay: (self.mean / BUILD_SCALE / SOUND_SPEED).clamp(PREDELAY.0, PREDELAY.1),
             damping: DAMPING_SMALL.1 + (DAMPING_LARGE.1 - DAMPING_SMALL.1) * size,
             path,
         }
@@ -437,6 +571,8 @@ pub struct SoundReverb {
     pub sky: Option<Sky>,
     /// How far the rain's ring of rays is turned (`rain_rays`).
     rain_turn: f32,
+    /// How far the lattice of the reverb's rays is turned ([`turned`]).
+    turn: f32,
     /// A measure is in the job, sent from there.
     waiting: Option<Vec3>,
     next: Option<Instant>,
@@ -463,6 +599,7 @@ impl Default for SoundReverb {
             rx,
             sky: None,
             rain_turn: 0.0,
+            turn: 0.0,
             waiting: None,
             next: None,
             smoothed: None,
@@ -510,12 +647,14 @@ impl SoundReverb {
             let level = if self.verbose { log::Level::Info } else { log::Level::Debug };
             log::log!(
                 level,
-                "sound reverb: enclosure {:.2}, open {:.2}, mean {:.1} m (measured {:.2}, {:.2}, {:.1} m): level {:.2}, decay {:.2} s, pre-delay {:.0} ms, damping {:.2}, path {:.1} m",
+                "sound reverb: enclosure {:.2}, open {:.2}, clutter {:.2}, mean {:.1} m (measured {:.2}, {:.2}, {:.2}, {:.1} m): level {:.2}, decay {:.2} s, pre-delay {:.0} ms, damping {:.2}, path {:.1} m",
                 smoothed.enclosure,
                 smoothed.open,
+                smoothed.clutter,
                 smoothed.mean,
                 e.enclosure,
                 e.open,
+                e.clutter,
                 e.mean,
                 p.level,
                 p.decay,
@@ -625,10 +764,12 @@ impl Scene {
         rev.summary(now);
         let started = Instant::now();
         let mut candidates = std::mem::take(&mut self.sound_reverb.candidates);
-        let mut request = self.reverb_request(world, listener, now, &mut candidates);
+        self.sound_reverb.turn = (self.sound_reverb.turn + GOLDEN) % std::f32::consts::TAU;
+        let dirs = turned(self.sound_reverb.turn);
+        let mut request = self.reverb_request(world, listener, &dirs, now, &mut candidates);
         if raining {
             // the ring turned by a golden angle each measure
-            self.sound_reverb.rain_turn = (self.sound_reverb.rain_turn + 2.399_963) % std::f32::consts::TAU;
+            self.sound_reverb.rain_turn = (self.sound_reverb.rain_turn + GOLDEN) % std::f32::consts::TAU;
             let dirs = rain_rays(self.sound_reverb.rain_turn);
             let water = world.main_water_height();
             let below = world.ground_height(listener);
@@ -651,18 +792,18 @@ impl Scene {
         self.jobs.run(move || {
             let started = Instant::now();
             let hits = measure(&request);
-            let mut sky = Sky::of(&hits);
+            let mut sky = Sky::of(&request.dirs, &hits.map(|h| h.any));
             if let Some((sides, all, surface)) = rain_exposure(&request) {
                 sky.open = sides;
                 sky.exposure = all;
                 sky.surface = surface;
             }
-            let _ = tx.send((Estimate::of(&hits), sky, started.elapsed()));
+            let _ = tx.send((Estimate::of(&request.dirs, &hits), sky, started.elapsed()));
         });
     }
 
     /// Gather what the job needs for a listener at `from`.
-    fn reverb_request(&self, world: &World, from: Vec3, now: Instant, candidates: &mut Vec<(usize, f32)>) -> Request {
+    fn reverb_request(&self, world: &World, from: Vec3, dirs: &[Vec3; RAYS], now: Instant, candidates: &mut Vec<(usize, f32)>) -> Request {
         self.pick.sphere_candidates(from, RANGE, MIN_RADIUS, candidates);
         if candidates.len() > MAX_SURFACES {
             candidates.select_nth_unstable_by(MAX_SURFACES - 1, |a, b| b.1.total_cmp(&a.1));
@@ -672,29 +813,26 @@ impl Scene {
             .iter()
             .filter_map(|&(idx, _)| {
                 let g = self.gpu.get(idx)?;
-                Some(Reflector {
-                    surface: self.sound_surface(world, idx, now)?,
-                    center: g.center,
-                    radius: g.radius,
-                })
+                Some(Reflector::new(self.sound_surface(world, idx, now)?, g.center, g.radius))
             })
             .collect();
         let water = world.main_water_height();
         Request {
             from,
-            ground: ground_hits(from, Some(water), |p| world.ground_height(p)),
+            dirs: *dirs,
+            ground: ground_hits(from, dirs, Some(water), |p| world.ground_height(p)),
             reflectors,
             rain: None,
         }
     }
 }
 
-/// The distance along each ray from `from` to the terrain (`ground`: its
-/// height under a point) or the water, if within `RANGE`.
-fn ground_hits(from: Vec3, water: Option<f32>, ground: impl Fn(Vec3) -> Option<f32>) -> [Option<f32>; RAYS] {
+/// The distance along each ray (`dirs`) from `from` to the terrain
+/// (`ground`: its height under a point) or the water, if within `RANGE`.
+fn ground_hits(from: Vec3, dirs: &[Vec3; RAYS], water: Option<f32>, ground: impl Fn(Vec3) -> Option<f32>) -> [Option<f32>; RAYS] {
     let below = ground(from);
     let far = below.is_none_or(|g| from.z - g > RANGE);
-    directions().map(|dir| ground_hit(from, below, far, water, &ground, dir))
+    dirs.map(|dir| ground_hit(from, below, far, water, &ground, dir))
 }
 
 /// The distance along one ray (`dir`) from `from` to the terrain or the
@@ -752,14 +890,16 @@ fn ground_hit(
     }
 }
 
-/// The distance each ray of `request` travels before it meets something
-/// (in the job).
-fn measure(request: &Request) -> [Option<f32>; RAYS] {
-    let dirs = directions();
+/// What each ray of `request` meets (in the job): the nearest surface that
+/// shapes a room, and anything nearer.
+fn measure(request: &Request) -> [Hit; RAYS] {
     std::array::from_fn(|k| {
-        let dir = dirs[k];
-        let mut best = request.ground[k].unwrap_or(RANGE);
+        let dir = request.dirs[k];
+        let ground = request.ground[k].unwrap_or(RANGE);
+        let (mut room, mut any) = (ground, ground);
         for r in &request.reflectors {
+            // furniture only matters nearer than anything met so far
+            let best = if r.panel { room } else { any };
             // the bounding sphere first
             let to = r.center - request.from;
             let along = to.dot(dir);
@@ -768,10 +908,17 @@ fn measure(request: &Request) -> [Option<f32>; RAYS] {
                 continue;
             }
             if let Some(t) = nearest(&r.surface, request.from, dir * best) {
-                best *= t;
+                let d = best * t;
+                any = any.min(d);
+                if r.panel {
+                    room = d;
+                }
             }
         }
-        (best < RANGE).then_some(best)
+        Hit {
+            any: (any < RANGE).then_some(any),
+            room: (room < RANGE).then_some(room),
+        }
     })
 }
 
@@ -779,44 +926,14 @@ fn measure(request: &Request) -> [Option<f32>; RAYS] {
 /// `s`, as a share of `span` (0..1). Front faces only, as they are drawn: a
 /// camera inside a wall prim sees through it to the room.
 fn nearest(s: &Surface, from: Vec3, span: Vec3) -> Option<f32> {
-    // (the segment's parameter is the same in both spaces)
-    let o = s.inv.transform_point3(from);
-    let d = s.inv.transform_vector3(span);
-    if !ray_box(o, d, s.geom.min, s.geom.max).is_some_and(|near| near < 1.0) {
-        return None;
-    }
-    let mut best = 1.0f32;
-    for (face, f) in s.geom.pick_faces.iter().enumerate() {
-        let Some(f) = f.as_ref().filter(|_| face < 64 && s.faces & (1 << face) != 0) else {
-            continue;
-        };
-        if s.hierarchy && f.indices.len() >= MIN_TRIANGLES * 3 {
-            best = f
-                .accel
-                .get_or_build(&f.positions, &f.indices)
-                .nearest(&f.positions, &f.indices, o, d, false, best);
-            continue;
-        }
-        for tri in f.indices.as_chunks::<3>().0 {
-            let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
-            let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) else {
-                continue;
-            };
-            if let Some(h) = ray_triangle(o, d, p0, p1, p2, false)
-                && h.t > 0.0
-                && h.t < best
-            {
-                best = h.t;
-            }
-        }
-    }
-    (best < 1.0).then_some(best)
+    super::sound_occlusion::nearest_hit(s, from, span, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::picking::PickFace;
     use super::*;
+    use glam::Vec2;
 
     /// A closed box `size` across, centred on the origin, seen from inside
     /// (its six faces turned inwards: sides, then floor and ceiling).
@@ -843,30 +960,41 @@ mod tests {
                 quad([[l, l, h], [l, h, h], [h, h, h], [h, l, h]]),
             ],
         };
-        Reflector {
-            surface: Surface {
+        Reflector::new(
+            Surface {
                 geom: Arc::new(geom),
                 inv: Mat4::from_scale(size).inverse(),
                 faces: 0b11_1111,
                 hierarchy: false,
             },
-            center: Vec3::ZERO,
-            radius: size.length() * 0.5,
-        }
+            Vec3::ZERO,
+            size.length() * 0.5,
+        )
     }
 
     /// Flat ground `height` below the listener, at the origin.
     fn on_ground(height: f32) -> [Option<f32>; RAYS] {
-        ground_hits(Vec3::ZERO, None, |_| Some(-height))
+        ground_hits(Vec3::ZERO, directions(), None, |_| Some(-height))
     }
 
     fn estimate(ground: [Option<f32>; RAYS], reflectors: Vec<Reflector>) -> Estimate {
-        Estimate::of(&measure(&Request {
-            from: Vec3::ZERO,
-            ground,
-            reflectors,
-            rain: None,
-        }))
+        estimate_turned(0.0, ground, reflectors)
+    }
+
+    /// The same with the lattice turned by `turn` (`ground` measured along
+    /// the turned rays).
+    fn estimate_turned(turn: f32, ground: [Option<f32>; RAYS], reflectors: Vec<Reflector>) -> Estimate {
+        let dirs = turned(turn);
+        Estimate::of(
+            &dirs,
+            &measure(&Request {
+                from: Vec3::ZERO,
+                dirs,
+                ground,
+                reflectors,
+                rain: None,
+            }),
+        )
     }
 
     /// A solid box (faces outwards) `size` across, centred on `center`.
@@ -895,6 +1023,7 @@ mod tests {
             .collect();
         rain_exposure(&Request {
             from: Vec3::ZERO,
+            dirs: *directions(),
             ground: on_ground(height),
             reflectors,
             rain: Some((dirs, ground)),
@@ -1030,6 +1159,166 @@ mod tests {
         assert!(e.enclosure < 1.0 && e.open > 0.0, "{e:?}");
     }
 
+    /// A room `size` across (inside), its floor 1.7 m below the listener at
+    /// its centre, walls 0.2 m thick, a roof, and in its east wall an
+    /// opening `door` (wide, high) from the floor: none when its width is 0.
+    fn room_with_door(size: Vec2, height: f32, door: Vec2) -> Vec<Reflector> {
+        let (hx, hy, t) = (size.x * 0.5, size.y * 0.5, 0.2);
+        let (floor, top) = (-1.7, -1.7 + height);
+        let mid = (floor + top) * 0.5;
+        let mut walls = vec![
+            slab(Vec3::new(-hx - t * 0.5, 0.0, mid), Vec3::new(t, size.y + 2.0 * t, height)),
+            slab(Vec3::new(0.0, hy + t * 0.5, mid), Vec3::new(size.x, t, height)),
+            slab(Vec3::new(0.0, -hy - t * 0.5, mid), Vec3::new(size.x, t, height)),
+            slab(Vec3::new(0.0, 0.0, top + t * 0.5), Vec3::new(size.x + 2.0 * t, size.y + 2.0 * t, t)),
+        ];
+        let x = hx + t * 0.5;
+        if door.x <= 0.0 {
+            walls.push(slab(Vec3::new(x, 0.0, mid), Vec3::new(t, size.y + 2.0 * t, height)));
+        } else {
+            // either side of the opening, and above it
+            let side = (size.y + 2.0 * t - door.x) * 0.5;
+            if side > 0.0 {
+                let c = (door.x + side) * 0.5;
+                walls.push(slab(Vec3::new(x, c, mid), Vec3::new(t, side, height)));
+                walls.push(slab(Vec3::new(x, -c, mid), Vec3::new(t, side, height)));
+            }
+            let above = height - door.y;
+            if above > 0.0 {
+                walls.push(slab(Vec3::new(x, 0.0, top - above * 0.5), Vec3::new(t, door.x, above)));
+            }
+        }
+        walls
+    }
+
+    /// A building's wall across the east, 20 m away: what a ray leaving
+    /// through the opening meets.
+    fn across_the_street() -> Reflector {
+        slab(Vec3::new(20.0, 0.0, 3.0), Vec3::new(0.5, 40.0, 10.0))
+    }
+
+    /// Furniture on a floor 1.7 m below the listener: a sofa, a table, an
+    /// armchair, a lamp and a cabinet around it.
+    fn furniture() -> Vec<Reflector> {
+        let on_floor = |x: f32, y: f32, size: Vec3| slab(Vec3::new(x, y, -1.7 + size.z * 0.5), size);
+        vec![
+            on_floor(-1.8, 0.0, Vec3::new(0.9, 2.0, 0.8)),
+            on_floor(0.0, 1.2, Vec3::new(1.6, 0.9, 0.75)),
+            on_floor(1.6, -1.4, Vec3::new(0.9, 0.9, 0.9)),
+            on_floor(1.5, 1.6, Vec3::new(0.3, 0.3, 1.7)),
+            on_floor(-1.0, -1.9, Vec3::new(1.2, 0.5, 1.4)),
+        ]
+    }
+
+    #[test]
+    fn furniture_neither_shapes_nor_encloses_a_room() {
+        assert!(furniture().iter().all(|r| !r.panel));
+        assert!(room_with_door(Vec2::splat(6.0), 3.4, Vec2::ZERO).iter().all(|r| r.panel));
+        // on a lawn among garden furniture: still the open air
+        let e = estimate(on_ground(1.7), furniture());
+        assert!(e.enclosure < 0.1 && e.clutter > 0.05, "{e:?}");
+        assert_eq!(e.params().level, 0.0);
+        // in a room: it rings as much, but shorter
+        let bare = estimate(on_ground(1.7), room_with_door(Vec2::splat(7.0), 3.4, Vec2::ZERO));
+        let mut stuff = room_with_door(Vec2::splat(7.0), 3.4, Vec2::ZERO);
+        stuff.extend(furniture());
+        let furnished = estimate(on_ground(1.7), stuff);
+        let (b, f) = (bare.params(), furnished.params());
+        assert_eq!((b.level, f.level), (1.0, 1.0), "{bare:?} {furnished:?}");
+        assert!(f.decay < b.decay * 0.9, "{b:?} {f:?}");
+        assert!((furnished.mean / bare.mean - 1.0).abs() < 0.15, "{bare:?} {furnished:?}");
+    }
+
+    #[test]
+    fn a_wide_room_with_a_low_ceiling_keeps_its_far_walls() {
+        // a club 30 x 30 m, 4 m high: enclosed, whichever way the rays turn
+        for k in 0..6 {
+            let e = estimate_turned(
+                k as f32 * GOLDEN,
+                on_ground(1.7),
+                room_with_door(Vec2::splat(30.0), 4.0, Vec2::ZERO),
+            );
+            assert!(e.enclosure > 0.9 && e.open < 0.05, "{k}: {e:?}");
+            assert_eq!(e.params().level, 1.0, "{k}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_room_built_of_logs_is_a_room() {
+        // a cabin 6 x 6 m, its walls of logs 0.3 m thick and high (each
+        // side smaller than a panel), under a roof of one piece
+        let (h, t) = (6.0f32, 0.3f32);
+        let mut logs = Vec::new();
+        for row in 0..10 {
+            let z = -1.7 + t * (row as f32 + 0.5);
+            logs.push(slab(Vec3::new(-h * 0.5, 0.0, z), Vec3::new(t, h, t)));
+            logs.push(slab(Vec3::new(h * 0.5, 0.0, z), Vec3::new(t, h, t)));
+            logs.push(slab(Vec3::new(0.0, -h * 0.5, z), Vec3::new(h, t, t)));
+            logs.push(slab(Vec3::new(0.0, h * 0.5, z), Vec3::new(h, t, t)));
+        }
+        assert!(logs.iter().all(|r| r.panel));
+        logs.push(slab(Vec3::new(0.0, 0.0, -1.7 + 3.0 + 0.1), Vec3::new(h + 0.6, h + 0.6, 0.2)));
+        let e = estimate(on_ground(1.7), logs);
+        assert!(e.enclosure > 0.9, "{e:?}");
+        assert_eq!(e.params().level, 1.0, "{e:?}");
+    }
+
+    #[test]
+    fn an_awning_or_a_porch_is_almost_dry() {
+        let roof = || slab(Vec3::new(0.0, 0.0, 1.5), Vec3::new(8.0, 8.0, 0.3));
+        let awning = estimate(on_ground(1.7), vec![roof()]);
+        assert!(awning.params().level < 0.02, "{awning:?}");
+        // and the house's wall behind
+        let porch = estimate(
+            on_ground(1.7),
+            vec![roof(), slab(Vec3::new(-2.0, 0.0, 0.0), Vec3::new(0.3, 8.0, 3.4))],
+        );
+        assert!(porch.params().level < 0.1, "{porch:?}");
+    }
+
+    #[test]
+    fn a_room_open_on_one_side_rings_less_and_not_larger() {
+        let closed = estimate(on_ground(1.7), room_with_door(Vec2::splat(6.0), 3.4, Vec2::ZERO));
+        // the east wall gone, a street and a building beyond it
+        let mut open_side = room_with_door(Vec2::splat(6.0), 3.4, Vec2::new(6.4, 3.4));
+        open_side.push(across_the_street());
+        let open = estimate(on_ground(1.7), open_side);
+        assert!(open.open > closed.open + 0.05, "{open:?} {closed:?}");
+        // what the rays meet across the street is not the room
+        assert!((open.mean / closed.mean - 1.0).abs() < 0.3, "{open:?} {closed:?}");
+        let (c, o) = (closed.params(), open.params());
+        assert!(o.level < c.level && o.decay < c.decay * 0.85, "{c:?} {o:?}");
+    }
+
+    #[test]
+    fn the_turning_rays_find_a_doorway() {
+        let room = || {
+            let mut r = room_with_door(Vec2::splat(6.0), 3.4, Vec2::new(1.2, 2.3));
+            r.push(across_the_street());
+            r
+        };
+        let (mut seen, mut opens) = (0, Vec::new());
+        for k in 0..16 {
+            let turn = k as f32 * GOLDEN;
+            let ground = ground_hits(Vec3::ZERO, &turned(turn), None, |_| Some(-1.7));
+            let e = estimate_turned(turn, ground, room());
+            seen += usize::from(e.open > 0.0);
+            opens.push(e.open);
+        }
+        assert!(seen >= 2, "the doorway seen in {seen} measures of 16: {opens:?}");
+        // a doorway is a small opening
+        let mean = opens.iter().sum::<f32>() / opens.len() as f32;
+        assert!(mean < 0.08, "{opens:?}");
+    }
+
+    #[test]
+    fn the_turned_rays_keep_their_heights() {
+        let (a, b) = (directions(), turned(1.0));
+        for (a, b) in a.iter().zip(&b) {
+            assert!((a.z - b.z).abs() < 1e-6 && (b.length() - 1.0).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn ground_and_water_are_found_along_the_rays() {
         let dirs = directions();
@@ -1041,19 +1330,19 @@ mod tests {
             }
         }
         // a hill rising 20 m away
-        let hill = ground_hits(Vec3::ZERO, None, |p| Some(if p.x > 20.0 { 10.0 } else { -2.0 }));
+        let hill = ground_hits(Vec3::ZERO, dirs, None, |p| Some(if p.x > 20.0 { 10.0 } else { -2.0 }));
         let level = dirs
             .iter()
             .position(|d| d.z.abs() < 0.15 && d.x > 0.9)
             .expect("a ray east near the horizon");
         assert!(hill[level].is_some_and(|t| t > 18.0 && t < 26.0), "{:?}", hill[level]);
         // water 1 m below, the terrain deep under it
-        let sea = ground_hits(Vec3::ZERO, Some(-1.0), |_| Some(-30.0));
+        let sea = ground_hits(Vec3::ZERO, dirs, Some(-1.0), |_| Some(-30.0));
         let down = dirs.iter().position(|d| d.z < -0.9).unwrap();
         assert!(sea[down].is_some_and(|t| (t * -dirs[down].z - 1.0).abs() < 1e-3));
         // high above the terrain: nothing below in range
         assert!(
-            ground_hits(Vec3::new(0.0, 0.0, 500.0), None, |_| Some(20.0))
+            ground_hits(Vec3::new(0.0, 0.0, 500.0), dirs, None, |_| Some(20.0))
                 .iter()
                 .all(Option::is_none)
         );
@@ -1064,11 +1353,13 @@ mod tests {
         let room = Estimate {
             enclosure: 1.0,
             open: 0.0,
+            clutter: 0.0,
             mean: 2.0,
         };
         let outside = Estimate {
             enclosure: 0.0,
             open: 0.5,
+            clutter: 0.0,
             mean: 8.0,
         };
         let mut e = room;

@@ -106,6 +106,10 @@ pub fn lost_reply(agent: Uuid) -> aurora_net::inventory::orphans::Contents {
 }
 
 pub fn seed(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     super::super::appearance::seed_demo(inv, agent);
     if inv.lib_root.is_nil() {
         inv.lib_root = Uuid::from_u128(8003);
@@ -390,6 +394,10 @@ pub fn seed_system_folders(inv: &mut Inventory) {
 
 /// A Marketplace inbox separate from the normal inventory, for tab validation.
 pub fn seed_received(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let inbox = Uuid::from_u128(8_300_000);
     let purchase = Uuid::from_u128(8_300_001);
     for (id, parent, name, kind) in [
@@ -442,6 +450,10 @@ pub fn seed_received(inv: &mut Inventory, agent: Uuid) {
 
 /// Three purchases whose alphabetical and newest-content orders are opposite.
 pub fn seed_received_sort(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     seed_received(inv, agent);
     let inbox = Uuid::from_u128(8_300_000);
     let oldest = Uuid::from_u128(8_300_001);
@@ -498,6 +510,10 @@ pub fn seed_received_sort(inv: &mut Inventory, agent: Uuid) {
 /// `AURORA_DEMO_INVENTORY=received-big`: a long-time buyer's Received Items,
 /// `folders` purchases of `items` items each, to measure the tab's cost.
 pub fn seed_received_big(inv: &mut Inventory, agent: Uuid, folders: u128, items: u128) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     seed_received(inv, agent);
     let inbox = Uuid::from_u128(8_300_000);
     for f in 0..folders {
@@ -647,7 +663,9 @@ pub fn target(view: &str, inv: &Inventory) -> Option<Uuid> {
         "note" | "note-open" | "note-edit" | "note-save" | "note-close" | "note-error" | "note-readonly" | "note-embedded" | "note-new"
         | "note-task" | "note-task-save" | "note-task-error" | "note-task-readonly" | "note-drop" | "note-image" | "note-landmark"
         | "note-copy" | "note-task-embedded" | "note-menu-right" | "note-markdown" | "note-source" | "note-classic" | "note-format"
-        | "note-remember" | "note-lsl" | "note-lsl-markdown" | "note-rez" | "note-find" | "note-replace" | "task-preview" => 8103,
+        | "note-remember" | "note-lsl" | "note-lsl-markdown" | "note-rez" | "note-find" | "note-replace" | "note-long" | "task-preview" => {
+            8103
+        }
         "nocopy" | "offer-unsent" | "offer-sent" | "offer-uncertain" => 8109,
         "notransfer" => 8110,
         "link" => 8113,
@@ -726,7 +744,15 @@ pub fn note_asset(embedded: bool) -> Vec<u8> {
     // the find scenarios: a pose notecard, the kind creators clean with
     // Replace all (#4153), with items to show that they stay
     let poses = std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| matches!(mode.as_str(), "note-find" | "note-replace"));
-    let text = if poses {
+    // a note several views long, to select across with the mouse (#4913)
+    let long = std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode == "note-long");
+    let long_text: String;
+    let text = if long {
+        long_text = (1..=300)
+            .map(|line| format!("{line}. {}\n", aurora_i18n::tr!("notecard-demo-text")))
+            .collect();
+        long_text.as_str()
+    } else if poses {
         POSE_NOTE
     } else if lsl {
         aurora_i18n::tr!("notecard-lsl-demo")
@@ -789,6 +815,10 @@ pub fn note_asset(embedded: bool) -> Vec<u8> {
 
 /// Sorting/filter fixtures with distinct ages, owners, permissions and paths.
 pub fn seed_view(inv: &mut Inventory, agent: Uuid, large: bool) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let root = inv.root;
     let personal = Uuid::from_u128(8200);
     for (n, parent, name, kind) in [
@@ -1032,6 +1062,10 @@ pub fn big() -> Option<&'static Big> {
 /// Recent). Returns the folders a resident would keep open: the loose
 /// objects, the first top folder, three of its brands and their products.
 pub fn seed_big(inv: &mut Inventory, agent: Uuid, items: usize) -> Vec<Uuid> {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     const TOPS: [&str; 10] = [
         "Clothing",
         "Store purchases",
@@ -1298,6 +1332,10 @@ impl Faults {
 /// The `fetch` demo's cold load: seed the tree and items, then move the items
 /// into the source so the background walk is the only loader.
 pub fn seed_big_fetch(inv: &mut Inventory, agent: Uuid, items: usize) -> (Vec<Uuid>, FetchSource) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let open = seed_big(inv, agent, items);
     let source = FetchSource::take_from(inv);
     (open, source)
@@ -1412,7 +1450,11 @@ pub fn fetch_reply(cmd: &NetCommand, inv: &Inventory, source: &FetchSource, faul
                     tree(inv, source, *owner, *parent, children, *depth, &mut budget)
                 }
             };
-            Some(vec![NetEvent::InventoryTreeFetched { request: *request, result }])
+            Some(vec![NetEvent::InventoryTreeFetched {
+                request: *request,
+                result,
+                read_scope: None,
+            }])
         }
         NetCommand::FetchInventory { folders, owner, .. } => {
             let mut contents = Vec::new();
@@ -1441,6 +1483,7 @@ pub fn fetch_reply(cmd: &NetCommand, inv: &Inventory, source: &FetchSource, faul
                     folders: failed,
                     too_big: false,
                     status: None,
+                    read_scope: None,
                 });
             }
             if !too_big.is_empty() {
@@ -1448,6 +1491,7 @@ pub fn fetch_reply(cmd: &NetCommand, inv: &Inventory, source: &FetchSource, faul
                     folders: too_big,
                     too_big: true,
                     status: Some(403),
+                    read_scope: None,
                 });
             }
             Some(events)
@@ -1734,7 +1778,7 @@ mod tests {
         };
         assert!(matches!(
             fetch_reply(&failed, &inv, &source, &mut too_big).expect("folders").as_slice(),
-            [NetEvent::InventoryFetchFailed { folders, too_big: true, status: Some(403) }] if folders == &[open[0]]
+            [NetEvent::InventoryFetchFailed { folders, too_big: true, status: Some(403), .. }] if folders == &[open[0]]
         ));
     }
 

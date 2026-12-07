@@ -312,6 +312,6 @@ mod tests {
         assert!(common.contains("override SCENE_VARIANT: u32 = 0u;"));
         assert!(common.contains("return SCENE_VARIANT == 0u || SCENE_VARIANT >= 3u;"));
         assert!(common.contains("return (SCENE_VARIANT & 1u) == 1u;"));
-        assert!(common.contains("let view = frame.light_mode.z & 0xffu;"));
+        assert!(common.contains("let view = frame_light_mode_z() & 0xffu;"));
     }
 }

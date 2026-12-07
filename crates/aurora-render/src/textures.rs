@@ -88,7 +88,7 @@ pub fn terrain_blend_weights(c: f32, noise: f32) -> [f32; 4] {
 const RESERVED: u32 = 7;
 
 /// The texels of a reserved slot, level 0 first.
-fn reserved_levels(slot: u32) -> Option<Vec<(u32, u32, Vec<u8>)>> {
+pub(crate) fn reserved_levels(slot: u32) -> Option<Vec<(u32, u32, Vec<u8>)>> {
     let one = |rgba: [u8; 4]| Some(vec![(1, 1, rgba.to_vec())]);
     match slot {
         WHITE => one([255, 255, 255, 255]),

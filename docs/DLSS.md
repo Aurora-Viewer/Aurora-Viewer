@@ -308,10 +308,12 @@ DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
 laid over it wherever the interface drew. While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
-test: *For a test*, below), and the frame rate limit of Preferences stands
-aside (the background limit, `--fps-limit` and the screen's rate outside
-the world do not): the screen paces the pairs, so the viewer draws
-at half the refresh rate and shows a frame at every refresh. It stops
+test: *For a test*, below). The frame rate limit of Preferences counts the
+frames shown, as the top bar does: the viewer draws half of it (the
+background limit, `--fps-limit` and the screen's rate outside the world
+count the frames shown too). With no limit, or one at the refresh rate or
+above, the screen paces the pairs, so the viewer draws at half the refresh
+rate and shows a frame at every refresh. It stops
 while the viewer is not in front (neither its window nor one of its windows
 outside has the focus), so the window presents in the vsync setting's mode
 behind another workspace, and starts again with the focus; a capture or an
@@ -324,8 +326,9 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `9d4aa47`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md), and the viewer builds
+builds `80ffa64`, the presenter with its review fixes and its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md) and motion vectors handed to
+NGX in pixels, and the viewer builds
 it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
@@ -434,8 +437,9 @@ Windows.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
-  behind, or DLSS goes. The frame rate limit stays in effect, and
-  limits the frames drawn.
+  behind, or DLSS goes. The frame rate limit stays in effect and counts
+  the frames shown: the viewer draws half of it, a third or a quarter with
+  `AURORA_DLSS_FG_FRAMES` at 2 or 3.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
   RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`

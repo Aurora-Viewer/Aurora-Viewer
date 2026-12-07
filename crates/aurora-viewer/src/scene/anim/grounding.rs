@@ -13,7 +13,7 @@ use crate::ao::State;
 use glam::Vec4;
 
 const MARGIN: f32 = 0.001;
-const TRANSITION_SECONDS: f32 = 0.5;
+pub(super) const TRANSITION_SECONDS: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Surface {
@@ -65,11 +65,11 @@ pub(super) struct Placed {
     pub pelvis: Vec3,
 }
 
-fn orientation(matrix: Mat4) -> Quat {
+pub(super) fn orientation(matrix: Mat4) -> Quat {
     matrix.to_scale_rotation_translation().1.normalize()
 }
 
-fn footprint(ankle: Vec3, rotation: Quat, sole: [Vec3; 4]) -> [Vec3; 4] {
+pub(super) fn footprint(ankle: Vec3, rotation: Quat, sole: [Vec3; 4]) -> [Vec3; 4] {
     sole.map(|p| ankle + rotation * p)
 }
 
@@ -171,21 +171,25 @@ fn footing(
 }
 
 #[derive(Clone, Copy)]
-struct Leg {
-    joints: [usize; 3],
-    sole: [Vec3; 4],
+pub(super) struct Leg {
+    pub(super) joints: [usize; 3],
+    pub(super) sole: [Vec3; 4],
     ankle_height: f32,
 }
 
-struct Setup {
+pub(super) struct Setup {
     base: SkeletonBase,
-    floor: f32,
+    pub(super) floor: f32,
     reference: Option<f32>,
-    legs: [Leg; 2],
+    pub(super) legs: [Leg; 2],
 }
 
 impl Setup {
-    fn new(rig: &Rig, base: &SkeletonBase, reference: Option<f32>) -> Option<Self> {
+    pub(super) fn matches(&self, base: &SkeletonBase, reference: Option<f32>) -> bool {
+        self.base == *base && self.reference == reference
+    }
+
+    pub(super) fn new(rig: &Rig, base: &SkeletonBase, reference: Option<f32>) -> Option<Self> {
         let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
         let floor = reference.unwrap_or(rest[*rig.names.get("mFootLeft")?].w_axis.z);
         let mut legs = Vec::with_capacity(2);
@@ -266,14 +270,14 @@ impl Foot {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Height {
-    value: f32,
-    velocity: f32,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Height {
+    pub(super) value: f32,
+    pub(super) velocity: f32,
 }
 
 impl Height {
-    fn follow(&mut self, goal: f32, dt: f32) {
+    pub(super) fn follow(&mut self, goal: f32, dt: f32) {
         // About 98% settled by the requested transition duration, without
         // overshoot and with the same response at every display rate.
         let frequency = 6.0 / TRANSITION_SECONDS;
@@ -284,7 +288,7 @@ impl Height {
         self.velocity = (self.velocity - frequency * c * dt) * decay;
     }
 
-    fn constrain(&mut self, lower: f32, upper: f32) {
+    pub(super) fn constrain(&mut self, lower: f32, upper: f32) {
         if lower <= upper {
             let bounded = self.value.clamp(lower, upper);
             if bounded != self.value {
@@ -309,7 +313,7 @@ fn precise_arc(from: Vec3, to: Vec3) -> Quat {
 
 /// Knee local Y defines flexion, including a straight source leg. Inferring
 /// a pole from nearly collinear positions amplifies the rest leg's taper.
-fn hinge(hip: Vec3, knee: Vec3, ankle: Vec3, target: Vec3, side: Vec3) -> Option<(Quat, Quat)> {
+pub(super) fn hinge(hip: Vec3, knee: Vec3, ankle: Vec3, target: Vec3, side: Vec3) -> Option<(Quat, Quat)> {
     let upper = knee - hip;
     let lower = ankle - knee;
     let (a, b) = (upper.length(), lower.length());
@@ -472,11 +476,7 @@ impl Placement {
         let teleported = self
             .previous_frame
             .is_some_and(|old| old.to_world.w_axis.distance_squared(frame.to_world.w_axis) > 4.0);
-        let reset = self
-            .setup
-            .as_ref()
-            .is_none_or(|setup| setup.base != *base || setup.reference != reference)
-            || (teleported && self.release.is_none());
+        let reset = self.setup.as_ref().is_none_or(|setup| !setup.matches(base, reference)) || (teleported && self.release.is_none());
         // Capture the visible correction before rebuilding a changed sole or
         // shape reference. Calibration must not discard an in-progress fade.
         let seed = self
