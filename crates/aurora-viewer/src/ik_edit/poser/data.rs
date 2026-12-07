@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
-//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h,
+//   newview/fsposingmotion.cpp
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -91,7 +92,8 @@ impl Pose {
         rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
     }
     /// Compose switched-off joints from the live animation before applying
-    /// this pose, following FSPosingMotion::removeJointFromState.
+    /// this pose, following FSPosingMotion::removeJointFromState
+    /// (indra/newview/fsposingmotion.cpp, originally LGPL 2.1).
     pub fn matrices_with_animation(
         &self,
         rig: &Rig,
