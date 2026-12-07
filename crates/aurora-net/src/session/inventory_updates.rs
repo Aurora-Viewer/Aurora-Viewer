@@ -388,6 +388,7 @@ mod tests {
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock.clone())),
             login,
+            second_life: false,
             sims: [(address, sim)].into(),
             main: Some(address),
             last_run_sent: None,

@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
-//   newview/llagentlanguage.h, newview/llaisapi.cpp, newview/llappearancemgr.cpp,
+//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llchatservicehistory.cpp,
 //   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
 //   llmessage/llcorehttputil.h, newview/llenvironment.cpp,
@@ -21,10 +21,18 @@
 //   newview/llnearbyvoicemoderation.h, newview/llpanelcontents.cpp,
 //   newview/llpanelcontents.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofileclassifieds.h, newview/llpanelsnapshotpostcard.cpp,
-//   newview/llpbrterrainfeatures.cpp,
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llaisapi.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpbrterrainfeatures.cpp
+//     Copyright (C) 2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -221,8 +229,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // OpenSim's flag for PBR terrain, not a capability: only a viewer that
     // asks for it gets the region's terrain materials (TerrainPBR1-4) in
     // RegionHandshake's TerrainDetail0-3, the others get the legacy terrain
-    // textures. The Legacy Viewer asks for it everywhere
-    // (LLViewerRegionImpl::buildCapabilityNames); other grids ignore it.
+    // textures. Firestorm asks for it on every grid; Aurora only off Second
+    // Life (OFF_SECOND_LIFE_CAPS).
     "VETPBR",
     "ViewerAsset",
     "ViewerBenefits",     // asked like the Second Life viewer, unused yet
@@ -231,6 +239,25 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "ViewerStats",
     "VoiceSignalingRequest",
 ];
+
+/// Names of `REQUESTED_CAPS` the Second Life viewer does not ask for, asked
+/// only on other grids (#5969): `GetTexture`, `GetMesh` and `GetMesh2`,
+/// which Second Life retired for `ViewerAsset`; `VETPBR` (OpenSim's PBR
+/// terrain flag) and `DispatchOpenRegionSettings` (Aurora-Sim's region
+/// settings). All five come from Firestorm's list, which asks for them on
+/// every grid. On Second Life the seed request
+/// carries the Second Life viewer's list exactly
+/// (LLViewerRegionImpl::buildCapabilityNames).
+pub const OFF_SECOND_LIFE_CAPS: &[&str] = &["DispatchOpenRegionSettings", "GetMesh", "GetMesh2", "GetTexture", "VETPBR"];
+
+/// The capability names posted to a region's seed: `REQUESTED_CAPS`, less
+/// `OFF_SECOND_LIFE_CAPS` on Second Life.
+pub fn requested_caps(second_life: bool) -> impl Iterator<Item = &'static str> {
+    REQUESTED_CAPS
+        .iter()
+        .copied()
+        .filter(move |cap| !second_life || !OFF_SECOND_LIFE_CAPS.contains(cap))
+}
 
 /// LLAgentLanguage::update: exact LLSD fields and boolean visibility.
 pub fn agent_language_body(language: &str, public: bool) -> Llsd {
@@ -368,132 +395,135 @@ mod language_tests {
         }
     }
 
+    /// LLViewerRegionImpl::buildCapabilityNames and AISAPI::getCapNames of the
+    /// Second Life viewer 26.5.0.
+    const SECOND_LIFE_VIEWER: &[&str] = &[
+        "AbuseCategories",
+        "AcceptFriendship",
+        "AcceptGroupInvite",
+        "AgentExperiences",
+        "AgentPreferences",
+        "AgentProfile",
+        "AgentState",
+        "AttachmentResources",
+        "AvatarPickerSearch",
+        "AvatarRenderInfo",
+        "CharacterProperties",
+        "ChatSessionRequest",
+        "CopyInventoryFromNotecard",
+        "CreateInventoryCategory",
+        "CreateTaskInventoryItem",
+        "DeclineFriendship",
+        "DeclineGroupInvite",
+        "DirectDelivery",
+        "DispatchRegionInfo",
+        "EnvironmentSettings",
+        "EstateAccess",
+        "EstateChangeInfo",
+        "EventQueueGet",
+        "ExperiencePreferences",
+        "ExperienceQuery",
+        "ExtEnvironment",
+        "FetchInventory2",
+        "FetchInventoryDescendents2",
+        "FetchLib2",
+        "FetchLibDescendents2",
+        "FindExperienceByName",
+        "GetAdminExperiences",
+        "GetCreatorExperiences",
+        "GetDisplayNames",
+        "GetExperienceInfo",
+        "GetExperiences",
+        "GetMetadata",
+        "GetObjectCost",
+        "GetObjectPhysicsData",
+        "GroupAPIv1",
+        "GroupExperiences",
+        "GroupMemberData",
+        "GroupProposalBallot",
+        "HomeLocation",
+        "IncrementCOFVersion",
+        "InterestList",
+        "InventoryAPIv3",
+        "InventoryThumbnailUpload",
+        "IsExperienceAdmin",
+        "IsExperienceContributor",
+        "LandResources",
+        "LibraryAPIv3",
+        "LSLSyntax",
+        "MapLayer",
+        "MapLayerGod",
+        "MeshUploadFlag",
+        "ModifyMaterialParams",
+        "ModifyRegion",
+        "NavMeshGenerationStatus",
+        "NewFileAgentInventory",
+        "ObjectAnimation",
+        "ObjectMedia",
+        "ObjectMediaNavigate",
+        "ObjectNavMeshProperties",
+        "ParcelPropertiesUpdate",
+        "ParcelVoiceInfoRequest",
+        "PersistentChatConversationsRequest",
+        "PersistentChatHistoryRequest",
+        "ProductInfoRequest",
+        "ProvisionVoiceAccountRequest",
+        "ReadOfflineMsgs",
+        "RegionExperiences",
+        "RegionObjects",
+        "RegionSchedule",
+        "RemoteParcelRequest",
+        "RenderMaterials",
+        "RequestTaskInventory",
+        "RequestTextureDownload",
+        "ResourceCostSelected",
+        "RetrieveNavMeshSrc",
+        "ScriptDefinitions",
+        "SearchStatRequest",
+        "SearchStatTracking",
+        "SendPostcard",
+        "SendUserReport",
+        "SendUserReportWithScreenshot",
+        "ServerReleaseNotes",
+        "SetDisplayName",
+        "SimConsoleAsync",
+        "SimulatorFeatures",
+        "SpatialVoiceModerationRequest",
+        "StartGroupProposal",
+        "TerrainNavMeshProperties",
+        "TextureStats",
+        "UntrustedSimulatorMessage",
+        "UpdateAgentInformation",
+        "UpdateAgentLanguage",
+        "UpdateAvatarAppearance",
+        "UpdateExperience",
+        "UpdateGestureAgentInventory",
+        "UpdateGestureTaskInventory",
+        "UpdateMaterialAgentInventory",
+        "UpdateMaterialTaskInventory",
+        "UpdateNotecardAgentInventory",
+        "UpdateNotecardTaskInventory",
+        "UpdateScriptAgent",
+        "UpdateScriptTask",
+        "UpdateSettingsAgentInventory",
+        "UpdateSettingsTaskInventory",
+        "UploadAgentProfileImage",
+        "UploadBakedTexture",
+        "UserInfo",
+        "ViewerAsset",
+        "ViewerBenefits",
+        "ViewerMetrics",
+        "ViewerStartAuction",
+        "ViewerStats",
+        "VoiceSignalingRequest",
+    ];
+
     /// LLViewerRegionImpl::buildCapabilityNames of the Second Life viewer
     /// 26.5.0 (indra/newview/llviewerregion.cpp), with AISAPI::getCapNames:
     /// the server grants only what the seed request names, so every one of
     /// them is asked (#5948).
     #[test]
     fn every_capability_of_the_second_life_viewer_is_requested() {
-        const SECOND_LIFE_VIEWER: &[&str] = &[
-            "AbuseCategories",
-            "AcceptFriendship",
-            "AcceptGroupInvite",
-            "AgentExperiences",
-            "AgentPreferences",
-            "AgentProfile",
-            "AgentState",
-            "AttachmentResources",
-            "AvatarPickerSearch",
-            "AvatarRenderInfo",
-            "CharacterProperties",
-            "ChatSessionRequest",
-            "CopyInventoryFromNotecard",
-            "CreateInventoryCategory",
-            "CreateTaskInventoryItem",
-            "DeclineFriendship",
-            "DeclineGroupInvite",
-            "DirectDelivery",
-            "DispatchRegionInfo",
-            "EnvironmentSettings",
-            "EstateAccess",
-            "EstateChangeInfo",
-            "EventQueueGet",
-            "ExperiencePreferences",
-            "ExperienceQuery",
-            "ExtEnvironment",
-            "FetchInventory2",
-            "FetchInventoryDescendents2",
-            "FetchLib2",
-            "FetchLibDescendents2",
-            "FindExperienceByName",
-            "GetAdminExperiences",
-            "GetCreatorExperiences",
-            "GetDisplayNames",
-            "GetExperienceInfo",
-            "GetExperiences",
-            "GetMetadata",
-            "GetObjectCost",
-            "GetObjectPhysicsData",
-            "GroupAPIv1",
-            "GroupExperiences",
-            "GroupMemberData",
-            "GroupProposalBallot",
-            "HomeLocation",
-            "IncrementCOFVersion",
-            "InterestList",
-            "InventoryAPIv3",
-            "InventoryThumbnailUpload",
-            "IsExperienceAdmin",
-            "IsExperienceContributor",
-            "LandResources",
-            "LibraryAPIv3",
-            "LSLSyntax",
-            "MapLayer",
-            "MapLayerGod",
-            "MeshUploadFlag",
-            "ModifyMaterialParams",
-            "ModifyRegion",
-            "NavMeshGenerationStatus",
-            "NewFileAgentInventory",
-            "ObjectAnimation",
-            "ObjectMedia",
-            "ObjectMediaNavigate",
-            "ObjectNavMeshProperties",
-            "ParcelPropertiesUpdate",
-            "ParcelVoiceInfoRequest",
-            "PersistentChatConversationsRequest",
-            "PersistentChatHistoryRequest",
-            "ProductInfoRequest",
-            "ProvisionVoiceAccountRequest",
-            "ReadOfflineMsgs",
-            "RegionExperiences",
-            "RegionObjects",
-            "RegionSchedule",
-            "RemoteParcelRequest",
-            "RenderMaterials",
-            "RequestTaskInventory",
-            "RequestTextureDownload",
-            "ResourceCostSelected",
-            "RetrieveNavMeshSrc",
-            "ScriptDefinitions",
-            "SearchStatRequest",
-            "SearchStatTracking",
-            "SendPostcard",
-            "SendUserReport",
-            "SendUserReportWithScreenshot",
-            "ServerReleaseNotes",
-            "SetDisplayName",
-            "SimConsoleAsync",
-            "SimulatorFeatures",
-            "SpatialVoiceModerationRequest",
-            "StartGroupProposal",
-            "TerrainNavMeshProperties",
-            "TextureStats",
-            "UntrustedSimulatorMessage",
-            "UpdateAgentInformation",
-            "UpdateAgentLanguage",
-            "UpdateAvatarAppearance",
-            "UpdateExperience",
-            "UpdateGestureAgentInventory",
-            "UpdateGestureTaskInventory",
-            "UpdateMaterialAgentInventory",
-            "UpdateMaterialTaskInventory",
-            "UpdateNotecardAgentInventory",
-            "UpdateNotecardTaskInventory",
-            "UpdateScriptAgent",
-            "UpdateScriptTask",
-            "UpdateSettingsAgentInventory",
-            "UpdateSettingsTaskInventory",
-            "UploadAgentProfileImage",
-            "UploadBakedTexture",
-            "UserInfo",
-            "ViewerAsset",
-            "ViewerBenefits",
-            "ViewerMetrics",
-            "ViewerStartAuction",
-            "ViewerStats",
-            "VoiceSignalingRequest",
-        ];
         for cap in SECOND_LIFE_VIEWER {
             assert!(REQUESTED_CAPS.contains(cap), "{cap}");
         }
@@ -507,6 +537,25 @@ mod language_tests {
     fn opensim_pbr_terrain_is_asked_for() {
         // OpenSim sends PBR terrain materials only to viewers asking for it
         assert!(REQUESTED_CAPS.contains(&"VETPBR"));
+        assert!(requested_caps(false).any(|cap| cap == "VETPBR"));
+    }
+
+    /// #5969: on Second Life, only what the Second Life viewer asks for;
+    /// elsewhere, everything.
+    #[test]
+    fn the_names_the_second_life_viewer_does_not_ask_for_go_only_to_other_grids() {
+        for cap in OFF_SECOND_LIFE_CAPS {
+            assert!(REQUESTED_CAPS.contains(cap), "{cap}");
+            assert!(!requested_caps(true).any(|c| c == *cap), "{cap}");
+            assert!(requested_caps(false).any(|c| c == *cap), "{cap}");
+        }
+        assert_eq!(requested_caps(false).count(), REQUESTED_CAPS.len());
+        // exactly the Second Life viewer's list: a new name Aurora alone asks
+        // for goes into OFF_SECOND_LIFE_CAPS, or this fails
+        let second_life: std::collections::HashSet<_> = requested_caps(true).collect();
+        let reference: std::collections::HashSet<_> = SECOND_LIFE_VIEWER.iter().copied().collect();
+        assert_eq!(second_life, reference);
+        assert_eq!(requested_caps(true).count(), SECOND_LIFE_VIEWER.len());
     }
 
     #[test]
@@ -669,16 +718,18 @@ fn jittered(wait: Duration) -> Duration {
     wait + wait.mul_f32(roll as f32 / 5000.0)
 }
 
-/// POST the list of wanted capabilities to the seed and return the map.
+/// POST the list of wanted capabilities to the seed and return the map
+/// (`requested_caps`: `second_life`, the login is Linden Lab's).
 /// `still_wanted` is asked before each new attempt: the session ended, or
 /// the region has another seed by now.
 pub async fn resolve_seed(
     http: &reqwest::Client,
     seed: &str,
+    second_life: bool,
     retry: SeedRetry,
     still_wanted: impl Fn() -> bool,
 ) -> Result<HashMap<String, String>, CapsError> {
-    let req = Llsd::Array(REQUESTED_CAPS.iter().map(|s| Llsd::from(*s)).collect());
+    let req = Llsd::Array(requested_caps(second_life).map(Llsd::from).collect());
     // The seed itself may omit the scheme. libcurl would still POST it.
     let seed = crate::curl_url::ensure_scheme(seed);
     let mut last_err = CapsError::Status(0);
@@ -1342,7 +1393,7 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .expect("HTTP client");
-        let resolved = resolve_seed(&http, &seed, SeedRetry::FIRESTORM, || true)
+        let resolved = resolve_seed(&http, &seed, false, SeedRetry::FIRESTORM, || true)
             .await
             .expect("seed response");
         assert!(server.await.expect("seed server"), "simulator was not told to send ObjectAnimation");
@@ -1390,7 +1441,7 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .expect("HTTP client");
-        let resolved = resolve_seed(&http, &seed, SeedRetry::FIRESTORM, || true)
+        let resolved = resolve_seed(&http, &seed, false, SeedRetry::FIRESTORM, || true)
             .await
             .expect("seed response");
         server.await.expect("seed server");
@@ -1567,7 +1618,9 @@ mod tests {
         use std::sync::atomic::Ordering;
         // two refusals and a reply that is not a map, then the capabilities
         let (seed, count) = seed_server(vec![503, 0, 503, 200]).await;
-        let caps = resolve_seed(&client(), &seed, quick(31), || true).await.expect("capabilities");
+        let caps = resolve_seed(&client(), &seed, false, quick(31), || true)
+            .await
+            .expect("capabilities");
         assert_eq!(caps.get("ViewerAsset").map(String::as_str), Some("http://127.0.0.1/asset"));
         assert_eq!(count.load(Ordering::SeqCst), 4);
     }
@@ -1576,14 +1629,16 @@ mod tests {
     async fn a_seed_that_never_answers_is_given_up_after_every_attempt() {
         use std::sync::atomic::Ordering;
         let (seed, count) = seed_server(Vec::new()).await;
-        let err = resolve_seed(&client(), &seed, quick(6), || true).await.expect_err("given up");
+        let err = resolve_seed(&client(), &seed, false, quick(6), || true)
+            .await
+            .expect_err("given up");
         assert!(matches!(err, CapsError::Status(503)), "{err}");
         assert_eq!(count.load(Ordering::SeqCst), 6);
         // the session ended, or the region changed its seed: no more requests
         let (seed, count) = seed_server(Vec::new()).await;
         let wanted = std::sync::atomic::AtomicBool::new(true);
         let stop_after_two = || count.load(Ordering::SeqCst) < 2 && wanted.load(Ordering::SeqCst);
-        resolve_seed(&client(), &seed, quick(31), stop_after_two)
+        resolve_seed(&client(), &seed, false, quick(31), stop_after_two)
             .await
             .expect_err("stopped");
         assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -1608,7 +1663,7 @@ mod tests {
             timeout: Duration::from_millis(60),
             ..quick(3)
         };
-        let err = resolve_seed(&client(), &seed, retry, || true).await.expect_err("no reply");
+        let err = resolve_seed(&client(), &seed, false, retry, || true).await.expect_err("no reply");
         assert!(matches!(err, CapsError::Http(_)), "{err}");
         assert_eq!(count.load(Ordering::SeqCst), 3);
     }

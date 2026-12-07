@@ -386,6 +386,10 @@ struct Session<'a> {
     sh: &'a Shared,
     sock: Arc<CircuitSocket>,
     login: Arc<LoginResponse>,
+    /// The login is Linden Lab's (`login::is_linden_login`): the seed
+    /// request carries the Second Life viewer's list exactly
+    /// (`caps::requested_caps`).
+    second_life: bool,
     sims: HashMap<SocketAddr, Sim>,
     main: Option<SocketAddr>,
     last_run_sent: Option<(SocketAddr, bool)>,
@@ -537,9 +541,9 @@ fn send_item_reads(events: &crate::EventSender, reads: crate::inventory::ais::It
 type CapsSender = mpsc::UnboundedSender<(SocketAddr, String, Result<HashMap<String, String>, String>)>;
 
 /// One request of a seed capability, answered on the session loop (on_caps).
-async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String) {
+async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String, second_life: bool) {
     let alive = tx.clone();
-    let r = caps::resolve_seed(&http, &seed, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
+    let r = caps::resolve_seed(&http, &seed, second_life, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
         .await
         .map_err(|e| e.to_string());
     let _ = tx.send((addr, seed, r));
@@ -662,6 +666,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh,
         sock: sock.clone(),
         login: login.clone(),
+        second_life: login::is_linden_login(&req.login_uri),
         sims: HashMap::new(),
         main: None,
         last_run_sent: None,
@@ -1089,7 +1094,7 @@ impl Session<'_> {
         if let Some(old) = sim.features_task.take() {
             old.abort();
         }
-        sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed)));
+        sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
     /// The seed the region already had, asked again beside the first
@@ -1107,7 +1112,7 @@ impl Session<'_> {
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
         }
-        sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed)));
+        sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
@@ -7592,6 +7597,7 @@ mod event_queue_tests {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,
+            second_life: false,
             sims: [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into(),
             main: Some(main_addr),
             last_run_sent: None,
@@ -8260,6 +8266,7 @@ mod script_dialog_tests {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login: test_login(main.port()),
+            second_life: false,
             sims,
             main: Some(main),
             last_run_sent: None,

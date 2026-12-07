@@ -1076,6 +1076,11 @@ oldest first, past 96 MiB (24 MiB under memory pressure), and are made again
 when a window asks. What is drawn is read from the frame's shapes, since many
 windows only ask for what they lack. Images that cannot be read again (local
 imports, the demo's own) are never noted there.
+`app/ui_refine.rs` follows the handles of those images (both a picture's and
+the same asset's `ui_images` one) while one is coarser than its UI size, or
+while that size is not known yet: each finer copy replaces the egui texture's
+pixels in place. Past 300 s without a finer copy, an image still used (as the
+cache above counts it) is retried every 30 s; one no longer used is let go.
 
 `aurora-net/src/session.rs` keeps the last confirmed agent parcel. Selected,
 hovered and build-tool property replies refresh its live metadata only when
@@ -3708,6 +3713,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `app/egui_shadow.rs` | A CPU copy of egui's textures from the deltas it hands to the renderer (egui keeps no pixels), given whole to the renderer of a GPU recovery. |
 | `splash/` | The startup splash: another process of the executable (`--splash`, `mod.rs` starts it and feeds it the start's step on its standard input), a borderless window drawn on the CPU with the crash window's painter (`window.rs`: egui into a `softbuffer` surface, the login card's look painted once), the step, its share of the bar and its text (`progress.rs`, from the viewer's phase and `aurora_render::start_progress`); it closes when the viewer's window shows. An update's switch shows the same window from the updater's helper (`UpdateWindow`, fed `aurora_updater::install::HelperStage`), until the new viewer's splash is on screen. Not on macOS |
 | `app/ui_image_cache.rs` | Which interface images (pictures, `ui_images`) go when too many sit idle: used means asked for or drawn in the frame's shapes. |
+| `app/ui_refine.rs` | The interface images first shown from coarse levels, followed until each handle reaches its UI size (copies before the size is known included), slowly retried past 300 s while still used. |
 | `app/safe_graphics.rs` | The safe graphics after GPU trouble in the last session: the login card's choices, the Potato level applied only on the user's click, the level's values kept in `graphics-before-safe.json` and put back on request. |
 | `scene/lights.rs` | Local lights of the frame: the prim lights closest to the camera (range × 1.5, falloff, colour) and, for those that have a texture, their projector — cone computed from the position, the rotation and the size of the prim (`aurora-render` `Projector`), texture reserved as long as the light stays in the list; choice of up to 16 projectors that cast shadows (saved budget, default 2), with a 20% apparent-area retention margin and camera-driven shadow-map fades capped at 4 m/s (`SpotShadowSlots`, #1494) |
 | `scene/animesh.rs` | Standalone skeletons of the animated objects, animations of the linkset, bounds of the poses for culling and shadows, demo scenario |
