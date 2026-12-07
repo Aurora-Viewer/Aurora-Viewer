@@ -1,3 +1,16 @@
+//! Deliberate differences from the Second Life viewer, pending admin approval.
+//!
+//! LLInventoryModelBackgroundFetch::bulkFetchViaAis (indra/newview) fills
+//! available slots within its idle budget. Aurora spaces the first 19 attempts
+//! per capability by 50 ms, without changing the slot cap.
+//!
+//! HttpPolicy::stageAfterCompletion (indra/llcorehttp) retries the failed
+//! request separately. Aurora also holds background attempts on the same
+//! capability after a 429/503 with a positive Retry-After or two 429/503
+//! responses within 500 ms. It caps the shared delay at 60 s and spaces
+//! attempts by 50 ms for two seconds after the delay. Interactive reads keep
+//! their own scheduling.
+
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;

@@ -4138,7 +4138,9 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
-        log::info!("inventory timing: login submitted");
+        if aurora_net::probe::enabled() {
+            log::info!("inventory timing: login submitted");
+        }
         self.net.send(NetCommand::Login(Box::new(req)));
     }
 

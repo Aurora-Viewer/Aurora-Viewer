@@ -572,13 +572,39 @@ pub(crate) struct FolderReads {
     pub failures: Vec<(Uuid, FetchError)>,
 }
 
+pub(crate) const FOLDER_READ_BATCH: usize = 16;
+
 /// Callers such as mutations need a complete readback before proceeding.
 pub async fn fetch_folders(http: &reqwest::Client, cap: &str, owner: Uuid, ids: &[Uuid]) -> Result<Vec<FolderContents>, FetchError> {
-    let reads = read_folders(http, cap, owner, ids).await;
-    match reads.failures.into_iter().next() {
-        Some((_, error)) => Err(error),
-        None => Ok(reads.contents),
+    let mut contents = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(FOLDER_READ_BATCH) {
+        let mut tasks = spawn_folder_reads(http, cap, owner, chunk);
+        while let Some(result) = tasks.join_next().await {
+            let (_, listing) = result.map_err(|_| FetchError::new(FetchFailure::Fatal, None))?;
+            contents.push(listing?);
+        }
     }
+    Ok(contents)
+}
+
+fn spawn_folder_reads(
+    http: &reqwest::Client,
+    cap: &str,
+    owner: Uuid,
+    ids: &[Uuid],
+) -> tokio::task::JoinSet<(Uuid, Result<FolderContents, FetchError>)> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for &id in ids {
+        let http = http.clone();
+        let url = format!("{}/category/{id}/children?depth=0", cap.trim_end_matches('/'));
+        tasks.spawn(async move {
+            let result = get(&http, url)
+                .await
+                .and_then(|doc| parse_folder(&doc, id, owner).map_err(|_| FetchError::new(FetchFailure::Fatal, Some(200))));
+            (id, result)
+        });
+    }
+    tasks
 }
 
 /// Bounded parallel reads outside the viewer thread. A failure answers
@@ -586,19 +612,9 @@ pub async fn fetch_folders(http: &reqwest::Client, cap: &str, owner: Uuid, ids: 
 /// thumbnails that the legacy endpoint may omit.
 pub(crate) async fn read_folders(http: &reqwest::Client, cap: &str, owner: Uuid, ids: &[Uuid]) -> FolderReads {
     let mut reads = FolderReads::default();
-    for chunk in ids.chunks(16) {
-        let mut tasks = tokio::task::JoinSet::new();
+    for chunk in ids.chunks(FOLDER_READ_BATCH) {
+        let mut tasks = spawn_folder_reads(http, cap, owner, chunk);
         let mut answered = HashSet::with_capacity(chunk.len());
-        for id in chunk.iter().copied() {
-            let http = http.clone();
-            let url = format!("{}/category/{id}/children?depth=0", cap.trim_end_matches('/'));
-            tasks.spawn(async move {
-                let result = get(&http, url)
-                    .await
-                    .and_then(|doc| parse_folder(&doc, id, owner).map_err(|_| FetchError::new(FetchFailure::Fatal, Some(200))));
-                (id, result)
-            });
-        }
         while let Some(result) = tasks.join_next().await {
             let Ok((id, result)) = result else { continue };
             answered.insert(id);
@@ -902,6 +918,46 @@ mod tests {
             requests
         });
         (url, task)
+    }
+
+    #[tokio::test]
+    async fn mutation_readback_stops_before_the_next_chunk_after_a_refusal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local test server");
+        let cap = format!("http://{}", listener.local_addr().expect("address"));
+        let last = id(FOLDER_READ_BATCH as u128 + 1);
+        let requested_last = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = requested_last.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let mut buffer = [0; 1024];
+                    match socket.read(&mut buffer).await {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
+                        _ => break,
+                    }
+                }
+                if String::from_utf8_lossy(&request).contains(&format!("/category/{last}/children")) {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let _ = socket
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                crate::test_http::finish(socket);
+            }
+        });
+
+        let folders: Vec<_> = (1..=FOLDER_READ_BATCH as u128 + 1).map(id).collect();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fetch_folders(&crate::test_http_client(), &cap, id(100), &folders),
+        )
+        .await
+        .expect("readback settled")
+        .expect_err("the first chunk was refused");
+        assert_eq!(error, FetchError::status_of(403));
+        assert!(!requested_last.load(std::sync::atomic::Ordering::Relaxed));
+        server.abort();
     }
 
     #[tokio::test]
