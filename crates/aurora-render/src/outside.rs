@@ -182,8 +182,9 @@ impl Skip {
     }
 }
 
-/// Windows: a window outside had a swapchain made on the viewer's device,
-/// even one closed since ([`device_kept_at_exit`]).
+/// Windows: a window outside had a swapchain made in this process, even one
+/// closed since, or on a device a GPU recovery replaced
+/// ([`device_kept_at_exit`]).
 #[cfg(windows)]
 static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -191,8 +192,10 @@ static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// destroyed: on Windows, once Streamline loaded frame generation and a
 /// window outside had a swapchain on the same device, destroying the device
 /// faults in the driver after Streamline's shutdown, even with that
-/// swapchain made past Streamline and destroyed before it (#5344). The
-/// process ends right after, and the system frees what it held.
+/// swapchain made past Streamline and destroyed before it (#5344). Both
+/// flags are for the process, not the device: after a GPU recovery the device
+/// kept may be one frame generation never ran on, which costs nothing more.
+/// The process ends right after, and the system frees what it held.
 pub(crate) fn device_kept_at_exit() -> bool {
     #[cfg(windows)]
     {
