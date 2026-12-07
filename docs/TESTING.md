@@ -6032,7 +6032,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
-| `AURORA_DEMO_SHEER=1` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300) |
+| `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or, temporary, a skin-toned shell alone |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6248,6 +6248,14 @@ both open states and the selection count. Capture at frame 620.
   lies under it; with `AURORA_RIGGED_BLEND=split` the red layer shows
   through the dress in speckles, wherever its alpha is under one half. The
   default camera looks at our avatar's back.
+  `skin`, `skin254` and `skinsolid` (temporary, for the traced shadows
+  on an avatar's skin): the inner shell alone, skin-toned and opaque to
+  the eye. `skin` (alpha 255) and `skin254` fade out over the first rows
+  of their texture, which makes it a blended one under 0.95 opaque on
+  average: the shell is drawn with the blended faces and takes the sun
+  from the layers' own rays (`rt_lights.wgsl` `cs_layer_direct`).
+  `skinsolid` has no fade: the shell is drawn opaque and takes the traced
+  mask. With `AURORA_RT_SHADOWS=1`, compare the two at one view.
 - **`AURORA_DEMO_SOFT_MASK=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears a rigged, skin-toned band around the hips. Its texture
   is an atlas, opaque above and clear below a strip of five rows whose
