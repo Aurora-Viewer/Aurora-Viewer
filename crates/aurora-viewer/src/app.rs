@@ -25933,6 +25933,7 @@ impl ApplicationHandler for App {
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
                 .or_else(crate::demo::thin_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
+                .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);

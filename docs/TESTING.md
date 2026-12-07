@@ -6055,6 +6055,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low` or `slats` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
+| `AURORA_DEMO_SKIRT=1[,plain\|solid\|worn\|pale\|onesided\|sway\|clearance=<m>\|strand=<m>]` | Two long skirts with fringed hems on a pale floor, for the traced indirect light on the ground under a hem |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
@@ -6840,6 +6841,24 @@ both open states and the selection count. Capture at frame 620.
   Legacy `min(N.L, shadow)`): the faint ones are then in the shadows' view
   only. With `AURORA_PROFILE=1` and `AURORA_FPS_LIMIT=0`, the `rt lights:`
   line's `reuse` is the pass that sends the further rays.
+- **`AURORA_DEMO_SKIRT=1`** (`demo_skirt.rs`): two long skirts on a pale
+  floor either side of our avatar, for the traced indirect light on the
+  ground under a hem (`AURORA_RT_GI=1`). Each is a black tube that stops
+  short of the floor, closed at its top, with a fringe of alpha-masked
+  strands hanging from its lower edge to a few centimetres over the floor;
+  the left fringe is black, the right one pale. Options, after a comma:
+  `plain` leaves the fringes out (the tubes reach as low as the strands'
+  tips did); `solid` makes the fringes whole cards with no holes;
+  `clearance=<m>` sets the strands' tips over the floor (0.01 to 0.5,
+  0.03 by default); `strand=<m>` their length (0.05 to 0.8, 0.22 by
+  default: long ones with a low sun behind let the sun reach the floor
+  under the skirt between them); `worn` makes it one skirt our avatar
+  wears (black, or pale with `pale`); `onesided` draws the skirt and its
+  fringe from outside only, as a mesh skirt is; `sway` attaches the worn
+  skirt to the pelvis, which moves each frame as a rigged skirt does. Use
+  level land for the worn skirt's floor (`AURORA_DEMO_POS="179.5,81"`).
+  What to look for: no pale glow on the floor under a hem, nor a patch
+  left behind where a hem was.
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that

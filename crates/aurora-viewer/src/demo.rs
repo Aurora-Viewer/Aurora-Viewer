@@ -379,6 +379,10 @@ pub mod sim_version;
 /// layers worn over mesh bodies (AURORA_DEMO_BLEND_AO=layer).
 #[path = "demo_skin_layer.rs"]
 pub mod skin_layer;
+/// Two long skirts with fringed hems on a pale floor, for the light under
+/// a hem (AURORA_DEMO_SKIRT).
+#[path = "demo_skirt.rs"]
+pub mod skirt;
 /// A rainbow or a 22° halo in the region's sky (AURORA_DEMO_SKY_OPTICS).
 #[path = "demo_sky.rs"]
 pub mod sky;
@@ -7510,6 +7514,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(land_beside_events());
     ev.extend(object_snap::events());
     ev.extend(parked::events());
+    ev.extend(skirt::events());
     ev
 }
 
@@ -10573,6 +10578,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
         return Some(texture);
     }
     if let Some(texture) = alpha_mask_ab::texture(id) {
+        return Some(texture);
+    }
+    if let Some(texture) = skirt::texture(id) {
         return Some(texture);
     }
     if let Some(texture) = oit_column::texture(id) {
