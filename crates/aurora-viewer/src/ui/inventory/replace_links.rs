@@ -237,12 +237,20 @@ fn plan(inv: &Inventory, old: Uuid, new: Uuid) -> Mutation {
 
 /// Each link to `old` deleted, with nothing in its place: "Delete links
 /// only" (LLFloaterLinkReplace::processBatch with mDeleteOnly, FIRE-17695).
-/// The links of the Current Outfit go too, as there. Firestorm then renumbers
-/// an outfit's clothing order (updateClothingOrderingInfo); the order left in
-/// the other links' descriptions keeps the same layering, only with a gap.
+/// A link whose parent is the Current Outfit stays, as processBatch skips it
+/// (`getParentUUID() != cof_folder_id`): deleting it would leave the item
+/// worn with no link, so that the next login or outfit restore drops it. It
+/// still counts in the links found, as in updateFoundLinks. Firestorm then
+/// renumbers an outfit's clothing order (updateClothingOrderingInfo); the
+/// order left in the other links' descriptions keeps the same layering, only
+/// with a gap.
 fn delete_plan(inv: &Inventory, old: Uuid) -> Mutation {
     let mut change = Mutation::default();
+    let cof = crate::world::appearance::cof(inv);
     for link in links(inv, old) {
+        if Some(link.parent) == cof {
+            continue;
+        }
         change.operations.push(Operation::Delete {
             id: link.id,
             folder: false,
@@ -872,6 +880,40 @@ mod tests {
             Operation::Delete { id, folder: false } if expected.contains(id))));
         assert_eq!(change.operations.len(), expected.len(), "one deletion per link, nothing made");
         assert!(delete_plan(&inv, id(999)).operations.is_empty(), "an item without links");
+    }
+
+    /// processBatch skips a link whose parent is the Current Outfit, in
+    /// "Delete links only" too: a worn item keeps its link.
+    #[test]
+    fn deleting_links_only_leaves_the_current_outfit_links() {
+        let mut inv = fixture(2_000);
+        let old = crate::world::inventory::demo::BIG_LINKED;
+        let cof = id(5);
+        inv.add_folders(
+            vec![aurora_net::inventory::InvFolder {
+                id: cof,
+                parent: id(1),
+                type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                name: "Current Outfit".into(),
+                ..Default::default()
+            }],
+            false,
+        );
+        let mut worn = (*links(&inv, old).first().expect("a link")).clone();
+        worn.id = id(42);
+        worn.parent = cof;
+        inv.add_items(vec![worn]);
+        assert_eq!(crate::world::appearance::cof(&inv), Some(cof));
+        assert!(
+            links(&inv, old).iter().any(|it| it.id == id(42)),
+            "found, as updateFoundLinks counts it"
+        );
+        let change = delete_plan(&inv, old);
+        assert!(!change.removed.is_empty(), "the other links still go");
+        assert!(!change.removed.contains(&id(42)), "the Current Outfit link stays");
+        assert!(!change.operations.iter().any(|operation| matches!(operation,
+            Operation::Delete { id: deleted, .. } if *deleted == id(42))));
+        assert!(!change.refresh.contains(&cof));
     }
 
     /// Ticking "Delete links only" hides the target and deletes on one
