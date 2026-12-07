@@ -56,6 +56,22 @@ def progress(stage):
         Path(path).write_text(stage, encoding="ascii")
 
 
+def check_packages(python):
+    command = [str(python), "-I", "-m", "pip", "--isolated", "check"]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(result.stdout, end="", flush=True)
+    if not result.returncode:
+        return
+    # The pinned universal2 wheel contains an ARM slice but its WHEEL file
+    # declares only x86_64 (MediaPipe #6112). Keep all other pip errors fatal.
+    if (platform.system(), platform.machine()) == ("Darwin", "arm64") and result.stdout.strip() == (
+        "mediapipe 0.10.21 is not supported on this platform"
+    ):
+        print("Checking the pinned MediaPipe universal2 wheel with native model initialization.", flush=True)
+        return
+    result.check_returncode()
+
+
 @contextmanager
 def installation_lock(root, name=".install-lock"):
     # The OS releases the lock even when the process is killed. Keep the file
@@ -109,7 +125,7 @@ def install(root, lock, source):
         print(f"Tracking packages installed in {verify_start - package_start:.1f} s.", flush=True)
         progress("verify")
         repair.touch()
-        subprocess.run([str(python), "-I", "-m", "pip", "--isolated", "check"], check=True)
+        check_packages(python)
         subprocess.run(
             [str(python), "-I", "-c",
              "import cv2, numpy, mediapipe, PIL\n"
