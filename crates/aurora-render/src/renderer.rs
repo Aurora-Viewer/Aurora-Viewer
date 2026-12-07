@@ -13464,7 +13464,41 @@ impl Backend {
                 .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
         }
         // footprints while snow lies and they are wanted
-        let trail_on = f.rain_look.footprints && (snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY) && !f.cutout;
+        let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
+        let mut trail_on = f.rain_look.footprints && snow_about && !f.cutout;
+        // the footprints' map and deep snow's base map their size only while
+        // they are drawn (32 MB each), one texel a side otherwise; a size
+        // video memory refuses leaves them off, tried again later
+        if !f.scene_paused {
+            let trail_texels = if trail_on { crate::water_effects::SNOW_TRAIL_SIZE } else { 1 };
+            if trail_texels != self.water_effects.snow_trail_size {
+                let lost = self.lost.get();
+                if let Some(made) = extra(&mut self.oom, &self.device, lost, "snow footprints map", |d| {
+                    crate::water_effects::trail_textures(d, trail_texels)
+                }) {
+                    self.water_effects.install_trail(made, trail_texels);
+                    self.remake_frame_groups();
+                    // (started again: its texels are new)
+                    self.snow_trail.last = None;
+                }
+            }
+            let base_texels = if f.rain_look.deep_snow && snow_about {
+                crate::water_effects::SNOW_BASE_SIZE
+            } else {
+                1
+            };
+            if base_texels != self.water_effects.snow_base_size {
+                let lost = self.lost.get();
+                if let Some(made) = extra(&mut self.oom, &self.device, lost, "deep snow base map", |d| {
+                    crate::water_effects::wet_textures(d, base_texels)
+                }) {
+                    self.water_effects.install_base(made, base_texels);
+                    self.remake_frame_groups();
+                    self.snow_base_drawn = None;
+                }
+            }
+        }
+        trail_on &= self.water_effects.snow_trail_size == crate::water_effects::SNOW_TRAIL_SIZE;
         let trail_extent = f.rain_look.trail_extent.clamp(16.0, 128.0);
         if !f.scene_paused {
             self.snow_trail
@@ -16770,7 +16804,8 @@ impl Backend {
         let base_due = self
             .snow_base_drawn
             .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
-        if base_due && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
+        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
+        if base_due && base_made && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
             self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

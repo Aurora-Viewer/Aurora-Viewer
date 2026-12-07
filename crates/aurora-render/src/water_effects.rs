@@ -185,6 +185,39 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
     let read_view = read.create_view(&Default::default());
     (target, target_view, read, read_view)
 }
+/// The footprints' map's two textures `size` texels a side: the one drawn
+/// each frame and its view, the copy the shaders read and its view (x how
+/// deep a print presses, y the snow pushed up round it).
+pub(crate) fn trail_textures(device: &wgpu::Device, size: u32) -> WetTextures {
+    let trail = |label, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg16Float,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let target = trail(
+        "snow footprints (drawn)",
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let target_view = target.create_view(&Default::default());
+    let read = trail(
+        "snow footprints",
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    let read_view = read.create_view(&Default::default());
+    (target, target_view, read, read_view)
+}
+
 /// Snow footprints: texels a side of the trail map (`fs_snow_trail_update`)
 /// and the metres it covers around the camera (1.6 cm a texel over 32 m,
 /// 3 cm over 64: at 1024, 6 cm a texel there, half a sole's width, and every
@@ -310,6 +343,11 @@ pub(crate) struct WaterGpu {
     pub snow_base_target_view: wgpu::TextureView,
     pub snow_base: wgpu::Texture,
     pub snow_base_view: wgpu::TextureView,
+    /// Texels a side of the footprints' map and of deep snow's base map:
+    /// `SNOW_TRAIL_SIZE` and `SNOW_BASE_SIZE` while they are drawn, 1
+    /// otherwise.
+    pub snow_trail_size: u32,
+    pub snow_base_size: u32,
     ground_snapshot: Option<std::sync::Arc<[[f32; 2]]>>,
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
@@ -549,6 +587,26 @@ impl WaterGpu {
     /// The wetness memory at `size` texels a side (`wet_textures`, made by
     /// the renderer under its video memory check), its old one dropped (the
     /// renderer starts its texels again and binds the new views).
+    /// The footprints' map at `size` texels a side (`trail_textures`).
+    pub(crate) fn install_trail(&mut self, made: WetTextures, size: u32) {
+        let (target, target_view, read, read_view) = made;
+        self.snow_trail_target = target;
+        self.snow_trail_target_view = target_view;
+        self.snow_trail = read;
+        self.snow_trail_view = read_view;
+        self.snow_trail_size = size;
+    }
+
+    /// Deep snow's base map at `size` texels a side (`wet_textures`).
+    pub(crate) fn install_base(&mut self, made: WetTextures, size: u32) {
+        let (target, target_view, read, read_view) = made;
+        self.snow_base_target = target;
+        self.snow_base_target_view = target_view;
+        self.snow_base = read;
+        self.snow_base_view = read_view;
+        self.snow_base_size = size;
+    }
+
     pub(crate) fn install_wet(&mut self, made: WetTextures, size: u32) {
         let (target, target_view, read, read_view) = made;
         self.rain_wet_target = target;
@@ -624,33 +682,10 @@ impl WaterGpu {
         });
         let rain_ground_view = rain_ground.create_view(&Default::default());
         let (rain_wet_target, rain_wet_target_view, rain_wet, rain_wet_view) = wet_textures(device, RAIN_WET_SIZE);
-        let trail = |label, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: SNOW_TRAIL_SIZE,
-                    height: SNOW_TRAIL_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rg16Float,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let snow_trail_target = trail(
-            "snow footprints (drawn)",
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        );
-        let snow_trail_target_view = snow_trail_target.create_view(&Default::default());
-        let snow_trail = trail(
-            "snow footprints",
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
-        let snow_trail_view = snow_trail.create_view(&Default::default());
-        let (snow_base_target, snow_base_target_view, snow_base, snow_base_view) = wet_textures(device, SNOW_BASE_SIZE);
+        // (one texel a side until snow lies: `Renderer` makes them their
+        // size while they are drawn, 60 MB together)
+        let (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view) = trail_textures(device, 1);
+        let (snow_base_target, snow_base_target_view, snow_base, snow_base_view) = wet_textures(device, 1);
         let caustics = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("refracted water light"),
             size: wgpu::Extent3d {
@@ -702,6 +737,8 @@ impl WaterGpu {
             snow_base_target_view,
             snow_base,
             snow_base_view,
+            snow_trail_size: 1,
+            snow_base_size: 1,
             ground_snapshot: None,
             group,
             pipeline,

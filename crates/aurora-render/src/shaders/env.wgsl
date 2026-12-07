@@ -5060,11 +5060,24 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             let ax = min(abs(h[snow_base_index(i + 1, j)] - z), abs(h[snow_base_index(i - 1, j)] - z));
             let ay = min(abs(h[snow_base_index(i, j + 1)] - z), abs(h[snow_base_index(i, j - 1)] - z));
             level[k] = select(0.0, 1.0, z > -1e8 && max(ax, ay) < t * 1.0 + 0.01);
-            if (level[k] > 0.5) {
-                let d = length((vec2<f32>(c + vec2<i32>(i, j)) - sp) * m);
-                if (d < best && snow_base_ground(c + vec2<i32>(i, j), z, xy + (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m, m)) { best = d; seed = z; seed_at = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m; }
+        }
+    }
+    // the nearest that is ground for deep snow, ring by ring out from here
+    // (`snow_base_ground` reads 32 texels: tried row by row, on a floor it ran
+    // for most of them; a ring past the nearest found holds none nearer)
+    let texel = min(abs(m.x), abs(m.y));
+    for (var ring = 0; ring <= 4; ring++) {
+        for (var j = -ring; j <= ring; j++) {
+            for (var i = -ring; i <= ring; i++) {
+                if (max(abs(i), abs(j)) != ring) { continue; }
+                let k = snow_base_index(i, j);
+                if (level[k] < 0.5) { continue; }
+                let p = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m;
+                let d = length(p);
+                if (d < best && snow_base_ground(c + vec2<i32>(i, j), h[k], xy + p, m)) { best = d; seed = h[k]; seed_at = p; }
             }
         }
+        if (best < (f32(ring) + 0.25) * texel) { break; }
     }
     if (best > SNOW_BASE_NEAR) { return vec4<f32>(-1e9, -1e9, 0.0, 0.0); }
     // and only on a surface wide enough to hold deep snow: a few texels of it
@@ -5084,17 +5097,21 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
     var other_best = 1e9;
     var other_z = 0.0;
     var other_at = vec2<f32>(0.0);
-    for (var j = -4; j <= 4; j++) {
-        for (var i = -4; i <= 4; i++) {
-            let k = snow_base_index(i, j);
-            if (level[k] < 0.5) { continue; }
-            let p = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m;
-            if (abs(h[k] - seed) > 0.1 + 0.9 * length(p - seed_at) && length(p) < other_best && length(p) < SNOW_BASE_NEAR && snow_base_ground(c + vec2<i32>(i, j), h[k], xy + p, m)) {
-                other_best = length(p);
-                other_z = h[k];
-                other_at = p;
+    for (var ring = 0; ring <= 4; ring++) {
+        for (var j = -ring; j <= ring; j++) {
+            for (var i = -ring; i <= ring; i++) {
+                if (max(abs(i), abs(j)) != ring) { continue; }
+                let k = snow_base_index(i, j);
+                if (level[k] < 0.5) { continue; }
+                let p = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m;
+                if (abs(h[k] - seed) > 0.1 + 0.9 * length(p - seed_at) && length(p) < other_best && length(p) < SNOW_BASE_NEAR && snow_base_ground(c + vec2<i32>(i, j), h[k], xy + p, m)) {
+                    other_best = length(p);
+                    other_z = h[k];
+                    other_at = p;
+                }
             }
         }
+        if (other_best < (f32(ring) + 0.25) * texel) { break; }
     }
     let pair = other_best < 1e8;
     let seed_high = !pair || seed > other_z;
