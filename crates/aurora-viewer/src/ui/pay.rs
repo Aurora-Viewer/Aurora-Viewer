@@ -797,7 +797,10 @@ impl PayUi {
         {
             let answer = Modal::new(egui::Id::unique("pay_classic_confirm"))
                 .show(ctx, |ui| {
-                    ui.label(RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(value), name = name.clone())).color(p.ink));
+                    crate::ui::widgets::dialog_text(
+                        ui,
+                        RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(value), name = name.clone())).color(p.ink),
+                    );
                     widgets::dialog_buttons(
                         ui,
                         p,
@@ -1198,7 +1201,10 @@ impl PayUi {
         let (amount, name) = self.object_confirm.clone()?;
         let answer = Modal::new(egui::Id::unique("pay_object_confirm_classic"))
             .show(ctx, |ui| {
-                ui.label(RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(amount), name = name)).color(p.ink));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(amount), name = name)).color(p.ink),
+                );
                 widgets::dialog_buttons(
                     ui,
                     p,

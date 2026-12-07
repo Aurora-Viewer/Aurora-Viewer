@@ -49,7 +49,7 @@ SDK_COMMIT=9981c6350dc58c0ce21f024fd65e31e851c31689
 # sl-ngx (MIT): NVIDIA Streamline's interface for Vulkan on NVIDIA NGX, the
 # library the viewer speaks to. Fetched at this commit, never a branch.
 SL_NGX_REPO=https://github.com/Aurora-Viewer/sl-ngx.git
-SL_NGX_COMMIT=9d4aa47441b81b8e07059cc18ab71071345ff0a2
+SL_NGX_COMMIT=80ffa641e83e8127f44a14b07cbafbc37b6065d1
 
 die() { printf 'dlss-setup: %s\n' "$*" >&2; exit 1; }
 

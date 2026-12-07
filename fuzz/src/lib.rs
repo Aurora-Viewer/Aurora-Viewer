@@ -115,7 +115,7 @@ fn j2k(data: &[u8]) {
 }
 
 // The same codestreams decoded by OpenJPEG alone, behind the viewer's checks.
-// The `j2k` target reaches OpenJPEG's C only with what `aurora-j2k` refuses;
+// The `j2k` target reaches OpenJPEG's C only with what pnj2k refuses;
 // this one with every input. The Fuzz workflow builds that C with
 // AddressSanitizer and coverage, which `cargo fuzz` gives only to Rust.
 fn openjpeg(data: &[u8]) {

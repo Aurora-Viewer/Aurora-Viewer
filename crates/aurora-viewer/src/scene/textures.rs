@@ -299,6 +299,10 @@ pub struct PickMask {
     width: u32,
     height: u32,
     bits: Vec<u8>,
+    /// The share of its texels at or below the cutoff (0..1): how much of
+    /// the texture is a hole (sound occlusion: leaves, not a stray alpha
+    /// channel).
+    open: f32,
 }
 
 impl PickMask {
@@ -310,7 +314,27 @@ impl PickMask {
     /// A mask read back from the transcoded cache, if its bits fit its size.
     fn from_parts((width, height, bits): texture_cache::MaskParts) -> Option<Self> {
         let fits = width > 0 && height > 0 && Some(bits.len()) == texture_cache::pick_mask_bytes(width, height);
-        fits.then_some(Self { width, height, bits })
+        fits.then(|| {
+            let open = Self::open_share(width, height, &bits);
+            Self { width, height, bits, open }
+        })
+    }
+
+    /// The share of the full-resolution plane's texels that are holes.
+    fn open_share(width: u32, height: u32, bits: &[u8]) -> f32 {
+        let pixels = width as usize * height as usize;
+        let coarse = (width.div_ceil(2) as usize * height.div_ceil(2) as usize).div_ceil(8);
+        let solid: u32 = bits.get(coarse..).unwrap_or_default().iter().map(|b| b.count_ones()).sum();
+        if pixels == 0 {
+            1.0
+        } else {
+            (1.0 - solid as f32 / pixels as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    /// The share of the texture that is a hole (0..1).
+    pub fn open(&self) -> f32 {
+        self.open
     }
 
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
@@ -338,7 +362,8 @@ impl PickMask {
                 }
             }
         }
-        Some(Self { width, height, bits })
+        let open = Self::open_share(width, height, &bits);
+        Some(Self { width, height, bits, open })
     }
 
     pub fn hits(&self, uv: glam::Vec2) -> bool {
@@ -1146,6 +1171,16 @@ pub struct TextureStreamer {
     pub bc7_cache: bool,
     /// Alpha class by bindless slot (fast lookup during list building).
     pub alpha_by_slot: Vec<AlphaKind>,
+    /// Aurora Weather's foliage by slot (`jobs::classify_foliage`): leaves
+    /// fall from where the top of the canopy map is such a texture.
+    pub foliage_by_slot: Vec<bool>,
+    /// The classifier's verdicts, once per texture id.
+    foliage_by_id: HashMap<Uuid, bool>,
+    /// Textures never taken as foliage (the Weather settings' exclusion
+    /// list, for false positives).
+    foliage_excluded: std::collections::HashSet<Uuid>,
+    /// Textures always taken as foliage: the Linden trees'.
+    foliage_forced: std::collections::HashSet<Uuid>,
     pub(super) pick_masks: HashMap<Uuid, PickMask>,
     /// Per slot: the decoded image has an alpha channel (LL sends such
     /// faces to the alpha pool when rigged or glowing, even if opaque).
@@ -1323,6 +1358,15 @@ fn legacy_bump_diagnostics() -> bool {
 mod legacy_bump_stream;
 
 impl PreviewSource {
+    /// With its files in `cache_dir`.
+    pub fn with_files(self, cache_dir: &std::path::Path, id: &Uuid) -> PreviewSource {
+        PreviewSource {
+            jpeg: TextureStreamer::cache_path(cache_dir, id, true),
+            blocks: TextureStreamer::transcoded_path(cache_dir, id),
+            ..self
+        }
+    }
+
     /// Appearance editing can use resident pixels immediately and improve
     /// them as finer levels arrive; export still requires the original data.
     pub fn bake_ready(&self, id: Uuid) -> bool {
@@ -1606,11 +1650,16 @@ impl TextureStreamer {
                     width: 1,
                     height: 1,
                     bits: vec![0; 2],
+                    open: 1.0,
                 };
                 (id, mask)
             })
             .collect(),
             alpha_by_slot: builtin_alpha(),
+            foliage_by_slot: Vec::new(),
+            foliage_by_id: HashMap::new(),
+            foliage_excluded: std::collections::HashSet::new(),
+            foliage_forced: std::collections::HashSet::new(),
             alpha_channel_by_slot: Vec::new(),
             cache_dir,
             local_slots: HashMap::new(),
@@ -1727,12 +1776,18 @@ impl TextureStreamer {
     /// Share source bytes and cache locations, never GPU readback or disk IO
     /// on the frame thread. A cache-only load must also invalidate hints.
     pub fn preview_source(&self, id: &Uuid) -> PreviewSource {
+        self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
+    }
+
+    /// [`Self::preview_source`] without its files, for a background job to
+    /// name (`PreviewSource::with_files`): thousands of names take a while.
+    pub fn preview_source_unnamed(&self, id: &Uuid) -> PreviewSource {
         let entry = self.entries.get(id);
         PreviewSource {
             local: self.local_images.get(id).cloned(),
             bytes: entry.map(|e| e.data.clone()).unwrap_or_default(),
-            jpeg: Self::cache_path(&self.cache_dir, id, true),
-            blocks: Self::transcoded_path(&self.cache_dir, id),
+            jpeg: PathBuf::new(),
+            blocks: PathBuf::new(),
             decoded: entry.and_then(|e| e.decoded),
             size: entry.and_then(|e| e.info).map(|i| (i.width, i.height)),
             procedural: self.local_slots.contains_key(id),
@@ -2357,6 +2412,42 @@ impl TextureStreamer {
             // Reuse the scene's texture-user rebuild path for placeholders
             // acquired before local-file restoration, even without a GPU slot.
             self.reslotted.push(id);
+        }
+    }
+
+    /// Aurora Weather: the textures never taken as foliage (the Weather
+    /// settings' exclusion list). One newly listed loses its mark at once,
+    /// its faces with it, not only when it is next uploaded.
+    pub fn set_foliage_excluded(&mut self, list: &[Uuid]) {
+        if self.foliage_excluded.len() == list.len() && list.iter().all(|id| self.foliage_excluded.contains(id)) {
+            return;
+        }
+        let new: Vec<Uuid> = list.iter().filter(|id| !self.foliage_excluded.contains(id)).copied().collect();
+        self.foliage_excluded = list.iter().copied().collect();
+        for id in new {
+            let Some(slot) = self.slot_of(&id) else { continue };
+            if self.foliage_by_slot.get(slot as usize).copied().unwrap_or(false) && !self.foliage_forced.contains(&id) {
+                self.foliage_by_slot[slot as usize] = false;
+                self.generation += 1;
+                self.alpha_changes.push(slot);
+            }
+        }
+    }
+
+    /// Aurora Weather: `id` (in `slot`) is foliage whatever the classifier
+    /// says (a Linden tree's texture); its faces are marked at once.
+    pub fn force_foliage(&mut self, id: Uuid, slot: u32) {
+        if !self.foliage_forced.insert(id) {
+            return;
+        }
+        let i = slot as usize;
+        if i >= self.foliage_by_slot.len() {
+            self.foliage_by_slot.resize(i + 1024, false);
+        }
+        if !self.foliage_by_slot[i] {
+            self.foliage_by_slot[i] = true;
+            self.generation += 1;
+            self.alpha_changes.push(slot);
         }
     }
 
@@ -3831,7 +3922,31 @@ impl TextureStreamer {
                 e.slot,
                 u.alpha,
             );
+            // foliage: a Linden tree's texture, or one with holes in its
+            // alpha the classifier takes, judged once per id (from a level
+            // of 32 px or more; a smaller one is judged again later)
+            let foliage = self.foliage_forced.contains(&u.id)
+                || u.alpha != AlphaKind::Opaque
+                    && !self.foliage_excluded.contains(&u.id)
+                    && match self.foliage_by_id.get(&u.id) {
+                        Some(&known) => known,
+                        None => super::jobs::foliage_level(&u.mips).is_some_and(|(px, w, h)| {
+                            let leafy = super::jobs::classify_foliage(&px, w, h);
+                            if w.max(h) >= 32 {
+                                self.foliage_by_id.insert(u.id, leafy);
+                            }
+                            leafy
+                        }),
+                    };
             let slot = e.slot as usize;
+            if slot >= self.foliage_by_slot.len() {
+                self.foliage_by_slot.resize(slot + 1024, false);
+            }
+            if self.foliage_by_slot[slot] != foliage {
+                self.foliage_by_slot[slot] = foliage;
+                self.generation += 1;
+                self.alpha_changes.push(e.slot);
+            }
             if slot >= self.alpha_channel_by_slot.len() {
                 self.alpha_channel_by_slot.resize(slot + 1024, false);
             }
@@ -4803,6 +4918,11 @@ mod tests {
         rgba[(3 * 4 + 2) * 4 + 3] = 33;
         rgba[4 * 4 + 3] = 255;
         let mask = PickMask::from_rgba(4, 4, &rgba).unwrap();
+        // (its share of holes, as read back from the cache too)
+        let holes = rgba.chunks(4).filter(|p| p[3] <= PICK_ALPHA_CUTOFF).count() as f32 / 16.0;
+        assert!((mask.open() - holes).abs() < 1e-6, "{} {holes}", mask.open());
+        let back = PickMask::from_parts((mask.width, mask.height, mask.bits.clone())).unwrap();
+        assert_eq!(back.open(), mask.open());
         assert!(!mask.hits(glam::Vec2::new(0.2, 0.3)));
         assert!(mask.hits(glam::Vec2::new(0.7, 0.3)));
         assert!(mask.hits(glam::Vec2::new(-0.3, 2.3)));
