@@ -816,29 +816,20 @@ impl Editor {
                     session.history(redo);
                     self.refresh = true;
                 }
-                let whole = ui.input(|i| i.modifiers.shift);
-                let title = if whole {
-                    aurora_i18n::text("poser-tip-reset-pose").to_owned()
-                } else if let Some(bone) = self.selected {
-                    aurora_i18n::tr!("poser-tip-reset-joint", joint = self.joint_title(rig, bone)).to_string()
-                } else {
-                    aurora_i18n::text("poser-tip-reset").to_owned()
+                let reset = Self::reset_clicked(ui);
+                let title = match (reset, self.selected) {
+                    (controls::Operation::ResetAll, _) => aurora_i18n::text("poser-tip-reset-pose").to_owned(),
+                    (controls::Operation::ResetGroup, _) => self.reset_group_label().to_owned(),
+                    (_, Some(bone)) => aurora_i18n::tr!("poser-tip-reset-joint", joint = self.joint_title(rig, bone)).to_string(),
+                    _ => aurora_i18n::text("poser-tip-reset").to_owned(),
                 };
-                let detail = aurora_i18n::text(if whole {
-                    "poser-tip-reset-pose-detail"
-                } else {
-                    "poser-tip-reset-detail"
+                let detail = aurora_i18n::text(match reset {
+                    controls::Operation::ResetAll => "poser-tip-reset-pose-detail",
+                    controls::Operation::ResetGroup => "poser-tip-reset-group-detail",
+                    _ => "poser-tip-reset-detail",
                 });
-                if square(ui, p, "restore", (&title, detail), false, self.reset_available(whole)).clicked() {
-                    self.pose_operation(
-                        rig,
-                        frame,
-                        if whole {
-                            controls::Operation::ResetAll
-                        } else {
-                            controls::Operation::ResetJoint
-                        },
-                    );
+                if square(ui, p, "restore", (&title, detail), false, self.reset_available(rig, reset)).clicked() {
+                    self.pose_operation(rig, frame, reset);
                 }
             });
             ui.add_space(gap);
@@ -890,20 +881,21 @@ impl Editor {
     }
 
     /// Whether the reset would change anything, so that it greys out when
-    /// it would not (Apple's rule for unavailable actions): the whole pose
-    /// when `whole` (Shift) has any joint edited or locked; otherwise the
-    /// joints `ResetJoint` resets (`reset_joints`: the selection, and in
-    /// Mirror the counterparts).
-    pub(super) fn reset_available(&self, whole: bool) -> bool {
+    /// it would not (Apple's rule for unavailable actions): `ResetAll`
+    /// (Shift) when any joint is edited or locked, `ResetGroup` (Ctrl) when
+    /// one of the open tab's is; otherwise the joints `ResetJoint` resets
+    /// (`reset_joints`: the selection, and in Mirror the counterparts).
+    pub(super) fn reset_available(&self, rig: &Rig, reset: controls::Operation) -> bool {
         let Some(session) = self.poser.sessions.get(&self.poser.subject).filter(|s| s.enabled) else {
             // stopped: `pose_operation` leaves the pose as it is
             return false;
         };
         let changed = |b: usize| session.edited(b) || session.pose.locks.contains_key(&b);
-        if whole {
-            return !session.pose.locks.is_empty() || (0..session.pose.rotations.len()).any(|b| session.edited(b));
+        match reset {
+            controls::Operation::ResetAll => !session.pose.locks.is_empty() || (0..session.pose.rotations.len()).any(|b| session.edited(b)),
+            controls::Operation::ResetGroup => self.group_joints(rig).into_iter().any(changed),
+            _ => self.reset_joints().into_iter().any(changed),
         }
-        self.reset_joints().into_iter().any(changed)
     }
 
     /// Save's form: the name, the export options, Save, and Save as….

@@ -2806,24 +2806,33 @@ fn compact_reset_greys_out_when_it_would_change_nothing() {
     let frame = Frame::new(&world).unwrap();
     editor.select(left, &rig, &frame);
     editor.poser.side = Side::Left;
-    assert!(!editor.reset_available(false), "an untouched joint has nothing to reset");
-    assert!(!editor.reset_available(true), "nor an untouched pose");
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetJoint),
+        "an untouched joint has nothing to reset"
+    );
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetAll),
+        "nor an untouched pose"
+    );
     // only the counterpart bent: one side has nothing, Mirror resets it too
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     Arc::make_mut(&mut session.pose).rotations[right] = Quat::from_rotation_z(0.6) * session.base.rotations[right];
-    assert!(!editor.reset_available(false));
+    assert!(!editor.reset_available(&rig, controls::Operation::ResetJoint));
     editor.poser.side = Side::Mirror;
     assert!(
-        editor.reset_available(false),
+        editor.reset_available(&rig, controls::Operation::ResetJoint),
         "Mirror resets both sides (FSPoserAnimator::resetJoint)"
     );
-    assert!(editor.reset_available(true), "Shift: the whole pose has an edit");
+    assert!(
+        editor.reset_available(&rig, controls::Operation::ResetAll),
+        "Shift: the whole pose has an edit"
+    );
     // a lock alone is something the reset removes
     editor.poser.side = Side::Left;
     editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
-    assert!(!editor.reset_available(true));
+    assert!(!editor.reset_available(&rig, controls::Operation::ResetAll));
     editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
-    assert!(editor.reset_available(false) && editor.reset_available(true));
+    assert!(editor.reset_available(&rig, controls::Operation::ResetJoint) && editor.reset_available(&rig, controls::Operation::ResetAll));
 }
 
 #[test]
@@ -2980,10 +2989,13 @@ fn the_reset_greys_out_once_posing_is_stopped() {
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     session.enabled = true;
     Arc::make_mut(&mut session.pose).rotations[elbow] = Quat::from_rotation_z(0.6) * session.base.rotations[elbow];
-    assert!(editor.reset_available(false) && editor.reset_available(true), "posing, edited: lit");
+    assert!(
+        editor.reset_available(&rig, controls::Operation::ResetJoint) && editor.reset_available(&rig, controls::Operation::ResetAll),
+        "posing, edited: lit"
+    );
     editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = false;
     assert!(
-        !editor.reset_available(false) && !editor.reset_available(true),
+        !editor.reset_available(&rig, controls::Operation::ResetJoint) && !editor.reset_available(&rig, controls::Operation::ResetAll),
         "stopped: the reset would change nothing (pose_operation leaves a stopped pose)"
     );
 }
@@ -3248,6 +3260,38 @@ fn the_body_outline_stops_at_the_neck_and_leaves_the_head_to_the_face() {
 }
 
 #[test]
+fn a_group_reset_restores_the_open_tab_and_keeps_the_rest() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (jaw, elbow) = (rig.names["mFaceJaw"], rig.names["mElbowLeft"]);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    for bone in [jaw, elbow] {
+        Arc::make_mut(&mut session.pose).rotations[bone] = Quat::from_rotation_z(0.5) * session.base.rotations[bone];
+    }
+
+    // the Face tab: its reset leaves the bent elbow alone
+    editor.poser.group = 1;
+    assert!(editor.group_joints(&rig).contains(&jaw) && !editor.group_joints(&rig).contains(&elbow));
+    assert!(editor.reset_available(&rig, controls::Operation::ResetGroup));
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetGroup);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.edited(jaw) && session.edited(elbow));
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetGroup),
+        "nothing left to reset"
+    );
+
+    // the Body tab's reset takes the elbow back; undo brings it again
+    editor.poser.group = 0;
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetGroup);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    assert!(!session.edited(elbow));
+    session.history(false);
+    assert!(session.edited(elbow));
+}
+#[test]
 fn compact_reset_counts_the_joints_selected_together() {
     let (world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();
@@ -3258,13 +3302,19 @@ fn compact_reset_counts_the_joints_selected_together() {
     editor.click_pose_bone(right, &rig, &frame, true);
     editor.poser.side = Side::Left;
     assert_eq!(editor.reset_joints(), vec![left, right]);
-    assert!(!editor.reset_available(false), "nothing edited yet");
+    assert!(!editor.reset_available(&rig, controls::Operation::ResetJoint), "nothing edited yet");
     // only the follower turned: Reset joint resets it with the lead
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     Arc::make_mut(&mut session.pose).rotations[right] = Quat::from_rotation_z(0.4) * session.base.rotations[right];
-    assert!(editor.reset_available(false), "a follower's edit is the reset's");
+    assert!(
+        editor.reset_available(&rig, controls::Operation::ResetJoint),
+        "a follower's edit is the reset's"
+    );
     editor.pose_operation(&rig, &frame, controls::Operation::ResetJoint);
-    assert!(!editor.reset_available(false), "both reset in one step");
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetJoint),
+        "both reset in one step"
+    );
 }
 
 #[test]
