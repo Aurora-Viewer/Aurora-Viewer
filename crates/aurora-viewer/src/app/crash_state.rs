@@ -321,6 +321,7 @@ pub(super) fn effects_drawn(
             Some(aurora_render::DlssDrawing::Dlaa) => word(true, format_args!("aa-dlaa")),
             Some(aurora_render::DlssDrawing::Rr) => word(true, format_args!("aa-dlss-rr{}", settings.fsr_quality)),
             Some(aurora_render::DlssDrawing::MetalFx) => word(true, format_args!("aa-metalfx{}", settings.fsr_quality)),
+            Some(aurora_render::DlssDrawing::MetalFxDenoised) => word(true, format_args!("aa-metalfx-denoise{}", settings.fsr_quality)),
             None => word(true, format_args!("aa-fsr{}", settings.fsr_quality)),
         },
         _ => {}
@@ -477,6 +478,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(dlss, "dlss", None);
     word(metalfx, "metalfx", None);
     word(metalfx && s.metalfx_reactive, "metalfx-reactive", None);
+    word(metalfx && s.metalfx_denoise, "metalfx-denoise", None);
     word(s.allow_overlays, "overlays", None);
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
@@ -939,6 +941,7 @@ mod tests {
             antialiasing: 7,
             dlss: true,
             metalfx_reactive: true,
+            metalfx_denoise: true,
             allow_overlays: true,
             render_scale_auto: true,
             vsync: true,

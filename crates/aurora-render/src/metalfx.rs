@@ -33,6 +33,22 @@
 //! show: glass in front of something moving, particles over a moving
 //! background, blended hair while the view turns.
 //!
+//! The denoised upscaler is experimental and off by default too
+//! (Preferences › Graphics › "MetalFX denoiser",
+//! `RenderSettings::metalfx_denoise`; `AURORA_METALFX_DENOISE=1` or `0` for
+//! a run). On, with something traced (the renderer's `rr_wanted`, as for
+//! DLSS Ray Reconstruction), `MTLFXTemporalDenoisedScaler` (macOS 26 and
+//! later, Apple silicon) takes the plain scaler's place and cleans the
+//! traced light while it upscales, from the guides Ray Reconstruction reads:
+//! the scene pass draws its G-buffer and base colour, and RR's own depth and
+//! motion (renderer.rs `RrInputs`), and a pass here makes the diffuse and
+//! specular albedos, the world normals and the roughness from them
+//! (shaders/dlss_guides.wgsl `fs_metalfx`), with the camera's matrices. As
+//! under RR, every traced pass keeps its own denoiser unless
+//! `AURORA_RT_RAW` or `AURORA_RT_GI_RAW` hands it over raw
+//! (rt_shadows.rs `set_raw`). A system or GPU without it, or a scaler that
+//! fails, leaves the plain one drawing.
+//!
 //! Aurora's own feature: Firestorm has no upscaler.
 
 /// MetalFX draws the FSR frames: the setting (`RenderSettings::metalfx`),
@@ -52,8 +68,18 @@ pub(crate) fn reactive_wanted(setting: bool) -> bool {
     forced.unwrap_or(setting) && reactive_supported()
 }
 
-/// What `AURORA_METALFX` or `AURORA_METALFX_REACTIVE` asks: None when unset
-/// or empty.
+/// MetalFX's denoised upscaler is asked for: the setting
+/// (`RenderSettings::metalfx_denoise`), unless `AURORA_METALFX_DENOISE` says
+/// otherwise for this run (`1` or `0`). Whether the system has it is
+/// [`denoise_supported`].
+pub(crate) fn denoise_wanted(setting: bool) -> bool {
+    static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced = *ON.get_or_init(|| forced_by(std::env::var("AURORA_METALFX_DENOISE").ok().as_deref()));
+    forced.unwrap_or(setting)
+}
+
+/// What `AURORA_METALFX`, `AURORA_METALFX_REACTIVE` or
+/// `AURORA_METALFX_DENOISE` asks: None when unset or empty.
 fn forced_by(value: Option<&str>) -> Option<bool> {
     let v = value?.trim();
     (!v.is_empty()).then_some(!matches!(v, "0" | "off"))
@@ -113,12 +139,24 @@ fn metal_usage(usage: wgpu::TextureUsages) -> usize {
 /// What MetalFX reads, at the render size: the scene, its depth (the
 /// occlusion depth FSR and DLSS read, reverse-Z), the prepass motion and
 /// FSR's generated reactive mask (fsr.rs `Fsr::reactive`).
+/// For the denoised upscaler, `depth` and `motion` are Ray Reconstruction's
+/// copies (renderer.rs `RrInputs`), the surface the guides describe.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: (&'a wgpu::Texture, &'a wgpu::TextureView),
     pub motion: &'a wgpu::TextureView,
     pub reactive: &'a wgpu::Texture,
+    /// the denoised upscaler's sources, None for the plain one
+    pub guides: Option<Guides<'a>>,
+}
+
+/// What the denoised upscaler's guides are drawn from: the scene pass's
+/// G-buffer (octahedral normal, roughness, metallic) and its base colour.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Guides<'a> {
+    pub gbuf: &'a wgpu::TextureView,
+    pub albedo: &'a wgpu::TextureView,
 }
 
 /// The frame's values (dlss.rs `Frame`).
@@ -129,6 +167,10 @@ pub(crate) struct Frame {
     pub jitter: glam::Vec2,
     pub reset: bool,
     pub motion_on: bool,
+    /// the camera's projection, without the jitter
+    pub proj: glam::Mat4,
+    /// world to camera
+    pub view: glam::Mat4,
 }
 
 /// Whether MetalFX can draw on this device: what Preferences shows.
@@ -148,6 +190,13 @@ pub(crate) fn reactive_supported() -> bool {
     imp::reactive_supported()
 }
 
+/// MetalFX's denoised upscaler can draw on this device (macOS 26 and later,
+/// Apple silicon), as [`support_on`] found it; false again once one could
+/// not be made, until a new device.
+pub(crate) fn denoise_supported() -> bool {
+    imp::denoise_supported()
+}
+
 pub(crate) use imp::{Maker, MetalFx};
 
 #[cfg(target_os = "macos")]
@@ -155,31 +204,54 @@ mod imp {
     use super::{Frame, Inputs};
     use objc2::rc::Retained;
     use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-    use objc2_metal_fx::{MTLFXTemporalScaler, MTLFXTemporalScalerBase, MTLFXTemporalScalerDescriptor};
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use objc2_metal_fx::{
+        MTLFXTemporalDenoisedScaler, MTLFXTemporalDenoisedScalerBase, MTLFXTemporalDenoisedScalerDescriptor, MTLFXTemporalScaler,
+        MTLFXTemporalScalerBase, MTLFXTemporalScalerDescriptor,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use wgpu::hal::api::Metal;
 
     const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
     const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    /// the denoised upscaler's albedos (dlss.rs `GUIDE_FORMAT`)
+    const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    /// its world normals: a signed format, as Apple asks (dlss.rs
+    /// `NORMAL_FORMAT`)
+    const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    /// its roughness (the G-buffer's is 8 bits)
+    const ROUGHNESS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
     /// What the device that opened last allows ([`support_on`]): 0 unknown,
     /// 1 ready, 2 not on this GPU or macOS.
     static DEVICE: AtomicU8 = AtomicU8::new(0);
     /// The last scaler asked for could not be made: FSR draws. Cleared by
     /// the next one made.
-    static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static FAILED: AtomicBool = AtomicBool::new(false);
     /// The descriptor has the reactive mask's setters (macOS 14.4 and later).
-    static REACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static REACTIVE: AtomicBool = AtomicBool::new(false);
+    /// The denoised upscaler can be made on this device: cleared when one
+    /// fails, so the plain one draws until a new device.
+    static DENOISE: AtomicBool = AtomicBool::new(false);
 
     pub(crate) fn support_on(device: &wgpu::Device) -> crate::MetalFxSupport {
-        // SAFETY: the hal device is only borrowed for this call; the class
-        // method reads the device's capabilities and changes nothing.
-        let supported = unsafe { device.as_hal::<Metal>() }
-            .is_some_and(|hal| unsafe { MTLFXTemporalScalerDescriptor::supportsDevice(hal.raw_device()) });
+        // SAFETY: the hal device is only borrowed for these calls; the class
+        // methods read the device's capabilities and change nothing. The
+        // denoised descriptor's class is asked only where the system has it
+        // (macOS 26 and later)
+        let (supported, denoise) = unsafe { device.as_hal::<Metal>() }.map_or((false, false), |hal| unsafe {
+            let raw = hal.raw_device();
+            let supported = MTLFXTemporalScalerDescriptor::supportsDevice(raw);
+            let denoise = supported
+                && matrices::PASSED_HERE
+                && objc2::runtime::AnyClass::get(c"MTLFXTemporalDenoisedScalerDescriptor").is_some()
+                && MTLFXTemporalDenoisedScalerDescriptor::supportsDevice(raw);
+            (supported, denoise)
+        });
         // SAFETY: a new descriptor, asked whether it answers a selector
         let reactive =
             supported && unsafe { MTLFXTemporalScalerDescriptor::new().respondsToSelector(objc2::sel!(setReactiveMaskTextureEnabled:)) };
         REACTIVE.store(reactive, Ordering::Relaxed);
+        DENOISE.store(denoise, Ordering::Relaxed);
         DEVICE.store(if supported { 1 } else { 2 }, Ordering::Relaxed);
         FAILED.store(false, Ordering::Relaxed);
         support()
@@ -197,9 +269,106 @@ mod imp {
         REACTIVE.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn denoise_supported() -> bool {
+        DENOISE.load(Ordering::Relaxed)
+    }
+
     fn failed(why: &str) {
         log::warn!("MetalFX: {why}: FSR draws");
         FAILED.store(true, Ordering::Relaxed);
+    }
+
+    /// The denoised upscaler given up on this device: the renderer
+    /// compiles its pipelines again without the guides, and the plain
+    /// upscaler draws.
+    fn denoise_failed(why: &str) {
+        log::warn!("MetalFX: {why}: the plain upscaler draws");
+        DENOISE.store(false, Ordering::Relaxed);
+    }
+
+    /// The denoised scaler's camera matrices, `simd_float4x4` properties
+    /// objc2 has no binding for (its encoding is `{?=[4]}`): sent through
+    /// `objc_msgSend` with the C type's own layout, four 128-bit vectors,
+    /// which arm64 passes and returns in four vector registers. Apple
+    /// silicon only (`PASSED_HERE`), where the denoised scaler is. Each
+    /// scaler made is checked once by writing a matrix and reading it back
+    /// ([`round_trips`]): a mismatch gives the denoised upscaler up.
+    #[cfg(target_arch = "aarch64")]
+    mod matrices {
+        use objc2::runtime::{AnyObject, Sel};
+
+        pub(super) const PASSED_HERE: bool = true;
+
+        /// `simd_float4x4`: four columns of `simd_float4`.
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Simd4x4([core::arch::aarch64::float32x4_t; 4]);
+
+        // (a NEON vector has a defined arm64 C ABI, the one `simd_float4`
+        // uses; `round_trips` checks it on each scaler made)
+        #[allow(improper_ctypes_definitions)]
+        type Setter = unsafe extern "C-unwind" fn(*const AnyObject, Sel, Simd4x4);
+        #[allow(improper_ctypes_definitions)]
+        type Getter = unsafe extern "C-unwind" fn(*const AnyObject, Sel) -> Simd4x4;
+
+        fn simd(m: glam::Mat4) -> Simd4x4 {
+            // SAFETY: four f32 each, read from the column's own array
+            Simd4x4(m.to_cols_array_2d().map(|c| unsafe { core::arch::aarch64::vld1q_f32(c.as_ptr()) }))
+        }
+
+        /// Sets the matrix property `set` (`setWorldToViewMatrix:` or
+        /// `setViewToClipMatrix:`) of `object`.
+        ///
+        /// # Safety
+        /// `object` answers `set` with a `simd_float4x4` argument.
+        pub(super) unsafe fn set<T: ?Sized + objc2::Message>(object: &T, set: Sel, m: glam::Mat4) {
+            // SAFETY: objc_msgSend called with the method's own signature
+            // (the caller's guarantee), the receiver alive through the call
+            unsafe {
+                let send = std::mem::transmute::<unsafe extern "C-unwind" fn(), Setter>(objc2::ffi::objc_msgSend);
+                send(std::ptr::from_ref(object).cast(), set, simd(m));
+            }
+        }
+
+        /// Reads the matrix property `get` of `object`.
+        ///
+        /// # Safety
+        /// `object` answers `get` with a `simd_float4x4` result.
+        pub(super) unsafe fn get<T: ?Sized + objc2::Message>(object: &T, get: Sel) -> glam::Mat4 {
+            // SAFETY: as `set`; the four vectors are 16 f32, column by column
+            unsafe {
+                let send = std::mem::transmute::<unsafe extern "C-unwind" fn(), Getter>(objc2::ffi::objc_msgSend);
+                let m = send(std::ptr::from_ref(object).cast(), get);
+                glam::Mat4::from_cols_array_2d(&std::mem::transmute::<Simd4x4, [[f32; 4]; 4]>(m))
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    mod matrices {
+        use objc2::runtime::Sel;
+
+        pub(super) const PASSED_HERE: bool = false;
+
+        /// Never called: the denoised upscaler is not offered here.
+        pub(super) unsafe fn set<T: ?Sized + objc2::Message>(_: &T, _: Sel, _: glam::Mat4) {}
+
+        pub(super) unsafe fn get<T: ?Sized + objc2::Message>(_: &T, _: Sel) -> glam::Mat4 {
+            glam::Mat4::ZERO
+        }
+    }
+
+    /// Whether a matrix written to the denoised scaler reads back the same,
+    /// both properties: the check of [`matrices`]' calls.
+    fn round_trips(s: &ProtocolObject<dyn MTLFXTemporalDenoisedScaler>) -> bool {
+        let m = glam::Mat4::from_cols_array(&std::array::from_fn(|i| i as f32 + 0.5));
+        // SAFETY: both selectors are the denoised scaler's simd_float4x4
+        // properties (MTLFXTemporalDenoisedScaler.h)
+        unsafe {
+            matrices::set(s, objc2::sel!(setWorldToViewMatrix:), m);
+            matrices::set(s, objc2::sel!(setViewToClipMatrix:), m.transpose());
+            matrices::get(s, objc2::sel!(worldToViewMatrix)) == m && matrices::get(s, objc2::sel!(viewToClipMatrix)) == m.transpose()
+        }
     }
 
     #[repr(C)]
@@ -211,12 +380,29 @@ mod imp {
         pad: f32,
     }
 
+    /// shaders/dlss_guides.wgsl `U` (dlss.rs `GuidesU`)
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    struct GuidesU {
+        inv_view_proj: [[f32; 4]; 4],
+        eye: [f32; 4],
+    }
+
+    /// One of MetalFX's two temporal scalers.
+    #[derive(Clone)]
+    enum Raw {
+        Plain(Retained<ProtocolObject<dyn MTLFXTemporalScaler>>),
+        /// `MTLFXTemporalDenoisedScaler`: it also denoises the traced light
+        /// from the guides
+        Denoised(Retained<ProtocolObject<dyn MTLFXTemporalDenoisedScaler>>),
+    }
+
     /// The MetalFX object, reached only through `&mut`: its setters are
     /// not thread-safe. Made on the [`Maker`]'s worker thread, then used by
     /// the renderer's thread. `reactive`: made to read a reactive mask
     /// (macOS 14.4 and later).
     pub(crate) struct Scaler {
-        raw: Retained<ProtocolObject<dyn MTLFXTemporalScaler>>,
+        raw: Raw,
         reactive: bool,
     }
 
@@ -229,7 +415,7 @@ mod imp {
     unsafe impl Sync for Scaler {}
 
     impl Scaler {
-        fn get(&mut self) -> &ProtocolObject<dyn MTLFXTemporalScaler> {
+        fn get(&mut self) -> &Raw {
             &self.raw
         }
 
@@ -243,9 +429,9 @@ mod imp {
         }
     }
 
-    /// The render and display sizes a scaler is made for, and whether it
-    /// reads the reactive mask.
-    type Sizes = ((u32, u32), (u32, u32), bool);
+    /// The render and display sizes a scaler is made for, whether it reads
+    /// the reactive mask, and whether it is the denoised one.
+    type Sizes = ((u32, u32), (u32, u32), bool, bool);
 
     /// Makes the temporal scalers on a worker thread: MetalFX takes 90 to
     /// 400 ms for each new size on an Apple M2 Max (more the first time,
@@ -265,9 +451,16 @@ mod imp {
     impl Maker {
         /// The scaler for `render` drawn at `display` once it is made; until
         /// then None, its making started (or the one in progress let
-        /// finish first).
-        pub(crate) fn scaler(&mut self, device: &wgpu::Device, render: (u32, u32), display: (u32, u32), reactive: bool) -> Option<Scaler> {
-            let sizes = (render, display, reactive);
+        /// finish first). `denoise`: the denoised upscaler.
+        pub(crate) fn scaler(
+            &mut self,
+            device: &wgpu::Device,
+            render: (u32, u32),
+            display: (u32, u32),
+            reactive: bool,
+            denoise: bool,
+        ) -> Option<Scaler> {
+            let sizes = (render, display, reactive, denoise);
             if let Some((at, rx)) = &self.working {
                 let at = *at;
                 match rx.try_recv() {
@@ -291,8 +484,8 @@ mod imp {
 
         /// The sizes given refused by the viewer (`MetalFx::new`): FSR draws
         /// until they change.
-        pub(crate) fn refuse(&mut self, render: (u32, u32), display: (u32, u32), reactive: bool) {
-            self.refused = Some((render, display, reactive));
+        pub(crate) fn refuse(&mut self, render: (u32, u32), display: (u32, u32), reactive: bool, denoise: bool) {
+            self.refused = Some((render, display, reactive, denoise));
         }
 
         /// MetalFX no longer wanted: the scaler kept is let go.
@@ -302,73 +495,61 @@ mod imp {
         }
 
         fn start(&mut self, device: &wgpu::Device, sizes: Sizes) {
-            let (render, display, reactive) = sizes;
+            let (render, display, reactive, denoise) = sizes;
             // SAFETY: the hal device is only borrowed to read a limit and to
             // retain the MTLDevice, which is thread-safe (MTLDevice: Send +
-            // Sync) and outlives the worker through that retain.
+            // Sync) and outlives the worker through that retain. The
+            // denoised descriptor's class is there where `denoise` is asked
+            // (`support_on` found it)
             let Some((raw, max)) = (unsafe {
                 device.as_hal::<Metal>().map(|hal| {
                     let raw = hal.raw_device();
-                    (
-                        Retained::from(raw),
-                        MTLFXTemporalScalerDescriptor::supportedInputContentMaxScaleForDevice(raw),
-                    )
+                    let max = if denoise {
+                        MTLFXTemporalDenoisedScalerDescriptor::supportedInputContentMaxScaleForDevice(raw)
+                    } else {
+                        MTLFXTemporalScalerDescriptor::supportedInputContentMaxScaleForDevice(raw)
+                    };
+                    (Retained::from(raw), max)
                 })
             }) else {
                 self.refused = Some(sizes);
                 return;
             };
             if !super::scale_supported(render, display, max) {
-                failed(&format!("{render:?} to {display:?} is outside its range (up to {max}x)"));
+                if denoise {
+                    denoise_failed(&format!(
+                        "{render:?} to {display:?} is outside the denoised upscaler's range (up to {max}x)"
+                    ));
+                } else {
+                    failed(&format!("{render:?} to {display:?} is outside its range (up to {max}x)"));
+                }
                 self.refused = Some(sizes);
                 return;
             }
             let (tx, rx) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new().name("aurora-metalfx".into()).spawn(move || {
                 let started = std::time::Instant::now();
-                // SAFETY: a descriptor of plain numbers and formats the
-                // device accepts (checked on an Apple M2 Max: Rgba16Float
-                // colour and output, Depth32Float depth, Rg16Float motion,
-                // R8Unorm reactive mask); the reactive mask's setters only
-                // where the descriptor answers them (macOS 14.4 and later)
-                let (made, reactive) = unsafe {
-                    let d = MTLFXTemporalScalerDescriptor::new();
-                    // the glass, the particles and the water: their pixels
-                    // left to this frame where FSR's mask says they changed
-                    // the scene, as FSR does with the same mask (asked only
-                    // where `support_on` found the setters)
-                    let reactive = reactive && d.respondsToSelector(objc2::sel!(setReactiveMaskTextureEnabled:));
-                    if reactive {
-                        d.setReactiveMaskTextureEnabled(true);
-                        d.setReactiveMaskTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
-                    }
-                    d.setColorTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
-                    d.setDepthTextureFormat(objc2_metal::MTLPixelFormat::Depth32Float);
-                    d.setMotionTextureFormat(objc2_metal::MTLPixelFormat::RG16Float);
-                    d.setOutputTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
-                    d.setInputWidth(render.0 as usize);
-                    d.setInputHeight(render.1 as usize);
-                    d.setOutputWidth(display.0 as usize);
-                    d.setOutputHeight(display.1 as usize);
-                    // the scene's exposure is 1 before the tone mapping, as
-                    // FSR takes it (fsr.rs)
-                    d.setAutoExposureEnabled(false);
-                    (d.newTemporalScalerWithDevice(&raw), reactive)
+                let made = if denoise {
+                    make_denoised(&raw, render, display, reactive)
+                } else {
+                    make_plain(&raw, render, display, reactive)
                 };
                 match &made {
-                    Some(_) => log::info!(
-                        "MetalFX: temporal scaler {}x{} to {}x{} made in {} ms, reactive mask {}",
+                    Some(s) => log::info!(
+                        "MetalFX: {} scaler {}x{} to {}x{} made in {} ms, reactive mask {}",
+                        if denoise { "denoised" } else { "temporal" },
                         render.0,
                         render.1,
                         display.0,
                         display.1,
                         started.elapsed().as_millis(),
-                        if reactive { "on" } else { "off" }
+                        if s.reactive { "on" } else { "off" }
                     ),
+                    None if denoise => {}
                     None => failed(&format!("no temporal scaler for {render:?} to {display:?}")),
                 }
                 // (the renderer gone meanwhile: nobody to receive it)
-                let _ = tx.send(made.map(|raw| Scaler { raw, reactive }));
+                let _ = tx.send(made);
             });
             match spawned {
                 Ok(_) => self.working = Some((sizes, rx)),
@@ -378,6 +559,106 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// The plain temporal scaler. `reactive` only where the descriptor
+    /// answers the reactive mask's setters (macOS 14.4 and later).
+    fn make_plain(
+        raw: &ProtocolObject<dyn objc2_metal::MTLDevice>,
+        render: (u32, u32),
+        display: (u32, u32),
+        reactive: bool,
+    ) -> Option<Scaler> {
+        // SAFETY: a descriptor of plain numbers and formats the device
+        // accepts (checked on an Apple M2 Max: Rgba16Float colour and
+        // output, Depth32Float depth, Rg16Float motion, R8Unorm reactive
+        // mask); the reactive mask's setters only where the descriptor
+        // answers them
+        unsafe {
+            let d = MTLFXTemporalScalerDescriptor::new();
+            // the glass, the particles and the water: their pixels left to
+            // this frame where FSR's mask says they changed the scene, as
+            // FSR does with the same mask (asked only where `support_on`
+            // found the setters)
+            let reactive = reactive && d.respondsToSelector(objc2::sel!(setReactiveMaskTextureEnabled:));
+            if reactive {
+                d.setReactiveMaskTextureEnabled(true);
+                d.setReactiveMaskTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
+            }
+            d.setColorTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
+            d.setDepthTextureFormat(objc2_metal::MTLPixelFormat::Depth32Float);
+            d.setMotionTextureFormat(objc2_metal::MTLPixelFormat::RG16Float);
+            d.setOutputTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
+            d.setInputWidth(render.0 as usize);
+            d.setInputHeight(render.1 as usize);
+            d.setOutputWidth(display.0 as usize);
+            d.setOutputHeight(display.1 as usize);
+            // the scene's exposure is 1 before the tone mapping, as FSR
+            // takes it (fsr.rs)
+            d.setAutoExposureEnabled(false);
+            d.newTemporalScalerWithDevice(raw).map(|s| Scaler {
+                raw: Raw::Plain(s),
+                reactive,
+            })
+        }
+    }
+
+    /// The denoised scaler, with the plain one's inputs and the guides'
+    /// formats; None, and the denoised upscaler given up, when MetalFX
+    /// does not make it or its matrices do not read back.
+    fn make_denoised(
+        raw: &ProtocolObject<dyn objc2_metal::MTLDevice>,
+        render: (u32, u32),
+        display: (u32, u32),
+        reactive: bool,
+    ) -> Option<Scaler> {
+        // SAFETY: as `make_plain`, on the denoised descriptor (macOS 26 and
+        // later, whose class `support_on` found), with the guides' formats
+        let made = unsafe {
+            let d = MTLFXTemporalDenoisedScalerDescriptor::new();
+            if reactive {
+                d.setReactiveMaskTextureEnabled(true);
+                d.setReactiveMaskTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
+            }
+            d.setColorTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
+            d.setDepthTextureFormat(objc2_metal::MTLPixelFormat::Depth32Float);
+            d.setMotionTextureFormat(objc2_metal::MTLPixelFormat::RG16Float);
+            d.setDiffuseAlbedoTextureFormat(objc2_metal::MTLPixelFormat::RGBA8Unorm);
+            d.setSpecularAlbedoTextureFormat(objc2_metal::MTLPixelFormat::RGBA8Unorm);
+            d.setNormalTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
+            d.setRoughnessTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
+            d.setOutputTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
+            d.setInputWidth(render.0 as usize);
+            d.setInputHeight(render.1 as usize);
+            d.setOutputWidth(display.0 as usize);
+            d.setOutputHeight(display.1 as usize);
+            d.setAutoExposureEnabled(false);
+            d.newTemporalDenoisedScalerWithDevice(raw)
+        };
+        let Some(s) = made else {
+            denoise_failed(&format!("no denoised scaler for {render:?} to {display:?}"));
+            return None;
+        };
+        if !round_trips(&s) {
+            denoise_failed("the denoised scaler's camera matrices did not read back");
+            return None;
+        }
+        Some(Scaler {
+            raw: Raw::Denoised(s),
+            reactive,
+        })
+    }
+
+    /// The denoised upscaler's guides, at the render size, drawn from the
+    /// G-buffer and the base colour (shaders/dlss_guides.wgsl `fs_metalfx`).
+    struct GuidePass {
+        diffuse: (wgpu::Texture, wgpu::TextureView),
+        specular: (wgpu::Texture, wgpu::TextureView),
+        normals: (wgpu::Texture, wgpu::TextureView),
+        roughness: (wgpu::Texture, wgpu::TextureView),
+        pipeline: wgpu::RenderPipeline,
+        group: wgpu::BindGroup,
+        buffer: wgpu::Buffer,
     }
 
     /// The temporal scaler of one render and display size, with the
@@ -395,6 +676,8 @@ mod imp {
         pipeline: wgpu::RenderPipeline,
         group: wgpu::BindGroup,
         buffer: wgpu::Buffer,
+        /// the denoised scaler's guides
+        guides: Option<GuidePass>,
         /// the scene's alpha over MetalFX's image (`fs_alpha`)
         alpha: (wgpu::RenderPipeline, wgpu::BindGroup),
         /// `AURORA_METALFX_JITTER`, read once
@@ -407,8 +690,9 @@ mod imp {
     impl MetalFx {
         /// MetalFX drawing `render` at `display` with `scaler`, made for
         /// those sizes ([`Maker::scaler`]); None, and FSR draws, when the
-        /// scaler asks for texture usages the viewer's lack or the video
-        /// memory refused its textures (the log says why).
+        /// scaler asks for texture usages the viewer's lack, the video
+        /// memory refused its textures (the log says why), or a denoised
+        /// scaler is given no guides.
         pub(crate) fn new(
             device: &wgpu::Device,
             queue: &wgpu::Queue,
@@ -418,28 +702,59 @@ mod imp {
             display: (u32, u32),
             inputs: &Inputs,
         ) -> Option<Self> {
-            let Scaler { raw: scaler, reactive } = scaler;
             let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let written = wgpu::TextureUsages::STORAGE_BINDING | read;
+            let reactive = scaler.reactive;
+            let unused = (0, read);
             // SAFETY: plain reads of the scaler's properties, the reactive
             // one only of a scaler made with the mask (macOS 14.4 and later)
             let needs = unsafe {
-                [
-                    (scaler.colorTextureUsage().0, read),
-                    (scaler.depthTextureUsage().0, inputs.depth.0.usage()),
-                    (scaler.motionTextureUsage().0, read),
-                    (scaler.outputTextureUsage().0, written),
-                    if reactive {
-                        (scaler.reactiveTextureUsage().0, inputs.reactive.usage())
-                    } else {
-                        (0, read)
-                    },
-                ]
+                match &scaler.raw {
+                    Raw::Plain(s) => [
+                        (s.colorTextureUsage().0, read),
+                        (s.depthTextureUsage().0, inputs.depth.0.usage()),
+                        (s.motionTextureUsage().0, read),
+                        (s.outputTextureUsage().0, written),
+                        if reactive {
+                            (s.reactiveTextureUsage().0, inputs.reactive.usage())
+                        } else {
+                            unused
+                        },
+                        unused,
+                        unused,
+                        unused,
+                        unused,
+                    ],
+                    Raw::Denoised(s) => [
+                        (s.colorTextureUsage().0, read),
+                        (s.depthTextureUsage().0, inputs.depth.0.usage()),
+                        (s.motionTextureUsage().0, read),
+                        (s.outputTextureUsage().0, written),
+                        if reactive {
+                            (s.reactiveTextureUsage().0, inputs.reactive.usage())
+                        } else {
+                            unused
+                        },
+                        (s.diffuseAlbedoTextureUsage().0, read),
+                        (s.specularAlbedoTextureUsage().0, read),
+                        (s.normalTextureUsage().0, read),
+                        (s.roughnessTextureUsage().0, read),
+                    ],
+                }
             };
             if let Some((need, _)) = needs.iter().find(|(need, given)| need & !super::metal_usage(*given) != 0) {
                 failed(&format!("it asks for texture usages {need:#x} the viewer's textures lack"));
                 return None;
             }
+            let denoised = matches!(scaler.raw, Raw::Denoised(_));
+            let guides_in = match (&inputs.guides, denoised) {
+                (Some(g), true) => Some(g),
+                (None, true) => {
+                    failed("the denoised scaler was given no guides");
+                    return None;
+                }
+                (_, false) => None,
+            };
             let texture = |label, size: (u32, u32), format, usage| {
                 let t = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -458,11 +773,19 @@ mod imp {
                 let v = t.create_view(&Default::default());
                 (t, v)
             };
-            let ((motion, color, output), refused) = crate::gpu_alloc::scoped(device, || {
+            let ((motion, color, output, guide_textures), refused) = crate::gpu_alloc::scoped(device, || {
                 (
                     texture("MetalFX motion vectors", render, MOTION_FORMAT, read),
                     texture("MetalFX colour", render, COLOR_FORMAT, read),
                     texture("MetalFX output", display, COLOR_FORMAT, written),
+                    guides_in.is_some().then(|| {
+                        (
+                            texture("MetalFX diffuse albedo", render, ALBEDO_FORMAT, read),
+                            texture("MetalFX specular albedo", render, ALBEDO_FORMAT, read),
+                            texture("MetalFX normals", render, NORMAL_FORMAT, read),
+                            texture("MetalFX roughness", render, ROUGHNESS_FORMAT, read),
+                        )
+                    }),
                 )
             });
             if refused {
@@ -494,23 +817,19 @@ mod imp {
                 // (noted for the line of a device loss, device_lost.rs)
                 crate::device_lost::submit_tracked(lost, queue, lost.last_frame(), [encoder.finish()]);
             }
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MetalFX inputs"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
-            });
-            let pass = |label, entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
+            let pass = |module: &wgpu::ShaderModule, label, entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
                 use crate::pipeline_cache::CachedPipelines as _;
                 device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: None,
                     vertex: wgpu::VertexState {
-                        module: &shader,
+                        module,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &shader,
+                        module,
                         entry_point: Some(entry_point),
                         compilation_options: Default::default(),
                         targets,
@@ -522,7 +841,12 @@ mod imp {
                     cache: None,
                 })
             };
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("MetalFX inputs"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
+            });
             let pipeline = pass(
+                &shader,
                 "MetalFX inputs",
                 "fs_main",
                 &[Some(MOTION_FORMAT.into()), Some(COLOR_FORMAT.into())],
@@ -533,29 +857,72 @@ mod imp {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            let view = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("MetalFX inputs"),
                 layout: &pipeline.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(inputs.depth.1),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(inputs.motion),
-                    },
+                    view(0, inputs.depth.1),
+                    view(1, inputs.motion),
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(inputs.color),
-                    },
+                    view(3, inputs.color),
                 ],
             });
+            let guides = guides_in.zip(guide_textures).map(|(g, (diffuse, specular, normals, roughness))| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("MetalFX guides"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_guides.wgsl").into()),
+                });
+                let pipeline = pass(
+                    &module,
+                    "MetalFX guides",
+                    "fs_metalfx",
+                    &[
+                        Some(ALBEDO_FORMAT.into()),
+                        Some(ALBEDO_FORMAT.into()),
+                        Some(NORMAL_FORMAT.into()),
+                        Some(ROUGHNESS_FORMAT.into()),
+                    ],
+                );
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("MetalFX guides"),
+                    size: std::mem::size_of::<GuidesU>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("MetalFX guides"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        view(0, inputs.depth.1),
+                        view(1, g.gbuf),
+                        view(2, g.albedo),
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        view(5, inputs.motion),
+                        view(6, inputs.color),
+                    ],
+                });
+                GuidePass {
+                    diffuse,
+                    specular,
+                    normals,
+                    roughness,
+                    pipeline,
+                    group,
+                    buffer,
+                }
+            });
             let alpha_pipeline = pass(
+                &shader,
                 "MetalFX alpha",
                 "fs_alpha",
                 &[Some(wgpu::ColorTargetState {
@@ -567,14 +934,11 @@ mod imp {
             let alpha_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("MetalFX alpha"),
                 layout: &alpha_pipeline.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(inputs.color),
-                }],
+                entries: &[view(3, inputs.color)],
             });
-            FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+            FAILED.store(false, Ordering::Relaxed);
             Some(Self {
-                scaler: Scaler { raw: scaler, reactive },
+                scaler,
                 render,
                 depth: inputs.depth.0.clone(),
                 reactive: reactive.then(|| inputs.reactive.clone()),
@@ -584,6 +948,7 @@ mod imp {
                 pipeline,
                 group,
                 buffer,
+                guides,
                 alpha: (alpha_pipeline, alpha_group),
                 flip: std::env::var("AURORA_METALFX_JITTER").unwrap_or_default(),
                 fresh: true,
@@ -601,9 +966,15 @@ mod imp {
             self.reactive.is_some()
         }
 
-        /// The inputs' pass into `encoder`, then MetalFX's work in a command
-        /// buffer of its own, to submit right after `encoder`'s. None when
-        /// the encoder is not a Metal one: FSR draws the frame.
+        /// The denoised upscaler draws: it cleans the traced light too.
+        pub(crate) fn denoises(&self) -> bool {
+            matches!(self.scaler.raw, Raw::Denoised(_))
+        }
+
+        /// The inputs' pass (and the guides' for the denoised scaler) into
+        /// `encoder`, then MetalFX's work in a command buffer of its own, to
+        /// submit right after `encoder`'s. None when the encoder is not a
+        /// Metal one: FSR draws the frame.
         pub(crate) fn encode(
             &mut self,
             device: &wgpu::Device,
@@ -619,18 +990,18 @@ mod imp {
                 pad: 0.0,
             };
             queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
+            let target = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
             {
-                let target = |view| {
-                    Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })
-                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("MetalFX inputs"),
                     color_attachments: &[target(&self.motion.1), target(&self.color.1)],
@@ -643,16 +1014,41 @@ mod imp {
                 pass.set_bind_group(0, &self.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            if let Some(g) = &self.guides {
+                let u = GuidesU {
+                    inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
+                    eye: f.view.inverse().w_axis.to_array(),
+                };
+                queue.write_buffer(&g.buffer, 0, bytemuck::bytes_of(&u));
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("MetalFX guides"),
+                    color_attachments: &[
+                        target(&g.diffuse.1),
+                        target(&g.specular.1),
+                        target(&g.normals.1),
+                        target(&g.roughness.1),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&g.pipeline);
+                pass.set_bind_group(0, &g.group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             let mut own = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("MetalFX") });
             let [jx, jy] = super::jitter(f.jitter, &self.flip);
             let [mx, my] = super::motion_scale(self.render);
+            let reset = f.reset || self.fresh;
             // SAFETY: the textures are this MetalFx's (and the renderer's
             // depth, which it clones): they outlive the submission, which
             // also uses each of them in wgpu's own passes, so wgpu keeps them
             // until the GPU is done. The hal textures are borrowed only for
             // the setters. The command buffer is `own`'s, opened by
             // `as_hal_mut` with no Metal encoder active, and submitted
-            // right after `encoder`'s.
+            // right after `encoder`'s. The matrices go to the denoised
+            // scaler's own simd_float4x4 properties.
             let encoded = unsafe {
                 let raw = |t: &wgpu::Texture| t.as_hal::<Metal>().map(|h| Retained::from(h.raw_handle()));
                 let (Some(color), Some(depth), Some(motion), Some(output)) =
@@ -664,27 +1060,61 @@ mod imp {
                     Some(t) => Some(raw(t)?),
                     None => None,
                 };
-                let s = self.scaler.get();
-                if let Some(r) = &reactive {
-                    s.setReactiveMaskTexture(Some(r));
+                let guides = match &self.guides {
+                    Some(g) => Some((raw(&g.diffuse.0)?, raw(&g.specular.0)?, raw(&g.normals.0)?, raw(&g.roughness.0)?)),
+                    None => None,
+                };
+                match (self.scaler.get(), guides) {
+                    (Raw::Plain(s), _) => {
+                        if let Some(r) = &reactive {
+                            s.setReactiveMaskTexture(Some(r));
+                        }
+                        s.setColorTexture(Some(&color));
+                        s.setDepthTexture(Some(&depth));
+                        s.setMotionTexture(Some(&motion));
+                        s.setOutputTexture(Some(&output));
+                        s.setInputContentWidth(self.render.0 as usize);
+                        s.setInputContentHeight(self.render.1 as usize);
+                        s.setJitterOffsetX(jx);
+                        s.setJitterOffsetY(jy);
+                        s.setMotionVectorScaleX(mx);
+                        s.setMotionVectorScaleY(my);
+                        s.setDepthReversed(true);
+                        s.setReset(reset);
+                        own.as_hal_mut::<Metal, _, _>(|e| {
+                            let cmd = e?.raw_command_buffer()?;
+                            s.encodeToCommandBuffer(cmd);
+                            Some(())
+                        })
+                    }
+                    (Raw::Denoised(s), Some((diffuse, specular, normals, roughness))) => {
+                        if let Some(r) = &reactive {
+                            s.setReactiveMaskTexture(Some(r));
+                        }
+                        s.setColorTexture(Some(&color));
+                        s.setDepthTexture(Some(&depth));
+                        s.setMotionTexture(Some(&motion));
+                        s.setDiffuseAlbedoTexture(Some(&diffuse));
+                        s.setSpecularAlbedoTexture(Some(&specular));
+                        s.setNormalTexture(Some(&normals));
+                        s.setRoughnessTexture(Some(&roughness));
+                        s.setOutputTexture(Some(&output));
+                        s.setJitterOffsetX(jx);
+                        s.setJitterOffsetY(jy);
+                        s.setMotionVectorScaleX(mx);
+                        s.setMotionVectorScaleY(my);
+                        s.setDepthReversed(true);
+                        s.setShouldResetHistory(reset);
+                        matrices::set(&**s, objc2::sel!(setWorldToViewMatrix:), f.view);
+                        matrices::set(&**s, objc2::sel!(setViewToClipMatrix:), f.proj);
+                        own.as_hal_mut::<Metal, _, _>(|e| {
+                            let cmd = e?.raw_command_buffer()?;
+                            s.encodeToCommandBuffer(cmd);
+                            Some(())
+                        })
+                    }
+                    (Raw::Denoised(_), None) => None,
                 }
-                s.setColorTexture(Some(&color));
-                s.setDepthTexture(Some(&depth));
-                s.setMotionTexture(Some(&motion));
-                s.setOutputTexture(Some(&output));
-                s.setInputContentWidth(self.render.0 as usize);
-                s.setInputContentHeight(self.render.1 as usize);
-                s.setJitterOffsetX(jx);
-                s.setJitterOffsetY(jy);
-                s.setMotionVectorScaleX(mx);
-                s.setMotionVectorScaleY(my);
-                s.setDepthReversed(true);
-                s.setReset(f.reset || self.fresh);
-                own.as_hal_mut::<Metal, _, _>(|e| {
-                    let cmd = e?.raw_command_buffer()?;
-                    s.encodeToCommandBuffer(cmd);
-                    Some(())
-                })
             };
             if encoded.is_none() {
                 failed("not a Metal command encoder");
@@ -736,6 +1166,10 @@ mod imp {
         false
     }
 
+    pub(crate) fn denoise_supported() -> bool {
+        false
+    }
+
     /// No MetalFX outside macOS: never made.
     pub(crate) enum Scaler {}
 
@@ -743,11 +1177,11 @@ mod imp {
     pub(crate) struct Maker;
 
     impl Maker {
-        pub(crate) fn scaler(&mut self, _: &wgpu::Device, _: (u32, u32), _: (u32, u32), _: bool) -> Option<Scaler> {
+        pub(crate) fn scaler(&mut self, _: &wgpu::Device, _: (u32, u32), _: (u32, u32), _: bool, _: bool) -> Option<Scaler> {
             None
         }
 
-        pub(crate) fn refuse(&mut self, _: (u32, u32), _: (u32, u32), _: bool) {}
+        pub(crate) fn refuse(&mut self, _: (u32, u32), _: (u32, u32), _: bool, _: bool) {}
 
         pub(crate) fn forget(&mut self) {}
     }
@@ -772,6 +1206,10 @@ mod imp {
         }
 
         pub(crate) fn reads_reactive(&self) -> bool {
+            match *self {}
+        }
+
+        pub(crate) fn denoises(&self) -> bool {
             match *self {}
         }
 

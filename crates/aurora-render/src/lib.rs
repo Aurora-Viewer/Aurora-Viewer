@@ -78,6 +78,11 @@ pub fn metalfx_wanted(setting: bool) -> bool {
 pub fn metalfx_reactive_supported() -> bool {
     metalfx::reactive_supported()
 }
+/// MetalFX's denoised upscaler can draw on this Mac (macOS 26 and later,
+/// Apple silicon): Preferences greys its experimental switch otherwise.
+pub fn metalfx_denoise_supported() -> bool {
+    metalfx::denoise_supported()
+}
 /// MetalFX reads FSR's reactive mask: the setting
 /// (`RenderSettings::metalfx_reactive`), unless `AURORA_METALFX_REACTIVE`
 /// overrides it for this launch, where the system has it (metalfx.rs).

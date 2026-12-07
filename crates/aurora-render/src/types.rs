@@ -1843,6 +1843,9 @@ pub enum DlssDrawing {
     Rr,
     /// Apple MetalFX's temporal upscaler, on macOS (metalfx.rs).
     MetalFx,
+    /// Apple MetalFX's denoised upscaler: it also denoises the traced
+    /// lighting (metalfx.rs).
+    MetalFxDenoised,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1868,6 +1871,9 @@ pub struct RenderSettings {
     /// faces, the particles and the water leave no trail (experimental, off
     /// by default; macOS 14.4 and later, metalfx.rs).
     pub metalfx_reactive: bool,
+    /// MetalFX's denoised upscaler cleans the traced light while it upscales
+    /// (experimental, off by default; macOS 26 and later, metalfx.rs).
+    pub metalfx_denoise: bool,
     /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
@@ -1952,8 +1958,8 @@ pub struct RenderSettings {
 
 impl RenderSettings {
     /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
-    /// or the rain; the renderer draws it for Ray Reconstruction's guides
-    /// too (renderer.rs, `rr_wanted`).
+    /// or the rain; the renderer draws it for Ray Reconstruction's guides,
+    /// and MetalFX's denoised upscaler's, too (renderer.rs, `rr_wanted`).
     pub fn gbuffer(&self) -> bool {
         self.ssr || self.rain_surfaces
     }
@@ -1963,12 +1969,25 @@ impl RenderSettings {
     /// device opened with Ray Reconstruction's extensions. The renderer
     /// draws its guides, the G-buffer with a base colour beside it, when Streamline
     /// has not refused it and something is traced (renderer.rs,
-    /// `rr_wanted`); super resolution draws otherwise.
+    /// `rr_wanted`); super resolution draws otherwise. MetalFX's denoised
+    /// upscaler reads the same guides ([`Self::metalfx_denoised`]).
     pub fn rr_guides(&self) -> bool {
+        self.metalfx_denoised()
+            || matches!(self.aa, AntiAliasing::Fsr(_))
+                && crate::dlss::wanted(self.dlss)
+                && crate::dlss::rr_wanted(self.dlss_rr)
+                && crate::dlss::rr_device()
+    }
+
+    /// MetalFX's denoised upscaler is asked for (`metalfx_denoise`, unless
+    /// `AURORA_METALFX_DENOISE` says otherwise): MetalFX draws the FSR
+    /// frames. The renderer draws Ray Reconstruction's guides for it when
+    /// the system has it and something is traced (renderer.rs,
+    /// `rr_wanted`); the plain upscaler draws otherwise.
+    pub fn metalfx_denoised(&self) -> bool {
         matches!(self.aa, AntiAliasing::Fsr(_))
-            && crate::dlss::wanted(self.dlss)
-            && crate::dlss::rr_wanted(self.dlss_rr)
-            && crate::dlss::rr_device()
+            && crate::metalfx::wanted(self.metalfx)
+            && crate::metalfx::denoise_wanted(self.metalfx_denoise)
     }
 
     /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
@@ -2000,6 +2019,7 @@ impl Default for RenderSettings {
             dlss: false,
             metalfx: false,
             metalfx_reactive: false,
+            metalfx_denoise: false,
             dlss_rr: false,
             dlss_fg: false,
             dlss_reflex: DlssReflex::Off,

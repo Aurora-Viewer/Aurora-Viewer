@@ -2041,6 +2041,10 @@ pub struct Settings {
     /// off by default; macOS 14.4 and later; aurora-render metalfx.rs). Like
     /// `metalfx`, this computer's.
     pub metalfx_reactive: bool,
+    /// With MetalFX: its denoised upscaler also cleans the traced light
+    /// (experimental, off by default; macOS 26 and later on Apple silicon;
+    /// aurora-render metalfx.rs). Like `metalfx`, this computer's.
+    pub metalfx_denoise: bool,
     /// The model DLSS draws with: 0 NVIDIA's choice per mode, 1 K, 2 L,
     /// 3 M (`aurora_render::DlssModel`). Like `dlss`, this computer's.
     pub dlss_model: u8,
@@ -3297,6 +3301,7 @@ impl Default for Settings {
             dlss: false,
             metalfx: false,
             metalfx_reactive: false,
+            metalfx_denoise: false,
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
@@ -4752,6 +4757,7 @@ impl Settings {
             dlss: self.dlss,
             metalfx: self.metalfx,
             metalfx_reactive: self.metalfx_reactive,
+            metalfx_denoise: self.metalfx_denoise,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
