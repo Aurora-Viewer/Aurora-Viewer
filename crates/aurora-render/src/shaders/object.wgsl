@@ -58,6 +58,54 @@ override WORLD_LEFT_PICK: bool = false;
 // clip plane and alpha mask, as before (A/B only).
 override REFLECT_LATE_MASK: bool = false;
 
+// An object changing its level of detail (the viewer's scene/lod_fade.rs):
+// for LOD_FADE_MS its new faces (`DrawRecord::LOD_FADE_IN`, 1) and its old
+// ones (`LOD_FADE_OUT`, 2) are both drawn, through the masked passes, and
+// each pixel keeps one of them: the new where the dither is below the
+// fade's progress, the old elsewhere. Both read the same dither, so where
+// they overlap a pixel shows exactly one: depth, shadows and the G-buffer
+// stay those of an opaque surface, with no sorting and no blending.
+const LOD_FADE_MS: f32 = 250.0;
+
+// Interleaved gradient noise (Jimenez 2014), in [0, 1). Under a temporal
+// anti-aliasing the pattern moves each frame (the effects clock stands for
+// the frame number) and the history blends it into a fade; otherwise it
+// stays still, a fine screen door for a quarter of a second.
+fn lod_fade_dither(pixel: vec2<f32>, clock_ms: u32, temporal: bool) -> f32 {
+    let shift = select(0.0, f32(clock_ms % 64u) * 5.588238, temporal);
+    let p = floor(pixel) + vec2<f32>(shift);
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Whether the fragment at `pixel` of a record taking part in a change of
+// level is left out at `clock_ms` (`identity.w`: the start in ms, its two
+// low bits the mode, 0 none).
+fn lod_fade_hides(rec: DrawRecord, pixel: vec2<f32>, clock_ms: u32, temporal: bool) -> bool {
+    let fade = rec.identity.w;
+    let mode = fade & 3u;
+    if (mode == 0u) { return false; }
+    let elapsed = f32(bitcast<i32>(clock_ms - (fade & ~3u)));
+    let t = clamp(elapsed / LOD_FADE_MS, 0.0, 1.0);
+    let d = lod_fade_dither(pixel, clock_ms, temporal);
+    // the new faces show where d < t, the old ones where d >= t (each in
+    // its parentheses: bare, `d < t, d >` would read as a template list)
+    return select((d < t), (d >= t), mode == 1u);
+}
+
+// The cross-fade in the passes the frame's uniform drives (main view,
+// prepass, reflections).
+fn lod_fade_clip(rec: DrawRecord, pixel: vec2<f32>) {
+    if (lod_fade_hides(rec, pixel, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u)) {
+        discard;
+    }
+}
+
+// An opaque face drawn through the masked passes for its fade: its texture
+// alpha is no coverage there, as in its own pass.
+fn lod_fade_opaque(rec: DrawRecord) -> bool {
+    return (rec.identity.w & 3u) != 0u && (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;
+}
+
 // Evaluated after skinning/attachment placement, in every surface/depth pass.
 // Outside the actual ellipse, even geometry beyond the plane stays visible.
 fn portal_clip(rec: DrawRecord, position: vec3<f32>) {
@@ -770,6 +818,7 @@ fn fs_depth_portal(in: DepthOut) {
 // A draws its masked faces against this depth without writing any, so the
 // two tests must keep the same texels.
 fn prepass_mask_alpha(rec: DrawRecord, uv: vec2<f32>) -> f32 {
+    if (lod_fade_opaque(rec)) { return 1.0; }
     let t = sample_tex(rec.tex.x, uv).a;
     return select(t, 1.0, (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) * rec.base_color.a;
 }
@@ -779,6 +828,7 @@ fn prepass_mask_alpha(rec: DrawRecord, uv: vec2<f32>) -> f32 {
 fn fs_depth_mask(in: VsOut) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    lod_fade_clip(rec, in.clip.xy);
     let a = prepass_mask_alpha(rec, in.uv);
     if (a < rec.params.w) {
         discard;
@@ -882,6 +932,7 @@ fn fs_depth_portal_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) 
 fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    lod_fade_clip(rec, in.clip.xy);
     let a = prepass_mask_alpha(rec, in.uv);
     if (a < rec.params.w) {
         discard;
@@ -2314,7 +2365,7 @@ fn gbuffer(s: Shaded) -> vec4<f32> {
 // texture whose alpha channel holds something else.
 fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
     let cutoff = rec.params.w;
-    if (cutoff <= 0.0) {
+    if (cutoff <= 0.0 || lod_fade_opaque(rec)) {
         return vec4<f32>(c.rgb, 1.0);
     }
     if (!ALPHA_TO_COVERAGE) {
@@ -2342,6 +2393,7 @@ fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     let m = eval_material(in, front);
     // Evaluate derivatives before rejection, but do not light uncovered pixels.
     // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
+    lod_fade_clip(rec, in.clip.xy);
     let alpha = mask_color(rec, m.color).a;
     if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
     return vec4<f32>(shade_material(in, m).color.rgb, alpha);
@@ -2373,6 +2425,7 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     let rec = records[in.record];
     let m = eval_material(in, front);
+    lod_fade_clip(rec, in.clip.xy);
     let alpha = mask_color(rec, m.color).a;
     if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
     let s = shade_material(in, m);
@@ -2396,6 +2449,7 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if (!facing && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
     }
+    lod_fade_clip(rec, in.clip.xy);
     // The clip plane and the alpha mask before the lights, as fs_mask
     // (#2185): a grass blade's empty texels and what lies beyond the water
     // plane were lit in full, then thrown away (#3442: the water reflection
@@ -4213,6 +4267,9 @@ fn vs_shadow(in: VsIn) -> ShadowOut {
 fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    // a change of level fades the shadow too, its dither still (the shadow
+    // map's texels are filtered anyway)
+    if (lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)) { discard; }
     // the rain's shelter map, seen from straight above (+Y up on the map,
     // as on the ground: a face turned up keeps its winding, `front`): it
     // holds what is seen from above, so a face turned down that the scene

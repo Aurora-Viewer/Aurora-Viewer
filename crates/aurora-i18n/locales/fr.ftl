@@ -16859,6 +16859,8 @@ debug-settings-type-color = Couleur
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = Arbres
 ui-options-trees-hint = Détail des arbres Linden à distance (0,5 par défaut). À 0, les arbres et l'herbe ne sont pas affichés.
+ui-options-smooth-lod = Changements de détail en douceur
+ui-options-smooth-lod-hint = Quand un objet change de niveau de détail, les deux niveaux se fondent en un quart de seconde au lieu de changer d'un coup, et un objet à la limite ne passe plus sans cesse de l'un à l'autre.
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = Ce que devient un prim créé avec l'outil Créer.
