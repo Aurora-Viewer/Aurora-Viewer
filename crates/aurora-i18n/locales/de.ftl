@@ -8110,7 +8110,6 @@ photo-quality-warning-title = Die Grafik aufs Maximum treiben?
 photo-quality-warning-text = Die Fotoqualität hebt bei geöffnetem Fotofenster alle Grafikeinstellungen auf ihr Maximum: Sichtweite, Detaillierungsgrad (LOD), Schatten, Reflexionen, Texturen in voller Auflösung, MSAA 8x und ein in doppelter Größe gezeichnetes Bild. Auf einem bescheidenen Computer oder einer bescheidenen Grafikkarte kann der Viewer stark langsamer werden, einfrieren oder abstürzen. Ihre Einstellungen werden wiederhergestellt, wenn Sie sie ausschalten oder das Fotofenster schließen.
 photo-quality-warning-ok = Trotzdem einschalten
 photo-quality-loading = Details werden geladen… ({ $count } Texturen)
-photo-quality-reduced = Qualität reduziert: Videospeicher fast voll
 photo-quality-off-after-crash = Fotoqualität nach einem Absturz ausschalten
 photo-quality-off-after-crash-help = Wenn Aurora abstürzt oder angehalten wird, während die Fotoqualität aktiviert ist, wird sie beim nächsten Start ausgeschaltet, und der Anmeldebildschirm weist darauf hin.
 photo-freeze-hint = Jetzt aufgenommen und bis zum Speichern auf dem Bildschirm angezeigt
