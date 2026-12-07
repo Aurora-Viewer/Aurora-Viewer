@@ -144,6 +144,44 @@ struct Entry {
     keep: KeepAlive,
 }
 
+/// What a window outside skips, for a test of the crash at the viewer's
+/// exit with DLSS frame generation and a window outside (#5344):
+/// `AURORA_DLSS_FG_OUTSIDE`, docs/TESTING.md.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    /// Nothing: the window is drawn.
+    None,
+    /// `nopresent`: its swapchain is made, never drawn or presented.
+    Present,
+    /// `noswapchain`: its surface is made, never a swapchain.
+    Swapchain,
+}
+
+impl Skip {
+    fn parse(value: Option<&str>) -> Skip {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("nopresent") => Skip::Present,
+            Some("noswapchain") => Skip::Swapchain,
+            _ => Skip::None,
+        }
+    }
+
+    fn launch() -> Skip {
+        static SKIP: std::sync::OnceLock<Skip> = std::sync::OnceLock::new();
+        *SKIP.get_or_init(|| {
+            let value = std::env::var("AURORA_DLSS_FG_OUTSIDE").ok();
+            let skip = Skip::parse(value.as_deref());
+            if let Some(value) = value.filter(|_| skip != Skip::None) {
+                log::warn!(
+                    "AURORA_DLSS_FG_OUTSIDE={}: a test, windows outside the viewer stay blank",
+                    value.trim()
+                );
+            }
+            skip
+        })
+    }
+}
+
 /// The render thread's side: the surfaces of the windows outside.
 #[derive(Default)]
 pub(crate) struct Surfaces {
@@ -258,7 +296,12 @@ impl Surfaces {
                     };
                     // (kept only once configured: a surface wgpu refused
                     // panics at its first draw, `present::try_configure`)
-                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
+                    let skip = Skip::launch();
+                    let made = if skip == Skip::Swapchain {
+                        made
+                    } else {
+                        made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config))
+                    };
                     match made {
                         Ok(config) => {
                             // (a lost device gives `Ok` with no
@@ -272,7 +315,14 @@ impl Surfaces {
                                     config.width,
                                     config.height,
                                     config.present_mode,
-                                    if past { ", its swapchain made past Streamline" } else { "" }
+                                    match (skip, past) {
+                                        (Skip::Swapchain, _) => ", no swapchain made (AURORA_DLSS_FG_OUTSIDE)",
+                                        (Skip::Present, true) =>
+                                            ", its swapchain made past Streamline, never presented (AURORA_DLSS_FG_OUTSIDE)",
+                                        (Skip::Present, false) => ", never presented (AURORA_DLSS_FG_OUTSIDE)",
+                                        (Skip::None, true) => ", its swapchain made past Streamline",
+                                        (Skip::None, false) => "",
+                                    }
                                 );
                             }
                             self.entries.insert(
@@ -399,6 +449,12 @@ impl Entry {
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
     ) -> bool {
+        // (`AURORA_DLSS_FG_OUTSIDE`: no swapchain to draw to, or one never
+        // presented; its frames are dropped)
+        if Skip::launch() != Skip::None {
+            self.pending = None;
+            return false;
+        }
         let Some((width, height)) = self.pending.as_ref().map(|f| (f.width.max(1), f.height.max(1))) else {
             return false;
         };
@@ -565,6 +621,16 @@ mod tests {
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_test_switch_for_frame_generation_reads_its_two_words() {
+        assert_eq!(Skip::parse(None), Skip::None);
+        assert_eq!(Skip::parse(Some("")), Skip::None);
+        assert_eq!(Skip::parse(Some("0")), Skip::None);
+        assert_eq!(Skip::parse(Some("nopresent")), Skip::Present);
+        assert_eq!(Skip::parse(Some(" NoPresent ")), Skip::Present);
+        assert_eq!(Skip::parse(Some("noswapchain")), Skip::Swapchain);
     }
 
     #[test]
