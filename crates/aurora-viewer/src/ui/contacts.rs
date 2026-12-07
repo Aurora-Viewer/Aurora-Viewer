@@ -1770,7 +1770,8 @@ fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contac
     // Our settings in the group, which Firestorm only offers in the group
     // profile (LLPanelGroupGeneral's "My Group Settings"): the same switches
     // as Aurora's People sheet, so that the Legacy list (Legacy People, the
-    // Bubbles and Lines conversations) reaches them too.
+    // Bubbles and Lines conversations) reaches them too. Visible difference:
+    // these three rows are not in Firestorm's menu_people_groups.xml.
     if let Some((notices, profile)) = world.groups.group(&id).map(|g| (g.accept_notices, g.list_in_profile)) {
         menu::separator(ui, p);
         if menu::check(ui, p, "id-filled", aurora_i18n::tr!("people-groups-in-profile"), profile, true) {
@@ -2726,9 +2727,10 @@ mod tests {
 
     /// The Legacy list's group menu (Legacy People, the Bubbles and Lines
     /// conversations) switches "Show in my profile" and the notices of a
-    /// group we are in, each keeping the other flag; "none" has no switch.
+    /// group we are in, each keeping the other flag, and blocks the chat of a
+    /// group we receive; "none" has no switch.
     #[test]
-    fn the_group_menu_switches_profile_listing_and_notices() {
+    fn the_group_menu_switches_profile_listing_notices_and_chat() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let group = id(40);
         world.apply(aurora_net::NetEvent::Groups(vec![aurora_net::GroupMembership {
@@ -2809,6 +2811,20 @@ mod tests {
                 "{key}: {sent:?}"
             );
         }
+
+        // the chat is received: its row asks to block it (exoGroupMuteList)
+        context::take_requests(&ctx);
+        let texts = frame(&mut world, group, Vec::new());
+        let want = label("people-groups-receive-chat");
+        let at = texts.iter().find(|(t, _)| *t == want).map(|(_, at)| *at);
+        let at = at.unwrap_or_else(|| panic!("people-groups-receive-chat in {texts:?}"));
+        frame(&mut world, group, click(at));
+        let asked = context::take_requests(&ctx);
+        assert!(
+            matches!(asked[..], [CtxAction::GroupChatBlocked(g, true)] if g == group),
+            "{asked:?}"
+        );
+        assert!(world.groups.take_commands().is_empty(), "the chat row sends no group flags");
     }
 
     #[test]
