@@ -24,9 +24,7 @@
 //! has its place here. The panels fade while the map is dragged, and those
 //! of the last frame keep the map from taking their clicks.
 
-use super::{
-    DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, PAN_TAU_CENTER, WorldMapAction, WorldMapUi, ZOOM_MAX, ZOOM_MIN, item_icon, own_place,
-};
+use super::{DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, WorldMapAction, WorldMapUi, item_icon, own_place};
 use crate::settings::MapSettings;
 use crate::theme::Palette;
 use crate::ui::map_tiles::{MapTiles, scale_to_level};
@@ -699,7 +697,7 @@ impl WorldMapUi {
         }
         let fade = if dragging { 0.55 } else { 1.0 };
         let card = self.place_card(ui, p, world, tiles, cam, pictures, map, fade, actions);
-        self.nav(ui, p, map, fade, world.rlva_home_button_enabled(), actions);
+        self.nav(ui, p, world, map, fade, actions);
         let layers = self.layers(ui, p, opts, map, fade);
         if let Some(tab) = self.ov.drawer {
             let mut top = map.top() + EDGE + SEARCH_ROW_H + GAP;
@@ -1508,6 +1506,14 @@ impl WorldMapUi {
                 enabled: detail,
             },
             PillFace {
+                icon: "globe-filled",
+                tint: p.teal,
+                label: aurora_i18n::tr!("ui-worldmap-globe"),
+                badges: Vec::new(),
+                on: opts.world_globe,
+                enabled: true,
+            },
+            PillFace {
                 icon: "adjustments-horizontal-filled",
                 tint: p.ink,
                 label: "",
@@ -1523,6 +1529,7 @@ impl WorldMapUi {
             aurora_i18n::tr!("ui-worldmap-landmarks-layer"),
             aurora_i18n::tr!("ui-worldmap-infohubs"),
             aurora_i18n::tr!("ui-worldmap-telehubs"),
+            aurora_i18n::tr!("ui-worldmap-globe-hint"),
             aurora_i18n::tr!("ui-worldmap-layer-options"),
         ];
         // rows filled from the left, each pushed against the right edge
@@ -1612,6 +1619,14 @@ impl WorldMapUi {
                             aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
                             &mut opts.world_double_click_tp,
                         );
+                        crate::ui::menu::toggle_tip(
+                            ui,
+                            p,
+                            "pinned-filled",
+                            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport"),
+                            &mut opts.world_keep_place_on_teleport,
+                            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"),
+                        );
                     });
                 } else if resp.clicked() {
                     clicked = Some(i);
@@ -1627,6 +1642,7 @@ impl WorldMapUi {
             Some(3) => opts.world_landmarks ^= true,
             Some(4) => opts.world_infohubs ^= true,
             Some(5) => opts.world_telehubs ^= true,
+            Some(6) => opts.world_globe ^= true,
             _ => {}
         }
         layer_rect
@@ -1635,7 +1651,8 @@ impl WorldMapUi {
     /// Bottom right: zoom in and out, back to our position, home.
     /// `can_go_home`: RLVa leaves Teleport Home allowed (the Go Home button
     /// of LLFloaterWorldMap).
-    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, fade: f32, can_go_home: bool, actions: &mut Vec<WorldMapAction>) {
+    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, map: Rect, fade: f32, actions: &mut Vec<WorldMapAction>) {
+        let can_go_home = world.rlva_home_button_enabled();
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1648,10 +1665,10 @@ impl WorldMapUi {
         let ui = &mut panel.frame.content_ui;
         ui.spacing_mut().item_spacing.y = 4.0;
         let size = Vec2::splat(NAV_BUTTON);
-        let zin = widgets::action_button_if(ui, p, "plus", "", ActionKind::Flat, size, self.target_zoom < ZOOM_MAX)
+        let zin = widgets::action_button_if(ui, p, "plus", "", ActionKind::Flat, size, self.can_zoom_in())
             .on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-in"))
             .clicked();
-        let zout = widgets::action_button_if(ui, p, "minus", "", ActionKind::Flat, size, self.target_zoom > ZOOM_MIN)
+        let zout = widgets::action_button_if(ui, p, "minus", "", ActionKind::Flat, size, self.can_zoom_out())
             .on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-out"))
             .clicked();
         let me = widgets::action_button(ui, p, "current-location-filled", "", ActionKind::Flat, size)
@@ -1662,13 +1679,10 @@ impl WorldMapUi {
             .clicked();
         self.ov.close(panel);
         if zin || zout {
-            let step = if zin { ZOOM_STEP } else { -ZOOM_STEP };
-            self.target_zoom = (self.target_zoom + step).clamp(ZOOM_MIN, ZOOM_MAX);
-            self.zoom_pivot = None;
+            self.zoom_step(if zin { ZOOM_STEP } else { -ZOOM_STEP });
         }
         if me {
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         if home {
             actions.push(WorldMapAction::TeleportHome);
@@ -2037,8 +2051,7 @@ impl WorldMapUi {
             self.landmark = None;
             self.ov.landmark_at = None;
             self.selected = None;
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         if close {
             self.ov.card_closed = Some(selection);
