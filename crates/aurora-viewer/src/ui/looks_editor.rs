@@ -120,6 +120,9 @@ struct Carried(String);
 #[derive(Debug, Default)]
 pub struct LooksUi {
     pub tab: Tab,
+    /// Why the last import did not open (another file dialog is open),
+    /// said under the import until that dialog closes (`app::snapshot`).
+    pub note: Option<String>,
     pub query: String,
     /// Aurora's section shown alone (None: all of them).
     pub section: Option<AuroraSection>,
@@ -1260,6 +1263,9 @@ impl LooksUi {
                 out.push(Action::OpenLutFolder);
             }
         });
+        if let Some(note) = &self.note {
+            ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.warn)).wrap());
+        }
         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-lut-hint")).size(11.0).color(p.muted)).wrap());
     }
 
