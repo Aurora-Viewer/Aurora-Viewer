@@ -52,7 +52,8 @@ pub enum Action {
         request: Uuid,
         name: String,
     },
-    Paste(ScriptTarget),
+    /// Paste the system clipboard into this source field, as Ctrl+V does.
+    Paste(egui::Id),
     SettingsChanged,
     Save {
         request: Uuid,
@@ -136,6 +137,12 @@ impl Editor {
     }
 
     fn can_save(&self) -> bool {
+        self.can_compile() && (self.dirty() || self.compile_failed || self.recompile_allowed)
+    }
+
+    /// Save's rules without the need for a change: Recompile (#5490) sends
+    /// the same text to be compiled again, only where Save could send it.
+    fn can_compile(&self) -> bool {
         self.loaded
             && self.can_edit
             && !self.colors.active()
@@ -143,7 +150,6 @@ impl Editor {
             && self.loading.is_none()
             && (self.target.object.is_nil()
                 || (self.running.is_some() && self.experience.selected.is_some() && self.experience.loading.is_none()))
-            && (self.dirty() || self.compile_failed || self.recompile_allowed)
             && self.source.len() <= MAX_SOURCE
     }
 
@@ -151,6 +157,21 @@ impl Editor {
         if !self.can_save() {
             return None;
         }
+        self.submit()
+    }
+
+    /// Compile the script again even when it is unchanged (#5490), as Save
+    /// does with "Allow recompilation without source changes" on, without
+    /// needing the preprocessor. An Aurora addition: Firestorm's editor
+    /// recompiles only through that setting or Build › Scripts.
+    fn recompile(&mut self) -> Option<Action> {
+        if !self.can_compile() {
+            return None;
+        }
+        self.submit()
+    }
+
+    fn submit(&mut self) -> Option<Action> {
         let request = Uuid::new_v4();
         self.saving = Some(PendingSave {
             request,
@@ -161,6 +182,7 @@ impl Editor {
         });
         self.status = aurora_i18n::tr!("script-saving").into();
         self.errors.clear();
+        self.tools.error_in_source.clear();
         self.tools.diagnostics_processed = false;
         // the LSL preprocessor would mangle SLua source
         if self.processor_settings.preprocessor && self.compile != CompileTarget::Luau {
@@ -701,7 +723,18 @@ impl Editors {
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;
                 e.compile_failed = !saved.compiled;
-                e.errors.clone_from(&saved.errors);
+                // #5064: the lines of a preprocessed upload are the
+                // preprocessor's; an error is told where it is in the script
+                // once, here, not on every frame
+                (e.errors, e.tools.error_in_source) = if e.tools.diagnostics_processed {
+                    saved
+                        .errors
+                        .iter()
+                        .map(|error| preprocessor::map_error(error, &e.tools.origins))
+                        .unzip()
+                } else {
+                    (saved.errors.clone(), Vec::new())
+                };
                 e.status = if !saved.compiled {
                     aurora_i18n::tr!("script-compile-failed")
                 } else if saved.checked {
@@ -734,21 +767,6 @@ impl Editors {
                 e.baseline_compile = compile;
             }
             e.running = Some(running);
-        }
-    }
-
-    pub fn paste(&mut self, ctx: &egui::Context, target: ScriptTarget, text: &str) {
-        let Some(e) = self
-            .documents
-            .iter_mut()
-            .find(|e| e.target == target && e.can_edit && e.loaded && e.saving.is_none() && !e.tools.processed)
-        else {
-            return;
-        };
-        let id = egui::Id::unique((&format!("script_editor_{}_{}", target.object, target.item), "source_text"));
-        let [a, b] = editing::cursor(ctx, id).sorted_cursors();
-        if !editing::replace(ctx, id, &mut e.source, a.index.0..b.index.0, text) {
-            e.status = aurora_i18n::tr!("script-source-too-large").into();
         }
     }
 
@@ -819,6 +837,7 @@ impl Editors {
                         e.tools.has_processed = true;
                         e.tools.diagnostics_processed = true;
                         e.tools.processed_source = output.uploaded.clone();
+                        e.tools.origins = output.origins;
                         // LLPreviewLSL::saveIfNeeded: //mono and //lsl2 only choose between the LSL VMs
                         if let Some(mono) = output.mono
                             && matches!(e.compile, CompileTarget::Mono | CompileTarget::Lsl2)
@@ -1726,8 +1745,8 @@ mod tests {
             let rect = ctx.memory(|m| m.area_rect(id)).unwrap();
             let room = super::super::layout::move_area(&ctx);
             let visible = rect.intersect(room);
-            assert!(visible.width() >= super::super::layout::TITLE_GRIP - 1.5, "{delta:?}: {rect:?}");
-            assert!(visible.height() >= super::super::layout::TITLE_BAR_H - 1.5, "{delta:?}: {rect:?}");
+            assert!(visible.width() >= super::super::layout::EDGE_GRIP - 1.5, "{delta:?}: {rect:?}");
+            assert!(visible.height() >= super::super::layout::EDGE_GRIP - 1.5, "{delta:?}: {rect:?}");
             if delta.x < 0.0 {
                 assert!(rect.left() < room.left());
             }
@@ -2079,7 +2098,37 @@ print(\"bye\")"
     }
 
     #[test]
-    fn unknown_association_requires_a_choice_and_disconnect_rejects_metadata() {
+    fn recompile_sends_an_unchanged_script_only_where_save_could() {
+        // #5490: Save needs a change, Recompile does not
+        let mut editors = Editors::default();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(1),
+        };
+        let request = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("original".into()));
+        let e = &mut editors.documents[0];
+        assert!(!e.can_save());
+        assert!(e.can_compile());
+        let Some(Action::Save { source, .. }) = e.recompile() else {
+            panic!("recompile")
+        };
+        assert_eq!(source, "original");
+        assert!(!e.can_compile(), "one save at a time");
+        // a script the agent cannot modify is never sent
+        let other = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(2),
+        };
+        let request = editors.open(other, "Read only".into(), true, false, 0).expect("load");
+        editors.loaded(request, other, Ok("original".into()));
+        let e = &mut editors.documents[1];
+        assert!(!e.can_compile());
+        assert!(e.recompile().is_none());
+    }
+
+    #[test]
+    fn unknown_association_saves_with_none_like_firestorm_and_disconnect_rejects_metadata() {
         use aurora_net::scripts::experiences::ScriptExperiences;
         let mut editors = Editors::default();
         let target = ScriptTarget {
@@ -2102,8 +2151,8 @@ print(\"bye\")"
                 available: Ok(vec![]),
             },
         );
-        assert!(!editors.documents[0].can_save());
-        editors.documents[0].experience.selected = Some(Uuid::nil());
+        // #4993: LLScriptEdCore saves with no experience when the read fails
+        assert_eq!(editors.documents[0].experience.selected, Some(Uuid::nil()));
         assert!(editors.documents[0].can_save());
         let Action::Experiences { request, .. } = editors.load_experiences(target).expect("retry") else {
             panic!("load")
