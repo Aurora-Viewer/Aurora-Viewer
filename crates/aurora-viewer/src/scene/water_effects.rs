@@ -1279,7 +1279,15 @@ impl Scene {
         // (the lakes' chop only while some water around takes it)
         effects.sea.set_lakes(effects.sea_grid.as_ref().is_some_and(|g| g.lakes));
         effects.follow_region(world, eye.truncate());
-        self.lists.water_sea = effects.sea.advance(time, wind, eye.truncate());
+        // (with enhanced water off nothing reads the sea, every reader is
+        // behind its switch: it rests, its whitecaps not measured twice a
+        // second, and takes the wind as it is when turned on again)
+        self.lists.water_sea = if settings.enabled {
+            effects.sea.advance(time, wind, eye.truncate())
+        } else {
+            effects.sea.rest();
+            self.lists.water_sea
+        };
         self.lists.water_spray = if waves && settings.splashes { tune.spray } else { 0.0 };
         // (the CPU's samplers read the maps of this frame, as the GPU)
         effects.ground.ocean = effects.sea.maps();

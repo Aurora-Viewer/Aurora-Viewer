@@ -211,6 +211,19 @@ impl AvatarWet {
             if !at.is_finite() || at.distance(eye) > RANGE {
                 continue;
             }
+            // the test water level (Debug Settings) on the own avatar, which
+            // its joints set
+            let testing = *id == self.own && settings.wet_test_level > 0.0;
+            let water_here = if testing { None } else { water(at.truncate()) };
+            // nothing to do far above the water with nothing wet: known from
+            // the root before its joints are placed (they stand within STRAY
+            // of it), the way out of nearly every avatar in range, on land
+            // or in a skybox, without placing its joints each frame
+            let dry = self.avatars.get(id).is_none_or(|w| !w.wet());
+            if dry && !testing && water_here.is_none_or(|(_, level)| at.z - STRAY - REACH_POINT > level + crest + 0.5) {
+                self.avatars.remove(id);
+                continue;
+            }
             // the joints in use, where they are in the world
             let mut low = f32::INFINITY;
             let mut high = f32::NEG_INFINITY;
@@ -238,13 +251,13 @@ impl AvatarWet {
             // the test water level (Debug Settings): the own avatar in still
             // water up to that share of its skeleton's height, the lowest
             // joint to the highest
-            let test = (*id == self.own && settings.wet_test_level > 0.0).then(|| low + settings.wet_test_level * (high - low).max(0.3));
-            // nothing to do far above the water with nothing wet
+            let test = testing.then(|| low + settings.wet_test_level * (high - low).max(0.3));
+            // nothing to do far above the water with nothing wet (its
+            // lowest joint now)
             let still = match test {
                 Some(h) => Some((h, h)),
-                None => water(at.truncate()),
+                None => water_here,
             };
-            let dry = self.avatars.get(id).is_none_or(|w| !w.wet());
             if dry && still.is_none_or(|(_, level)| low - REACH_POINT > level + crest + 0.5) {
                 self.avatars.remove(id);
                 continue;

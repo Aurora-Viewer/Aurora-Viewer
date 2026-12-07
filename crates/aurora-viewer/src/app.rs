@@ -14427,7 +14427,13 @@ impl App {
                     0
                 },
                 snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
-                water_foam: self.scene.water_foam.slot(&mut gfx.renderer).unwrap_or(0),
+                // (made at the first frame with enhanced water on, decoded
+                // on a worker: with it off nothing draws the foam)
+                water_foam: if self.settings.water_effects.enabled {
+                    self.scene.water_foam.slot(&mut gfx.renderer).unwrap_or(0)
+                } else {
+                    0
+                },
                 // AURORA_SNOW_LYING=<0..1>: snow held at least that deep
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every

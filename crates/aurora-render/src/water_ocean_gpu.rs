@@ -307,6 +307,33 @@ impl OceanGpu {
     }
 }
 
+/// What the frame groups bind in place of the maps until the waves are first
+/// on (`WaterGpu::ocean_view`): one texel per layer, never read (the
+/// surface reads the maps only once they are ready, `water_fx.fine.x`). The
+/// maps themselves take some 13 MiB and five compute pipelines, made only
+/// for a sea that is drawn.
+pub fn placeholder(device: &wgpu::Device) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("water fine maps (none yet)"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: LAYERS,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        })
+}
+
 fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,

@@ -754,8 +754,11 @@ pub(crate) struct WaterGpu {
     pub view: wgpu::TextureView,
     pub caustics_view: wgpu::TextureView,
     wake: crate::water_wake::WakeGpu,
-    /// The wind sea's finer maps (frame group binding 36).
-    ocean_gpu: crate::water_ocean_gpu::OceanGpu,
+    /// The wind sea's finer maps (frame group binding 39), made the first
+    /// time the waves are on (`prepare`); `ocean_placeholder` is bound until
+    /// then.
+    ocean_gpu: Option<crate::water_ocean_gpu::OceanGpu>,
+    ocean_placeholder: wgpu::TextureView,
     event_count: u32,
     caustics_pipeline: wgpu::RenderPipeline,
     caustics_group: wgpu::BindGroup,
@@ -1241,7 +1244,8 @@ impl WaterGpu {
         } = WaterShaders::new(device, &uniform, &events, &view, &output, &ground_view);
         Self {
             wake,
-            ocean_gpu: crate::water_ocean_gpu::OceanGpu::new(device),
+            ocean_gpu: None,
+            ocean_placeholder: crate::water_ocean_gpu::placeholder(device),
             event_count: 0,
             view,
             caustics_view,
@@ -1364,12 +1368,15 @@ impl WaterGpu {
         }
         let flags = settings.flags();
         // the wind sea's finer maps, on the GPU, while the waves are on
+        // (made then: the frame groups take them in place of the placeholder)
+        let ocean_made = valid_ground && flags & 1 != 0 && self.ocean_gpu.is_none();
         if valid_ground && flags & 1 != 0 {
+            let ocean = self.ocean_gpu.get_or_insert_with(|| crate::water_ocean_gpu::OceanGpu::new(device));
             // (not at low quality: the surface keeps the CPU's maps)
-            self.ocean_gpu.prepare(queue, &ground.ocean);
-            self.ocean_gpu.ready &= settings.quality > 0;
-        } else {
-            self.ocean_gpu.ready = false;
+            ocean.prepare(queue, &ground.ocean);
+            ocean.ready &= settings.quality > 0;
+        } else if let Some(ocean) = &mut self.ocean_gpu {
+            ocean.ready = false;
         }
         let u = Uniform {
             area: [origin.x, origin.y, extent, self.size as f32 / extent],
@@ -1404,7 +1411,11 @@ impl WaterGpu {
             ],
             sea: *sea,
             fine: [
-                if self.ocean_gpu.ready { 1.0 } else { 0.0 },
+                if self.ocean_gpu.as_ref().is_some_and(|o| o.ready) {
+                    1.0
+                } else {
+                    0.0
+                },
                 crate::water_fft::OCEAN_TILES[1],
                 crate::water_fft::FINE_TILE,
                 // (a bindless slot, exact as a float)
@@ -1592,16 +1603,19 @@ impl WaterGpu {
         self.region = ground.region;
         self.origin = origin;
         self.last_time = Some(time);
-        resized
+        resized || ocean_made
     }
 
-    /// The wind sea's finer maps (frame group binding 36).
+    /// The wind sea's finer maps (frame group binding 39), or their
+    /// placeholder before the waves were first on.
     pub fn ocean_view(&self) -> &wgpu::TextureView {
-        &self.ocean_gpu.view
+        self.ocean_gpu.as_ref().map_or(&self.ocean_placeholder, |o| &o.view)
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        self.ocean_gpu.encode(encoder);
+        if let Some(ocean) = &self.ocean_gpu {
+            ocean.encode(encoder);
+        }
         if self.flags & 32 != 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("refracted water light"),

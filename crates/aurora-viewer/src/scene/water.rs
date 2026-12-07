@@ -141,7 +141,17 @@ impl WaterGpu {
 
     /// Rebuild the water records when regions, sizes or heights change, or
     /// the void water must reach further (`radius`: planet curvature's, m).
-    pub fn sync(&mut self, renderer: &mut Renderer, world: &World, eye: Vec3, radius: Option<f32>) {
+    /// `waves`: enhanced water draws its waves' shape (`draws`' quality).
+    pub fn sync(&mut self, renderer: &mut Renderer, world: &World, eye: Vec3, radius: Option<f32>, waves: bool) {
+        // the waves' grids, made the first time they are drawn: some 9 MB of
+        // meshes nothing draws with them off (every patch one quad)
+        if waves && self.lod.is_empty() {
+            self.lod = (WHOLE_FROM..=LOD_TOP).map(|level| lod_mesh(renderer, level, None)).collect();
+            self.lod_sub = (0..=WHOLE_FROM)
+                .flat_map(|level| (0..16).map(move |sub| (level, sub)))
+                .map(|(level, sub)| lod_mesh(renderer, level, Some(sub)))
+                .collect();
+        }
         let curved = radius.is_some();
         let mut reach = void_reach(eye, self.void_height.unwrap_or(world.main_water_height()), radius);
         // kept until it is four times what is needed: a camera at the height
@@ -187,11 +197,6 @@ impl WaterGpu {
         }
         if self.quad.is_none() {
             self.quad = mesh(renderer, 1);
-            self.lod = (WHOLE_FROM..=LOD_TOP).map(|level| lod_mesh(renderer, level, None)).collect();
-            self.lod_sub = (0..=WHOLE_FROM)
-                .flat_map(|level| (0..16).map(move |sub| (level, sub)))
-                .map(|(level, sub)| lod_mesh(renderer, level, Some(sub)))
-                .collect();
         }
         if self.quad.is_none() {
             return;

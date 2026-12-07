@@ -1097,6 +1097,13 @@ impl SeaDriver {
         }
     }
 
+    /// Enhanced water is off, and nothing reads the sea: it is not worked
+    /// out, and its clock is forgotten, so the next `advance` takes the wind
+    /// as it is.
+    pub fn rest(&mut self) {
+        self.last = None;
+    }
+
     /// Move on to `time` (the frame clock), under `wind` (m/s, blowing
     /// toward), around the camera at `anchor`. A new clock (back in time,
     /// or the first call) takes the wind as it is, without easing.
@@ -1613,9 +1620,22 @@ mod tests {
                 / omega
         };
         let (faded, slid) = (fastest(false), fastest(true));
-        println!("MEASURE fastest rise against the swell's own: slid {slid:.1}, crossfaded {faded:.2}");
         assert!(faded < 1.5, "{faded}");
         assert!(slid > 6.0, "{slid}");
+    }
+
+    /// Enhanced water turned off then on again: the sea is not eased from
+    /// the wind it had when it was turned off, it takes the wind as it is.
+    #[test]
+    fn a_rested_sea_takes_the_wind_as_it_is() {
+        let mut driver = SeaDriver::default();
+        driver.advance(0.0, Vec2::new(4.0, 0.0), Vec2::ZERO);
+        driver.advance(1.0, Vec2::new(4.0, 0.0), Vec2::ZERO);
+        driver.rest();
+        driver.advance(60.0, Vec2::new(0.0, 12.0), Vec2::ZERO);
+        assert!((driver.speed - 12.0).abs() < 1e-4, "{}", driver.speed);
+        assert!(driver.heading.distance(Vec2::Y) < 1e-4, "{}", driver.heading);
+        assert!(driver.swell.distance(Vec2::Y) < 1e-4, "{}", driver.swell);
     }
 
     #[test]

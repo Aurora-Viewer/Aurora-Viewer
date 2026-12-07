@@ -2871,6 +2871,7 @@ impl Scene {
         // (each of these holds two slots, lost together or not)
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
+        self.water_foam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
         left.retain(|&slot| !self.land_overlays.texture_lost(slot));
         left
@@ -2951,9 +2952,11 @@ impl Scene {
         for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
             self.textures.release(&id);
         }
-        // the snow's own textures, made again on the new renderer (`clear`
-        // keeps them: a logout or a teleport keeps the renderer)
+        // the snow's and the water's own textures, made again on the new
+        // renderer (`clear` keeps them: a logout or a teleport keeps the
+        // renderer)
         self.snow_detail.forget_gpu();
+        self.water_foam.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -3623,7 +3626,8 @@ impl Scene {
 
         step(&mut slow, "origin");
         self.sync_terrain(renderer, world, view.eye);
-        self.water.sync(renderer, world, view.eye, self.planet_radius);
+        self.water
+            .sync(renderer, world, view.eye, self.planet_radius, self.water_effects.geometry.is_some());
         step(&mut slow, "terrain");
 
         if self.gpu.len() < world.objects.slots.len() {

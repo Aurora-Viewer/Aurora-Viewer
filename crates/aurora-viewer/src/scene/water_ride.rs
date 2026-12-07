@@ -33,7 +33,9 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         }
         return;
     }
-    if world.water_ride.candidates.is_empty() || !(0.0..SCAN).contains(&(time - world.water_ride.scan_at)) {
+    // (every SCAN, found or not: with no physical object near, the usual
+    // case, every object of the scene was looked through each frame)
+    if !(0.0..SCAN).contains(&(time - world.water_ride.scan_at)) {
         world.water_ride.scan_at = time;
         let mut near: Vec<(f32, usize)> = world
             .objects
