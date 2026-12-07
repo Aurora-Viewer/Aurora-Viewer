@@ -1640,6 +1640,18 @@ impl TreeState {
         self.key = None;
     }
 
+    /// The folders closed on a tab: what a search saves and puts back, like
+    /// `LLSaveFolderState` (indra/newview/llinventoryfunctions.cpp).
+    pub fn closed_folders(&self, tab: usize) -> HashSet<Uuid> {
+        self.closed[tab.min(4)].clone()
+    }
+
+    /// Put back the folders a search saved (`closed_folders`).
+    pub fn restore_closed(&mut self, closed: HashSet<Uuid>, tab: usize) {
+        self.closed[tab.min(4)] = closed;
+        self.key = None;
+    }
+
     pub fn expand_folder(&mut self, id: Uuid, tab: usize) {
         if self.closed[tab.min(4)].remove(&id) {
             self.key = None;

@@ -162,14 +162,33 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
 }
 
-/// Rights on a task script with the agent's group membership, following
-/// LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp).
-/// Unlike agent inventory, task scripts also use the object's group rights.
-pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool) -> u32 {
-    if item.owner_id == agent || item.group_owned && member {
-        item.owner_mask
+/// Rights on a script of an object's contents, as the Second Life viewer's
+/// and Firestorm's LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp)
+/// and LLTaskInvFVBridge::isItemRenameable
+/// (indra/newview/llpanelobjectinventory.cpp) read them:
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE)
+/// (indra/newview/llagent.cpp), through LLPermissions::allowOperationBy
+/// (indra/llinventory/llpermissions.cpp). The owner's mask goes to the agent
+/// who owns the item, and for a group-owned item only to a member with the
+/// object-manipulation power (`manipulate`); another member of the item's
+/// group (`member`) gets the group's and everyone's masks, anyone else
+/// everyone's. An item nobody owns allows nothing. A god's rights are the
+/// caller's (`with_god`). A friend's grant to modify their objects
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
+    let acts_as_owner = if item.group_owned {
+        member && manipulate
+    } else if item.owner_id.is_nil() {
+        return 0;
     } else {
-        item.everyone_mask | if member { item.group_mask } else { 0 }
+        owns(false, item.owner_id, agent)
+    };
+    if acts_as_owner {
+        item.owner_mask
+    } else if member && !item.group_id.is_nil() {
+        item.group_mask | item.everyone_mask
+    } else {
+        item.everyone_mask
     }
 }
 

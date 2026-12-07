@@ -356,6 +356,14 @@ pub(crate) struct Probes {
     irradiance: wgpu::Texture,
 }
 
+/// The `enabled` word of the probes' set (`probe_set.enabled` in the
+/// shaders) for a frame with `probes` probes: what [`Probes::upload`] writes,
+/// and what the main view's folded pipelines take as a constant
+/// (pipeline_fold.rs).
+pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
+    u32::from(enabled && probes > 0)
+}
+
 impl Probes {
     /// The cube slots a device can hold of the `slots` asked: six layers
     /// per cube, 256 probes want 1536 (desktop GPUs allow 2048).
@@ -653,7 +661,7 @@ impl Probes {
         let header = ProbeHeader {
             count: n as u32,
             max_lod: (PROBE_MIPS - 1) as f32,
-            enabled: u32::from(enabled && n > 0),
+            enabled: enabled_word(enabled, probes.len()),
             _pad: 0,
             boxes: box_mask(&probes[..n]),
             sets: *sets,

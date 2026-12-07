@@ -914,10 +914,12 @@ mod tests {
             max_texture_size: 0,
             adapters: vec!["Test GPU".into()],
             notice: None,
+            software: None,
             vulkan: None,
             ray_tracing: Default::default(),
             dlss: Default::default(),
             dlss_folder: None,
+            metalfx: Default::default(),
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

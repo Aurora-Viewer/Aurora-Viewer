@@ -943,7 +943,7 @@ impl ListingsUi {
                         .color(p.ink),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new(text).color(p.ink));
+                crate::ui::widgets::dialog_text(ui, RichText::new(text).color(p.ink));
                 ui.add_space(8.0);
                 widgets::checkbox(
                     ui,
@@ -1036,7 +1036,7 @@ impl ListingsUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            ui.label(RichText::new(aurora_i18n::tr!("marketplace-associate-prompt")).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("marketplace-associate-prompt")).color(p.ink));
             let edit = widgets::restricted_text_field(ui, true, &mut text, widgets::TextPolicy::Digits, |b, _| {
                 egui::TextEdit::singleline(b).desired_width(200.0)
             });

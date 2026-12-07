@@ -1,8 +1,9 @@
 //! Public text of a crash report, built from the stopped session's files.
 //! It is meant for a public GitHub issue, so only values of a known shape
-//! are copied: module + offset frames, module identities, a source location
-//! and the closed log vocabulary of `privacy.rs`. Raw addresses, panic
-//! messages, paths and the log itself stay in the local session folder.
+//! are copied: module + offset frames, module identities, a source location,
+//! the number of an OS error a panic's message names and the closed log
+//! vocabulary of `privacy.rs`. Raw addresses, the text of panic messages,
+//! paths and the log itself stay in the local session folder.
 //! Headings and values stay in English for the repository's triage workflow.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -42,6 +43,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let freeze = threads(&freeze_text);
     let stall = threads(&text("gpu-stall.txt"));
     let location = panic.lines().next().and_then(panic_location);
+    let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
     let value = |key: &str| alive.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
     let number = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok());
@@ -173,8 +175,18 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(gpu) = &gpu {
         rows.push(("GPU", gpu.clone()));
     }
-    if let Some(notice) = gpu_notice_in(&head) {
-        rows.push(("GPU notice", label(notice, 160)));
+    let notice = gpu_notice_in(&head);
+    // no GPU drew at the start: the CPU did (#3740); its line names the card
+    // and the error, longer than the other notices
+    let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
+    if let Some(notice) = notice {
+        // the software renderer's line without a driver's error text nor
+        // the name asked for, which stay in the session log
+        let public = aurora_render::adapter_choice::public_line(notice);
+        rows.push((
+            "GPU notice",
+            label(public.as_deref().unwrap_or(notice), if software { 320 } else { 160 }),
+        ));
     }
     if let Some(descriptors) = logged(&head, "] GPU descriptors: ") {
         rows.push(("GPU descriptors", label(descriptors, 160)));
@@ -232,19 +244,26 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             .parse::<u64>()
             .ok()
     }) {
+        // the header's lines, before the stacks
+        let header = || stall_text.lines().skip(1).take_while(|line| !line.starts_with("Thread: "));
         // the render thread's setup inside the hold (DLSS's start after a
-        // driver update), from the header's second line; plain words only,
-        // the session folder being local data and the summary published
-        let setup = stall_text
-            .lines()
-            .nth(1)
-            .and_then(|line| line.strip_prefix("In setup: "))
+        // driver update); plain words only, the session folder being local
+        // data and the summary published
+        let setup = header()
+            .find_map(|line| line.strip_prefix("In setup: "))
             .filter(|setup| setup.len() <= 120 && setup.chars().all(|c| c.is_ascii_alphanumeric() || " ',()_.-".contains(c)))
             .map(|setup| format!("; the render thread's setup: {setup}"))
             .unwrap_or_default();
+        // the renderer drawing at the stall, not the start's: a reset may
+        // have moved it to or from the CPU (#3740)
+        let software = header().any(|line| line == super::watchdog::STALL_SOFTWARE);
         rows.push((
             "GPU not responding",
-            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}"),
+            if software {
+                format!("noticed after {seconds} s, the window still answering{setup}; no GPU hung: the CPU was drawing the frames (software renderer)")
+            } else {
+                format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}")
+            },
         ));
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
@@ -295,13 +314,19 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
 
     let mut body = format!(
-        "{MARKER}\nSent from the crash window of Aurora Viewer. Raw addresses, messages, paths and the log stay on the tester's PC.\n\n| Field | Value |\n|---|---|\n"
+        "{MARKER}\nSent from the crash window of Aurora Viewer. Raw addresses, the text of messages, paths and the log stay on the tester's PC.\n\n| Field | Value |\n|---|---|\n"
     );
     for (field, value) in rows {
         body.push_str(&format!("| {field} | {value} |\n"));
     }
+    if location.is_some() || os_error.is_some() {
+        body.push_str("\n### Rust panic\n\n");
+    }
     if let Some(location) = &location {
-        body.push_str(&format!("\n### Rust panic\n\nLocation: `{location}`\n"));
+        body.push_str(&format!("Location: `{location}`\n"));
+    }
+    if let Some(code) = os_error {
+        body.push_str(&format!("OS error: `{}`\n", os_error_text(code)));
     }
     // The panic's own stack when there is one, else the exception's, else
     // the render thread's held in the GPU, else the frozen threads' (the
@@ -1171,6 +1196,57 @@ fn panic_location(line: &str) -> Option<String> {
         .then(|| format!("{file}:{row}:{column}"))
 }
 
+/// The operating system's error number named by the message of the first
+/// panic of `panic.txt`: `Os { code: 10022, kind: … }` when the panic
+/// printed a `std::io::Error` with `{:?}` (tokio's "unexpected error when
+/// polling the I/O driver", an `unwrap` or `expect` on an I/O result), or
+/// `(os error 10022)` with `{}`. Only the number is read: the message's
+/// text stays on the PC. A message that names several gives its last. The
+/// message ends where the panic's stack, or a later panic, begins.
+fn panic_os_error(panic: &str) -> Option<i32> {
+    panic
+        .lines()
+        .skip(1)
+        .take_while(|line| {
+            let frame = line
+                .trim_start()
+                .split_once(": ")
+                .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
+            !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):"
+        })
+        .filter_map(os_error_code)
+        .last()
+}
+
+fn os_error_code(line: &str) -> Option<i32> {
+    // The last one on the line: the error ends a message, and the text
+    // before it (a file name the message quotes) may hold the same words.
+    let (at, start, end) = [("Os { code: ", ", kind: "), ("(os error ", ")")]
+        .into_iter()
+        .filter_map(|(start, end)| Some((line.rfind(start)?, start, end)))
+        .max_by_key(|&(at, ..)| at)?;
+    let rest = &line[at + start.len()..];
+    let number = &rest[..rest.find(end)?];
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    // An i32, as the standard library holds it: Windows prints an HRESULT
+    // as a negative number.
+    (!digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+/// The number and what this system's standard library calls it (the report
+/// is written on the PC that crashed), e.g. `10022 (InvalidInput)`. The
+/// kind is computed here, never taken from the message.
+fn os_error_text(code: i32) -> String {
+    let kind = format!("{:?}", std::io::Error::from_raw_os_error(code).kind());
+    if kind.bytes().all(|b| b.is_ascii_alphanumeric()) && !kind.is_empty() {
+        format!("{code} ({kind})")
+    } else {
+        code.to_string()
+    }
+}
+
 /// Fixed identifiers of our own build (version, commit, profile).
 fn token(value: &str, max: usize) -> String {
     let value: String = value
@@ -1254,12 +1330,22 @@ fn gpu_in(log: &str) -> Option<&str> {
         .copied()
 }
 
-/// The warning about the cards, when there is one (adapter_choice.rs).
+/// The warning about the cards, when there is one (adapter_choice.rs). A
+/// software renderer drawing comes after the other warnings and says more
+/// (#3740): it is taken first. Only the warnings of the first device opened,
+/// the one the GPU row names: they all come before its line, and a recovery
+/// that opens another later writes its own.
 fn gpu_notice_in(log: &str) -> Option<&str> {
-    log.lines()
-        .filter(|line| line.contains(" WARN "))
-        .find_map(|line| line.split_once("] GPU: "))
-        .map(|(_, notice)| notice)
+    let notices = || {
+        log.lines()
+            .take_while(|line| line.contains(" WARN ") || !line.contains("] GPU: "))
+            .filter(|line| line.contains(" WARN "))
+            .filter_map(|line| line.split_once("] GPU: "))
+            .map(|(_, notice)| notice)
+    };
+    notices()
+        .find(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG))
+        .or_else(|| notices().next())
 }
 
 fn device_lost_in(tail: &str) -> bool {
@@ -1587,6 +1673,60 @@ mod tests {
             Some("Intel(R) Iris(R) Xe Graphics (Vulkan, driver Intel Corporation 101.7092)")
         );
         assert_eq!(gpu_notice_in(&log), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+        // a recovery that later opened the software renderer: its warning
+        // belongs to another device than the GPU row's
+        let later = format!(
+            "{log}[t WARN  aurora_render::main_thread] GPU: {}\n",
+            aurora_render::adapter_choice::Software::NoGpu { asked: None }.log_line()
+        );
+        assert_eq!(gpu_notice_in(&later), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+    }
+
+    #[test]
+    fn a_software_renderer_drawing_is_the_notice_and_names_the_stall() {
+        // #3740: the HD 5500 failed to open, llvmpipe drew
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join("session.log"),
+            format!(
+                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, true)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
+            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened the GPU driver lacks descriptor indexing (texture binding arrays) |",
+            "| GPU not responding | noticed after 9 s, the window still answering; no GPU hung: the CPU was drawing the frames (software renderer) |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        // a reset gave the viewer a graphics card back before the stall: the
+        // stall's own line says who drew, not the start's notice
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, false)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stall_after_a_reset_to_the_software_renderer_says_the_cpu_drew() {
+        // the start had a graphics card (no notice); a reset fell back to
+        // the software renderer, and the stall came after; the setup line
+        // and the stacks around the renderer's line change nothing
+        let (dir, record) = session();
+        let header = super::super::watchdog::stall_header(9, Some("2 s of it, all over"), true);
+        std::fs::write(dir.join("gpu-stall.txt"), format!("{header}\nThread: render\n  0x0\n")).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s, the window still answering; the render thread's setup: 2 s of it, all over; no GPU hung: the CPU was drawing the frames (software renderer) |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1852,6 +1992,94 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_publishes_the_os_error_number_of_its_message_and_nothing_else() {
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join("panic.txt"),
+            "Rust panic: panicked at C:\\Users\\Private Name\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\tokio-1.54.1\\src\\runtime\\io\\driver.rs:207:9:\nunexpected error when polling the I/O driver: Os { code: 2, kind: PRIVATE_KIND, message: \"PRIVATE_MESSAGE 4242\" }\n   0: <unknown>\nNative stack (modules):\n00: aurora_viewer+0x1000\n",
+        )
+        .unwrap();
+        let body = build(&record, &dir).body;
+        // 2 is "not found" on Windows, Linux and macOS alike.
+        assert!(
+            body.contains("\n### Rust panic\n\nLocation: `tokio-1.54.1/src/runtime/io/driver.rs:207:9`\nOS error: `2 (NotFound)`\n"),
+            "{body}"
+        );
+        for private in ["Private", "PRIVATE_KIND", "PRIVATE_MESSAGE", "4242", "polling"] {
+            assert!(!body.contains(private), "leaked {private}:\n{body}");
+        }
+        // A panic with no location still gives its number.
+        std::fs::write(dir.join("panic.txt"), "Rust panic: something else\nfailed (os error 2)\n").unwrap();
+        let body = build(&record, &dir).body;
+        assert!(body.contains("\n### Rust panic\n\nOS error: `2 (NotFound)`\n"), "{body}");
+        // No number, no line.
+        std::fs::write(dir.join("panic.txt"), "Rust panic: panicked at crates/a.rs:1:2:\nboom\n").unwrap();
+        assert!(!build(&record, &dir).body.contains("OS error"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_os_error_number_is_read_from_the_first_panic_message_only() {
+        for (panic, expected) in [
+            (
+                "Rust panic: panicked at a.rs:1:2:\nx: Os { code: 10022, kind: InvalidInput, message: \"m\" }\n",
+                Some(10022),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\ncalled `Result::unwrap()` on an `Err` value: Os {\n    code: 5,\n",
+                None,
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nx: Os { code: -2147024891, kind: Uncategorized, message: \"m\" }\n",
+                Some(-2147024891),
+            ),
+            ("Rust panic: panicked at a.rs:1:2:\nAccess is denied. (os error 5)\n", Some(5)),
+            // The last one of a line: the text before the error may quote the same words.
+            (
+                "Rust panic: panicked at a.rs:1:2:\nopen \"x (os error 5)\": No such file or directory (os error 2)\n",
+                Some(2),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nOs { code: 5, x: Os { code: 2, kind: NotFound, message: \"m\" }\n",
+                Some(2),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\n(os error 5) Os { code: 2, kind: NotFound, message: \"m\" }\n",
+                Some(2),
+            ),
+            ("Rust panic: panicked at a.rs:1:2:\n(os error 5) then (os error x)\n", None),
+            // The last line that names one, for the same reason.
+            (
+                "Rust panic: panicked at a.rs:1:2:\nopen \"x (os error 5)\"\nNo such file or directory (os error 2)\n",
+                Some(2),
+            ),
+            // The standard library's own shape, or nothing.
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5, name: \"x\" }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5 or 6, kind: X }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 99999999999, kind: X }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: Alice, kind: X }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\n(os error )\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nboom\n", None),
+            // The first line is the location, never a message.
+            ("Rust panic: (os error 5)\n", None),
+            // Past the message: the panic's stack, the module stack, a later panic.
+            ("Rust panic: panicked at a.rs:1:2:\nboom\n   0: f (os error 5)\n", None),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nboom\nNative stack (modules):\n(os error 5)\n",
+                None,
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nboom\nRust panic: panicked at b.rs:1:2:\n(os error 5)\n",
+                None,
+            ),
+            ("", None),
+        ] {
+            assert_eq!(panic_os_error(panic), expected, "{panic}");
+        }
+        assert_eq!(os_error_text(2), "2 (NotFound)");
+    }
+
+    #[test]
     fn panic_locations_keep_only_paths_inside_the_sources() {
         for (line, expected) in [
             (
@@ -2032,7 +2260,7 @@ mod tests {
     fn a_stall_names_the_render_threads_setup_in_it_in_plain_words_only() {
         let (dir, record) = session();
         let stall = |setup: Option<&str>| {
-            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup)).unwrap();
+            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup, false)).unwrap();
             build_at(&record, &dir, None).body
         };
         let body = stall(Some("7 s of it, DLSS's start still running"));
