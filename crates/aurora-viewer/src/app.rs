@@ -12921,6 +12921,7 @@ impl App {
         // the 3D drawing paused this frame (gaming mode, busy_pause.rs): no
         // weather, no shadows (`FrameParams::scene_paused`)
         let scene_paused = self.scene_paused();
+        self.scene.drawing_paused = scene_paused;
         if in_world {
             self.step_draw_distance();
             self.scene.draw_distance = self.settings.draw_distance;
@@ -13487,98 +13488,114 @@ impl App {
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
             self.frame_profile.lap(Lap::Extras);
-            let overlays = self.settings.world_overlays;
-            self.scene
-                .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
-            self.scene.set_first_person(
-                (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
-            );
-            self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
-            self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
-            // the poser's subject drawn as meshes or not (an impostor, a
-            // jelly doll, first person): its part falls back to the bones
-            self.ik_editor
-                .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
-            // (the keyboard in any of the viewer's windows: the Create tool is
-            // chosen in the build tools' window, which may be outside)
-            let preview = if (self.in_front() || self.demo && self.capture.is_some())
-                && !covered
-                && !self.camera.mouselook()
-                && !self.exit_prompt.open
-                && self.cursor_pos.0 >= 0.0
-                && self.cursor_pos.1 >= 0.0
-                && self.cursor_pos.0 < w as f32
-                && self.cursor_pos.1 < h as f32
-                && !bare
-                && self.build.creation_preview_enabled(&self.settings.build, over_ui, mods)
-            {
-                let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
-                let ray = self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1);
-                let surface = self
-                    .scene
-                    .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
-                self.scene.creation_preview.candidates = candidates;
-                surface.and_then(|(point, target)| {
-                    let hit = crate::build::place::creation_hit(&self.world, &self.scene, &self.settings.build, ray, point, target);
-                    crate::scene::creation_preview::Placement::new(&self.world, &self.settings.build, hit)
-                })
-            } else {
-                None
-            };
-            self.scene.creation_preview.update(&mut gfx.renderer, preview);
-            self.scene.creation_preview.append(&mut self.scene.lists);
-            self.scene.spinning_cat.append(&mut self.scene.lists);
-            // the build tools' holograms: where Place on surface would put
-            // the selection, or a move's (scene/build_hologram.rs)
-            {
-                use crate::build::MoveHologram;
-                use crate::scene::build_hologram::Ghost;
-                let landing = (!bare && self.build.place.active).then_some(self.build.place.preview).flatten();
-                let moving = self.build.move_hologram(&self.world, &self.settings.build).filter(|_| !bare);
-                let now = moving.as_ref().map(|(_, m)| crate::build::Bounds {
-                    center: m.start.center + m.delta,
-                    ..m.start
-                });
-                let (copies, in_place) = match (&landing, &moving, &now) {
-                    (Some(l), _, _) => (Some((self.build.place.moving.as_slice(), Ghost::landing(l))), None),
-                    (None, Some((MoveHologram::Start, m)), _) => (Some((m.prims.as_slice(), Ghost::start(&m.start, m.delta))), None),
-                    (None, Some((_, m)), Some(now)) => (None, Some((m.prims.as_slice(), now))),
-                    _ => (None, None),
-                };
-                self.scene.update_build_hologram(&mut gfx.renderer, copies, in_place);
-            }
-            self.scene.build_hologram.append(&mut self.scene.lists);
-            let physics = if bare {
-                Vec::new()
-            } else {
-                crate::scene::physics_shapes::selection(&self.build, &self.world, &self.settings.build)
-            };
-            self.scene
-                .physics_shapes
-                .update(&mut gfx.renderer, &self.world, &mut self.scene.meshes, &physics);
-            // after the display, which may release a mesh the Features tab still needs
-            self.build.mesh_physics.apply(&mut self.scene.meshes);
-            self.scene.physics_shapes.append(&mut self.scene.lists);
-            // Aurora Weather's tumbleweeds: rolled, then drawn with the rest
-            {
-                let wind = self
-                    .weather_now
-                    .tumbleweeds
-                    .then_some((self.weather_wind.now, self.weather_now.gust(&self.weather_wind)));
-                let mut weeds = std::mem::take(&mut self.scene.tumbleweeds);
-                weeds.update(
-                    &mut gfx.renderer,
-                    &self.scene,
-                    &self.world,
-                    Instant::now(),
-                    wind,
-                    self.camera.position,
-                    self.camera.forward(),
-                    self.camera.fov_y,
+            // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
+            // and no draw lists, nor what the build tools and the weather add
+            // to them: the frame draws the empty lists (`empty_lists`, below)
+            // and the lists are built again with the first frame drawn (as
+            // Firestorm skips its display(), culling and geometry included,
+            // while its window is minimised, llviewerdisplay.cpp)
+            if !scene_paused {
+                let overlays = self.settings.world_overlays;
+                self.scene
+                    .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
+                self.scene.set_first_person(
+                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
                 );
-                weeds.append(&mut self.scene.lists);
-                self.scene.tumbleweeds = weeds;
+                self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
+                self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
+                // the poser's subject drawn as meshes or not (an impostor, a
+                // jelly doll, first person): its part falls back to the bones
+                self.ik_editor
+                    .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
+                // (the keyboard in any of the viewer's windows: the Create tool is
+                // chosen in the build tools' window, which may be outside)
+                let preview = if (self.in_front() || self.demo && self.capture.is_some())
+                    && !covered
+                    && !self.camera.mouselook()
+                    && !self.exit_prompt.open
+                    && self.cursor_pos.0 >= 0.0
+                    && self.cursor_pos.1 >= 0.0
+                    && self.cursor_pos.0 < w as f32
+                    && self.cursor_pos.1 < h as f32
+                    && !bare
+                    && self.build.creation_preview_enabled(&self.settings.build, over_ui, mods)
+                {
+                    let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
+                    let ray = self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1);
+                    let surface = self
+                        .scene
+                        .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
+                    self.scene.creation_preview.candidates = candidates;
+                    surface.and_then(|(point, target)| {
+                        let hit = crate::build::place::creation_hit(&self.world, &self.scene, &self.settings.build, ray, point, target);
+                        crate::scene::creation_preview::Placement::new(&self.world, &self.settings.build, hit)
+                    })
+                } else {
+                    None
+                };
+                self.scene.creation_preview.update(&mut gfx.renderer, preview);
+                self.scene.creation_preview.append(&mut self.scene.lists);
+                self.scene.spinning_cat.append(&mut self.scene.lists);
+                // the build tools' holograms: where Place on surface would put
+                // the selection, or a move's (scene/build_hologram.rs)
+                {
+                    use crate::build::MoveHologram;
+                    use crate::scene::build_hologram::Ghost;
+                    let landing = (!bare && self.build.place.active).then_some(self.build.place.preview).flatten();
+                    let moving = self.build.move_hologram(&self.world, &self.settings.build).filter(|_| !bare);
+                    let now = moving.as_ref().map(|(_, m)| crate::build::Bounds {
+                        center: m.start.center + m.delta,
+                        ..m.start
+                    });
+                    let (copies, in_place) = match (&landing, &moving, &now) {
+                        (Some(l), _, _) => (Some((self.build.place.moving.as_slice(), Ghost::landing(l))), None),
+                        (None, Some((MoveHologram::Start, m)), _) => (Some((m.prims.as_slice(), Ghost::start(&m.start, m.delta))), None),
+                        (None, Some((_, m)), Some(now)) => (None, Some((m.prims.as_slice(), now))),
+                        _ => (None, None),
+                    };
+                    self.scene.update_build_hologram(&mut gfx.renderer, copies, in_place);
+                }
+                self.scene.build_hologram.append(&mut self.scene.lists);
+                let physics = if bare {
+                    Vec::new()
+                } else {
+                    crate::scene::physics_shapes::selection(&self.build, &self.world, &self.settings.build)
+                };
+                self.scene
+                    .physics_shapes
+                    .update(&mut gfx.renderer, &self.world, &mut self.scene.meshes, &physics);
+                self.scene.physics_shapes.append(&mut self.scene.lists);
+                // Aurora Weather's tumbleweeds: rolled, then drawn with the rest
+                {
+                    let wind = self
+                        .weather_now
+                        .tumbleweeds
+                        .then_some((self.weather_wind.now, self.weather_now.gust(&self.weather_wind)));
+                    let mut weeds = std::mem::take(&mut self.scene.tumbleweeds);
+                    weeds.update(
+                        &mut gfx.renderer,
+                        &self.scene,
+                        &self.world,
+                        Instant::now(),
+                        wind,
+                        self.camera.position,
+                        self.camera.forward(),
+                        self.camera.fov_y,
+                    );
+                    weeds.append(&mut self.scene.lists);
+                    self.scene.tumbleweeds = weeds;
+                }
+            } else {
+                // nothing of the last lists is kept (what a view adds to
+                // them each frame, the Avatar Studio's podium, would pile
+                // up), and the textures' wants go on without them: gaming
+                // mode and the pause behind give their memory back there
+                self.scene.lists.clear();
+                self.scene.paused_texture_wants();
             }
+            // after the display, which may release a mesh the Features tab
+            // still needs (and while it is paused: the tab is still shown)
+            self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
             self.scene
                 .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
@@ -13941,14 +13958,22 @@ impl App {
             f64::from(world_clock()),
         );
         t_part = self.scene.parts.lap(Part::ParamsEnv, t_part);
-        let mirror = if in_world && self.settings.mirrors > 0 {
+        // (nothing below that only feeds the drawing while the 3D drawing is
+        // paused: the mirror, the water's ripples and splashes, the
+        // particles' simulation and the local lights; the frame draws none
+        // of them, `FrameParams::scene_paused`)
+        let mirror = if in_world && !scene_paused && self.settings.mirrors > 0 {
             self.scene.find_mirror(&self.world, &cull, Instant::now())
         } else {
             None
         };
-        self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
+        // (kept while paused: the lists and the flexis of the first frame
+        // drawn again follow the mirror of the last frame drawn)
+        if !scene_paused {
+            self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
+        }
         t_part = self.scene.parts.lap(Part::ParamsMirror, t_part);
-        if in_world {
+        if in_world && !scene_paused {
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
@@ -13968,6 +13993,7 @@ impl App {
                 &mut self.world,
                 dt,
                 frozen,
+                scene_paused,
                 self.camera.position,
                 max_particles,
                 self.settings.draw_distance,
@@ -13993,7 +14019,7 @@ impl App {
             }
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && studio_view.is_none() {
+        let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
                 forward: self.camera.forward(),
@@ -14102,7 +14128,7 @@ impl App {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
             // shrink, texture_budget::Background, busy_pause.rs)
-            rlva_resolution_divisor: if self.scene_paused() {
+            rlva_resolution_divisor: if scene_paused {
                 PAUSED_RESOLUTION_DIVISOR
             } else {
                 self.world.rlva.resolution_divisor.unwrap_or(1)
@@ -15356,7 +15382,11 @@ impl App {
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
-        let lists = if self.in_world() && !self.scene_paused() {
+        // (the frame's own decision, `fp.scene_paused`, not the pause as it
+        // is now: the lists were not built for a frame that began paused,
+        // and the pause may end during it, the button pressed in the
+        // interface or the textures' pause behind lifted while streaming)
+        let lists = if self.in_world() && !fp.scene_paused {
             &self.scene.lists
         } else {
             &self.empty_lists

@@ -159,6 +159,14 @@ impl Scene {
                 last: now,
             });
         }
+        // the 3D drawing paused (`drawing_paused`): no sway and no geometry
+        // nobody sees; each flexi goes on from its shape once it is drawn
+        // again (its step is capped, `Flexible::update`)
+        if self.drawing_paused {
+            self.stats.flexies = 0;
+            self.stats.flexies_held = 0;
+            return;
+        }
         let views = FlexiViews {
             view,
             shadows: [-world.sky_directions.0, -world.sky_directions.1],
