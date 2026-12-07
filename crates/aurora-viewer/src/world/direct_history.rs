@@ -41,6 +41,7 @@ use super::chat_log::format;
 use super::chat_log::service::csv::ArchiveScan;
 use super::chat_log::service::merge::{History, Messages, replace_history};
 use super::chat_log::service::message::{HistoryMessage, LiveContext, capture_live_message, incoming_context, record_live_message};
+use super::chat_service::offers::{self, Presented};
 use super::chat_service::stitch::{self, PREVIEW_LIMIT, ReadResult, SESSION_LIMIT, TranscriptFamily};
 use super::chat_service::storage::{self, Storage};
 use super::chat_service::{Action, Context, Env, Gates, Manager, PreparedArchive, StateLoad};
@@ -86,6 +87,40 @@ struct Capture {
     /// service as its own row (`aurora_net::message_split`); empty when the
     /// line left whole.
     parts: Vec<String>,
+    /// The capture of a live offer's service copy rather than of the line
+    /// itself ([`OfferCopy`]).
+    offer: Option<OfferCopy>,
+}
+
+/// A live offer's copy in the service (#4891). The service keeps teleport
+/// offers and requests, inventory offers and friendship offers in a direct
+/// history (`persisted_direct_dialog`), received and sent, with their raw
+/// body, while the conversation shows them as a card or a notice in other
+/// words, which match no row. Such a capture finds its line by its time,
+/// then by its text, or, for a card, by its kind: a card's text is written
+/// again once its region is known or under `@showloc`
+/// (`World::refresh_teleport_places`). It gives the line a second row,
+/// placed with it ([`World::direct_place`]): the offer's sender and raw
+/// body, to consume the service's copy, while the line's own row stays as
+/// it was, for its plaintext copy (a notice is logged in its own words).
+#[derive(Debug, Clone)]
+struct OfferCopy {
+    /// The sender of the service's copy: the resident, or us for the
+    /// offers we sent, whose notice is a system line.
+    from_id: Uuid,
+    /// The card the offer shows as, for a resident's offer.
+    card: Option<ChatKind>,
+}
+
+impl Capture {
+    /// Whether this capture is the one of `line`.
+    fn of(&self, line: &ChatLine) -> bool {
+        self.time == line.time
+            && match self.offer.as_ref().and_then(|o| o.card) {
+                Some(card) => card == line.kind,
+                None => self.text == line.text,
+            }
+    }
 }
 
 /// The history of one direct conversation, an IM session's or the History
@@ -159,6 +194,10 @@ pub struct ChatService {
     place_version: u64,
     /// A delete closed the History window (invalidateHistory).
     pub close_preview: bool,
+    /// The body of the IM being handled before an Omnifilter rule replaced
+    /// it (`World::on_im`), `None` when none did: what the service keeps of
+    /// an offer, for its capture (#4891).
+    pub(super) unfiltered_body: Option<String>,
 }
 
 /// The World's half of the manager's queries (LLMuteList, LLAvatarNameCache).
@@ -799,7 +838,7 @@ impl World {
             .filter(|(_, l)| l.origin != Origin::Log)
             .flat_map(|(i, l)| {
                 let (from, text) = self.transcript_text(NameScope::Roster, l);
-                let capture = captures.iter().rev().find(|c| c.time == l.time && c.text == l.text);
+                let capture = captures.iter().rev().find(|c| c.offer.is_none() && c.of(l));
                 let from_id = match l.kind {
                     ChatKind::Own(_) => Some(self.agent_id),
                     ChatKind::System => Some(Uuid::nil()),
@@ -820,9 +859,28 @@ impl World {
                 if let Some(c) = capture {
                     record_live_message(&mut row, &c.context, c.logged_at);
                 }
+                // a live offer's service copy: a row of its own (OfferCopy)
+                let offers: Messages = captures
+                    .iter()
+                    .filter(|c| c.offer.is_some() && c.of(l))
+                    .map(|c| {
+                        // the raw body only as `original_text`, which the
+                        // service rows are matched by: the line's own body
+                        // stays the `message` a plaintext line is matched
+                        // by, so this row never takes a typed line of the
+                        // same words
+                        let mut offer_row = HistoryMessage {
+                            from_id: c.offer.as_ref().map(|o| o.from_id),
+                            timestamp: Some(c.timestamp as i32),
+                            ..row.clone()
+                        };
+                        record_live_message(&mut offer_row, &c.context, c.logged_at);
+                        offer_row
+                    })
+                    .collect();
                 let parts = capture.map_or(&[][..], |c| c.parts.as_slice());
                 if parts.is_empty() {
-                    return vec![row];
+                    return std::iter::once(row).chain(offers).collect::<Messages>();
                 }
                 // the first part keeps the displayed body, which a plaintext
                 // line of the whole message can still consume
@@ -837,6 +895,7 @@ impl World {
                         }
                         part_row
                     })
+                    .chain(offers)
                     .collect()
             })
             .collect();
@@ -869,9 +928,12 @@ impl World {
         if v.placed.as_ref() == Some(&composed) {
             return;
         }
+        // history shown before: an emptied composition still takes it away
+        // (`current` holds only live rows, so replace_history sees no change)
+        let had_history = v.placed.as_ref().is_some_and(|p| !p.is_empty());
         v.placed = Some(composed.clone());
         let mut current = live;
-        if !replace_history(&mut current, &composed, true) {
+        if !replace_history(&mut current, &composed, true) && !had_history {
             return;
         }
         let peer = Some(id);
@@ -903,7 +965,9 @@ impl World {
     /// (LLIMSession::addMessagesFromHistoryCache). A row without a time
     /// takes the one before. The other resident taken for want of a
     /// better one gives a line its picture and its profile, and its name
-    /// only when the row's name is theirs, as `World::history_lines`.
+    /// only when the row's name is theirs, as `World::history_lines`. A
+    /// service row of an offer is a notice worded as one, an automatic
+    /// response has its prefix (`chat_service::offers`, #4891).
     pub fn service_lines<'a>(&self, rows: impl Iterator<Item = &'a HistoryMessage>, peer: Option<Uuid>) -> Vec<ChatLine> {
         let names = &self.social.avatar_names;
         let trim = names.options.trim_resident;
@@ -915,7 +979,12 @@ impl World {
                 _ => format::parse_stamp(&m.datetime),
             };
             last = time.unwrap_or(last);
-            let kind = if m.from_id == Some(Uuid::nil()) || m.from.is_empty() || m.from == format::SYSTEM_FROM {
+            let presented = offers::present(m, self.agent_id, peer);
+            let kind = if matches!(presented, Some(Presented::Notice(_)))
+                || m.from_id == Some(Uuid::nil())
+                || m.from.is_empty()
+                || m.from == format::SYSTEM_FROM
+            {
                 ChatKind::System
             } else if m.from_id == Some(self.agent_id)
                 || own.contains(&m.from)
@@ -933,10 +1002,14 @@ impl World {
                     .unwrap_or_default(),
                 _ => Uuid::nil(),
             };
+            let text = match presented {
+                Some(Presented::Notice(text) | Presented::Line(text)) => text,
+                None => m.message.clone(),
+            };
             ChatLine {
                 time: last,
                 from: if kind == ChatKind::System { String::new() } else { m.from.clone() },
-                text: m.message.clone(),
+                text,
                 kind,
                 source,
                 origin: Origin::Log,
@@ -1022,11 +1095,109 @@ impl World {
                 timestamp,
                 logged_at,
                 parts: Vec::new(),
+                offer: None,
             });
             // the lines are bounded: so are their captures
             let excess = v.captures.len().saturating_sub(super::MAX_CHAT);
             v.captures.drain(..excess);
         }
+    }
+
+    /// A resident's offer (a teleport offer or request, an inventory offer)
+    /// just showed as its card `card` in their conversation (#4891): the
+    /// capture of its service copy, the raw body the server keeps on the
+    /// receipt clock (the send time offline), as an IM's
+    /// ([`World::direct_incoming`]), and the resident's activity. An offer
+    /// without a card (a conversation RLVa does not let open, `add_card`)
+    /// has nothing to pair with: its row then shows as a history line,
+    /// worded as an offer (`chat_service::offers`).
+    pub(super) fn direct_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind) {
+        let from = im.from_agent_id;
+        if !self.is_direct(&from) {
+            return;
+        }
+        let Some(line) = self.newest_line(from, |l| l.kind == card) else {
+            return;
+        };
+        // the body the server keeps, not an Omnifilter rule's replacement
+        let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
+        let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
+        let mut timestamp = if im.offline { im.timestamp } else { 0 };
+        let now = grid_now();
+        let context = capture_live_message(&raw, &mut timestamp, &context, now);
+        let offer = OfferCopy {
+            from_id: from,
+            card: Some(card),
+        };
+        self.direct_offer_capture(from, line, context, timestamp, now, offer);
+    }
+
+    /// Our offer to `to` just went out as `raw`, the body the server keeps,
+    /// and its notice is the newest line of our conversation with them
+    /// (#4891): the capture of its service copy, on this computer's clock
+    /// and newer than `context`, the boundary taken before it left
+    /// ([`World::direct_outgoing_context`]), as a sent IM's. A notice that
+    /// went only to the transcript (no conversation open) has no line to
+    /// pair with: the row shows when the conversation opens, worded as an
+    /// offer (`chat_service::offers`).
+    pub(super) fn direct_offer_sent(&mut self, to: Uuid, context: Option<LiveContext>, raw: &str) {
+        let Some(mut context) = context else {
+            return;
+        };
+        let Some(line) = self
+            .social
+            .ims
+            .iter()
+            .find(|s| s.other == to)
+            .and_then(|s| s.lines.back())
+            .filter(|l| l.kind == ChatKind::System && l.origin == Origin::Live)
+            .map(|l| (l.time, l.text.clone()))
+        else {
+            return;
+        };
+        context.original_text = Some(raw.to_owned());
+        let now = grid_now();
+        let mut timestamp = 0;
+        let context = capture_live_message(raw, &mut timestamp, &context, now);
+        let offer = OfferCopy {
+            from_id: self.agent_id,
+            card: None,
+        };
+        self.direct_offer_capture(to, line, context, timestamp, now, offer);
+    }
+
+    /// The time and text of the newest live line of the conversation with
+    /// `id` that `wanted` accepts.
+    fn newest_line(&self, id: Uuid, wanted: impl Fn(&ChatLine) -> bool) -> Option<(SystemTime, String)> {
+        let s = self.social.ims.iter().find(|s| s.other == id)?;
+        s.lines
+            .iter()
+            .rev()
+            .find(|l| l.origin == Origin::Live && wanted(l))
+            .map(|l| (l.time, l.text.clone()))
+    }
+
+    /// An offer's capture on its line (time, text), then the resident's
+    /// activity, as an IM's.
+    fn direct_offer_capture(
+        &mut self,
+        id: Uuid,
+        line: (SystemTime, String),
+        context: LiveContext,
+        timestamp: u32,
+        logged_at: u32,
+        offer: OfferCopy,
+    ) {
+        self.direct_capture(id, line.0, &line.1, context, timestamp, logged_at);
+        if let Some(c) = self.chat_service.views.get_mut(&id).and_then(|v| v.captures.last_mut()) {
+            c.offer = Some(offer);
+        }
+        let env = WorldEnv {
+            mutes: &self.mutes,
+            names: &self.social.avatar_names,
+        };
+        self.chat_service.manager.note_activity(id, Instant::now(), &env);
+        self.chat_service.dirty = true;
     }
 
     // ---- the History window ---------------------------------------------
@@ -1071,23 +1242,27 @@ impl World {
         true
     }
 
-    /// Transcript entries of rows, for the History window's pages.
-    pub fn service_entries(rows: &[HistoryMessage]) -> Vec<Entry> {
+    /// Transcript entries of rows, for the History window's pages of the
+    /// conversation with `peer`: a service row of an offer is a system
+    /// line worded as one, an automatic response has its prefix
+    /// (`chat_service::offers`, #4891).
+    pub fn service_entries(rows: &[HistoryMessage], agent: Uuid, peer: Uuid) -> Vec<Entry> {
         rows.iter()
             .map(|m| {
                 let time = match m.timestamp {
                     Some(t) if t > 0 => Some(UNIX_EPOCH + Duration::from_secs(t as u64)),
                     _ => format::parse_stamp(&m.datetime),
                 };
+                let (from, text) = match offers::present(m, agent, Some(peer)) {
+                    Some(Presented::Notice(text)) => (format::SYSTEM_FROM.to_owned(), text),
+                    Some(Presented::Line(text)) => (m.from.clone(), text),
+                    None => (m.from.clone(), m.message.clone()),
+                };
                 Entry {
                     stamp: time.map_or_else(|| m.datetime.clone(), |t| format::stamp(t, true)),
                     time,
-                    from: if m.from.is_empty() {
-                        format::SYSTEM_FROM.to_owned()
-                    } else {
-                        m.from.clone()
-                    },
-                    text: m.message.clone(),
+                    from: if from.is_empty() { format::SYSTEM_FROM.to_owned() } else { from },
+                    text,
                 }
             })
             .collect()

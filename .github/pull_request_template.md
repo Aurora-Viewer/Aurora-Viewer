@@ -12,8 +12,11 @@ Closes #
 
 ## Legacy Viewer origin
 
-<!-- Yes / no. If yes: files and functions followed
-     (e.g. indra/llcharacter/llmotioncontroller.cpp, updateMotionsByType). -->
+<!-- Yes / no. If yes: the viewer and the files and functions followed
+     (AGENTS.md section 2: the Second Life viewer's latest release for the
+     protocol and the rendering; the better of Firestorm and Alchemy for
+     features, and why that one), e.g. Second Life viewer,
+     indra/llcharacter/llmotioncontroller.cpp, updateMotionsByType. -->
 
 ## What changes
 
