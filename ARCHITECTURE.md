@@ -4036,14 +4036,19 @@ drops or flakes, the shelter map, distant layers, wet ground and puddles),
 the snow lying on the ground by the same wet pass from the memory's third channel, with its detail
 texture uploaded by `scene/snow_detail.rs` (assets/snow, CC0) and footprints pressed by
 `scene/snow_trail.rs` (the feet of the avatars near, set down) into a trail map
-(`fs_snow_trail_update`), the thunder and lightning by
+(`fs_snow_trail_update`), deep snow by a mesh of nested squares round my
+avatar (`DeepSnowMesh`, `vs_snow_mesh` / `fs_snow_mesh`) on a base map of its
+own (`fs_snow_base`, redrawn with the shelter map), its grid points, their
+shape and its triangles worked out once a frame in small passes
+(`fs_snow_points`, `fs_snow_point_shape`, `fs_snow_cells`; its textures,
+`water_effects::SnowBaseTextures`, made only while it is drawn), the thunder and lightning by
 `scene/thunder.rs` (its bolts as particles),
 the rain's sound by `scene/rain_sound.rs`, the snow gathering on the avatars
 near the camera by `scene/avatar_snow.rs` (per body part and side, a block of
 its joint palette read by `vs_main`: gathering on what faces the sky in the
 open, melting under cover, in rain or turned away, sliding off what turns steep) and the terrain's dips the puddles
-gather in by `scene/rain_ground.rs` (the heightmap around the camera, only
-while it rains). The footprints and the snow on avatars run only while snow
+gather in and the lying snow follows by `scene/rain_ground.rs` (the heightmap
+around the camera, only while rain or snow falls and a while after). The footprints and the snow on avatars run only while snow
 falls or lies (`RenderStats::snow_lying`). The fog (the Fog card) is
 `weather/fog.rs` (its settings made into `aurora_render::FogLook`, the wind's
 drift, `AURORA_FOG`), `scene/fog_ground.rs` (the terrain and the water around

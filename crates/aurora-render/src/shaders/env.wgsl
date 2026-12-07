@@ -3169,8 +3169,6 @@ fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f3
     return vec4<f32>(color * a, a);
 }
 
-// The snow lying at `world` from the memory (0..1, blended between cells);
-// none outside it.
 // How far the terrain's half-metre heights, read smoothly, may be from the
 // terrain drawn at `xy` (m): where it bends (a fold, a crest), by up to its
 // bend over half a metre (drawn in larger flat triangles). -1: no terrain
@@ -3193,6 +3191,8 @@ fn rain_terrain_normal(xy: vec2<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(w - e, s - n, 1.0));
 }
 
+// The snow lying at `world` from the memory (0..1, blended between cells);
+// none outside it.
 fn snow_lying(world: vec3<f32>) -> f32 {
     let extent = frame.rain_wet.z;
     if (extent <= 0.0) { return 0.0; }
@@ -3391,9 +3391,6 @@ fn snow_known_surface(xy: vec2<f32>, i: vec2<i32>) -> f32 {
     return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }
 
-// How much snow a point `at` metres above the topmost surface the snow
-// lands on takes: all of it on that surface, none well below it (under
-// cover) nor well above it (what stands there and is not in the map).
 // `snow_gate` on a slope rising `rise` m across one of the shelter map's
 // texels: its band widened by that rise. Every height a steep surface is
 // judged by (the map's texels, the terrain's grid, a mesh's own detail) is
@@ -3404,6 +3401,9 @@ fn snow_gate_sloped(at: f32, rise: f32) -> f32 {
     return smoothstep(-0.3 - e, -0.05 - e, at) * (1.0 - smoothstep(0.06 + e, 0.16 + e, at));
 }
 
+// How much snow a point `at` metres above the topmost surface the snow
+// lands on takes: all of it on that surface, none well below it (under
+// cover) nor well above it (what stands there and is not in the map).
 fn snow_gate(at: f32) -> f32 {
     // (above it, within a few centimetres: the map's surfaces lie on it, a
     // foot standing there does not: it is not in the map, nor any avatar)
@@ -3452,21 +3452,6 @@ fn snow_hidden() -> bool {
 // Deep snow's layer under a full cover (m).
 const SNOW_DEEP_TOP: f32 = 0.25;
 
-// How high the snow's surface stands at `xy` over what it lies on (m): up
-// to SNOW_DEEP_TOP under a full cover, its lumps (Snow 004's height), pressed down
-// in the footprints.
-fn snow_surface(xy: vec2<f32>, lying: f32, slot: u32, lod: f32) -> f32 {
-    var lumps = 0.5;
-    if (slot > 0u) { lumps = sample_tex_level(slot, xy / 1.6, lod).w; }
-    let pressed = snow_pressed(xy).x;
-    return lying * SNOW_DEEP_TOP * (0.55 + 0.45 * lumps) * (1.0 - 0.9 * pressed);
-}
-
-// Snow cover, premultiplied: it lies on what faces up, thinning on slopes
-// and gone past about 55° (it slides off: walls and steep roofs stay bare),
-// first as a patchy dusting (the noise: grass tips, the high spots), then
-// a white blanket; lit by the sky, the sun (with its shadows) and the
-// lamps, a few glints toward the sun. `n`: the smooth facing.
 // Fresh snow's soft pillows at `xy` (0 a crease, 1 a mound's top): rounded
 // mounds about 40 cm across, a smaller lump on them, their tops round and
 // their creases tight (1 - (1 - n)^2), as fresh powder settles. Deep snow
@@ -3477,6 +3462,11 @@ fn snow_pillow(xy: vec2<f32>) -> f32 {
     return 1.0 - (1.0 - n) * (1.0 - n);
 }
 
+// Snow cover, premultiplied: it lies on what faces up, thinning on slopes
+// and gone past about 55° (it slides off: walls and steep roofs stay bare),
+// first as a patchy dusting (the noise: grass tips, the high spots), then
+// a white blanket; lit by the sky, the sun (with its shadows) and the
+// lamps, a few glints toward the sun. `n`: the smooth facing.
 fn snow_cover(clip: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let s = snow_cover_lit(clip, world, world, n, n);
     // sand blowing over it (the debris' sand): wisps over what lies
@@ -4881,7 +4871,7 @@ fn snow_clumps(xy: vec2<f32>) -> f32 {
 // seen low, the view stepped over a print's rim and its walls came out in
 // layers, a saw along each.
 const SNOW_CARVE_STEP: f32 = 0.015;
-// (2 m and up to 96 steps: looking down a slope along a trail, the view
+// (4.5 m and up to 96 steps: looking down a slope along a trail, the view
 // sinks below the snow's top slowly, and over 1 m it met no floor: the
 // trench was drawn nearly full from uphill)
 const SNOW_CARVE_STEPS: i32 = 96;
@@ -5910,9 +5900,10 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // where it lies by the level ground under it, lit by its own surface
     // (`snow_cover_lit` tilts it by the footprints' walls)
     // (judged on the ground under the point met, carried along the
-    // ground's slope from the pixel's: the view runs up to 2 m into a
-    // trench, and judged at the pixel's own height, on a slope or past a
-    // ledge, no snow lay there: the pixel was dropped, and the trench
+    // ground's slope from the pixel's: the view runs up to
+    // `SNOW_CARVE_REACH` into a trench, and judged at the pixel's own
+    // height, on a slope or past a ledge, no snow lay there: the pixel was
+    // dropped, and the trench
     // showed a hole down to the ground's flat snow, in and out as the view
     // turned)
     snow_shaped = 1.0;

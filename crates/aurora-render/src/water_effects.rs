@@ -185,9 +185,7 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
     let read_view = read.create_view(&Default::default());
     (target, target_view, read, read_view)
 }
-/// The footprints' map's two textures `size` texels a side: the one drawn
-/// each frame and its view, the copy the shaders read and its view (x how
-/// deep a print presses, y the snow pushed up round it).
+
 /// Deep snow's textures, made and dropped together (`WaterGpu::install_base`):
 /// its base map, its grid points' reading of it and the ground under them,
 /// its triangles judged, its points' pillows and banks.
@@ -251,6 +249,9 @@ pub(crate) fn points_textures(device: &wgpu::Device, wide: u32, tall: u32) -> We
     (target, target_view, read, read_view)
 }
 
+/// The footprints' map's two textures `size` texels a side: the one drawn
+/// each frame and its view, the copy the shaders read and its view (x how
+/// deep a print presses, y the snow pushed up round it).
 pub(crate) fn trail_textures(device: &wgpu::Device, size: u32) -> WetTextures {
     let trail = |label, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
@@ -409,7 +410,7 @@ pub(crate) struct WaterGpu {
     pub snow_trail: wgpu::Texture,
     pub snow_trail_view: wgpu::TextureView,
     /// What deep snow lies on round my avatar (`fs_snow_base`): drawn into
-    /// `snow_base_target` and copied into `snow_base` (frame binding 37).
+    /// `snow_base_target` and copied into `snow_base` (frame binding 39).
     pub snow_base_target: wgpu::Texture,
     pub snow_base_target_view: wgpu::TextureView,
     pub snow_base: wgpu::Texture,
@@ -686,9 +687,6 @@ impl WaterGpu {
         );
     }
 
-    /// The wetness memory at `size` texels a side (`wet_textures`, made by
-    /// the renderer under its video memory check), its old one dropped (the
-    /// renderer starts its texels again and binds the new views).
     /// The footprints' map at `size` texels a side (`trail_textures`).
     pub(crate) fn install_trail(&mut self, made: WetTextures, size: u32) {
         let (target, target_view, read, read_view) = made;
@@ -743,6 +741,9 @@ impl WaterGpu {
         self.snow_base_size = size;
     }
 
+    /// The wetness memory at `size` texels a side (`wet_textures`, made by
+    /// the renderer under its video memory check), its old one dropped (the
+    /// renderer starts its texels again and binds the new views).
     pub(crate) fn install_wet(&mut self, made: WetTextures, size: u32) {
         let (target, target_view, read, read_view) = made;
         self.rain_wet_target = target;
@@ -819,7 +820,8 @@ impl WaterGpu {
         let rain_ground_view = rain_ground.create_view(&Default::default());
         let (rain_wet_target, rain_wet_target_view, rain_wet, rain_wet_view) = wet_textures(device, RAIN_WET_SIZE);
         // (one texel a side until snow lies: `Renderer` makes them their
-        // size while they are drawn, 60 MB together)
+        // size while they are drawn: 32 MB the footprints' map, about 90 MB
+        // deep snow's, `SnowBaseTextures`)
         let (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view) = trail_textures(device, 1);
         let (snow_base_target, snow_base_target_view, snow_base, snow_base_view) = wet_textures(device, 1);
         let (snow_points_target, snow_points_target_view, snow_points, snow_points_view) = points_textures(device, 1, 1);

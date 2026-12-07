@@ -13622,7 +13622,8 @@ impl Backend {
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
         let mut trail_on = f.rain_look.footprints && snow_about && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
-        // they are drawn (32 MB each), one texel a side otherwise; a size
+        // they are drawn (32 MB each, and deep snow's grid textures about
+        // 55 MB more with its base map), one texel a side otherwise; a size
         // video memory refuses leaves them off, tried again later
         if !f.scene_paused {
             let trail_texels = if trail_on { crate::water_effects::SNOW_TRAIL_SIZE } else { 1 };

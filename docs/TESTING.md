@@ -5106,14 +5106,14 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
-| `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up; `ridge`, `ridge-high`: its ridge from below and from its height (with `AURORA_DEMO_POS`) |
+| `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
 | `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
 | `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
-| `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza (160, 152), its sides past 45°: the snow on a steep hill (with `AURORA_DEMO_POS=160,141`) |
+| `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza, its sides past 45° |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not; `=deep`: deep snow tinted) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
@@ -5254,6 +5254,14 @@ both open states and the selection count. Capture at frame 620.
   east of the wall (env.wgsl `snow_pile`). `above` looks straight down on
   both instead: with `AURORA_RAIN_DEBUG=snow` and `AURORA_SNOW_DEEP=0`, the
   deeper the snow, the brighter its green, a bright strip along the eaves.
+  `ridge` looks up the south plane at the ridge from a little under it,
+  `ridge-high` along the ridge from its height; with `AURORA_DEMO_POS`, my
+  avatar nearer or farther, deep snow's cells there are finer or coarser.
+  `AURORA_DEMO_STEEP_HILL=1` raises a 10 m mound in the terrain north-east
+  of the plaza (centred on 160, 152), its sides past 45°, for the snow on a
+  steep hill (with `AURORA_DEMO_POS=160,141` at its foot): with
+  `AURORA_RAIN_DEBUG=snow`, no blue strips ("off the surface") along the
+  terrain's triangles.
   `AURORA_DEMO_SNOW_SPIN=1` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`)
   sets three flat red boxes in a row 6 m north of the arrival from frame
   60: one turning at 0.005 rad/s, one at 0.3 rad/s, and one turned 15°
