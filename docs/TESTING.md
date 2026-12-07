@@ -15763,9 +15763,10 @@ What the inventory must show with these scenarios:
   them over. To compare, capture `AURORA_DEMO_PBR_METAL=1` and
   `AURORA_DEMO_NEON_ROOM=1` with `AURORA_AA=7 AURORA_METALFX=1
   AURORA_SHADOWS=3 AURORA_SSR=1 AURORA_RT_SHADOWS=1 AURORA_RT_REFLECTIONS=1
-  AURORA_RT_GI=1`, the denoiser `1` and `0`. Known on an Apple M2 Max: it
-  blurs the chrome sphere's sharp traced reflection and smears the
-  particles (TASKS.md). `AURORA_DEMO_OPTIONS=graphics:metalfx-denoise`
+  AURORA_RT_GI=1`, the denoiser `1` and `0`. Its strength mask
+  (`fs_metalfx` in shaders/dlss_guides.wgsl) leaves the sky, a mirror's
+  sharp reflection and what FSR's reactive mask finds alone: without it,
+  the chrome sphere's reflection blurred and the particles smeared. `AURORA_DEMO_OPTIONS=graphics:metalfx-denoise`
   opens Preferences on its switch.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR

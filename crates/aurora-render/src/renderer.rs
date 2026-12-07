@@ -18176,7 +18176,9 @@ impl Backend {
                 let metalfx_drawn = match (&drawn, taa.metalfx.as_mut()) {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
-                        if metalfx.reads_reactive() {
+                        // (the denoised scaler's strength mask reads it too,
+                        // dlss_guides.wgsl `fs_metalfx`)
+                        if metalfx.reads_reactive() || metalfx.denoises() {
                             fsr.encode_reactive(&self.queue, &mut encoder);
                         }
                         let frame = crate::metalfx::Frame {
