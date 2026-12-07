@@ -4,14 +4,17 @@
 $RepoUrl = 'https://github.com/Aurora-Viewer/Aurora-Viewer'
 
 # The reference viewers' sources, read-only copies in the project folder
-# (AGENTS.md section 2). Ref 'release': the tag of the repository's latest
-# GitHub release that is not a prerelease (for the Second Life viewer, the
-# default release viewer, whose protocol the grid expects); 'newest': the tag
-# of its newest published release, prereleases included (Alchemy currently
-# publishes only project prereleases: what it released, never its unreleased
-# work); 'head': the latest commit of the default branch.
+# (AGENTS.md section 2). Ref 'default': the release tag of the Second Life
+# viewer's Default viewer, the one Linden Lab ships to every user and whose
+# protocol the grid expects. Linden Lab marks every release of
+# secondlife/viewer a prerelease on GitHub, so GitHub's "latest" is not it:
+# the Default version is read from releasenotes.secondlife.com and its
+# release found by the build number in its downloads. 'newest': the tag of
+# the newest published release, prereleases included (Alchemy currently
+# publishes only project prereleases: what it released, never its
+# unreleased work); 'head': the latest commit of the default branch.
 $ReferenceSources = @(
-    @{ Id = 'slviewer'; Name = 'Second Life viewer sources'; Folder = 'secondlife-viewer'; Repo = 'secondlife/viewer'; Ref = 'release' }
+    @{ Id = 'slviewer'; Name = 'Second Life viewer sources'; Folder = 'secondlife-viewer'; Repo = 'secondlife/viewer'; Ref = 'default' }
     @{ Id = 'firestorm'; Name = 'Firestorm sources'; Folder = 'phoenix-firestorm'; Repo = 'FirestormViewer/phoenix-firestorm'; Ref = 'head' }
     @{ Id = 'alchemy'; Name = 'Alchemy sources'; Folder = 'alchemy-viewer'; Repo = 'AlchemyViewer/Alchemy'; Ref = 'newest' }
 )
@@ -58,19 +61,45 @@ function Get-ReferencePath($P, $Src) { Join-Path $P.Root $Src.Folder }
 # (logged in) is asked when it refuses. A tag found is kept for the run (the
 # state table and the repair both need it); a failure is asked again.
 $script:ReferenceTargets = @{}
+
+# A GitHub API path, without a login first, then through gh; $null when
+# neither answers.
+function Invoke-GitHubApi([string]$Path) {
+    try { return Invoke-RestMethod "https://api.github.com/$Path" -TimeoutSec 20 } catch { }
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $json = gh api $Path 2>$null
+        if ($LASTEXITCODE -eq 0 -and $json) { return ($json | Out-String | ConvertFrom-Json) }
+    }
+    $null
+}
+
+# The build number of the Second Life viewer's Default viewer, from the
+# list of current viewer releases on releasenotes.secondlife.com
+# ("26.5.0.42122621216 - Default"); $null when the page does not answer or
+# no longer reads that way.
+function Get-SecondLifeDefaultBuild {
+    try {
+        $page = (Invoke-WebRequest 'https://releasenotes.secondlife.com/viewer.html' -UseBasicParsing -TimeoutSec 20).Content
+    } catch { return $null }
+    if ($page -match '>\d+\.\d+\.\d+\.(\d+)</a>\s*-\s*Default<') { return $Matches[1] }
+    $null
+}
+
 function Get-ReferenceTarget($Src) {
     if ($Src.Ref -eq 'head') { return 'HEAD' }
     if ($script:ReferenceTargets.ContainsKey($Src.Repo)) { return $script:ReferenceTargets[$Src.Repo] }
     $tag = $null
-    $path = if ($Src.Ref -eq 'release') { 'releases/latest' } else { 'releases?per_page=1' }
-    try {
-        $answer = @(Invoke-RestMethod "https://api.github.com/repos/$($Src.Repo)/$path" -TimeoutSec 20)
-        $tag = @($answer | ForEach-Object { $_ } | Select-Object -First 1).tag_name
-    } catch { }
-    if (-not $tag -and (Get-Command gh -ErrorAction SilentlyContinue)) {
-        $jq = if ($Src.Ref -eq 'release') { '.tag_name' } else { '.[0].tag_name' }
-        $tag = gh api "repos/$($Src.Repo)/$path" --jq $jq 2>$null
-        if ($LASTEXITCODE -ne 0) { $tag = $null }
+    if ($Src.Ref -eq 'default') {
+        $build = Get-SecondLifeDefaultBuild
+        if ($build) {
+            # its installers carry the build number: Second_Life_26_5_0_<build>_…
+            $tag = @(Invoke-GitHubApi "repos/$($Src.Repo)/releases?per_page=100") | ForEach-Object { $_ } |
+                Where-Object { -not $_.draft -and @($_.assets | Where-Object { $_.name -match "[_-]$build[_-]" }).Count } |
+                Select-Object -First 1 -ExpandProperty tag_name
+        }
+    } else {
+        $tag = @(Invoke-GitHubApi "repos/$($Src.Repo)/releases?per_page=1") | ForEach-Object { $_ } |
+            Select-Object -First 1 -ExpandProperty tag_name
     }
     if ($tag) {
         $tag = "$tag".Trim()
@@ -113,7 +142,7 @@ function Update-ReferenceSource($P, $Src) {
         if ($foreign) { Write-Color "  $($dir): $foreign; left as is." warn; return }
     }
     $target = Get-ReferenceTarget $Src
-    if (-not $target) { Write-Color "  Release of $($Src.Repo) unknown (GitHub did not answer): left as is." warn; return }
+    if (-not $target) { Write-Color "  Release of $($Src.Repo) unknown (GitHub or the Second Life release notes did not answer): left as is." warn; return }
     $at = if ($target -ne 'HEAD') { " ($target)" } else { '' }
     if ($cloned) {
         if ($target -eq 'HEAD') { git -C $dir fetch --depth 1 --quiet origin HEAD }
@@ -303,7 +332,7 @@ function Get-Checks($P, [switch]$Offline) {
         if ($Offline) { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do'); continue }
         $target = Get-ReferenceTarget $src
         $remote = if ($target) { Get-ReferenceRemoteCommit $dir $target }
-        if (-not $remote) { & $add (New-Check $src.Id $src.Name "$found, not checked (GitHub did not answer)" info 'updated if GitHub answers') }
+        if (-not $remote) { & $add (New-Check $src.Id $src.Name "$found, not checked (GitHub or the Second Life release notes did not answer)" info 'updated if GitHub answers') }
         elseif ($remote -ne (git -C $dir rev-parse HEAD).Trim()) { & $add (New-Check $src.Id $src.Name "$found, not at $(if ($target -eq 'HEAD') { 'the latest commit' } else { $target })" stale 'updated') }
         else { & $add (New-Check $src.Id $src.Name $found ok 'nothing to do') }
     }

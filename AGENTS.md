@@ -76,16 +76,21 @@ and what the server receives, not for how it is done:
 
 | Part | Reference | Version followed |
 |---|---|---|
-| **Network and protocol**: messages, capabilities, rates and throttles, order of requests, login, HTTP and asset fetching, LLSD formats | the **Second Life viewer** | its latest release |
-| **Rendering**: shaders, lighting, materials, environment (EEP), shadows, post-processing | the **Second Life viewer** | its latest release |
+| **Network and protocol**: messages, capabilities, rates and throttles, order of requests, login, HTTP and asset fetching, LLSD formats | the **Second Life viewer** | its Default viewer |
+| **Rendering**: shaders, lighting, materials, environment (EEP), shadows, post-processing | the **Second Life viewer** | its Default viewer |
 | **Features and interface**: behaviour, options, defaults (`settings.xml`), the extra rendering options | **Firestorm and Alchemy**, both checked | Firestorm's latest commit; Alchemy's newest published release |
 | **Third-party viewer protocols**: RLVa, Firestorm's scripting bridge and its LSL contracts | **Firestorm**, exactly as it uses them | its latest commit |
 | **Creators' permissions** | all three: the strictest rule wins (below) | |
 
-"Latest release" is the Second Life viewer's latest GitHub release that is
-not a prerelease: the default release viewer, whose protocol the grid is
-tuned for. Never its `develop` branch nor a release candidate: they can send
-what the grid does not run yet. Alchemy currently publishes only project
+The Second Life viewer's "Default viewer" is the version Linden Lab ships to
+every user, marked "Default" under "Current Viewer Releases" on
+[releasenotes.secondlife.com](https://releasenotes.secondlife.com/viewer.html)
+: the grid is tuned for its protocol. Its sources are
+the `Second_Life_Release#…` tag whose downloads carry that build number.
+GitHub's prerelease flag says nothing here: Linden Lab marks every release of
+`secondlife/viewer` a prerelease, so GitHub's "latest release" is an older
+one. Never its `develop` branch nor a release candidate: they can send what
+the grid does not run yet. Alchemy currently publishes only project
 prereleases: follow its newest published release, prereleases included,
 never its unreleased `develop`.
 
@@ -136,8 +141,8 @@ choose the best implementation for Aurora.
 
 - The official sources sit **next to the repository**, read-only, never
   inside it:
-  - `../secondlife-viewer`: the Second Life viewer, at its latest release
-    tag;
+  - `../secondlife-viewer`: the Second Life viewer, at the release tag of
+    its Default viewer;
   - `../phoenix-firestorm`: Firestorm, at its latest commit;
   - `../alchemy-viewer`: Alchemy, at its newest published release
     (prereleases included).
@@ -147,7 +152,9 @@ choose the best implementation for Aurora.
   clones and updates them with the rest), or clones the missing one alone:
 
   ```bash
-  git clone --depth 1 -c core.longpaths=true --branch "$(gh release view --repo secondlife/viewer --json tagName --jq .tagName)" https://github.com/secondlife/viewer ../secondlife-viewer
+  build=$(curl -s https://releasenotes.secondlife.com/viewer.html | sed -nE 's/.*\.([0-9]+)<\/a> - Default.*/\1/p')
+  tag=$(gh api 'repos/secondlife/viewer/releases?per_page=100' --jq ".[] | select(any(.assets[]; .name | test(\"[_-]${build}[_-]\"))) | .tag_name" | head -1)
+  git clone --depth 1 -c core.longpaths=true --branch "$tag" https://github.com/secondlife/viewer ../secondlife-viewer
   git clone --depth 1 -c core.longpaths=true https://github.com/FirestormViewer/phoenix-firestorm ../phoenix-firestorm
   git clone --depth 1 -c core.longpaths=true --branch "$(gh release list --repo AlchemyViewer/Alchemy --limit 1 --json tagName --jq '.[0].tagName')" https://github.com/AlchemyViewer/Alchemy ../alchemy-viewer
   ```
@@ -956,7 +963,7 @@ Before telling the human, review your own PR as a demanding reviewer would:
    merged in the meantime must not be broken). Compare before / after with
    screenshots.
 4. **Legacy Viewer fidelity** (the reference viewers, section 2): the
-   protocol matches the Second Life viewer's latest release; the rendering
+   protocol matches the Second Life viewer's Default viewer; the rendering
    matches it or does better; the features match the better of Firestorm
    and Alchemy, the one followed named; visible differences are justified.
 5. **Secrets and personal data**: `git diff origin/main...HEAD` contains no
@@ -1029,7 +1036,7 @@ them):
 | PR CI (fmt, clippy, secrets, catalogues) | ✅ |
 | Demo scenarios (before / after) | ✅ screenshots below |
 | Non-regression of neighbouring features | ✅ … |
-| Legacy Viewer fidelity | ✅ protocol: Second Life viewer (release tag); features: Firestorm / Alchemy, files checked: … |
+| Legacy Viewer fidelity | ✅ protocol: Second Life viewer (Default viewer's tag); features: Firestorm / Alchemy, files checked: … |
 | Creators' permissions | ✅ same as the reference viewers or stricter, both interface styles |
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
 | Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |

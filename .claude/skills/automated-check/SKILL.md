@@ -102,7 +102,7 @@ the review threads, `issues/<n>/comments` the conversation.
   entry is Firestorm's unless it names another viewer, as "(Alchemy
   viewer)"), next to the main repository when it is there
   (`../secondlife-viewer`, `../phoenix-firestorm`, `../alchemy-viewer`),
-  otherwise on GitHub (`secondlife/viewer` at its latest release tag,
+  otherwise on GitHub (`secondlife/viewer` at the release tag of its Default viewer, AGENTS.md section 2,
   `FirestormViewer/phoenix-firestorm` branch `master`,
   `AlchemyViewer/Alchemy` at its newest release tag, prereleases included). For a shader, find the
   program's files in `indra/newview/llviewershadermgr.cpp`. Never open the
@@ -328,7 +328,7 @@ or reuses someone's asset or its id.
 **Parity**
 
 - **R1 Reference viewer parity**: the protocol as the Second Life viewer's
-  latest release sends it; the rendering as that release draws it, or
+  Default viewer sends it; the rendering as that release draws it, or
   better; the features, defaults and behaviour of Firestorm or Alchemy,
   whichever the PR names as the better one, or better; a visible difference
   is justified in the code and in TASKS.md (AGENTS.md section 2). A protocol

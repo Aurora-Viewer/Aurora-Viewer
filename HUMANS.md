@@ -389,7 +389,7 @@ see the news item in the viewer **before** merging, launch it with
      Windows permission prompts may open;
    - they clone the reference viewers' sources next to the repository
      ([AGENTS.md](AGENTS.md), section 2): `secondlife-viewer\` (the Second Life
-     viewer at its latest release: protocol and rendering), `phoenix-firestorm\`
+     viewer at its Default viewer's release: protocol and rendering), `phoenix-firestorm\`
      and `alchemy-viewer\` (Firestorm's latest commit and Alchemy's newest
      release: features);
    - they download the Rust toolchain and all the crates;
