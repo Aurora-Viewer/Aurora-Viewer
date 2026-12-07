@@ -958,7 +958,9 @@ impl OceanTask {
 #[derive(Debug)]
 struct OceanWorker {
     tasks: std::sync::mpsc::Sender<OceanTask>,
-    done: std::sync::mpsc::Receiver<(Box<Ocean>, Arc<OceanMaps>)>,
+    /// (behind a lock only so that the scene holding it is shared between
+    /// threads: only the frame reads it)
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<(Box<Ocean>, Arc<OceanMaps>)>>,
 }
 
 impl OceanWorker {
@@ -973,7 +975,10 @@ impl OceanWorker {
             }
         });
         match spawned {
-            Ok(_) => Some(Self { tasks, done }),
+            Ok(_) => Some(Self {
+                tasks,
+                done: std::sync::Mutex::new(done),
+            }),
             Err(e) => {
                 log::warn!("water sea: no thread for the spectrum ({e}), worked out on the frame");
                 None
@@ -1206,8 +1211,8 @@ impl SeaDriver {
             // the waves stall and jump back and forth by frames whenever
             // it fell behind.)
             let job = match job {
-                OceanJob::Busy => match self.worker.as_ref().map(|w| w.done.recv()) {
-                    Some(Ok((ocean, maps))) => {
+                OceanJob::Busy => match self.worker.as_ref().and_then(|w| w.done.lock().ok()?.recv().ok()) {
+                    Some((ocean, maps)) => {
                         self.maps = maps;
                         OceanJob::Idle(ocean)
                     }
