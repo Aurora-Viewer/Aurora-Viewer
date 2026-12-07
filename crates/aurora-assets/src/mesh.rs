@@ -234,6 +234,38 @@ fn vec2_llsd(v: &Llsd) -> [f32; 2] {
     [v.at(0).as_f32(), v.at(1).as_f32()]
 }
 
+/// The declared texture-entry slots of a complete LOD, including empty
+/// submeshes. Its LLSD array starts with its length. Large LODs are fully
+/// validated later by the geometry decoder.
+pub fn mesh_lod_face_count(section: &[u8]) -> Result<usize, AssetError> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    let mut prefix = [0; 64];
+    let mut inflater = Decompress::new(true);
+    let input = &section[..section.len().min(1024)];
+    let status = inflater
+        .decompress(input, &mut prefix, FlushDecompress::None)
+        .map_err(|e| AssetError::Decompress(e.to_string()))?;
+    let raw = &prefix[..inflater.total_out() as usize];
+    if status != Status::StreamEnd && (raw.len() == prefix.len() || input.len() < section.len()) {
+        let payload = raw.strip_prefix(b"<? LLSD/Binary ?>").map_or(raw, |rest| rest.trim_ascii_start());
+        if let [b'[', a, b, c, d, ..] = payload {
+            let count = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+            if count == 0 || count > MAX_DECOMPRESSED_SIZE - 6 {
+                return Err(AssetError::invalid("invalid mesh face count"));
+            }
+            return Ok(count.min(MAX_MESH_FACES));
+        }
+        if payload.first().is_some_and(|c| *c != b'[') && !b"<? LLSD/Binary ?>".starts_with(payload) {
+            return Err(AssetError::invalid("mesh LOD is not an array"));
+        }
+    }
+
+    // Validate small blocks that fit the probe. An unusually long legal
+    // binary preamble (or many empty DEFLATE blocks) can hide the array
+    // header from the probe; the asset reader still accepts those LODs.
+    decode_mesh_lod(section).map(|faces| faces.len())
+}
+
 /// Decode one compressed LOD block (port of `LLVolume::unpackVolumeFacesInternal`).
 ///
 /// Face order matches the texture entry order; `NoGeometry` submeshes are kept as
@@ -605,6 +637,7 @@ mod tests {
         let lod = Llsd::Array(vec![f0, f1, f2]);
         let faces = decode_mesh_lod(&zip(&lod)).unwrap();
         assert_eq!(faces.len(), 3);
+        assert_eq!(mesh_lod_face_count(&zip(&lod)).unwrap(), faces.len());
 
         let f = &faces[0];
         assert_eq!(f.indices, vec![0, 1, 2]);
@@ -687,9 +720,22 @@ mod tests {
     }
 
     #[test]
+    fn te_count_accepts_binary_lod_preambles() {
+        let lod = to_binary(&Llsd::Array(vec![llsd_map! { "NoGeometry" => true }; 5]));
+        for whitespace in [0, 3, 150] {
+            let mut raw = b"<? LLSD/Binary ?>".to_vec();
+            raw.extend(std::iter::repeat_n(b' ', whitespace));
+            raw.extend_from_slice(&lod);
+            assert_eq!(mesh_lod_face_count(&zip_raw(&raw)).unwrap(), 5);
+        }
+        assert!(mesh_lod_face_count(&zip_raw(b"[\0\0\0\x07!]")).is_err());
+    }
+
+    #[test]
     fn faces_past_the_texture_entry_limit_are_left_out() {
         let lod = Llsd::Array(vec![llsd_map! { "NoGeometry" => true }; MAX_MESH_FACES + 10]);
         assert_eq!(decode_mesh_lod(&zip(&lod)).unwrap().len(), MAX_MESH_FACES);
+        assert_eq!(mesh_lod_face_count(&zip(&lod)).unwrap(), MAX_MESH_FACES);
     }
 
     #[test]
@@ -705,6 +751,9 @@ mod tests {
         assert_eq!(ok[0].positions.len(), MAX_FACE_VERTICES);
         let lod = Llsd::Array(vec![face(3), face(MAX_FACE_VERTICES + 1)]);
         assert!(matches!(decode_mesh_lod(&zip(&lod)), Err(AssetError::TooLarge(_))));
+        // The size in its array header is only a declaration until the
+        // geometry decoder checks the positions in the body.
+        assert_eq!(mesh_lod_face_count(&zip(&lod)).unwrap(), 2);
     }
 
     #[test]

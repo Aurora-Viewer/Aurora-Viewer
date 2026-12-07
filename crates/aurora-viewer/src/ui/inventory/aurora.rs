@@ -28,7 +28,7 @@ mod details;
 pub(super) mod filter;
 mod gallery;
 mod history;
-pub(super) mod marquee;
+pub(crate) mod marquee;
 mod rights;
 pub(super) mod rows;
 mod sidebar;
@@ -148,7 +148,8 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-delete-confirm-medium"
             | "aurora-gallery-medium"
             | "aurora-explorer-medium"
-            | "aurora-explorer-enter" => egui::vec2(800.0, 640.0),
+            | "aurora-explorer-enter"
+            | "aurora-explorer-enter-ctrl-a" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
@@ -159,6 +160,9 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-explorer-path"
             | "aurora-explorer-menu"
             | "aurora-explorer-undo"
+            | "aurora-explorer-band"
+            | "aurora-explorer-band-selected"
+            | "aurora-explorer-band-empty"
             | "aurora-explorer-tabs"
             | "aurora-explorer-split"
             | "aurora-combination"
@@ -1301,17 +1305,24 @@ mod tests {
         }
     }
 
-    /// Press at `from`, move to `to` in steps, and report what was carried
-    /// before the release.
+    /// Press at `from` and move to `to` as a hand does: 4 then 5 points
+    /// first, past the drag's threshold (3) and within egui's click distance
+    /// (6), where a band once picked its row up, then the rest in steps.
+    /// Reports what was carried before the release.
     fn press_and_move(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) -> bool {
+        let modifiers = h.modifiers;
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: Default::default(),
+            modifiers,
         };
         h.run(vec![egui::Event::PointerMoved(from)]);
         h.run(vec![button(from, true)]);
+        let towards = (to - from).normalized();
+        for start in [4.0, 5.0] {
+            h.run(vec![egui::Event::PointerMoved(from + towards * start)]);
+        }
         for step in 1..=6 {
             h.run(vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / 6.0))]);
         }
@@ -1319,6 +1330,43 @@ mod tests {
         h.run(vec![button(to, false)]);
         h.frames(2);
         carried
+    }
+
+    /// The entries the drops of `h` moved, and where to, in order.
+    fn moved(h: &Harness) -> Vec<(Uuid, Uuid)> {
+        use aurora_net::inventory::operations::Operation;
+        let mut moved: Vec<(Uuid, Uuid)> = h
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                InvAction::Drop(change) => Some(change),
+                _ => None,
+            })
+            .flat_map(|change| change.operations.iter())
+            .filter_map(|op| match op {
+                Operation::Patch { id, body, .. } => Some((*id, body["parent_id"].as_uuid())),
+                _ => None,
+            })
+            .collect();
+        moved.sort();
+        moved
+    }
+
+    fn dropped(h: &Harness) -> bool {
+        h.actions.iter().any(|a| matches!(a, InvAction::Drop(_) | InvAction::Edit(_)))
+    }
+
+    /// The wide explorer's list in the right-click tests folder.
+    fn explorer() -> Harness {
+        let mut h = Harness::new(WIDE_SIZE);
+        h.st.show_original(&h.inv, Uuid::from_u128(8100));
+        h.frames(4);
+        h
+    }
+
+    /// Where a row is blank: past its name, before its columns.
+    fn blank(row: Rect) -> egui::Pos2 {
+        egui::pos2(row.left() + row.width() * 0.45, row.center().y)
     }
 
     #[test]
@@ -1582,6 +1630,11 @@ mod tests {
         let mut h = Harness::new(WIDE_SIZE);
         h.st.show_original(&h.inv, Uuid::from_u128(8100));
         h.frames(4);
+        // unselected (Show original selects it): a selected row drags from
+        // anywhere on it
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
         let row = h.row(8100);
         // from the date column, down over the next rows: a band, no cargo
         let from = egui::pos2(row.right() - 12.0, row.center().y);
@@ -1601,6 +1654,112 @@ mod tests {
             press_and_move(&mut h, name, egui::pos2(name.x + 10.0, row.bottom() + 70.0)),
             "the name carries the item"
         );
+    }
+
+    /// The reported bug: a band started beside an unselected row's name and
+    /// let go over a folder moved that row into the folder. It only selects.
+    #[test]
+    fn a_band_from_the_blank_part_of_an_unselected_row_moves_nothing() {
+        let mut h = explorer();
+        let (note, subfolder) = (Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let from = blank(h.row(8103));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(!press_and_move(&mut h, from, to), "nothing carried");
+        assert!(!dropped(&h), "nothing dropped");
+        assert_eq!(h.inv.items[&note].parent, Uuid::from_u128(8000));
+        assert!(
+            h.st.selection.contains(&note) && h.st.selection.contains(&subfolder),
+            "the band selects the rows it crossed: {:?}",
+            h.st.selection
+        );
+    }
+
+    /// Dolphin's Details view: a drag from the blank part of a selected row
+    /// carries the selection, never a band; several rows selected, all of
+    /// them.
+    #[test]
+    fn a_drag_from_the_blank_part_of_a_selected_row_moves_the_selection() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let mut h = explorer();
+        let from = blank(h.row(8103));
+        h.click(from, Default::default());
+        assert_eq!(h.st.selection, HashSet::from([note]));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, from, to), "the selected row is carried");
+        assert!(!h.st.marquee.drawing());
+        assert_eq!(moved(&h), vec![(note, subfolder)]);
+
+        let mut h = explorer();
+        h.click(blank(h.row(8103)), Default::default());
+        let other = blank(h.row(8100));
+        h.click(other, egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        assert_eq!(h.st.selection, HashSet::from([object, note]));
+        let from = blank(h.row(8103));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, subfolder), (note, subfolder)]);
+    }
+
+    /// A band from the list's empty space, let go over a folder, moves
+    /// nothing either.
+    #[test]
+    fn a_band_from_the_empty_space_moves_nothing() {
+        let mut h = explorer();
+        let last = (8000..8300u128)
+            .filter_map(|n| rows::tests::drawn(&h.ctx, Uuid::from_u128(n)))
+            .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
+            .expect("rows");
+        let from = egui::pos2(last.left() + 200.0, last.bottom() + 14.0);
+        let to = egui::pos2(from.x, h.row(8001).center().y);
+        assert!(!press_and_move(&mut h, from, to), "the empty space carries nothing");
+        assert!(!dropped(&h));
+        assert!(h.st.selection.contains(&Uuid::from_u128(8001)), "banded: {:?}", h.st.selection);
+    }
+
+    /// A band whose list stops being drawn before its release (another
+    /// view) is over: the rows drag again once the list is back.
+    #[test]
+    fn a_band_cut_short_by_another_view_leaves_the_rows_draggable() {
+        let mut h = explorer();
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
+        let from = blank(h.row(8103));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.run(vec![button(from, true)]);
+        for step in 1..=4 {
+            h.run(vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 12.0 * step as f32))]);
+        }
+        assert!(h.st.marquee.drawing(), "a band is out");
+        // the Combination view draws no band: the release is not seen there
+        h.prefs.explorer.view = view::ExplorerView::Combination;
+        h.frames(2);
+        h.run(vec![button(from - egui::vec2(0.0, 48.0), false)]);
+        h.prefs.explorer.view = view::ExplorerView::List;
+        h.frames(3);
+        assert!(!h.st.marquee.drawing(), "the band is over");
+        let row = h.row(8103);
+        let name = egui::pos2(row.left() + 40.0, row.center().y);
+        let to = egui::pos2(name.x, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, name, to), "the name carries the row again");
+    }
+
+    /// An item's row takes a drop for the folder it is listed in (Firestorm's
+    /// LLFolderViewItem::handleDragAndDrop): in the explorer that is the
+    /// folder the row came from, so nothing moves.
+    #[test]
+    fn a_drop_on_an_item_row_of_the_same_folder_moves_nothing() {
+        let mut h = explorer();
+        let (from_row, to_row) = (h.row(8103), h.row(8100));
+        let from = egui::pos2(from_row.left() + 40.0, from_row.center().y);
+        let to = egui::pos2(from.x, to_row.center().y);
+        assert!(press_and_move(&mut h, from, to), "the name carries the row");
+        assert!(moved(&h).is_empty(), "{:?}", moved(&h));
     }
 
     #[test]

@@ -821,6 +821,21 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
+    /// A slider moving by `step`, its value shown with no more decimals than
+    /// the step has.
+    pub fn slider_step(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<f32>,
+        range: std::ops::RangeInclusive<f32>,
+        step: f64,
+        suffix: &str,
+    ) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+    }
+
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);

@@ -27,8 +27,10 @@
 //!   its layer or point (wearItemOnAvatar with replace).
 //! - Into My Outfits or one of its groups: a folder of wearables becomes a
 //!   new outfit linking its items; a folder of folders comes as a group; a
-//!   cut outfit or group moves there (the Legacy Viewer makes a new outfit
-//!   of a cut outfit too, and leaves the old one).
+//!   cut outfit or group moves there, and so does a cut folder of My
+//!   Outfits that a drag moves as it is (`outfit_folders::moves_as_outfit`;
+//!   Firestorm makes a new outfit of a cut outfit too, and leaves the old
+//!   one).
 
 use super::appearance::{FT_MY_OUTFITS, FT_OUTFIT, coalesced, cof, folder_links};
 use super::inventory::{Inventory, actions};
@@ -40,10 +42,7 @@ use uuid::Uuid;
 
 /// WearFolderLimit (app_settings/settings.xml): the most items a folder may
 /// hold to become an outfit.
-const WEAR_FOLDER_LIMIT: usize = 125;
-
-/// The most folders a group may hold (can_move_to_my_outfits_as_subfolder).
-const GROUP_CONTENT_LIMIT: usize = 255;
+pub(super) const WEAR_FOLDER_LIMIT: usize = 125;
 
 #[derive(Debug)]
 pub enum Paste {
@@ -210,25 +209,6 @@ fn as_outfit(inv: &Inventory, id: Uuid) -> Option<Vec<OutfitLink>> {
     Some(links)
 }
 
-/// can_move_to_my_outfits_as_subfolder: whether a plain folder of folders
-/// can be a group, `level` levels below the one moved: no items, at most
-/// `GROUP_CONTENT_LIMIT` folders, and no more than `GROUP_LEVELS` levels of
-/// plain folders, itself included. It may go into a container at any depth
-/// (#5488).
-fn as_group(inv: &Inventory, id: Uuid, level: usize) -> bool {
-    let Some(f) = inv.folders.get(&id) else {
-        return false;
-    };
-    f.state == super::inventory::FetchState::Fetched
-        && f.items.is_empty()
-        && f.info.type_default == -1
-        && f.children.len() <= GROUP_CONTENT_LIMIT
-        && level < outfit_folders::GROUP_LEVELS
-        && f.children
-            .iter()
-            .all(|child| outfit_folder(inv, *child) || as_group(inv, *child, level + 1))
-}
-
 fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected: &HashSet<Uuid>) -> Result<Mutation, String> {
     if !outfit_folders::container(inv, to) {
         return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
@@ -244,9 +224,19 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
         if id == to || actions::under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
         }
-        let group = as_group(inv, id, 0);
         let movable = cut && actions::relocatable(inv, id, protected);
-        if movable && (outfit_folder(inv, id) || group) {
+        // A cut group of My Outfits moves on the rule of the moves
+        // (`outfit_folders::movable`); a folder brought in or copied must
+        // have been read, to know what it brings.
+        let group = if movable && outfit_folders::is_group(inv, id) {
+            outfit_folders::group_fits(inv, id)
+        } else {
+            outfit_folders::group_fits_read(inv, id)
+        };
+        // A cut folder that a drag would move as it is (an old-style outfit,
+        // a few wearables) moves too, where Firestorm's paste makes a new
+        // outfit of it and leaves it, as it does of a cut outfit.
+        if movable && (outfit_folder(inv, id) || group || outfit_folders::moves_as_outfit(inv, id)) {
             if f.info.parent != to {
                 change.operations.push(Operation::Patch {
                     id,
