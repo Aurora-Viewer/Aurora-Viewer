@@ -548,6 +548,8 @@ pub struct OptionsUi {
     /// The account's content ceiling and the rating it wants, while logged
     /// in (set by the app).
     pub maturity: Option<aurora_net::search::AgentAccess>,
+    /// Third-party adult media also needs an adult account and a confirmed Adult preference.
+    pub adult_chat_media_allowed: bool,
     /// The account settings the grid keeps (Privacy), while logged in (set
     /// by the app).
     pub account: Option<privacy::Account>,

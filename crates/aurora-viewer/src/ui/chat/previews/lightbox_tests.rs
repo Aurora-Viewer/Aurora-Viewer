@@ -36,10 +36,14 @@ fn disabling_adult_previews_closes_open_adult_images() {
         ("https://media.redgifs.com/missing-test-image.jpg", false),
         ("https://i.imgur.com/missing-test-image.jpg", true),
     ] {
-        previews.settings.adult_previews = true;
+        let enabled = lp::Settings {
+            adult_previews: true,
+            ..lp::Settings::default()
+        };
+        previews.configure(&enabled, true);
         previews.lightbox = Some(Lightbox::new(&ctx, url.to_owned(), shown(&ctx)));
         previews.image_window = Some(Lightbox::new(&ctx, url.to_owned(), shown(&ctx)));
-        previews.settings.adult_previews = false;
+        previews.configure(&enabled, false);
         let _ = run_ui(&ctx, input(vec![]), |ui| {
             previews.lightbox(ui.ctx(), &p, Some(area));
             previews.player_window(ui.ctx(), &p);
@@ -47,6 +51,42 @@ fn disabling_adult_previews_closes_open_adult_images() {
         assert_eq!(previews.enlarged(), remains_open);
         assert_eq!(previews.image_window_open(), remains_open);
     }
+}
+
+#[test]
+fn revoking_adult_access_discards_queued_and_stale_media_and_requires_show_again() {
+    let ctx = Context::default();
+    let mut previews = Previews::default();
+    let adult = "https://media.redgifs.com/missing-test-image.jpg";
+    let ordinary = "https://i.imgur.com/missing-test-image.jpg";
+    let enabled = lp::Settings {
+        adult_previews: true,
+        ..lp::Settings::default()
+    };
+    previews.configure(&enabled, true);
+    previews.adult_asked.insert(1);
+    previews.asked.insert(2);
+    previews.revealed.extend([1, 2]);
+    previews.request(adult, &lp::Target::Picture, false, 0);
+    previews.request(ordinary, &lp::Target::Picture, true, 0);
+    let previous_generation = *previews.adult_generation.borrow();
+    previews.configure(&enabled, false);
+    assert!(previews.adult_asked.is_empty() && previews.asked.contains(&2));
+    assert!(!previews.revealed.contains(&1) && previews.revealed.contains(&2));
+    assert!(!previews.cache.contains_key(adult) && previews.cache.contains_key(ordinary));
+    assert!(previews.queue.iter().all(|(url, _, _)| url != adult));
+
+    // The old request's answer must not populate the new request after re-enabling.
+    previews.configure(&enabled, true);
+    previews.request(adult, &lp::Target::Picture, false, 0);
+    previews.in_flight = super::super::MAX_IN_FLIGHT;
+    previews
+        .tx
+        .send((adult.to_owned(), Some(previous_generation), Err(lp::Failure::Unavailable)))
+        .unwrap();
+    previews.demo = true;
+    previews.update(&ctx);
+    assert!(matches!(previews.cache.get(adult).map(|entry| &entry.entry), Some(Entry::Queued)));
 }
 
 #[test]

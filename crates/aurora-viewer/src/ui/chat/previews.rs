@@ -237,7 +237,7 @@ impl WebEnv {
     }
 }
 
-type Answer = (String, Result<Content, Failure>);
+type Answer = (String, Option<u64>, Result<Content, Failure>);
 
 /// The previews of the Conversations window (part of `ChatUi`).
 pub struct Previews {
@@ -269,6 +269,9 @@ pub struct Previews {
     clients: Option<(reqwest::Client, reqwest::Client)>,
     /// Messages whose preview was asked for (their "Show" clicked).
     asked: HashSet<u64>,
+    adult_asked: HashSet<u64>,
+    /// Changing this generation cancels adult fetches and invalidates late answers.
+    adult_generation: tokio::sync::watch::Sender<u64>,
     hidden: HashSet<u64>,
     /// Blurred pictures clicked.
     revealed: HashSet<u64>,
@@ -304,6 +307,8 @@ impl Default for Previews {
             runtime: None,
             clients: None,
             asked: HashSet::new(),
+            adult_asked: HashSet::new(),
+            adult_generation: tokio::sync::watch::channel(0).0,
             hidden: HashSet::new(),
             revealed: HashSet::new(),
             stopped: None,
@@ -366,6 +371,21 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl Previews {
+    pub fn configure(&mut self, settings: &lp::Settings, adult_allowed: bool) {
+        let adult_enabled = settings.adult_previews && adult_allowed;
+        if self.settings.adult_previews && !adult_enabled {
+            self.adult_generation
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            self.queue.retain(|(url, _, _)| !lp::adult_link(url));
+            self.cache.retain(|url, _| !lp::adult_link(url));
+            for key in self.adult_asked.drain() {
+                self.revealed.remove(&key);
+            }
+        }
+        self.settings.clone_from(settings);
+        self.settings.adult_previews = adult_enabled;
+    }
+
     /// A native minimize event can arrive while no player UI is being drawn.
     pub fn set_volume(&mut self, volume: f32) {
         if let Some(web) = &mut self.web {
@@ -497,8 +517,11 @@ impl Previews {
     /// Answers in, downloads out; the player of a card no longer drawn
     /// stops. Once per frame, before the lines are drawn.
     pub fn update(&mut self, ctx: &egui::Context) {
-        while let Ok((url, result)) = self.rx.try_recv() {
+        while let Ok((url, generation, result)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
+            if generation.is_some_and(|g| g != *self.adult_generation.borrow()) {
+                continue;
+            }
             let entry = match result {
                 Ok(Content::Picture(p)) => Entry::Picture(Shown::new(ctx, &url, p)),
                 Ok(Content::Post(post, picture)) => Entry::Post(
@@ -614,6 +637,12 @@ impl Previews {
     }
 
     fn start(&mut self, url: String, target: Target, trusted_only: bool) {
+        let adult_request = lp::adult_link(&url).then(|| {
+            let mut cancel = self.adult_generation.subscribe();
+            let generation = *cancel.borrow_and_update();
+            (generation, cancel)
+        });
+        let generation = adult_request.as_ref().map(|(generation, _)| *generation);
         if let Some(c) = self.cache.get_mut(&url) {
             c.entry = Entry::Loading;
         }
@@ -621,7 +650,8 @@ impl Previews {
             // made here, no network; a "loading…" file never arrives
             if !url.rsplit('/').next().unwrap_or("").starts_with("loading") {
                 self.in_flight += 1;
-                let _ = self.tx.send((url.clone(), lp::demo(&target, &url)));
+                let result = lp::demo(&target, &url);
+                let _ = self.tx.send((url, generation, result));
             }
             return;
         }
@@ -649,13 +679,24 @@ impl Previews {
         let tx = self.tx.clone();
         self.in_flight += 1;
         rt.spawn(async move {
-            let result = match &target {
-                Target::Picture => lp::fetch_picture(&client, &url).await.map(Content::Picture),
-                Target::Video(v) => lp::fetch_video(&client, v).await.map(Content::Video),
-                Target::Clip(clip) => lp::fetch_clip(&client, clip).await.map(Content::Clip),
-                Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
+            let fetch = async {
+                match &target {
+                    Target::Picture => lp::fetch_picture(&client, &url).await.map(Content::Picture),
+                    Target::Video(v) => lp::fetch_video(&client, v).await.map(Content::Video),
+                    Target::Clip(clip) => lp::fetch_clip(&client, clip).await.map(Content::Clip),
+                    Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
+                }
             };
-            let _ = tx.send((url, result));
+            let result = if let Some((_, mut cancel)) = adult_request {
+                tokio::select! {
+                    biased;
+                    _ = cancel.changed() => Err(Failure::Unavailable),
+                    result = fetch => result,
+                }
+            } else {
+                fetch.await
+            };
+            let _ = tx.send((url, generation, result));
         });
     }
 
@@ -973,9 +1014,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
         hidden_line(ui, p, pv, k);
         return;
     }
-    if start == Start::Ask && !pv.asked.contains(&k) {
+    let asked = if lp::adult_link(url) { &mut pv.adult_asked } else { &mut pv.asked };
+    if start == Start::Ask && !asked.contains(&k) {
         if ask_card(ui, p, url, target, width) {
-            pv.asked.insert(k);
+            asked.insert(k);
         }
         return;
     }

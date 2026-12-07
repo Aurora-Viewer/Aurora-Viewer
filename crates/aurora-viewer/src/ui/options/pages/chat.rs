@@ -657,11 +657,17 @@ fn link_previews(cx: &mut Cx) {
             tr!("ui-options-link-previews-nearby-hint"),
             &field!(link_previews.nearby),
         );
+        let can_show_adult = cx.st.adult_chat_media_allowed;
+        cx.greyed(!can_show_adult);
         cx.toggle(
             tr!("ui-options-link-previews-adult"),
             tr!("ui-options-link-previews-adult-hint"),
             &field!(link_previews.adult_previews),
         );
+        cx.greyed(false);
+        if !can_show_adult {
+            cx.note(tr!("ui-options-link-previews-adult-access"));
+        }
         cx.choice(
             tr!("ui-options-link-previews-size"),
             "",

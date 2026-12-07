@@ -6822,6 +6822,7 @@ ui-options-link-previews-nearby = In the nearby chat
 ui-options-link-previews-nearby-hint = In the Conversations window only, never in the chat lines at the bottom of the screen
 ui-options-link-previews-adult = Adult media previews
 ui-options-link-previews-adult-hint = Load only when clicked. Covers stay blurred and video requires Play.
+ui-options-link-previews-adult-access = Requires an Adult-eligible account with General, Mature and Adult selected in the Viewer content rating.
 ui-options-link-previews-player = Videos play
 ui-options-link-previews-player-hint = A video playing in its card can be sent to a window with its button
 ui-options-link-previews-in-card = In the conversation
