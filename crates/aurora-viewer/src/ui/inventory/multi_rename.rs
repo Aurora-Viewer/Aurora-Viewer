@@ -312,7 +312,7 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, id: Uuid) ->
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,
-        2.0,
+        visuals.widgets.inactive.corner_radius,
         visuals.extreme_bg_color,
         visuals.selection.stroke,
         egui::StrokeKind::Inside,
