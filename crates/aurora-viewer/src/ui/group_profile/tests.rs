@@ -282,7 +282,7 @@ fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
     let order = [
         "ui-group-profile-my-settings",
         "ui-group-profile-show-in-profile",
-        "ui-group-profile-receive-notices",
+        "people-groups-receive-notices",
         "ui-group-profile-receive-chat",
         "ui-group-profile-title-shown",
     ]

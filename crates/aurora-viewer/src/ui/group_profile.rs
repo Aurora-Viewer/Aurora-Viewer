@@ -36,11 +36,11 @@
 //!   Home (charter, latest notices, members online, "Me in this group")
 //!   and Members (the list, read only for now);
 //! - classic: the general information of LLPanelGroupGeneral drawn by the
-//!   group pane of "Search" (`search/details.rs`), then collapsing
-//!   sections, as the Legacy Viewer's accordions: the members (managed with
-//!   a management ability), Administration (roles, identity, abilities,
-//!   bans, invitations, with an administration ability), notices, land and
-//!   experiences.
+//!   group pane of "Search" (`search/details.rs`), for a member its "My
+//!   Group Settings" (`home::me`), then collapsing sections, as the Legacy
+//!   Viewer's accordions: the members (managed with a management ability),
+//!   Administration (roles, identity, abilities, bans, invitations, with an
+//!   administration ability), notices, land and experiences.
 //!
 //! "Create a group" (`group_profile/create.rs`) is a version of the same
 //! window: the header and the identity cards, or Firestorm's creation panel.
