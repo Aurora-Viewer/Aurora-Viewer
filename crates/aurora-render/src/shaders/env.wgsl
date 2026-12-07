@@ -3289,10 +3289,15 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     // (each texel's own height is flat over its square, a stair on a slope:
     // scales in rows across every slope). The window's weighing is for the
     // jumps (a wall, a ledge, a plant, cover overhead)
-    let h00 = hs[5];
-    let h10 = hs[6];
-    let h01 = hs[9];
-    let h11 = hs[10];
+    // (the surface the point lies on, by the four nearest: one standing
+    // well over it is cover, `open`'s, and counts as the point's own height.
+    // Taken as it is, a roof's eave among the four sent the point from one
+    // judgement to another texel by texel, and the snow's edge under the
+    // eave came out in steps)
+    let h00 = select(hs[5], world.z, hs[5] - world.z > 0.3);
+    let h10 = select(hs[6], world.z, hs[6] - world.z > 0.3);
+    let h01 = select(hs[9], world.z, hs[9] - world.z > 0.3);
+    let h11 = select(hs[10], world.z, hs[10] - world.z > 0.3);
     let lo = min(min(h00, h10), min(h01, h11));
     let hi = max(max(h00, h10), max(h01, h11));
     // (20 cm across a texel of 15.6 cm: about 52°, past which the snow
@@ -4233,6 +4238,26 @@ fn snow_floor_at(xy: vec2<f32>) -> vec2<f32> {
     let held = rain_surface_height(xy, frame.camera_pos.z);
     if (ground < -1e8 && held < -1e8) { return vec2<f32>(0.0); }
     return vec2<f32>(max(ground, held), 1.0);
+}
+
+// `snow_floor_at` blended between the four nearest texels: a line across
+// them where a surface ends, not a step at each (deep snow cut by the
+// nearest texel ended in teeth along a hedge's or a roof's edge, a texel
+// wide, 15 cm with the shadows on). Nothing drawn in one: the terrain there.
+fn snow_floor_smooth(xy: vec2<f32>) -> vec2<f32> {
+    let st = rain_shelter_texel(xy, frame.camera_pos.z);
+    if (st.z < 0.5) { return vec2<f32>(0.0); }
+    let sp = st.xy - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(sp));
+    let f = fract(sp);
+    let ground = rain_terrain(xy);
+    var h: array<f32, 4>;
+    for (var k = 0; k < 4; k++) {
+        let t = rain_shelter_height_at(i + vec2<i32>(k % 2, k / 2));
+        h[k] = max(t, ground);
+        if (h[k] < -1e8) { return snow_floor_at(xy); }
+    }
+    return vec2<f32>(mix(mix(h[0], h[1], f.x), mix(h[2], h[3], f.x), f.y), 1.0);
 }
 
 // Snow: a flake that lands lies on the surface and melts away in one to
@@ -5852,7 +5877,7 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // wide) stood over the open ground between them, a strip from top to
     // bottom. What stands higher over what is under this very pixel than the
     // snow does (with its fill against a low step) is left out
-    let floor_at = snow_floor_at(in.world.xy);
+    let floor_at = snow_floor_smooth(in.world.xy);
     if (floor_at.y > 0.5) {
         let rise = select(0.0, edge_at.x - edge_at.y, edge_at.x > -1e8 && edge_at.y > -1e8);
         let fill_slope = max(SNOW_FILL_SLOPE, rise / (SNOW_BASE_NEAR * 0.85));
