@@ -232,7 +232,7 @@ impl SettingsStreamer {
             Ok(d) => {
                 let path = self.path(&id);
                 let tx = self.tx.clone();
-                jobs.spawn(move || {
+                jobs.kept().spawn(move || {
                     let s = parse(&d);
                     if s.is_some() {
                         let _ = crate::cache::write(path, &d);

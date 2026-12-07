@@ -26,10 +26,12 @@
 //! MultipleObjectUpdate goes out on release (stretching also every
 //! 0.1 s like LLManipScale::sendUpdates).
 
+#[cfg(test)]
+use super::bounds_of;
 use super::draw::{Painter3d, axis_color, fade};
 use super::geom::{Cam, nearest_on_line, ray_plane, round_to, seg_distance, subdivision_level};
 use super::object_snap::{self, Constraint};
-use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, bounds_of, highlighted_of};
+use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, selection_bounds};
 use crate::scene::Scene;
 use crate::world::World;
 use crate::world::objects::ObjKey;
@@ -146,6 +148,11 @@ fn translate_arrow_bounds(cam: &Cam, f: &Frame, len: f32) -> Option<egui::Rect> 
 /// whole quad outside the arrows' screen envelope, retaining its planar
 /// orientation and a gap even around its highlighted outline.
 pub(super) fn plane_handles(cam: &Cam, f: &Frame) -> [Option<[Pos2; 4]>; 3] {
+    let (cam, f) = f.at_pivot(cam);
+    plane_handles_local(&cam, &f)
+}
+
+fn plane_handles_local(cam: &Cam, f: &Frame) -> [Option<[Pos2; 4]>; 3] {
     let len = arrow_length(cam, f, f.pivot);
     let (Some(bounds), Some(pivot)) = (translate_arrow_bounds(cam, f, len), cam.project(f.pivot)) else {
         return [None; 3];
@@ -244,6 +251,8 @@ struct Mover {
     position_scale: f32,
     parent_idx: Option<usize>,
     parent: Option<(Vec3, Quat)>,
+    /// Simulator-local starting position for a body attachment move.
+    worn_position: Option<Vec3>,
     /// A moved HUD root with a session accessibility offset (its UUID and
     /// that offset): the move saves the visible place, see `HudDrag::update`.
     hud_offset: Option<(uuid::Uuid, Vec3)>,
@@ -281,7 +290,7 @@ pub struct Drag {
     // translate
     axis: Vec3,
     normal: Vec3,
-    start_hit: Vec3,
+    start_hit_offset: Vec3,
     snap_axis: Vec3,
     snap_offset: f32,
     pub in_snap: bool,
@@ -331,13 +340,30 @@ pub struct Manip {
 }
 
 /// What the gizmo is placed on this frame.
+#[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub(super) bounds: Bounds,
     pub(super) pivot: Vec3,
+    /// Low part of the pivot, kept until the camera origin has been removed.
+    pivot_offset: Vec3,
     pub(super) grid: Grid,
     prims: usize,
     /// `BuildSettings::gizmo_scale`: factor of every on-screen size.
     pub(super) size: f32,
+}
+
+impl Frame {
+    /// Build and pick all the vertices of a handle near zero. Adding their
+    /// offsets to a pivot at skybox altitude first visibly distorts the cone.
+    fn at_pivot(&self, cam: &Cam) -> (Cam, Self) {
+        let camera = cam.relative_to(self.pivot.as_dvec3() + self.pivot_offset.as_dvec3());
+        let mut frame = *self;
+        frame.bounds.center = (frame.bounds.center - self.pivot) - self.pivot_offset;
+        frame.grid.origin = (frame.grid.origin - self.pivot) - self.pivot_offset;
+        frame.pivot = Vec3::ZERO;
+        frame.pivot_offset = Vec3::ZERO;
+        (camera, frame)
+    }
 }
 
 pub(super) fn frame(
@@ -348,8 +374,7 @@ pub(super) fn frame(
     now: Instant,
     grid_ref: Option<&Bounds>,
 ) -> Option<Frame> {
-    let bounds = bounds_of(world, sel, linked, now)?;
-    let prims = highlighted_of(world, sel, linked).len();
+    let (bounds, center, prims) = selection_bounds(world, sel, linked, now)?;
     let mut grid = super::grid_of(s, Some(&bounds), grid_ref);
     if grid.world
         && let Some(primary) = sel.first().and_then(|k| world.objects.index_of(k))
@@ -376,17 +401,18 @@ pub(super) fn frame(
             .and_then(|k| world.objects.index_of(k))
             .map(|i| if linked { i } else { super::root_of(world, i) })
             .and_then(|r| Scene::object_edit_pivot(world, r, now))
-            .unwrap_or(bounds.center)
+            .unwrap_or(center)
     } else if prims == 1 {
         sel.first()
             .and_then(|k| world.objects.index_of(k))
             .and_then(|i| Scene::object_edit_pivot(world, i, now))
-            .unwrap_or(bounds.center)
+            .unwrap_or(center)
     } else {
-        bounds.center
+        center
     };
     Some(Frame {
-        pivot,
+        pivot: pivot.as_vec3(),
+        pivot_offset: (pivot - pivot.as_vec3().as_dvec3()).as_vec3(),
         bounds,
         grid,
         prims,
@@ -597,7 +623,7 @@ impl Manip {
             limits: world.prim_limits(),
             axis: Vec3::X,
             normal: Vec3::Z,
-            start_hit: f.pivot,
+            start_hit_offset: Vec3::ZERO,
             snap_axis: Vec3::Y,
             snap_offset: 0.0,
             in_snap: false,
@@ -665,8 +691,8 @@ impl Manip {
         // Plane drags start at the pivot, with a screen grab offset. Their
         // displaced two-color anchor need not project onto the world plane.
         if matches!(part, Part::Arrow(_)) {
-            match ray_plane(o, dir, f.pivot, d.normal) {
-                Some(h) => d.start_hit = h,
+            match ray_plane(o - f.pivot, dir, Vec3::ZERO, d.normal) {
+                Some(h) => d.start_hit_offset = h,
                 None => return false,
             }
         }
@@ -790,11 +816,12 @@ impl Manip {
         if let Some(d) = self.drag.as_ref().filter(|d| d.started) {
             f.grid = d.grid;
         }
+        let (cam, _) = f.at_pivot(p.cam);
+        let local = Painter3d::new(p.painter.clone(), &cam, p.pal);
         for i in 0..3 {
-            let a = f.pivot - f.grid.rotation * unit(i) * 256.0;
-            let b = f.pivot + f.grid.rotation * unit(i) * 256.0;
-            aurora_render::world_line_at(p.painter.ctx(), a, b);
-            p.line(a, b, fade(axis_color(&p.pal, i), 0.33), 1.5);
+            let axis = f.grid.rotation * unit(i) * 256.0;
+            aurora_render::world_line_at(p.painter.ctx(), f.pivot - axis, f.pivot + axis);
+            local.line(-axis, axis, fade(axis_color(&p.pal, i), 0.33), 1.5);
         }
         aurora_render::world_label_at(p.painter.ctx(), None);
     }
@@ -807,7 +834,6 @@ impl Manip {
         let pal = p.pal;
         let piv = f.pivot;
         let g = f.grid.rotation;
-        let len = arrow_length(cam, f, piv);
         let k = f.size;
         // guidelines through the pivot (LLManip::renderGuidelines)
         if cam.hud.is_some() {
@@ -828,7 +854,12 @@ impl Manip {
         }
         // Plane anchors use the same screen geometry for painting and picking.
         p.flush();
-        for (i, q) in plane_handles(cam, f).into_iter().enumerate() {
+        let (cam, f) = f.at_pivot(cam);
+        let mut local = Painter3d::new(p.painter.clone(), &cam, pal);
+        let p = &mut local;
+        let piv = f.pivot;
+        let len = arrow_length(&cam, &f, piv);
+        for (i, q) in plane_handles_local(&cam, &f).into_iter().enumerate() {
             if !(active.is_none() || active == Some(Part::Plane(i))) {
                 continue;
             }
@@ -1258,9 +1289,10 @@ fn handle_pos(b: &Bounds, part: Part) -> Vec3 {
 // ---- hit tests
 
 fn pick_translate(cam: &Cam, f: &Frame, m: Pos2) -> Option<Part> {
+    let (cam, f) = f.at_pivot(cam);
     let piv = f.pivot;
     let g = f.grid.rotation;
-    let len = arrow_length(cam, f, piv);
+    let len = arrow_length(&cam, &f, piv);
     // Prefer the axis when a plane projects over its shaft or head. The
     // larger move arrows must remain safe to grab from an oblique view.
     // (depth of the end, part, start, end)
@@ -1279,7 +1311,7 @@ fn pick_translate(cam: &Cam, f: &Frame, m: Pos2) -> Option<Part> {
             return Some(part);
         }
     }
-    for (i, q) in plane_handles(cam, f).into_iter().enumerate() {
+    for (i, q) in plane_handles_local(&cam, &f).into_iter().enumerate() {
         if let Some(q) = q
             && in_quad(m, q)
         {
@@ -1424,6 +1456,13 @@ fn save_movers(world: &World, sel: &[ObjKey], linked: bool, mode: EditMode, now:
             position_scale: world.hud_position_scale(idx),
             parent_idx,
             parent,
+            worn_position: (mode == EditMode::Move && super::select_type(world, idx) == super::SelectType::Attachment).then(|| {
+                if root {
+                    crate::scene::draw_limits::attachment_offset(o.position)
+                } else {
+                    o.position
+                }
+            }),
             hud_offset: (mode == EditMode::Move && world.hud_root(idx) == Some(idx))
                 .then(|| (o.full_id, world.hud_scales.offset(o.full_id)))
                 .filter(|(_, offset)| *offset != Vec3::ZERO),
@@ -1590,7 +1629,12 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             world.hud_scales.set_offset(id, Vec3::ZERO);
             parent = parent.map(|(pp, pr)| (pp - offset, pr));
         }
-        let (lp, lr) = match (m.root, parent) {
+        let (lp, lr) = match (m.worn_position, parent) {
+            (Some(start), Some((_, pr))) => {
+                let parent_moves = m.parent_idx.is_some_and(|idx| new_world.contains_key(&idx));
+                let delta = if parent_moves { Vec3::ZERO } else { pr.inverse() * d.delta };
+                (start + delta, (pr.inverse() * wr).normalize())
+            }
             (_, Some((pp, pr))) => (pr.inverse() * (wp - pp) / m.position_scale, (pr.inverse() * wr).normalize()),
             _ => (wp - m.region_off, wr.normalize()),
         };
@@ -1705,8 +1749,10 @@ fn drag_update(
         let offset = if matches!(d.part, Part::Plane(_)) {
             plane_offset
         } else {
-            cam.project_px(d.start_hit + d.delta)
-                .zip(cam.project_px(d.pivot + d.delta))
+            let local = cam.relative_to(d.pivot.as_dvec3());
+            local
+                .project_px(d.start_hit_offset + d.delta)
+                .zip(local.project_px(d.delta))
                 .map(|(grab, pivot)| (grab.0 - pivot.0, grab.1 - pivot.1))
                 .unwrap_or_default()
         };
@@ -1719,8 +1765,10 @@ fn drag_update(
     d.edge_pan_blocked = true;
     match d.part {
         Part::Arrow(i) => {
-            let Some(hit) = ray_plane(o, dir, d.pivot, d.normal) else { return };
-            let rel = hit - d.start_hit;
+            let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) else {
+                return;
+            };
+            let rel = hit - d.start_hit_offset;
             if s.drag_limit().is_some_and(|max| rel.length() > max) {
                 return;
             }
@@ -1746,8 +1794,10 @@ fn drag_update(
             d.delta = d.axis * mag;
         }
         Part::Plane(i) => {
-            let Some(hit) = ray_plane(o, dir, d.pivot, d.normal) else { return };
-            let mut rel = hit - d.start_hit;
+            let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) else {
+                return;
+            };
+            let mut rel = hit - d.start_hit_offset;
             if s.drag_limit().is_some_and(|max| rel.length() > max) {
                 return;
             }
@@ -2504,7 +2554,7 @@ mod tests {
             for grid_mode in 0..=2 {
                 settings.grid_mode = grid_mode;
                 let f = frame(&world, &settings, &tool.selection, linked, now, None).unwrap();
-                assert!(f.pivot.abs_diff_eq(pivot, 1e-5), "linked={linked}, grid={grid_mode}");
+                assert!(f.pivot.abs_diff_eq(pivot.as_vec3(), 1e-5), "linked={linked}, grid={grid_mode}");
             }
             if tool.selection.len() > 1 {
                 settings.actual_root = false;
@@ -2647,6 +2697,7 @@ mod tests {
                 half: Vec3::splat(0.5),
             },
             pivot: piv,
+            pivot_offset: Vec3::ZERO,
             grid: Grid {
                 origin: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
@@ -2932,6 +2983,44 @@ mod tests {
             world.apply(ev);
         }
         world
+    }
+
+    #[test]
+    fn selection_bounds_match_eight_corners_for_rotated_linksets_and_linked_parts() {
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let now = Instant::now();
+        for id in [crate::demo::action_id(99620), crate::demo::hud::object(31, false).full_id] {
+            let root = world.objects.index_of_uuid(&id).unwrap();
+            let family = super::super::family(&world, root);
+            assert_eq!(family.len(), 2);
+            let child = family[1];
+            world.objects.get_mut(root).unwrap().rotation = Quat::from_euler(EulerRot::ZYX, 0.63, -0.84, 0.21);
+            let object = world.objects.get_mut(child).unwrap();
+            object.rotation = Quat::from_euler(EulerRot::ZYX, -0.93, 0.42, 0.75);
+            object.scale = Vec3::new(0.13, 1.7, 0.4);
+            for (primary, linked, prims) in [(root, false, family.as_slice()), (child, true, std::slice::from_ref(&child))] {
+                let key = world.objects.get(primary).unwrap().key;
+                let (bounds, _, count) = selection_bounds(&world, &[key], linked, now).unwrap();
+                let (_, rotation, _) = Scene::object_transform(&world, primary, now, 0).unwrap();
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for &idx in prims {
+                    let (p, r, _) = Scene::object_transform(&world, idx, now, 0).unwrap();
+                    let half = world.visual_scale(idx) * 0.5;
+                    for c in 0..8 {
+                        let corner = rotation.inverse() * (p + r * (half * corner_signs(c)));
+                        lo = lo.min(corner);
+                        hi = hi.max(corner);
+                    }
+                }
+                assert_eq!(count, prims.len());
+                assert_eq!(bounds.rotation, rotation);
+                assert!(bounds.center.abs_diff_eq(rotation * ((lo + hi) * 0.5), 1e-4));
+                assert!(bounds.half.abs_diff_eq((hi - lo) * 0.5, 1e-4));
+            }
+        }
     }
 
     #[test]

@@ -345,7 +345,7 @@ async fn post_appearance_request(http: &reqwest::Client, request: appearance_que
             .send()
             .await?;
         let status = resp.status();
-        let bytes = resp.bytes().await.ok();
+        let bytes = crate::http_body::read(resp, crate::http_body::SMALL_REPLY).await.ok();
         Ok::<_, reqwest::Error>((status, bytes.and_then(|b| aurora_llsd::from_xml(&b).ok())))
     };
     match tokio::time::timeout(APPEARANCE_REQUEST_TIMEOUT, exchange).await {
@@ -421,6 +421,8 @@ struct Session<'a> {
     fov: f32,
     /// The interest list mode asked of the regions (LLAgent::mInterestListMode).
     interest_list: InterestListMode,
+    /// The regions in the 360 mode whatever the line above says.
+    interest_regions: Vec<RegionHandle>,
     /// LLFloaterPermsDefault for this session: the default object
     /// permissions to post, and whether a post succeeded (sCapSent).
     default_perms: DefaultPerms,
@@ -464,6 +466,7 @@ struct Session<'a> {
     asset_imports: asset_imports::Imports,
     inventory_previews: inventory_preview::Previews,
     inventory_reads: Option<inventory_reads::Reader>,
+    inventory_folder_scope: Arc<()>,
     script_transfers: scripts::ScriptTransfers,
     inventory_callbacks: HashMap<u32, (Instant, bool)>,
     inventory_copies: inventory_copies::Pending,
@@ -671,6 +674,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         refuse_neighbours: false,
         fov: DEFAULT_FOV,
         interest_list: InterestListMode::Default,
+        interest_regions: Vec::new(),
         default_perms: DefaultPerms::default(),
         logout_started: None,
         finished: false,
@@ -695,6 +699,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         asset_imports: Default::default(),
         inventory_previews: Default::default(),
         inventory_reads: None,
+        inventory_folder_scope: Arc::default(),
         script_transfers: Default::default(),
         inventory_callbacks: HashMap::new(),
         inventory_copies: inventory_copies::Pending::default(),
@@ -931,6 +936,9 @@ impl Session<'_> {
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
         let changed = self.main != Some(addr);
+        if changed {
+            self.inventory_folder_scope = Arc::default();
+        }
         self.main = Some(addr);
         self.set_seed(addr, seed);
         if changed {
@@ -980,6 +988,7 @@ impl Session<'_> {
             old.abort();
         }
         if self.main == Some(addr) {
+            self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
         self.request_caps(addr);
@@ -1132,10 +1141,21 @@ impl Session<'_> {
                     // ModifyRegion granted only now: the handshake could not ask it
                     let modify_new = !sim.caps.contains_key("ModifyRegion") && caps.contains_key("ModifyRegion");
                     let caps = Arc::new(caps);
+                    let inventory_cap_changed = [
+                        "InventoryAPIv3",
+                        "LibraryAPIv3",
+                        "FetchInventoryDescendents2",
+                        "FetchLibDescendents2",
+                    ]
+                    .iter()
+                    .any(|name| sim.caps.get(*name) != caps.get(*name));
                     sim.caps = caps.clone();
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
                     if self.main == Some(addr) {
+                        if inventory_cap_changed {
+                            self.inventory_folder_scope = Arc::default();
+                        }
                         self.sync_inventory_reader(true);
                     }
                     emit(self.sh, NetEvent::Capabilities { handle, caps });
@@ -1214,6 +1234,9 @@ impl Session<'_> {
         }
         if let Some((handle, url)) = features {
             self.request_features(addr, handle, url);
+        }
+        if self.sims.get(&addr).is_some_and(|s| self.interest_regions.contains(&s.handle)) {
+            self.post_interest_list(addr);
         }
         if self.main == Some(addr) {
             self.update_agent_language();
@@ -1314,7 +1337,7 @@ impl Session<'_> {
         tokio::spawn(async move {
             match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = resp.bytes().await
+                    if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
                         && let Ok(v) = aurora_llsd::from_xml(&bytes)
                     {
                         // coroRequestEnvironment: an answer without "environment" is ignored
@@ -1441,7 +1464,15 @@ impl Session<'_> {
             );
             return;
         }
+        let local_id = info.local_id;
         self.publish_agent_parcel(Arc::new(info));
+        emit(
+            self.sh,
+            NetEvent::AgentParcelChanged {
+                handle: self.handle_of(sim),
+                local_id,
+            },
+        );
     }
 
     /// LLViewerParcelMgr::processParcelProperties also unpacks a selected or
@@ -1541,9 +1572,13 @@ impl Session<'_> {
                 )
             });
             emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
+            if crate::worn_trace::enabled() {
+                self.sh.stats.worn.lock().region_gone(sim.handle);
+            }
         }
         if self.main == Some(addr) {
             self.main = None;
+            self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
@@ -1862,7 +1897,11 @@ impl Session<'_> {
             a.far = self.far.far(c.far.clamp(32.0, 1024.0), now);
             a.control_flags = c.control_flags;
             a.flags = c.flags;
+            let far = a.far;
             self.send_main(&m, false);
+            if crate::worn_trace::enabled() {
+                self.sh.stats.worn.lock().camera(&c, far, now);
+            }
             self.one_shot = 0;
         }
     }
@@ -2052,6 +2091,19 @@ impl Session<'_> {
                     }
                 }
             }
+            NetCommand::SetInterestListRegions(regions) => {
+                let before = std::mem::replace(&mut self.interest_regions, regions);
+                let changed = before.iter().chain(&self.interest_regions);
+                let addrs: Vec<SocketAddr> = self
+                    .sims
+                    .iter()
+                    .filter(|(_, s)| changed.clone().any(|h| *h == s.handle))
+                    .map(|(a, _)| *a)
+                    .collect();
+                for addr in addrs {
+                    self.post_interest_list(addr);
+                }
+            }
             NetCommand::OfferInventory {
                 session,
                 to,
@@ -2172,6 +2224,11 @@ impl Session<'_> {
             NetCommand::MyExperiences => self.request_my_experiences(),
             NetCommand::ExperiencePermission { experience, change } => self.experience_permission(experience, change),
             NetCommand::ExperienceAdmin(experience) => self.experience_admin(experience),
+            NetCommand::ExperienceQuery {
+                handle,
+                parcel,
+                experiences,
+            } => self.query_experiences(handle, parcel, experiences),
             NetCommand::UpdateExperience { experience, body } => self.update_experience(experience, body),
             NetCommand::Touch { local_id } => {
                 // a click is a grab immediately followed by a release
@@ -2314,8 +2371,7 @@ impl Session<'_> {
                             let url = format!("{}/{id}", url.trim_end_matches('/'));
                             match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                                 Ok(resp) if resp.status().is_success() => {
-                                    if let Ok(v) = resp
-                                        .bytes()
+                                    if let Ok(v) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
                                         .await
                                         .map_err(|_| ())
                                         .and_then(|b| aurora_llsd::from_xml(&b).map_err(|_| ()))
@@ -3468,7 +3524,11 @@ impl Session<'_> {
                                 .filter_map(|p| p.trim().strip_prefix("max-age="))
                                 .find_map(|v| v.trim().parse::<u64>().ok())
                         });
-                        match resp.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                        match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                        {
                             Some(v) if v.is_map() => {
                                 let names = v["agents"]
                                     .as_array()
@@ -3674,6 +3734,7 @@ impl Session<'_> {
     }
 
     fn fetch_inventory(&mut self, folders: Vec<uuid::Uuid>, owner: uuid::Uuid, library: bool) {
+        let scope = Arc::downgrade(&self.inventory_folder_scope);
         if !library && let Some(cap) = self.main_cap("InventoryAPIv3") {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
@@ -3687,7 +3748,9 @@ impl Session<'_> {
                         // one alone, so that only the folder the server
                         // refuses by itself is over the limit
                         // (BGFolderHttpHandler::processFailure splits a 403).
-                        Err(error) if error.kind == crate::inventory::ais::FetchFailure::TooBig && chunk.len() > 1 => {
+                        Err(error)
+                            if error.kind == crate::inventory::ais::FetchFailure::TooBig && chunk.len() > 1 && scope.strong_count() > 0 =>
+                        {
                             for id in chunk {
                                 match crate::inventory::ais::fetch_folders(&http, &cap, owner, std::slice::from_ref(id)).await {
                                     Ok(contents) => {
@@ -3699,6 +3762,7 @@ impl Session<'_> {
                                             folders: vec![*id],
                                             too_big: error.kind == crate::inventory::ais::FetchFailure::TooBig,
                                             status: error.status,
+                                            read_scope: Some(scope.clone()),
                                         });
                                     }
                                 }
@@ -3711,6 +3775,7 @@ impl Session<'_> {
                                 folders: chunk.to_vec(),
                                 too_big,
                                 status: error.status,
+                                read_scope: Some(scope.clone()),
                             });
                         }
                     }
@@ -3734,6 +3799,7 @@ impl Session<'_> {
                     folders,
                     too_big: false,
                     status: None,
+                    read_scope: None,
                 },
             );
             return;
@@ -3743,7 +3809,8 @@ impl Session<'_> {
         tokio::spawn(async move {
             // BGFolderHttpHandler::processFailure: a batch refused with 403 is
             // too large and split; only a folder refused alone is over the
-            // limit (InventoryLimitReachedAIS).
+            // limit (InventoryLimitReachedAIS). A superseded capability's
+            // refusal is handed back for retry on the current region.
             let mut batches: Vec<Vec<uuid::Uuid>> = folders.chunks(16).rev().map(<[uuid::Uuid]>::to_vec).collect();
             while let Some(chunk) = batches.pop() {
                 let body = crate::inventory::fetch_request_body(&chunk, owner);
@@ -3752,7 +3819,7 @@ impl Session<'_> {
                         let contents = crate::inventory::parse_fetch_response(&v);
                         let _ = events.send(NetEvent::InventoryContents(contents));
                     }
-                    Err(caps::CapsError::Status(403)) if chunk.len() > 1 => {
+                    Err(caps::CapsError::Status(403)) if chunk.len() > 1 && scope.strong_count() > 0 => {
                         let (first, second) = chunk.split_at(chunk.len() / 2);
                         batches.push(second.to_vec());
                         batches.push(first.to_vec());
@@ -3767,6 +3834,7 @@ impl Session<'_> {
                             too_big: status == Some(403),
                             folders: chunk,
                             status,
+                            read_scope: Some(scope.clone()),
                         });
                     }
                 }
@@ -3792,6 +3860,7 @@ impl Session<'_> {
         } else {
             "FetchInventoryDescendents2"
         });
+        let read_scope = (ais.is_some() || legacy.is_some()).then(|| Arc::downgrade(&self.inventory_folder_scope));
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
@@ -3814,7 +3883,11 @@ impl Session<'_> {
             if let Err(error) = result {
                 log::warn!("background inventory fetch of {parent} failed ({count} folders, depth {depth}): {error}");
             }
-            let _ = events.send(NetEvent::InventoryTreeFetched { request, result });
+            let _ = events.send(NetEvent::InventoryTreeFetched {
+                request,
+                result,
+                read_scope,
+            });
         });
     }
 
@@ -3870,8 +3943,8 @@ impl Session<'_> {
     /// without the capability, nothing to a region already in that mode);
     /// the reply only logged.
     fn post_interest_list(&mut self, addr: SocketAddr) {
-        let mode = self.interest_list;
         let Some(sim) = self.sims.get_mut(&addr) else { return };
+        let mode = interest_mode(self.interest_list, &self.interest_regions, sim.handle);
         // (a region whose capabilities have not come is left for their
         // arrival, as LLAgent::changeInterestListMode skips it)
         let Some(url) = sim.caps.get("InterestList").cloned() else { return };
@@ -4010,6 +4083,40 @@ impl Session<'_> {
         tokio::spawn(async move {
             let admin = update && crate::experience::is_admin(&http, cap.as_deref(), experience).await;
             let _ = events.send(NetEvent::ExperienceAdmin { experience, admin });
+        });
+    }
+
+    /// DayInjection::testExperiencesOnParcelCoro, on a task. A command that
+    /// waited across a region change asks nothing: the parcel's local id
+    /// means another parcel there.
+    fn query_experiences(&self, handle: RegionHandle, parcel: i32, experiences: Vec<Uuid>) {
+        let Some(sim) = self.main.and_then(|a| self.sims.get(&a)).filter(|sim| sim.handle == handle) else {
+            return;
+        };
+        let Some(cap) = sim.caps.get("ExperienceQuery").cloned() else {
+            log::info!("ExperienceQuery: not offered by region {handle:x}");
+            return;
+        };
+        let http = self.sh.caps_http.clone();
+        let events = self.sh.events.clone();
+        tokio::spawn(async move {
+            match crate::experience::refused_on_parcel(&http, &cap, parcel, &experiences).await {
+                Ok(refused) => {
+                    log::info!(
+                        "ExperienceQuery (parcel {parcel}): {} asked, {} refused",
+                        experiences.len(),
+                        refused.len()
+                    );
+                    if !refused.is_empty() {
+                        let _ = events.send(NetEvent::ExperiencesRefused {
+                            handle,
+                            parcel,
+                            experiences: refused,
+                        });
+                    }
+                }
+                Err(e) => log::warn!("ExperienceQuery (parcel {parcel}): {e}"),
+            }
         });
     }
 
@@ -4276,7 +4383,10 @@ impl Session<'_> {
                 let result = http.get(&url).header("Accept", "application/llsd+xml").send().await;
                 let reply = match result {
                     Ok(resp) if resp.status().is_success() => {
-                        let doc = resp.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok());
+                        let doc = crate::http_body::read(resp, crate::http_body::SMALL_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok());
                         match doc {
                             Some(d) if d.has("version") => Ok(d["version"].as_i32()),
                             _ => Err("malformed response".to_string()),
@@ -4316,6 +4426,7 @@ impl Session<'_> {
     fn note_rejected_full(&mut self, from: SocketAddr, b: &aurora_msg::msgs::object_update::ObjectData) {
         let size = b.object_data.len();
         self.sh.stats.objects_unread.fetch_add(1, Ordering::Relaxed);
+        self.trace_unread(from, crate::worn_trace::Form::Full, b.full_id, b.id);
         if self.rejected_full.insert((from, size)) {
             log::warn!(
                 "ObjectUpdate block not read: ObjectData of {size} bytes (object {}, local id {}, pcode {}, parent {}, attach state {}) \
@@ -4327,6 +4438,40 @@ impl Session<'_> {
                 b.state,
                 transition::grid(self.handle_of(from)),
             );
+        }
+    }
+
+    /// The same for an ObjectUpdateCompressed block, cut short (issue
+    /// #1858): warned for the first ones, then counted.
+    fn note_rejected_compressed(&mut self, from: SocketAddr, data: &[u8], update_flags: u32) {
+        let n = self.sh.stats.objects_unread.fetch_add(1, Ordering::Relaxed);
+        let ids = objects::compressed_ids(data);
+        if let Some((id, local_id)) = ids {
+            self.trace_unread(from, crate::worn_trace::Form::Compressed, id, local_id);
+        }
+        if n < 20 {
+            log::warn!(
+                "ObjectUpdateCompressed block not read: {} bytes, flags {update_flags:#x} ({}) from region {}",
+                data.len(),
+                ids.map_or("no id".to_string(), |(id, local_id)| format!("object {id}, local id {local_id}")),
+                transition::grid(self.handle_of(from)),
+            );
+        }
+    }
+
+    /// AURORA_WORN_TRACE (worn_trace.rs): objects read from a message, and
+    /// one that could not be.
+    fn trace_read(&self, from: SocketAddr, form: crate::worn_trace::Form, objects: &[objects::ObjectUpdate]) {
+        if crate::worn_trace::enabled() && !objects.is_empty() {
+            let handle = self.handle_of(from);
+            self.sh.stats.worn.lock().read(handle, form, objects, Instant::now());
+        }
+    }
+
+    fn trace_unread(&self, from: SocketAddr, form: crate::worn_trace::Form, id: Uuid, local_id: u32) {
+        if crate::worn_trace::enabled() {
+            let handle = self.handle_of(from);
+            self.sh.stats.worn.lock().unread(handle, form, id, local_id, Instant::now());
         }
     }
 
@@ -4774,6 +4919,7 @@ impl Session<'_> {
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
             self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
+            self.trace_read(from, crate::worn_trace::Form::Full, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -4791,12 +4937,16 @@ impl Session<'_> {
                     "first object update of the region (ObjectUpdateCompressed)".to_string()
                 });
             }
+            let mut unread = Vec::new();
             let mut cache = self.object_cache.get_mut(from);
             let objects: Vec<_> = m
                 .object_data
                 .iter()
                 .filter_map(|b| {
-                    let u = objects::parse_compressed(&b.data, b.update_flags)?;
+                    let Some(u) = objects::parse_compressed(&b.data, b.update_flags) else {
+                        unread.push(b);
+                        return None;
+                    };
                     if let Some(c) = cache.as_mut() {
                         c.put(u.local_id, u.crc, b.update_flags, &b.data);
                     }
@@ -4807,6 +4957,10 @@ impl Session<'_> {
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
             self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Compressed, objects.len());
+            for b in unread {
+                self.note_rejected_compressed(from, &b.data, b.update_flags);
+            }
+            self.trace_read(from, crate::worn_trace::Form::Compressed, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -4821,6 +4975,10 @@ impl Session<'_> {
             self.set_time_dilation(from, m.region_data.time_dilation);
             let updates: Vec<_> = m.object_data.iter().filter_map(objects::parse_terse).collect();
             crate::probe::objects(crate::probe::ObjectKind::Terse, updates.len());
+            if crate::worn_trace::enabled() {
+                let handle = self.handle_of(from);
+                self.sh.stats.worn.lock().moved(handle, updates.iter().map(|t| t.local_id));
+            }
             if !updates.is_empty() {
                 emit(
                     self.sh,
@@ -4865,6 +5023,11 @@ impl Session<'_> {
             self.attach_queue
                 .observe(hits.iter().map(|o| o.name_values.as_str()), Instant::now());
             crate::probe::objects(crate::probe::ObjectKind::CacheMiss, misses.len());
+            self.trace_read(from, crate::worn_trace::Form::Cached, &hits);
+            if crate::worn_trace::enabled() {
+                let handle = self.handle_of(from);
+                self.sh.stats.worn.lock().asked(handle, &misses, Instant::now());
+            }
             if !hits.is_empty() {
                 emit(
                     self.sh,
@@ -4927,6 +5090,11 @@ impl Session<'_> {
         } else if id == KillObject::ID {
             let m: KillObject = pkt.decode()?;
             crate::probe::objects(crate::probe::ObjectKind::Killed, m.object_data.len());
+            if crate::worn_trace::enabled() {
+                let handle = self.handle_of(from);
+                let ids = m.object_data.iter().map(|o| o.id);
+                self.sh.stats.worn.lock().killed(handle, ids, Instant::now());
+            }
             emit(
                 self.sh,
                 NetEvent::ObjectsKilled {
@@ -5046,6 +5214,8 @@ impl Session<'_> {
                     camera_eye: st.camera_eye_offset,
                     camera_at: st.camera_at_offset,
                     force_mouselook: st.force_mouselook,
+                    auto_pilot: st.auto_pilot,
+                    sit_rotation: st.sit_rotation,
                 },
             );
             if m.sit_transform.auto_pilot {
@@ -6241,6 +6411,15 @@ fn coarse_position(x: u8, y: u8, z: u8, size: (u32, u32)) -> Vec3 {
     )
 }
 
+/// The mode of one region: the one asked of all, or everything.
+fn interest_mode(all: InterestListMode, regions: &[RegionHandle], handle: RegionHandle) -> InterestListMode {
+    if regions.contains(&handle) {
+        InterestListMode::Capture360
+    } else {
+        all
+    }
+}
+
 /// How long one InterestList post may take: the caps client only bounds
 /// the connection, and a region that takes the request and never answers
 /// must not hold the next mode (the closing `default`) for good.
@@ -6979,14 +7158,79 @@ mod event_queue_tests {
             assert!(received.is_empty());
             assert!(Arc::ptr_eq(session.agent_parcel.as_ref().unwrap(), &original));
         }
+        let handle = session.handle_of(main);
         for (sequence, local_id) in [(8, 43), (0, 42)] {
             session.on_eq_event(parcel_event(main, sequence, local_id, crate::parcel_flags::ALLOW_VOICE_CHAT));
-            assert!(
-                received
-                    .try_iter()
-                    .any(|(_, e)| matches!(e, NetEvent::AgentParcel(p) if p.local_id == local_id))
-            );
+            // the parcel first, then LLAgent::changeParcels
+            let events: Vec<_> = received.try_iter().map(|(_, e)| e).collect();
+            let parcel = events
+                .iter()
+                .position(|e| matches!(e, NetEvent::AgentParcel(p) if p.local_id == local_id));
+            let changed = events
+                .iter()
+                .position(|e| matches!(e, NetEvent::AgentParcelChanged { handle: h, local_id: id } if (*h, *id) == (handle, local_id)));
+            assert!(parcel.is_some() && parcel < changed, "{parcel:?} {changed:?}");
         }
+        // the same parcel sent again is a change too (its settings may differ)
+        session.on_eq_event(parcel_event(main, 9, 42, 0));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, e)| matches!(e, NetEvent::AgentParcelChanged { handle: h, local_id: 42 } if h == handle))
+        );
+    }
+
+    /// The parcel check asks the agent's region only, and a refusal comes
+    /// back with the region and the parcel it is about.
+    #[tokio::test]
+    async fn the_parcel_query_answers_the_refused_experiences_of_the_agents_region() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
+        let url = format!("http://{}/query", server.local_addr().unwrap());
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let handle = session.handle_of(main);
+        let experience = Uuid::from_u128(0xE1);
+        // no capability yet, then another region: nothing is asked
+        session.query_experiences(handle, 42, vec![experience]);
+        Arc::make_mut(&mut session.sims.get_mut(&main).unwrap().caps).insert("ExperienceQuery".into(), url);
+        session.query_experiences(handle + 1, 42, vec![experience]);
+        session.query_experiences(handle, 43, vec![experience]);
+        let mut socket = server.accept().await.unwrap().0;
+        let mut request = vec![0; 4096];
+        let n = socket.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..n]).into_owned();
+        assert!(
+            request.starts_with(&format!("GET /query?parcelid=43&experiences={experience} ")),
+            "{request}"
+        );
+        let mut answers = std::collections::BTreeMap::new();
+        answers.insert(experience.to_string(), Llsd::Boolean(false));
+        let body = aurora_llsd::to_xml(&aurora_llsd::llsd_map! { "experiences" => Llsd::Map(answers) });
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        crate::test_http::finish(socket);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Ok((_, event)) = received.try_recv() {
+                    return event;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("an answer");
+        assert!(matches!(
+            answer,
+            NetEvent::ExperiencesRefused { handle: h, parcel: 43, experiences } if h == handle && experiences == [experience]
+        ));
     }
 
     #[tokio::test]
@@ -7388,6 +7632,7 @@ mod event_queue_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
@@ -7412,6 +7657,7 @@ mod event_queue_tests {
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: inventory_copies::Pending::default(),
@@ -7625,10 +7871,16 @@ mod event_queue_tests {
         };
 
         // EstablishAgentCommunication: the neighbour's seed, its first answer
+        let previous_read = Arc::downgrade(&session.inventory_folder_scope);
         session.set_seed(neighbour_addr, seed.clone());
         assert!(session.sims[&neighbour_addr].caps_requested);
         session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
         assert_eq!(caps_events(&received), [(20, 2)]);
+        assert_eq!(
+            previous_read.strong_count(),
+            1,
+            "a neighbour's seed does not invalidate the main region"
+        );
 
         // the crossing gives the same seed: its capabilities stay meanwhile
         session.switch_region(
@@ -7640,6 +7892,7 @@ mod event_queue_tests {
             false,
         );
         assert_eq!(session.main, Some(neighbour_addr));
+        assert_eq!(previous_read.strong_count(), 0, "the old region's folder read expired");
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
         assert_eq!(session.main_cap("ViewerAsset").as_deref(), Some("http://127.0.0.1:9/ViewerAsset"));
         assert_eq!(session.main_cap("InventoryAPIv3"), None);
@@ -7658,8 +7911,14 @@ mod event_queue_tests {
 
         // a new seed drops them until its own answer comes; the answer to
         // the old seed still on its way is ignored
+        let active_read = Arc::downgrade(&session.inventory_folder_scope);
         let new_seed = "http://127.0.0.1:9/new-seed".to_owned();
         session.set_seed(neighbour_addr, new_seed.clone());
+        assert_eq!(
+            active_read.strong_count(),
+            0,
+            "replacing the active seed invalidates its folder reads"
+        );
         assert!(session.sims[&neighbour_addr].caps.is_empty());
         assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
         session.on_caps(neighbour_addr, &seed, Ok(agent.clone()));
@@ -7842,6 +8101,69 @@ mod script_dialog_tests {
         })
     }
 
+    #[tokio::test]
+    async fn a_legacy_inventory_batch_refused_after_crossing_is_not_split_on_the_old_capability() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_addr = server.local_addr().unwrap();
+        let mut old_sim = Sim::new(old_addr, 10);
+        old_sim.caps = Arc::new([("FetchInventoryDescendents2".into(), format!("http://{old_addr}/inventory"))].into());
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let new_addr = neighbour.local_addr().unwrap();
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(old_addr, old_sim), (new_addr, Sim::new(new_addr, 20))].into();
+        let mut session = test_session(&sh, sock, sims, old_addr);
+        let folders = vec![Uuid::from_u128(3), Uuid::from_u128(4)];
+        session.fetch_inventory(folders.clone(), Uuid::from_u128(1), false);
+
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request_line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_line(&mut request_line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request_line.starts_with("POST /inventory "));
+        session.set_main(new_addr, String::new());
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        crate::test_http::finish(stream.into_inner());
+
+        let failed = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while let Ok((_, event)) = received.recv_deadline(deadline) {
+                if let NetEvent::InventoryFetchFailed {
+                    folders,
+                    too_big,
+                    status,
+                    read_scope,
+                } = event
+                {
+                    return Some((folders, too_big, status, read_scope));
+                }
+            }
+            None
+        });
+        tokio::select! {
+            next = server.accept() => panic!("the expired capability received another request: {}", next.is_ok()),
+            result = failed => {
+                let (failed_folders, too_big, status, scope) = result.unwrap().expect("failure event for the original batch");
+                assert_eq!(failed_folders, folders);
+                assert!(too_big);
+                assert_eq!(status, Some(403));
+                assert_eq!(scope.expect("source capability lifetime").strong_count(), 0);
+            }
+        }
+    }
+
     pub(in crate::session) fn test_session<'a>(
         sh: &'a Shared,
         sock: Arc<UdpSocket>,
@@ -7878,6 +8200,7 @@ mod script_dialog_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
@@ -7902,6 +8225,7 @@ mod script_dialog_tests {
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: super::inventory_copies::Pending::default(),
@@ -8567,6 +8891,15 @@ mod script_dialog_tests {
 #[cfg(test)]
 mod interest_list_tests {
     use super::*;
+
+    #[test]
+    fn a_region_asked_for_everything_is_the_only_one() {
+        use InterestListMode::{Capture360, Default};
+        assert_eq!(interest_mode(Default, &[7], 7), Capture360);
+        assert_eq!(interest_mode(Default, &[7], 8), Default);
+        assert_eq!(interest_mode(Capture360, &[], 8), Capture360, "Area Search asks all of them");
+        assert_eq!(interest_mode(Capture360, &[7], 7), Capture360);
+    }
 
     /// A slow `360` post finishes before the `default` asked after it is
     /// sent, and the region ends on the latest mode.

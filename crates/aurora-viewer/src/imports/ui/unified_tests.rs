@@ -564,7 +564,9 @@ fn confirmation_mentions_shared_textures_only_when_the_selected_type_actually_re
     };
     let material = Source::Material {
         value: PbrMaterial::default(),
-        images: Box::new([Some(map.clone()), Some(map), None, None]),
+        // base colour and emissive: both colour, one upload (a normal map of
+        // the same picture is another, lossless and coded as a normal map)
+        images: Box::new([Some(map.clone()), None, None, Some(map)]),
     };
     f.imports.entries = vec![
         Entry::new(

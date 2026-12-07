@@ -1,4 +1,8 @@
 //! Portable toolbar presentation and its Aurora/Legacy base; no live viewer data.
+//! An inventory item's button (`items`) goes with it, with the name it was
+//! dropped with: by its asset's id when the asset is held with full
+//! permissions, so the id is free to travel, and otherwise by the folders
+//! and the name of its entry (`items::place`), never by an id.
 //! Versioned notecard text is fully validated before replacing a toolbar.
 use std::collections::{BTreeMap, HashSet};
 
@@ -25,7 +29,7 @@ const DRAWER_FIELDS: [&str; 9] = [
     "floating",
 ];
 const PROFILE_FIELDS: [&str; 7] = ["name", "look", "closes", "vertical", "hides_button", "close_button", "id"];
-const FIELDS: [&str; 25] = [
+const FIELDS: [&str; 27] = [
     "buttons",
     "locked",
     "vr_button_migrated",
@@ -47,6 +51,8 @@ const FIELDS: [&str; 25] = [
     "hidden_interfaces",
     "hidden_blocks",
     "shortcuts",
+    "item_names",
+    "item_places",
     "menu_layout",
     "address_visible",
     "composed",
@@ -153,6 +159,14 @@ fn fields(value: &serde_json::Value) -> bool {
     {
         return false;
     }
+    if let Some(value) = value.get("item_places")
+        && !value.as_object().is_some_and(|map| {
+            map.values()
+                .all(|place| known_fields(place, &["library", "system", "folders", "name"]))
+        })
+    {
+        return false;
+    }
     if let Some(value) = value.get("block_profiles")
         && !value.as_object().is_some_and(|map| {
             map.values().all(|profile| {
@@ -190,6 +204,8 @@ fn valid(toolbar: &ToolbarSettings) -> bool {
             toolbar.appearance.len(),
             toolbar.separators.len(),
             toolbar.shortcuts.len(),
+            toolbar.item_names.len(),
+            toolbar.item_places.len(),
             toolbar.menu_layout.len(),
         ]
         .into_iter()
@@ -246,6 +262,14 @@ fn valid(toolbar: &ToolbarSettings) -> bool {
         })
         || !toolbar.hidden_interfaces.iter().chain(&toolbar.hidden_blocks).all(|key| id(key))
         || !shortcuts_valid(toolbar)
+        || !toolbar
+            .item_names
+            .iter()
+            .all(|(key, name)| id(key) && (super::items::target(key).is_some() || toolbar.item_places.contains_key(key)) && caption(name))
+        || !toolbar
+            .item_places
+            .iter()
+            .all(|(key, place)| id(key) && super::items::place::valid(key, place))
         || !toolbar
             .appearance
             .iter()
@@ -461,10 +485,48 @@ mod tests {
             toolbar
                 .separators
                 .insert(gap, structure::SeparatorStyle { size: 48.0, stretch: true });
+            // an inventory item's button, named by "Edit button…"
+            let item = super::super::items::command(super::super::items::Kind::Landmark(uuid::Uuid::from_u128(0x17e4)));
+            toolbar.top.push(ToolButton {
+                command: item.clone(),
+                icon: "Inv_Landmark".into(),
+                tooltip: "Home".into(),
+            });
+            toolbar.item_names.insert(item, "Welcome area (128, 128, 23)".into());
+            // and one that names its item's place, not its asset
+            let place = super::super::items::place::Place {
+                system: Some(3),
+                folders: vec!["Landmarks".into(), "Boutiques d’été".into()],
+                name: "The shop (12, 40, 21)".into(),
+                ..Default::default()
+            };
+            let at = super::super::items::place::command(super::super::items::What::Landmark, &place);
+            toolbar.top.push(ToolButton {
+                command: at.clone(),
+                icon: "Inv_Landmark".into(),
+                tooltip: "Shop".into(),
+            });
+            toolbar.item_names.insert(at.clone(), place.name.clone());
+            toolbar.item_places.insert(at.clone(), place);
             let text = write(&toolbar, &layout, islands).expect("portable interface");
             let profile = read(&text).expect("validated interface");
             assert_eq!(profile.base, Base::from_islands(islands));
             let mut loaded = profile.toolbar;
+            assert_eq!(loaded.item_names, toolbar.item_names);
+            assert_eq!(loaded.item_places, toolbar.item_places);
+            assert!(loaded.top.iter().any(|button| button.command == at));
+            // a place under a command that is not its own, or with a field
+            // of its own, is no interface
+            let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            value["toolbar"]["item_places"][&at]["name"] = "Elsewhere".into();
+            assert!(read(&value.to_string()).is_err());
+            value = serde_json::from_str(&text).expect("json");
+            value["toolbar"]["item_places"][&at]["asset"] = "00000000-0000-0000-0000-0000000017e4".into();
+            assert!(read(&value.to_string()).is_err());
+            // and a name kept for a button that names neither
+            value = serde_json::from_str(&text).expect("json");
+            value["toolbar"]["item_places"] = serde_json::json!({});
+            assert!(read(&value.to_string()).is_err());
             assert!(!loaded.migrate_vr_button(), "a snapshot retains deliberately absent controls");
             assert_eq!(loaded.appearance, toolbar.appearance);
             assert_eq!(loaded.drawers, toolbar.drawers);

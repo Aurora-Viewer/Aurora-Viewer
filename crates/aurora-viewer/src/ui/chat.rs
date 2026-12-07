@@ -309,6 +309,10 @@ pub struct ChatUi {
     /// Emotes join their sender's group in the Aurora style
     /// (Preferences › Chat, off), given every frame by the app.
     pub group_emotes: bool,
+    /// The message lines leave out the username beside the display name
+    /// (Preferences › Chat's switch turned off), given every frame by the
+    /// app; a conversation's top bar does not read it.
+    pub hide_usernames: bool,
     /// The nearby chat's field shows its channel selector (Preferences ›
     /// Chat, off by default), given every frame by the app.
     pub show_channel: bool,
@@ -325,6 +329,9 @@ pub struct ChatUi {
     /// The entries of conversations with news flash (Preferences › Chat),
     /// given every frame by the app; and where each flash stands.
     pub flash_unread: bool,
+    /// How the column marks an unread conversation (Preferences › Chat),
+    /// given every frame by the app.
+    pub unread_mark: crate::settings::UnreadMark,
     flashes: flash::Flashes,
     /// The Conversations button's flash and the minimized bar's pulse,
     /// started by the app (Preferences › Chat).
@@ -1262,12 +1269,12 @@ fn message_emphasis(kind: ChatKind, italics: bool) -> super::fonts::TextEmphasis
 /// An emote takes the colour of its sender's other lines, keyword included:
 /// LLViewerChat::getChatColor (indra/newview/llviewerchat.cpp) has no colour
 /// of its own for `/me`, only the italics (`message_emphasis`).
+/// A keyword wins over a contact set's colour (`keyword_or_contact_color`);
+/// a history line keeps its tone unless its contact set colours it.
 fn message_color(line: &crate::world::ChatLine, p: &Palette, world: &World) -> Color32 {
-    if let Some(color) = super::colors::contact_chat_color(line, world) {
-        return color;
-    }
-    history_tone(p, line.origin)
-        .or_else(|| super::colors::keyword_color(line))
+    let tone = history_tone(p, line.origin);
+    super::colors::keyword_or_contact_color_toned(line, world, tone.is_some())
+        .or(tone)
         .unwrap_or_else(|| match line.kind.volume() {
             Some(ChatType::Whisper) => p.muted,
             Some(ChatType::Shout) => p.ink,
@@ -1709,21 +1716,20 @@ fn line_job(
     };
     let body_only = matches!(look, JobLook::Body);
     let compact = matches!(look, JobLook::Compact);
-    // a line that holds a keyword takes its colour, name included
+    // a line that holds a keyword takes its colour, name included unless
+    // its contact set colours names (`contact_sender_color` below)
     let col = if body_only {
         message_color(line, p, world)
     } else {
-        super::colors::contact_chat_color(line, world)
-            .or_else(|| super::colors::keyword_color(line))
-            .unwrap_or_else(|| {
-                if compact {
-                    object_row::text_color(line, p)
-                } else if line.kind.volume() == Some(ChatType::Whisper) {
-                    p.muted
-                } else {
-                    color_for(line.kind, p)
-                }
-            })
+        super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
+            if compact {
+                object_row::text_color(line, p)
+            } else if line.kind.volume() == Some(ChatType::Whisper) {
+                p.muted
+            } else {
+                color_for(line.kind, p)
+            }
+        })
     };
     let mut job = egui::text::LayoutJob::default();
     let small = egui::TextFormat {
@@ -1795,9 +1801,10 @@ fn line_job(
         let who = who.filter(|_| pill.is_none() && !body_only);
         let lead = if who.is_some() { pic_side(size) + 4.0 } else { 0.0 };
         sender = who.map(|w| (job.text.chars().count(), w));
+        let from = overlay_name(world, line);
         let start = job.text.chars().count();
-        name = Some(start..start + line.from.chars().count());
-        job.append(&line.from, lead, name_fmt.clone());
+        name = Some(start..start + from.chars().count());
+        job.append(&from, lead, name_fmt.clone());
         job.append(after, 0.0, name_fmt);
     }
     let mut links = Vec::new();
@@ -3211,13 +3218,44 @@ fn cached_chat_sender<'a>(world: &'a World, line: &crate::world::ChatLine) -> Op
     cached_line_sender(world, line)
 }
 
+/// The sender's name a line over the world shows: a resident's complete
+/// name without the username while Preferences › Chat hides it
+/// (`World::chat_name`); an object's name as it came.
+pub(super) fn overlay_name<'a>(world: &World, line: &'a crate::world::ChatLine) -> std::borrow::Cow<'a, str> {
+    match line.kind {
+        ChatKind::Object(_) | ChatKind::ObjectIm => std::borrow::Cow::Borrowed(&line.from),
+        _ => world.chat_name(if line.kind.is_own() { &world.agent_id } else { &line.source }, &line.from),
+    }
+}
+
+/// `AURORA_CHAT_USERNAMES=0|1`: Preferences › Chat's username switch for
+/// this launch only, for captures; the settings file is never changed.
+pub(crate) fn usernames_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| match std::env::var("AURORA_CHAT_USERNAMES").ok()?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    })
+}
+
+/// Whether the message headers leave the username out
+/// (`ChatUi::hide_usernames`), from Preferences › Chat's switch and the
+/// launch's `AURORA_CHAT_USERNAMES`.
+pub(crate) fn hides_usernames(show_setting: bool) -> bool {
+    !usernames_override().unwrap_or(show_setting)
+}
+
 /// Visible header label in Aurora, Compact and Bubbles. Preserve the text
-/// of emotes, saved transcripts and names frozen under RLVa.
-fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str) -> String {
+/// of emotes, saved transcripts and names frozen under RLVa. `usernames`
+/// is Preferences › Chat's switch: off, the display name stands alone.
+fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str, usernames: bool) -> String {
     if let Some(alias) = conversation_options::you(&conversation_options::current(), line) {
         return alias.to_owned();
     }
-    if let Some(username) = cached_chat_sender(world, line).and_then(|n| n.chat_username(&world.social.avatar_names.options))
+    if let Some(username) = cached_chat_sender(world, line)
+        .filter(|_| usernames)
+        .and_then(|n| n.chat_username(&world.social.avatar_names.options))
         && !username.is_empty()
         && !username.eq_ignore_ascii_case(name)
     {
@@ -3267,9 +3305,10 @@ fn shown_text(world: &World, scope: NameScope, line: &crate::world::ChatLine, na
         .collect()
 }
 
-/// What a copied line starts with when it is taken from its start, as
-/// Firestorm's transcript lines: "[12:34] Name: " ("[12:34] " for an emote
-/// or a notice, whose text says who).
+/// What a line starts with in a transcript copy (Ctrl+A, or "Copy the
+/// message" with nothing selected), as Firestorm's transcript lines:
+/// "[12:34] Name: " ("[12:34] " for an emote or a notice, whose text says
+/// who). A drag never takes it (#5416).
 fn copy_prefix(line: &crate::world::ChatLine, name: &str) -> String {
     let time = if line.time == std::time::UNIX_EPOCH {
         String::new()
@@ -3480,7 +3519,7 @@ fn select_lines(
     // triple-click block of LLTextBase::handleMouseDown
     // (indra/llui/lltextbase.cpp) selects the logical line in the Legacy
     // Viewer's transcript (FSChatHistory, an LLTextEditor); it is copied as a
-    // drag over it, the first paragraph with the "[time] Name: " prefix
+    // drag over it: its text alone, never the "[time] Name: " prefix (#5416)
     if content.triple_clicked()
         && let Some(pos) = content.interact_pointer_pos().filter(|p| area.contains(*p))
         && let Some((seq, range, text)) = select::paragraph_at(drawn, pos)
@@ -3646,6 +3685,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         plain_history: false,
         compact_automated: st.compact_automated,
         compact_notices: object_row::compact_notices(st.compact_automated, st.compact_im_notices, st.selected.is_none()),
+        usernames: !st.hide_usernames,
         menu: Some(menu),
         bubbles: match rows {
             Rows::Classic(style) => style,
@@ -3661,6 +3701,8 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
     let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    // our own live line brings the end back; others stay put (#5590)
+    let mut follow_own = false;
     let out = area
         .stick_to_bottom(!paused)
         // the view moves the offset before this frame's wheel (`View::show`)
@@ -3672,6 +3714,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             let Some(lines) = lines else {
                 return;
             };
+            follow_own = view.note_own_send(lines, clock, !ui.is_sizing_pass());
             let width = (ui.available_width() * 2.0).round() / 2.0;
             let clearing_filter = view.is_filtered() && filter.is_empty();
             view.set_group_emotes(st.group_emotes);
@@ -3802,7 +3845,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         })
     });
     let latest_id = ui.scope_id().with(("latest", st.selected));
-    if resume || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
+    if resume || follow_own || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
         // past the end: the scroll area stops there and sticks to it again
         offset.y = out.content_size.y;
         store = true;
@@ -3843,6 +3886,9 @@ pub(crate) struct LineEnv<'a> {
     /// The viewer's notices on that row too, with their topic's icon
     /// (`object_row::compact_notices`).
     pub compact_notices: bool,
+    /// The username beside the display name in the message headers
+    /// (`chat_header_name`, Preferences › Chat).
+    pub usernames: bool,
     /// A transcript-owned popup; None for nearby-chat toasts and fixtures.
     pub menu: Option<egui::Id>,
     /// The lines as bubbles (`bubbles.rs`), with the sender's name opening
@@ -3948,7 +3994,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
         // Legacy Viewer's history header shows no user name either
         // (FSChatHistoryHeader::setup cuts " (username)" from a
         // CHAT_STYLE_HISTORY line's name, fschathistory.cpp).
-        let username = cached.filter(|_| !logged).and_then(|n| n.chat_username(&names.options));
+        // Preferences › Chat can leave the username out of live headers too.
+        let username = cached
+            .filter(|_| !logged && env.usernames)
+            .and_then(|n| n.chat_username(&names.options));
         egui::Frame::new()
             .fill(p.raised.gamma_multiply(0.55))
             .corner_radius(ui.visuals().window_corner_radius)
@@ -4897,17 +4946,27 @@ fn classic_pane(
             // the edges of the lines above, half the theme's spacing between
             ui.spacing_mut().item_spacing.x *= 0.5;
             // the recent emojis' arrow, before the emoji button
-            // (`emoji::recent`): up shows the row, down hides it
-            let (arrow, tip) = st.recent_emojis.arrow();
-            if tool_resp(ui, p, icons, arrow, false).on_hover_text(tip).clicked() {
-                st.recent_emojis.ask_toggle();
-                st.conv_focus_request = true;
+            // (`emoji::recent`): up shows the row, down hides it; none when
+            // Preferences › Chat chooses the right click or neither
+            if st.recent_emojis.arrow_shown() {
+                let (arrow, tip) = st.recent_emojis.arrow();
+                if tool_resp(ui, p, icons, arrow, false).on_hover_text(tip).clicked() {
+                    st.recent_emojis.ask_toggle();
+                    st.conv_focus_request = true;
+                }
             }
             let b = tool_resp(ui, p, icons, "mood-smile-filled", st.emoji_open);
             emoji_btn = Some(b.rect);
-            if b.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+            let b = b.on_hover_text(st.recent_emojis.emoji_tip());
+            if b.clicked() {
                 st.emoji_open = !st.emoji_open;
                 st.gif_open = false;
+            }
+            // its right click turns the recent emojis' row when Preferences
+            // › Chat chooses it over the arrow
+            if b.secondary_clicked() && st.recent_emojis.right_click_toggles() {
+                st.recent_emojis.ask_toggle();
+                st.conv_focus_request = true;
             }
             // shown once a key is entered (Preferences › Chat › GIFs)
             if st.gifs.usable() {
@@ -7474,6 +7533,29 @@ mod tests {
         }
     }
 
+    /// The thread's and the nearby cards' body colour of a contact set's
+    /// member: a live keyword line takes the keyword colour, the same line
+    /// without the keyword the set's, and the keyword line from the history
+    /// the set's, not the keyword's (#3879).
+    #[test]
+    fn a_keyword_wins_over_a_set_in_the_thread_but_not_on_a_history_line() {
+        use crate::ui::colors::{self, tests as fixture};
+        let p = crate::theme::Theme::default().palette();
+        let world = fixture::world();
+        let keyword = colors::text(fixture::keyword_fixture());
+        let mut line = fixture::rlva_line(ChatKind::Local(ChatType::Normal));
+        let set = colors::contact_chat_color(&line, &world).expect("the set colours chat");
+        assert_eq!(message_color(&line, &p, &world), set, "no keyword: the set's colour");
+        line.text = "meet at the Zephyr3879 stage".into();
+        assert_eq!(message_color(&line, &p, &world), keyword, "a live keyword line");
+        line.origin = Origin::Log;
+        assert_eq!(
+            message_color(&line, &p, &world),
+            set,
+            "a history line: the set's, not the keyword's"
+        );
+    }
+
     /// The pills' sender names: a resident's profile (ours for our own
     /// lines), an object's inspection, nothing for a notice or a line
     /// without its source.
@@ -8389,9 +8471,9 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        assert!(lines[0].starts_with('[') && lines[0].ends_with("] Jane: hello there"), "{text:?}");
-        assert!(lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
-        // Ctrl+A: the whole conversation
+        // a drag copies the texts, never the times and names (#5416)
+        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,
@@ -8891,6 +8973,7 @@ mod tests {
                         plain_history: false,
                         compact_automated: renderer == 4,
                         compact_notices: false,
+                        usernames: true,
                         menu: None,
                         bubbles: (renderer == 2).then_some(true),
                         previews: None,

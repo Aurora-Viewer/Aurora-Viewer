@@ -860,7 +860,7 @@ impl LibraryUi {
             }
             if editor.confirm_close {
                 widgets::Modal::new(egui::Id::unique(("material_close", item.id))).show(ctx, |ui| {
-                    ui.label(aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));
+                    crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));
                     ui.horizontal(|ui| {
                         if widgets::default_button(ui.add_enabled(
                             material_editor::can_edit(world, &item) && editor.dirty() && editor.saving.is_none(),
