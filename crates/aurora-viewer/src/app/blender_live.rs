@@ -75,12 +75,12 @@ impl App {
         let choose = std::mem::take(&mut self.blender_live.installer_choose);
         let scan = std::mem::take(&mut self.blender_live.installer_scan);
         if choose {
-            self.blender_live.installer.choose(&self.scene.jobs, ctx);
+            self.blender_live.installer.choose(ctx);
         } else if scan {
-            self.blender_live.installer.scan(&self.scene.jobs, ctx);
+            self.blender_live.installer.scan(ctx);
         }
         if let Some(executable) = self.blender_live.installer_target.take() {
-            self.blender_live.installer.install(executable, &self.scene.jobs, ctx);
+            self.blender_live.installer.install(executable, ctx);
         }
         if let Some(id) = self.blender_live.upload_requested.take()
             && can_upload
@@ -608,7 +608,7 @@ impl App {
         if !self.scene.install_preview_images(&snapshot.images, renderer) {
             let scene = &self.scene;
             self.blender_live
-                .restage_missing(renderer.staging_pool(), |id| scene.has_preview_image(id));
+                .restage_missing(renderer.staging_pool(), &scene.jobs, |id| scene.has_preview_image(id));
             return;
         }
         let scene = &self.scene;

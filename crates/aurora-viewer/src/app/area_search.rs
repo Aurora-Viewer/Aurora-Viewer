@@ -1052,8 +1052,14 @@ mod tests {
         store.upsert(1, update(12, 10, Vec3::ZERO));
         let child = placement(&store, &Object::from_update(1, update(13, 12, Vec3::ZERO))).unwrap();
         assert!(child.attachment && child.child);
+        // a loop the region sends is cut by the store (the newest link wins,
+        // ObjectStore::break_parent_loop); one left in the fields is refused
         store.upsert(1, update(14, 15, Vec3::ZERO));
-        store.upsert(1, update(15, 14, Vec3::ZERO));
+        let fifteen = store.upsert(1, update(15, 14, Vec3::ZERO));
+        let fourteen = store.index_of_uuid(&Uuid::from_u128(14)).expect("14");
+        assert_eq!(store.get(fourteen).expect("14").parent_id, 0);
+        assert_eq!(store.get(fifteen).expect("15").parent_id, 14);
+        store.get_mut(fourteen).expect("14").parent_id = 15;
         assert!(placement(&store, &Object::from_update(1, update(16, 14, Vec3::ZERO))).is_none());
         let local = Object::from_update(crate::world::objects::PREVIEW_REGION, update(17, 0, Vec3::ZERO));
         assert!(placement(&store, &local).is_none());

@@ -62,6 +62,8 @@ fn texts(env: &LineEnv, line: &ChatLine, v: &Invite) -> Texts {
         .world
         .person_name_in(NameScope::Roster, &v.from)
         .unwrap_or_else(|| line.from.clone());
+    // without the username Preferences › Chat hides
+    let name = env.world.chat_name(&v.from, &name).into_owned();
     match &v.kind {
         InviteKind::Offer { place, .. } => {
             let hidden = env.world.rlva.has("showloc");

@@ -19,8 +19,9 @@
 //! at its end: the generated frame first, in the window image acquired at
 //! the frame's start, then the real one, in a second (renderer.rs). Under
 //! Fifo, which the renderer sets while frame generation runs, the two
-//! presents pace the real frames at half the refresh rate; the viewer's
-//! frame cap stands aside then ([`running`]).
+//! presents pace the real frames at half the refresh rate at most; the
+//! viewer's frame cap counts the frames shown, so it draws half of it
+//! (aurora-viewer app.rs `drawn_cap`).
 //!
 //! With sl-ngx's presenter (dlss.rs `Presenter`, Linux), the window's
 //! surface is the presenter's instead: the frames are drawn into a ring of
@@ -48,8 +49,8 @@ pub(crate) fn set_running(on: bool) {
     RUNNING.store(on, Ordering::Relaxed);
 }
 
-/// DLSS frame generation runs in the window: the screen paces the frames
-/// (Fifo), so the viewer's frame cap would only break the pairs.
+/// DLSS frame generation runs in the window, under Fifo (the crash
+/// report names it).
 pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed)
 }

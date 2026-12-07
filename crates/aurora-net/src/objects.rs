@@ -374,6 +374,13 @@ pub fn compressed_parent(data: &[u8]) -> Option<u32> {
     Some(if flags & 0x20 != 0 { dp.u32()? } else { 0 })
 }
 
+/// The id and local id of an `ObjectUpdateCompressed` blob, what comes first
+/// in it: to name one that does not decode.
+pub fn compressed_ids(data: &[u8]) -> Option<(Uuid, u32)> {
+    let mut dp = Dp::new(data);
+    Some((dp.uuid()?, dp.u32()?))
+}
+
 /// Decode one `ObjectUpdateCompressed` data blob.
 pub fn parse_compressed(data: &[u8], update_flags: u32) -> Option<ObjectUpdate> {
     let mut dp = Dp::new(data);

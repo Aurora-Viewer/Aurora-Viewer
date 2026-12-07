@@ -596,6 +596,10 @@ pub fn delete_folder(inv: &Inventory, id: Uuid) -> Option<Mutation> {
 /// (`appearance::seed_demo`): worn and spare clothing, attachments and body
 /// parts, and an "Evening" folder holding two of them.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     use super::inventory::{FetchState, Folder};
     let folder = |inv: &mut Inventory, id: Uuid, parent: Uuid, name: &str| {
         inv.folders.insert(
@@ -686,6 +690,10 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
 /// one it lacks, a broken link, an "Evening" subfolder (ours exists) and a
 /// "Party" one (ours does not).
 pub fn seed_demo_legacy(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     use super::inventory::{FetchState, Folder};
     let root = inv.root;
     let folder = |inv: &mut Inventory, id: u128, parent: Uuid, name: &str| {

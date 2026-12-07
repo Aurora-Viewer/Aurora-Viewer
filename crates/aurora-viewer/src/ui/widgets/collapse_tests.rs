@@ -11,7 +11,7 @@
 // See NOTICE.md.
 
 use super::*;
-use crate::ui::layout::{Edges, TITLE_BAR_H, TITLE_GRIP, keep_title_in};
+use crate::ui::layout::{EDGE_GRIP, Edges, keep_title_in};
 
 struct Fixture {
     ctx: egui::Context,
@@ -427,12 +427,12 @@ fn title_bar_positions_are_kept_in_the_room() {
     assert_eq!(keep(300.0, 5000.0, all).y, 860.0 - 300.0);
     assert_eq!(keep(5000.0, 200.0, all).x, 1280.0 - 440.0);
     assert_eq!(keep(-5000.0, 200.0, all).x, 0.0);
-    // edges let open: a width of its title bar to grab stays in, its
-    // whole title bar above the bottom, never above the top
+    // edges let open: a strip of it to grab stays in, as a Firestorm
+    // floater, never above the top
     assert_eq!(keep(300.0, -700.0, open).y, 30.0);
-    assert_eq!(keep(300.0, 5000.0, open).y, 860.0 - TITLE_BAR_H);
-    assert_eq!(keep(5000.0, 200.0, open).x, 1280.0 - TITLE_GRIP);
-    assert_eq!(keep(-5000.0, 200.0, open).x, -(440.0 - TITLE_GRIP));
+    assert_eq!(keep(300.0, 5000.0, open).y, 860.0 - EDGE_GRIP);
+    assert_eq!(keep(5000.0, 200.0, open).x, 1280.0 - EDGE_GRIP);
+    assert_eq!(keep(-5000.0, 200.0, open).x, -(440.0 - EDGE_GRIP));
     // a default place is brought back whole when the window fits
     assert_eq!(
         fit_in(area, egui::pos2(1100.0, 700.0), egui::vec2(440.0, 300.0)),
