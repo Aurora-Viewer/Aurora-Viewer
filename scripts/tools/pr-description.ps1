@@ -73,7 +73,7 @@ function Find-PrSection($Sections, [string]$Name) {
 # or empty.
 $PrSectionPurpose = @{
     'What it is for'       = 'two or three sentences, from the user''s point of view, on what this PR changes for them'
-    'Legacy Viewer origin' = 'whether the change follows the Legacy Viewer, and if so which files and functions (for example `indra/newview/llagent.cpp`, `LLAgent::setFlying`); a plain `No.` is fine'
+    'Legacy Viewer origin' = 'whether the change follows a reference viewer (the Second Life viewer, Firestorm or Alchemy), and if so which one, which files and functions (for example Second Life viewer, `indra/newview/llagent.cpp`, `LLAgent::setFlying`); a plain `No.` is fine'
     'What changes'         = 'short bullets by area (interface, rendering, network...), with any new option and its default value'
     'Tests'                = 'what you ran and its result: `scripts/check.ps1` or its cargo steps, demo scenarios, a test on the grid; a ticked box (`- [x]`) or one line each'
 }

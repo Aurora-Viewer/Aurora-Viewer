@@ -287,6 +287,7 @@ render-types-animesh = アニメッシュ
 render-types-trees = 木
 render-types-grass = 草
 render-types-particles = パーティクル
+render-types-load-objects = オブジェクトを読み込む
 render-types-show-all = すべて表示
 keybinds-render-trees = レンダリングタイプ：木
 keybinds-render-avatars = レンダリングタイプ：アバター
@@ -1011,6 +1012,8 @@ login-accounts-title = アカウントを選択
 login-accounts-first-title = 最初のアカウントを追加
 login-accounts-last-place = 最後に訪れた場所
 login-accounts-place-after-visit = 初回の訪問後に利用できます
+login-news-all = すべてのニュース
+login-news-read = 記事を読む
 login-accounts-count = { $count ->
     [0] 保存されたアカウントはありません
     [one] 保存されたアカウント{ $count }件
@@ -1311,6 +1314,12 @@ import-quick-materials-size = { $count ->
 import-quick-size-choice = { $size } px · L$ { $cost }
 import-quick-free-full-size = 無料の画像は確認せずに2048 × 2048で送信
 import-quick-free-full-size-help = 「テクスチャをインポート」と「マテリアルをインポート」で1024か2048かを尋ねるのは、L$がかかる場合だけになります。
+import-quick-preview = 「テクスチャをインポート」の前に画像のプレビューを表示
+import-quick-preview-help = 選んだ画像ごとに画像・名前・説明・アップロードサイズを表示し、無料でもアップロードかキャンセルを選びます。オフ：無料の画像はすぐに送信され、有料の画像は料金だけを確認します。
+import-quick-preview-position = 画像 { $index } / { $count }
+import-quick-preview-upload = { $count ->
+   *[other] アップロード（{ $count }件・L$ { $cost }）
+}
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
 import-rejected = サーバーがインポートを拒否しました。下書きは保持されています。
@@ -2418,6 +2427,10 @@ ui-options-dlss-fallback = ＤＬＳＳを開始できないため、代わり�
 ui-options-dlss-no-device = ＤＬＳＳファイルはインストールされていますが、このグラフィックカードまたはドライバーがＤＬＳＳを開けませんでした。理由はログにあります。
 ui-options-dlss-failed = ビューアの実行中に、ＮＶＩＤＩＡのライブラリがこのグラフィックカードでのＤＬＳＳを拒否しました。理由はログにあります。
 ui-options-dlss-off = この実行ではＤＬＳＳはオフです（AURORA_DLSS=0）。
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-fallback = MetalFXで描画できないため、代わりにＦＳＲが描画します：{ $why }
+ui-options-metalfx-no-device = このMacのグラフィックスまたはmacOSのバージョンは、MetalFXのアップスケーラーに対応していません。
+ui-options-metalfx-failed = このウィンドウサイズまたは品質モードでは、MetalFXでアップスケールできませんでした。理由はログにあります。
 ui-options-dlss-model = ＤＬＳＳモデル
 ui-options-dlss-model-help = ＤＬＳＳが描画に使うニューラルネットワークです。自動ではＮＶＩＤＩＡがモードごとに選び、ドライバーの更新で変わることがあります。Ｋが最も軽量です。ＬとＭはよりシャープで安定した画像になりますが負荷が高く、ＲＴＸ ４０以降のカードに最適です。
 ui-options-dlss-model-auto = 自動（ＮＶＩＤＩＡの選択）
@@ -2507,6 +2520,9 @@ dlss-update-later = また後で
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = AMD FidelityFXのフレーム補間です。画面に表示されるフレームが最大で約２倍になります（垂直同期では、描画されるフレームはリフレッシュレートの半分になります）。約半フレームの遅延が加わり、速い動きや新しいパーティクルに乱れが出ることがあります。ＶＲや写真では使われません。
 ui-options-fsr-fg-needs = FSR Frame Generationには、「アンチエイリアシング」でＴＡＡまたはＦＳＲ３．１を選ぶ必要があります。
+ui-options-metalfx-reactive = MetalFXのリアクティブマスク
+ui-options-metalfx-reactive-help = MetalFXが各フレームのガラス、パーティクル、水を描画されたとおりに使うため、それらの後ろに残像が残りません。実験的な機能で、既定ではオフです。フレームの数％の負荷がかかり、目に見える効果はまだ確認されていません。
+ui-options-metalfx-reactive-needs = MetalFXのリアクティブマスクには、macOS１４．４以降が必要です。
 ui-options-specular-aa = 鏡面反射のアンチエイリアシング
 ui-options-specular-aa-help = カメラの移動時に小さく明るいハイライト（細かい凹凸、金属、光沢のある髪）がちらつくのを抑えます。表面の向きが1ピクセルで表せるより速く変わる部分のハイライトを広げます。負荷はほぼありません
 ui-options-transparency = 透明度
@@ -2529,6 +2545,29 @@ ui-options-planet-curvature = 惑星の曲率
 ui-options-planet-curvature-help = 世界を丸い惑星の上に描きます。海は目の高さまで続かず、本物の水平線で遠ざかり、その下に空が見えます。変わるのは表示だけで、リージョン、物理、他の人の見え方は平らなままです。地球の場合、描画距離内での下がり幅は数センチで、遠くの海で分かります。Legacy Viewerとは異なる表示になります
 ui-options-planet-radius = 惑星の半径
 ui-options-planet-radius-help = 描く惑星の半径（キロメートル）。地球は6,371 kmで、高さ10 mからは海が約11 km先で終わります。小さい惑星ほど水平線が近くなります
+ui-options-far-terrain = 遠景の地形
+ui-options-far-terrain-help = 描画距離の先にある陸地を、霧の代わりに海岸線や丘、山として表示します。最初はすべて平らです。このオプションをオンにした状態でリージョンを訪れると本来の地形になり、このPCに保存されて次回も使われます。訪れていないリージョンは、世界地図から描いた平らな陸地のままです。遠くのアバターは表示されず、オブジェクトは「遠景の地形のオブジェクト」がオンのときだけ表示されます。クリックはできません。Firestormとは異なる表示になります
+ui-options-far-terrain-distance = 遠景の地形の距離
+ui-options-far-terrain-distance-help = 遠くの陸地を表示する距離（キロメートル）。0.25 kmでは周囲のおよそ1リージョン分を補います。惑星の曲率がオンのときは水平線で終わります
+ui-options-far-objects = 遠景の地形のオブジェクト
+ui-options-far-objects-help = 訪れたことのあるリージョンの建物などの大きなオブジェクトを、約2.5 km先まで（遠景の地形の距離を超えない範囲で）簡略化して表示します。訪問中にこのPCへ保存されるため、最新でないことがあります。クリックはできません。Firestormとは異なる表示になります
+ui-options-far-regions = 保存済みのリージョン
+ui-options-far-regions-help = 遠景の地形のためにこのPCが保存している、現在のグリッドのリージョンの地形とオブジェクトです。それぞれを最後に見た日と使用容量を表示します。削除したリージョンは、次に訪れたときに再び保存されます
+ui-options-far-regions-open = 表示
+far-regions-title = 保存済みのリージョン
+far-regions-help = 遠景の地形のためにこのPCがこのグリッドで保存しているリージョンです（最近見たものから順に表示）。「削除」はリージョンの保存内容を消去します。読み込みの途中で保存されたリージョンなどに使います。次に訪れたときに再び保存されます。
+far-regions-offline = そのグリッドで保存されたリージョンを見るには、ログインしてください。
+far-regions-reading = 保存済みのリージョンを読み込んでいます…
+far-regions-none = { $grid }ではまだ何も保存されていません。遠景の地形をオンにして訪れたリージョンが保存されます。
+far-regions-summary = { $count ->
+    [one] { $count }件のリージョン、{ $size }
+   *[other] { $count }件のリージョン、{ $size }
+    }
+far-regions-search = リージョン名で検索
+far-regions-land = 地形
+far-regions-land-objects = 地形とオブジェクト
+far-regions-forget = 削除
+far-regions-forget-sure = 削除しますか？
 ui-profile-preview-with-links = リンク付きでプレビュー
 build-land-flatten = 平坦にする
 common-appearance = 外観
@@ -2796,6 +2835,35 @@ app-gpu-stall =
     ・次回の起動時に、Auroraが提案する安全なグラフィックを選ぶ。
 
     待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-stall-software-title = Auroraビューア：プロセッサーの描画が非常に遅くなっています
+app-gpu-stall-software =
+    { $seconds }秒間画像がありません：グラフィックカードではなくプロセッサー（CPU）がビューアを描画しており（ソフトウェアレンダラー）、混雑したシーンではこれだけ時間がかかります。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）。
+
+    試すべきこと：
+    ・少し待つ：画像はゆっくり戻ってきます。
+    ・次回の起動時に、Auroraが提案する安全なグラフィックを選ぶ。
+    ・グラフィックカードで再び描画するには、使われていない理由を確認する：ログイン画面と 設定 › グラフィック › グラフィックカード に表示されます。
+
+    待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-stall-software-chosen =
+    { $seconds }秒間画像がありません：ソフトウェアレンダラーが選ばれているため、プロセッサー（CPU）がビューアを描画しており、混雑したシーンではこれだけ時間がかかります。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）。
+
+    試すべきこと：
+    ・少し待つ：画像はゆっくり戻ってきます。
+    ・次回の起動からグラフィックカードで描画するには、設定 › グラフィック › グラフィックカード で「自動」を選び、AURORA_GPUが設定されていれば外す。
+
+    待ち続けますか？「はい」で待ち続け、「いいえ」でAuroraを閉じます（正しくログアウトされます）。
+app-gpu-software-title = グラフィックカードではなくプロセッサーがビューアを描画しています
+app-gpu-software-failed = { $gpu }を開けなかったため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。理由は下記のとおりです：カードがAuroraに対応していない場合を除き、新しいグラフィックドライバで解決することがあります。
+app-gpu-software-cannot-present = { $gpu }はビューアのウィンドウを描画できないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。モニターをマザーボードではなく、そのカードの出力端子に接続してください。
+app-gpu-software-no-gpu = Vulkanにグラフィックカードが見えないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。グラフィックカードのドライバが入っていないか、読み込まれていない可能性があります：ドライバを入れ直してから、コンピューターを再起動してください。
+app-gpu-software-asked-gone = 設定またはAURORA_GPUで選んだ{ $gpu }が見つからず、Vulkanにほかのグラフィックカードが見えないため、代わりにプロセッサー（CPU）がすべての画像を描画しています：ビューアは非常に遅く、応答しなくなることがあります。そのドライバが入っていないか、読み込まれていない可能性があります：ドライバを入れ直してから、コンピューターを再起動してください。
+app-gpu-software-chosen = ソフトウェアレンダラーが選ばれています（ここ、またはAURORA_GPU）：プロセッサー（CPU）がすべての画像を描画するため、ビューアは非常に遅くなります。次回の起動からグラフィックカードで描画するには、ここで「自動」を選び、AURORA_GPUが設定されていれば外してください。
+app-gpu-software-reason = 理由：{ $why }
+app-gpu-software-lacks-descriptor-indexing = グラフィックドライバーが、Auroraに必要なディスクリプターインデックス（テクスチャバインディング配列）に対応していません。
+app-gpu-software-lacks-first-instance = グラフィックドライバーが、Auroraに必要な間接描画の開始インスタンス指定（indirect first instance）に対応していません。
+app-gpu-software-lacks-storage-buffers = グラフィックドライバーのシェーダーステージあたりのストレージバッファーは{ $found }個までですが、Auroraには{ $needed }個必要です。
+app-gpu-software-dismiss = 了解
 app-gpu-recovered-title = グラフィックカードがリセットされました
 app-gpu-recovered = グラフィックカードのドライバーがリセットされました（画像の描画に時間がかかりすぎた、ビデオメモリがいっぱいになった、または他のプログラムがグラフィックカードを使用した可能性があります）。Auroraはグラフィックカードでウィンドウを開き直しました。ログインしたままで、ワールドはまもなく再読み込みされます。
 app-gpu-recovered-safe = 数分のうちに、グラフィックカードのドライバーが再びリセットされました。再発を防ぐため、Auroraは安全なグラフィック設定（Potatoレベル）でウィンドウを開き直しました。ログインしたままです。グラフィック設定は保存されており、ログイン画面で元に戻すことができます。
@@ -3779,7 +3847,6 @@ ui-environment-blue-density = 青の濃度
 ui-environment-haze-density = 霞の濃度
 build-ui-features-density-in-100-kg-m-3 = { "密度\u000A100 ㎏/㎥" }
 ui-inventory-controls-since-last-logout = 前回のログアウト以降
-ui-login-latest = 最新
 ui-land-covenant-last-modified = 最終更新：{ $when }
 ui-login-last-location = 前回の場所
 ui-login-favorites = お気に入り
@@ -5266,7 +5333,6 @@ inspect-land-others = その他 { $n }
 inspect-land-these = これら { $n }
 inspect-land-free = 空き { $n }
 inspect-land-unknown = すべてのオブジェクトがあなたのいる区画にあるとき、区画の空きが表示されます。
-ui-login-installed = インストール済み
 world-inventory-demo-instructions = 手順
 build-ui-features-intensity = 強度
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = リアルな明るい空や動的露出など、ライティング効果の強度です。デフォルトは1.0、0で無効、0～1では環境光とＨＤＲライティングを混合します。
@@ -5708,6 +5774,14 @@ ui-options-gpu-recovery = グラフィックカードのリセット後に再表
 ui-options-gpu-recovery-tip = グラフィックカードのドライバーがリセットされたとき（多くはカードを占有する別のプログラムが原因）、Auroraは終了せずにカード上でウィンドウを開き直し、ログインしたままになります。数分以内に2回目のリセットがあると安全なグラフィックで開き直し、3回目で終了します。オフにすると、Auroraは「グラフィックカードが失われました」で終了します。デフォルトで有効
 busy-pause-window-title = { $title } — 一時停止中
 video-memory-full-notice = ビデオメモリが不足しているため、ワールドを描画できません。グラフィックカードを使用しているプログラムを閉じると、自動的に復帰します。
+shader-notice-compiling = シェーダーをコンパイル中
+shader-notice-loading = シェーダーを読み込み中
+shader-notice-compiling-lines =
+    シェーダーを
+    コンパイル中
+shader-notice-loading-lines =
+    シェーダーを
+    読み込み中
 video-memory-full-window-title = { $title } — ビデオメモリ不足
 busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中です。もう一度R13を押すと再開します。
 toolbar-command-gaming-mode = ゲームモード
@@ -5733,7 +5807,7 @@ ui-options-stream-title-announce = チャンネルにタイトルを送信
 ui-options-stream-title-announce-help = このチャンネルを受信しているスクリプト向けに、タイトルをささやきでも送信します。
 ui-options-stream-title-channel = チャンネル
 ui-options-mute-when-minimized = 最小化時にミュート
-ui-options-mute-when-minimized-help = ビューアーをタスクバーに最小化している間は音を完全に消します（フォーカスを失っただけでは消音されません）。Waylandではウィンドウが最小化されたことをビューアーが知ることができないため、機能しません。
+ui-options-mute-when-minimized-or-hidden-help = ビューアーを最小化している間は音を完全に消します（フォーカスを失っただけでは消音されません）。Waylandでは、ウィンドウが表示されていない間（別のワークスペースにあるとき、または一部のデスクトップでは別のウィンドウに完全に覆われているとき）も消音します。その間はマイクもオフになります。
 ui-options-camera-smoothing = カメラの滑らかさ
 build-land-smooth = 滑らかにする
 ui-bars-block-list = ブロックリスト
@@ -7995,6 +8069,7 @@ ui-options-my-look-at-is-private = 他の人に見える自分の視線の先：
 ui-options-look-at-distance = 距離
 ui-options-typing = タイピング
 ui-options-feet = フィート
+ui-options-ground-sit = 地面座り
 ui-options-typing-and-voice = 入力中表示とボイス
 ui-options-conversations = 会話
 ui-options-recording = 記録
@@ -8224,7 +8299,6 @@ build-ui-features-glass = ガラス
 build-ui-object-locked = ロック
 ui-options-commands-to-an-avatar = アバターへ
 ui-options-commands-to-a-region = リージョンへ
-ui-login-version = バージョン
 ui-perf-compact-version = コンパクト版
 ui-login-development-version = 開発版
 ui-minimap-green = 緑
@@ -8434,6 +8508,9 @@ hover-height-separate-crouching = しゃがむときは別の高さにする
 hover-height-separate-crouching-tip = しゃがんだり立ち上がったりするたびにリージョンに送信されます（その場でも、しゃがみ歩きでも）。オフの場合は立っているときの高さが適用されます。
 hover-height-crouch-glide = 移行時間（秒）
 hover-height-crouch-glide-tip = このビューアーで、立っているときの高さとしゃがんでいるときの高さの間をアバターが移動するのにかかる時間です。0 にするとすぐに切り替わります。他の住人には、その人のビューアーが描くとおりに見えます。
+hover-height-ground-automatic = 地面に座るときの高さを自動調整
+hover-height-ground-automatic-tip = Aurora 独自の機能です。地面に座るたびに、坂やプリムの床の上でも、体が浮いたり沈んだりせず地面に接するよう、リージョンに送る高さを調整します。どのビューアーを使っている人にも見えます。調整量は「最大調整量」（設定 › アバター › アニメーション › 地面座り、既定 0.25 m）までです。オンの間は体を地面に保つため、上の地面に座るときの高さを変えても、次に座るかアニメーションが変わると元に戻ります。
+hover-height-ground-automatic-now = 現在の自動調整：{ $value } m
 hover-tips-bubble = 吹き出し
 hover-tips-card = カード
 hover-tips-readout = 表示
@@ -9270,7 +9347,11 @@ ui-worldmap-layer-options = レイヤーのオプション
 ui-worldmap-moderate-events = Moderateのイベント
 ui-worldmap-adult-events = Adultのイベント
 ui-worldmap-grid-coordinates = グリッド座標
+ui-worldmap-globe = 地球儀
+ui-worldmap-globe-hint = どのズームでも地図を地球儀で表示します
 ui-worldmap-double-click-teleport = ダブルクリックでテレポートします
+ui-worldmap-keep-place-on-teleport = テレポート後も表示位置を保持
+ui-worldmap-keep-place-on-teleport-help = テレポートした後も、新しい現在地に移動せず、表示していた場所を表示し続けます。
 ui-worldmap-zoom-in = ズームイン
 ui-worldmap-zoom-out = ズームアウト
 ui-worldmap-hide-card = 非表示（マーカーは残ります）
@@ -10092,6 +10173,11 @@ monitor-status-cost = モニターの負荷：１フレームあたり{ $cost }
 monitor-status-exported = レポート：{ $file }
 monitor-overview-sub = 直近60秒間にビューアが消費したすべて
 monitor-alert-texture-pressure = テクスチャの容量が逼迫しています：削減{ $step }／{ $steps }、{ $lowered }個のテクスチャを低解像度化。ビデオメモリがドライバの限界に近づいています。
+monitor-info-textures-given-back = { $place ->
+    [gaming] ゲームモード：テクスチャのビデオメモリをほかのプログラムに返しました。ゲームモードが終わると再び読み込まれます。
+    [minimized] ウィンドウ最小化中：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+   *[behind] バックグラウンドのウィンドウ：テクスチャのビデオメモリをほかのプログラムに返しました。戻ると再び読み込まれます。
+}
 monitor-alert-vram-over = ビデオメモリがドライバの容量を超えています：{ $budget }中{ $usage }。描画が遅くなる場合があります。
 monitor-alert-losses = ネットワークの損失：直近１秒間のパケットの{ $loss }。
 monitor-see-memory = メモリを見る
@@ -10296,6 +10382,7 @@ monitor-of-value =／{ $value }
 monitor-vram-render = 描画（ターゲット、影、テーブル）
 monitor-vram-driver = 空き容量とドライバ
 monitor-no-reduction = 削減なし
+monitor-textures-given-back = 返却済み
 monitor-pages-target = 目標{ $target }に対して{ $pages }
 monitor-lowered = 低解像度化したテクスチャ
 monitor-lowered-count = このセッションで{ $count }個
@@ -10377,6 +10464,7 @@ monitor-read-value = 読み込み{ $value }
 monitor-written-value = 書き込み{ $value }
 monitor-cache-title = ディスクキャッシュ
 monitor-folder-objects = リージョンのオブジェクト
+monitor-folder-terrain = 遠景の地形
 monitor-last-trim = 最後の削減は{ $minutes }分前：{ $files }ファイル、{ $freed }を解放
 monitor-hits-title = キャッシュヒット率
 monitor-since-open = この表示を開いてから
@@ -10531,13 +10619,9 @@ update-title = アップデートがあります
 update-downloading-title = アップデートをダウンロードしています
 update-ready-title = アップデートの準備ができました
 update-intro = Auroraの新しいバージョンがあります。
-update-current = 現在のバージョン
-update-new = 新しいバージョン
+update-installed-version = 現在のバージョン：{ $version }
+update-released-installed = { $date }公開・現在のバージョン：{ $version }
 update-release-notes = 新機能
-update-demo-notes =
-    • 英語とフランス語に対応した、より親しみやすいインターフェース。
-    • 安定性とパフォーマンスの向上。
-    • 起動に失敗した場合はロールバックする検証済みのインストール。
 update-downloading = ダウンロード中…
 update-transfer = { $downloaded }／{ $total }ＭＢ
 update-ready = ダウンロードが完了しました。
@@ -10570,6 +10654,13 @@ update-login-required = サインインがブロックされています：続�
 update-login-checking = サインインの前にアップデートを確認しています…
 update-login-test = テスト用のインストール：グリッドへのサインインは無効です。
 update-no-notes = 新機能についてはリリースページをご覧ください。
+update-notes-breaking = 互換性のない変更
+update-notes-features = 新機能
+update-notes-fixes = 修正
+update-notes-performance = パフォーマンス
+update-notes-maintenance = メンテナンス
+update-notes-docs = ドキュメント
+update-notes-other = その他の変更
 update-preparing = ファイルを検証して準備しています…
 update-restart = インストールしてAuroraを再起動
 update-restarting = 再起動の準備をしています…
@@ -10732,6 +10823,8 @@ script-preferences-include-path = インクルードのディレクトリ
 script-preferences-choose-directory = フォルダを選択…
 script-preferences-owner-say = llOwnerSayをスクリプトのデバッグに送る
 script-preferences-recompile = ソースを変更せずに再コンパイルを許可
+script-recompile = 再コンパイル
+script-recompile-hint = 変更がなくてもスクリプトを再コンパイルします
 script-preferences-external = 外部エディタのコマンド
 script-preferences-external-hint = ファイルには %s を使用します。スペースを含むパスは引用符で囲んでください。
 script-preferences-websocket = WebSocket同期を有効化
@@ -10764,6 +10857,7 @@ script-color-preprocessor = プリプロセッサ
 script-color-variable = 変数
 
 script-preproc-processing = スクリプトを前処理しています…
+script-error-in-include = （{ $file } の { $line } 行目）
 script-preproc-failed = 前処理に失敗しました。ソースは保持されています。
 script-preproc-expression = プリプロセッサの条件に無効な整数式があります。
 script-preproc-macro = マクロの定義または引数が無効です。
@@ -11340,6 +11434,8 @@ ui-options-windows-were-reset = ウィンドウがデフォルトの位置に戻
 ui-options-edge-left = 左
 ui-options-edge-right = 右
 ui-options-edge-bottom = 下
+ui-options-windows-tear-off = ウィンドウをドラッグしてビューアのウィンドウの外に出す
+ui-options-windows-tear-off-help = オンにすると、ウィンドウのタイトルバーをビューアの端より外へドラッグしたとき、そのウィンドウが独立したウィンドウになり、別の画面へ移動できます。オフにすると、Firestorm と同じように画面の外へはみ出します。タイトルバーの「ビューアのウィンドウの外に出す」ボタンはどちらの場合も使えます。
 ui-snap-alt-no-snap = 吸着しない
 ui-snap-alt-snap = 吸着して結合
 ui-snap-alt-detach = このウィンドウを切り離す
@@ -11497,6 +11593,12 @@ ui-options-aurora-ground-feet-height = 足の最大調整量
 ui-options-aurora-ground-feet-avatars = 他のアバターの最大数
 ui-options-aurora-ground-feet-avatars-help = 視界内の最も近いアバターに脚の補正を適用します。自分のアバターはこの上限に含まれません。0：自分のアバターのみ。デフォルト：5。
 ui-options-aurora-ground-feet-height-help = アニメーションに対する各足の最大の上下移動量。大きいほど遠くの支えに届きます。デフォルト：0.4 m、最大：1 m。
+ui-options-aurora-ground-sit = ダイナミック地面座り
+ui-options-aurora-ground-sit-help = Aurora 独自の機能です。カスタムの地面座りアニメーションは一つの体格と平らな地面向けに作られているため、アバターが地面から浮いたり沈んだりします。アニメーションのどの場面でも、最初の接点（お尻、膝、足）が地面に触れるまで体を下げ、坂の上で浮いている（または坂に沈んでいる）脚を地面に合わせて曲げます。足で支えるしゃがみ姿勢は、足の配置がオンのときはそのままです。自分のアバターと、近くのほかのアバター（「フィート」の「他のアバターの最大数」）に適用されます。Aurora の利用者にだけ見えます。「地面に座るときの高さを自動調整」（「ホバーする高さ」ウィンドウ）を使うと、自分の座りの高さが送信され、全員に見えます。既定ではオフです。
+ui-options-aurora-ground-sit-experimental = 手・膝・背中を合わせる（実験的）
+ui-options-aurora-ground-sit-experimental-help = Aurora 独自の実験的な機能です。ダイナミック地面座りに加えて、地面に置いた手を地面に合わせ、立てた膝を伸ばして足を地面に下ろし、仰向けの背中を坂に沿って曲げます。正しく見えないポーズもあります。上体を起こしたポーズと仰向けのポーズだけを調整します。既定ではオフです。
+ui-options-aurora-ground-sit-height = 最大調整量
+ui-options-aurora-ground-sit-height-help = 地面座りの上下方向の補正の最大値です。ダイナミック地面座りと、地面に座るときの高さの自動調整に使われます。既定：0.25 m、最大：0.5 m。
 ui-options-aurora-ground-feet-help = レガシービューアの標準の足の配置を、傾斜や段差に合わせるAuroraの方式に置き換えます。足を上げる動作や優先度の高いポーズは制御を維持します。オフにすると、標準の立ち、しゃがみ、復帰のアニメーションは標準の動作になります。2つの補正が重なることはありません。
 ui-options-aurora-animation-clock = アニメーションのタイミング
 ui-options-aurora-animation-clock-experimental = 試験的：同期再生はアバターとアニメッシュについてグリッドでまだ検証中です。デフォルトはレガシーのままです。
@@ -16167,6 +16269,57 @@ ui-weather-fog-from-sky-tip = リージョンの空のかすみで霧の濃さ�
 ui-weather-fog-follow-sky = 空の光の色
 ui-weather-fog-follow-sky-tip = 霧はかすみと同じく空の光の色になります。オフにすると独自の色になります
 ui-weather-fog-colour-tip = 霧の色
+ui-weather-tint = 色
+ui-weather-rain-colour = 雨の色
+ui-weather-snow-colour = 雪の色
+ui-weather-fall-colour-tip = 降るものと、それが地面やアバターに残すものの色です。白は普通の雨や雪です
+ui-weather-presets = プリセット
+ui-weather-presets-tip = 降るものの色、降り方、水たまり、霧、風の強さ、飛散物をまとめて設定します。「標準」はすべてを初期状態に戻します
+ui-weather-preset-saved-tip = 保存したプリセットです。風向きや画像を含む天気全体を設定します。描画の距離と品質は変わりません
+ui-weather-preset-forget-tip = 保存したこのプリセットを削除します
+ui-weather-preset-save = 名前を付けて保存
+ui-weather-preset-save-tip = 今の天気をプリセットとして保存します（同じ名前のプリセットは置き換えられます）
+ui-weather-preset-save-hint = プリセット名
+ui-weather-fall-opacity = 不透明度
+ui-weather-fall-opacity-tip = 降るものの見え方です。100 % が従来どおりで、低いほど薄く、最大で 2 倍まで濃くなります
+ui-weather-thickness = 濃さ
+ui-weather-thickness-tip = 雨の濃さです。澄んだ水は透けて空を映します。濃い液体（血、塗料）は透けず、水たまりはそれ自体の色で暗く鈍く見えます
+ui-weather-thickness-clear = 澄んだ水
+ui-weather-thickness-thick = 濃い
+ui-weather-fall-speed = 落下速度
+ui-weather-fall-speed-tip = 雪片が落ちる速さです。灰は雪よりゆっくり降ります
+ui-weather-flutter = 揺れ
+ui-weather-flutter-tip = 雪片が落ちながら左右に揺れる幅です
+ui-weather-fall-melts = 溶ける
+ui-weather-fall-melts-tip = 降りやむと地面に積もったものが溶けます。オフにすると残ります（灰）。雨は引き続き洗い流します
+ui-weather-fog-follows-fall = 霧をこの色にする
+ui-weather-fog-follows-fall-tip = 降っている間、霧は雨や雪の色になります（白の場合を除く）
+ui-weather-debris = 飛散物
+ui-weather-debris-on-tip = 風カードの風が葉、砂、紙、火の粉を運びます（砂と紙は風があるときだけ動きます）。あなたの画面にのみ表示されます
+ui-weather-debris-leaves = 葉
+ui-weather-debris-sand = 砂
+ui-weather-debris-paper = 紙
+ui-weather-debris-embers = 火の粉
+ui-weather-debris-motes = 塵
+ui-weather-debris-pictures = 画像
+ui-weather-debris-pictures-tip = 自分の画像（最大 8 枚）を使います。それぞれの破片がランダムに 1 枚を選び、透明部分で切り抜かれます。葉は画像の下側が茎になります。なしの場合はビューアが描く葉と紙を使います。ファイルはこのコンピューターから出ません
+ui-weather-debris-pictures-add = 追加…
+ui-weather-debris-pictures-type = 画像
+ui-weather-debris-pictures-remove = この画像を外す
+ui-weather-debris-density = 量
+ui-weather-debris-density-tip = 風が運ぶ量です。強い風や突風のときは増えます
+ui-weather-debris-few = 少し
+ui-weather-debris-many = 多い
+ui-weather-debris-stream = 風に乗る葉
+ui-weather-debris-stream-tip = 近くに木がなくても、風上から少し葉が飛んできます。オフにすると、近くの木からだけ葉が落ちます
+ui-weather-tumbleweeds = タンブルウィード
+ui-weather-tumbleweeds-tip = タンブルウィードが開けた地面を風に乗って転がり、壁に当たると止まります
+weather-preset-clear = 標準
+weather-preset-blood-rain = 血の雨
+weather-preset-ash = 灰
+weather-preset-acid-rain = 酸性雨
+weather-preset-dust-storm = 砂嵐
+weather-preset-autumn = 秋
 ui-weather-northern-lights-faint = かすかな光
 ui-weather-northern-lights-display = 壮大な光景
 ui-weather-northern-lights-night = 日没後にだけ見えます。
@@ -17046,3 +17199,53 @@ toolbar-item-source = インベントリのアイテム：{ $name }
 toolbar-item-place = このアカウントのインベントリ内で名前から探します：{ $folder }
 toolbar-item-missing = このアカウントの{ $folder }に「{ $name }」はありません。
 toolbar-item-loading = インベントリのフォルダがまだ読み込まれていません。
+
+# 乗り物の計器（オオカミメニュー › 乗り物）
+vehicle-menu = 乗り物
+vehicle-mode-boating = ボート
+vehicle-mode-flying = 飛行機
+vehicle-mode-driving = 車
+vehicle-show-boating = ボートの計器を表示
+vehicle-show-flying = 飛行機の計器を表示
+vehicle-show-driving = 車の計器を表示
+vehicle-speed = 速度
+vehicle-wind = 風
+vehicle-depth = 水深
+vehicle-heel = 傾き
+vehicle-horizon = 水平儀
+vehicle-altitude = 高度
+vehicle-lap = ラップタイマー
+vehicle-drift = ドリフト
+vehicle-navigation = ナビゲーション
+vehicle-radar = 乗り物レーダー
+vehicle-unit-knots = ノット
+vehicle-unit-kmh = ｋｍ／ｈ
+vehicle-unit-mph = ｍｐｈ
+vehicle-unit-ms = ｍ／ｓ
+vehicle-unit-metres = ｍ
+vehicle-unit-feet = ｆｔ
+vehicle-calibrate = 調整：今を直進・水平とする
+vehicle-aboard = 乗り物に乗っている間だけ
+vehicle-feet = 高さと距離をフィートで表示
+vehicle-top-speed = 最高{ $speed }
+vehicle-top-speed-clear = 最高速度をリセット
+vehicle-hide-instrument = この計器を隠す
+vehicle-hide-all = すべての計器を隠す
+vehicle-wind-true = リージョン{ $speed }
+vehicle-wind-felt = 体感{ $speed }
+vehicle-depth-dry = 陸地
+vehicle-depth-ahead = 前方{ $depth }
+vehicle-pitch-bank = ピッチ{ $pitch }°バンク{ $bank }°
+vehicle-terrain = 地形まで{ $seconds }秒
+vehicle-above-ground = 地上{ $height }
+vehicle-lap-last = 前回{ $time }
+vehicle-lap-best = 最速{ $time }
+vehicle-lap-count = 周回{ $laps }
+vehicle-lap-set = ここをゴールラインにしてラップを開始
+vehicle-lap-clear = ゴールラインを削除
+vehicle-course = 針路{ $course }
+vehicle-no-waypoint = 地図の目的地なし
+vehicle-no-region = 前方にリージョンなし
+vehicle-next-region = 次のリージョン
+vehicle-radar-restricted = ＲＬＶａの制限
+vehicle-radar-risk = 衝突コース
