@@ -4990,21 +4990,30 @@ fn snow_base_ground(at: vec2<i32>, z: f32, xy: vec2<f32>, m: vec2<f32>) -> bool 
     let r = 0.6;
     var flat = 0;
     for (var k = 0; k < 8; k++) {
-        let a = f32(k) * 0.7853982;
-        let o = vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r / abs(m)));
-        let hk = rain_shelter_height_at(at + o);
-        let om = vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r * 0.5 / abs(m)));
+        let dir = vec2<f32>(cos(f32(k) * 0.7853982), sin(f32(k) * 0.7853982));
+        // its slope from the middle sample, at its own distance (halved in
+        // whole texels it fell a texel short on a slope, and a 35° roof was
+        // taken for no plane)
+        let om = vec2<i32>(round(dir * r * 0.5 / abs(m)));
         let hm = rain_shelter_height_at(at + om);
-        // (the middle sample's own distance: halved in whole texels, it fell
-        // a texel short on a slope, and a 35° roof was taken for no plane)
-        let along = length(vec2<f32>(o) * m) / max(length(vec2<f32>(om) * m), 1e-4);
-        // (straight on out at any slope to 45°: a pitched roof's or a ramp's
-        // plane is, a rock's or a hat's top curves away)
-        if (hk > -1e8 && hm > -1e8 && abs(hm - z) < 0.5 * r && abs(hk - (z + (hm - z) * along)) < 0.05) { flat += 1; }
+        let dm = length(vec2<f32>(om) * m);
+        if (hm < -1e8 || abs(hm - z) > 0.5 * r || dm < 1e-4) { continue; }
+        // and straight on out at a quarter, three quarters and the end:
+        // a pitched roof's or a ramp's plane is; a rock's or a hat's top
+        // curves away, and a bush's leaves, cards at all heights with the
+        // ground between them, do not hold a line (deep snow hung over them)
+        var straight = true;
+        for (var q = 1; q <= 4; q++) {
+            if (q == 2) { continue; }
+            let o = vec2<i32>(round(dir * r * f32(q) * 0.25 / abs(m)));
+            let h = rain_shelter_height_at(at + o);
+            let d = length(vec2<f32>(o) * m);
+            straight = straight && h > -1e8 && abs(h - (z + (hm - z) * d / dm)) < 0.04 + 0.02 * f32(q);
+        }
+        if (straight) { flat += 1; }
     }
     // (three ways of eight: a floor's corner has its inside and along its
-    // two edges; the ways must run straight on, which round a fire pit's
-    // ring, over a rock's or a hat's top, they do not)
+    // two edges)
     return flat >= 3;
 }
 
@@ -5981,6 +5990,11 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
         // the surface 30 cm on, the real one under it falls away. The
         // snow's own surface over the real one there, by 10 cm, is left out)
         if (in.base - floor_at.x > 0.1 + 0.01 * off) { discard; }
+        // (the upper surface's snow at an edge, closer: by a step of the map
+        // over its slope, past the edge it went on down 10 cm over a bed's
+        // rails, a roof's trim, in curtains)
+        let g = normalize(in.ground);
+        if (high && in.base - floor_at.x > 0.05 + 0.08 * length(g.xy) / max(g.z, 0.3) + 0.004 * off) { discard; }
     }
     // seen from under it (the camera low, inside the snow's height): its
     // underside was drawn as its top, a band of black over the ground (by
