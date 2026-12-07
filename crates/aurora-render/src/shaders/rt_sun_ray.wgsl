@@ -30,12 +30,31 @@ fn unpack_penumbra(kept: f32) -> f32 {
     return kept * PENUMBRA_SPAN;
 }
 
+// How fast a shadow goes over a surface that stands still: the part of its
+// own softness it crosses in a frame, from how far what casts it moved
+// since last frame (`shift`, m), how wide its penumbra is there
+// (`penumbra`, m) and how wide a pixel (`pixel`, m: an edge sharper than
+// that is a pixel soft on the screen). 0 for the shadow of what stands:
+// most shadows. The history of one that moves is true for as many frames
+// as it takes to cross that width, 1 over this: averaged over more, the
+// shadow trails behind what casts it; over fewer than a still shadow's, its
+// rays' noise shows (an avatar that stands and breathes, whose every shadow
+// counted as moving: grain under its hair and between its limbs whenever
+// the view moved, 2026-12-04, grid report).
+const HASTE_MOST: f32 = 64.0;
+
+fn shadow_haste(shift: f32, penumbra: f32, pixel: f32) -> f32 {
+    return min(shift / max(max(penumbra, pixel), 1e-6), HASTE_MOST);
+}
+
 // `stopped_at`: how far along the ray what stopped it stands (m), left as it
 // is where nothing did. The first face met, not the nearest
 // (`RAY_FLAG_TERMINATE_ON_FIRST_HIT`): enough to tell a shadow cast from
 // close by, whose edge is sharp, from one cast from afar
-// (`penumbra_pixels`). `moving`: set where it is one of the posed level's
-// (an avatar, what it wears, a part that moves), left as it is otherwise.
+// (`penumbra_pixels`). `shift`: raised to how far what stopped it moved
+// since last frame where the ray met it (m, rt_common.wgsl `caster_shift`),
+// where it is one of the posed level's (an avatar, what it wears, a part
+// that moves); left as it is otherwise.
 fn sun_ray(
     origin: vec3<f32>,
     n: vec3<f32>,
@@ -44,7 +63,7 @@ fn sun_ray(
     reach: f32,
     posed: bool,
     stopped_at: ptr<function, f32>,
-    moving: ptr<function, bool>,
+    shift: ptr<function, f32>,
 ) -> vec4<f32> {
     // a triangle turned from the sun on a rounded mesh: rt_common.wgsl `shadows`
     let curved = dot(n, dir) <= 0.0;
@@ -89,7 +108,7 @@ fn sun_ray(
         if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
             shadow = 1.0;
             *stopped_at = worn.t;
-            *moving = true;
+            *shift = max(*shift, caster_shift(worn.instance_custom_data, origin + dir * worn.t));
         }
     }
     // a curved pixel's glass, where nothing stopped its ray: every pane is
