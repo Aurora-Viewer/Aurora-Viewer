@@ -1232,6 +1232,11 @@ pub struct BuildTool {
     /// The press `mouse_down` is given is the second of a double click
     /// (set by the app before it).
     pub double_press: bool,
+    /// The Create tool's press selects instead of placing (Shift or Ctrl),
+    /// until its release: `LLToolCompCreate::handleMouseDown` hands it to
+    /// `LLToolSelectRect`, which holds the mouse, so the build windows step
+    /// aside for it (ui/held.rs).
+    pub create_selects: bool,
     /// Number of faces of the selected prims (filled by the app from the
     /// meshes / volumes: the texture entry always carries all of them).
     pub face_counts: HashMap<uuid::Uuid, usize>,
@@ -1367,6 +1372,7 @@ impl Default for BuildTool {
             faces: HashMap::new(),
             last_face: None,
             double_press: false,
+            create_selects: false,
             face_counts: HashMap::new(),
             face_count_shapes: HashMap::new(),
             grid_objects: Vec::new(),
@@ -3060,7 +3066,8 @@ impl BuildTool {
                 }
             }
             Tool::Create => {
-                if mods.shift || mods.ctrl {
+                self.create_selects = mods.shift || mods.ctrl;
+                if self.create_selects {
                     // Shift / Ctrl click selects instead (LLToolCompCreate)
                     self.click_select(world, s, pick, true);
                     return true;
@@ -3210,6 +3217,7 @@ impl BuildTool {
         // A fast drag can finish before a frame updates the rectangle or
         // even before the GPU resolves the original press.
         self.drag_rect(world, cursor, mods);
+        self.create_selects = false;
         if let Some((a, b, extend)) = self.rect.take() {
             match self.press.take() {
                 Some(pick) => {
