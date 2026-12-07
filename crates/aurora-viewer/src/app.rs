@@ -21553,9 +21553,14 @@ impl App {
                     };
                     self.settings.build.show_parcel_owners = self.settings.world_overlays.land_owners;
                     // the build windows step aside while the world holds the
-                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout)
+                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout);
+                    // a world press only once it drags, so a click does not
+                    // flash them
+                    let ppp = ctx.pixels_per_point().max(0.1);
+                    let at = (self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp);
+                    let press_dragged = self.build.ui.press_drag.update(self.left_down, at);
                     self.build.ui.world_hold = crate::build::ui::held::WorldHold {
-                        press: self.left_down,
+                        press: press_dragged,
                         camera: self.mouse_mode != MouseMode::None,
                         hud: self.hud_drag.is_some(),
                         pipette: pipette_press,

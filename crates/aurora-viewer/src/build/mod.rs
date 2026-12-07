@@ -1621,7 +1621,7 @@ fn family_into(world: &World, root: usize, out: &mut Vec<usize>) {
 /// turned such clicks into a tiny rectangle that selected or deselected
 /// (the human's report, 2026-11-22). The same radius as a right click
 /// that does not orbit (app.rs, RightGesture).
-const CLICK_SLOP_POINTS: f32 = 10.0;
+pub(crate) const CLICK_SLOP_POINTS: f32 = 10.0;
 
 /// Whether a press moved from `a` to `b` (physical pixels, `ppp` of them
 /// per UI point) left the click's slop.

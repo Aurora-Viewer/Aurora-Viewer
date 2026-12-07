@@ -46,6 +46,16 @@
 //!   lltoolplacer.cpp): they pick on the press and capture nothing, so the
 //!   window stays.
 //!
+//! An Aurora difference: a press on the world steps the windows aside only
+//! once it drags, when it has left the click's slop (`PressDrag`,
+//! `build::CLICK_SLOP_POINTS`). Firestorm hides the Build window at the
+//! press, so a plain click (selecting an object, a pipette sample, a Create
+//! click with Shift) flashed it off and back on; the human found that
+//! flicker disturbing on the grid (2026-12-07). A drag hides it as in
+//! Firestorm. The handle drags, the camera and HUD drags keep stepping aside
+//! from their start: the camera ones lock the cursor, which then does not
+//! move.
+//!
 //! A value typed in a build field is committed before the windows step
 //! aside. egui forgets the focus of a widget that is not drawn and reports
 //! `lost_focus` only in the pass right after the focus went, so a field
@@ -68,8 +78,8 @@ use crate::build::layout::Block;
 /// What the mouse is doing in the world this frame, read by the app.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorldHold {
-    /// The left button went down on the world (not on a window) and is
-    /// still held.
+    /// The left button went down on the world (not on a window), is still
+    /// held, and has dragged past the click's slop (`PressDrag`).
     pub press: bool,
     /// A camera or steering drag holds the mouse (Alt, the Focus tool,
     /// object view, steering the avatar).
@@ -79,6 +89,33 @@ pub struct WorldHold {
     /// The press samples with the texture or colour pipette
     /// (`LLToolPipette`).
     pub pipette: bool,
+}
+
+/// Whether a world press has become a drag: the cursor left the click's slop
+/// (`build::CLICK_SLOP_POINTS`, the radius that tells a click from a
+/// rectangle selection) since the press, and it stays a drag until the
+/// release. A click never does, so it leaves the windows in place.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PressDrag {
+    /// Where the press was first seen, in UI points.
+    start: Option<(f32, f32)>,
+    dragged: bool,
+}
+
+impl PressDrag {
+    /// `held`: the left button is down on the world; `at`: the cursor, in
+    /// UI points. Returns whether the press has dragged.
+    pub fn update(&mut self, held: bool, at: (f32, f32)) -> bool {
+        if !held {
+            *self = Self::default();
+            return false;
+        }
+        let start = *self.start.get_or_insert(at);
+        let (dx, dy) = (at.0 - start.0, at.1 - start.1);
+        // (a cursor that is not a number never counts as a drag)
+        self.dragged |= dx * dx + dy * dy >= crate::build::CLICK_SLOP_POINTS * crate::build::CLICK_SLOP_POINTS;
+        self.dragged
+    }
 }
 
 /// Whether the build windows step aside this frame (LLViewerWindow::updateLayout).
@@ -182,6 +219,33 @@ mod tests {
         for tool in [Tool::Edit, Tool::Grab, Tool::Land, Tool::Focus, Tool::Create] {
             assert!(!hides(tool, EditMode::Move, false, false, WorldHold::default()), "{tool:?}");
         }
+    }
+
+    #[test]
+    fn a_click_inside_the_slop_keeps_the_windows_and_a_drag_past_it_steps_them_aside() {
+        let slop = crate::build::CLICK_SLOP_POINTS;
+        let mut press = PressDrag::default();
+        assert!(!press.update(true, (100.0, 100.0)), "the press itself");
+        assert!(!press.update(true, (100.0 + slop * 0.6, 100.0 + slop * 0.6)), "a hand that wavers");
+        assert!(!press.update(false, (100.0, 100.0)), "released: a click, never stepped aside");
+        assert_eq!(press, PressDrag::default(), "the next press starts afresh");
+
+        assert!(!press.update(true, (10.0, 10.0)));
+        assert!(press.update(true, (10.0 + slop, 10.0)), "past the slop: a drag");
+        assert!(press.update(true, (10.0, 10.0)), "back inside the slop, still the same drag");
+        assert!(!press.update(false, (10.0, 10.0)), "released");
+        assert!(!press.update(true, (10.0 + slop, 10.0)), "a new press starts where it is");
+    }
+
+    #[test]
+    fn a_cursor_that_is_not_a_number_never_makes_a_drag() {
+        let mut press = PressDrag::default();
+        assert!(!press.update(true, (f32::NAN, 0.0)));
+        assert!(!press.update(true, (500.0, 500.0)), "from a NaN start");
+        let mut press = PressDrag::default();
+        assert!(!press.update(true, (0.0, 0.0)));
+        assert!(!press.update(true, (f32::INFINITY, f32::NAN)));
+        assert!(!press.update(true, (f32::NAN, f32::NAN)));
     }
 
     #[test]

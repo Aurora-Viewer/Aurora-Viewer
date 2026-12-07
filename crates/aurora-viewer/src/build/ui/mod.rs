@@ -267,6 +267,9 @@ pub struct FloaterState {
     /// What the mouse holds in the world, set by the app each frame before
     /// the windows are drawn (`held.rs`).
     pub world_hold: held::WorldHold,
+    /// Whether the world press has left the click's slop (`held.rs`),
+    /// updated by the app before it sets `world_hold`.
+    pub press_drag: held::PressDrag,
     transform_height: Option<f32>,
     status_notice: Option<(String, f64)>,
     pub layout: layout::State,
