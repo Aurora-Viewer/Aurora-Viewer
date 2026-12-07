@@ -242,8 +242,15 @@ impl Music {
 
     pub async fn metadata(&self, client: &reqwest::Client) -> Result<Info, Failure> {
         let page = self.public_page().ok_or(Failure::Unavailable)?;
+        // Suno streams collection share tags into the body. Keep the same
+        // bounded read, but do not stop at </head> for those pages.
+        let end = if self.provider == Provider::Suno && self.kind != Kind::Track {
+            "</body>"
+        } else {
+            "</head>"
+        };
         let head = async {
-            super::text_head(client, page.as_str(), "text/html", "</head>")
+            super::text_head(client, page.as_str(), "text/html", end)
                 .await
                 .0
                 .ok()
@@ -559,8 +566,11 @@ mod tests {
         let collection = page_metadata(
             Provider::Suno,
             r#"
+            <head><title>Suno</title></head>
+            <body>
             <meta property="og:title" content="Night Drive by @creator | Suno">
             <meta property="og:image" content="https://cdn2.suno.ai/cover.jpeg">
+            </body>
         "#,
         );
         assert_eq!(collection.title.as_deref(), Some("Night Drive"));
