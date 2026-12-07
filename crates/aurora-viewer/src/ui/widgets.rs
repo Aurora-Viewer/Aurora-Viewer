@@ -1183,11 +1183,7 @@ impl<'a> Floater<'a> {
         super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
         // (stepped aside for this frame, unless minimised: `hide_this_frame`)
-        let stepped_aside = hidden_this_frame(ctx, window_id)
-            && !(!self.headless
-                && ctx
-                    .data_mut(|d| d.get_persisted::<bool>(egui::Id::unique((self.id, "minimized"))))
-                    .unwrap_or(false));
+        let stepped_aside = hidden_this_frame(ctx, window_id) && !(!self.headless && floater_minimized(ctx, self.id));
         let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside;
         // A window outside the viewer's stays up while the interface is
         // hidden (mouselook, immersive mode, "Hide the interface"): it
@@ -2911,15 +2907,10 @@ pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
     });
 }
 
-/// The windows stepped aside for one frame (`hide_this_frame`).
-#[derive(Clone, Default)]
-struct FrameHidden {
-    frame: u64,
-    ids: std::collections::HashSet<egui::Id>,
-}
-
-fn frame_hidden_id() -> egui::Id {
-    egui::Id::unique("aurora_frame_hidden_windows")
+/// Where `hide_this_frame` keeps the frame the window `id` was last asked
+/// off screen for: one number per window, nothing allocated per frame.
+fn stepped_aside_id(id: egui::Id) -> egui::Id {
+    id.with("aurora_stepped_aside_frame")
 }
 
 /// Keep the window `id` off screen this frame only, still open, with its
@@ -2929,24 +2920,15 @@ fn frame_hidden_id() -> egui::Id {
 /// A minimised window stays on its bar, and one outside the viewer's stays
 /// up, as with a hidden interface.
 pub fn hide_this_frame(ctx: &egui::Context, id: &str) {
-    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| {
-        let state = d.get_temp_mut_or_default::<FrameHidden>(frame_hidden_id());
-        if state.frame != frame {
-            state.frame = frame;
-            state.ids.clear();
-        }
-        state.ids.insert(egui::Id::unique(id));
-    });
+    // (stored as frame + 1, so that the default 0 is never a frame)
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<u64>(stepped_aside_id(egui::Id::unique(id))) = frame);
 }
 
 /// The window `id` was asked off screen this frame (`hide_this_frame`).
 fn hidden_this_frame(ctx: &egui::Context, id: egui::Id) -> bool {
-    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data(|d| {
-        d.get_temp::<FrameHidden>(frame_hidden_id())
-            .is_some_and(|state| state.frame == frame && state.ids.contains(&id))
-    })
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
+    ctx.data(|d| d.get_temp::<u64>(stepped_aside_id(id))) == Some(frame)
 }
 
 /// The window `id` (`open` or not, with its `role`) is kept hidden this frame.
