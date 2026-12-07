@@ -415,9 +415,10 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim.script.gLocked, 1)
         self.assertEqual(sim.script.gReportedLock, 0, "still moving: not held yet")
         # As movelockMe: the anchor sits 10 cm below the avatar so the floor,
-        # not a gravity balance, holds it (#1248). One target, no timer: the
-        # settle tick reports the hold and then stops the timer.
-        self.assertTrue(sim.targets)
+        # not a gravity balance, holds it (#1248). The command sets it (setLock
+        # and syncLock both issue it), the one settle tick re-issues it, and no
+        # timer remains: nothing re-arms the anchor afterwards.
+        self.assertEqual(len(sim.targets), 2)
         for target, tau in sim.targets:
             self.assertAlmostEqual(target[2], 24.9, places=4)
             self.assertEqual((target[0], target[1], tau), (128.0, 128.0, 0.05))
@@ -425,6 +426,10 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         sim.velocity = lummao.Vector((0.0, 0.0, 0.0))
         sim.now = 0.6
         await sim.event("timer")
+        self.assertEqual(len(sim.targets), 3)
+        for target, tau in sim.targets:
+            self.assertAlmostEqual(target[2], 24.9, places=4)
+            self.assertEqual((target[0], target[1], tau), (128.0, 128.0, 0.05))
         self.assertEqual(sim.script.gReportedLock, 1)
         self.assertTrue(sim.messages[-1].startswith("<auroraMoveLock>"))
         self.assertEqual(sim.timer, 0.0, "a held lock keeps no timer")
