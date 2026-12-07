@@ -9368,6 +9368,14 @@ failure. Grid validation and any paid upload are performed by the human.
   in gaming mode for 1 s, freeing up video memory`, and 3 s in `gaming mode: memory
   given back, working set … MB, private … MB`, before and after; the
   textures load again once it ends (`textures load as before`).
+  Weather: with `AURORA_SNOW=1` (or `AURORA_RAIN=1`), `AURORA_FOG=0.5`
+  and `AURORA_DEBRIS=leaves`, `AURORA_PROFILE=1` shows the GPU time of
+  the weather (`g_weather`, `g_drops`, `g_weather_memory`), of the
+  shadows and of the fog near zero while gaming mode lasts (profiling
+  leaves the frame cap off, so these are per frame at the full rate). Once
+  it ends, the snow or the wet ground lies as it did when it started and
+  the fall resumes at once; the rain, wind and thunder are silent during
+  it (`AURORA_DEMO_SOUND=1` to hear them).
   On Wayland the rate out of sight follows the compositor
   (`window_hidden.rs`): once gaming mode is on, send the window to another
   workspace or minimise it. Within about a second the log says
@@ -14808,6 +14816,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
+| `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
@@ -15477,8 +15486,24 @@ What the inventory must show with these scenarios:
   one scaler line per size and no `has not finished a frame` line.
   `AURORA_METALFX_JITTER=xy` must blur the still plaza (doubled edges on
   the dotted panel): the default sign is the one that resolves it sharp.
-  Like DLSS, MetalFX gets no reactive mask yet: glass and particles may
-  leave short trails that FSR's mask removes.
+- **`AURORA_METALFX_REACTIVE`**: MetalFX's experimental reactive mask
+  (Preferences › Graphics › "MetalFX reactive mask", off by default) for
+  this launch, without changing the setting: `1` on, `0` off. On (macOS
+  14.4 and later), the scaler reads FSR's generated mask, made by its
+  `fsr autogen reactive` pass, and the blended faces, the particles and
+  the water take this frame's pixels instead of the history; the scaler
+  line of the log ends `reactive mask on` or `off`. Switching it makes a
+  new scaler, FSR drawing meanwhile. To see that the mask is read, force
+  the pass's output to 1 (`fs_autogen_reactive`, shaders/fsr/pyramids.wgsl):
+  the still plaza's edges turn jagged, MetalFX keeping no history. On an
+  Apple M2 Max (2133x1200 to 3200x1800) it costs about 0.3 ms a frame
+  (Instruments' Metal System Trace: the pass 0.05 to 0.09 ms, MetalFX's
+  `MetalFX_Temporal_PostProcessing` 0.85 to 1.10 ms), and the plaza, its
+  fountain and `AURORA_DEMO_CROWD=200` showed no difference with it off.
+  FSR's own mask and `AURORA_FSR_REACTIVE` are not concerned.
+  `AURORA_DEMO_OPTIONS=graphics:metalfx-reactive`, with MetalFX chosen
+  (`AURORA_METALFX=1`, `AURORA_AA=7`), opens Preferences on its switch,
+  with the experimental mark.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR
   (`AURORA_AA=5` or `7`) on Vulkan,

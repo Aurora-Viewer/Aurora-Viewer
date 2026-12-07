@@ -390,7 +390,7 @@ impl Host {
         // that comes back after a recovery never takes the next renderer's
         // cache, whose device has the same id (#5387)
         let cache = slot.lock().as_ref().map(|(backend, _)| backend.pipeline_cache());
-        let spawned = std::thread::Builder::new().name("aurora-render".into()).spawn(move || {
+        let spawned = render_thread().spawn(move || {
             let _cache = cache.as_ref().map(crate::pipeline_cache::enter);
             let _setup = crate::setup_work::enter(worker.setup());
             let (backend, keep) = for_thread.lock().take()?;
@@ -436,6 +436,18 @@ impl Host {
 /// stopped answering keeps it in a driver call for ever: the viewer then
 /// closes without it (the process ends it) instead of hanging at exit.
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
+
+/// The render thread's stack. DLSS starts at the bottom of `render_frame`
+/// (`dlss::optimal_size` from `make_targets_now`), and NVIDIA's start
+/// (`NVSDK_NGX_VULKAN_Init_ProjectID_Ext`, under `slSetVulkanInfo`) clears a
+/// 1 MB frame of its own under the renderer's, about 0.9 MB in December 2026
+/// and growing: Rust's default 2 MB overflowed (#5946). This much leaves the
+/// renderer room to grow; only the pages the thread touches are used.
+const RENDER_STACK: usize = 16 << 20;
+
+fn render_thread() -> std::thread::Builder {
+    std::thread::Builder::new().name("aurora-render".into()).stack_size(RENDER_STACK)
+}
 
 /// Drops the backend; a lost device's through `drop_guarded`, where wgpu's
 /// queue may panic on its last wait (#3915, device_lost.rs).
@@ -568,6 +580,21 @@ mod tests {
     use std::sync::mpsc;
 
     const TICK: Duration = Duration::from_millis(40);
+
+    /// #5946: DLSS's start (a 1 MB frame of NVIDIA's) under the renderer's
+    /// own frames overflowed the default 2 MB. A 3 MB frame on the render
+    /// thread aborts the test run if its stack shrinks back.
+    #[test]
+    fn render_thread_stack_holds_dlss_start_under_the_renderer() {
+        const DEEP: usize = 3 << 20;
+        fn deep() -> usize {
+            let mut frame = [0u8; DEEP];
+            std::hint::black_box(&mut frame);
+            frame.len()
+        }
+        let thread = render_thread().spawn(deep).expect("spawn");
+        assert_eq!(thread.join().expect("no overflow"), DEEP);
+    }
 
     /// #5092: a render thread `Host`'s drop stopped waiting for drops its
     /// backend itself, and one that gave it back just as the wait ended is

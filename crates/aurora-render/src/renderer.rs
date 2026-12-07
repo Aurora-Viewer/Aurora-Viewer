@@ -3947,8 +3947,11 @@ impl Backend {
     /// while the ground is still wet (the wetness memory fills in places new
     /// to it, where the camera goes, from it); with the shadows off too,
     /// alone in the atlas (low settings keep the rain out of the houses).
+    /// Nothing of it while the 3D drawing is paused (`scene_paused`).
     fn rain_shelter(&self, f: &FrameParams) -> bool {
-        rain_drops(f.rain, f.rain_look.quality) > 0 || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some())
+        !f.scene_paused
+            && (rain_drops(f.rain, f.rain_look.quality) > 0
+                || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some()))
     }
 
     /// How many of the frame's first lights have their projector shadows
@@ -10332,15 +10335,25 @@ impl Backend {
             self.metalfx_maker.forget();
             return;
         }
-        if taa.metalfx.is_some() {
-            return;
+        // (the experimental reactive mask: a scaler made with or without
+        // it, so one made otherwise is let go when the setting changes, FSR
+        // drawing until the new one is there)
+        let reactive = crate::metalfx::reactive_wanted(self.settings.metalfx_reactive);
+        match &taa.metalfx {
+            Some((metalfx, _)) if metalfx.reads_reactive() == reactive => return,
+            Some(_) => {
+                if let Some(taa) = &mut self.taa {
+                    taa.metalfx = None;
+                }
+            }
+            None => {}
         }
         let (render, display) = (self.scene_size(), self.taa_display());
-        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display) else {
+        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display, reactive) else {
             return;
         };
         let Some((texture, view)) = self.targets.ao_depth.as_ref() else {
-            self.metalfx_maker.refuse(render, display);
+            self.metalfx_maker.refuse(render, display, reactive);
             return;
         };
         let motion = match &self.targets.gtao {
@@ -10348,15 +10361,19 @@ impl Backend {
             None => match self.taa.as_ref().and_then(|t| t.motion.as_ref()) {
                 Some(m) => m,
                 None => {
-                    self.metalfx_maker.refuse(render, display);
+                    self.metalfx_maker.refuse(render, display, reactive);
                     return;
                 }
             },
+        };
+        let Some((fsr, _)) = self.taa.as_ref().and_then(|t| t.fsr.as_ref()) else {
+            return;
         };
         let inputs = crate::metalfx::Inputs {
             color: &self.targets.color,
             depth: (texture, view),
             motion,
+            reactive: fsr.reactive(),
         };
         // (an out-of-memory scope of its own, as DLSS's: a refusal leaves
         // FSR drawing)
@@ -10374,7 +10391,7 @@ impl Backend {
                     taa.metalfx = Some((metalfx, bg));
                 }
             }
-            None => self.metalfx_maker.refuse(render, display),
+            None => self.metalfx_maker.refuse(render, display, reactive),
         }
     }
 
@@ -13383,9 +13400,11 @@ impl Backend {
         // its textures anew (the old ones kept if video memory refuses
         // them, tried again later) and starts its texels again from the
         // open's wetness and snow so far
+        // (the 3D drawing paused: the memory holds still, its size too, and
+        // goes on from there once it comes back, `scene_paused`)
         let busy = rain > 0.0 || snow > 0.0 || f.rain_look.snow_lying > 0.0 || self.rain_wet.origin.is_some();
         let wet_texels = (wet_extent_wanted(f.rain_look.memory_reach, busy) * RAIN_WET_TEXELS_PER_M) as u32;
-        if wet_texels != self.water_effects.rain_wet_size {
+        if wet_texels != self.water_effects.rain_wet_size && !f.scene_paused {
             let lost = self.lost.get();
             let made = extra(&mut self.oom, &self.device, lost, "weather memory, a new size", |d| {
                 crate::water_effects::wet_textures(d, wet_texels)
@@ -13405,13 +13424,17 @@ impl Backend {
         self.follow_shelter(f.camera_pos);
         self.rain_wet.snow = self.rain_wet.snow.max(f.rain_look.snow_lying.clamp(0.0, 1.0));
         self.rain_wet.keeps = !f.rain_look.fall_melts || f.rain_look.sand > 0.0;
-        self.rain_wet
-            .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
+        if !f.scene_paused {
+            self.rain_wet
+                .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
+        }
         // footprints while snow lies and they are wanted
         let trail_on = f.rain_look.footprints && (snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY) && !f.cutout;
         let trail_extent = f.rain_look.trail_extent.clamp(16.0, 128.0);
-        self.snow_trail
-            .advance(trail_on, snow, Vec2::from(f.rain_look.trail_centre), f.snow_fallen, trail_extent);
+        if !f.scene_paused {
+            self.snow_trail
+                .advance(trail_on, snow, Vec2::from(f.rain_look.trail_centre), f.snow_fallen, trail_extent);
+        }
         // the region's footprints, uploaded when they changed
         if let Some(prints) = f.snow_prints.as_ref().filter(|_| trail_on) {
             let stale = self.snow_trail.prints.as_ref().is_none_or(|p| p.1 != f.snow_prints_gen);
@@ -13969,7 +13992,10 @@ impl Backend {
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none();
+        // (nor while the 3D drawing is paused, `scene_paused`: its switches,
+        // the shadows off among them, would compile a set no scene is drawn
+        // with)
+        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
         let folded = self
             .pipelines
             .fold
@@ -16615,7 +16641,11 @@ impl Backend {
                 .encode(&self.device, &mut encoder, color, depth, HDR_FORMAT, samples);
         }
         let water_particles = if f.cutout { 0 } else { self.water_effects.particles };
-        let rain_drops = if f.cutout { 0 } else { rain_drops(f.rain, f.rain_look.quality) };
+        let rain_drops = if f.cutout || f.scene_paused {
+            0
+        } else {
+            rain_drops(f.rain, f.rain_look.quality)
+        };
         // the debris drawn when it moved this frame (debris.rs)
         let debris_draw = self
             .debris
@@ -16623,7 +16653,7 @@ impl Backend {
             .filter(|_| f.debris.is_some() && !f.cutout && self.rain_shelter_map(f).is_some());
         // rain prototype: the wetness memory, from the last one and the
         // shelter map, then copied where it is read
-        let rain_wet = !f.cutout && self.rain_wet.active();
+        let rain_wet = !f.cutout && !f.scene_paused && self.rain_wet.active();
         mark(&mut encoder, MARK_WEATHER_MEMORY_BEGIN);
         if rain_wet {
             {
@@ -16658,7 +16688,7 @@ impl Backend {
                 size,
             );
         }
-        if self.snow_trail.active() {
+        if self.snow_trail.active() && !f.scene_paused {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow footprints"),
@@ -17578,6 +17608,9 @@ impl Backend {
                 let metalfx_drawn = match (&drawn, taa.metalfx.as_mut()) {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
+                        if metalfx.reads_reactive() {
+                            fsr.encode_reactive(&self.queue, &mut encoder);
+                        }
                         let frame = crate::metalfx::Frame {
                             motion_reproj: main.motion_reproj,
                             jitter: self.taa_jitter,
@@ -19747,6 +19780,24 @@ mod tests {
         assert!(wet.soak >= soak && wet.level >= level);
         assert_eq!(wet.step[3], wet.soak);
         assert_eq!(wet.uniform[2], 256.0);
+    }
+
+    /// The 3D drawing paused (`FrameParams::scene_paused`) does not step
+    /// the memory: the first step after the pause, however long, is a
+    /// second's at most, so the snow lying when it began is still there.
+    #[test]
+    fn a_long_pause_steps_the_weathers_memory_by_a_second_at_most() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        wet.snow = 0.8;
+        // ten minutes paused, clear weather since: what lay melts by one
+        // second's worth (SNOW_MELT_SECS), not ten minutes' (about half)
+        // (an uptime under ten minutes keeps the last step's time instead)
+        wet.last = Instant::now().checked_sub(Duration::from_secs(600)).or(wet.last);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert!(wet.snow >= 0.8 * (-1.0 / SNOW_MELT_SECS).exp() - 1e-6, "{}", wet.snow);
+        assert!(wet.step[2] <= 1.0, "the step's time: {}", wet.step[2]);
     }
 
     /// Footprints off (the setting, or no snow lying any more): the frame
