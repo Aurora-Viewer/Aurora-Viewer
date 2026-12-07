@@ -1772,7 +1772,7 @@ RenderHeroProbeDistance,F32,to-add,high,,Distance in meters for hero probes to r
 RenderHeroProbeResolution,S32,to-add,high,,"Resolution to render hero probes used for mirrors, water, etc."
 RenderHeroProbeUpdateRate,S32,to-add,high,,"How many frames to wait for until it's time to render the probe. E.g., every other frame (1), every two frames (2), every three frames (3) e"
 RenderHiDPI,Boolean,not-applicable,,"OpenGL only, Aurora draws with Vulkan or Metal","Enable support for HiDPI displays, like Retina (macOS and Linux ONLY, requires restart)"
-RenderHiddenSelections,Boolean,fixed,,the Legacy default is built into Aurora: aurora-viewer/src/build/silhouette.rs:175,Show selection lines on objects that are behind other objects
+RenderHiddenSelections,Boolean,in-aurora,,inverse of build.occlude_selection,Show selection lines on objects that are behind other objects
 RenderHideGroupTitle,Boolean,in-aurora,,group_titles,Don't show my group title in my name label
 RenderHighMemMinDiscardDecrement,F32,fixed,,the Legacy default is built into Aurora: aurora-viewer/src/scene/texture_budget.rs:71,Minimum decrement of discard bias if excess texture memory is available
 RenderHighPrecisionPostProcess,Boolean,not-applicable,,"OpenGL only, Aurora draws with Vulkan or Metal",Use 16-bit floating point buffers for post process rendering

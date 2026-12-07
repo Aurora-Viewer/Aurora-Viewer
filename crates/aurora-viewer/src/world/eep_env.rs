@@ -694,9 +694,8 @@ impl EnvSelector {
         self.push.clear(experience, transition);
     }
 
-    /// Experiences with something pushed or waiting (the ExperienceQuery of
-    /// the parcel check, still to come, will need it).
-    #[cfg(test)]
+    /// Experiences with something pushed or waiting, for the parcel check
+    /// (testExperiencesOnParcel).
     pub fn pushing_experiences(&self) -> Vec<Uuid> {
         self.push.experiences()
     }

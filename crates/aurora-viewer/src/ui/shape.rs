@@ -647,7 +647,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         let response = widgets::Modal::new(egui::Id::unique("shape_unsaved")).show(ctx, |ui| {
             ui.set_width(350.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-close-title")).strong().size(17.0));
-            ui.label(aurora_i18n::tr!("shape-close-message"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("shape-close-message"));
             ui.horizontal(|ui| {
                 discard = widgets::flat_button(ui, p, aurora_i18n::tr!("shape-discard")).clicked();
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();

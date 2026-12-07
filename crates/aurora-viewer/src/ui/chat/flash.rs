@@ -38,6 +38,11 @@ const PEAK: f32 = 0.17;
 const REST: f32 = 0.06;
 /// The Conversations button's wash, against an entry's.
 const BUTTON: f32 = 2.0;
+/// One rise and fall of the list's grey pulse or glow, slower than the
+/// thumbnails' (a slow breath reads at the edge of sight, a quick one
+/// nags), and how many.
+const LIST_PERIOD: f64 = 1.6;
+const LIST_COUNT: f64 = 3.0;
 /// Longer than this between two frames that drew the list, the window was
 /// hidden: what is unread then is not news.
 const AWAY: f64 = 1.0;
@@ -52,6 +57,17 @@ pub(super) struct Flashes {
     /// not news, it stays faint).
     last: Option<f64>,
     fresh: bool,
+    /// Per entry pulsing or glowing on the list's beat: the message its
+    /// flash was last set for, and when the flash's rises begin and end.
+    beats: HashMap<Uuid, Beat>,
+}
+
+/// The span of an entry's slow rises on the list's beat.
+#[derive(Debug, Clone, Copy)]
+struct Beat {
+    start: f64,
+    from: f64,
+    until: f64,
 }
 
 impl Flashes {
@@ -85,6 +101,48 @@ impl Flashes {
         };
         let (wash, moving) = if still { hold(start, now) } else { breathe(start, now) };
         (BUTTON * wash, moving)
+    }
+
+    /// `mark` for an entry of the list marked by a grey pulse or glow
+    /// (Preferences › Chat › Unread conversations in the list): the
+    /// thumbnails' strength on the list's slower beat (`beat`), which keeps
+    /// its faint rest without a flash (`on`, Flash unread conversations,
+    /// off), as the pulse or glow is then what marks it unread.
+    pub(super) fn unread_mark(&mut self, id: Uuid, unread: usize, now: f64, on: bool, still: bool) -> (f32, bool) {
+        let Some(start) = self.track(id, unread, now) else {
+            self.beats.remove(&id);
+            return (0.0, false);
+        };
+        let span = match start.filter(|_| on) {
+            Some(start) => Some(self.span(id, start)),
+            None => {
+                self.beats.remove(&id);
+                None
+            }
+        };
+        let (wash, moving) = beat(span, now, still);
+        (BUTTON * wash, moving)
+    }
+
+    /// When the rises of `id`'s flash, its latest message at `start`, begin
+    /// and end: from the beat's next low, LIST_COUNT periods. A message
+    /// that comes while the flash still runs makes it last longer, its
+    /// rises going on where they stand: started again, it would wait at
+    /// rest for the next low, and drop there from the top of a rise.
+    fn span(&mut self, id: Uuid, start: f64) -> (f64, f64) {
+        let from = (start / LIST_PERIOD).ceil() * LIST_PERIOD;
+        let until = from + LIST_PERIOD * LIST_COUNT;
+        let beat = match self.beats.get(&id) {
+            Some(b) if b.start == start => *b,
+            Some(b) if start < b.until => Beat {
+                start,
+                from: b.from,
+                until,
+            },
+            _ => Beat { start, from, until },
+        };
+        self.beats.insert(id, beat);
+        (beat.from, beat.until)
     }
 
     /// When the flash of `id` with `unread` messages began (None: no
@@ -130,6 +188,37 @@ fn hold(start: Option<f64>, now: f64) -> (f32, bool) {
         None => (REST, false),
     }
 }
+
+/// The wash of the list's grey pulse or glow whose rises run over `span`
+/// (`Flashes::span`), and whether it still moves: slow rises on a beat
+/// every entry shares (the clock, not the message), so that several unread
+/// conversations rise and fall together. A flash waits at rest for the
+/// beat's next low, at most a period, and ends on one: it never jumps.
+/// Held at the top under Reduce motion (`still`), from the message to the
+/// same end.
+fn beat(span: Option<(f64, f64)>, now: f64, still: bool) -> (f32, bool) {
+    let Some((from, until)) = span else {
+        return (REST, false);
+    };
+    if now >= until {
+        return (REST, false);
+    }
+    if still {
+        return (PEAK, true);
+    }
+    if now < from {
+        return (REST, true);
+    }
+    let r = 0.5 - 0.5 * (std::f64::consts::TAU * now / LIST_PERIOD).cos();
+    (REST + (PEAK - REST) * r as f32, true)
+}
+
+/// The thumbnails' mark at rest (`Flashes::unread_mark` once the flash is
+/// over or off): what a pulsing or glowing entry with no flash of its own
+/// wears (the nearby chat's).
+pub(super) const MARK_REST: f32 = BUTTON * REST;
+/// The same at the top of a rise.
+pub(super) const MARK_PEAK: f32 = BUTTON * PEAK;
 
 /// The Conversations button's flash (FSNotifyIMFlash): LLButton::setFlashing
 /// as FSFloaterIMContainer::checkFlashing calls it for the "chat" command
@@ -318,6 +407,110 @@ mod tests {
         f.begin(0.0);
         f.begin(0.1);
         assert_eq!(f.wash(A, 1, 0.1, false), (0.0, false));
+    }
+
+    /// The list drawn frame after frame from `from` to `to`, a tenth of a
+    /// second apart (`begin` takes a longer gap for a hidden window).
+    fn draw_on(f: &mut Flashes, from: f64, to: f64) {
+        let mut t = from;
+        while t < to {
+            t = (t + 0.1).min(to);
+            f.begin(t);
+        }
+    }
+
+    /// A pulsing or glowing entry flashes at the thumbnails' strength on
+    /// the list's slower beat: it waits at rest for the beat's next low,
+    /// rises, held still with Reduce motion, then rests faint; with the
+    /// flash off it rests at once, and it goes once read.
+    #[test]
+    fn a_pulsing_entry_rises_on_the_lists_beat() {
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.1);
+        assert_eq!(
+            f.unread_mark(A, 1, 0.1, true, false),
+            (MARK_REST, true),
+            "waits at rest for the low"
+        );
+        assert_eq!(
+            f.unread_mark(A, 1, 0.1, true, true),
+            (BUTTON * PEAK, true),
+            "Reduce motion: held from the message, while the beat is low"
+        );
+        // the beat's next low is at one period, its top half a period on
+        let top = LIST_PERIOD * 1.5;
+        draw_on(&mut f, 0.1, top);
+        let (peak, moving) = f.unread_mark(A, 1, top, true, false);
+        assert!(moving && (peak - BUTTON * PEAK).abs() < 1e-3, "{peak}");
+        let end = LIST_PERIOD * (1.0 + LIST_COUNT) + 0.01;
+        draw_on(&mut f, top, end);
+        assert_eq!(f.unread_mark(A, 1, end, true, false), (MARK_REST, false), "over: faint");
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.1);
+        assert_eq!(f.unread_mark(A, 1, 0.1, false, false), (MARK_REST, false), "the flash off");
+        f.begin(0.2);
+        assert_eq!(f.unread_mark(A, 0, 0.2, false, false), (0.0, false), "read");
+    }
+
+    /// A message that comes while the entry's flash runs makes it last
+    /// longer, its rises going on where they stand: no drop to the rest
+    /// from the top of a rise.
+    #[test]
+    fn a_new_message_mid_rise_carries_the_flash_on() {
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.1);
+        f.unread_mark(A, 1, 0.1, true, false);
+        let top = LIST_PERIOD * 1.5;
+        draw_on(&mut f, 0.1, top);
+        let (peak, moving) = f.unread_mark(A, 2, top, true, false);
+        assert!(moving && (peak - BUTTON * PEAK).abs() < 1e-3, "the rise goes on: {peak}");
+        // the first message's flash would be over here
+        let first = LIST_PERIOD * (1.0 + LIST_COUNT) + 0.01;
+        draw_on(&mut f, top, first);
+        assert!(f.unread_mark(A, 2, first, true, false).1, "lasts longer");
+        // the second's: from the beat's low after it
+        let end = LIST_PERIOD * (2.0 + LIST_COUNT) + 0.01;
+        draw_on(&mut f, first, end);
+        assert_eq!(f.unread_mark(A, 2, end, true, false), (MARK_REST, false), "then over");
+    }
+
+    /// Two unread conversations whose messages came a beat and more apart
+    /// rise and fall together, and the thumbnails keep their own quick
+    /// flash (FlashPeriod).
+    #[test]
+    fn unread_entries_pulse_in_step() {
+        const B: Uuid = Uuid::from_u128(2);
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.3);
+        f.unread_mark(A, 1, 0.3, true, false);
+        draw_on(&mut f, 0.3, 2.0);
+        f.unread_mark(A, 1, 2.0, true, false);
+        f.unread_mark(B, 1, 2.0, true, false);
+        let mut t = 2.0;
+        let mut seen = Vec::new();
+        // A flashes from its low at one period to four, B from two to five
+        while t + 0.3 < LIST_PERIOD * (1.0 + LIST_COUNT) {
+            draw_on(&mut f, t, t + 0.3);
+            t += 0.3;
+            let (a, b) = (f.unread_mark(A, 1, t, true, false), f.unread_mark(B, 1, t, true, false));
+            if t >= LIST_PERIOD * 2.0 {
+                assert_eq!(a, b, "{t}: in step");
+                assert!(a.1, "{t}: both flashing");
+                seen.push(a.0);
+            }
+        }
+        assert!(seen.iter().any(|w| *w > BUTTON * (REST + PEAK) * 0.5), "a rise among {seen:?}");
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.1);
+        f.mark(A, 1, 0.1, false);
+        f.begin(0.35);
+        let (top, _) = f.mark(A, 1, 0.35, false);
+        assert!((top - BUTTON * PEAK).abs() < 1e-3, "the thumbnails' rise at FlashPeriod: {top}");
     }
 
     /// A message with the window closed flashes the button eight times,

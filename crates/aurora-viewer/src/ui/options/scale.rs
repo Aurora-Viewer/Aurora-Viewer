@@ -23,25 +23,31 @@ const NUMERIC_SPEED: f32 = 0.005;
 /// Consume egui's zoom shortcuts after the text fields, before its end-pass
 /// handler can change only the context. Like UIScaleFactor in
 /// LLViewerWindow::calcDisplayScale (llviewerwindow.cpp), every UI scale
-/// change must use the saved preference, including its limits.
-pub(crate) fn keyboard(ctx: &egui::Context, scale: &mut f32) -> bool {
+/// change must use the saved preference, including its limits. Firestorm has
+/// one scale; the keys move both of Aurora's, the windows' and the bars', by
+/// the same step (each within the limits), and the reset puts both at 100 %.
+pub(crate) fn keyboard(ctx: &egui::Context, windows: &mut f32, bars: &mut f32) -> bool {
     use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
 
-    let before = *scale;
+    let before = (*windows, *bars);
+    let step = |scale: &mut f32, by: f32| *scale = (((*scale + by) * 10.0).round() / 10.0).clamp(MIN, MAX);
     ctx.input_mut(|input| {
         if input.consume_shortcut(&ZOOM_RESET) {
-            *scale = 1.0;
+            (*windows, *bars) = (1.0, 1.0);
         } else {
             if input.consume_shortcut(&ZOOM_IN) || input.consume_shortcut(&ZOOM_IN_SECONDARY) {
-                *scale = ((*scale + 0.1) * 10.0).round() / 10.0;
+                step(windows, 0.1);
+                step(bars, 0.1);
             }
             if input.consume_shortcut(&ZOOM_OUT) {
-                *scale = ((*scale - 0.1) * 10.0).round() / 10.0;
+                step(windows, -0.1);
+                step(bars, -0.1);
             }
         }
     });
-    *scale = scale.clamp(MIN, MAX);
-    *scale != before
+    *windows = windows.clamp(MIN, MAX);
+    *bars = bars.clamp(MIN, MAX);
+    (*windows, *bars) != before
 }
 
 // Keep the established limits while placing the default at the track's center.
@@ -65,21 +71,24 @@ fn track_scale(position: f32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    /// The windows' scale, egui's zoom.
     Interface,
+    /// The bars' scale: the same range and track as the windows'.
+    Bars,
     Text,
 }
 
 impl Kind {
     fn limits(self) -> (f32, f32) {
         match self {
-            Self::Interface => (MIN, MAX),
+            Self::Interface | Self::Bars => (MIN, MAX),
             Self::Text => (crate::settings::FONT_SCALE_MIN, crate::settings::FONT_SCALE_MAX),
         }
     }
 
     fn position(self, scale: f32) -> f32 {
         match self {
-            Self::Interface => track_position(scale),
+            Self::Interface | Self::Bars => track_position(scale),
             Self::Text => {
                 let (min, max) = self.limits();
                 (scale - min) / (max - min)
@@ -89,7 +98,7 @@ impl Kind {
 
     fn scale(self, position: f32) -> f32 {
         match self {
-            Self::Interface => track_scale(position),
+            Self::Interface | Self::Bars => track_scale(position),
             Self::Text => {
                 let (min, max) = self.limits();
                 min + position.clamp(0.0, 1.0) * (max - min)
@@ -191,6 +200,10 @@ impl ScaleSlider {
         self.show_kind(ui, saved, Kind::Interface)
     }
 
+    pub fn show_bars(&mut self, ui: &mut egui::Ui, saved: &mut f32) -> bool {
+        self.show_kind(ui, saved, Kind::Bars)
+    }
+
     pub fn show_text(&mut self, ui: &mut egui::Ui, saved: &mut f32) -> bool {
         self.show_kind(ui, saved, Kind::Text)
     }
@@ -202,8 +215,15 @@ impl ScaleSlider {
                 100.0,
                 "%",
                 0..=1,
-                aurora_i18n::tr!("ui-options-interface-scale"),
-                aurora_i18n::tr!("ui-options-interface-scale-help"),
+                aurora_i18n::tr!("ui-options-window-scale"),
+                aurora_i18n::tr!("ui-options-window-scale-help"),
+            ),
+            Kind::Bars => (
+                100.0,
+                "%",
+                0..=1,
+                aurora_i18n::tr!("ui-options-bar-scale"),
+                aurora_i18n::tr!("ui-options-bar-scale-help"),
             ),
             Kind::Text => (1.0, "×", 2..=2, aurora_i18n::tr!("ui-options-text-size"), ""),
         };
@@ -374,7 +394,8 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                changed |= keyboard(ui.ctx(), saved);
+                let mut bars = *saved;
+                changed |= keyboard(ui.ctx(), saved, &mut bars);
             },
         );
         output.textures_delta.clear();
@@ -430,7 +451,7 @@ mod tests {
             },
             |ui| {
                 ui.input_mut(|input| input.consume_shortcut(&egui::gui_zoom::kb_shortcuts::ZOOM_IN));
-                assert!(!keyboard(ui.ctx(), &mut saved));
+                assert!(!keyboard(ui.ctx(), &mut saved, &mut 1.0));
             },
         );
         output.textures_delta.clear();
@@ -462,6 +483,7 @@ mod tests {
             let ctx = Context::default();
             match kind {
                 Kind::Interface => ctx.set_zoom_factor(saved),
+                Kind::Bars => {}
                 Kind::Text => {
                     crate::ui::fonts::apply(&ctx, crate::ui::fonts::INTER);
                     crate::theme::Theme::default().apply(&ctx, saved);
@@ -548,6 +570,7 @@ mod tests {
             if changed {
                 match self.kind {
                     Kind::Interface => self.ctx.set_zoom_factor(self.saved),
+                    Kind::Bars => {}
                     Kind::Text => crate::theme::Theme::default().apply(&self.ctx, self.saved),
                 }
             }

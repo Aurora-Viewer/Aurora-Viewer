@@ -14,7 +14,9 @@
 // See NOTICE.md.
 
 //! What the regions send of themselves: the camera's view by default,
-//! everything around while the 360° photo or Area Search is open.
+//! everything around while the 360° photo or Area Search is open, and, of
+//! their region alone, while avatars left without what they wear are
+//! completed (app/worn_complete.rs).
 //! Port of LLAgent::changeInterestListMode (indra/newview/llagent.cpp) and of
 //! its two holders, LLFloater360Capture and FSAreaSearch (indra/newview/
 //! llfloater360capture.cpp, fsareasearch.cpp, originally LGPL 2.1): closing
@@ -25,10 +27,11 @@
 //! (`scene/fetch_priority.rs`). Applying the messages themselves is eased
 //! here for the first seconds ([`event_budget`]).
 use super::*;
-use aurora_net::InterestListMode;
+use aurora_net::{InterestListMode, RegionHandle};
 use std::time::Duration;
 
-/// How long after Area Search asked for everything its rush is eased.
+/// How long after everything was asked for (Area Search, the incomplete
+/// avatars) its rush is eased.
 const RUSH: Duration = Duration::from_secs(30);
 /// What a frame gives the network's messages during the rush.
 const RUSH_BUDGET: Duration = Duration::from_millis(2);
@@ -42,6 +45,9 @@ pub(super) struct InterestList {
     mode: InterestListMode,
     /// Area Search is why, since when.
     searching: Option<Instant>,
+    /// Everything is asked of these for the incomplete avatars, since when.
+    regions: Vec<RegionHandle>,
+    completing: Option<Instant>,
 }
 
 /// The mode the open windows ask for.
@@ -71,8 +77,14 @@ fn eased(usual: Duration, rush: bool, lag: Duration) -> Duration {
 }
 
 impl InterestList {
+    /// A window asks for everything around.
+    pub(super) fn everything(&self) -> bool {
+        self.mode == InterestListMode::Capture360
+    }
+
     fn rush(&self, now: Instant) -> bool {
-        self.searching.is_some_and(|t| now.saturating_duration_since(t) < RUSH)
+        let rush = |t: Option<Instant>| t.is_some_and(|t| now.saturating_duration_since(t) < RUSH);
+        rush(self.searching) || rush(self.completing)
     }
 
     /// `covered`: a login or teleport screen hides the world, whose frames
@@ -90,6 +102,12 @@ impl App {
         let searching = in_world && self.panels.area_search && area_search_asks();
         if searching != self.interest_list.searching.is_some() {
             self.interest_list.searching = searching.then(Instant::now);
+        }
+        let regions = self.worn_complete.regions();
+        if regions != self.interest_list.regions {
+            self.interest_list.completing = (!regions.is_empty()).then(Instant::now);
+            self.interest_list.regions.clone_from(&regions);
+            self.send(NetCommand::SetInterestListRegions(regions));
         }
         let mode = wanted(in_world, self.pano_open(), searching);
         if mode != self.interest_list.mode {
@@ -128,11 +146,12 @@ mod tests {
     }
 
     #[test]
-    fn the_rush_ends_by_itself_and_only_area_search_starts_one() {
+    fn the_rush_ends_by_itself_and_the_photo_starts_none() {
         let t = Instant::now();
         let list = InterestList {
             mode: InterestListMode::Capture360,
             searching: Some(t),
+            ..Default::default()
         };
         assert!(list.rush(t) && list.rush(t + RUSH - Duration::from_millis(1)));
         assert!(!list.rush(t + RUSH));
@@ -141,8 +160,13 @@ mod tests {
         assert_eq!(list.event_budget(ms(8), ms(0), true, t), ms(8), "behind a loading screen");
         let photo = InterestList {
             mode: InterestListMode::Capture360,
-            searching: None,
+            ..Default::default()
         };
         assert!(!photo.rush(t));
+        let completing = InterestList {
+            completing: Some(t),
+            ..Default::default()
+        };
+        assert!(completing.rush(t) && !completing.rush(t + RUSH) && !completing.everything());
     }
 }

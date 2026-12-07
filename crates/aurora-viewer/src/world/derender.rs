@@ -403,6 +403,11 @@ impl Derender {
         self.entries.is_empty() && self.hidden.is_empty()
     }
 
+    /// The object under this key is kept out of the world.
+    pub fn hides_key(&self, key: &ObjKey) -> bool {
+        self.hidden.contains_key(key)
+    }
+
     pub fn contains(&self, id: &Uuid) -> bool {
         self.entries
             .get(id)
