@@ -643,13 +643,63 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
     let status = status_of(world, &id, own, profile, friend);
     paint_photo(ui, p, rect, ring, pic, &display_name(world, w.scope, &id), status, w.editing);
     let resp = ui.interact(rect, ui.scope_id().with(("profile-photo", id)), Sense::click());
-    if pic.is_some() && !w.editing && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
+    if own {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("aurora-profile-photo", id)), rect));
+    }
+    let dropped = own && profile.is_some() && photo_drop(ui, env, rect);
+    if pic.is_some() && !w.editing && !dropped && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
         w.open_photo(PictureSlot::SecondLife, profile.map_or(Uuid::nil(), |pr| pr.sl_image));
     }
     if w.editing {
         camera_button(ui, env, rect, profile);
     }
     status
+}
+
+/// Inventory dropped on our own picture changes it at once, as Firestorm's
+/// profile picture (LLTextureCtrl::handleDragAndDrop → doDrop → the panel's
+/// commit, indra/newview/lltexturectrl.cpp, llpanelprofile.cpp): any texture
+/// or snapshot the agent has, whatever its rights (the control's DND filter
+/// is PERM_NONE). One item per drop; a folder or a selection promises
+/// nothing.
+fn photo_drop(ui: &mut egui::Ui, env: &mut Env, rect: Rect) -> bool {
+    let Some(carried) = crate::ui::inventory::drag::carried_ids(ui.ctx()) else {
+        return false;
+    };
+    if !ui.rect_contains_pointer(rect) {
+        return false;
+    }
+    let texture = match carried[..] {
+        [item] => crate::world::inventory::actions::texture_asset(&env.world.inventory, item),
+        _ => None,
+    };
+    let p = env.p;
+    ui.painter().circle_stroke(
+        rect.center(),
+        rect.width() / 2.0 + 2.0,
+        egui::Stroke::new(2.0, if texture.is_some() { p.violet_light } else { p.muted_dim }),
+    );
+    crate::ui::inventory::drag::feedback(
+        ui.ctx(),
+        if texture.is_some() {
+            egui::CursorIcon::Copy
+        } else {
+            egui::CursorIcon::NotAllowed
+        },
+    );
+    if !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+        return false;
+    }
+    egui::DragAndDrop::clear_payload(ui.ctx());
+    let Some(asset) = texture else {
+        return true;
+    };
+    env.actions.push(ProfileAction::Save {
+        target: env.world.agent_id,
+        data: llsd_map! { "sl_image_id" => asset },
+    });
+    true
 }
 
 /// The name (with a staff member's tag), the names under it, the birth
