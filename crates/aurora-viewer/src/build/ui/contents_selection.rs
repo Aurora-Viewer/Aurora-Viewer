@@ -199,7 +199,9 @@ pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World
     finish_if_hidden_or_blurred(ctx, tool, world);
     if !tool.open
         || (tool.tool != Tool::Edit && !(tool.ui.legacy_window && tool.tool != Tool::Land))
-        || (tool.tab != 4 && tool.ui.second.shown != Some(4))
+        // The list in the build window, its second section or a detached
+        // Contents window (#4506) owns the keys.
+        || !(tool.section_visible(4) || tool.ui.second.shown == Some(4))
         || ctx.text_edit_focused()
     {
         return false;
