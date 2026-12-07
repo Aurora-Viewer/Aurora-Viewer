@@ -1534,13 +1534,58 @@ fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec
         weight += w;
     }
     if (weight < 1e-3) {
-        return SkyKept(0.0, 0.0, 0.0, 0.0);
+        return sky_kept_beside(pixel, back, c, exact, corner, f, dist, height, flat, n, nearest);
     }
     // (the shares over their rays, then the rays a pixel has of them)
     k.share /= max(k.count, 1e-6);
     k.open /= max(k.open_count, 1e-6);
     k.count /= weight;
     k.open_count /= weight;
+    return k;
+}
+
+// `sky_kept` where none of the pixels it read held the face: a strand of
+// lace, a vine or a leaf's edge, thinner than a traced pixel, which the
+// jittered pixel shows one frame and misses the next (what stands behind it
+// the other). Such a pixel had no history at any frame and traced
+// `RESET_RAYS` of each share at every one: in a skybox hung with lace, 37 ms
+// of the sky's pass (41 ms; 4 ms with one ray). The nearest of last frame's
+// traced pixels around the place (`c`, among last frame's pixels; `corner`
+// and `f` as `sky_kept` read them) that held the same face lends its
+// shares: the face's own, as `cs_atrous_shares` pools them, a pixel's alone
+// and not a blend that spreads at each frame. They count as no more rays than
+// a reset traces, so the pixel's own rays soon outweigh them where it keeps
+// its history after all. The reference keeps its own pixel's.
+fn sky_kept_beside(pixel: vec2<i32>, back: Back, c: vec2<f32>, exact: vec2<f32>, corner: vec2<i32>, f: vec2<f32>, dist: f32, height: f32, flat: vec3<f32>, n: vec3<f32>, nearest: bool) -> SkyKept {
+    var k = SkyKept(0.0, 0.0, 0.0, 0.0);
+    if (nearest) {
+        return k;
+    }
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    let mid = vec2<i32>(floor(c + vec2<f32>(0.5)));
+    var best = 1e9;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let q = mid + vec2<i32>(x, y);
+            let o = q - corner;
+            // (the four `sky_kept` read, and failed)
+            if (all(o >= vec2<i32>(0)) && all(o <= vec2<i32>(1))
+                && mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y)) >= 0.01) {
+                continue;
+            }
+            let d = distance(vec2<f32>(q), c);
+            if (d >= best || any(q < vec2<i32>(0)) || any(q > last) || !sky_held(q, exact, pixel, back, dist, height, flat, n)) {
+                continue;
+            }
+            let kept_there = textureLoad(prev_sky, q, 0).rg;
+            let rays_there = min(floor(kept_there), vec2<f32>(f32(RESET_RAYS)));
+            if (rays_there.x < 1.0) {
+                continue;
+            }
+            best = d;
+            k = SkyKept(fract(kept_there.x) / SKY_PACK, rays_there.x, fract(kept_there.y) / SKY_PACK, rays_there.y);
+        }
+    }
     return k;
 }
 
