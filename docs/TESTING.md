@@ -7641,7 +7641,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_OIIA=<seconds>` | The spinning cat's show, started without its warning from that second of its music, without the video |
 | `AURORA_DEMO_ATTENTION=1\|front\|capture` | Taskbar flashes and system notifications for messages, mentions and offers arriving in the background |
 | `AURORA_DEMO_BUSY_PAUSE=<frame>` | From that frame, the window counts as behind on a busy card: the Render pauses, with its notice and window title, until a click |
-| `AURORA_DEMO_GAMING_MODE=<frame>` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front |
+| `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
 | `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
@@ -9364,6 +9364,18 @@ failure. Grid validation and any paid upload are performed by the human.
   typed; back to the game, it falls to 5 fps again. A capture run pauses
   too but keeps its frame
   rate: `AURORA_DEMO_GAMING_MODE=900` and `AURORA_CAPTURE_FRAMES=1000`.
+  With `,<end>` (`AURORA_DEMO_GAMING_MODE=900,1200`), it ends at that frame
+  as from the button (`gaming mode off`): the world is drawn again from
+  where it is, the avatars posed, the particles, flexible prims and local
+  lights going on, and a capture after it
+  (`AURORA_CAPTURE_FRAMES=1300`) matches one of a run without the pause.
+  While it lasts, the frame runs none of the drawing's CPU work either
+  (`perf summary` with `AURORA_PROFILE=1`, which leaves the loop's cap
+  off): no culling nor draw lists (`lists`), only our own avatar posed
+  (`poses`), no particle simulation (`p_part_sim`, `p_part_list`), local
+  lights (`p_lights`), mirror search (`p_mirror`), water effects nor
+  flexible prims' sway (`s_sync_flexibles`); the network, the chat, the
+  sounds and our own animations' stops go on.
   Memory: within a second the log says `texture memory: the window was
   in gaming mode for 1 s, freeing up video memory`, and 3 s in `gaming mode: memory
   given back, working set … MB, private … MB`, before and after; the
