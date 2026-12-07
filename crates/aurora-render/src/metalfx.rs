@@ -19,6 +19,20 @@
 //! hazard-tracked, so Metal orders the scaler's reads after the passes that
 //! wrote them, and the alpha pass after its write.
 //!
+//! The reactive mask is experimental and off by default (Preferences ›
+//! Graphics › "MetalFX reactive mask", `RenderSettings::metalfx_reactive`;
+//! `AURORA_METALFX_REACTIVE=1` or `0` for a run). On, the scaler reads FSR's
+//! generated mask (`Fsr::encode_reactive`: the scene copy against the
+//! composited colour), so the blended faces, the particles and the water
+//! take this frame's pixels instead of the history; macOS 14.4 and later
+//! only (`reactive_supported`). Known on an Apple M2 Max, 2133x1200 to
+//! 3200x1800: it is read (forced to 1, the still plaza's edges turn jagged),
+//! and costs about 0.3 ms a frame (the mask pass 0.05 to 0.09 ms, MetalFX's
+//! post-processing 0.85 to 1.10 ms; 3 to 4 % of the GPU frame), but no gain
+//! was seen in the demo's plaza, its fountain or a crowd. Where one should
+//! show: glass in front of something moving, particles over a moving
+//! background, blended hair while the view turns.
+//!
 //! Aurora's own feature: Firestorm has no upscaler.
 
 /// MetalFX draws the FSR frames: the setting (`RenderSettings::metalfx`),
@@ -29,7 +43,17 @@ pub(crate) fn wanted(setting: bool) -> bool {
     cfg!(target_os = "macos") && forced.unwrap_or(setting)
 }
 
-/// What `AURORA_METALFX` asks: None when unset or empty.
+/// MetalFX reads FSR's reactive mask: the setting
+/// (`RenderSettings::metalfx_reactive`), unless `AURORA_METALFX_REACTIVE`
+/// says otherwise for this run (`1` or `0`), where the system has it.
+pub(crate) fn reactive_wanted(setting: bool) -> bool {
+    static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced = *ON.get_or_init(|| forced_by(std::env::var("AURORA_METALFX_REACTIVE").ok().as_deref()));
+    forced.unwrap_or(setting) && reactive_supported()
+}
+
+/// What `AURORA_METALFX` or `AURORA_METALFX_REACTIVE` asks: None when unset
+/// or empty.
 fn forced_by(value: Option<&str>) -> Option<bool> {
     let v = value?.trim();
     (!v.is_empty()).then_some(!matches!(v, "0" | "off"))
@@ -87,12 +111,14 @@ fn metal_usage(usage: wgpu::TextureUsages) -> usize {
 }
 
 /// What MetalFX reads, at the render size: the scene, its depth (the
-/// occlusion depth FSR and DLSS read, reverse-Z) and the prepass motion.
+/// occlusion depth FSR and DLSS read, reverse-Z), the prepass motion and
+/// FSR's generated reactive mask (fsr.rs `Fsr::reactive`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: (&'a wgpu::Texture, &'a wgpu::TextureView),
     pub motion: &'a wgpu::TextureView,
+    pub reactive: &'a wgpu::Texture,
 }
 
 /// The frame's values (dlss.rs `Frame`).
@@ -116,13 +142,19 @@ pub(crate) fn support() -> crate::MetalFxSupport {
     imp::support()
 }
 
+/// MetalFX can read a reactive mask on this system (macOS 14.4 and later),
+/// as [`support_on`] found it.
+pub(crate) fn reactive_supported() -> bool {
+    imp::reactive_supported()
+}
+
 pub(crate) use imp::{Maker, MetalFx};
 
 #[cfg(target_os = "macos")]
 mod imp {
     use super::{Frame, Inputs};
     use objc2::rc::Retained;
-    use objc2::runtime::ProtocolObject;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
     use objc2_metal_fx::{MTLFXTemporalScaler, MTLFXTemporalScalerBase, MTLFXTemporalScalerDescriptor};
     use std::sync::atomic::{AtomicU8, Ordering};
     use wgpu::hal::api::Metal;
@@ -136,12 +168,18 @@ mod imp {
     /// The last scaler asked for could not be made: FSR draws. Cleared by
     /// the next one made.
     static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// The descriptor has the reactive mask's setters (macOS 14.4 and later).
+    static REACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     pub(crate) fn support_on(device: &wgpu::Device) -> crate::MetalFxSupport {
         // SAFETY: the hal device is only borrowed for this call; the class
         // method reads the device's capabilities and changes nothing.
         let supported = unsafe { device.as_hal::<Metal>() }
             .is_some_and(|hal| unsafe { MTLFXTemporalScalerDescriptor::supportsDevice(hal.raw_device()) });
+        // SAFETY: a new descriptor, asked whether it answers a selector
+        let reactive =
+            supported && unsafe { MTLFXTemporalScalerDescriptor::new().respondsToSelector(objc2::sel!(setReactiveMaskTextureEnabled:)) };
+        REACTIVE.store(reactive, Ordering::Relaxed);
         DEVICE.store(if supported { 1 } else { 2 }, Ordering::Relaxed);
         FAILED.store(false, Ordering::Relaxed);
         support()
@@ -153,6 +191,10 @@ mod imp {
             1 => crate::MetalFxSupport::Ready,
             _ => crate::MetalFxSupport::NoDevice,
         }
+    }
+
+    pub(crate) fn reactive_supported() -> bool {
+        REACTIVE.load(Ordering::Relaxed)
     }
 
     fn failed(why: &str) {
@@ -171,8 +213,12 @@ mod imp {
 
     /// The MetalFX object, reached only through `&mut`: its setters are
     /// not thread-safe. Made on the [`Maker`]'s worker thread, then used by
-    /// the renderer's thread.
-    pub(crate) struct Scaler(Retained<ProtocolObject<dyn MTLFXTemporalScaler>>);
+    /// the renderer's thread. `reactive`: made to read a reactive mask
+    /// (macOS 14.4 and later).
+    pub(crate) struct Scaler {
+        raw: Retained<ProtocolObject<dyn MTLFXTemporalScaler>>,
+        reactive: bool,
+    }
 
     // SAFETY: a Metal object may be used from any thread, one at a time;
     // `Scaler` gives the object out only through `&mut self`, so a shared
@@ -184,18 +230,22 @@ mod imp {
 
     impl Scaler {
         fn get(&mut self) -> &ProtocolObject<dyn MTLFXTemporalScaler> {
-            &self.0
+            &self.raw
         }
 
         /// The same scaler, for the [`MetalFx`] of targets made anew at its
         /// sizes; the [`Maker`] keeps its own handle only to give it again.
         fn share(&self) -> Scaler {
-            Scaler(self.0.clone())
+            Scaler {
+                raw: self.raw.clone(),
+                reactive: self.reactive,
+            }
         }
     }
 
-    /// The render and display sizes a scaler is made for.
-    type Sizes = ((u32, u32), (u32, u32));
+    /// The render and display sizes a scaler is made for, and whether it
+    /// reads the reactive mask.
+    type Sizes = ((u32, u32), (u32, u32), bool);
 
     /// Makes the temporal scalers on a worker thread: MetalFX takes 90 to
     /// 400 ms for each new size on an Apple M2 Max (more the first time,
@@ -216,8 +266,8 @@ mod imp {
         /// The scaler for `render` drawn at `display` once it is made; until
         /// then None, its making started (or the one in progress let
         /// finish first).
-        pub(crate) fn scaler(&mut self, device: &wgpu::Device, render: (u32, u32), display: (u32, u32)) -> Option<Scaler> {
-            let sizes = (render, display);
+        pub(crate) fn scaler(&mut self, device: &wgpu::Device, render: (u32, u32), display: (u32, u32), reactive: bool) -> Option<Scaler> {
+            let sizes = (render, display, reactive);
             if let Some((at, rx)) = &self.working {
                 let at = *at;
                 match rx.try_recv() {
@@ -241,8 +291,8 @@ mod imp {
 
         /// The sizes given refused by the viewer (`MetalFx::new`): FSR draws
         /// until they change.
-        pub(crate) fn refuse(&mut self, render: (u32, u32), display: (u32, u32)) {
-            self.refused = Some((render, display));
+        pub(crate) fn refuse(&mut self, render: (u32, u32), display: (u32, u32), reactive: bool) {
+            self.refused = Some((render, display, reactive));
         }
 
         /// MetalFX no longer wanted: the scaler kept is let go.
@@ -252,7 +302,7 @@ mod imp {
         }
 
         fn start(&mut self, device: &wgpu::Device, sizes: Sizes) {
-            let (render, display) = sizes;
+            let (render, display, reactive) = sizes;
             // SAFETY: the hal device is only borrowed to read a limit and to
             // retain the MTLDevice, which is thread-safe (MTLDevice: Send +
             // Sync) and outlives the worker through that retain.
@@ -278,9 +328,20 @@ mod imp {
                 let started = std::time::Instant::now();
                 // SAFETY: a descriptor of plain numbers and formats the
                 // device accepts (checked on an Apple M2 Max: Rgba16Float
-                // colour and output, Depth32Float depth, Rg16Float motion)
-                let made = unsafe {
+                // colour and output, Depth32Float depth, Rg16Float motion,
+                // R8Unorm reactive mask); the reactive mask's setters only
+                // where the descriptor answers them (macOS 14.4 and later)
+                let (made, reactive) = unsafe {
                     let d = MTLFXTemporalScalerDescriptor::new();
+                    // the glass, the particles and the water: their pixels
+                    // left to this frame where FSR's mask says they changed
+                    // the scene, as FSR does with the same mask (asked only
+                    // where `support_on` found the setters)
+                    let reactive = reactive && d.respondsToSelector(objc2::sel!(setReactiveMaskTextureEnabled:));
+                    if reactive {
+                        d.setReactiveMaskTextureEnabled(true);
+                        d.setReactiveMaskTextureFormat(objc2_metal::MTLPixelFormat::R8Unorm);
+                    }
                     d.setColorTextureFormat(objc2_metal::MTLPixelFormat::RGBA16Float);
                     d.setDepthTextureFormat(objc2_metal::MTLPixelFormat::Depth32Float);
                     d.setMotionTextureFormat(objc2_metal::MTLPixelFormat::RG16Float);
@@ -292,21 +353,22 @@ mod imp {
                     // the scene's exposure is 1 before the tone mapping, as
                     // FSR takes it (fsr.rs)
                     d.setAutoExposureEnabled(false);
-                    d.newTemporalScalerWithDevice(&raw)
+                    (d.newTemporalScalerWithDevice(&raw), reactive)
                 };
                 match &made {
                     Some(_) => log::info!(
-                        "MetalFX: temporal scaler {}x{} to {}x{} made in {} ms",
+                        "MetalFX: temporal scaler {}x{} to {}x{} made in {} ms, reactive mask {}",
                         render.0,
                         render.1,
                         display.0,
                         display.1,
-                        started.elapsed().as_millis()
+                        started.elapsed().as_millis(),
+                        if reactive { "on" } else { "off" }
                     ),
                     None => failed(&format!("no temporal scaler for {render:?} to {display:?}")),
                 }
                 // (the renderer gone meanwhile: nobody to receive it)
-                let _ = tx.send(made.map(Scaler));
+                let _ = tx.send(made.map(|raw| Scaler { raw, reactive }));
             });
             match spawned {
                 Ok(_) => self.working = Some((sizes, rx)),
@@ -324,6 +386,8 @@ mod imp {
         scaler: Scaler,
         render: (u32, u32),
         depth: wgpu::Texture,
+        /// FSR's generated reactive mask, given to a scaler made to read one
+        reactive: Option<wgpu::Texture>,
         /// the inputs' pass writes these two (dlss_motion.wgsl `fs_main`)
         motion: (wgpu::Texture, wgpu::TextureView),
         color: (wgpu::Texture, wgpu::TextureView),
@@ -354,16 +418,22 @@ mod imp {
             display: (u32, u32),
             inputs: &Inputs,
         ) -> Option<Self> {
-            let scaler = scaler.0;
+            let Scaler { raw: scaler, reactive } = scaler;
             let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let written = wgpu::TextureUsages::STORAGE_BINDING | read;
-            // SAFETY: plain reads of the scaler's properties
+            // SAFETY: plain reads of the scaler's properties, the reactive
+            // one only of a scaler made with the mask (macOS 14.4 and later)
             let needs = unsafe {
                 [
                     (scaler.colorTextureUsage().0, read),
                     (scaler.depthTextureUsage().0, inputs.depth.0.usage()),
                     (scaler.motionTextureUsage().0, read),
                     (scaler.outputTextureUsage().0, written),
+                    if reactive {
+                        (scaler.reactiveTextureUsage().0, inputs.reactive.usage())
+                    } else {
+                        (0, read)
+                    },
                 ]
             };
             if let Some((need, _)) = needs.iter().find(|(need, given)| need & !super::metal_usage(*given) != 0) {
@@ -504,9 +574,10 @@ mod imp {
             });
             FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
             Some(Self {
-                scaler: Scaler(scaler),
+                scaler: Scaler { raw: scaler, reactive },
                 render,
                 depth: inputs.depth.0.clone(),
+                reactive: reactive.then(|| inputs.reactive.clone()),
                 motion,
                 color,
                 output,
@@ -522,6 +593,12 @@ mod imp {
         /// The image MetalFX writes, at the display size.
         pub(crate) fn output(&self) -> &wgpu::TextureView {
             &self.output.1
+        }
+
+        /// MetalFX reads FSR's reactive mask: the frame makes it first
+        /// (fsr.rs `Fsr::encode_reactive`).
+        pub(crate) fn reads_reactive(&self) -> bool {
+            self.reactive.is_some()
         }
 
         /// The inputs' pass into `encoder`, then MetalFX's work in a command
@@ -583,7 +660,14 @@ mod imp {
                 else {
                     return None;
                 };
+                let reactive = match &self.reactive {
+                    Some(t) => Some(raw(t)?),
+                    None => None,
+                };
                 let s = self.scaler.get();
+                if let Some(r) = &reactive {
+                    s.setReactiveMaskTexture(Some(r));
+                }
                 s.setColorTexture(Some(&color));
                 s.setDepthTexture(Some(&depth));
                 s.setMotionTexture(Some(&motion));
@@ -648,6 +732,10 @@ mod imp {
         crate::MetalFxSupport::NotMacOs
     }
 
+    pub(crate) fn reactive_supported() -> bool {
+        false
+    }
+
     /// No MetalFX outside macOS: never made.
     pub(crate) enum Scaler {}
 
@@ -655,11 +743,11 @@ mod imp {
     pub(crate) struct Maker;
 
     impl Maker {
-        pub(crate) fn scaler(&mut self, _: &wgpu::Device, _: (u32, u32), _: (u32, u32)) -> Option<Scaler> {
+        pub(crate) fn scaler(&mut self, _: &wgpu::Device, _: (u32, u32), _: (u32, u32), _: bool) -> Option<Scaler> {
             None
         }
 
-        pub(crate) fn refuse(&mut self, _: (u32, u32), _: (u32, u32)) {}
+        pub(crate) fn refuse(&mut self, _: (u32, u32), _: (u32, u32), _: bool) {}
 
         pub(crate) fn forget(&mut self) {}
     }
@@ -680,6 +768,10 @@ mod imp {
         }
 
         pub(crate) fn output(&self) -> &wgpu::TextureView {
+            match *self {}
+        }
+
+        pub(crate) fn reads_reactive(&self) -> bool {
             match *self {}
         }
 
