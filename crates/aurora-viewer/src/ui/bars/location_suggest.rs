@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llui/llcombobox.cpp,
+//   llui/llcombobox.h, newview/lllocationinputctrl.cpp,
+//   newview/lllocationinputctrl.h, newview/llnavigationbar.cpp,
+//   newview/llnavigationbar.h, llcommon/llstring.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the location field suggests while a place is typed: the landmarks
 //! whose name holds the text and the places of the teleport history whose
 //! title does, in dictionary order, one of them chosen at once so that
@@ -324,7 +338,9 @@ pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, 
 /// The rows in a list of their own under `field` (the Legacy bars' location
 /// field); the row clicked, if any.
 pub fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+    crate::ui::bar_scale::mark_local(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_TOP)

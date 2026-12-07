@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Port of LLFloaterReg::getLastFloaterInGroup, LLFloater::applyRectControl
 //! and stackWith (Firestorm indra/llui/{llfloaterreg,llfloater}.cpp, LGPL 2.1).
 //! Instance order, not keyboard focus, chooses the visible group anchor.
@@ -242,6 +257,18 @@ pub(super) fn minimized(ctx: &Context, id: Id, minimized: bool) {
 
 pub(super) fn forget(ctx: &Context, id: Id) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Windows>(registry_id()).0.retain(|w| w.id != id));
+}
+
+/// A window's own reset (its title bar's button): it leaves the registry,
+/// and a group that remembers where its first window stood forgets it, or
+/// the window would open again at the very rect it was reset from (the
+/// script and notecard editors' button did nothing: `shown` saves the
+/// first window's rect at every frame).
+pub(super) fn forget_reset(ctx: &Context, id: Id, group: Group) {
+    forget(ctx, id);
+    if group.saves_rect() {
+        ctx.data_mut(|data| data.remove::<Rect>(group.saved_id()));
+    }
 }
 
 /// "Reset window positions and sizes": the groups that remember where

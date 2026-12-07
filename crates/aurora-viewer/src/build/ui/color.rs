@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcolorswatch.cpp, newview/llcolorswatch.h,
+//   newview/llpanelface.cpp, newview/llselectmgr.cpp, newview/llselectmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLColorSwatchCtrl / LLSelectMgr color transactions: preview selected
 //! faces, accept, or restore each face's original color on Cancel.
 //! Firestorm llpanelface.cpp / llselectmgr.cpp, originally LGPL 2.1.
@@ -46,6 +58,14 @@ pub(super) struct Session {
     applied: bool,
 }
 
+impl Session {
+    /// See `FloaterState::follow_rekeyed`.
+    pub(super) fn follow_rekeyed(&mut self, pairs: &[(ObjKey, ObjKey)]) {
+        crate::build::rekey_all(&mut self.selection, pairs);
+        crate::build::rekey_map(&mut self.faces, pairs);
+    }
+}
+
 impl Original {
     fn rgb(&self) -> Rgb {
         match self {
@@ -66,17 +86,6 @@ impl Original {
 }
 
 impl BuildTool {
-    pub(in crate::build) fn color_highlighted(&self, world: &World) -> Vec<(usize, bool)> {
-        let mut prims = self.highlighted(world);
-        if self.ui.color_picker.pipette
-            && let Some(idx) = self.ui.color_picker.sampled.and_then(|id| world.objects.index_of_uuid(&id))
-            && !prims.iter().any(|(i, _)| *i == idx)
-        {
-            prims.push((idx, true));
-        }
-        prims
-    }
-
     pub(super) fn color_swatch_response(
         &mut self,
         world: &mut World,

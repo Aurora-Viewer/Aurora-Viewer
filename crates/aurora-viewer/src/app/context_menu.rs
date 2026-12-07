@@ -1,3 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llfloatersidepanelcontainer.cpp,
+//   newview/llfloatersidepanelcontainer.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llinspectavatar.cpp,
+//   newview/llinspectavatar.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryfunctions.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltoolmgr.cpp, newview/lltoolmgr.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h, newview/llviewermenu.cpp, newview/llweb.cpp,
+//   newview/llweb.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_attachment_other.xml,
+//   newview/skins/default/xui/en/menu_attachment_self.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-click menus: opening the world menu on what is under the cursor
 //! (LLToolPie::handleRightClickPick), what its entries depend on, and the
 //! actions chosen in any menu of the interface (ui/context.rs).
@@ -373,9 +400,8 @@ impl App {
                     .and_then(|idx| Some((*self.scene.avatar_complexity.get(id)?, self.scene.too_complex.contains(&idx))));
                 f.render = self.settings.render_exception(id);
                 f.blocked = w.is_avatar_blocked(id);
-                let name = w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id));
-                f.voice_blocked = w.voice_blocked(id);
-                f.can_block_voice = !crate::world::mutes::is_linden(&name);
+                f.voice_muted = w.voice_blocked(id);
+                f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
                 f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
                 f.sound_blocks = w.derender.owner_sound_flags(*id);
                 f.contact_sets = w.contact_sets.set_names();
@@ -1098,7 +1124,7 @@ impl App {
             }
             // LLToolMgr::canEdit: not under @edit and @rez together
             CtxAction::Build if !self.build.open && !self.world.rlva_can_build() => {}
-            CtxAction::Build => self.build.open_build(crate::build::Tool::Create),
+            CtxAction::Build => self.build.open_by_user(crate::build::Tool::Create, &self.settings.build),
             CtxAction::EditTerrain => self.build.open_build(crate::build::Tool::Land),
             CtxAction::SetRender(id, mode) => {
                 self.set_avatar_render_settings(&[id], mode);

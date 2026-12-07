@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h, llui/llconsole.cpp,
+//   llui/llconsole.h, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The nearby chat lines above the chat bar, Aurora's look: the recent lines
 //! grouped by sender in cards like the Conversations window's messages (the
 //! sender's picture, their name, the time and the volume on a head row, the
@@ -284,9 +301,12 @@ fn card<'a>(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let size = chat_size(ui.ctx(), 12.5);
                 let font = egui::FontId::new(size, crate::ui::fonts::semibold(ui.ctx()));
-                let galley = ui
-                    .painter()
-                    .layout(first.from.clone(), font, name_color(first, world), text_w * 0.6);
+                let galley = ui.painter().layout(
+                    super::overlay_name(world, first).into_owned(),
+                    font,
+                    name_color(first, world),
+                    text_w * 0.6,
+                );
                 let (r, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                 emoji.paint_galley(ui.painter(), r.min, galley, size, p.ink, 1.0);
                 names.push((r, first));

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanellogin.cpp, newview/fspanellogin.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Full first-account/Add form, and a compact prompt for an existing account.
 use super::{LoginForm, REMEMBERED_PASSWORD_MASK, field};
 use crate::login_accounts::Account;
@@ -51,7 +62,7 @@ pub fn content(
                 // favourites (FSPanelLogin::onUsernameTextChanged)
                 let key = options.key();
                 let mut favorites = super::StartFavorites::of(&form.favorites, &form.start_favorite, &key);
-                let edited = super::carousel::controls(ui, &mut options, &mut form.start_slurl, &mut favorites, &settings.grids);
+                let edited = super::carousel::controls(ui, p, icons, &mut options, &mut form.start_slurl, &mut favorites, &settings.grids);
                 favorites.keep(&mut form.start_favorite, key);
                 if edited {
                     let changed_grid = options.uri != settings.login_uri();
@@ -418,10 +429,11 @@ mod tests {
         let first = draw(true, false, false);
         assert!(first.iter().any(|text| text == aurora_i18n::tr!("common-username")));
         assert!(first.iter().any(|text| text == aurora_i18n::tr!("ui-login-password")));
-        assert!(first.iter().any(|text| text == aurora_i18n::tr!("ui-login-grid")));
+        // the grid menu (its icon stands for its label), only in the full form
+        assert!(first.iter().any(|text| text == "Second Life"));
         let compact = draw(false, false, false);
         assert!(!compact.iter().any(|text| text == aurora_i18n::tr!("common-username")));
-        assert!(!compact.iter().any(|text| text == aurora_i18n::tr!("ui-login-grid")));
+        assert!(!compact.iter().any(|text| text == "Second Life"));
         assert!(compact.iter().any(|text| text == aurora_i18n::tr!("ui-login-remember-password")));
         let mfa = draw(false, true, false);
         assert!(!mfa.iter().any(|text| text == aurora_i18n::tr!("ui-login-password")));

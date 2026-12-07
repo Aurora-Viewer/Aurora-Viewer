@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewercamera.cpp, newview/llviewercamera.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Director in the app (`crate::director`, `ui/director.rs`): the view
 //! it takes for a keyframe, the camera it moves to one, the playback that
 //! hides the interface and the HUDs, the keys that end it, and its demo.
@@ -133,6 +144,17 @@ pub(super) struct DirectorState {
     /// The saved tracks' library, the montage, the thumbnails and the
     /// ffmpeg pack (`library.rs`).
     library: library::DirectorLibrary,
+}
+
+impl DirectorState {
+    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
+    /// the roll the window gives back when it closes is level too, or
+    /// closing it would tilt the arrived view again.
+    pub(super) fn level_roll_on_close(&mut self) {
+        if let Some((_, roll)) = self.before.as_mut() {
+            *roll = 0.0;
+        }
+    }
 }
 
 impl App {
@@ -689,14 +711,35 @@ impl App {
         false
     }
 
+    /// The Director has the keyboard: its window open, no track playing,
+    /// and, while a window popped out into its own has the system's focus
+    /// (whose keys the viewer's handling also hears), that window being the
+    /// Director's; otherwise the last click in the viewer's window on it,
+    /// the timeline or a keyframe (`ui::director::keys`).
+    pub(super) fn director_has_keys(&self) -> bool {
+        self.director_keys_from(crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport))
+    }
+
+    /// `director_has_keys` for a key that came from `from`, the window
+    /// popped out it was pressed in (None: the viewer's own), which the
+    /// last frame's focus may not show yet.
+    fn director_keys_from(&self, from: Option<egui::ViewportId>) -> bool {
+        let owns = match from {
+            Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::director::WINDOW)),
+            None => self.director.keys,
+        };
+        self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
+    }
+
     /// A key while the Director has the keyboard (the last click was on its
     /// timeline, its window or a keyframe in the world) and no field is being
     /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
     /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
-    /// True when the key was the Director's.
-    pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods) -> bool {
-        if !self.panels.director || !self.director.keys || self.director.d.playing() || self.director_montage_on() {
+    /// True when the key was the Director's. `from`: the window popped out
+    /// it was pressed in, None for the viewer's own.
+    pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods, from: Option<egui::ViewportId>) -> bool {
+        if !self.director_keys_from(from) {
             return false;
         }
         let letter = |wanted: &str| matches!(logical, Key::Character(text) if text.eq_ignore_ascii_case(wanted));
@@ -1230,5 +1273,20 @@ impl App {
             self.director.demo_record = false;
             self.director.record_request = ready;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_levelled_arrival_levels_the_roll_given_back_on_close() {
+        let mut state = DirectorState::default();
+        state.level_roll_on_close();
+        assert_eq!(state.before, None);
+        state.before = Some((1.0, 0.4));
+        state.level_roll_on_close();
+        assert_eq!(state.before, Some((1.0, 0.0)));
     }
 }

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawable.cpp, newview/lldrawable.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp, llmath/xform.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object store: every prim, mesh and avatar known to the viewer.
 
 use super::edit_echo::{SentEdits, Transform};
@@ -27,10 +43,16 @@ pub const CARRIED_LOCAL_ID: u32 = u32::MAX;
 /// Private namespace for render-only Blender attachments, never a grid handle.
 pub const PREVIEW_REGION: RegionHandle = u64::MAX;
 
+/// Parent chains longer than this are cut: a guard against malformed or
+/// cyclic data, not a real linkset depth (a linkset is flat).
+pub const MAX_PARENT_DEPTH: u8 = 16;
+
 /// Every texture entry of a prim in a `blinn_phong_faces` mask.
 #[cfg(test)]
 const ALL_TES: u64 = (1u64 << aurora_prim::te::MAX_TES) - 1;
 
+#[cfg(test)]
+mod identity_tests;
 mod local_appearance;
 pub use local_appearance::{LocalAppearance, LocalTextureSlot};
 mod local_duplicates;
@@ -776,6 +798,10 @@ pub struct ObjectStore {
     pub killed: Vec<Vec<usize>>,
     /// Keys changed without the object being removed (`take_rekeyed`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
+    /// Local ids taken from the object that had them (`displace`).
+    displaced: u32,
+    /// Parent loops cut (`break_parent_loop`), for its log.
+    loops_cut: u32,
     /// Objects changed since the scene last took them, each once.
     touched: ChangeFeed,
     /// By slot: a new object the scene has not synced yet.
@@ -1243,7 +1269,7 @@ impl ObjectStore {
     /// avatar or a link of the chain is unknown.
     fn seat_root(&self, avatar: &Object) -> Option<usize> {
         let mut idx = self.parent_of(avatar)?;
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let o = self.get(idx)?;
             if o.is_avatar() {
                 return None;
@@ -1577,6 +1603,57 @@ impl ObjectStore {
         if !v.contains(&idx) {
             v.push(idx);
         }
+        self.break_parent_loop(idx);
+    }
+
+    /// Every walk down a linkset (`subtree`, the kill and derender paths,
+    /// the scene) counts on the links holding no loop, and a simulator can
+    /// send one: a prim parented to itself, or a parent sent onto its own
+    /// child (a relink whose other update is lost, or a malformed region).
+    /// The rule is LLViewerObject::processUpdateMessage's
+    /// (indra/newview/llviewerobject.cpp): when a parent is sent onto its
+    /// own child, the child is unlinked first and the new link kept. Here
+    /// the link just made from `idx` wins and the older one that closes the
+    /// loop is cut, the object at its end becoming a root until its next
+    /// update. Firestorm refuses the link instead where LLXform::setParent
+    /// (indra/llmath/xform.h) catches the loop (an orphan joining its parent,
+    /// with the same result), kills both objects of a longer loop and asks
+    /// for them again, and leaves a prim parented to itself unseen as an
+    /// orphan; Aurora keeps them all in the scene, as roots, until the cut
+    /// object's next update. The store never holds a loop, so the walk up
+    /// from `idx` either ends or comes back to `idx`.
+    fn break_parent_loop(&mut self, idx: usize) {
+        let mut cur = idx;
+        for _ in 0..=self.count {
+            let Some(up) = self
+                .get(cur)
+                .and_then(Object::parent_key)
+                .and_then(|k| self.by_key.get(&k).copied())
+            else {
+                return;
+            };
+            if up == idx {
+                self.loops_cut = self.loops_cut.saturating_add(1);
+                // (a region that sends it again and again: the first ones)
+                if self.loops_cut <= 200
+                    && let Some(o) = self.get(cur)
+                {
+                    log::warn!(
+                        "object {} parented into a loop through {}: made a root ({} so far)",
+                        o.full_id,
+                        self.get(idx).map_or(Uuid::nil(), |p| p.full_id),
+                        self.loops_cut
+                    );
+                }
+                self.detach(cur);
+                return;
+            }
+            cur = up;
+        }
+        // (not reached while the store holds no loop: `idx` is made a root,
+        // which ends the walks from it)
+        log::warn!("object parent chain longer than the store from slot {idx}: made a root");
+        self.detach(idx);
     }
 
     fn unlink(&mut self, idx: usize) {
@@ -1684,6 +1761,46 @@ impl ObjectStore {
         );
     }
 
+    /// `id` comes under a local id another object has: that one stays, with
+    /// what hangs from it, under a key of the store's own until its region
+    /// sends it again. LLViewerObjectList::processObjectUpdate
+    /// (indra/newview/llviewerobjectlist.cpp) finds an object by its UUID
+    /// and only gives it the local id (`setUUIDAndLocal`): who had it before
+    /// is left alone. An avatar would otherwise take the other's place and
+    /// what it wore, and lose its own (issue #1858).
+    fn displace(&mut self, key: ObjKey, id: &Uuid) {
+        let Some(idx) = self.by_key.get(&key).copied() else {
+            return;
+        };
+        let Some(old) = self.get(idx).filter(|o| !id.is_nil() && o.full_id != *id).map(|o| o.full_id) else {
+            return;
+        };
+        let hanging = self.children_of(&key).len();
+        self.displaced += 1;
+        // (below CARRIED_LOCAL_ID, as many as the session needs)
+        let local_id = CARRIED_LOCAL_ID.wrapping_sub(self.displaced);
+        self.rekey(
+            idx,
+            ObjKey {
+                region: key.region,
+                local_id,
+            },
+        );
+        // (one line each at first: a region may renumber thousands)
+        if self.displaced <= 200 {
+            log::info!(
+                "object {old} loses local id {} to {id} ({hanging} hang from it), {} so far",
+                key.local_id,
+                self.displaced
+            );
+        }
+    }
+
+    /// Objects whose local id another one took (`displace`).
+    pub fn displaced(&self) -> u32 {
+        self.displaced
+    }
+
     /// Insert or update from a full update. Returns the slot index.
     #[cfg(test)]
     pub fn upsert(&mut self, region: RegionHandle, u: ObjectUpdate) -> usize {
@@ -1696,11 +1813,11 @@ impl ObjectStore {
             region,
             local_id: u.local_id,
         };
+        self.displace(key, &u.full_id);
         if let Some(&idx) = self.by_key.get(&key) {
             let parent_changed = self
                 .get(idx)
                 .is_some_and(|o| o.parent_id != u.parent_id || o.parent_region != region);
-            let old_uuid = self.get(idx).map(|o| o.full_id);
             if parent_changed {
                 self.unlink(idx);
             }
@@ -1708,16 +1825,8 @@ impl ObjectStore {
             if parent_changed {
                 self.link(idx);
             }
-            let new_uuid = self.get(idx).map(|o| o.full_id);
-            if let (Some(old), Some(new)) = (old_uuid, new_uuid)
-                && old != new
-            {
-                self.by_uuid.remove(&old);
-                self.blinn_phong_previews.remove(&old);
-                self.by_uuid.insert(new, idx);
-            }
             self.touch(idx);
-            self.apply_local_duplicates(idx, old_uuid != new_uuid);
+            self.apply_local_duplicates(idx, false);
             return idx;
         }
         // The same UUID under another key: the simulator renumbered it, or
@@ -1742,6 +1851,11 @@ impl ObjectStore {
             self.apply_full(old, region, u, true, received, now);
             if parent_changed {
                 self.link(old);
+            } else {
+                // (what waited under the new key now hangs from it, and may
+                // be one of its own ancestors; checked once its own parent
+                // is the one this update gives)
+                self.break_parent_loop(old);
             }
             self.touch(old);
             return old;
@@ -1993,7 +2107,7 @@ impl ObjectStore {
     /// The root of the linkset of `idx`: the prim whose parent is an avatar
     /// (an attachment) or nothing.
     pub fn linkset_root(&self, mut idx: usize) -> usize {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(parent) = self.get(idx).and_then(|o| self.parent_of(o)) else {
                 break;
             };
@@ -2008,7 +2122,7 @@ impl ObjectStore {
     /// A prim of a linkset worn on a HUD point (31–38). The simulator only
     /// sends the HUDs of our own avatar.
     pub fn worn_on_hud(&self, mut idx: usize) -> bool {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(o) = self.get(idx) else {
                 return false;
             };
@@ -2090,8 +2204,10 @@ mod tests {
         assert!(object.visual_scale_at(half).abs_diff_eq(size * 0.15, 1e-5));
         assert_eq!(object.scale, Vec3::splat(2.0));
         update.full_id = Uuid::new_v4();
-        objects.upsert_at(1, update, Some(half), half);
-        assert!(objects.get(index).expect("new object").render.local_fit.is_none());
+        let other = objects.upsert_at(1, update, Some(half), half);
+        assert!(objects.get(other).expect("new object").render.local_fit.is_none());
+        // (the anchor lost its local id, not what it shows)
+        assert_eq!(objects.get(index).expect("anchor").render.local_fit, Some(size));
     }
 
     fn anim(mode: u8, rate: f32) -> TextureAnim {
@@ -2183,7 +2299,7 @@ mod tests {
         assert_eq!(avatar.foot_plane, Some(plane * 2.0));
     }
 
-    fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
+    pub(super) fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
         ObjectUpdate {
             local_id,
             full_id: Uuid::from_u128(local_id as u128),
@@ -3577,5 +3693,103 @@ mod tests {
         assert!((s.report_clock(1, Some(tick - Duration::from_millis(100))) - (10.12 - 0.05)).abs() < 1e-9);
         // without a time, the clock as it is
         assert_eq!(s.report_clock(1, None), s.motion_time(1));
+    }
+
+    /// Every chain of parents ends: the store holds no loop.
+    fn assert_no_parent_loop(s: &ObjectStore) {
+        for (start, _) in s.iter() {
+            let mut cur = start;
+            for _ in 0..=s.len() {
+                match s.get(cur).and_then(Object::parent_key).and_then(|k| s.index_of(&k)) {
+                    Some(up) => cur = up,
+                    None => break,
+                }
+                assert_ne!(cur, start, "slot {start} is its own ancestor");
+            }
+        }
+    }
+
+    fn parent_of(s: &ObjectStore, idx: usize) -> u32 {
+        s.get(idx).expect("object").parent_id
+    }
+
+    #[test]
+    fn a_prim_parented_to_itself_is_a_root() {
+        let mut s = ObjectStore::default();
+        let prim = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!(parent_of(&s, prim), 0);
+        assert!(s.children_of(&key(1, 5)).is_empty());
+        assert_eq!(s.subtree(prim), [prim]);
+        // and again on its next update
+        let again = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!((again, parent_of(&s, prim)), (prim, 0));
+        assert_no_parent_loop(&s);
+    }
+
+    /// A relink whose other update is lost: the root is sent onto its old
+    /// child, which still says it hangs from the root. The newest link wins
+    /// (LLViewerObject::processUpdateMessage).
+    #[test]
+    fn a_parent_sent_onto_its_own_child_takes_the_newest_link() {
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 0, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        s.upsert(1, resent(100, 10, 11, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (11, 0));
+        assert_eq!(s.children_of(&key(1, 11)), [a]);
+        assert!(s.children_of(&key(1, 10)).is_empty());
+        assert_eq!(s.subtree(b), [b, a]);
+        assert_no_parent_loop(&s);
+        // B's own update comes after all: the linkset as the region has it
+        s.upsert(1, resent(101, 11, 0, PRIM));
+        assert_eq!(s.subtree(b), [b, a]);
+    }
+
+    #[test]
+    fn a_loop_of_children_arriving_before_their_parents_is_cut() {
+        // two: A waits for B, then B comes under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 11, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (0, 10));
+        assert_eq!(s.subtree(a), [a, b]);
+        assert_no_parent_loop(&s);
+        // three: A under C under B under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 12, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        let c = s.upsert(1, resent(102, 12, 11, PRIM));
+        assert_eq!(parent_of(&s, a), 0, "the older link that closed the loop");
+        assert_eq!((parent_of(&s, b), parent_of(&s, c)), (10, 11));
+        assert_eq!(s.subtree(a), [a, b, c]);
+        assert_no_parent_loop(&s);
+        // an avatar in it: the seat and the avatar sitting on it
+        let mut s = ObjectStore::default();
+        let seat = s.upsert(1, resent(100, 10, 20, PRIM));
+        let avatar = s.upsert(1, resent(1, 20, 10, AVATAR));
+        assert_eq!((parent_of(&s, seat), parent_of(&s, avatar)), (0, 10));
+        assert_no_parent_loop(&s);
+    }
+
+    /// An object renumbered onto the local id a child of its own waited for.
+    #[test]
+    fn a_renumbered_object_does_not_hang_from_its_own_child() {
+        let mut s = ObjectStore::default();
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 30, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (0, 30));
+        assert_eq!(s.subtree(w), [w, x]);
+        assert_no_parent_loop(&s);
+        // renumbered with another parent in the same update: no loop with
+        // that parent, so what waited under the new key keeps its link
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, resent(102, 50, 0, PRIM));
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 50, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (40, 50));
+        assert_eq!(s.subtree(root), [root, x, w]);
+        assert_no_parent_loop(&s);
     }
 }

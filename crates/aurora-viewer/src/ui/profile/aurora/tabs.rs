@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
+//   newview/llpanelprofilepicks.h, newview/llslurl.cpp, newview/llslurl.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Aurora profile tabs show the featured pick above its thumbnails,
 //! classifieds as cards that unfold, First life as a
 //! portrait beside its text, Web in a browser card, Notes in the turquoise
@@ -587,7 +600,8 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
         );
     });
     field(ui, p, aurora_i18n::tr!("ui-profile-aurora-description"), |ui| {
-        ui.add(
+        crate::ui::widgets::text_edit(
+            ui,
             egui::TextEdit::multiline(&mut e.desc)
                 .desired_width(ui.available_width())
                 .desired_rows(2)
@@ -1327,7 +1341,8 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                 );
             });
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-description"), |ui| {
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(&mut e.desc)
                         .desired_width(ui.available_width())
                         .desired_rows(2)
@@ -1627,7 +1642,8 @@ pub(in super::super) fn first_life(ui: &mut egui::Ui, env: &mut Env, w: &mut Win
                 if w.fl_preview {
                     rich(ui, p, env.emoji, env.world, env.want_names, &w.fl_about.text);
                 } else {
-                    ui.add(
+                    crate::ui::widgets::text_edit(
+                        ui,
                         egui::TextEdit::multiline(&mut w.fl_about.text)
                             .desired_width(ui.available_width())
                             .desired_rows(5)
@@ -1830,7 +1846,8 @@ pub(in super::super) fn notes(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) 
                 paint_icon(ui, "check", at + Vec2::new(-9.0, 7.0), 12.0, color);
             }
             ui.painter().galley(at, g, color);
-            let edit = ui.add(
+            let edit = crate::ui::widgets::text_edit(
+                ui,
                 egui::TextEdit::multiline(&mut w.notes.text)
                     .desired_width(ui.available_width())
                     .desired_rows(5)
