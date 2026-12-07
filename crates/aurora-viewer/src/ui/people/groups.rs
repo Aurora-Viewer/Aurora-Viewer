@@ -175,7 +175,7 @@ fn none_row(ui: &mut egui::Ui, c: &mut Ctx) {
     let hot = ui.rect_contains_pointer(rect);
     let opacity = ui.opacity();
     ui.set_opacity(opacity * 0.8);
-    rows::face(ui, p, rect, false, hot);
+    rows::group_face(ui, p, rect, active, false, hot);
     let left = rows::tile(ui, p, rect, None, "ban", "", p.raised);
     let (tag_ink, tag_fill) = widgets::active_tag_colors(p);
     let tag = active.then(|| (aurora_i18n::tr!("people-groups-active-tag"), tag_ink, tag_fill));
@@ -231,9 +231,10 @@ fn second_line(c: &Ctx, g: &GroupMembership) -> String {
     parts.join(" · ")
 }
 
-/// One of our groups: insignia, name and the "active" tag, our title, and
-/// its badges (pinned, unread notices, chat blocked). Hovered, it offers
-/// Activate, or Deactivate for the active group.
+/// One of our groups: insignia, name and the "active" tag (on the active
+/// group's teal face), our title, and its badges (pinned, unread notices,
+/// chat blocked). Hovered, it offers Activate, or Deactivate for the active
+/// group.
 fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, g: &GroupMembership) {
     let p = c.p;
     let world = c.world;
@@ -249,7 +250,8 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, g: &GroupMembership) {
     let narrow_pane = c.embedded_contacts && !c.contact_sheet_on_click;
     let selected = (st.sheet == Some(g.id) && st.sheet_group) || (narrow_pane && st.sel.contains(&g.id));
     let hot = ui.rect_contains_pointer(rect) || st.demo_hover == Some(g.id);
-    rows::face(ui, p, rect, selected, hot);
+    let active = world.groups.active == g.id;
+    rows::group_face(ui, p, rect, active, selected, hot);
     let insignia = (!g.insignia.is_nil()).then_some(g.insignia);
     if let Some(i) = insignia {
         st.wanted_images.insert(i);
@@ -308,7 +310,6 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, g: &GroupMembership) {
     if let Some((cell, n)) = end.more {
         rows::paint_more(ui, p, cell, n);
     }
-    let active = world.groups.active == g.id;
     let (tag_ink, tag_fill) = widgets::active_tag_colors(p);
     let tag = active.then(|| (aurora_i18n::tr!("people-groups-active-tag"), tag_ink, tag_fill));
     let color = if g.list_in_profile { p.ink } else { p.ink.gamma_multiply(0.85) };
@@ -794,6 +795,36 @@ mod tests {
             // (Japanese wraps fewer lines: its sheet fits in 360 points)
             assert!(bar.is_some() || height > 300.0, "{height}: the content overflows, the bar shows");
             assert!(crossing.is_empty(), "{height}: the bar {bar:?} crosses {crossing:?}");
+        }
+    }
+
+    /// The active group's row is told from the others and its texts read,
+    /// in the usual palette, high contrast and chosen light or dark colours.
+    #[test]
+    fn the_active_groups_row_stands_out_and_reads() {
+        use crate::interface_colors::{InterfaceColors, contrast, derive};
+        let skin = crate::theme::Theme::default().skin_palette();
+        let mut palettes = vec![skin, crate::high_contrast::palette()];
+        for (surface, text) in [
+            ([0xF2, 0xF3, 0xF7, 255], [0x20, 0x22, 0x2A, 255]),
+            ([0x10, 0x18, 0x14, 255], [0xE0, 0xF0, 0xE8, 255]),
+        ] {
+            let colors = InterfaceColors {
+                surface: Some(surface),
+                text: Some(text),
+                ..Default::default()
+            };
+            palettes.push(derive(skin, &colors).0);
+        }
+        for (n, p) in palettes.iter().enumerate() {
+            for hot in [false, true] {
+                let fill = widgets::active_row_fill(p, hot);
+                assert_ne!(fill, p.field, "palette {n}: told from the other rows");
+                assert!(contrast(p.ink, fill) >= 4.5, "palette {n}, hot {hot}: the name");
+                assert!(contrast(p.muted, fill) >= 3.0, "palette {n}, hot {hot}: the second line");
+            }
+            let (ink, pill) = widgets::active_tag_colors(p);
+            assert!(contrast(ink, pill) >= 4.0, "palette {n}: the tag");
         }
     }
 
