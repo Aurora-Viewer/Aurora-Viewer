@@ -102,6 +102,47 @@ struct Entry {
     keep: KeepAlive,
 }
 
+/// Linux with DLSS: a window outside had a swapchain made in this process,
+/// even one closed since, or on a device a GPU recovery replaced
+/// ([`device_kept_at_exit`]).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the viewer's device is left to the process at its exit, never
+/// destroyed: on Linux, once sl-ngx's presenter ran (frame generation, or
+/// Reflex alone) and a window outside had a swapchain on the same device,
+/// destroying the device faults in the NVIDIA driver (`vkDestroyDevice`),
+/// after sl-ngx's shutdown or without it. A render thread left behind in
+/// the GPU counts as a swapchain: its last frame may make one after this is
+/// read. The flags are for the process, not the device: after a GPU
+/// recovery the device kept may be one the presenter never ran on, which
+/// costs nothing more. The process ends right after, and the system frees
+/// what it held.
+pub(crate) fn device_kept_at_exit() -> bool {
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::presenter_ever_started(),
+        )
+    }
+    #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// [`device_kept_at_exit`]'s rule: the presenter started, and a swapchain
+/// outside made or a render thread left behind (which may still make one).
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "Linux's DLSS presenter only, tested everywhere")
+)]
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_started: bool) -> bool {
+    (swapchain_made || thread_left_behind) && presenter_started
+}
+
 /// The render thread's side: the surfaces of the windows outside.
 #[derive(Default)]
 pub(crate) struct Surfaces {
@@ -213,6 +254,8 @@ impl Surfaces {
                             if lost.get() {
                                 log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
                             } else {
+                                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                                SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
                                 log::info!(
                                     "window outside {key:x}: {} x {}, presentation {:?}",
                                     config.width,
@@ -510,6 +553,17 @@ mod tests {
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_device_stays_at_exit_only_after_a_swapchain_outside_with_the_presenter() {
+        assert!(kept_at_exit(true, false, true));
+        assert!(!kept_at_exit(true, false, false));
+        assert!(!kept_at_exit(false, false, true));
+        assert!(!kept_at_exit(false, false, false));
+        // a render thread left behind may still make the first one
+        assert!(kept_at_exit(false, true, true));
+        assert!(!kept_at_exit(false, true, false));
     }
 
     #[test]
