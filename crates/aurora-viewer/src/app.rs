@@ -9651,17 +9651,12 @@ impl App {
         used
     }
 
-    /// The camera settings the frames run with (posing may switch "Follow
-    /// body part" off), and that joint's movement from its rest as last
-    /// posed: what a point picked on our drawn body already holds, for the
-    /// camera to take back out of it. Taken with the frames' own settings,
-    /// or a click while posing would take out a movement no frame adds back.
+    /// Our camera settings and followed joint for a click on our own body
+    /// (`camera::own_follow_joint`).
     fn own_follow_joint(&self) -> (crate::camera::CameraSettings, Option<Vec3>) {
-        let s = self.settings.camera.while_posing(self.ik_editor.posing());
-        let joint = s
-            .third_person_follow_joint
-            .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
-        (s, joint)
+        crate::camera::own_follow_joint(&self.settings.camera, self.ik_editor.posing(), |joint| {
+            self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name())
+        })
     }
 
     /// Focus tool press (LLToolCamera): focus on the clicked point, then

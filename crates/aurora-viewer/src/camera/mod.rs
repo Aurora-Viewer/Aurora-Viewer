@@ -3810,6 +3810,22 @@ pub fn media_zoom_eye(center: Vec3, rotation: Quat, size: Vec3, normal: Vec3, fo
     eye
 }
 
+/// The camera settings the frames run with (posing may switch "Follow body
+/// part" off), and that joint's movement from its rest as last posed
+/// (`joint_offset`): what a point picked on our drawn body already holds,
+/// for the camera to take back out of it. Taken with the frames' own
+/// settings, or a click while posing would take out a movement no frame
+/// adds back (#5780).
+pub fn own_follow_joint(
+    settings: &CameraSettings,
+    posing: bool,
+    joint_offset: impl FnOnce(CameraFollowJoint) -> Option<Vec3>,
+) -> (CameraSettings, Option<Vec3>) {
+    let s = settings.while_posing(posing);
+    let joint = s.third_person_follow_joint.and_then(joint_offset);
+    (s, joint)
+}
+
 /// The alt-camera focus object of a clicked object: an attachment focuses
 /// its avatar (LLAgentCamera::setFocusGlobal); HUDs are not focusable.
 pub fn pick_focus_object(world: &World, idx: usize, now: Instant) -> Option<(Uuid, FocusObject)> {
@@ -8484,6 +8500,8 @@ mod tests {
         // "Keep the camera still while posing" switches the joint follow off
         // for the frames: the click takes the settings the frames run with,
         // so it takes out no movement that no frame adds back (#5780 review).
+        // The click goes through `own_follow_joint`, as in the app: a click
+        // read with the raw settings would take the head's movement out.
         let mut world = hover_world(false);
         let follow = CameraSettings {
             third_person_follow_joint: Some(CameraFollowJoint::Head),
@@ -8491,18 +8509,21 @@ mod tests {
             smoothing: 0.0,
             ..Default::default()
         };
-        let settings = follow.while_posing(true);
+        let posed_head = Vec3::new(0.15, 0.0, -0.6);
+        let (settings, joint) = own_follow_joint(&follow, true, |_| Some(posed_head));
         assert_eq!(settings.third_person_follow_joint, None);
+        assert_eq!(joint, None, "posing with a still camera follows no joint");
+        // not posing, the same option follows the head and takes it back
+        let (_, joint_idle) = own_follow_joint(&follow, false, |j| (j == CameraFollowJoint::Head).then_some(posed_head));
+        assert_eq!(joint_idle, Some(posed_head));
         let mut camera = Camera::default();
         let mut input = frame(1.0 / 60.0);
-        input.follow_joint_offset = Some(Vec3::new(0.15, 0.0, -0.6));
+        input.follow_joint_offset = Some(posed_head);
         camera.update(&mut world, &settings, &input);
         let idx = world.objects.index_of_uuid(&world.agent_id).unwrap();
         let object = pick_focus_object(&world, idx, input.now).unwrap();
         let hit = camera.avatar.render_root + camera.avatar.render_rotation * Vec3::new(0.1, 0.05, 0.2);
         let ray = (camera.position, (hit - camera.position).normalize_or(Vec3::X));
-        // what the app passes: no joint when the frames' settings follow none
-        let joint = settings.third_person_follow_joint.and(input.follow_joint_offset);
         camera.alt_focus_posed(hit, Some(object), ray, joint, &mut world.agent, &settings);
         for _ in 0..240 {
             camera.update(&mut world, &settings, &input);
