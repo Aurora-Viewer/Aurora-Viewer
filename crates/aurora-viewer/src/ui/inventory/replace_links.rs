@@ -186,8 +186,10 @@ fn candidates(inv: &Inventory, old: Uuid) -> Vec<Candidate> {
         .collect()
 }
 
-/// The links to `old` the window replaces: outside the Trash, and those of
-/// the Current Outfit too, otherwise read-only.
+/// The links to `old` the window finds (LLFloaterLinkReplace's
+/// updateFoundLinks): outside the Trash, and those of the Current Outfit
+/// too, otherwise read-only. Both modes leave the Current Outfit's out:
+/// see `changed_links`.
 fn links(inv: &Inventory, old: Uuid) -> Vec<&InvItem> {
     inv.items
         .values()
@@ -200,6 +202,18 @@ fn links(inv: &Inventory, old: Uuid) -> Vec<&InvItem> {
         .collect()
 }
 
+/// The links to `old` the window replaces or deletes: those found, but the
+/// Current Outfit's, which LLFloaterLinkReplace::processBatch skips in both
+/// modes (`getParentUUID() != cof_folder_id`). The worn outfit changes only
+/// by wearing or taking off: a Current Outfit link replaced would list an
+/// item the avatar does not wear, one deleted would leave the item worn with
+/// no link, so that the next login or outfit restore drops it. They still
+/// count in the links found, as in updateFoundLinks.
+fn changed_links(inv: &Inventory, old: Uuid) -> Vec<&InvItem> {
+    let cof = crate::world::appearance::cof(inv);
+    links(inv, old).into_iter().filter(|link| Some(link.parent) != cof).collect()
+}
+
 /// A new link to `new` beside each link to `old`, then the old link deleted
 /// (LLFloaterLinkReplace::processBatch and linkCreatedCallback). In an
 /// outfit, the link keeps the clothing order in its description, and the
@@ -209,8 +223,8 @@ fn plan(inv: &Inventory, old: Uuid, new: Uuid) -> Mutation {
     let Some(replacement) = inv.items.get(&new) else {
         return change;
     };
-    for link in links(inv, old) {
-        let outfit = rules::in_type(inv, link.id, 47) || rules::in_type(inv, link.id, 46);
+    for link in changed_links(inv, old) {
+        let outfit = rules::in_type(inv, link.id, 47);
         let desc = if outfit {
             if replacement.asset_type == 5 {
                 link.desc.clone()
@@ -242,20 +256,13 @@ fn plan(inv: &Inventory, old: Uuid, new: Uuid) -> Mutation {
 
 /// Each link to `old` deleted, with nothing in its place: "Delete links
 /// only" (LLFloaterLinkReplace::processBatch with mDeleteOnly, FIRE-17695).
-/// A link whose parent is the Current Outfit stays, as processBatch skips it
-/// (`getParentUUID() != cof_folder_id`): deleting it would leave the item
-/// worn with no link, so that the next login or outfit restore drops it. It
-/// still counts in the links found, as in updateFoundLinks. Firestorm then
-/// renumbers an outfit's clothing order (updateClothingOrderingInfo); the
-/// order left in the other links' descriptions keeps the same layering, only
-/// with a gap.
+/// The Current Outfit's links stay, as in replace mode (`changed_links`).
+/// Firestorm then renumbers an outfit's clothing order
+/// (updateClothingOrderingInfo); the order left in the other links'
+/// descriptions keeps the same layering, only with a gap.
 fn delete_plan(inv: &Inventory, old: Uuid) -> Mutation {
     let mut change = Mutation::default();
-    let cof = crate::world::appearance::cof(inv);
-    for link in links(inv, old) {
-        if Some(link.parent) == cof {
-            continue;
-        }
+    for link in changed_links(inv, old) {
         change.operations.push(Operation::Delete {
             id: link.id,
             folder: false,
@@ -898,10 +905,11 @@ mod tests {
         assert!(delete_plan(&inv, id(999)).operations.is_empty(), "an item without links");
     }
 
-    /// processBatch skips a link whose parent is the Current Outfit, in
-    /// "Delete links only" too: a worn item keeps its link.
+    /// processBatch skips a link whose parent is the Current Outfit, when
+    /// replacing and in "Delete links only" alike: a worn item keeps its
+    /// link, and no link to the new item lands in the Current Outfit.
     #[test]
-    fn deleting_links_only_leaves_the_current_outfit_links() {
+    fn replacing_or_deleting_links_leaves_the_current_outfit_links() {
         let mut inv = fixture(2_000);
         let old = crate::world::inventory::demo::BIG_LINKED;
         let cof = id(5);
@@ -924,12 +932,19 @@ mod tests {
             links(&inv, old).iter().any(|it| it.id == id(42)),
             "found, as updateFoundLinks counts it"
         );
-        let change = delete_plan(&inv, old);
-        assert!(!change.removed.is_empty(), "the other links still go");
-        assert!(!change.removed.contains(&id(42)), "the Current Outfit link stays");
-        assert!(!change.operations.iter().any(|operation| matches!(operation,
-            Operation::Delete { id: deleted, .. } if *deleted == id(42))));
-        assert!(!change.refresh.contains(&cof));
+        for (mode, change) in [("delete", delete_plan(&inv, old)), ("replace", plan(&inv, old, id(21_000_001)))] {
+            assert!(!change.removed.is_empty(), "{mode}: the other links still change");
+            assert!(!change.removed.contains(&id(42)), "{mode}: the Current Outfit link stays");
+            assert!(
+                !change.operations.iter().any(|operation| match operation {
+                    Operation::Delete { id: deleted, .. } => *deleted == id(42),
+                    Operation::Links { parent, .. } => *parent == cof,
+                    _ => false,
+                }),
+                "{mode}: nothing is deleted from or linked into the Current Outfit"
+            );
+            assert!(!change.refresh.contains(&cof), "{mode}");
+        }
     }
 
     /// Ticking "Delete links only" hides the target and deletes on one
