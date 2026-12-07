@@ -9368,14 +9368,17 @@ failure. Grid validation and any paid upload are performed by the human.
   as from the button (`gaming mode off`): the world is drawn again from
   where it is, the avatars posed, the particles, flexible prims and local
   lights going on, and a capture after it
-  (`AURORA_CAPTURE_FRAMES=1300`) matches one of a run without the pause.
+  (`AURORA_CAPTURE_FRAMES=1300`) shows the same world as a run without the
+  pause, nothing missing (the particles and flexible prims are where they
+  were when it began).
   While it lasts, the frame runs none of the drawing's CPU work either
   (`perf summary` with `AURORA_PROFILE=1`, which leaves the loop's cap
   off): no culling nor draw lists (`lists`), only our own avatar posed
   (`poses`), no particle simulation (`p_part_sim`, `p_part_list`), local
   lights (`p_lights`), mirror search (`p_mirror`), water effects nor
   flexible prims' sway (`s_sync_flexibles`); the network, the chat, the
-  sounds and our own animations' stops go on.
+  sounds, our own animations' stops and the textures' wants (every 30
+  frames, so gaming mode still gives their video memory back) go on.
   Memory: within a second the log says `texture memory: the window was
   in gaming mode for 1 s, freeing up video memory`, and 3 s in `gaming mode: memory
   given back, working set … MB, private … MB`, before and after; the

@@ -13699,6 +13699,13 @@ impl App {
                     weeds.append(&mut self.scene.lists);
                     self.scene.tumbleweeds = weeds;
                 }
+            } else {
+                // nothing of the last lists is kept (what a view adds to
+                // them each frame, the Avatar Studio's podium, would pile
+                // up), and the textures' wants go on without them: gaming
+                // mode and the pause behind give their memory back there
+                self.scene.lists.clear();
+                self.scene.paused_texture_wants();
             }
             // after the display, which may release a mesh the Features tab
             // still needs (and while it is paused: the tab is still shown)
@@ -14074,7 +14081,11 @@ impl App {
         } else {
             None
         };
-        self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
+        // (kept while paused: the lists and the flexis of the first frame
+        // drawn again follow the mirror of the last frame drawn)
+        if !scene_paused {
+            self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
+        }
         t_part = self.scene.parts.lap(Part::ParamsMirror, t_part);
         if in_world && !scene_paused {
             self.scene.update_water_effects(
@@ -14231,7 +14242,7 @@ impl App {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
             // shrink, texture_budget::Background, busy_pause.rs)
-            rlva_resolution_divisor: if self.scene_paused() {
+            rlva_resolution_divisor: if scene_paused {
                 PAUSED_RESOLUTION_DIVISOR
             } else {
                 self.world.rlva.resolution_divisor.unwrap_or(1)
