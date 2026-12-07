@@ -89,6 +89,10 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         // switched off: the animation under the pose moves it again
         // (FSFloaterPoser::loadPoseFromXml, setPosingAvatarJoint(enabled ||
         // loadSelective), indra/newview/fsfloaterposer.cpp)
+        // A joint without the key is read as posed, so a load with "All"
+        // switches it on with the file's values. Firestorm calls
+        // setPosingAvatarJoint only when the key is there and leaves such a
+        // joint as it was; showing what the file holds is deliberate.
         let enabled = !value.has("enabled") || value.get("enabled").as_bool();
         let vector = |field: &str| value.has(field).then(|| Vec3::from_array(value.get(field).as_vec3()));
         let euler = vector("rotation").unwrap_or(Vec3::ZERO);

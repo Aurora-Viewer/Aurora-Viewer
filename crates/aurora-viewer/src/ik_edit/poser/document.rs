@@ -41,7 +41,10 @@ pub(super) struct Joint {
     /// a deliberate T-pose; absence keeps older files sparse on upload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     change: Option<bool>,
-    /// Absent in existing pose files; all joints used to be enabled.
+    /// Absent in existing pose files; all joints used to be enabled. A joint
+    /// without it loads posed, so a load with "All" switches it on with the
+    /// file's values (Firestorm leaves a joint as it was when its file has no
+    /// `enabled`; showing what the file holds is deliberate).
     #[serde(default = "enabled_by_default", skip_serializing_if = "is_enabled")]
     enabled: bool,
 }
@@ -63,7 +66,7 @@ impl Joint {
             enabled: true,
         }
     }
-    /// The joint left out of the posing, or in it: a Legacy file's `enabled`.
+    /// The joint left out of the posing, or in it: a Firestorm file's `enabled`.
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -231,7 +234,7 @@ impl Document {
                 pose.scales[bone] = if data::scale_valid(scale) { scale } else { base.1 };
             }
             pose.locks.remove(&bone);
-            // The Legacy Viewer's selective load re-enables each loaded joint.
+            // Firestorm's selective load re-enables each loaded joint.
             pose.enabled[bone] = if selective { true } else { joint.enabled };
             if joint.locked {
                 lock.push(bone);

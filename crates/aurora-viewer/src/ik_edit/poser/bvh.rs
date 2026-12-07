@@ -58,6 +58,14 @@ pub(super) fn encode(rig: &Rig, pose: &SubjectPose, unlock_pelvis: bool) -> Resu
     }
     joint(rig, pose, rig.pelvis, 0, basis, &mut out, &mut order);
     out.push_str("MOTION\nFrames: 3\nFrame Time: 1.0\n");
+    // A joint switched off writes no motion (the first frame's neutral
+    // rotation in every frame, and no pelvis translation): the uploader
+    // drops a joint that does not move, so the animations under the pose
+    // keep it, as in the native upload (`storage::native`). A deliberate
+    // difference from Firestorm, whose FSFloaterPoser::writeBvhMotion
+    // (getJointExportRotation, indra/newview/fsposeranimator.cpp) never looks
+    // at the posing state and writes the rotation the joint keeps: that
+    // rotation is not what the user sees while the joint is off.
     for frame in 0..3 {
         for &bone in &order {
             if bone == rig.pelvis {
