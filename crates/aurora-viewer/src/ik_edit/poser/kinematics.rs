@@ -51,13 +51,32 @@ fn spine(name: &str) -> bool {
 /// spine here: a head position drag bends the neck, as a shoulder bends its
 /// collar, and the neck itself still moves directly. Runtime IK keeps its
 /// independent `default_root` policy in scene::ik.
-fn poser_root(rig: &Rig, bone: usize) -> usize {
+///
+/// Nor does a chain reach a joint switched off (`enabled`): that joint
+/// follows the animation, and a solve through it would rewrite the pose the
+/// user keeps for it, unseen until it is switched back on. The chain starts
+/// below it, and the joint right under it moves alone, as Firestorm never
+/// changes a joint it is not posing (`currentlyPosingJoint`,
+/// indra/newview/fsfloaterposer.cpp).
+fn poser_root(rig: &Rig, bone: usize, enabled: &[bool]) -> usize {
     let parent = rig.parent[bone].unwrap_or(bone);
     if spine(&rig.canonical_names[parent]) {
         return bone;
     }
     let root = ik::default_root(rig, bone);
-    if spine(&rig.canonical_names[root]) { parent } else { root }
+    let root = if spine(&rig.canonical_names[root]) { parent } else { root };
+    let mut start = bone;
+    let mut at = rig.parent[bone];
+    while start != root
+        && let Some(joint) = at
+    {
+        if !enabled.get(joint).copied().unwrap_or(true) {
+            break;
+        }
+        start = joint;
+        at = rig.parent[joint];
+    }
+    start
 }
 impl SubjectPose {
     pub(super) fn resolved(&self, rig: &Rig, model: Mat4) -> LocalPose {
@@ -82,7 +101,42 @@ impl SubjectPose {
         }
         pose
     }
+    /// The pose as it is drawn (`Pose::matrices_with_animation`): resolved,
+    /// with the joints switched off in the channels the animation gave them,
+    /// read back from the drawn skeleton (`authoring::local_pose`). An edit
+    /// of a joint below one of them starts from this pose, so that it lands
+    /// where the joint shows and is drawn there again.
+    pub(super) fn drawn(&self, rig: &Rig, frame: &Frame) -> LocalPose {
+        let mut pose = self.resolved(rig, frame.model);
+        if self.enabled.iter().all(|on| *on) {
+            return pose;
+        }
+        if let Some((live, _)) = crate::ik_edit::authoring::local_pose(rig, frame) {
+            for bone in (0..rig.len()).filter(|b| !self.enabled[*b]) {
+                pose.rotations[bone] = live.rotations[bone];
+                pose.positions[bone] = live.positions[bone];
+            }
+        }
+        pose
+    }
+    /// The joints' places as drawn (`drawn`), without the avatar's model.
+    pub(super) fn drawn_matrices(&self, rig: &Rig, frame: &Frame) -> Vec<Mat4> {
+        let pose = self.drawn(rig, frame);
+        rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
+    }
+    /// Put back the stored channels of the joints switched off, after an
+    /// edit worked on the drawn pose (`drawn`): an edit never changes them.
+    pub(super) fn keep_switched_off(&mut self, stored: &Self) {
+        for bone in (0..self.enabled.len()).filter(|b| !self.enabled[*b]) {
+            self.rotations[bone] = stored.rotations[bone];
+            self.positions[bone] = stored.positions[bone];
+        }
+    }
     pub(super) fn move_joint(&mut self, rig: &Rig, bone: usize, position: Vec3, only: bool) -> bool {
+        // a joint left to the animation is not moved (see `poser_root`)
+        if !self.enabled.get(bone).copied().unwrap_or(true) {
+            return false;
+        }
         let mut pose = LocalPose {
             rotations: self.rotations.clone(),
             positions: self.positions.clone(),
@@ -93,7 +147,7 @@ impl SubjectPose {
             // this joint directly, without solving an IK chain.
             (bone, Mode::Direct)
         } else {
-            let root = poser_root(rig, bone);
+            let root = poser_root(rig, bone, &self.enabled);
             let mode = if rig.parent[bone].is_none() || root == bone {
                 Mode::Direct
             } else {
@@ -109,6 +163,12 @@ impl SubjectPose {
             // rotation from world matrices, which rounds, and Mirror would
             // take that rounding for a turn of this joint
             pose.rotations[bone] = self.rotations[bone];
+        }
+        // the chain stops below a switched-off joint; the body assistance of
+        // a long limb must not reach one either
+        for joint in (0..self.enabled.len()).filter(|b| !self.enabled[*b]) {
+            pose.rotations[joint] = self.rotations[joint];
+            pose.positions[joint] = self.positions[joint];
         }
         self.rotations = pose.rotations;
         self.positions = pose.positions;

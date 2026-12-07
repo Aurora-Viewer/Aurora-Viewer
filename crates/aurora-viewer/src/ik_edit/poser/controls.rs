@@ -35,9 +35,31 @@ pub(super) enum Operation {
 impl Editor {
     /// One undo step for the chosen joint and, in Mirror mode, its counterpart.
     pub(super) fn toggle_pose_joint(&mut self, bone: usize) {
-        let counterpart = (self.poser.side == Side::Mirror).then(|| self.mirrors.counterpart(bone)).flatten();
+        let on = !self.joint_posed(bone);
+        self.set_pose_joints(&[bone], on);
+    }
+    /// The joint pane's switch: the selected joint and those selected with
+    /// it all take its new state (Firestorm's
+    /// FSFloaterPoser::onClickToggleSelectedBoneEnabled loops over
+    /// getUiSelectedPoserJoints, indra/newview/fsfloaterposer.cpp; it flips
+    /// each joint on its own, here they follow the one switch shown).
+    pub(super) fn toggle_selected_pose_joints(&mut self) {
+        let Some(bone) = self.selected else { return };
+        let on = !self.joint_posed(bone);
+        let joints: Vec<usize> = std::iter::once(bone).chain(self.followers()).collect();
+        self.set_pose_joints(&joints, on);
+    }
+    /// Switch `joints` (and in Mirror their counterparts) on or off, in one
+    /// undo step; a gizmo drag under way ends.
+    fn set_pose_joints(&mut self, joints: &[usize], on: bool) {
+        let mirror = self.poser.side == Side::Mirror;
+        let counterparts: Vec<usize> = joints
+            .iter()
+            .filter(|_| mirror)
+            .filter_map(|b| self.mirrors.counterpart(*b))
+            .collect();
         if let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) {
-            session.toggle_joint(bone, counterpart);
+            session.set_joints_enabled(joints.iter().copied().chain(counterparts), on);
             self.refresh = true;
             self.gizmo.cancel();
             self.poser.scale_gizmo.cancel();
@@ -46,9 +68,15 @@ impl Editor {
     }
     pub(super) fn pose_operation(&mut self, rig: &Rig, frame: &Frame, operation: Operation) {
         self.mirrors.initialize(rig);
-        // the joint actions go to every selected joint, as the Legacy
-        // Viewer's loop over FSFloaterPoser::getUiSelectedPoserJoints
-        let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
+        // the joint actions go to every selected joint that is posed, as
+        // Firestorm's loop over FSFloaterPoser::getUiSelectedPoserJoints
+        // (`if (!currentlyPosingJoint) continue;`)
+        let chosen: Vec<usize> = self
+            .selected
+            .into_iter()
+            .chain(self.followers())
+            .filter(|b| self.joint_posed(*b))
+            .collect();
         let reset = self.reset_joints();
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return;
@@ -68,10 +96,12 @@ impl Editor {
             pose.locks.remove(&to);
         };
         match operation {
+            // an opposite switched off keeps its animation, as in Flip below
             Operation::Mirror => {
                 for &b in &chosen {
                     if let Some(other) = self.mirrors.counterpart(b)
                         && !chosen.contains(&other)
+                        && before.enabled[other]
                     {
                         copy(pose, b, other);
                     }
@@ -154,13 +184,20 @@ impl Editor {
     /// FSFloaterPoser::getUiSelectedPoserJoints), and in Mirror their
     /// counterparts too (FSPoserAnimator::resetJoint,
     /// indra/newview/fsposeranimator.cpp). `mirrors` must be initialised.
+    /// A joint switched off is left as it is (Firestorm's onResetJoint skips
+    /// a joint it is not posing).
     pub(super) fn reset_joints(&self) -> Vec<usize> {
-        let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
+        let chosen: Vec<usize> = self
+            .selected
+            .into_iter()
+            .chain(self.followers())
+            .filter(|b| self.joint_posed(*b))
+            .collect();
         let mirrored: Vec<usize> = if self.poser.side == Side::Mirror {
             chosen
                 .iter()
                 .filter_map(|&b| self.mirrors.counterpart(b))
-                .filter(|o| !chosen.contains(o))
+                .filter(|o| !chosen.contains(o) && self.joint_posed(*o))
                 .collect()
         } else {
             Vec::new()
@@ -281,6 +318,10 @@ impl Editor {
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
+        // a joint switched off follows the animation: no window edits it
+        if !session.pose.enabled.get(bone).copied().unwrap_or(true) {
+            return;
+        }
         let base = session.base.clone();
         let scale_signs = session.pose.scales[bone].signum();
         let base_point = (self.poser.transform == 1).then(|| base.matrices(rig, frame.model)[bone].w_axis.truncate());
@@ -306,7 +347,7 @@ impl Editor {
             );
         } else {
             // the joints selected with it follow the change (`together`)
-            let followers = self.followers();
+            let followers = self.posed_followers();
             let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
                 return;
             };
@@ -335,6 +376,7 @@ impl Editor {
                     if let Some(other) = self.mirrors.counterpart(changed)
                         && other != bone
                         && !followers.contains(&other)
+                        && pose.enabled[other]
                     {
                         pose.rotations[other] = data::mirrored(rig, pose.rotations[changed], changed, other);
                         pose.origin[other] = data::mirrored(rig, pose.origin[changed], changed, other);
@@ -379,8 +421,10 @@ impl Editor {
                 let (z, y, x) = q.to_euler(EulerRot::ZYX);
                 Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI
             }
+            // where the joint is drawn: under a switched-off parent, the
+            // animation's place (`SubjectPose::drawn`)
             1 => {
-                let point = pose.matrices(rig, frame.model)[bone].w_axis.truncate();
+                let point = pose.drawn_matrices(rig, frame)[bone].w_axis.truncate();
                 if self.poser.delta {
                     point - base.matrices(rig, frame.model)[bone].w_axis.truncate()
                 } else {
@@ -436,7 +480,7 @@ impl Editor {
                     .on_hover_text(aurora_i18n::tr!("poser-joint-pose-tip"))
                     .changed()
                 {
-                    self.toggle_pose_joint(bone);
+                    self.toggle_selected_pose_joints();
                 }
                 if !joint_enabled {
                     ui.label(egui::RichText::new(aurora_i18n::tr!("poser-joint-off")).size(11.5).color(p.muted));

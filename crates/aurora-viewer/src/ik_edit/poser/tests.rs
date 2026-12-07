@@ -421,6 +421,318 @@ fn poser_joint_rework_live_ancestor_keeps_animation_priority_over_child_pin() {
     assert!(actual[head].is_finite());
 }
 
+/// Whether `bone`'s rotation, position, scale or pin differ between two poses.
+fn differs(a: &SubjectPose, b: &SubjectPose, bone: usize) -> bool {
+    !a.rotations[bone].abs_diff_eq(b.rotations[bone], 1e-6)
+        || !a.positions[bone].abs_diff_eq(b.positions[bone], 1e-6)
+        || a.scales[bone] != b.scales[bone]
+        || a.locks.contains_key(&bone) != b.locks.contains_key(&bone)
+}
+
+/// The skeleton drawn with these live animation channels under the poser
+/// (`Pose::matrices_with_animation`), left in `world` as the renderer does;
+/// returns the drawn matrices (without the avatar's model).
+fn render_live(world: &mut World, editor: &Editor, live: &[Quat], positions: &[Vec3]) -> Vec<Mat4> {
+    let rig = &world.avatar_lib.rig;
+    let frame = editor.editor_frame(world).unwrap();
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    let drawn = pose.matrices_with_animation(rig, frame.model, live, positions, Vec3::ZERO);
+    world.avatar_poses.insert(
+        world.agent_id,
+        drawn.iter().zip(&rig.default_world_inv).map(|(p, i)| *p * *i).collect(),
+    );
+    drawn
+}
+
+/// The reviewer's case: the neck switched off while its animation turns it
+/// 0.6 rad away from the pose kept for it, the head selected. An edit asking
+/// for no change leaves the drawn head where it is and never rewrites the
+/// neck's kept pose, in Rotation and in Position; a real edit lands where
+/// asked, under the animated neck; the Position readout is the drawn place.
+#[test]
+fn poser_joint_off_parent_edits_work_in_the_drawn_frame_and_keep_the_off_pose() {
+    for rotate in [true, false] {
+        let (mut world, mut editor) = fixture();
+        let lib = world.avatar_lib.clone();
+        let rig = &lib.rig;
+        let (neck, head) = (rig.names["mNeck"], rig.names["mHead"]);
+        editor.mirrors.initialize(rig);
+        editor.toggle_pose_joint(neck);
+        let stored = editor.poser.sessions[&world.agent_id].pose.clone();
+        assert!(!stored.enabled[neck]);
+        let mut live = stored.rotations.clone();
+        live[neck] = (live[neck] * Quat::from_rotation_z(0.6)).normalize();
+        let positions = stored.positions.clone();
+        let drawn = render_live(&mut world, &editor, &live, &positions);
+        let frame = Frame::new(&world).unwrap();
+        editor.poser.transform = if rotate { 0 } else { 1 };
+        editor.select(head, rig, &frame);
+        if !rotate {
+            let shown = editor.joint_value(rig, &frame, head).unwrap();
+            assert!(
+                shown.abs_diff_eq(drawn[head].w_axis.truncate(), 1e-4),
+                "the Position readout is the drawn place: {shown:?}"
+            );
+        }
+        assert!(editor.commit_poser_manipulation(rig, &frame, rotate));
+        let kept = |editor: &Editor| {
+            let pose = &editor.poser.sessions[&world.agent_id].pose;
+            assert!(
+                pose.rotations[neck].abs_diff_eq(stored.rotations[neck], 1e-6)
+                    && pose.positions[neck].abs_diff_eq(stored.positions[neck], 1e-6),
+                "rotate {rotate}: the off neck keeps its pose"
+            );
+            pose.matrices_with_animation(rig, frame.model, &live, &positions, Vec3::ZERO)
+        };
+        let after = kept(&editor);
+        assert!(
+            after[head].abs_diff_eq(drawn[head], 1e-4),
+            "rotate {rotate}: no change asked, the drawn head stays"
+        );
+        // a real edit lands where asked under the animated neck
+        if rotate {
+            let (_, q, _) = drawn[head].to_scale_rotation_translation();
+            let wanted = (Quat::from_rotation_x(0.3) * q).normalize();
+            editor.set_rotation(wanted);
+            assert!(editor.commit_poser_manipulation(rig, &frame, true));
+            let (_, got, _) = kept(&editor)[head].to_scale_rotation_translation();
+            assert!(got.dot(wanted).abs() > 0.99999, "the head turns as the gizmo asks");
+        } else {
+            let target = drawn[head].w_axis.truncate() + Vec3::new(0.0, 0.03, 0.02);
+            editor.position = target;
+            assert!(editor.commit_poser_manipulation(rig, &frame, false));
+            let got = kept(&editor)[head].w_axis.truncate();
+            assert!(got.abs_diff_eq(target, 1e-4), "the head goes where it is dragged: {got:?}");
+        }
+    }
+}
+
+/// A position drag never solves through a switched-off joint: the chain
+/// starts below it (here the elbow is off, so the wrist moves alone and the
+/// elbow and shoulder keep their kept pose).
+#[test]
+fn poser_joint_off_ancestor_stops_the_position_chain() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow, shoulder) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mShoulderLeft"]);
+    editor.mirrors.initialize(rig);
+    editor.toggle_pose_joint(elbow);
+    let before = editor.poser.sessions[&world.agent_id].pose.clone();
+    editor.poser.transform = 1;
+    editor.select(wrist, rig, &frame);
+    editor.position += Vec3::new(0.05, 0.0, 0.05);
+    assert!(editor.commit_poser_manipulation(rig, &frame, false));
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    for joint in [elbow, shoulder] {
+        assert!(
+            pose.rotations[joint].abs_diff_eq(before.rotations[joint], 1e-6),
+            "{}",
+            rig.canonical_names[joint]
+        );
+    }
+    let place = pose.matrices(rig, frame.model)[wrist].w_axis.truncate();
+    assert!(place.abs_diff_eq(editor.position, 1e-4), "the wrist still goes there");
+}
+
+/// Together: a follower switched off takes none of the leader's change
+/// (Rotation from the gizmo and the sliders, Position, Scale), and a Position
+/// drag bends none of the joints above it; Reset joint and the world pin
+/// leave it; Mirror never copies its kept pose onto its opposite, nor onto an
+/// opposite that is off (Firestorm: `if (!currentlyPosingJoint) continue;`).
+#[test]
+fn poser_joint_off_followers_take_no_change() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let names = |list: &[&str]| list.iter().map(|n| rig.names[*n]).collect::<Vec<_>>();
+    let [head, wrist, elbow, shoulder, left_wrist] =
+        names(&["mHead", "mWristRight", "mElbowRight", "mShoulderRight", "mWristLeft"])[..]
+    else {
+        unreachable!()
+    };
+    editor.mirrors.initialize(rig);
+    editor.select(head, rig, &frame);
+    editor.poser.together.push(wrist);
+    // the off wrist keeps a pose of its own
+    {
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        let pose = Arc::make_mut(&mut session.pose);
+        pose.rotations[wrist] = (pose.rotations[wrist] * Quat::from_rotation_y(0.4)).normalize();
+    }
+    editor.toggle_pose_joint(wrist);
+    let start = editor.poser.sessions[&world.agent_id].pose.clone();
+    let unchanged = |editor: &Editor, what: &str| {
+        let pose = &editor.poser.sessions[&world.agent_id].pose;
+        for joint in [wrist, elbow, shoulder] {
+            assert!(
+                pose.rotations[joint].abs_diff_eq(start.rotations[joint], 1e-6)
+                    && pose.positions[joint].abs_diff_eq(start.positions[joint], 1e-6)
+                    && pose.scales[joint] == start.scales[joint]
+                    && !pose.locks.contains_key(&joint),
+                "{what}: {}",
+                rig.canonical_names[joint]
+            );
+        }
+        assert!(!pose.enabled[wrist], "{what}");
+    };
+    // Position: the head moved 5 cm
+    editor.poser.transform = 1;
+    editor.position += Vec3::new(0.0, 0.05, 0.0);
+    assert!(editor.commit_poser_manipulation(rig, &frame, false));
+    let place = |pose: &SubjectPose| pose.matrices(rig, frame.model)[head].w_axis.truncate();
+    assert!(
+        place(&editor.poser.sessions[&world.agent_id].pose).distance(place(&start)) > 0.01,
+        "the leader moves"
+    );
+    unchanged(&editor, "position");
+    // Rotation: the gizmo, then the sliders
+    editor.poser.drag_checkpoint = false;
+    editor.poser.transform = 0;
+    editor.select(head, rig, &frame);
+    editor.poser.together.push(wrist);
+    editor.set_rotation(Quat::from_rotation_z(0.3) * editor.rotation());
+    assert!(editor.commit_poser_manipulation(rig, &frame, true));
+    unchanged(&editor, "gizmo rotation");
+    editor.apply_joint_value(rig, &frame, head, Vec3::new(12.0, 0.0, 0.0));
+    unchanged(&editor, "slider rotation");
+    // Scale
+    editor.poser.transform = 2;
+    editor.set_pose_scale(rig, head, Vec3::splat(1.2));
+    unchanged(&editor, "scale");
+    // the world pin, then Reset joint
+    editor.pose_operation(rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&head));
+    unchanged(&editor, "world lock");
+    editor.pose_operation(rig, &frame, controls::Operation::ResetJoint);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!differs(&session.pose, &session.base, head), "the head is reset");
+    unchanged(&editor, "reset joint");
+    // Mirror: the off follower's kept pose does not go to its (on) opposite
+    let left_before = editor.poser.sessions[&world.agent_id].pose.rotations[left_wrist];
+    editor.pose_operation(rig, &frame, controls::Operation::Mirror);
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    assert!(
+        pose.rotations[left_wrist].abs_diff_eq(left_before, 1e-6),
+        "an off joint's kept pose is not mirrored"
+    );
+    // Mirror from an on joint to an opposite that is off leaves the opposite
+    editor.clear_together();
+    editor.select(left_wrist, rig, &frame);
+    {
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        let pose = Arc::make_mut(&mut session.pose);
+        pose.rotations[left_wrist] = (pose.rotations[left_wrist] * Quat::from_rotation_x(0.5)).normalize();
+    }
+    editor.pose_operation(rig, &frame, controls::Operation::Mirror);
+    unchanged(&editor, "mirror onto an off opposite");
+}
+
+/// The Mirror side (the counterpart following each change) never writes to
+/// a counterpart that is switched off: gizmo, sliders and scale.
+#[test]
+fn poser_joint_off_counterpart_takes_no_mirrored_change() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (left, right) = (rig.names["mElbowLeft"], rig.names["mElbowRight"]);
+    editor.select(left, rig, &frame);
+    editor.set_pose_side(Side::Mirror, rig, &frame);
+    assert_eq!(editor.selected, Some(left));
+    {
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        Arc::make_mut(&mut session.pose).enabled[right] = false;
+    }
+    let start = editor.poser.sessions[&world.agent_id].pose.clone();
+    let check = |editor: &Editor, what: &str| {
+        let pose = &editor.poser.sessions[&world.agent_id].pose;
+        assert!(differs(pose, &start, left), "{what}: the selected elbow changes");
+        assert!(!differs(pose, &start, right), "{what}: the off opposite does not");
+    };
+    editor.poser.transform = 0;
+    editor.set_rotation(Quat::from_rotation_z(0.3) * editor.rotation());
+    assert!(editor.commit_poser_manipulation(rig, &frame, true));
+    check(&editor, "gizmo");
+    editor.apply_joint_value(rig, &frame, left, Vec3::new(20.0, 5.0, 0.0));
+    check(&editor, "sliders");
+    editor.poser.transform = 1;
+    editor.select(left, rig, &frame);
+    editor.position += Vec3::new(0.02, 0.0, 0.03);
+    assert!(editor.commit_poser_manipulation(rig, &frame, false));
+    check(&editor, "position");
+    editor.poser.transform = 2;
+    editor.set_pose_scale(rig, left, Vec3::splat(1.3));
+    check(&editor, "scale");
+    // Reset joint in Mirror leaves the off opposite too
+    let kept = Arc::make_mut(&mut editor.poser.sessions.get_mut(&world.agent_id).unwrap().pose);
+    kept.rotations[right] = (kept.rotations[right] * Quat::from_rotation_y(0.2)).normalize();
+    let right_kept = kept.rotations[right];
+    editor.pose_operation(rig, &frame, controls::Operation::ResetJoint);
+    assert_eq!(editor.poser.sessions[&world.agent_id].pose.rotations[right], right_kept);
+}
+
+/// Every editing entry (the compact window's sliders and the full window's
+/// share `apply_joint_value`; the gizmo and the markers commit through
+/// `commit_poser_manipulation`; the scale gizmo `set_pose_scale`) refuses a
+/// selected joint that is switched off: nothing changes, no undo step.
+#[test]
+fn poser_joint_off_selected_joint_takes_no_edit_from_any_window() {
+    let (world, mut editor) = selected_fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let head = rig.names["mHead"];
+    editor.toggle_pose_joint(head);
+    let start = editor.poser.sessions[&world.agent_id].pose.clone();
+    let undo = editor.poser.sessions[&world.agent_id].undo.len();
+    for transform in 0..3 {
+        editor.poser.transform = transform;
+        editor.poser.drag_checkpoint = false;
+        editor.apply_joint_value(rig, &frame, head, Vec3::new(0.3, 0.2, 1.4));
+        if transform < 2 {
+            editor.position += Vec3::splat(0.05);
+            editor.set_rotation(Quat::from_rotation_z(0.5));
+            assert!(editor.commit_poser_manipulation(rig, &frame, transform == 0));
+        } else {
+            editor.set_pose_scale(rig, head, Vec3::splat(1.5));
+        }
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert!(Arc::ptr_eq(&session.pose, &start), "transform {transform}: the pose is untouched");
+        assert_eq!(session.undo.len(), undo, "transform {transform}: no undo step");
+    }
+}
+
+/// The joint pane's switch changes every selected joint, the followers too
+/// and in Mirror their opposites, in one undo step
+/// (FSFloaterPoser::onClickToggleSelectedBoneEnabled).
+#[test]
+fn poser_joint_pane_switch_toggles_every_selected_joint() {
+    for mirror in [false, true] {
+        let (world, mut editor) = fixture();
+        let rig = &world.avatar_lib.rig;
+        let frame = Frame::new(&world).unwrap();
+        let (elbow, wrist) = (rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+        editor.select(elbow, rig, &frame);
+        editor.set_pose_side(if mirror { Side::Mirror } else { Side::Left }, rig, &frame);
+        editor.poser.together.push(wrist);
+        let mut joints = vec![elbow, wrist];
+        if mirror {
+            joints.extend([rig.names["mElbowRight"], rig.names["mWristRight"]]);
+        }
+        let undo = editor.poser.sessions[&world.agent_id].undo.len();
+        for (step, on) in [false, true].into_iter().enumerate() {
+            editor.toggle_selected_pose_joints();
+            let session = &editor.poser.sessions[&world.agent_id];
+            for &joint in &joints {
+                assert_eq!(session.pose.enabled[joint], on, "{}", rig.canonical_names[joint]);
+            }
+            if !mirror {
+                assert!(session.pose.enabled[rig.names["mElbowRight"]]);
+            }
+            assert_eq!(session.undo.len(), undo + step + 1, "one undo step");
+        }
+    }
+}
+
 pub(super) fn projector(point: Vec3) -> Projector {
     let eye = point + Vec3::new(-2.0, -3.0, 0.3);
     Projector {
