@@ -4284,6 +4284,7 @@ To check with these scenarios:
 | `AURORA_DEMO_BLENDER_PORT=<1024..65535>` | Private loopback port for the Blender demo; use the same `--port` in the native bridge script to avoid already-open Blender clients |
 | `AURORA_DEMO_WEBCAM_VIDEO=<file>` | Replay a local video through webcam tracking in offline demo mode |
 | `AURORA_DEMO_WEBCAM_SETUP=1\|panel` | Open the in-Viewer setup dialog in Offline Demo, or just the tracking panel. Setup shows the actual installed state and does not start downloading. |
+| `AURORA_DEMO_MOTION_INSTALL_ROOT=<absolute folder>` | Use an isolated companion install folder for the Offline Demo. The normal user install is unaffected. |
 | `AURORA_WEBCAM_DEMOS=<directory>` | Show local face, hand and body clips in the offline webcam input menu |
 | `AURORA_WEBCAM_PYTHON=<executable>` | Python interpreter for webcam tracking |
 | `AURORA_WEBCAM_WORKER=<file>` | External tracking worker script for a developer setup |

@@ -1,12 +1,14 @@
 """Install the separately distributed motion capture worker for the current user."""
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
+from time import monotonic
 import venv
 
 
@@ -49,24 +51,64 @@ def configuration():
     return folder / "AuroraMotionCapture" / ENVIRONMENT, PLATFORMS[system, arch]
 
 
+def progress(stage):
+    if path := os.environ.get("AURORA_MOTION_PROGRESS_FILE"):
+        Path(path).write_text(stage, encoding="ascii")
+
+
+@contextmanager
+def installation_lock(root, name=".install-lock"):
+    # The OS releases the lock even when the process is killed. Keep the file
+    # in place so concurrent launches always lock the same file.
+    with (root / name).open("a+b") as guard:
+        guard.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError("Another installation is running or the lock is unavailable.") from error
+        yield
+
+
 def install(root, lock, source):
     root.mkdir(parents=True, exist_ok=True)
-    # Exclusive file keeps two setup instances from writing the same venv.
-    lock_file = root / ".installing"
-    with lock_file.open("x"):
-        pass
-    try:
+    with installation_lock(root):
+        receipt = root / "ready"
+        repair = root / "repair-packages"
+        reinstall = receipt.is_file() or repair.is_file()
+        receipt.unlink(missing_ok=True)
+        package_start = monotonic()
+        progress("packages")
         environment = root / "venv"
+        if environment.is_symlink() or environment.is_junction():
+            raise RuntimeError("The tracking virtual environment must be a local directory.")
         python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        if not python.is_file():
-            venv.EnvBuilder(with_pip=True).create(environment)
+        try:
+            pip_works = python.is_file() and subprocess.run(
+                [str(python), "-I", "-m", "pip", "--version"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            ).returncode == 0
+        except OSError:
+            pip_works = False
+        if not pip_works:
+            venv.EnvBuilder(with_pip=True, clear=True).create(environment)
         subprocess.run(
             [str(python), "-I", "-m", "pip", "--isolated", "install",
-             "--disable-pip-version-check", "--no-cache-dir", "--require-hashes",
-             "--only-binary", ":all:", "--index-url", "https://pypi.org/simple",
+             "--disable-pip-version-check", "--progress-bar", "off", "--no-cache-dir", "--require-hashes",
+             "--only-binary", ":all:", "--timeout", "25", "--retries", "2",
+             *(["--force-reinstall"] if reinstall and pip_works else []),
+             "--index-url", "https://pypi.org/simple",
              "-r", str(lock)],
             check=True,
         )
+        verify_start = monotonic()
+        print(f"Tracking packages installed in {verify_start - package_start:.1f} s.", flush=True)
+        progress("verify")
+        repair.touch()
         subprocess.run([str(python), "-I", "-m", "pip", "--isolated", "check"], check=True)
         subprocess.run(
             [str(python), "-I", "-c",
@@ -81,8 +123,12 @@ def install(root, lock, source):
         pending = root / "worker.py.pending"
         shutil.copyfile(source, pending)
         pending.replace(root / "worker.py")
-    finally:
-        lock_file.unlink()
+        # Last write, after both dependency verification and worker publication.
+        receipt_pending = root / "ready.pending"
+        receipt_pending.write_text("1", encoding="ascii")
+        repair.unlink()
+        receipt_pending.replace(receipt)
+        print(f"Tracking models and packages verified in {monotonic() - verify_start:.1f} s.", flush=True)
 
 
 def main():

@@ -17,6 +17,14 @@ its normal avatar animations to the grid.
    access is needed. The default build has no tracking or installation
    entry point.
 
+   The progress bar advances as Python preparation, package installation, and
+   body, hand and face checks complete. After **Installation complete**, close
+   setup and start a camera or open a file immediately. The Viewer can stay open.
+   If setup fails, choose **Try again**. To fix a previously installed tracker,
+   stop tracking and choose **Repair installation** in Motion Capture Setup.
+   Installs made before the setup check was introduced need to complete setup
+   once so that the Viewer can verify their existing packages.
+
    | Platform | Worker directory |
    | --- | --- |
    | Windows x64 | `%LOCALAPPDATA%\AuroraMotionCapture\v1` |
@@ -30,6 +38,10 @@ its normal avatar animations to the grid.
    260 MB on Windows, 310 MB on Linux, 246 MB on Apple silicon, and 318 MB
    on Intel macOS, including the Python runtime and transitive dependencies.
    Allow 1.5 GiB for unpacking.
+   When packaging an experimental macOS Viewer, pass `-MotionCapture` to
+   `scripts/package-macos.ps1` to declare why the build can request a camera.
+   The installer has a separate Intel macOS lock. The normal macOS Viewer
+   distribution targets Apple silicon.
    [Third-party terms](../scripts/motion-capture/THIRD-PARTY.md)
 
    The experimental build contains the setup scripts and worker source.

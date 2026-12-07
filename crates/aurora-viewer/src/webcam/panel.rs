@@ -315,7 +315,7 @@ impl Webcam {
             }
         });
         self.open = open;
-        self.installer.show(ctx, palette);
+        self.installer.show(ctx, palette, self.capture.is_none());
         if !open {
             self.capture = None;
             self.clear_input();

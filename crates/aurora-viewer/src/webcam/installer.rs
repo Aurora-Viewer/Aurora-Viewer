@@ -36,9 +36,24 @@ pub(super) enum Installer {
     #[default]
     Closed,
     Consent,
-    Installing(mpsc::Receiver<io::Result<()>>),
+    Installing {
+        updates: mpsc::Receiver<Update>,
+        step: Step,
+    },
     Ready,
     Failed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Step {
+    Runtime,
+    Packages,
+    Verify,
+}
+
+pub(super) enum Update {
+    Progress(Step),
+    Done(io::Result<()>),
 }
 
 impl Installer {
@@ -48,16 +63,30 @@ impl Installer {
         }
     }
 
-    pub(super) fn show(&mut self, ctx: &egui::Context, palette: &Palette) {
-        if let Self::Installing(receiver) = self {
-            match receiver.try_recv() {
-                Ok(Ok(())) => *self = Self::Ready,
-                Ok(Err(error)) => {
-                    log::warn!("motion capture setup failed: {error}");
-                    *self = Self::Failed;
+    pub(super) fn show(&mut self, ctx: &egui::Context, palette: &Palette, can_repair: bool) {
+        if let Self::Installing { updates, step } = self {
+            loop {
+                match updates.try_recv() {
+                    Ok(Update::Progress(next)) => *step = next,
+                    Ok(Update::Done(result)) => {
+                        *self = match result {
+                            Ok(()) => Self::Ready,
+                            Err(error) => {
+                                log::warn!("motion capture setup failed: {error}");
+                                Self::Failed
+                            }
+                        };
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        *self = Self::Failed;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(100));
+                        break;
+                    }
                 }
-                Err(mpsc::TryRecvError::Disconnected) => *self = Self::Failed,
-                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
             }
         }
         if matches!(self, Self::Closed) {
@@ -65,6 +94,7 @@ impl Installer {
         }
         let mut accept = false;
         let mut close = false;
+        let mut retry = false;
         let modal = widgets::Modal::new(egui::Id::unique("motion_capture_setup")).show(ctx, |ui| {
             let available = ctx.content_rect().width() - 64.0;
             ui.set_width(available.clamp(180.0, 560.0));
@@ -76,7 +106,8 @@ impl Installer {
                         ui.label(tr!("webcam-setup-intro", size = size));
                         ui.add_space(8.0);
                         widgets::surface(ui, palette, |ui| {
-                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            let height = (ctx.content_rect().height() - 235.0).clamp(50.0, 220.0);
+                            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.add(egui::Label::new(egui::RichText::new(NOTICE.trim_start_matches("# ")).small()).selectable(false));
                             });
@@ -92,21 +123,33 @@ impl Installer {
                         close = ui.button(tr!("common-close")).clicked();
                     }
                 }
-                Self::Installing(_) => {
+                Self::Installing { step, .. } => {
+                    let (completed, label) = match step {
+                        Step::Runtime => (0.0, tr!("webcam-setup-runtime")),
+                        Step::Packages => (1.0, tr!("webcam-setup-packages")),
+                        Step::Verify => (2.0, tr!("webcam-setup-verify")),
+                    };
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(tr!("webcam-setup-installing"));
+                        ui.label(label);
                     });
+                    ui.add(egui::ProgressBar::new(completed / 3.0).desired_width(ui.available_width()));
                 }
                 Self::Ready => {
                     ui.colored_label(palette.success, tr!("webcam-setup-ready"));
                     ui.add_space(8.0);
-                    close = widgets::primary_button_sized(ui, palette, tr!("common-close"), egui::vec2(98.0, 28.0)).clicked();
+                    ui.horizontal_wrapped(|ui| {
+                        close = widgets::primary_button_sized(ui, palette, tr!("common-close"), egui::vec2(98.0, 28.0)).clicked();
+                        retry = ui.add_enabled(can_repair, egui::Button::new(tr!("webcam-setup-repair"))).clicked();
+                    });
                 }
                 Self::Failed => {
                     ui.label(tr!("webcam-setup-failed"));
                     ui.add_space(8.0);
-                    close = ui.button(tr!("common-close")).clicked();
+                    ui.horizontal_wrapped(|ui| {
+                        retry = ui.button(tr!("webcam-setup-retry")).clicked();
+                        close = ui.button(tr!("common-close")).clicked();
+                    });
                 }
                 Self::Closed => {}
             }
@@ -114,15 +157,21 @@ impl Installer {
         if accept {
             let (send, receive) = mpsc::channel();
             *self = match std::thread::Builder::new().name("motion-capture-setup".into()).spawn(move || {
-                let _ = send.send(install());
+                let result = install(&send);
+                let _ = send.send(Update::Done(result));
             }) {
-                Ok(_) => Self::Installing(receive),
+                Ok(_) => Self::Installing {
+                    updates: receive,
+                    step: Step::Runtime,
+                },
                 Err(error) => {
                     log::warn!("cannot start motion capture setup: {error}");
                     Self::Failed
                 }
             };
-        } else if (close || modal.should_close()) && !matches!(self, Self::Installing(_)) {
+        } else if retry {
+            *self = Self::Consent;
+        } else if (close || modal.should_close()) && !matches!(self, Self::Installing { .. }) {
             *self = Self::Closed;
         }
     }
@@ -143,23 +192,25 @@ fn download_size() -> Option<u64> {
     Some(wheels + (runtime + 500_000) / 1_000_000)
 }
 
-fn install() -> io::Result<()> {
+fn install(updates: &mpsc::Sender<Update>) -> io::Result<()> {
     let root = companion_root().ok_or_else(|| io::Error::other("user data folder unavailable"))?;
     fs::create_dir_all(&root)?;
     let stage = root.join(format!("setup-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&stage)?;
-    let result = stage_and_run(&root, &stage);
+    let result = stage_and_run(&root, &stage, updates);
     if let Err(error) = fs::remove_dir_all(&stage) {
         log::warn!("cannot remove motion capture staging files: {error}");
     }
     result
 }
 
-fn stage_and_run(root: &Path, stage: &Path) -> io::Result<()> {
+fn stage_and_run(root: &Path, stage: &Path, updates: &mpsc::Sender<Update>) -> io::Result<()> {
     for (name, contents) in FILES {
         fs::write(stage.join(name), contents)?;
     }
-    let log = fs::File::create(root.join(format!("install-{}.log", uuid::Uuid::new_v4())))?;
+    let log_path = root.join(format!("install-{}.log", uuid::Uuid::new_v4()));
+    let log = fs::File::create(&log_path)?;
+    let progress = stage.join("progress");
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -186,16 +237,36 @@ fn stage_and_run(root: &Path, stage: &Path) -> io::Result<()> {
         process.arg(stage.join("Setup.command")).arg("--install");
         process
     };
-    let status = command
+    let mut child = command
         .current_dir(stage)
         .env("AURORA_MOTION_INSTALL_ROOT", root)
+        .env("AURORA_MOTION_PROGRESS_FILE", &progress)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
-        .status()?;
+        .spawn()?;
+    let mut last = Step::Runtime;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let step = match fs::read_to_string(&progress).as_deref() {
+            Ok("packages") => Step::Packages,
+            Ok("verify") => Step::Verify,
+            _ => last,
+        };
+        if step != last {
+            let _ = updates.send(Update::Progress(step));
+            last = step;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    };
     if status.success() && companion().is_ok() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("installer exited with {status}")))
+        Err(io::Error::other(format!(
+            "installer exited with {status}; see {}",
+            log_path.display()
+        )))
     }
 }

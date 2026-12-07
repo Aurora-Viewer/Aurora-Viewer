@@ -20,16 +20,34 @@ function Install-Companion {
     New-Item -ItemType Directory -Force -Path $root | Out-Null
     $guard = [IO.File]::Open((Join-Path $root '.setup-lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try {
-        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+        Write-Output 'Starting Python runtime preparation.'
+        $runtimeWorks = $false
+        if (Test-Path -LiteralPath $python -PathType Leaf) {
+            & $python -I -c 'import sys; assert sys.version_info[:3] == (3, 12, 13)'
+            $runtimeWorks = $LASTEXITCODE -eq 0
+        }
+        if (-not $runtimeWorks) {
             $stage = Join-Path $root ('runtime-' + [Guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $stage | Out-Null
             try {
                 $archive = Join-Path $stage 'python.tar.gz'
                 Write-Output 'Downloading Python 3.12.13 ...'
-                & curl.exe --silent --show-error --fail --location --max-time 600 --output $archive $release[4]
+                & curl.exe --silent --show-error --fail --location --connect-timeout 15 --max-time 600 --retry 2 --retry-max-time 120 --output $archive $release[4]
                 if ($LASTEXITCODE -ne 0) { throw 'Python download failed.' }
-                if ((Get-Item -LiteralPath $archive).Length -ne [long]$release[2] -or
-                    (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $release[3]) {
+                # The Viewer can inherit a module path without Get-FileHash.
+                # Windows PowerShell always has the .NET SHA-256 implementation.
+                $stream = [IO.File]::OpenRead($archive)
+                try {
+                    $sha256 = [Security.Cryptography.SHA256]::Create()
+                    try {
+                        $digest = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+                    } finally {
+                        $sha256.Dispose()
+                    }
+                } finally {
+                    $stream.Dispose()
+                }
+                if ((Get-Item -LiteralPath $archive).Length -ne [long]$release[2] -or $digest -ine $release[3]) {
                     throw 'The Python archive did not match its published checksum.'
                 }
                 & tar.exe -xzf $archive -C $stage
@@ -37,6 +55,9 @@ function Install-Companion {
                 $extracted = Join-Path $stage 'python'
                 if (-not (Test-Path -LiteralPath (Join-Path $extracted 'python.exe') -PathType Leaf)) {
                     throw 'The Python executable is missing from the archive.'
+                }
+                if (Test-Path -LiteralPath $runtime) {
+                    Move-Item -LiteralPath $runtime -Destination (Join-Path $root ('damaged-runtime-' + [Guid]::NewGuid().ToString('N')))
                 }
                 Move-Item -LiteralPath $extracted -Destination $runtime
             } finally {

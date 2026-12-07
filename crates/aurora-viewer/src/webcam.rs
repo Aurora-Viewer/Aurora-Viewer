@@ -183,18 +183,33 @@ struct Capture {
 }
 
 fn companion_root() -> Option<PathBuf> {
+    if std::env::var_os("AURORA_DEMO").is_some()
+        && let Some(root) = std::env::var_os("AURORA_DEMO_MOTION_INSTALL_ROOT").map(PathBuf::from)
+        && root.is_absolute()
+    {
+        return Some(root);
+    }
     directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("AuroraMotionCapture").join("v1"))
 }
 
 fn companion() -> std::io::Result<Command> {
     let root = companion_root();
     let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "run Motion Capture Setup first");
-    let worker = std::env::var_os("AURORA_WEBCAM_WORKER")
+    let worker_override = std::env::var_os("AURORA_WEBCAM_WORKER");
+    let python_override = std::env::var_os("AURORA_WEBCAM_PYTHON");
+    if (worker_override.is_none() || python_override.is_none())
+        && !root
+            .as_ref()
+            .is_some_and(|root| std::fs::read_to_string(root.join("ready")).is_ok_and(|value| value == "1"))
+    {
+        return Err(missing());
+    }
+    let worker = worker_override
         .map(PathBuf::from)
         .or_else(|| root.as_ref().map(|root| root.join("worker.py")))
         .filter(|path| path.is_absolute() && path.is_file())
         .ok_or_else(missing)?;
-    let python = std::env::var_os("AURORA_WEBCAM_PYTHON")
+    let python = python_override
         .map(PathBuf::from)
         .or_else(|| {
             let executable = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
