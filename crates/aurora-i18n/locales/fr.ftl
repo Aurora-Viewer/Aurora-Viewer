@@ -10296,7 +10296,7 @@ monitor-status-exported = Rapport : { $file }
 monitor-overview-sub = Tout ce que consomme le viewer, sur les 60 dernières secondes
 monitor-alert-texture-pressure = Budget des textures sous pression : réduction { $step } / { $steps }, { $lowered } textures abaissées. La mémoire vidéo approche du budget du pilote.
 monitor-info-textures-given-back = { $place ->
-    [gaming] Mode jeu : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+    [gaming] Mode jeu : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à la fin du mode jeu.
     [minimized] Fenêtre réduite : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
    *[behind] Fenêtre en arrière-plan : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
 }

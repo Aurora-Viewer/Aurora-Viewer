@@ -10291,7 +10291,7 @@ monitor-status-exported = Report: { $file }
 monitor-overview-sub = Everything the viewer consumes, over the last 60 seconds
 monitor-alert-texture-pressure = Texture budget under pressure: reduction { $step } / { $steps }, { $lowered } textures lowered. Video memory is close to the driver's budget.
 monitor-info-textures-given-back = { $place ->
-    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when you come back.
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
     [minimized] Window minimized: the textures have given their video memory back to your other programs. They load again when you come back.
    *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
 }

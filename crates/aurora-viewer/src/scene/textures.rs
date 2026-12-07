@@ -4319,8 +4319,10 @@ impl TextureStreamer {
         }
         self.stats.target_bytes = target;
         self.stats.pressure = step;
-        self.stats.stepped_back =
-            texture_budget::stepped_back(self.pressure.held(), self.background.paused(), self.stepped_back, self.minimized);
+        // (the memory short now, not `Background::paused`: that stays set
+        // until the window is in front, and a game starting under gaming
+        // mode can push the viewer past the budget for a moment)
+        self.stats.stepped_back = texture_budget::stepped_back(self.pressure.held(), crowded, self.stepped_back, self.minimized);
     }
 }
 

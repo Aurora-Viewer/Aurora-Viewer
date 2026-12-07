@@ -176,7 +176,13 @@ fn vram_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot, out: &mut Vec<Action>
             ui.painter().rect_filled(
                 r,
                 crate::ui::widgets::inner_radius(ui.visuals()),
-                if on { p.warn } else { p.raised },
+                // (the accent while the window stepped back gives the
+                // memory back on purpose: not a warning)
+                match (on, t.stepped_back.is_some()) {
+                    (true, true) => p.violet,
+                    (true, false) => p.warn,
+                    (false, _) => p.raised,
+                },
             );
         }
         crate::ui::widgets::paint_elided(ui, tr!("ui-perf-texture-budget"), egui::pos2(rect.left(), cy), 120.0, font, p.muted);

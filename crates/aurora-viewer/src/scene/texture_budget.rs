@@ -272,9 +272,9 @@ pub enum SteppedBack {
 }
 
 /// The step held for a window in the background ([`Pressure::held`]),
-/// and why; None when nothing holds it, or when the viewer was past the
-/// driver's budget there ([`Background::paused`]): the memory is short
-/// then, as the monitor's warning says.
+/// and why; None when nothing holds it, or when the viewer is past the
+/// driver's budget now (`crowded`, the reading of this pass): the memory
+/// is short then, as the monitor's warning says.
 pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
     if !held || crowded {
         return None;
