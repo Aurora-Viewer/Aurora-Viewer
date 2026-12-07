@@ -3555,6 +3555,10 @@ pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_b
             };
             if choices.shown_all(key) {
                 title_button(ui, p, known.icon).on_hover_text((known.label)());
+                // the gap the bar keeps between outside and minimize
+                if key == title_buttons::OUTSIDE && choices.shown_all(title_buttons::COLLAPSE) {
+                    ui.add_space(OUTSIDE_GAP);
+                }
             }
         }
         title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
