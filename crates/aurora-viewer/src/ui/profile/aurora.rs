@@ -1687,7 +1687,8 @@ fn about_editor(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
     if w.about_preview {
         rich(ui, p, env.emoji, env.world, env.want_names, &w.about.text);
     } else {
-        ui.add(
+        crate::ui::widgets::text_edit(
+            ui,
             egui::TextEdit::multiline(&mut w.about.text)
                 .desired_width(ui.available_width())
                 .desired_rows(4)

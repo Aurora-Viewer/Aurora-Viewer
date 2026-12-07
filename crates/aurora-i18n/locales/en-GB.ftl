@@ -111,6 +111,8 @@ bug-github-expired = The authorisation code expired. Please connect again.
 
 bug-github-unauthorized = The GitHub authorisation expired or was revoked. Please connect again.
 
+ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronisation, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artefacts. Not used in VR or for photos.
+
 ui-options-favorites-access = Favourites access
 
 ui-options-favorites-access-help = Where the islands show your favourites: a button of the place island and its menu, a row under the islands, or a button of the dock and its grid.
@@ -171,6 +173,8 @@ ui-options-planet-curvature-help = Draws the world on a round planet: open water
 
 ui-options-planet-radius-help = The radius of the planet drawn, in kilometres. The Earth's is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer
 
+ui-options-far-terrain-distance-help = How far the distant land goes, in kilometres. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
+
 ui-options-login-favorites = Show my favourite landmarks at login
 
 ui-context-attach-cancelled = Attach cancelled.
@@ -230,6 +234,8 @@ common-behavior = Behaviour
 app-login-canceled = Login cancelled.
 
 ui-options-blocked-chat-greyed = Greyed
+
+ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its picture. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
 
 ui-options-flash-conversations-button-hint = When a message arrives with the Conversations window closed, its button flashes softly in violet, then stays tinted until the window is opened. Minimised, the window's bar flashes instead, then stays tinted while messages wait unread.
 
@@ -306,6 +312,8 @@ common-favorites = Favourites
 
 ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport screen even when the region says the teleport cannot be cancelled. The region still refuses to cancel those, and RLVa restrictions can still hide the button
 
+ui-options-pointer-look-help = Shape used when no special action cursor is active. The theme arrow uses the active theme’s colours.
+
 ui-options-high-contrast-help = For poor vision: white text on opaque black surfaces, one light accent and a visible border around buttons, fields and windows, instead of the skin's colours. Every text reaches at least 7:1 against its background.
 
 ui-options-high-contrast-skin = While high contrast is on (Accessibility), it replaces the skin's colours.
@@ -346,7 +354,7 @@ ui-bars-customize-bars = Customise interface
 
 ui-options-mute-when-minimized = Mute when minimised
 
-ui-options-mute-when-minimized-help = No sound at all while the viewer is minimised to the taskbar (losing the focus is not enough). Not on Wayland, which does not tell a window that it is minimised
+ui-options-mute-when-minimized-or-hidden-help = No sound at all while the viewer is minimised (losing the focus is not enough). On Wayland, also while its window is not shown: on another workspace or, on some desktops, entirely covered by another window. The microphone is off meanwhile.
 
 ui-minimap-custom-marker = Custom colour…
 
@@ -528,13 +536,20 @@ ui-places-no-favorites = Click the star of a landmark to add it to your favourit
 
 ui-bars-open-favorites = Open Places › Favourites
 
-ui-options-interface-scale-help = Drag to resize the interface live. The centre is the default size (100%). You can also type a percentage and press Enter.
+ui-options-window-scale-help = Drag to resize the windows, dialogs and notifications live. The centre is the default size (100%). You can also type a percentage and press Enter.
+ui-options-bar-scale-help = Drag to resize the top bar, the toolbars, the chat bar and the menus they open live. The centre is the default size (100%). You can also type a percentage and press Enter.
 
 ui-env-editor-cloud-color = Cloud Colour
 
 ui-env-editor-sun-color = Sun & Moon Colour
 
 ui-env-editor-fog-color = Water Fog Colour
+
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimised: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
 
 monitor-row-scene = Scene and synchronisation
 
@@ -809,6 +824,14 @@ ui-weather-fog-follow-sky = Colour of the sky’s light
 ui-weather-fog-follow-sky-tip = The fog takes the colour of the sky’s light, as the haze does; off, it takes its own colour
 
 ui-weather-fog-colour-tip = The fog’s own colour
+ui-weather-tint = Colour
+ui-weather-rain-colour = Rain colour
+ui-weather-snow-colour = Snow colour
+ui-weather-fall-colour-tip = The colour of what falls, and of what it leaves on the ground and on avatars. White is the plain rain or snow
+ui-weather-presets-tip = Sets the colour of what falls, how it falls, the puddles, the fog, the wind’s strength and the debris together; Plain puts them all back as they were at first
+ui-weather-thickness-tip = How thick the rain is: clear water is seen through and mirrors the sky; a thick liquid (blood, paint) is not seen through, and its puddles show its own colour, darker and duller
+ui-weather-fog-follows-fall = Fog takes this colour
+ui-weather-fog-follows-fall-tip = While it falls, the fog takes the colour of the rain or snow (not when it is white)
 
 wearable-favorites-all = All Favourites
 

@@ -179,6 +179,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         slurl: String::new(),
         status: Default::default(),
         ban_lines: 0,
+        vehicle_hud: Default::default(),
         parcel_icons: Vec::new(),
         local_env: false,
         env_keys: Default::default(),
@@ -239,6 +240,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         render_type_keys: Default::default(),
         ui_feature_keys: Default::default(),
         conversation_thumbnails: 0,
+        conversation_thumbnails_scroll: false,
     }
 }
 

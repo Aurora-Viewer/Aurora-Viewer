@@ -104,7 +104,11 @@ pub(super) fn snapped(ctx: &egui::Context, command: &str) -> bool {
     shadow(ctx).is_some_and(|state| state.command == command)
         && ctx
             .read_response(bars::tool_button_id(display_command(command)))
-            .is_some_and(|response| response.rect.intersects(ctx.content_rect()) && response.interact_rect.is_positive())
+            // (on the screen, the bar at its own scale or not: `bar_scale`)
+            .is_some_and(|response| {
+                crate::ui::bar_scale::layer_rect_on_screen(ctx, response.layer_id, response.rect).intersects(ctx.content_rect())
+                    && response.interact_rect.is_positive()
+            })
 }
 
 pub(super) fn is_item(ctx: &egui::Context, command: &str) -> bool {
@@ -121,12 +125,11 @@ fn preview_id() -> Id {
 pub(super) fn prepare(ctx: &egui::Context, settings: &ToolbarSettings) {
     let valid = shadow(ctx).is_some_and(|state| {
         state.base.as_ref() == settings
-            && egui::DragAndDrop::payload::<Drag>(ctx).is_some_and(|drag| drag.button.command == state.command)
-            && ctx.pointer_interact_pos().is_some_and(|pos| {
+            && ToolbarUi::carried(ctx).is_some_and(|drag| drag.button.command == state.command)
+            && crate::ui::bar_scale::pointer(ctx).is_some_and(|pos| {
                 state.region.expand(NEAR).contains(pos)
-                    && ctx.content_rect().contains(pos)
-                    && ctx
-                        .layer_id_at(pos)
+                    && crate::ui::bar_scale::screen(ctx).contains(pos)
+                    && crate::ui::bar_scale::layer_at(ctx, pos)
                         .is_none_or(|layer| layer == state.layer || layer.order == egui::Order::Background)
             })
     });
@@ -141,6 +144,9 @@ pub(super) fn prepare(ctx: &egui::Context, settings: &ToolbarSettings) {
 }
 
 pub(super) fn protect(ctx: &egui::Context, rect: Rect, layer: LayerId) {
+    // in the bars' points, as the pointer it is compared with (`free_at`),
+    // from `layer`'s own (a menu's are scaled from its corner)
+    let rect = crate::ui::bar_scale::to_local(ctx, crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect));
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<Vec<(Rect, LayerId)>>(Id::unique("toolbar_protected_drops"))
             .push((rect, layer))
@@ -159,7 +165,8 @@ pub(super) fn floating_spot(ctx: &egui::Context, drag: &Drag, settings: &Toolbar
     if drag.from.is_some() || drag.button.command != super::drawers::FLOATING {
         return None;
     }
-    free_spot(ctx, settings).filter(|pos| ctx.layer_id_at(*pos).is_none_or(|layer| layer.order == egui::Order::Background))
+    free_spot(ctx, settings)
+        .filter(|pos| crate::ui::bar_scale::layer_at(ctx, *pos).is_none_or(|layer| layer.order == egui::Order::Background))
 }
 
 /// The pointer, when a drag let go now would land on no bar, drawer or
@@ -168,10 +175,20 @@ fn free_spot(ctx: &egui::Context, settings: &ToolbarSettings) -> Option<egui::Po
     if settings.locked {
         return None;
     }
-    let pos = ctx.pointer_interact_pos().filter(|pos| ctx.content_rect().contains(*pos))?;
+    let pos = crate::ui::bar_scale::pointer(ctx).filter(|pos| crate::ui::bar_scale::screen(ctx).contains(*pos))?;
     free_at(ctx, pos).then_some(pos)
 }
 
+/// Whether a bar shows where the button dragged would land, or one of the
+/// bars' places took it this frame.
+pub(super) fn taking(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(Id::unique("toolbar_drop_handled")))
+        .unwrap_or(false)
+        || ctx.data(|data| data.get_temp::<Option<Preview>>(preview_id())).flatten().is_some()
+}
+
+/// Whether nothing of the bars is at `pos`: no bar, drawer or floating
+/// block, nor a drop one of them already took this frame.
 fn free_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     if ctx
         .data(|data| data.get_temp::<bool>(Id::unique("toolbar_drop_handled")))
@@ -194,7 +211,7 @@ fn free_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     {
         return false;
     }
-    let layer = ctx.layer_id_at(pos);
+    let layer = crate::ui::bar_scale::layer_at(ctx, pos);
     !ctx.data(|data| data.get_temp::<Vec<(Rect, LayerId)>>(Id::unique("toolbar_protected_drops")))
         .unwrap_or_default()
         .iter()
@@ -371,7 +388,7 @@ fn projected_size(ctx: &egui::Context, target: &Target, button: &ToolButton, set
 }
 
 pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, settings: &ToolbarSettings, layout: &Layout) {
-    let Some(drag) = egui::DragAndDrop::payload::<Drag>(ctx) else {
+    let Some(drag) = ToolbarUi::carried(ctx) else {
         return;
     };
     if settings.locked
@@ -391,8 +408,8 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
         clear(ctx);
         return;
     }
-    let Some(pos) = ctx.pointer_interact_pos() else { return };
-    let layer = ctx.layer_id_at(pos);
+    let Some(pos) = crate::ui::bar_scale::pointer(ctx) else { return };
+    let layer = crate::ui::bar_scale::layer_at(ctx, pos);
     let insertion = super::surface_drop::insertion(ctx);
     let targets = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     let preview = targets
@@ -409,7 +426,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
                 },
                 pos,
                 size,
-                ctx.content_rect(),
+                crate::ui::bar_scale::screen(ctx),
                 !drag.members.is_empty(),
             );
             // The canonical face still means insertion while grouping waits.
@@ -424,7 +441,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
                         bar: target.bar,
                         rank: insertion.index + usize::from(insertion.after),
                         kind: Kind::Join,
-                        rect: Rect::from_center_size(pos, size).intersect(ctx.content_rect()),
+                        rect: Rect::from_center_size(pos, size).intersect(crate::ui::bar_scale::screen(ctx)),
                     },
                 ))
             } else {
@@ -471,7 +488,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
             .fold(response.rect, |rect, item| rect.union(item.rect))
             // Block-local widths can outgrow the previous destination bounds.
             // Match the actual widget, clipping only at the viewer viewport.
-            .intersect(ctx.content_rect());
+            .intersect(crate::ui::bar_scale::screen(ctx));
         let painter = ctx.layer_painter(response.layer_id);
         let radius = ctx.global_style().visuals.widgets.inactive.corner_radius;
         painter.rect_stroke(

@@ -273,17 +273,17 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, pending: &mut std::collections:
         ui.add_space(8.0);
         if let [request] = &transfer.requests[..] {
             ui.label(RichText::new(&request.item.name).strong().color(p.ink));
-            ui.label(aurora_i18n::tr!("task-transfer-warning"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("task-transfer-warning"));
         } else {
             egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                 for request in &transfer.requests {
                     ui.label(RichText::new(&request.item.name).strong().color(p.ink));
                 }
             });
-            ui.label(aurora_i18n::tr!("task-transfer-warning-many", count = transfer.requests.len()));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("task-transfer-warning-many", count = transfer.requests.len()));
         }
         if transfer.scripted {
-            ui.label(RichText::new(aurora_i18n::tr!("task-transfer-scripted-warning")).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("task-transfer-scripted-warning")).color(p.warn));
         }
         ui.add_space(8.0);
         let ignore = aurora_i18n::tr!("task-transfer-ignore");
