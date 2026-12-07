@@ -27461,7 +27461,7 @@ impl ApplicationHandler for App {
         }
         // Before the renderer goes, which takes the viewer's own reference
         // to the device with it (#5344).
-        if let Some(gfx) = &self.gfx {
+        if let Some(gfx) = &mut self.gfx {
             gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
