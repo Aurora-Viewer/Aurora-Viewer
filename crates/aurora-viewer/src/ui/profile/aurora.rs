@@ -647,7 +647,7 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique(("aurora-profile-photo", id)), rect));
     }
-    let dropped = own && profile.is_some() && photo_drop(ui, env, rect);
+    let dropped = own && profile.is_some() && photo_drop(ui, env, w, rect);
     if pic.is_some() && !w.editing && !dropped && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
         w.open_photo(PictureSlot::SecondLife, profile.map_or(Uuid::nil(), |pr| pr.sl_image));
     }
@@ -663,43 +663,65 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
 /// or snapshot the agent has, whatever its rights (the control's DND filter
 /// is PERM_NONE). One item per drop; a folder or a selection promises
 /// nothing.
-fn photo_drop(ui: &mut egui::Ui, env: &mut Env, rect: Rect) -> bool {
-    let Some(carried) = crate::ui::inventory::drag::carried_ids(ui.ctx()) else {
-        return false;
-    };
-    if !ui.rect_contains_pointer(rect) {
-        return false;
-    }
-    let texture = match carried[..] {
+fn photo_drop(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect) -> bool {
+    let carried = crate::ui::inventory::drag::carried_ids(ui.ctx());
+    let (inside, down, released) = (
+        ui.rect_contains_pointer(rect),
+        ui.input(|i| i.pointer.primary_down()),
+        ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)),
+    );
+    let texture = carried.as_ref().and_then(|carried| match carried[..] {
         [item] => crate::world::inventory::actions::texture_asset(&env.world.inventory, item),
         _ => None,
-    };
-    let p = env.p;
-    ui.painter().circle_stroke(
-        rect.center(),
-        rect.width() / 2.0 + 2.0,
-        egui::Stroke::new(2.0, if texture.is_some() { p.violet_light } else { p.muted_dim }),
-    );
-    crate::ui::inventory::drag::feedback(
-        ui.ctx(),
-        if texture.is_some() {
-            egui::CursorIcon::Copy
-        } else {
-            egui::CursorIcon::NotAllowed
-        },
-    );
-    if !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
-        return false;
-    }
-    egui::DragAndDrop::clear_payload(ui.ctx());
-    let Some(asset) = texture else {
-        return true;
-    };
-    env.actions.push(ProfileAction::Save {
-        target: env.world.agent_id,
-        data: llsd_map! { "sl_image_id" => asset },
     });
-    true
+    if !inside {
+        w.photo_drop = None;
+    } else if let Some(carried) = &carried {
+        // What the drag holds, and whether its press was seen (the inventory
+        // can release its payload before a later window reads it).
+        w.photo_drop = texture.map(|asset| (asset, down || w.photo_drop.is_some_and(|p| p.1)));
+        let p = env.p;
+        ui.painter().circle_stroke(
+            rect.center(),
+            rect.width() / 2.0 + 2.0,
+            egui::Stroke::new(2.0, if texture.is_some() { p.violet_light } else { p.muted_dim }),
+        );
+        crate::ui::inventory::drag::feedback(
+            ui.ctx(),
+            if texture.is_some() {
+                egui::CursorIcon::Copy
+            } else {
+                egui::CursorIcon::NotAllowed
+            },
+        );
+    } else if down {
+        // The payload went while the button is still held: Escape, or another
+        // window consumed the drag. It is no drop.
+        w.photo_drop = None;
+    }
+    // The inventory defers the release to a later pass and clears the payload
+    // itself: the press seen over the picture is enough to land it when the
+    // button comes up.
+    let landed = w
+        .photo_drop
+        .filter(|_| inside && (released || (!down && w.photo_drop.is_some_and(|p| p.1))))
+        .map(|p| p.0);
+    let mut consume = false;
+    if let Some(asset) = landed {
+        consume = true;
+        w.photo_drop = None;
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        env.actions.push(ProfileAction::Save {
+            target: env.world.agent_id,
+            data: llsd_map! { "sl_image_id" => asset },
+        });
+    } else if inside && carried.is_some() && released {
+        // A folder or another asset is consumed here too, so that it neither
+        // opens the picture nor leaks to another target.
+        consume = true;
+        egui::DragAndDrop::clear_payload(ui.ctx());
+    }
+    consume
 }
 
 /// The name (with a staff member's tag), the names under it, the birth

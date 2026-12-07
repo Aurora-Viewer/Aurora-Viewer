@@ -705,6 +705,59 @@ fn an_inventory_texture_dropped_on_our_profile_picture_changes_it_at_once() {
 }
 
 #[test]
+fn our_profile_picture_still_takes_the_drop_when_the_payload_is_cleared_before_the_release() {
+    // The inventory defers a release to a later pass and clears the payload
+    // itself. The picture remembers the press it saw, so the drop lands when
+    // the button comes up even if the payload is already gone.
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    f.settle();
+    let rect: Rect = f
+        .ctx
+        .data(|data| data.get_temp(egui::Id::unique(("aurora-profile-photo", f.id))))
+        .expect("our profile picture");
+    let texture = Uuid::from_u128(7201);
+    let asset = Uuid::from_u128(72011);
+    f.world.inventory.items.insert(
+        texture,
+        aurora_net::inventory::InvItem {
+            id: texture,
+            asset_id: asset,
+            asset_type: 0,
+            ..Default::default()
+        },
+    );
+    // a press, then the texture held over the picture
+    f.frame_actions(vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(texture));
+    f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+    // the payload goes before the profile sees the release
+    egui::DragAndDrop::clear_payload(&f.ctx);
+    let (_, actions) = f.frame_actions(vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ]);
+    assert!(
+        matches!(&actions[..], [ProfileAction::Save { target, data }] if *target == f.id && data["sl_image_id"].as_uuid() == asset),
+        "{} actions",
+        actions.len()
+    );
+}
+
+#[test]
 fn profile_photo_click_opens_the_right_asset_in_both_profile_styles_and_compact_layout() {
     for (classic, compact) in [(false, false), (false, true), (true, false)] {
         for first_life in [false, true] {
