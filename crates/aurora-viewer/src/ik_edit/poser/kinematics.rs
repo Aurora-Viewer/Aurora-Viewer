@@ -78,6 +78,24 @@ fn poser_root(rig: &Rig, bone: usize, enabled: &[bool]) -> usize {
     }
     start
 }
+/// The rotation of a joint matrix whose scale is known, signs included
+/// (`Rig::world_with` builds it as translation × rotation × scale). A
+/// shape slider can leave a joint a negative scale on one axis, and a
+/// matrix alone does not tell which: glam's decomposition puts the sign on
+/// X and turns the rotation half a turn when another axis is the mirrored
+/// one.
+pub(super) fn signed_rotation(m: Mat4, scale: Vec3) -> Option<Quat> {
+    if !scale.is_finite() || scale.abs().min_element() < 1e-5 {
+        return None;
+    }
+    let axes = glam::Mat3::from_cols(
+        m.x_axis.truncate() / scale.x,
+        m.y_axis.truncate() / scale.y,
+        m.z_axis.truncate() / scale.z,
+    );
+    let q = Quat::from_mat3(&axes).normalize();
+    q.is_finite().then_some(q)
+}
 impl SubjectPose {
     pub(super) fn resolved(&self, rig: &Rig, model: Mat4) -> LocalPose {
         let mut pose = LocalPose {
@@ -134,17 +152,9 @@ impl SubjectPose {
         let mut world = Vec::with_capacity(n);
         for (joint, scale) in frame.joints.iter().zip(&self.scales) {
             let m = inverse * *joint;
-            if scale.abs().min_element() < 1e-5 {
-                return None;
-            }
-            let axes = glam::Mat3::from_cols(
-                m.x_axis.truncate() / scale.x,
-                m.y_axis.truncate() / scale.y,
-                m.z_axis.truncate() / scale.z,
-            );
-            let q = Quat::from_mat3(&axes).normalize();
+            let q = signed_rotation(m, *scale)?;
             let p = m.w_axis.truncate();
-            if !q.is_finite() || !p.is_finite() {
+            if !p.is_finite() {
                 return None;
             }
             world.push((q, p));

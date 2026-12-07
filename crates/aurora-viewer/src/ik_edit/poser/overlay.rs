@@ -69,7 +69,18 @@ impl Editor {
         }
     }
     fn sync_pose_bone(&mut self, bone: usize, frame: &Frame) {
-        let (_, rotation, position) = (frame.model.inverse() * frame.joints[bone]).to_scale_rotation_translation();
+        let local = frame.model.inverse() * frame.joints[bone];
+        let (_, rotation, position) = local.to_scale_rotation_translation();
+        // a joint a shape slider mirrors: read with its known scale signs,
+        // as the commit composes its parent's (`kinematics::signed_rotation`)
+        let rotation = self
+            .poser
+            .sessions
+            .get(&self.poser.subject)
+            .and_then(|s| s.pose.scales.get(bone).copied())
+            .filter(|scale| scale.min_element() < 0.0)
+            .and_then(|scale| kinematics::signed_rotation(local, scale))
+            .unwrap_or(rotation);
         self.position = position;
         self.set_rotation(rotation);
     }
