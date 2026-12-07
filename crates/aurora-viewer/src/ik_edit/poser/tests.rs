@@ -546,8 +546,7 @@ fn poser_joint_off_followers_take_no_change() {
     let rig = &world.avatar_lib.rig;
     let frame = Frame::new(&world).unwrap();
     let names = |list: &[&str]| list.iter().map(|n| rig.names[*n]).collect::<Vec<_>>();
-    let [head, wrist, elbow, shoulder, left_wrist] =
-        names(&["mHead", "mWristRight", "mElbowRight", "mShoulderRight", "mWristLeft"])[..]
+    let [head, wrist, elbow, shoulder, left_wrist] = names(&["mHead", "mWristRight", "mElbowRight", "mShoulderRight", "mWristLeft"])[..]
     else {
         unreachable!()
     };

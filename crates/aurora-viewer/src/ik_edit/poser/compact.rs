@@ -745,7 +745,9 @@ impl Editor {
                     ui.label(egui::RichText::new(aurora_i18n::tr!("poser-joint-off")).size(11.5).color(p.muted));
                 }
                 let edited = ui
-                    .add_enabled_ui(posed, |ui| self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone]))
+                    .add_enabled_ui(posed, |ui| {
+                        self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone])
+                    })
                     .inner;
                 if edited {
                     self.apply_joint_value(rig, frame, bone, value);
