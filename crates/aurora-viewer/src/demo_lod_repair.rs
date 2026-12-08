@@ -44,17 +44,24 @@
 //!
 //! `AURORA_DEMO_LOD_REPAIR=field` shows the lighter versions of a dense high
 //! level instead (`scene::high_band`): one mesh, 1.5 m across, in twelve
-//! rows of six from 3 m to 14 m along the start view, just under the eye
-//! and each row a little higher than the one before. The near rows draw
-//! the high level as uploaded, the next ones its lighter version, those
-//! from about 1.4 times farther a lighter one still, the last ones the
+//! rows of six from 2.5 m to 14 m along the start view, just under the eye
+//! and each row a little higher than the one before. The near row draws
+//! the high level as uploaded, the next ones its three lighter versions in
+//! turn, each for half the size of the one before, the last ones the
 //! medium level. The mesh is the
 //! heavy knot, or the glTF or COLLADA file `AURORA_DEMO_LOD_FILE` names (a
 //! file of the tester's: none is in the repository), its models together
 //! as the file places them, without their skin. The counts are written at
 //! the same frames, with the objects drawn from each version of the high
-//! level. `AURORA_LOD_HIGH_BANDS=1` draws the single lighter version of
-//! before, for an A/B measurement.
+//! level. `AURORA_LOD_HIGH_BANDS=0` draws the high levels as uploaded, for
+//! an A/B measurement.
+//!
+//! `AURORA_DEMO_LOD_REPAIR=worn` dresses the avatars of `AURORA_DEMO_CROWD`
+//! instead: each wears the knot rigged to its chest (a real mesh asset with
+//! its skin, where the dense mesh of `AURORA_DEMO_ANIMESH` is built straight
+//! for the GPU and never lightened), drawn from the versions of what an
+//! avatar wears (`scene::worn_band`: from 2.5 m, 5 m and 10 m). From
+//! `AURORA_DEMO_POS=135,134` the crowd stands 3 to 18 m away.
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -71,6 +78,10 @@ const FIELD: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0007);
 /// past the first rows (`scene::high_band`).
 const FIELD_ROWS: [f32; 12] = [2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 7.0, 8.0, 9.0, 11.0, 14.0];
 const FIELD_COLUMNS: usize = 6;
+const WORN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0008);
+/// `worn`: the local id of the knot an avatar of the crowd wears, from the
+/// avatar's (`demo::crowd_events` leaves it free).
+const WORN_SLOT: u32 = 61;
 const FIELD_SIZE: f32 = 1.5;
 const LOCAL_ID: u32 = 9_860;
 const ARRIVE_FRAME: u64 = 120;
@@ -94,6 +105,10 @@ fn on() -> bool {
 
 fn field() -> bool {
     std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "field")
+}
+
+fn wearing() -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "worn")
 }
 
 fn switching() -> bool {
@@ -363,6 +378,92 @@ fn install_field(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets:
     Ok(modelled / modelled.max_element().max(1e-6) * FIELD_SIZE)
 }
 
+/// `worn`: the knot rigged to the chest, 0.5 m across in front of it, its
+/// four levels the same (a heavy mesh body); the asset and its skin.
+fn worn_asset(
+    rig: &crate::scene::anim::Rig,
+) -> Result<(Vec<u8>, aurora_assets::MeshHeader, Option<Arc<aurora_assets::SkinInfo>>), aurora_assets::AssetError> {
+    use aurora_assets::AssetError;
+    let joint = *rig.names.get("mChest").ok_or_else(|| AssetError::invalid("no mChest"))?;
+    let inverse = rig.default_world_inv[joint];
+    let chest = inverse.inverse().w_axis.truncate();
+    // the knot's plane faces the avatar's front (+X)
+    let turn = |v: [f32; 3]| Vec3::new(v[2], v[0], v[1]);
+    let mut knot = knot();
+    for vertex in &mut knot.vertices {
+        vertex.position = (chest + Vec3::X * 0.3 + turn(vertex.position) * 0.16).to_array();
+        vertex.normal = turn(vertex.normal).to_array();
+        vertex.weights = [1.0, 0.0, 0.0, 0.0];
+    }
+    let mut model = model(vec![knot]);
+    model.skin = Some(import_mesh::Skin {
+        names: vec!["mChest".into()],
+        inverse_bind: vec![inverse],
+        alternate_bind: Vec::new(),
+        bind_shape: glam::Mat4::IDENTITY,
+        pelvis_offset: 0.0,
+    });
+    let data = encode::asset(
+        &[Some(model.clone()), Some(model.clone()), Some(model.clone()), Some(model)],
+        None,
+        &import_mesh::process::Physics::default(),
+        encode::Options {
+            skin: true,
+            ..Default::default()
+        },
+    )?;
+    let header = aurora_assets::parse_mesh_header(&data)?;
+    let skin = header
+        .skin
+        .and_then(|range| aurora_assets::mesh::section_bytes(&data, range))
+        .map(aurora_assets::decode_skin)
+        .transpose()?
+        .map(Arc::new);
+    Ok((data, header, skin))
+}
+
+/// `worn`: the rigged knot in the scene's mesh cache, repaired.
+fn install_worn(scene: &mut crate::scene::Scene) -> Result<(), aurora_assets::AssetError> {
+    let rig = scene.avatar_lib.rig.clone();
+    let (data, header, skin) = worn_asset(&rig)?;
+    scene.meshes.insert_local(WORN, Arc::new(data), header, skin);
+    scene.meshes.repair_local(&WORN);
+    Ok(())
+}
+
+/// `worn`: the rigged knot on the chest of each of the `n` avatars of
+/// `AURORA_DEMO_CROWD` (`demo::crowd_events`).
+fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
+    let sculpt = SculptParams {
+        texture: WORN,
+        sculpt_type: LL_SCULPT_TYPE_MESH,
+    };
+    (0..n)
+        .map(|k| {
+            let avatar = 100_000 + k * 64;
+            let mut worn = prim(
+                avatar + WORN_SLOT,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::splat(0.5),
+                aurora_prim::VolumeParams {
+                    sculpt: Some(sculpt),
+                    ..Default::default()
+                },
+                te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+                ExtraParams {
+                    sculpt: Some(sculpt),
+                    ..Default::default()
+                },
+                "",
+            );
+            worn.parent_id = avatar;
+            worn.state = 0x10; // chest
+            worn
+        })
+        .collect()
+}
+
 /// `field`: `FIELD_COLUMNS` objects in each row, `FIELD_ROWS` metres along
 /// the horizontal look from `pos`, spread across it.
 fn field_objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
@@ -504,6 +605,27 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         return;
     }
     let look = Vec3::new(forward.x, forward.y, 0.0).try_normalize().unwrap_or(Vec3::X);
+    if wearing() {
+        let Some(n) = crate::demo::crowd_count() else {
+            log::warn!("demo lod repair: worn needs AURORA_DEMO_CROWD");
+            return;
+        };
+        let start = std::time::Instant::now();
+        match install_worn(scene) {
+            Ok(()) => {
+                log::info!(
+                    "demo lod repair: frame {frame}, {n} avatars wearing a knot from {eye:.1?} ({:.0} ms to load)",
+                    start.elapsed().as_secs_f64() * 1e3
+                );
+                world.apply(NetEvent::ObjectUpdates {
+                    handle: HANDLE,
+                    objects: worn_objects(n),
+                });
+            }
+            Err(e) => log::warn!("demo lod repair: worn: {e}"),
+        }
+        return;
+    }
     if field() {
         let start = std::time::Instant::now();
         match install_field(scene) {
@@ -592,6 +714,32 @@ mod tests {
         }
         assert!(aurora_assets::parse_mesh_header(&data).is_ok() && size.max_element() > 0.0);
         assert_eq!(field_objects(size, Vec3::ZERO, Vec3::X).len(), FIELD_ROWS.len() * FIELD_COLUMNS);
+    }
+
+    /// The worn knot is a rigged mesh dense enough for lighter versions, one
+    /// per avatar of the crowd, which stands at the distances of all three.
+    #[test]
+    fn the_worn_knot_is_rigged_and_dense() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let (data, header, skin) = worn_asset(&library.rig).expect("worn knot");
+        assert_eq!(skin.expect("skin").joint_names, ["mChest"]);
+        let high = header.lods[header.actual_lod(3).unwrap()].unwrap().1;
+        assert_eq!(plan(3, high, high), Plan::Lighten);
+        assert!(!data.is_empty());
+        let objects = worn_objects(40);
+        assert_eq!(objects.len(), 40);
+        for (k, o) in (0u32..).zip(&objects) {
+            assert_eq!((o.parent_id, o.local_id), (100_000 + k * 64, 100_000 + k * 64 + WORN_SLOT));
+        }
+        // from AURORA_DEMO_POS=135,134 the crowd (138 to 152.4 m east) is
+        // 3 to 18 m away: every worn version
+        let fov = 60f32.to_radians();
+        let near = Some(crate::scene::WORN_NEAR);
+        let bands: Vec<u8> = [3.0, 6.0, 12.0, 18.0]
+            .into_iter()
+            .map(|d| crate::scene::high_band(2.2, d, 2.0, fov, true, near))
+            .collect();
+        assert_eq!(bands, [1, 2, 3, 3]);
     }
 
     /// The high level of both assets is dense enough for a lighter version.
