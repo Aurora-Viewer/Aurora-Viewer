@@ -2805,7 +2805,7 @@ fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
         let names: Vec<&str> = fields.next()?.split('+').map(str::trim).collect();
         if !names
             .iter()
-            .all(|n| matches!(*n, "height" | "new" | "both" | "lift") || ab_part(n) != 0)
+            .all(|n| matches!(*n, "height" | "new" | "both" | "lift" | "turned") || ab_part(n) != 0)
         {
             return None;
         }
@@ -2835,6 +2835,13 @@ fn ab_is_off() -> Option<bool> {
 // (the ray's start as it is today), None for another mode or none.
 fn ab_lift() -> Option<bool> {
     if ab_named("lift") { ab_is_off() } else { None }
+}
+
+// SCRATCH-AB: with `turned`, whether the alternation is in its second half:
+// the contact shadows then darken the surfaces turned from the light as
+// they did (contact_shadows.wgsl `turned_from_light`).
+pub(crate) fn ab_turned_off() -> bool {
+    ab_named("turned") && ab_is_off() == Some(true)
 }
 
 // SCRATCH-AB: the changes to the traced indirect light that are not proven

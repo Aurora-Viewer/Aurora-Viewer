@@ -14928,7 +14928,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
 | `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
-| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis, temporary: alternates a change to the traced shadows or the traced indirect light on and off in one launch, to compare both at one place (names in Details) |
+| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis, temporary: alternates a change to the traced shadows, the contact shadows or the traced indirect light on and off in one launch, to compare both at one place (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -15031,7 +15031,14 @@ What the inventory must show with these scenarios:
   surface was not on last frame's screen given further sun rays
   (`UNCOVERED_RAYS`), then one ray. `both`: the two together. `lift`: a
   traced ray started at the skin, then where the pose's wait puts it
-  (`AURORA_RT_LIFT`). The traced indirect light's names, each on in the
+  (`AURORA_RT_LIFT`). `turned` (ray tracing or not): a surface turned from
+  the sun takes no contact shadow (contact_shadows.wgsl
+  `turned_from_light`), then the contact shadow of its own mesh as before:
+  dark triangles in steps along the edge of shade of a rounded mesh, an
+  avatar's chest or a dress (demo `AURORA_DEMO_SHEER=skinsolid`,
+  `AURORA_DEMO_TOD=2`, `AURORA_DEMO_SUN=300,30`,
+  `AURORA_DEMO_CAMERA=drift,810,720,45,10,1200`, frame 1400). The traced
+  indirect light's names, each on in the
   first state and off in the second whatever a launch without the
   variable does: `facing` and `twin` (a launch has both): a hit takes the
   screen's colour only from the face the view shows, met from its front
@@ -15042,9 +15049,9 @@ What the inventory must show with these scenarios:
   stood in place (#5972). `glow`: those three together, #5720's. `crease`
   (a launch does not have it): the bounced light brought up to full
   resolution from the traced pixels of the same face, same depth and
-  facing, then by depth alone (`cs_gi_filter`). With
-  `AURORA_RT_LIGHTS_DIAG`, a bar at the right edge of the image is green
-  in the first state and red in the second; the `rt noise` line of
+  facing, then by depth alone (`cs_gi_filter`). Under the traced lights,
+  a bar at the right edge of the image is green in the first state and
+  red in the second; the `rt noise` line of
   `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2` (`ab 0` without the
   alternation).
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
