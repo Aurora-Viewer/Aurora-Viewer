@@ -192,7 +192,9 @@ pub enum GeomKey {
         /// when the level was first built generated, generated when it was
         /// first built as uploaded), for the high level its lighter version
         /// drawn the largest; 2 up to `HIGH_BANDS` the coarser lighter
-        /// versions of the high level, drawn smaller (`high_band`).
+        /// versions of the high level, drawn smaller (`high_band`); with
+        /// `meshes::SHUT`, the same versions made without the triangles
+        /// enclosed in the mesh's shells, for opaque objects.
         alt: u8,
     },
     /// A Linden tree of a species (`aurora_prim::tree`), shared by every
@@ -524,6 +526,11 @@ pub struct ObjGpu {
     /// Geometry faces the records were built for (fully transparent faces
     /// get no record, so `faces` can be shorter).
     pub built_faces: usize,
+    /// Whether the object was taken as opaque when its geometry was last
+    /// chosen (`shut_opaque`): a lighter version without its enclosed
+    /// triangles (`meshes::SHUT`) is chosen again when its faces say
+    /// otherwise.
+    pub shut_opaque: Option<bool>,
     pub is_avatar: bool,
     pub parcel_hidden: bool,
     /// Left out by a hidden rendering type (`render_types`), the avatar
@@ -596,7 +603,7 @@ impl ObjGpu {
     /// another level.
     pub fn high_variant(&self) -> Option<u8> {
         match self.wanted_geom.or(self.geom) {
-            Some(GeomKey::Mesh { lod: 3, alt, .. }) => Some(alt),
+            Some(GeomKey::Mesh { lod: 3, alt, .. }) => Some(meshes::band_of(alt)),
             _ => None,
         }
     }
@@ -1158,6 +1165,9 @@ pub struct Scene {
     /// class only the faces using it are classified again.
     slot_users: std::collections::BTreeSet<(u32, u32)>,
     alpha_changes_tmp: Vec<u32>,
+    /// Objects whose faces turned opaque or stopped being since their
+    /// geometry was chosen (`ObjGpu::shut_opaque`): synced again.
+    shut_recheck: Vec<usize>,
     /// `rebuild_reslotted`'s list, kept for its room.
     reslotted_tmp: Vec<Uuid>,
     /// Main-thread time a frame gives to the full syncs that can wait
@@ -2311,6 +2321,7 @@ impl Scene {
             preview_images: HashMap::new(),
             slot_users: Default::default(),
             alpha_changes_tmp: Vec::new(),
+            shut_recheck: Vec::new(),
             reslotted_tmp: Vec::new(),
             sync_budget: std::time::Duration::from_millis(1),
             geom_trash: Default::default(),
@@ -2534,13 +2545,7 @@ impl Scene {
             // the skin bindings go with the last detail level of the mesh:
             // an object drawn with them holds one of its geometries
             if let GeomKey::Mesh { id, .. } = key
-                && !(0..4 * (HIGH_BANDS + 1)).any(|i| {
-                    self.geoms.contains_key(&GeomKey::Mesh {
-                        id,
-                        lod: i & 3,
-                        alt: i >> 2,
-                    })
-                })
+                && !(0..4u8).any(|lod| meshes::variants().any(|alt| self.geoms.contains_key(&GeomKey::Mesh { id, lod, alt })))
             {
                 self.skin_binds.release(&id);
                 // no object wants it any more: a download still waiting goes
@@ -3776,6 +3781,12 @@ impl Scene {
     /// the anchors written here (anchors.rs) and is not visited.
     pub fn sync(&mut self, renderer: &mut Renderer, world: &mut World, view: &CullView) {
         self.finish_mesh_lod_resets(world, Instant::now());
+        for idx in std::mem::take(&mut self.shut_recheck) {
+            if let Some(object) = world.objects.get_mut_untracked(idx) {
+                object.render.needs_records = true;
+                self.sets.dirty.insert(idx);
+            }
+        }
         self.update_surface_protection(world);
         if self.parcel_visibility_version != world.parcel_visibility.version {
             self.parcel_visibility_version = world.parcel_visibility.version;
@@ -4297,6 +4308,9 @@ impl Scene {
                     self.list_index.set(idx, g);
                     // (a face that became see-through, or stopped being)
                     self.pick.changed(idx);
+                    if shut_changed(g) {
+                        self.shut_recheck.push(idx);
+                    }
                 }
             }
         }
@@ -4358,6 +4372,9 @@ impl Scene {
             }
         }
         g.special = is_special(&g.faces);
+        if shut_changed(g) {
+            self.shut_recheck.push(idx);
+        }
     }
 
     /// Keep `light_objects` in step with an object's light parameters.
@@ -4450,7 +4467,17 @@ impl Scene {
                 .objects
                 .get(idx)
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
-            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
+            let mut slack =
+                plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
+            // (an opaque object drawn from a lighter version: the camera
+            // may cross its bounding sphere, where `SHUT` versions stop)
+            if self
+                .gpu
+                .get(idx)
+                .is_some_and(|g| g.shut_opaque == Some(true) && g.high_variant().is_some_and(|band| band > 0))
+            {
+                slack = slack.min((distance - shut_distance(radius)).abs());
+            }
             self.sets.lod.watch(idx, slack);
         }
     }
@@ -4691,6 +4718,11 @@ impl Scene {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
+        let opaque = shut_opaque(self.gpu.get(idx), o);
+        let lightened =
+            self.sync_ctx(world, &renderer.records, view.eye, now)
+                .shut(idx, o, key, lightened, (lod_radius, lod_dist, worn), hud);
+        self.gpu[idx].shut_opaque = Some(opaque);
         let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
@@ -7952,6 +7984,51 @@ struct AvatarSkeleton {
 /// texture-entry alpha. A glTF material ignores the texture entry's color
 /// (LLVolumeGeometryManager::genDrawInfo): its faces are always built and
 /// `FaceDraw::fully_transparent` decides.
+/// How far the camera stands at least outside the bounding sphere of an
+/// object that draws a `SHUT` version (meshes::SHUT): its near plane
+/// (`camera::second::NEAR`, 0.05 m) cuts nothing of the object off, with
+/// room to spare.
+const SHUT_CLEARANCE: f32 = 0.25;
+
+/// The distance from its centre past which an object of bounding radius
+/// `radius` may draw a `SHUT` version: from inside its sphere the camera
+/// could stand inside one of its shells.
+fn shut_distance(radius: f32) -> f32 {
+    radius + SHUT_CLEARANCE
+}
+
+/// Whether the lighter versions made without their enclosed triangles are
+/// drawn (`AURORA_LOD_SHUT=off`: never, to compare). Read once.
+fn shut_versions() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")))
+}
+
+/// Faces a mesh has at most (LLModel::MAX_MODEL_FACES).
+const MESH_FACES: usize = 8;
+
+/// Whether every face of the object hides what lies behind it: the faces
+/// built last, all of them opaque (none fully transparent and left out,
+/// none blended nor masked); before the first build, its texture entries
+/// (opaque colour, no material: a texture's alpha is not known yet, and
+/// counts as opaque until it is, as for `face_mode`).
+fn shut_opaque(g: Option<&ObjGpu>, o: &Object) -> bool {
+    match g.filter(|g| !g.faces.is_empty()) {
+        Some(g) => faces_opaque(g),
+        None => (0..MESH_FACES).all(|face| o.visual_texture_face(face).color[3] >= 0.999 && o.visual_material(face).is_none()),
+    }
+}
+
+fn faces_opaque(g: &ObjGpu) -> bool {
+    g.faces.len() == g.built_faces && g.faces.iter().all(|f| matches!(f.pass, Pass::Opaque | Pass::OpaqueTwoSided))
+}
+
+/// The object draws a lighter version of its high level, and its faces no
+/// longer say what they said when it was chosen (`ObjGpu::shut_opaque`).
+fn shut_changed(g: &ObjGpu) -> bool {
+    g.high_variant().is_some_and(|band| band > 0) && g.shut_opaque.is_some_and(|opaque| opaque != faces_opaque(g))
+}
+
 fn te_invisible(o: &Object, face: usize) -> bool {
     o.visual_texture_face(face).color[3] < 0.004 && o.visual_material(face).is_none()
 }

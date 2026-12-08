@@ -534,12 +534,13 @@ impl SyncCtx<'_> {
             hud,
             self.level_for(idx, o, radius, distance),
         );
-        Some(self.variant(idx, o, lod, (radius, distance, worn)))
+        Some(self.variant(idx, o, lod, (radius, distance, worn), hud))
     }
 
     /// The geometry of the object at level `lod`, of the variant the
     /// settings ask for at this size on screen (`Scene::mesh_variant`).
-    fn variant(&self, idx: usize, o: &Object, lod: u8, (radius, distance, worn): (f32, f32, bool)) -> Option<GeomKey> {
+    fn variant(&self, idx: usize, o: &Object, lod: u8, metrics: (f32, f32, bool), hud: bool) -> Option<GeomKey> {
+        let (radius, distance, worn) = metrics;
         let lightened = super::mesh_inspection::high_lightened(
             self.mesh_lod_overrides,
             o,
@@ -547,7 +548,39 @@ impl SyncCtx<'_> {
             lod,
             self.band_for(idx, radius, distance, worn),
         );
-        Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
+        let key = Scene::object_geom_key(o, lod);
+        let lightened = self.shut(idx, o, key, lightened, metrics, hud);
+        Scene::mesh_variant(self.meshes, self.lod_repair, lightened, key)
+    }
+
+    /// `lightened` (a lighter version of the high level, `high_lightened`)
+    /// with `meshes::SHUT` when the object may draw it without the
+    /// triangles enclosed in its shells: an opaque object
+    /// (`scene::shut_opaque`, as its geometry was last chosen) of a mesh
+    /// that is not rigged, neither worn nor a HUD attachment, with the
+    /// camera outside its bounding sphere (`scene::shut_distance`). Anywhere
+    /// else an enclosed triangle could be seen: through a face that lets
+    /// the eye through, on a mesh that bends, from inside a shell.
+    pub(super) fn shut(
+        &self,
+        idx: usize,
+        o: &Object,
+        key: Option<GeomKey>,
+        lightened: u8,
+        (radius, distance, worn): (f32, f32, bool),
+        hud: bool,
+    ) -> u8 {
+        let Some(GeomKey::Mesh { id, lod: 3, .. }) = key else {
+            return lightened;
+        };
+        let wanted = lightened > 0
+            && !hud
+            && !worn
+            && super::shut_versions()
+            && distance > super::shut_distance(radius)
+            && self.meshes.meta(&id).is_some_and(|m| m.skin.is_none())
+            && super::shut_opaque(self.gpu.get(idx), o);
+        if wanted { lightened | super::meshes::SHUT } else { lightened }
     }
 
     /// What this frame's sync does with an object. A transform-only update
@@ -598,7 +631,7 @@ impl SyncCtx<'_> {
             hud,
             self.level_for(idx, o, metrics.0, metrics.1),
         );
-        let Some(key) = self.variant(idx, o, lod, metrics) else {
+        let Some(key) = self.variant(idx, o, lod, metrics, hud) else {
             return full();
         };
         if g.wanted_geom != Some(key) || g.geom != Some(key) {

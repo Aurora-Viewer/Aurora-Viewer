@@ -59,6 +59,7 @@
 use crate::MeshFace;
 
 pub mod deviation;
+pub mod enclosed;
 pub mod repair;
 
 /// The limits of one generated level.
@@ -114,9 +115,9 @@ pub struct LodLevel {
     pub error: f32,
 }
 
-/// The version of the levels this simplifier and `repair` make: raise it
-/// with any change that makes other levels, so that the levels the viewer
-/// kept in its cache are made again.
+/// The version of the levels this simplifier, `repair` and `enclosed`
+/// make: raise it with any change that makes other levels, so that the
+/// levels the viewer kept in its cache are made again.
 pub const VERSION: u32 = 1;
 
 /// Simplify `faces` down to each target in turn; targets go from the finest

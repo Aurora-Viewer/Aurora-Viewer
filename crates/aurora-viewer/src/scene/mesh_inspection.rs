@@ -263,10 +263,19 @@ impl Scene {
         let mut counts = [0; super::HIGH_BANDS as usize + 1];
         for g in &self.gpu {
             if let Some(GeomKey::Mesh { lod: 3, alt, .. }) = g.geom {
-                counts[usize::from(alt.min(super::HIGH_BANDS))] += 1;
+                counts[usize::from(super::meshes::band_of(alt))] += 1;
             }
         }
         counts
+    }
+
+    /// The objects drawn now from a lighter version made without the
+    /// triangles enclosed in its shells (`meshes::SHUT`).
+    pub fn lod_shut_objects(&self) -> usize {
+        self.gpu
+            .iter()
+            .filter(|g| matches!(g.geom, Some(GeomKey::Mesh { lod: 3, alt, .. }) if alt & super::meshes::SHUT != 0))
+            .count()
     }
 
     pub fn mesh_info(&self, world: &World, idx: usize) -> Option<MeshInfo> {

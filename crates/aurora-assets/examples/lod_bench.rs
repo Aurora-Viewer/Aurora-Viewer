@@ -16,7 +16,11 @@
 //! each error (fractions of its largest dimension; the normals averaged
 //! over `--relief` times the error, as `repair` does): triangles kept,
 //! time, distance between the surfaces, slide of the texture
-//! (`deviation::measure`) and turn of the shading normals.
+//! (`deviation::measure`) and turn of the shading normals. With
+//! `LOD_HIDDEN` set: the triangles enclosed in a closed shell
+//! (`mesh_lod::enclosed`), checked against renders of the model from
+//! outside, and the versions made with and without them
+//! (`LOD_HIDDEN_ONLY`: the check alone).
 //!
 //! Prints, per mesh and per level (1/4, 1/16 and 1/64 of the triangles):
 //! the triangles reached, the time of the whole chain, and the distance
@@ -754,6 +758,80 @@ fn load_model(path: &std::path::Path) -> Vec<(String, Vec<MeshFace>)> {
 
 /// The high level of a model against versions within each error: what the
 /// viewer would draw instead of it, and how far that is from it.
+/// The triangles drawn in front from outside the model, from `dirs`
+/// directions spread over the sphere, each drawn at `res` by `res` with a
+/// depth buffer of the faces turned to the eye (a one-sided face lets the
+/// eye through its back): what checks `mesh_lod::enclosed`, which may
+/// leave out none of them.
+fn drawn_from_outside(soup: &Soup, dirs: usize, res: usize) -> Vec<bool> {
+    let n = soup.triangles.len();
+    let mut seen = vec![false; n];
+    let (mut front_d, mut front_i) = (vec![f32::INFINITY; res * res], vec![u32::MAX; res * res]);
+    let golden = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    for k in 0..dirs {
+        let z = 1.0 - 2.0 * (k as f32 + 0.5) / dirs as f32;
+        let r = (1.0 - z * z).max(0.0).sqrt();
+        let d = [r * (golden * k as f32).cos(), r * (golden * k as f32).sin(), z];
+        let helper = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let u = normalize(cross(d, helper));
+        let v = cross(d, u);
+        let proj: Vec<V3> = soup.positions.iter().map(|&p| [dot(p, u), dot(p, v), dot(p, d)]).collect();
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for p in &proj {
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let side = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-9);
+        let scale = res as f32 / side;
+        let to_px = |p: V3| [(p[0] - lo[0]) * scale, (p[1] - lo[1]) * scale, p[2]];
+        front_d.fill(f32::INFINITY);
+        front_i.fill(u32::MAX);
+        for (t, tri) in soup.triangles.iter().enumerate() {
+            // seen along +d: facing the eye when its normal points to -d
+            let world = tri.map(|i| soup.positions[i as usize]);
+            if dot(cross(sub(world[1], world[0]), sub(world[2], world[0])), d) >= 0.0 {
+                continue;
+            }
+            let [a, b, c] = tri.map(|i| to_px(proj[i as usize]));
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area == 0.0 || !area.is_finite() {
+                continue;
+            }
+            let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+            let x1 = (a[0].max(b[0]).max(c[0]).ceil() as usize).min(res);
+            let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+            let y1 = (a[1].max(b[1]).max(c[1]).ceil() as usize).min(res);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let w0 = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) / area;
+                    let w1 = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    // (an edge two triangles share covers its pixels, as on
+                    // a GPU, whatever the rounding of the weights)
+                    if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
+                        continue;
+                    }
+                    let depth = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                    let i = y * res + x;
+                    if depth < front_d[i] {
+                        front_d[i] = depth;
+                        front_i[i] = t as u32;
+                    }
+                }
+            }
+        }
+        for &id in &front_i {
+            if id != u32::MAX {
+                seen[id as usize] = true;
+            }
+        }
+    }
+    seen
+}
+
 fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, sample_count: usize, options: &LodOptions, relief: f32) {
     use aurora_assets::mesh_lod::deviation::measure;
     let source = soup(faces);
@@ -765,6 +843,48 @@ fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, samp
         faces.len(),
         size
     );
+    if std::env::var_os("LOD_HIDDEN").is_some() {
+        let start = Instant::now();
+        let marks = aurora_assets::mesh_lod::enclosed::enclosed(faces);
+        let shut = marks.iter().flatten().filter(|m| **m).count();
+        println!(
+            "  enclosed in a closed shell: {shut} of {triangles} ({:.1} %), {:.0} ms",
+            shut as f64 * 100.0 / triangles.max(1) as f64,
+            start.elapsed().as_secs_f64() * 1e3
+        );
+        let marks: Vec<bool> = marks.into_iter().flatten().collect();
+        // (checked against renders from 1,024 directions)
+        let drawn = drawn_from_outside(&source, 1024, 1024);
+        let wrong: Vec<usize> = (0..triangles).filter(|&t| marks[t] && drawn[t]).collect();
+        println!("  enclosed yet drawn in front somewhere: {}", wrong.len());
+        for &t in wrong.iter().take(3) {
+            let tri = source.triangles[t].map(|i| source.positions[i as usize]);
+            println!("    triangle {t}: {tri:?}");
+        }
+        if std::env::var_os("LOD_HIDDEN_ONLY").is_some() {
+            return;
+        }
+        if let Some(open) = aurora_assets::mesh_lod::enclosed::without_enclosed(faces) {
+            for &error in errors {
+                let options = LodOptions {
+                    normal_detail: error * relief,
+                    ..*options
+                };
+                let target = [LodTarget {
+                    max_triangles: 0,
+                    max_error: error,
+                }];
+                let (ms_all, all) = best_of(runs, || simplify(faces, &target, &options).pop());
+                let (ms_open, shut) = best_of(runs, || simplify(&open, &target, &options).pop());
+                println!(
+                    "  error {error:.6}: {} tris in {ms_all:.1} ms, without the enclosed ones {} tris in {ms_open:.1} ms",
+                    all.map_or(0, |l| l.triangles),
+                    shut.map_or(0, |l| l.triangles)
+                );
+            }
+            return;
+        }
+    }
     for &error in errors {
         let options = LodOptions {
             normal_detail: error * relief,

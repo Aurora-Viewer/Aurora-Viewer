@@ -467,15 +467,33 @@ pub struct MeshStreamer {
     pub worn_budgets: [f32; BUDGETS],
 }
 
+/// The bit of `GeomKey::Mesh::alt` that marks a lighter version of the
+/// high level made without the triangles shut inside the mesh's closed
+/// shells (`mesh_lod::enclosed`): `SHUT | band` is version `band` of it.
+/// Drawn only by an opaque, unrigged object seen from outside its
+/// bounding sphere (`SyncCtx::shut`), the one case they cannot be seen in.
+pub const SHUT: u8 = 4;
+
+/// The lighter version `alt` stands for, with or without `SHUT`.
+pub fn band_of(alt: u8) -> u8 {
+    (alt & !SHUT).min(HIGH_BANDS)
+}
+
+/// Every variant a level may be built in (`GeomKey::Mesh::alt`): as
+/// uploaded, the lighter versions, and those of them made with `SHUT`.
+pub fn variants() -> impl Iterator<Item = u8> {
+    (0..=HIGH_BANDS).chain((1..=HIGH_BANDS).map(|band| band | SHUT))
+}
+
 /// In `MeshEntry::wanted_lods` and `building`: level `lod` of variant
 /// `alt` (`GeomKey::Mesh::alt`).
 fn wanted_code(lod: u8, alt: u8) -> u8 {
-    (lod & 3) | (alt.min(HIGH_BANDS) << 2)
+    (lod & 3) | (((alt & SHUT) | band_of(alt)) << 2)
 }
 
-/// `MeshEntry::made`: the four levels, their other variants, then the
-/// coarser lighter versions of the high level.
-const MADE_SLOTS: usize = 8 + HIGH_BANDS as usize - 1;
+/// `MeshEntry::made`: the four levels, their other variants, the coarser
+/// lighter versions of the high level, then its `SHUT` versions.
+const MADE_SLOTS: usize = 8 + HIGH_BANDS as usize - 1 + HIGH_BANDS as usize;
 /// `MeshEntry::made`: not built yet.
 const MADE_NONE: u8 = 0;
 /// The uploaded faces of a level the repair looks at: its other variant
@@ -486,20 +504,25 @@ const MADE_UPLOADED: u8 = 1;
 const MADE_SAME: u8 = 2;
 /// Generated faces: the other variant is the level as uploaded.
 const MADE_GENERATED: u8 = 3;
+/// A `SHUT` version with the faces of the next coarser one (the high level
+/// less its enclosed triangles, which the simplifier could not lighten
+/// within the coarser error either): drawn from that one.
+const MADE_COARSER: u8 = 4;
 
 fn made_slot(lod: u8, alt: u8) -> usize {
-    match alt.min(HIGH_BANDS) {
-        0 => usize::from(lod & 3),
-        1 => usize::from(lod & 3) + 4,
+    match (alt & SHUT != 0, band_of(alt)) {
+        (_, 0) => usize::from(lod & 3),
+        (false, 1) => usize::from(lod & 3) + 4,
         // (only the high level has these)
-        band => 8 + usize::from(band) - 2,
+        (false, band) => 8 + usize::from(band) - 2,
+        (true, band) => 8 + usize::from(HIGH_BANDS) - 1 + usize::from(band) - 1,
     }
 }
 
 /// The error budget of variant `alt` of level `lod` (`MeshStreamer::budgets`).
 fn budget_slot(lod: u8, alt: u8) -> usize {
     if lod & 3 == 3 {
-        2 + usize::from(alt.clamp(1, HIGH_BANDS))
+        2 + usize::from(band_of(alt).max(1))
     } else {
         usize::from(lod & 3)
     }
@@ -539,6 +562,12 @@ pub struct Repairs {
     /// earlier session or before the mesh left: none of the above counts
     /// them.
     pub from_cache: u64,
+    /// `SHUT` versions with triangles enclosed in a closed shell, those
+    /// triangles, and the time spent looking for them (in every `SHUT`
+    /// version, with or without).
+    pub shut_levels: u64,
+    pub shut_triangles: u64,
+    pub shut_ms: f64,
 }
 
 static REBUILT: AtomicU64 = AtomicU64::new(0);
@@ -550,6 +579,9 @@ static UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
 static DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
 static REPAIR_MICROS: AtomicU64 = AtomicU64::new(0);
 static HIGH_LIGHTENED: AtomicU64 = AtomicU64::new(0);
+static SHUT_LEVELS: AtomicU64 = AtomicU64::new(0);
+static SHUT_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static SHUT_MICROS: AtomicU64 = AtomicU64::new(0);
 static HIGH_KEPT: AtomicU64 = AtomicU64::new(0);
 static HIGH_UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
 static HIGH_DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
@@ -620,6 +652,9 @@ impl MeshStreamer {
             worn_uploaded_triangles: WORN_UPLOADED_TRIANGLES.load(Ordering::Relaxed),
             worn_drawn_triangles: WORN_DRAWN_TRIANGLES.load(Ordering::Relaxed),
             from_cache: FROM_CACHE.load(Ordering::Relaxed),
+            shut_levels: SHUT_LEVELS.load(Ordering::Relaxed),
+            shut_triangles: SHUT_TRIANGLES.load(Ordering::Relaxed),
+            shut_ms: SHUT_MICROS.load(Ordering::Relaxed) as f64 / 1e3,
         }
     }
 
@@ -803,12 +838,22 @@ impl MeshStreamer {
         let Some(e) = self.entries.get(id).filter(|e| !e.plain) else {
             return 0;
         };
+        // (a `SHUT` version first, when the object may draw one: it has
+        // something to lose even where the simplifier has nothing more)
+        let shut = generated & SHUT;
         match e.made(lod, 0) {
             MADE_GENERATED => u8::from(generated == 0),
-            MADE_UPLOADED if lod & 3 == 3 => (1..=generated.min(HIGH_BANDS))
-                .rev()
-                .find(|&band| e.made(lod, band) != MADE_SAME)
-                .unwrap_or(0),
+            MADE_UPLOADED if lod & 3 == 3 => [shut, 0][usize::from(shut == 0)..]
+                .iter()
+                .flat_map(|&with| (1..=band_of(generated)).rev().map(move |band| band | with))
+                .find(|&alt| e.made(lod, alt) != MADE_SAME)
+                .map_or(0, |alt| {
+                    let mut alt = alt;
+                    while e.made(lod, alt) == MADE_COARSER && band_of(alt) < HIGH_BANDS {
+                        alt += 1;
+                    }
+                    alt
+                }),
             MADE_UPLOADED => u8::from(generated > 0 && e.made(lod, 1) != MADE_SAME),
             _ => 0,
         }
@@ -1097,7 +1142,9 @@ impl MeshStreamer {
                  {} kept as uploaded \
                  ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
                  high levels: {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
-                 of all these, worn by avatars: {} levels ({} triangles uploaded, {} drawn);                  {} levels taken back from the disk cache",
+                 of all these, worn by avatars: {} levels ({} triangles uploaded, {} drawn); \
+                 {} levels taken back from the disk cache; \
+                 {} versions without enclosed triangles ({} triangles left out, {:.1} ms looking for them)",
                 self.requests,
                 self.downloaded as f64 / 1e6,
                 ready,
@@ -1119,7 +1166,10 @@ impl MeshStreamer {
                 r.worn_levels,
                 r.worn_uploaded_triangles,
                 r.worn_drawn_triangles,
-                r.from_cache
+                r.from_cache,
+                r.shut_levels,
+                r.shut_triangles,
+                r.shut_ms
             );
         }
     }
@@ -1553,6 +1603,10 @@ fn repaired(
     (level.faces, true)
 }
 
+fn triangles(faces: &[MeshFace]) -> usize {
+    faces.iter().map(|f| f.indices.len() / 3).sum()
+}
+
 fn build_mesh_lod(
     id: Uuid,
     level: &Level,
@@ -1618,8 +1672,53 @@ fn build_mesh_lod(
                             }
                         }
                         None => {
+                            // a `SHUT` version is made from the high level
+                            // less its enclosed triangles (the same vertices:
+                            // the disk cache keeps the numbers of the
+                            // uploaded ones)
+                            let (faces, enclosed) = if alt & SHUT != 0 && lod == 3 {
+                                let start = Instant::now();
+                                let open = aurora_assets::mesh_lod::enclosed::without_enclosed(&faces);
+                                if first {
+                                    SHUT_MICROS.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+                                }
+                                match open {
+                                    Some(open) => {
+                                        let enclosed = triangles(&faces) - triangles(&open);
+                                        (open, enclosed)
+                                    }
+                                    None => (faces, 0),
+                                }
+                            } else {
+                                (faces, 0)
+                            };
+                            let open_triangles = triangles(&faces);
                             let uploaded = (stored.is_some() && source == Source::Level).then(|| faces.clone());
-                            let (made, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
+                            let (made, generated) =
+                                match repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some())) {
+                                    // (nothing to simplify, but enclosed triangles to leave out)
+                                    (open, false) if enclosed > 0 => (open, true),
+                                    done => done,
+                                };
+                            if enclosed > 0 {
+                                if first {
+                                    SHUT_LEVELS.fetch_add(1, Ordering::Relaxed);
+                                    SHUT_TRIANGLES.fetch_add(enclosed as u64, Ordering::Relaxed);
+                                }
+                                if triangles(&made) == open_triangles {
+                                    // nothing simplified within this error:
+                                    // the finer `SHUT` versions would hold the
+                                    // same faces
+                                    for finer in 1..band_of(alt) {
+                                        let _ = level.made[made_slot(3, finer | SHUT)].compare_exchange(
+                                            MADE_NONE,
+                                            MADE_COARSER,
+                                            Ordering::Relaxed,
+                                            Ordering::Relaxed,
+                                        );
+                                    }
+                                }
+                            }
                             match stored {
                                 Some(path) if generated => {
                                     let from = match source {
@@ -1641,8 +1740,8 @@ fn build_mesh_lod(
                         // a finer version, within a smaller error, keeps
                         // more triangles still: not worth its job either
                         // (`variant_wanted` would ask for it next)
-                        for finer in 1..alt {
-                            let _ = level.made[made_slot(3, finer)].compare_exchange(
+                        for finer in 1..band_of(alt) {
+                            let _ = level.made[made_slot(3, finer | (alt & SHUT))].compare_exchange(
                                 MADE_NONE,
                                 MADE_SAME,
                                 Ordering::Relaxed,
@@ -2533,7 +2632,10 @@ mod tests {
             assert!(smaller > 100 && smaller < lighter, "{smaller} of {lighter}");
             let smallest = build_level(&mut s, id, 3, HIGH_BANDS);
             assert!(smallest > 50 && smallest < smaller, "{smallest} of {smaller}");
-            assert_eq!(s.variant_wanted(&id, 3, HIGH_BANDS + 4), HIGH_BANDS);
+            // an opaque object asks for the version without enclosed
+            // triangles: this mesh has none, it holds what its band holds
+            assert_eq!(s.variant_wanted(&id, 3, HIGH_BANDS | SHUT), HIGH_BANDS | SHUT);
+            assert_eq!(build_level(&mut s, id, 3, HIGH_BANDS | SHUT), smallest);
             // asked for again, each holds what it held
             assert_eq!(build_level(&mut s, id, 3, 0), uploaded);
             assert_eq!(build_level(&mut s, id, 3, 1), lighter);
@@ -2547,6 +2649,23 @@ mod tests {
             s.entries[&on].made[made_slot(3, band)].store(MADE_SAME, Ordering::Relaxed);
         }
         assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), 0);
+        // (and its version without enclosed triangles holds); a finer one
+        // with the same faces is drawn from it
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), HIGH_BANDS | SHUT);
+        s.entries[&on].made[made_slot(3, HIGH_BANDS | SHUT)].store(MADE_GENERATED, Ordering::Relaxed);
+        for band in 1..HIGH_BANDS {
+            s.entries[&on].made[made_slot(3, band | SHUT)].store(MADE_COARSER, Ordering::Relaxed);
+        }
+        assert_eq!(s.variant_wanted(&on, 3, 1 | SHUT), HIGH_BANDS | SHUT);
+        for band in 1..HIGH_BANDS {
+            s.entries[&on].made[made_slot(3, band | SHUT)].store(MADE_NONE, Ordering::Relaxed);
+        }
+        s.entries[&on].made[made_slot(3, HIGH_BANDS | SHUT)].store(MADE_SAME, Ordering::Relaxed);
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), (HIGH_BANDS - 1) | SHUT);
+        for band in 1..HIGH_BANDS {
+            s.entries[&on].made[made_slot(3, band | SHUT)].store(MADE_SAME, Ordering::Relaxed);
+        }
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), 0);
         s.fail(on, Duration::ZERO, false);
         assert!(s.variant_wanted(&on, 2, 0) == 0 && !s.level_replaced(&on, 2));
     }
@@ -2556,7 +2675,8 @@ mod tests {
     fn every_variant_has_its_slot_and_budget() {
         let mut slots = std::collections::HashSet::new();
         for lod in 0..4u8 {
-            for alt in 0..=if lod == 3 { HIGH_BANDS } else { 1 } {
+            let alts: Vec<u8> = if lod == 3 { variants().collect() } else { vec![0, 1] };
+            for alt in alts {
                 assert!(slots.insert(made_slot(lod, alt)), "{lod} {alt}");
                 assert!(made_slot(lod, alt) < MADE_SLOTS);
                 assert_eq!(wanted_code(lod, alt) & 3, lod);
@@ -2570,6 +2690,8 @@ mod tests {
             (budget_slot(3, 0), budget_slot(3, 1), budget_slot(3, HIGH_BANDS)),
             (3, 3, BUDGETS - 1)
         );
+        // a version without enclosed triangles has its band's error
+        assert_eq!(budget_slot(3, 2 | SHUT), budget_slot(3, 2));
     }
 
     /// What the job draws for a poor level: a collapsed one takes the shape
