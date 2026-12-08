@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   llcharacter/llanimationstates.cpp, newview/llavataractions.cpp,
@@ -20,24 +20,24 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h,
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
 //   newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/rlvcommon.cpp, newview/rlvcommon.h
+//   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //   [Alchemy] newview/llchathistory.cpp
