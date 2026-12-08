@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   [Firestorm] newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
 //   newview/llpanelpresetscamerapulldown.cpp,
 //   newview/llpanelpresetscamerapulldown.h,
 //   newview/llpanelpresetspulldown.cpp, newview/llpanelpresetspulldown.h,
