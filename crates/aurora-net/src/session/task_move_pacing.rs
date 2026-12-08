@@ -16,8 +16,9 @@
 //! unrestricted move_task_inventory_callback (indra/newview/llinventorybridge.cpp):
 //! on Agni the simulator rejected requests under sustained load, while the
 //! experiment delivered a 5,506-item box without losses at actual spacings
-//! of 5.6–6.4 ms. Use a 6 ms minimum on Linux and 4 ms elsewhere;
-//! measure actual dispatch spacing across platforms.
+//! of 5.6–6.4 ms. Target a 6 ms mean across platforms, compensating
+//! for timer wake latency while retaining a 4 ms actual dispatch floor.
+//! Restart the schedule after stalls longer than the target interval.
 
 use crate::build::{TaskMoveInterruption, TaskMoveProgress};
 use std::collections::VecDeque;
@@ -25,11 +26,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
 pub(super) const SPACING: Duration = Duration::from_millis(6);
-
-#[cfg(not(target_os = "linux"))]
-pub(super) const SPACING: Duration = Duration::from_millis(4);
+const MIN_SPACING: Duration = Duration::from_millis(4);
 
 /// Bind the whole transfer to its original circuit, even between batches.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,11 +136,12 @@ impl<K: Copy, T> Transfers<K, T> {
 
     pub(super) fn dispatch_due(&mut self, now: Instant, current: Option<Circuit>, ending: bool, send: impl FnOnce(T) -> Instant) {
         let mut sent_at = now;
+        let due = self.pacer.next;
         if let Some(command) = self.pacer.pop_due(now)
             && let Some((_, transfer)) = &self.active
             && transfer.dispatch(current, ending, || sent_at = send(command))
         {
-            self.pacer.sent_at(sent_at);
+            self.pacer.sent_at(due, sent_at);
             if self.pacer.is_empty() {
                 transfer.progress.queue_empty(self.pacer.deadline());
             }
@@ -161,6 +160,8 @@ pub(super) struct Pacer<T> {
     queue: VecDeque<T>,
     spacing: Duration,
     next: Instant,
+    wake: Instant,
+    earliest: Instant,
 }
 
 impl<T> Pacer<T> {
@@ -169,6 +170,8 @@ impl<T> Pacer<T> {
             queue: VecDeque::new(),
             spacing,
             next: now,
+            wake: now,
+            earliest: now,
         }
     }
 
@@ -181,22 +184,37 @@ impl<T> Pacer<T> {
     }
 
     pub(super) fn deadline(&self) -> Instant {
-        self.next
+        if self.queue.is_empty() {
+            self.next.max(self.earliest)
+        } else {
+            self.wake
+        }
     }
 
     pub(super) fn pop_due(&mut self, now: Instant) -> Option<T> {
-        if now < self.next {
+        if now < self.wake || self.queue.is_empty() {
+            return None;
+        }
+        // Enforce the floor at dispatch, not before the timer's wake lag.
+        if now < self.earliest {
+            self.wake = self.earliest;
             return None;
         }
         let request = self.queue.pop_front()?;
-        // No catch-up burst after a delayed wake: space from the actual dispatch.
-        self.next = now + self.spacing;
+        self.sent_at(self.next, now);
         Some(request)
     }
 
-    // The session may be delayed between the wake and the actual send.
-    pub(super) fn sent_at(&mut self, now: Instant) {
-        self.next = now + self.spacing;
+    // Recompute from the served deadline and the actual send timestamp.
+    // Ordinary wake lag is absorbed; long stalls restart the schedule.
+    pub(super) fn sent_at(&mut self, due: Instant, now: Instant) {
+        self.next = if now > due + self.spacing {
+            now + self.spacing
+        } else {
+            due + self.spacing
+        };
+        self.earliest = now + MIN_SPACING;
+        self.wake = self.next;
     }
 
     pub(super) fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
@@ -209,13 +227,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn task_move_pacing_uses_platform_minimum_spacing() {
+    fn task_move_pacing_enforces_actual_dispatch_floor() {
         let now = Instant::now();
-        let moves = Transfers::<u32, u32>::new(now);
-        #[cfg(target_os = "linux")]
-        assert_eq!(moves.pacer.spacing, Duration::from_millis(6));
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(moves.pacer.spacing, Duration::from_millis(4));
+        let mut pacer = Pacer::new(SPACING, now);
+        pacer.push(1);
+        pacer.push(2);
+        let sent = now + Duration::from_micros(2400);
+        assert_eq!(pacer.pop_due(sent), Some(1));
+        assert_eq!(pacer.deadline(), now + SPACING);
+        assert_eq!(pacer.pop_due(now + SPACING), None);
+        assert_eq!(pacer.deadline(), sent + MIN_SPACING);
+        assert_eq!(pacer.pop_due(sent + MIN_SPACING), Some(2));
+    }
+
+    #[test]
+    fn task_move_pacing_targets_mean_under_timer_latency() {
+        for lags in [
+            &[1060_u64][..],
+            &[1400][..],
+            &[2400][..],
+            &[1060, 1400, 2400, 0, 1800, 800, 2200, 1200][..],
+        ] {
+            let now = Instant::now();
+            let circuit = circuit(now);
+            let mut moves = Transfers::new(now);
+            let progress = Arc::new(TaskMoveProgress::new(5506));
+            progress.submit(5506);
+
+            for item in 0..5506 {
+                moves.enqueue(1, progress.clone(), Some(circuit), false, item, now);
+            }
+
+            let mut first = None;
+            let mut previous = None;
+            let mut wake_index = 0;
+
+            for item in 0..5506 {
+                for _ in 0..2 {
+                    let wake = moves.deadline() + Duration::from_micros(lags[wake_index % lags.len()]);
+                    wake_index += 1;
+
+                    moves.dispatch_due(wake, Some(circuit), false, |sent| {
+                        assert_eq!(sent, item);
+                        if let Some(last) = previous {
+                            assert!(wake.duration_since(last) >= MIN_SPACING);
+                        }
+                        if first.is_none() {
+                            first = Some(wake);
+                        }
+                        previous = Some(wake);
+                        wake
+                    });
+
+                    if progress.dispatched() == item + 1 {
+                        break;
+                    }
+                }
+
+                assert_eq!(progress.dispatched(), item + 1);
+                moves.validate(Some(circuit), false);
+            }
+
+            let mean = previous.unwrap().duration_since(first.unwrap()) / 5505;
+            assert!(
+                mean.abs_diff(SPACING) <= Duration::from_micros(100),
+                "Wake latency {lags:?}: actual mean {mean:?}"
+            );
+            assert!(moves.is_empty());
+            assert_eq!(moves.handle(), None);
+            assert_eq!(progress.starvation(), (0, Duration::ZERO));
+            assert!(!progress.cancelled());
+        }
     }
 
     #[test]
@@ -282,7 +364,7 @@ mod tests {
         pacer.push(2);
         assert_eq!(pacer.pop_due(now), Some(1));
         let sent = now + SPACING * 2;
-        pacer.sent_at(sent);
+        pacer.sent_at(now, sent);
         assert_eq!(pacer.pop_due(sent), None);
         assert_eq!(pacer.deadline(), sent + SPACING);
         assert_eq!(pacer.pop_due(sent + SPACING), Some(2));

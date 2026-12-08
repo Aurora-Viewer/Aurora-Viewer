@@ -147,6 +147,15 @@ enum CopyState {
 }
 
 impl PendingCopy {
+    fn timeout_message(&self) -> String {
+        aurora_i18n::tr!(
+            "contents-copy-timeout-missing",
+            folder = self.name.as_str(),
+            missing = self.count.saturating_sub(self.arrived),
+            count = self.count
+        )
+    }
+
     fn new(request: Uuid, folder: Uuid, source: &CopyRequest, now: Instant) -> Self {
         let mut source = source.clone();
         source.items.retain(|item| !item.is_folder);
@@ -775,7 +784,7 @@ impl App {
                     };
                     self.report_incomplete_copy(&copy, reason);
                 }
-                CopyState::Timeout => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-stalled")),
+                CopyState::Timeout => self.contents_copy_failed(copy.request, copy.timeout_message()),
                 CopyState::Pending => {}
             }
         }

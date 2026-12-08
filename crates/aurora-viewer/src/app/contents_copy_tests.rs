@@ -731,6 +731,26 @@ fn contents_copy_final_dispatch_survives_cancellation_until_arrival_timeout() {
 }
 
 #[test]
+fn contents_copy_timeout_notification_reports_missing_items() {
+    for received in [1, 2] {
+        let (mut copy, mut inv, now) = fixture(false);
+        let received_at = now + Duration::from_secs(1);
+
+        for item in 0..received {
+            receive(&mut inv, copy.folder, 90001 + item as u128, "Instructions", 7, 7);
+        }
+
+        assert_eq!(copy.poll(&inv, received_at), CopyState::Pending);
+        assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
+        assert_eq!(copy.arrived, received);
+        assert_eq!(
+            copy.timeout_message(),
+            aurora_i18n::tr!("contents-copy-timeout-missing", folder = "Box", missing = 3 - received, count = 3)
+        );
+    }
+}
+
+#[test]
 fn contents_copy_arrival_confirmed_batches_refill_at_the_next_frame() {
     for cadence in [Duration::from_millis(16), Duration::from_millis(100)] {
         for wear in [false, true] {
