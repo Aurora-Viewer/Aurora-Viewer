@@ -593,7 +593,7 @@ struct CullFace {
 // own rounding
 @group(0) @binding(4) var<storage, read_write> results: array<vec4<f32>>;
 
-// SCRATCH-AB: the rule as a launch has it
+// (the rule as a launch has it: `AURORA_RT_AB`'s `own` not taken out)
 const tex_clock: vec4<u32> = vec4<u32>(0u, 0u, 0u, 0u);
 
 fn cull_face(record: u32) -> CullFace {

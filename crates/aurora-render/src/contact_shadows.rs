@@ -914,8 +914,8 @@ impl ContactShadows {
         for (i, d) in self.list.dispatches().iter().enumerate() {
             let u = ParamsU {
                 light: self.list.light,
-                // SCRATCH-AB: z 1 for the old shadow of the surfaces turned from
-                // the light
+                // z: 1 for the surfaces turned from the light shadowed as they
+                // were (`AURORA_RT_AB`'s `turned` taken out)
                 wave_offset: [d.wave_offset[0], d.wave_offset[1], i32::from(crate::rt_shadows::ab_turned_off()), 0],
                 tuning: [SURFACE_THICKNESS, BILINEAR_THRESHOLD, SHADOW_CONTRAST, occluder],
             };

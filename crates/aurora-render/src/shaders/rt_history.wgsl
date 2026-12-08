@@ -92,8 +92,9 @@ fn back_from(pixel: vec2<i32>, still: vec2<f32>, world: vec3<f32>, dist: f32) ->
     return b;
 }
 
-// SCRATCH-AB: the same as it was read until 2026-12-06, through the place's
-// coordinates in the region (`prev_pixel`).
+// The same as it was read until 2026-12-06, through the place's coordinates
+// in the region (`prev_pixel`): what the diagnosis `AURORA_RT_AB` compares
+// `back_from` with (its `height`, rt_shadows.rs `ab_off`).
 fn back_of(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> Back {
     let still = prev_pixel(world);
     let expected = distance(world, params.prev_camera.xyz);

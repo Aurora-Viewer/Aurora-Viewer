@@ -154,11 +154,11 @@ const PICK_RAYS: f32 = 20.0;
 // more grain.
 const LAMP_LAG: f32 = 0.03;
 const PICK_RAYS_MOVING: f32 = 8.0;
-// SCRATCH-AB: the changes not proven on the grid yet, and whether this
-// frame runs with one (`params.jitter_back.z`, rt_shadows.rs `gi_parts`:
-// `AURORA_RT_AB` turns them on and off in one launch). #5720's three:
-// `follows`, the facing test of `seen_before`, `other_side`; and the
-// facing weight of `cs_gi_filter`. A launch has all four.
+// The changes the diagnosis `AURORA_RT_AB` takes out again in one launch,
+// and whether this frame runs with one (`params.jitter_back.z`,
+// rt_shadows.rs `gi_parts`). #5720's three: `follows`, the facing test of
+// `seen_before`, `other_side`; and the facing weight of `cs_gi_filter`. A
+// launch has all four.
 const PART_STILL: u32 = 1u;
 const PART_FACING: u32 = 2u;
 const PART_TWIN: u32 = 4u;
@@ -963,7 +963,7 @@ fn gi_back(s: GiSurface, pixel: vec2<i32>, dist: f32) -> Back {
         let expected = distance(s.world, params.prev_camera.xyz);
         return Back(prev_pixel(s.world), expected, 0.02 + 0.03 * expected, false);
     }
-    // SCRATCH-AB
+    // (`AURORA_RT_AB`'s `height` taken out)
     if (params.jitter_back.w > 0.5) {
         return back_of(pixel, s.world, dist);
     }

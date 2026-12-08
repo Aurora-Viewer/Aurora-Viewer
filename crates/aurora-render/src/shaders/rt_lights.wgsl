@@ -135,8 +135,8 @@ struct Params {
     // to the sun that the pixels of one of the view's `SUN_ASK_SLOTS` shares
     // may send a frame (`sun_more_count`), 0 for none; w: the further rays
     // to the sun from a pixel the view just uncovered (rt_shadows.rs
-    // `uncovered_rays`; SCRATCH-AB: and 16 more for the history's old
-    // place).
+    // `uncovered_rays`), and 16 more for the history read at its old place
+    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`).
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -163,7 +163,7 @@ const RESET_RAYS: u32 = 8u;
 // its noise.
 const UNCOVERED_RAYS: u32 = 7u;
 const UNCOVERED_FRAMES: f32 = 4.0;
-// (`params.tuning.w`, without SCRATCH-AB's 16)
+// (`params.tuning.w`, without the 16 of the history's old place)
 fn uncovered_asked() -> u32 {
     return u32(params.tuning.w) & 15u;
 }
@@ -822,7 +822,7 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
     var t = Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
     let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
     var came = back_from(pixel, still, world, dist);
-    // SCRATCH-AB
+    // (`AURORA_RT_AB`'s `height` taken out)
     if (params.tuning.w > 15.5) {
         came = back_of(pixel, world, dist);
     }

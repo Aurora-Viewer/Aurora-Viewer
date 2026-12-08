@@ -9419,7 +9419,7 @@ fn hair_demo_from(v: &str) -> HairDemo {
 /// Knit texture of the dress of AURORA_DEMO_SHEER.
 pub const TEX_SHEER: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0023);
 
-/// SCRATCH-SKIN: AURORA_DEMO_SHEER=skin, skin254 or skinsolid: the layer
+/// AURORA_DEMO_SHEER=skin, skin254 or skinsolid: the layer
 /// alone, as the skin of a mesh body: skin-toned and opaque to the eye
 /// (alpha 255, or 254). `skin` and `skin254` fade out at one end, which
 /// makes the texture a blended one under 0.95 opaque on average;
@@ -9434,7 +9434,7 @@ pub fn sheer_skin() -> Option<(u8, u32)> {
     }
 }
 
-/// SCRATCH-SKIN: the texture of `sheer_skin`.
+/// The texture of [`sheer_skin`].
 pub const TEX_SHEER_SKIN: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0025);
 
 /// Mesh assets of AURORA_DEMO_SHEER: the dress, and the layer under it.
@@ -9575,7 +9575,7 @@ pub fn hair_events(demo: HairDemo, crowd: u32) -> Vec<NetEvent> {
     if demo.sheer {
         // the layer attached first (the smaller local id): drawn after the
         // dress, as a body add-on worn before the clothes over it
-        // SCRATCH-SKIN: the layer alone, with the skin's texture
+        // (`sheer_skin`: the layer alone, with the skin's texture)
         let worn = if sheer_skin().is_some() {
             vec![(200_060, SHEER_LAYER_MESH, [1.0, 1.0, 1.0, 1.0], Some(TEX_SHEER_SKIN))]
         } else {
@@ -9847,7 +9847,7 @@ fn sheer_texture() -> (Vec<u8>, u32, u32) {
     (px, N, N)
 }
 
-/// SCRATCH-SKIN: pixels of [`TEX_SHEER_SKIN`] (RGBA8, 256×256): skin, its
+/// Pixels of [`TEX_SHEER_SKIN`] (RGBA8, 256×256): skin, its
 /// alpha `opaque` but on the first `fade` rows, where it rises from 0.
 fn sheer_skin_texture(opaque: u8, fade: u32) -> (Vec<u8>, u32, u32) {
     const N: u32 = 256;

@@ -40,8 +40,8 @@ struct Params {
 // r: the frames the sky's share averages, whole, and the share under them
 @group(0) @binding(6) var sky_frames_tex: texture_2d<f32>;
 @group(0) @binding(7) var<storage, read_write> sums: array<atomic<u32>>;
-// SCRATCH-WHY: rt_lights.wgsl `diag_note`'s notes (x the sun's frames, y its
-// bits, z its rays of this frame)
+// rt_lights.wgsl `diag_note`'s notes (x the sun's frames, y its bits, z its
+// rays of this frame)
 @group(0) @binding(8) var note_tex: texture_2d<u32>;
 
 const SIGNALS: u32 = 4u;
@@ -50,8 +50,8 @@ const AGES: u32 = 3u;
 // (must match rt_noise.rs)
 const SLOTS: u32 = 16u;
 const WORDS: u32 = 96u;
-// SCRATCH-WHY: the counts of why the sun's history is short (rt_noise.rs
-// `WHY_NAMES`)
+// Where the counts of why the sun's history is short begin (rt_noise.rs
+// `WHY_NAMES`).
 const WHY: u32 = 80u;
 const VALUES: u32 = 48u;
 const DARK: u32 = 56u;
@@ -133,7 +133,7 @@ fn cs_noise(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&sums[base + VALUES + s * 2u], rounded(clamp(v[s], 0.0, 4.0) * VALUE_UNIT, &seed));
         atomicAdd(&sums[base + VALUES + s * 2u + 1u], 1u);
     }
-    // SCRATCH-WHY
+    // why the sun's history is short here, by the reuse's notes
     let note = textureLoad(note_tex, p, 0);
     let brief = frames.x < SETTLED_FRAMES;
     let bits = note.y;

@@ -6044,7 +6044,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
-| `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or, temporary, a skin-toned shell alone |
+| `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6261,14 +6261,27 @@ both open states and the selection count. Capture at frame 620.
   lies under it; with `AURORA_RIGGED_BLEND=split` the red layer shows
   through the dress in speckles, wherever its alpha is under one half. The
   default camera looks at our avatar's back.
-  `skin`, `skin254` and `skinsolid` (temporary, for the traced shadows
-  on an avatar's skin): the inner shell alone, skin-toned and opaque to
-  the eye. `skin` (alpha 255) and `skin254` fade out over the first rows
+  `skin`, `skin254` and `skinsolid` (for the shadows on an avatar's
+  skin): the inner shell alone, skin-toned and opaque to the eye. `skin`
+  (alpha 255) and `skin254` fade out over the first rows
   of their texture, which makes it a blended one under 0.95 opaque on
   average: the shell is drawn with the blended faces and takes the sun
   from the layers' own rays (`rt_lights.wgsl` `cs_layer_direct`).
   `skinsolid` has no fade: the shell is drawn opaque and takes the traced
   mask. With `AURORA_RT_SHADOWS=1`, compare the two at one view.
+  The edge of shade on a rounded mesh: with `skinsolid`,
+  `AURORA_DEMO_TOD=2`, `AURORA_DEMO_SUN=300,30`,
+  `AURORA_DEMO_CAMERA=drift,810,720,45,10,1200`, `AURORA_FPS_LIMIT=60` and
+  a capture at frame 1400 (1600 x 1000), ray tracing on or off: the edge
+  of shade on the shell is smooth, with no dark triangles in steps along
+  it (contact_shadows.wgsl `turned_from_light`: a surface turned from the
+  sun takes no contact shadow). The same view without `AURORA_DEMO_SHEER`,
+  the bare avatar under `AURORA_RT_SHADOWS=1`: no pale triangle with a
+  saw-toothed outline in the body's own shade. At x 902, y 273 the level
+  is that of the shade around it, 140; it was 158 while a ray from a face
+  turned from the sun went through the faces of its own mesh up to 4 m
+  away (rt_common.wgsl `own_rounding`: now only within 2 of their longest
+  sides).
 - **`AURORA_DEMO_SOFT_MASK=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears a rigged, skin-toned band around the hips. Its texture
   is an atlas, opaque above and clear below a strip of five rows whose
@@ -6769,7 +6782,7 @@ both open states and the selection count. Capture at frame 620.
   nearly touch, from either side (rt_view.wgsl `LIFT_LEAST`: a ray starts
   a fraction of a millimetre off its surface seen that close, not a
   centimetre off it, inside the other side of the crease).
-  `slats` (temporary, with `AURORA_RT_AB`): the lamps' scene with bars
+  `slats`: the lamps' scene with bars
   3 cm thick, 15 cm apart, 3 m over the walk: a soft striped shade the
   avatar walks through, for the trails a moving limb leaves in the shade.
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
@@ -6874,7 +6887,9 @@ both open states and the selection count. Capture at frame 620.
   sun does light the floor before it (`worn,pale,solid,clearance=0.12`,
   `AURORA_DEMO_SUN=180,12`, `AURORA_FPS_LIMIT=60`, frame 1200: 131 against
   117 for the open floor, 110 with `AURORA_RT_GI=0`), and right under it
-  the floor is 4 to 11 levels paler with `AURORA_RT_AB=glow,off`.
+  the floor is 4 to 11 levels paler with `AURORA_RT_AB=glow,off`: before
+  a hit took the screen's colour only from the face the view shows
+  (rt_gi.wgsl `seen_before`, `other_side`).
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
@@ -14932,7 +14947,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
 | `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
-| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis, temporary: alternates a change to the traced shadows, the contact shadows or the traced indirect light on and off in one launch, to compare both at one place (names in Details) |
+| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis: alternates changes to the traced shadows, the contact shadows or the traced indirect light on and off in one launch, to see one place with and without each (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -15021,56 +15036,66 @@ What the inventory must show with these scenarios:
   image. With `AURORA_DEMO_RT_WALK=1`, a still camera and a capture at
   frame 1100: green everywhere, a pale line along each shadow's edge, red
   only on the walking avatar's outline, magenta where its shadow falls.
-- **`AURORA_RT_AB=<name>[+<name>…][,<seconds>|on|off]`** (`rt_shadows.rs` `ab`;
-  temporary, for the grid comparison of the changes it switches, and
-  removed with it): the launch alternates between two states every
-  `<seconds>` (5 by default), the first one first, so that one place is
-  seen with and without a change in one session; several names joined by
-  `+` switch together; `on` in the place of `<seconds>` holds the first
-  state for the whole launch and `off` the second. The
-  traced shadows' names: `height`: the history of the traced lights,
-  bounced light and reflections read at the place found through last
-  frame's clip space (`rt_history.wgsl` `prev_pixel_through`), then at the
-  place found through the world position, as before. `new`: a pixel whose
-  surface was not on last frame's screen given further sun rays
-  (`UNCOVERED_RAYS`), then one ray. `both`: the two together. `lift`: a
-  traced ray started at the skin, then where the pose's wait puts it
-  (`AURORA_RT_LIFT`). `turned` (ray tracing or not): a surface turned from
-  the sun takes no contact shadow (contact_shadows.wgsl
-  `turned_from_light`), then the contact shadow of its own mesh as before:
-  dark triangles in steps along the edge of shade of a rounded mesh, an
-  avatar's chest or a dress (demo `AURORA_DEMO_SHEER=skinsolid`,
-  `AURORA_DEMO_TOD=2`, `AURORA_DEMO_SUN=300,30`,
-  `AURORA_DEMO_CAMERA=drift,810,720,45,10,1200`, frame 1400). `own` (a
-  launch has it): a ray from a face turned from the light goes through
-  the faces of its own mesh that it meets from behind only within 2 of
-  their longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
-  before: pale triangles with saw-toothed outlines in a body's own shade,
-  where the wall of a crease was lit through the body (the same demo
-  without `AURORA_DEMO_SHEER`, the bare avatar: the pale triangle at
-  x 902, y 273). The traced
-  indirect light's names, each on in the
-  first state and off in the second whatever a launch without the
-  variable does: `facing` and `twin` (a launch has both): a hit takes the
-  screen's colour only from the face the view shows, met from its front
-  (rt_gi.wgsl `seen_before`), and a hit from behind on a one-sided face
-  brings no light (`other_side`). `still` (a launch has it): a pick kept
-  on something that moves goes with it along its direction, kept as long
-  as any other, and is let go once nothing that moves stands that way
-  within half a metre of where it was (`follows`); the pixel's history
-  stays either way. (#5720's test, a face within 5 cm of the hit, let go
-  of picks on avatars that stood in place on the grid and began their
-  pixels' history again, #5972.) `glow`: those three together. `crease`
-  (a launch has it): the bounced light brought up to full resolution from
-  the traced pixels of the same face, same depth and facing, then by
-  depth alone (`cs_gi_filter`); without it the light of two faces runs
-  into each other along the crease between them (the edge of a box seen
-  close in `AURORA_DEMO_NEON_ROOM`,
-  `AURORA_DEMO_CAMERA=close,1010,600,40`, frame 4000). Under the traced lights,
-  a bar at the right edge of the image is green in the first state and
-  red in the second; the `rt noise` line of
+- **`AURORA_RT_AB=<name>[+<name>…][,<seconds>|on|off]`** (`rt_shadows.rs`
+  `ab`): a diagnosis for the grid, where a fault cannot be captured twice
+  the same way. The launch alternates between two states every `<seconds>`
+  (5 by default), the first one first, so that one place is seen with and
+  without a change in one session: a fault that follows the alternation
+  comes from the change named, one that stays through both does not.
+  Several names joined by `+` switch together; `on` in the place of
+  `<seconds>` holds the first state for the whole launch and `off` the
+  second. It changes no setting, so it may be used in a viewer that logs
+  in. Under the traced lights a bar at the right edge of the image is
+  green in the first state and red in the second; the `rt noise` line of
   `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2` (`ab 0` without the
-  alternation).
+  alternation), and the log says `rt ab: <names>, <seconds> s each half`
+  at the start. For each name but `lift`, the first state is what a launch
+  without the variable does and the second the picture as it was before
+  that change. The traced shadows' names:
+  - `height`: the history of the traced lights, bounced light and
+    reflections read at the place found through last frame's clip space
+    (`rt_history.wgsl` `prev_pixel_through`), then at the place found
+    through the world position, as before (specks on an avatar seen close
+    high above the ground).
+  - `new`: a pixel whose surface was not on last frame's screen given
+    further sun rays (`UNCOVERED_RAYS`), then one ray. `both`: `height`
+    and `new` together.
+  - `turned` (ray tracing or not): a surface turned from the sun takes no
+    contact shadow (contact_shadows.wgsl `turned_from_light`), then the
+    contact shadow of its own mesh as before: dark triangles in steps
+    along the edge of shade of a rounded mesh, an avatar's chest or a
+    dress (the demo under `AURORA_DEMO_SHEER`).
+  - `own`: a ray from a face turned from the light goes through the faces
+    of its own mesh that it meets from behind only within 2 of their
+    longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
+    before: pale triangles with saw-toothed outlines in a body's own
+    shade, where the wall of a crease was lit through the body (the same
+    demo, the bare avatar).
+  - `lift`, the one name whose first state is not a launch's: a traced ray
+    started at the skin whatever waits, then where the pose's wait puts it
+    (`AURORA_RT_LIFT`).
+
+  The traced indirect light's names:
+  - `facing` and `twin`: a hit takes the screen's colour only from the
+    face the view shows, met from its front (rt_gi.wgsl `seen_before`),
+    and a hit from behind on a one-sided face brings no light
+    (`other_side`); then as before.
+  - `still`: a pick kept on something that moves goes with it along its
+    direction, kept as long as any other, and is let go once nothing that
+    moves stands that way within half a metre of where it was (`follows`);
+    the pixel's history stays either way. (#5720's test, a face within
+    5 cm of the hit, let go of picks on avatars that stood in place on the
+    grid and began their pixels' history again, #5972.) `glow`: `facing`,
+    `twin` and `still` together.
+  - `crease`: the bounced light brought up to full resolution from the
+    traced pixels of the same face, same depth and facing, then by depth
+    alone (`cs_gi_filter`); without it the light of two faces runs into
+    each other along the crease between them (the demo under
+    `AURORA_DEMO_NEON_ROOM`).
+
+  `AURORA_RT_AB=both+turned+own+glow+crease,8` alternates all of them. A
+  later change to these passes that needs the same comparison takes a
+  name in `ab` and keeps its old path behind it.
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
   the viewer's own; a pass after the traced ones measures, on a pixel of
   four a frame, how far each light's value stands from the middle of its
@@ -15089,7 +15114,7 @@ What the inventory must show with these scenarios:
   speckled one. Read it with the view still, then while it moves; two
   runs of a scene agree to about a tenth of a number.
   After it, `why(% of pixels)` counts what the sun's history did with the
-  pixels measured (temporary, with `AURORA_RT_AB`): `short` those under 12
+  pixels measured (rt_lights.wgsl `diag_note`): `short` those under 12
   frames, then the same split by cause (`short+new` no history,
   `short+surface-moved`, `short+shadow-moves`, `short+brought` to this
   frame's rays, `short+sharp` a sharp shadow while the view moves,
@@ -15977,6 +16002,12 @@ What the inventory must show with these scenarios:
   and the neons plain, no light at all: the room must be black with the
   probes; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
   the screen taking the open sky's hemisphere (what the probes are for).
+  The bounced light along a crease: with
+  `AURORA_DEMO_CAMERA=close,1010,600,40` and a capture at frame 4000, the
+  edge of the pale box seen close, its top lit and its side not: the light
+  of the two faces does not run into each other in blocks along the edge
+  (rt_gi.wgsl `cs_gi_filter`, which brings the light up to full resolution
+  from the traced pixels of the same facing as well as the same depth).
   The demo's sun is under the horizon, so the moon lights it: before
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced

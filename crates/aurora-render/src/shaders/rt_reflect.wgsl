@@ -52,7 +52,8 @@ struct Params {
     // (rt_shadows.rs `prev_clip_from_clip`): where the glossy history is
     // read (rt_history.wgsl `prev_pixel_through`).
     prev_clip_from_clip: mat4x4<f32>,
-    // SCRATCH-AB
+    // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
+    // the diagnosis `AURORA_RT_AB`)
     ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -655,7 +656,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         moment += l * l;
     }
     var back = back_from(pixel, prev_pixel_through(params.prev_clip_from_clip, pixel, depth), world, dist);
-    // SCRATCH-AB
+    // (`AURORA_RT_AB`'s `height` taken out)
     if (params.ab.x > 0.5) {
         back = back_of(pixel, world, dist);
     }

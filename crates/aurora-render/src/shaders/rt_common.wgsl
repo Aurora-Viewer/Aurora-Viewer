@@ -814,8 +814,8 @@ fn own_rounding(t: f32, record: u32, primitive: u32) -> bool {
     if (t >= OWN_REACH) {
         return false;
     }
-    // SCRATCH-AB: `own`'s second half, every face within OWN_REACH (the low
-    // bit of the clock's last word, rt_shadows.rs `encode`)
+    // (`AURORA_RT_AB`'s `own` taken out: every face within OWN_REACH, as
+    // before; the low bit of the clock's last word, rt_shadows.rs `encode`)
     if ((tex_clock.w & 1u) != 0u) {
         return true;
     }

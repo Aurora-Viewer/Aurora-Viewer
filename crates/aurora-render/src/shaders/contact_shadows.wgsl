@@ -50,8 +50,8 @@ struct Params {
     // the light is in front of the camera, -1 behind (LightCoordinate)
     light: vec4<f32>,
     // xy: this dispatch's first wave, relative to the light (WaveOffset);
-    // SCRATCH-AB: z 1 for the surfaces turned from the light shadowed as
-    // they were
+    // z: 1 for the surfaces turned from the light shadowed as they were
+    // (the diagnosis `AURORA_RT_AB`'s `turned` taken out)
     wave_offset: vec4<i32>,
     // x surface thickness, y bilinear threshold, z shadow contrast, w the
     // occluders' depth in units of surface thickness per unit of reversed

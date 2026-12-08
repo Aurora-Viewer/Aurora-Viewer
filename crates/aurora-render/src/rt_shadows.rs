@@ -2790,13 +2790,15 @@ const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 
-/// `AURORA_RT_LIGHTS_DIAG` (docs/TESTING.md), a diagnosis of the traced
-/// shadows' history: the view drawn over the image (rt_lights_debug.rs
-/// `SUN`, `LAMPS`) and the seconds it stays on then off (0: always on),
-/// None without it.
-// SCRATCH-AB: AURORA_RT_AB=<name>[+<name>...][,seconds|on|off] alternates what it
-// names between two states (the first one first). None without it, or with
-// a name it does not know.
+/// `AURORA_RT_AB=<name>[+<name>...][,<seconds>|on|off]` (docs/TESTING.md), a
+/// diagnosis: the launch alternates the changes it names between two states,
+/// the first one first, so that one place is seen with and without a change
+/// in one session, and a fault seen on the grid is told from a change by
+/// whether it follows the alternation. (Whether it names the history's
+/// place, whether the uncovered pixels' rays, the seconds of each half, when
+/// it began); None without it, or with a name it does not know. A change to
+/// these passes that is to be compared on the grid takes a name here, and
+/// its old path a branch on it.
 fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
     static AB: std::sync::OnceLock<Option<(bool, bool, f32, std::time::Instant)>> = std::sync::OnceLock::new();
     *AB.get_or_init(|| {
@@ -2826,46 +2828,46 @@ fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
     })
 }
 
-// SCRATCH-AB: whether the alternation is in its second half.
+/// Whether [`ab`]'s alternation is in its second half, None without it.
 fn ab_is_off() -> Option<bool> {
     ab().map(|(_, _, seconds, since)| seconds == f32::NEG_INFINITY || (since.elapsed().as_secs_f32() / seconds) as u64 % 2 == 1)
 }
 
-// SCRATCH-AB: with `lift`, whether the alternation is in its second half
-// (the ray's start as it is today), None for another mode or none.
+/// With `lift`, whether [`ab`]'s alternation is in its second half (the
+/// ray's start as a launch has it), None for other names or none.
 fn ab_lift() -> Option<bool> {
     if ab_named("lift") { ab_is_off() } else { None }
 }
 
-// SCRATCH-AB: with `turned`, whether the alternation is in its second half:
-// the contact shadows then darken the surfaces turned from the light as
-// they did (contact_shadows.wgsl `turned_from_light`).
+/// With `turned`, whether [`ab`]'s alternation is in its second half: the
+/// contact shadows then darken the surfaces turned from the light as they
+/// did (contact_shadows.wgsl `turned_from_light`).
 pub(crate) fn ab_turned_off() -> bool {
     ab_named("turned") && ab_is_off() == Some(true)
 }
 
-// SCRATCH-AB: with `own`, whether the alternation is in its second half:
-// a ray from a face turned from the light then goes through every face of
-// its own mesh within 4 m, as it did (rt_common.wgsl `shadows`).
+/// With `own`, whether [`ab`]'s alternation is in its second half: a ray
+/// from a face turned from the light then goes through every face of its
+/// own mesh within 4 m, as it did (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_named("own") && ab_is_off() == Some(true)
 }
 
-// SCRATCH-AB: the changes to the traced indirect light that are not proven
-// on the grid yet, each a bit rt_gi.wgsl reads (`PART_*`, `part`). `facing`
-// and `twin` are two of #5720's three, which #5972 took out. `still` is the
-// third done again (rt_gi.wgsl `follows`): #5720's let go of picks on
-// avatars standing in place there and began their pixels' history again.
-// `crease` is the upsample's facing weight (`cs_gi_filter`). A launch runs
-// with all four, measured in the demo (TASKS.md): the names are there to
-// take each out again in one session on the grid.
+// The changes to the traced indirect light that `ab` takes out again, each
+// a bit rt_gi.wgsl reads (`PART_*`, `part`). `facing` and `twin` are two of
+// #5720's three, which #5972 took out. `still` is the third done again
+// (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing in
+// place on the grid and began their pixels' history again. `crease` is the
+// upsample's facing weight (`cs_gi_filter`). A launch runs with all four,
+// measured in the demo (TASKS.md): the names are there to take each out
+// again in one session on the grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
 const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
 
-// SCRATCH-AB: the parts `name` stands for in `AURORA_RT_AB`, 0 for none.
+/// The parts `name` stands for in `AURORA_RT_AB`, 0 for none.
 fn ab_part(name: &str) -> u32 {
     match name {
         "glow" => PART_STILL | PART_FACING | PART_TWIN,
@@ -2877,9 +2879,9 @@ fn ab_part(name: &str) -> u32 {
     }
 }
 
-// SCRATCH-AB: the parts a frame runs with: those `AURORA_RT_AB` names
-// (`asked`, its first field) are on in the alternation's first half and off
-// in its second, the others as a launch without it has them.
+/// The parts a frame runs with: those `AURORA_RT_AB` names (`asked`, its
+/// first field) are on in the alternation's first half and off in its
+/// second, the others as a launch without it has them.
 fn gi_parts_of(asked: Option<&str>, first_half: bool) -> u32 {
     let named = asked.map_or(0, |names| names.split('+').fold(0, |all, n| all | ab_part(n.trim())));
     if first_half {
@@ -2889,19 +2891,20 @@ fn gi_parts_of(asked: Option<&str>, first_half: bool) -> u32 {
     }
 }
 
-// SCRATCH-AB: the parts this frame runs with (`gi_parts_of`).
+/// The parts this frame runs with ([`gi_parts_of`]).
 fn gi_parts() -> u32 {
     let asked = ab().and_then(|_| std::env::var("AURORA_RT_AB").ok());
     gi_parts_of(asked.as_deref().and_then(|v| v.split(',').next()), ab_is_off() != Some(true))
 }
 
-// SCRATCH-AB: whether the alternation asked for names `name`.
+/// Whether `AURORA_RT_AB` names `name`.
 fn ab_named(name: &str) -> bool {
     ab().is_some()
         && std::env::var("AURORA_RT_AB").is_ok_and(|v| v.split(',').next().is_some_and(|l| l.split('+').any(|n| n.trim() == name)))
 }
 
-// SCRATCH-AB: (the old history place, no uncovered rays) for this frame.
+/// (The history read at its old place, no uncovered pixels' rays) for this
+/// frame: what `height` and `new` take out in [`ab`]'s second half.
 fn ab_off() -> (bool, bool) {
     match (ab(), ab_is_off()) {
         (Some((height, new, _, _)), Some(true)) => (height, new),
@@ -2909,7 +2912,8 @@ fn ab_off() -> (bool, bool) {
     }
 }
 
-// SCRATCH-AB: the marker the debug pass draws: 0 none, 1 fixes on, 2 off.
+/// The marker the debug pass draws for [`ab`]'s alternation
+/// (rt_lights_debug.wgsl): 0 none, 1 its first half, 2 its second.
 pub(crate) fn ab_marker() -> f32 {
     match ab_is_off() {
         None => 0.0,
@@ -2918,6 +2922,10 @@ pub(crate) fn ab_marker() -> f32 {
     }
 }
 
+/// `AURORA_RT_LIGHTS_DIAG` (docs/TESTING.md), a diagnosis of the traced
+/// shadows' history: the view drawn over the image (rt_lights_debug.rs
+/// `SUN`, `LAMPS`) and the seconds it stays on then off (0: always on),
+/// None without it.
 pub(crate) fn lights_diag() -> Option<(u32, f32)> {
     static ASKED: std::sync::OnceLock<Option<(u32, f32)>> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
@@ -2933,8 +2941,8 @@ pub(crate) fn lights_diag() -> Option<(u32, f32)> {
                 }
             );
         }
-        // SCRATCH-AB: the notes are kept for the marker's pass
-        // SCRATCH-WHY: and for the noise meter's counts
+        // (no view, and the notes kept all the same: for the pass that
+        // draws `AURORA_RT_AB`'s marker, and for the noise meter's counts)
         asked
             .or_else(|| ab().map(|_| (0, 0.0)))
             .or_else(|| crate::rt_noise::asked().then_some((0, 0.0)))
@@ -3542,7 +3550,7 @@ struct ReflectU {
     prev_clip_from_world: [[f32; 4]; 4],
     /// `prev_clip_from_clip`, each frame with its jitter.
     prev_clip_from_clip: [[f32; 4]; 4],
-    // SCRATCH-AB: x 1 for the history's old place
+    /// x: 1 for the history read at its old place (`ab_off`).
     ab: [f32; 4],
     prev_camera: [f32; 4],
     half: [f32; 4],
@@ -4981,12 +4989,13 @@ impl RtShadows {
         self.waited = self.waited.max(faces.waited);
         self.late = ray_late(self.late, faces.late);
         let mut late = forced_late().unwrap_or(self.late);
-        // SCRATCH-AB: `lift` starts the rays at the skin in the first half
+        // (`AURORA_RT_AB`'s `lift` starts the rays at the skin in its first
+        // half)
         if ab_lift() == Some(false) {
             late = [0.0, 0.0];
         }
-        // SCRATCH-AB: `own`'s second half in the low bit of the last word (a
-        // distance in metres, which its last bit does not move)
+        // `AURORA_RT_AB`'s `own` taken out, in the low bit of the last word
+        // (a distance in metres, which its last bit does not move)
         let words = [late[0].to_bits(), (late[1].to_bits() & !1) | u32::from(ab_own_off())];
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
@@ -6892,7 +6901,7 @@ impl RtShadows {
             l.prev_camera,
             -light.jitter,
         );
-        // SCRATCH-AB
+        // (`AURORA_RT_AB`'s `height` and `new` taken out)
         let (old_place, no_rays) = ab_off();
         let u = LightsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
@@ -6924,7 +6933,7 @@ impl RtShadows {
                     tuning.lamp_softness.max(0.0),
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
-                    // SCRATCH-AB: 16 more for the history's old place
+                    // (16 more for the history's old place, `ab_off`)
                     uncovered as f32 + if old_place { 16.0 } else { 0.0 },
                 ]
             },
@@ -7342,8 +7351,8 @@ impl RtShadows {
                 g.prev_jitter,
             )
             .to_cols_array_2d(),
-            // SCRATCH-AB: z the parts this frame runs with (`gi_parts`), w 1
-            // for the history's old place
+            // z: the parts this frame runs with (`gi_parts`), w: 1 for the
+            // history's old place (`ab_off`)
             jitter_back: jitter_pixels(g.prev_jitter - light.jitter, (w, h))
                 .extend(gi_parts() as f32)
                 .extend(if ab_off().0 { 1.0 } else { 0.0 })
@@ -7611,7 +7620,7 @@ impl RtShadows {
         let (Some(meter), Some(l), Some(lt)) = (self.noise.as_mut(), self.lights.as_ref(), t.lights.as_ref()) else {
             return;
         };
-        // SCRATCH-WHY
+        // (the reuse's notes, for the counts of why a history is short)
         let Some(note) = t.lights_note() else {
             return;
         };
@@ -7728,7 +7737,7 @@ impl RtShadows {
                 glam::Vec2::ZERO,
             )
             .to_cols_array_2d(),
-            // SCRATCH-AB
+            // (`AURORA_RT_AB`'s `height` taken out)
             ab: [if ab_off().0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
@@ -8468,9 +8477,8 @@ mod tests {
         }
     }
 
-    // SCRATCH-AB: the parts' bits are rt_gi.wgsl's, a launch runs with the
-    // two that held and without the two that are not proven, and a name of
-    // `AURORA_RT_AB` turns its parts on then off whatever a launch does.
+    // The parts' bits are rt_gi.wgsl's, a launch runs with all four, and a
+    // name of `AURORA_RT_AB` keeps its parts then takes them out.
     #[test]
     fn rt_gi_parts_follow_the_alternation() {
         let gi = include_str!("shaders/rt_gi.wgsl");

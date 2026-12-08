@@ -69,7 +69,7 @@ enum Scene {
     Wide,
     /// (seen from below)
     Crease(bool),
-    /// SCRATCH-SLATS: thin bars over the walk, for a soft striped shade
+    /// Thin bars over the walk, for a soft striped shade.
     Slats,
 }
 
@@ -201,7 +201,7 @@ fn objects(start: Vec3, along: Vec3, level: f32, scene: Scene) -> Vec<ObjectUpda
             "",
         ));
     }
-    // SCRATCH-SLATS: bars 3 cm thick, 15 cm apart, 3 m over the walk
+    // bars 3 cm thick, 15 cm apart, 3 m over the walk
     if scene == Scene::Slats {
         let first = FIRST_ID + objects.len() as u32;
         for (i, id) in (0..28).zip(first..) {

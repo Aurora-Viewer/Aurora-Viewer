@@ -42,7 +42,8 @@ fn age(frames: f32, settled: f32) -> vec3<f32> {
 
 @fragment
 fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
-    // SCRATCH-AB: a bar at the right edge, green with the fixes on, red off
+    // `AURORA_RT_AB`'s marker (rt_shadows.rs `ab_marker`): a bar at the right
+    // edge, green in the alternation's first half, red in its second
     if (params.view.y > 0.0 && corner.uv.x > 0.985 && abs(corner.uv.y - 0.5) < 0.06) {
         return vec4<f32>(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), params.view.y < 1.5), 1.0);
     }

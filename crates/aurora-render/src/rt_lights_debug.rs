@@ -115,7 +115,7 @@ impl LightsDebug {
         encoder: &mut wgpu::CommandEncoder,
         notes: &wgpu::TextureView,
         output: &wgpu::TextureView,
-        // SCRATCH-AB
+        // `AURORA_RT_AB`'s marker (rt_shadows.rs `ab_marker`)
         marker: f32,
     ) {
         let hidden = self.blink > 0.0 && (self.since.elapsed().as_secs_f32() / self.blink) as u64 % 2 == 1;

@@ -20,8 +20,9 @@ use crate::pipeline_cache::CachedPipelines;
 /// (`WORDS`) and where the lights' values begin in them (`VALUES`).
 const SLOTS: usize = 16;
 const WORDS: usize = 96;
-// SCRATCH-WHY: where the counts of why the sun's history is short begin, and
-// what each counts (of the pixels measured; "short" under 12 frames)
+/// Where the counts of why the sun's history is short begin (rt_noise.wgsl
+/// `WHY`), and what each counts of the pixels measured, "short" being under
+/// 12 frames: rt_lights.wgsl `diag_note`'s notes.
 const WHY: usize = 80;
 const WHY_NAMES: [&str; 11] = [
     "short",
@@ -83,7 +84,7 @@ pub(crate) struct NoiseViews<'a> {
     pub(crate) guide: &'a wgpu::TextureView,
     pub(crate) gi: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView, &'a wgpu::TextureView, u32)>,
     pub(crate) black: &'a wgpu::TextureView,
-    // SCRATCH-WHY
+    /// rt_lights.wgsl `diag_note`'s notes (rt_shadows.rs `lights_note`).
     pub(crate) note: &'a wgpu::TextureView,
 }
 
@@ -137,7 +138,6 @@ impl NoiseMeter {
                 texture(5),
                 texture(6),
                 buffer(7, wgpu::BufferBindingType::Storage { read_only: false }),
-                // SCRATCH-WHY
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -243,7 +243,6 @@ impl NoiseMeter {
         }
         self.samples = 0;
         self.frames = 0;
-        // SCRATCH-WHY
         let all = self.kept[WHY].max(1) as f64;
         let why: Vec<String> = WHY_NAMES
             .iter()
@@ -265,7 +264,8 @@ impl NoiseMeter {
         views: NoiseViews<'_>,
     ) {
         if let Some(text) = self.harvest() {
-            // SCRATCH-AB: which half the alternation is in (1 on, 2 off)
+            // (which half `AURORA_RT_AB`'s alternation is in: 1, 2, or 0
+            // without it)
             log::info!("{text} ab {}", crate::rt_shadows::ab_marker());
         }
         let (gi, gi_frames, sky_frames, step) = views.gi.unwrap_or((views.black, views.black, views.black, 0));
