@@ -22042,8 +22042,10 @@ impl App {
                 #[cfg(feature = "chat-translation")]
                 {
                     self.chat_ui.translation.update(&self.settings.chat_translation);
-                    if self.demo && std::env::var_os("AURORA_DEMO_CHAT_TRANSLATION").is_some() {
-                        self.chat_ui.translation.offline_demo();
+                    if self.demo
+                        && let Ok(mode) = std::env::var("AURORA_DEMO_CHAT_TRANSLATION")
+                    {
+                        self.chat_ui.translation.offline_demo(mode.starts_with("deepl"));
                     }
                 }
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
@@ -25656,7 +25658,11 @@ impl ApplicationHandler for App {
             }
             #[cfg(feature = "chat-translation")]
             if let Ok(mode) = std::env::var("AURORA_DEMO_CHAT_TRANSLATION") {
-                let private = mode == "private";
+                self.settings.chat_translation = crate::chat_translation::Settings {
+                    use_deepl: mode.starts_with("deepl"),
+                    ..Default::default()
+                };
+                let private = matches!(mode.as_str(), "private" | "private-result");
                 let original = crate::chat_translation::DEMO_ORIGINAL;
                 if private {
                     self.world.apply(NetEvent::InstantMessage(aurora_net::InstantMessage {
@@ -25672,6 +25678,11 @@ impl ApplicationHandler for App {
                         timestamp: 0,
                     }));
                     self.chat_ui.open(crate::demo::DEMO_NOVA);
+                    if mode == "private-result"
+                        && let Some(session) = self.world.social.ims.iter().find(|s| s.other == crate::demo::DEMO_NOVA)
+                    {
+                        self.world.chat_translation.demo_line(session.clock.token, session.clock.first);
+                    }
                 } else {
                     self.world.apply(NetEvent::Chat(aurora_net::ChatMessage {
                         from_name: "Nova Demo".into(),
@@ -25684,7 +25695,9 @@ impl ApplicationHandler for App {
                         message: original.into(),
                     }));
                     let clock = self.world.chat_clock;
-                    if mode != "manual" && self.world.chat.back().is_some_and(|line| line.source == crate::demo::DEMO_NOVA) {
+                    if !matches!(mode.as_str(), "manual" | "deepl-manual")
+                        && self.world.chat.back().is_some_and(|line| line.source == crate::demo::DEMO_NOVA)
+                    {
                         self.world
                             .chat_translation
                             .demo_line(clock.token, clock.first + self.world.chat.len() as u64 - 1);

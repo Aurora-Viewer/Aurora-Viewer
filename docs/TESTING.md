@@ -7766,7 +7766,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_TOASTS=1\|bell\|click\|minimized\|emote` | Friend online/offline and IM toasts, unread pill, Conversations button flash, click on an IM card, emotes |
 | `AURORA_DEMO_CONV_BUTTON=1\|mute\|still\|menu` | The Conversations button flashing for nearby chat and an IM, nearby chat left out, Reduce motion, its right-click menu |
 | `AURORA_DEMO_CONV_OPTIONS=aurora\|compact\|bubbles\|legacy[:on][:group\|nova]` | The conversation options of Preferences › Chat: tabs ordered by type, tab names, group moderators, "(You)", system messages in brackets, faded history, opening on offline messages |
-| `AURORA_DEMO_CHAT_TRANSLATION=1\|manual\|private` | A synthetic translation in a private build with the `chat-translation` feature. See [Chat translation](CHAT_TRANSLATION.md). |
+| `AURORA_DEMO_CHAT_TRANSLATION=1\|manual\|deepl\|deepl-manual\|private\|private-result` | Synthetic Nearby and Azure IM translation and DeepL setup in a build with the `chat-translation` feature. See [Chat translation](CHAT_TRANSLATION.md). |
 | `AURORA_DEMO_OIIA=<seconds>` | The spinning cat's show, started without its warning from that second of its music, without the video |
 | `AURORA_DEMO_ATTENTION=1\|front\|capture` | Taskbar flashes and system notifications for messages, mentions and offers arriving in the background |
 | `AURORA_DEMO_BUSY_PAUSE=<frame>` | From that frame, the window counts as behind on a busy card: the Render pauses, with its notice and window title, until a click |

@@ -29,11 +29,11 @@ impl Controls {
         self.target.clone_from(&settings.target);
     }
 
-    pub fn offline_demo(&mut self) {
+    pub fn offline_demo(&mut self, use_deepl: bool) {
         self.ready = true;
         self.enabled = true;
         self.automatic = false;
-        self.use_deepl = false;
+        self.use_deepl = use_deepl;
         self.target.clear();
         self.target.push_str("en");
     }
