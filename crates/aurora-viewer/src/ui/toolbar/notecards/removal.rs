@@ -31,7 +31,7 @@ impl State {
         let mut approve = false;
         let modal = widgets::Modal::new(egui::Id::unique("toolbar_interface_delete_confirm")).show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(aurora_i18n::tr!("toolbar-saved-delete-confirm", name = name.as_str()));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("toolbar-saved-delete-confirm", name = name.as_str()));
             ui.horizontal(|ui| {
                 let button = ui.button(aurora_i18n::tr!("common-cancel"));
                 #[cfg(test)]
