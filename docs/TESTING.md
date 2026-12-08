@@ -6457,6 +6457,9 @@ both open states and the selection count. Capture at frame 620.
   stands 3 to 18 m away: the knots must look the same with
   `AURORA_LOD_HIGH_BANDS=0` and without, the counts of the log moving to
   the lighter versions.
+  The objects of `field` are rezzed in the world: they leave their
+  enclosed triangles out only with `AURORA_LOD_SHUT=all` (by default only
+  what an avatar wears and rigged meshes do, as in `worn`).
   `AURORA_DEMO_LOD_GLASS=<faces>` (with `field` or `worn`) blends the
   faces of these numbers at half their colour, as a cabinet has glass
   doors (each face of the models of `AURORA_DEMO_LOD_FILE` is then kept
@@ -15040,7 +15043,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
 | `AURORA_DEMO_LOD_SHUT=<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: the triangles no eye can see are drawn again at that frame and left out again 120 frames later, as the switch of the bar does |
-| `AURORA_LOD_SHUT=off` | Objects draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`): to compare. The bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it |
+| `AURORA_LOD_SHUT=off` or `all` | `off`: what avatars wear and rigged meshes draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`), to compare; the bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it. `all`: the objects rezzed in the world leave them out too (they draw every triangle by default), to measure |
 | `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), and a switch for the triangles no eye can see (left out or drawn) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
@@ -16521,8 +16524,9 @@ What the inventory must show with these scenarios:
   factor and the distance are saved like the settings they are: put the
   factor back before leaving if the test changed it. A fourth row has the
   switch "Leave out hidden triangles" and the number of objects drawn now
-  without the triangles enclosed in their opaque parts: off, every object
-  draws them again at once (as with `AURORA_LOD_SHUT=off`, which sets
+  without the triangles enclosed in their opaque parts (what avatars
+  wear and rigged meshes; rezzed objects only with `AURORA_LOD_SHUT=all`):
+  off, every object draws them again at once (as with `AURORA_LOD_SHUT=off`, which sets
   where the switch starts), to compare an object with glass, an avatar
   and what it wears with and without. It is not a setting and lasts for
   the run; it starts the means again too, and the log line names it.

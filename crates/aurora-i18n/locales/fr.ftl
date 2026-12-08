@@ -16932,7 +16932,7 @@ ui-options-lod-worn-distance-hint = Distance en dessous de laquelle ce que porte
 lod-repair-bar-worn-original = Avatars tels qu'envoyés à moins de
 lod-repair-bar-worn-original-hint = Désactivé, ce que portent les avatars est dessiné à partir de sa version allégée à toute distance.
 lod-repair-bar-shut = Retirer les triangles cachés
-lod-repair-bar-shut-hint = Assez loin d'un objet, sa version allégée est dessinée sans les triangles enfermés dans ses parties opaques, qu'aucun œil ne peut voir. Désactivé, ils sont dessinés. Pour ce lancement seulement.
+lod-repair-bar-shut-hint = Vu de l'extérieur, ce que portent les avatars est dessiné sans les triangles enfermés dans ses parties opaques, qu'aucun œil ne peut voir. Désactivé, ils sont dessinés. Pour ce lancement seulement.
 lod-repair-bar-shut-count = { $count ->
     [0] Aucun objet sans eux en vue
     [one] 1 objet dessiné sans eux

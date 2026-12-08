@@ -16715,7 +16715,7 @@ ui-options-lod-worn-distance-hint = アバターが身に着けているメッ�
 lod-repair-bar-worn-original = アバターを元のまま描画する距離
 lod-repair-bar-worn-original-hint = オフにすると、アバターが身に着けているメッシュは距離にかかわらず軽量なモデルで描画します。
 lod-repair-bar-shut = 見えない三角形を省く
-lod-repair-bar-shut-hint = オブジェクトから十分に離れると、不透明な部分の内側に閉じ込められて外からは見えない三角形を除いた軽量なモデルで描画します。オフにすると、それらも描画します。今回の起動中のみ有効です。
+lod-repair-bar-shut-hint = アバターが身に着けているメッシュを外側から見るとき、不透明な部分の内側に閉じ込められて見えない三角形を省いて描画します。オフにすると、それらも描画します。今回の起動中のみ有効です。
 lod-repair-bar-shut-count = { $count ->
     [0] 該当するオブジェクトはありません
    *[other] 見えない三角形を省いたオブジェクト{ $count }個

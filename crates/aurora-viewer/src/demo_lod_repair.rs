@@ -67,7 +67,9 @@
 //! `AURORA_DEMO_LOD_GLASS=<faces>` (their numbers, with commas) makes those
 //! faces of the objects of `field` and `worn` of glass, blended at half
 //! their colour: the triangles enclosed in the shells of the other faces
-//! alone are left out (`meshes::SHUT`, the mesh's set for those faces).
+//! alone are left out (`meshes::SHUT`, the mesh's set for those faces; the
+//! objects of `field` are rezzed, and leave triangles out only with
+//! `AURORA_LOD_SHUT=all`).
 //! Each face of the file's models is then a face of its own (a list that
 //! names none: the same faces, all opaque). `<faces>@<frame>` turns them to
 //! glass at that frame only, as a script hides a shell: the objects must

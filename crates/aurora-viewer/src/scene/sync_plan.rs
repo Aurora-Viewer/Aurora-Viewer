@@ -264,8 +264,9 @@ pub(super) struct SyncCtx<'a> {
     /// level is drawn.
     lod_repair: bool,
     lod_lighten: bool,
-    /// `Scene::lod_shut`.
+    /// `Scene::lod_shut` and `lod_shut_rezzed`.
     lod_shut: bool,
+    lod_shut_rezzed: bool,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
     /// A level is kept within the margin of lod_fade.rs (its setting).
@@ -551,7 +552,7 @@ impl SyncCtx<'_> {
             self.band_for(idx, radius, distance, worn),
         );
         let key = Scene::object_geom_key(o, lod);
-        let lightened = self.shut(idx, o, key, lightened, (metrics.0, metrics.1), hud);
+        let lightened = self.shut(idx, o, key, lightened, metrics, hud);
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, key)
     }
 
@@ -560,7 +561,8 @@ impl SyncCtx<'_> {
     /// without the triangles enclosed in its shells, which no eye outside
     /// them can see, at full detail too: the lighter versions are on and
     /// the mesh inspector forces no level (`high_lightened`), the object
-    /// has opaque faces (`scene::shut_opaque`, which make the shells: the
+    /// is worn by an avatar or rigged (`scene::shut_allowed`; one rezzed in
+    /// the world draws every triangle), it has opaque faces (`scene::shut_opaque`, which make the shells: the
     /// mesh keeps a set of versions for them, `MeshStreamer::shell_set`)
     /// and is no HUD attachment, and the camera stands outside its
     /// bounding sphere (`scene::shut_distance`). Anywhere else an enclosed
@@ -577,7 +579,7 @@ impl SyncCtx<'_> {
         o: &Object,
         key: Option<GeomKey>,
         lightened: u8,
-        (radius, distance): (f32, f32),
+        (radius, distance, worn): (f32, f32, bool),
         hud: bool,
     ) -> u8 {
         let Some(GeomKey::Mesh { id, lod: 3, .. }) = key else {
@@ -594,6 +596,7 @@ impl SyncCtx<'_> {
             .get(idx)
             .filter(|g| {
                 wanted
+                    && super::shut_allowed(worn, g.rigged, self.lod_shut_rezzed)
                     && (!g.rigged
                         || g.radius <= 0.0
                         || self.eye.distance(g.center) > super::shut_distance(g.radius) + super::SHUT_POSE_SLACK)
@@ -765,6 +768,7 @@ impl Scene {
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
             lod_shut: self.lod_shut,
+            lod_shut_rezzed: self.lod_shut_rezzed,
             worn_near: self.worn_near,
             lod_margin: self.lod_fade.enabled,
             mesh_lod_overrides: &self.mesh_lod_overrides,

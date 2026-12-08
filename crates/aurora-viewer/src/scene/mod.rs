@@ -1388,6 +1388,10 @@ pub struct Scene {
     /// drawn (`AURORA_LOD_SHUT=off`: not, to compare; the switch of
     /// AURORA_LOD_REPAIR_BAR). Changed with `set_lod_shut`.
     pub lod_shut: bool,
+    /// Objects rezzed in the world draw these versions too
+    /// (`AURORA_LOD_SHUT=all`, to measure). By default only what an avatar
+    /// wears and rigged meshes do (`shut_allowed`).
+    pub lod_shut_rezzed: bool,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
@@ -2424,6 +2428,7 @@ impl Scene {
             lod_lighten: true,
             worn_near: Some(WORN_NEAR),
             lod_shut: shut_versions(),
+            lod_shut_rezzed: shut_rezzed(),
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
@@ -4788,11 +4793,17 @@ impl Scene {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
-        let opaque = self.gpu.get(idx).map_or(0, shut_opaque);
-        let lightened = self
-            .sync_ctx(world, &renderer.records, view.eye, now)
-            .shut(idx, o, key, lightened, (lod_radius, lod_dist), hud);
-        self.gpu[idx].shut_opaque = Some(opaque);
+        // (an object that never draws these versions is not looked at again
+        // when its faces or the camera's side of its sphere change)
+        let opaque = self
+            .gpu
+            .get(idx)
+            .filter(|g| shut_allowed(worn, g.rigged, self.lod_shut_rezzed))
+            .map(shut_opaque);
+        let lightened =
+            self.sync_ctx(world, &renderer.records, view.eye, now)
+                .shut(idx, o, key, lightened, (lod_radius, lod_dist, worn), hud);
+        self.gpu[idx].shut_opaque = opaque;
         let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
@@ -8100,6 +8111,24 @@ fn shut_distance(radius: f32) -> f32 {
 fn shut_versions() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")))
+}
+
+/// Whether `AURORA_LOD_SHUT=all` asks for these versions on the objects
+/// rezzed in the world too (`Scene::lod_shut_rezzed`). Read once.
+fn shut_rezzed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all")))
+}
+
+/// Whether an object may draw a version without its enclosed triangles:
+/// what an avatar wears (`worn`) and rigged meshes, where a body, a head
+/// or a pair of boots holds much that is never seen. An object rezzed in
+/// the world does not (the human's decision of 2026-12-08, after a grid
+/// test): the search costs a job a mesh for little there, and one enters
+/// large objects, whose inside must show. `rezzed`:
+/// `Scene::lod_shut_rezzed`.
+fn shut_allowed(worn: bool, rigged: bool, rezzed: bool) -> bool {
+    worn || rigged || rezzed
 }
 
 /// The faces of the object that hide what lies behind them, a bit a face
