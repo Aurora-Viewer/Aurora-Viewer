@@ -413,7 +413,7 @@ fn compact_card<'a>(
             names.push((r, line));
         }
         let col = crate::ui::colors::keyword_color(line)
-            .unwrap_or_else(|| super::object_row::text_color(line, p))
+            .unwrap_or_else(|| super::object_row::text_color(line, p, world))
             .gamma_multiply(fade);
         line_extras(ui, p, world, &visual, origin, size, fade, badges, line_links, col, links);
     }

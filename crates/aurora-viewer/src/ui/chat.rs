@@ -1726,6 +1726,7 @@ fn line_job(
     // (a line is rewritten when it arrives, `World::rlva_freeze_line`; a
     // card's text while it is shown: the whole of it, the labels of its
     // links included)
+    let now_playing = super::colors::now_playing_color(line, world);
     let filtered;
     let line = if wording.rewritten && world.rlva.enabled() {
         let mut copy = line.clone();
@@ -1744,11 +1745,16 @@ fn line_job(
     // a line that holds a keyword takes its colour, name included unless
     // its contact set colours names (`contact_sender_color` below)
     let col = if body_only {
-        message_color(line, p, world)
+        super::colors::keyword_or_contact_color_toned(line, world, history_tone(p, line.origin).is_some())
+            .or_else(|| history_tone(p, line.origin))
+            .or(now_playing)
+            .unwrap_or_else(|| message_color(line, p, world))
     } else {
         super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
-            if compact {
-                object_row::text_color(line, p)
+            if let Some(color) = now_playing {
+                color
+            } else if compact {
+                object_row::text_color(line, p, world)
             } else if line.kind.volume() == Some(ChatType::Whisper) {
                 p.muted
             } else {
