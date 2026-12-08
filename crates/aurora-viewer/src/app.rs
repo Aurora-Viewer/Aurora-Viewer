@@ -14898,7 +14898,7 @@ impl App {
         self.report_abuse_capture(&mut gfx.renderer);
         // Control is Command for key events on macOS. Leave pointer
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
-        crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
+        crate::keybinds::adopt_mac_control_keys(&mut raw.events, crate::keybinds::MAC_KEYS);
         crate::keybinds::keep_select_all_exact(&mut raw.events);
         // a list takes its keys in turn, like Firestorm: what follows the
         // first key waits for the next pass
@@ -15270,6 +15270,21 @@ impl App {
             if let egui::OutputCommand::CopyText(text) = command {
                 crate::ios::set_pasteboard_text(text);
             }
+        }
+        // the focused field goes to the viewer's own text view, not to
+        // winit's, which would take the keyboard (ios/keyboard.rs)
+        #[cfg(target_os = "ios")]
+        {
+            let points = f64::from(ctx.pixels_per_point()) / gfx.window.scale_factor();
+            let field = full.platform_output.ime.take().map(|ime| {
+                let r = ime.cursor_rect;
+                crate::ios::keyboard::Field {
+                    password: ime.purpose == egui::IMEPurpose::Password,
+                    caret: [r.min.x, r.min.y, r.width(), r.height()].map(|v| f64::from(v) * points),
+                    interrupt: ime.should_interrupt_composition,
+                }
+            });
+            crate::ios::keyboard::follow(field);
         }
         gfx.egui_state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);
@@ -17691,8 +17706,8 @@ impl App {
                 let code = keys[k / 2];
                 let pressed = k.is_multiple_of(2);
                 let mods = aurora_media::Modifiers {
-                    control: !cfg!(target_os = "macos"),
-                    command: cfg!(target_os = "macos"),
+                    control: !crate::keybinds::MAC_KEYS,
+                    command: crate::keybinds::MAC_KEYS,
                     ..Default::default()
                 };
                 self.media.on_key(&self.world, None, code, 0, pressed, false, None, mods);
@@ -24125,6 +24140,43 @@ impl UiActions {
     }
 }
 
+impl App {
+    /// What iPadOS's keyboards sent, as winit's events (ios/keyboard.rs),
+    /// and a paste of the system's pasteboard.
+    #[cfg(target_os = "ios")]
+    fn ios_keys(&mut self, event_loop: &ActiveEventLoop) {
+        let inputs = crate::ios::keyboard::drain();
+        let Some(id) = self.gfx.as_ref().map(|g| g.window.id()) else {
+            return;
+        };
+        for input in inputs {
+            match input {
+                crate::ios::keyboard::Input::Window(event) => self.window_event(event_loop, id, event),
+                crate::ios::keyboard::Input::Dismissed => {
+                    self.egui_ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                    if let Some(gfx) = &self.gfx {
+                        gfx.window.request_redraw();
+                    }
+                }
+                crate::ios::keyboard::Input::Paste(text) => {
+                    if let Some(gfx) = &mut self.gfx {
+                        gfx.egui_state.set_clipboard_text(text.clone());
+                        gfx.egui_state
+                            .egui_input_mut()
+                            .events
+                            .push(egui::Event::Paste(text.replace("\r\n", "\n")));
+                        gfx.window.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl ApplicationHandler for App {
     /// iPadOS: the app is no longer the active one (the Control Center, a
     /// system question, the app switcher): its fingers are taken away. The
@@ -27739,13 +27791,6 @@ impl ApplicationHandler for App {
         let mut event = event;
         #[cfg(windows)]
         crate::wide_chars::attach(id, &mut event);
-        // iPadOS's keyboard types Return and Tab as characters (touch.rs)
-        #[cfg(target_os = "ios")]
-        let mut event = event;
-        #[cfg(target_os = "ios")]
-        if let WindowEvent::KeyboardInput { event: key, .. } = &mut event {
-            crate::touch::typed_key_event(key);
-        }
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
@@ -28520,6 +28565,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         crate::crash::pumped();
+        #[cfg(target_os = "ios")]
+        self.ios_keys(event_loop);
         if self.exit_windows_hidden {
             // A hidden window need not receive redraws. Finish the last scene
             // capture if requested, then only pump LogoutReply and the quit timer.

@@ -4154,7 +4154,20 @@ before the sound output opens), and the background flag that stops the
 frames. `ios/cover.rs` is the start's cover, the splash of an app that is
 one process: Core Animation layers over the window from its creation,
 their bar moved by a thread while the renderer's start holds the main
-thread, faded out on the first frame. iPadOS places the app's one window: `gpu_recovery.rs` asks for no
+thread, faded out on the first frame. `ios/keyboard.rs` reads iPadOS's
+keyboards where winit 0.30 stops (its view only takes inserted text): two
+views of its own over winit's, drawing nothing, one of them the first
+responder: a key view while no field has the focus (every key of a
+hardware keyboard, by its HID usage, and no on-screen keyboard), and a
+text view while a field has it, a full `UITextInput` (traits without
+autocapitalisation, correction or smart punctuation, secure entry for a
+password, composition, dictation, the space bar's trackpad, `paste:`).
+Both hand winit's own events to a queue the app drains in
+`about_to_wait`, and egui's IME output goes there instead of to winit.
+Its rules are `touch/keys.rs` (pure, tested everywhere): the HID usages,
+where a key goes (`route`), the repeat of a held key, and the text view's
+document (`Doc`). `keybinds::MAC_KEYS` gives an iPad a Mac's keyboard
+conventions. iPadOS places the app's one window: `gpu_recovery.rs` asks for no
 size, place or full screen there, and `outside.rs` opens no second window.
 `finish_ios` (main.rs) is the end of a quit: winit cannot leave its event
 loop on iOS, so the saves are waited for and the process ends itself. The

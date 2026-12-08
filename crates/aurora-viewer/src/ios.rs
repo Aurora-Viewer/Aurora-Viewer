@@ -10,6 +10,7 @@
 //! another thread does nothing.
 
 pub mod cover;
+pub mod keyboard;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -59,6 +60,7 @@ pub fn attach(window: &winit::window::Window) {
     // SAFETY: winit hands out the pointer of the live UIView it draws into,
     // and we are on the main thread; `retain` keeps it for as long as we do.
     let view = unsafe { (*view).retain() };
+    keyboard::attach(&view);
     VIEW.with(|v| *v.borrow_mut() = Some(view));
     // (made after the scene connected: it joins it now, else when it does)
     if let (Some(window), Some(scene)) = (main_window(), SCENE.with(|s| s.borrow().clone())) {
@@ -187,12 +189,15 @@ fn follow_background(_mtm: MainThreadMarker) {
     let behind = RcBlock::new(|_: NonNull<NSNotification>| {
         log::info!("iPadOS: behind another app, the frames wait");
         BACKGROUND.store(true, Ordering::Relaxed);
+        keyboard::release_all();
     });
     let back = RcBlock::new(|_: NonNull<NSNotification>| {
         log::info!("iPadOS: in front again, the frames resume");
         BACKGROUND.store(false, Ordering::Relaxed);
+        keyboard::resume();
     });
-    // SAFETY: both blocks run on the main queue and only log and touch an atomic;
+    // SAFETY: both blocks run on the main queue: they log, touch an atomic
+    // and hand the keyboard's keys over (ios/keyboard.rs);
     // the names are UIKit's constants. The observers live as long as the
     // app: their tokens are leaked on purpose.
     unsafe {

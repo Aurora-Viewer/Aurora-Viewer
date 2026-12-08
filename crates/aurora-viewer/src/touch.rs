@@ -98,6 +98,8 @@ impl Device {
 }
 
 pub mod demo;
+#[cfg(any(test, target_os = "ios"))]
+pub mod keys;
 
 /// A finger's identifier, as the window system gives it.
 pub type Id = u64;
@@ -523,53 +525,11 @@ pub fn inside(rect: [f32; 4], p: Vec2) -> bool {
     p.x >= rect[0] && p.y >= rect[1] && p.x <= rect[2] && p.y <= rect[3]
 }
 
-/// The key a tablet's keyboard types as a character. winit 0.30 hands
-/// every key of iPadOS's keyboard, on screen or not, as the text it
-/// inserts (`insertText:`), Return as "\n" and Tab as "\t"; egui-winit
-/// finds no key in them and drops them as control characters, so Return
-/// sent no chat. They are given back as the keys they are.
-#[cfg(any(test, target_os = "ios"))]
-pub fn typed_key(text: &str) -> Option<winit::keyboard::NamedKey> {
-    use winit::keyboard::NamedKey;
-    match text {
-        "\n" | "\r" => Some(NamedKey::Enter),
-        "\t" => Some(NamedKey::Tab),
-        _ => None,
-    }
-}
-
-/// A key event of a tablet's keyboard as the key it stands for
-/// ([`typed_key`]): nothing to change for the others.
-#[cfg(target_os = "ios")]
-pub fn typed_key_event(event: &mut winit::event::KeyEvent) {
-    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
-    let Key::Character(text) = &event.logical_key else {
-        return;
-    };
-    let Some(named) = typed_key(text) else {
-        return;
-    };
-    event.physical_key = PhysicalKey::Code(if named == NamedKey::Enter { KeyCode::Enter } else { KeyCode::Tab });
-    event.logical_key = Key::Named(named);
-    event.text = None;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const S: f32 = SLOP;
-
-    #[test]
-    fn a_tablets_return_and_tab_are_keys_and_letters_stay_text() {
-        use winit::keyboard::NamedKey;
-        assert_eq!(typed_key("\n"), Some(NamedKey::Enter));
-        assert_eq!(typed_key("\r"), Some(NamedKey::Enter));
-        assert_eq!(typed_key("\t"), Some(NamedKey::Tab));
-        for text in ["a", " ", "é", "\n\n", ""] {
-            assert_eq!(typed_key(text), None, "{text:?}");
-        }
-    }
 
     fn v(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)

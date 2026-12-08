@@ -223,6 +223,26 @@ row takes that level's own anti-aliasing. On an iPad Pro
 FSR, for the same picture. FSR's balanced and performance modes go further
 (58 and 66).
 
+## Keyboards
+
+- **The on-screen keyboard** shows when a text field takes the focus and
+  goes when it lets go of it. Putting the keyboard away with its own key
+  also lets go of the field: tap the field to bring it back. The viewer
+  types what you type: no capital letter of its own at the start of a
+  line, no curly quotes, no correction. A password field takes the
+  keyboard's secure entry (no suggestions, no dictation).
+- **Other languages**: the keyboards that compose (Japanese, Chinese,
+  Korean…) show what is being composed in the field, underlined, and the
+  candidate you choose takes its place. **Dictation** types too.
+- **The space bar's trackpad** (touch and hold the space bar, then slide)
+  moves the caret in the field, along the line and up and down.
+- **A hardware keyboard** works as on a Mac: the arrow keys and W, A, S, D
+  walk when no field has the focus, Escape, the function keys and the
+  shortcuts reach the viewer, with **Command** as the command key (Command
+  C, V, X, Z, A in a field; Control works there too). A key held repeats.
+  Command + V pastes what another app copied, without the system asking
+  first.
+
 ## On an iPhone
 
 The package is one app for both: install it on an iPhone the same way
@@ -258,8 +278,6 @@ The package is one app for both: install it on an iPhone the same way
 - Web pages and video inside the viewer (media on a prim, the web windows)
   are not available: iPadOS does not let an app start the plugin programs
   they run in. Links open in Safari.
-- A hardware keyboard types text, but its shortcuts (Ctrl or Cmd with a
-  letter, the arrow keys to walk) do not reach the viewer yet.
 - A window can cover the touch buttons: move it, or close it.
 - Held upright, an iPad's top bar is crowded: the bars are laid out for a
   wide screen. Turn the iPad sideways.
