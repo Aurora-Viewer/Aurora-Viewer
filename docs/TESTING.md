@@ -14072,7 +14072,7 @@ separate searches enabled and disabled; that preference controls only the text.
   `ms` milliseconds, as the replies of a wear and a detach are applied;
   each logs `demo inventory worn: … ms` or `taken off: … ms`: with
   `big:300000` they must stay under about 10 ms, against 260 to 400 ms
-  when every folder was sorted again at each reply), `replace`
+  when every folder was sorted again at each reply; with `AURORA_DEMO_PERF=full` the Performance window stays open, its frame time graph flat while the Inventory window is closed), `replace`
   (opens Replace links on the first object, which a link of every fifty
   items points to: with `big:300000`, about 120,000 objects to choose
   from; the frame rate must stay that of the window closed) and `fetch`
