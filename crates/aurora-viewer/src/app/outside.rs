@@ -24,7 +24,7 @@ impl App {
         self.shift = modifiers.shift_key();
         self.ctrl = modifiers.control_key();
         self.alt = modifiers.alt_key();
-        self.command = cfg!(target_os = "macos") && self.super_held;
+        self.command = crate::keybinds::MAC_KEYS && self.super_held;
     }
 
     /// The viewer is in front: one of its windows has the focus, its own
@@ -259,7 +259,7 @@ impl App {
     /// The keys held with a drag, as the window under it reads them: its
     /// own are those of when it last had the keyboard.
     fn carry_modifiers(&self) -> egui::Modifiers {
-        let mac = cfg!(target_os = "macos");
+        let mac = crate::keybinds::MAC_KEYS;
         egui::Modifiers {
             alt: self.alt,
             ctrl: self.ctrl,

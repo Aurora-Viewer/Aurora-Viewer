@@ -1749,7 +1749,7 @@ mod tests {
                 &mut st,
                 vec![
                     egui::Event::Key {
-                        key: if cfg!(target_os = "macos") {
+                        key: if crate::keybinds::MAC_KEYS {
                             egui::Key::ArrowUp
                         } else {
                             egui::Key::Home
@@ -1758,8 +1758,8 @@ mod tests {
                         pressed: true,
                         repeat: false,
                         modifiers: egui::Modifiers {
-                            ctrl: !cfg!(target_os = "macos"),
-                            mac_cmd: cfg!(target_os = "macos"),
+                            ctrl: !crate::keybinds::MAC_KEYS,
+                            mac_cmd: crate::keybinds::MAC_KEYS,
                             command: true,
                             ..Default::default()
                         },

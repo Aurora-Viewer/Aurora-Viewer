@@ -974,7 +974,7 @@ mod tests {
         h.frames(4);
         let row = h.row(8103);
         h.click(egui::pos2(row.left() + 40.0, row.center().y), Default::default());
-        let alt_p = if cfg!(target_os = "macos") {
+        let alt_p = if crate::keybinds::MAC_KEYS {
             egui::Modifiers {
                 shift: true,
                 mac_cmd: true,
@@ -1045,7 +1045,7 @@ mod tests {
         let row = h.row(8100);
         h.click(egui::pos2(row.left() + 40.0, row.center().y), Default::default());
         let digit = |h: &mut Harness, key| {
-            let modifiers = if cfg!(target_os = "macos") {
+            let modifiers = if crate::keybinds::MAC_KEYS {
                 egui::Modifiers {
                     alt: true,
                     mac_cmd: true,
@@ -1386,7 +1386,7 @@ mod tests {
         let row = h.row(8100);
         h.click(egui::pos2(row.left() + 40.0, row.center().y), Default::default());
         // as a keyboard sends them: Ctrl (Cmd on a Mac) is also "command"
-        let filter = if cfg!(target_os = "macos") {
+        let filter = if crate::keybinds::MAC_KEYS {
             let cmd_option = egui::Modifiers {
                 alt: true,
                 mac_cmd: true,
