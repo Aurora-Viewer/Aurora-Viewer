@@ -14928,7 +14928,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
 | `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
-| `AURORA_RT_AB=height\|new\|both\|lift\|glow\|still\|facing\|twin\|crease[,<seconds>]` | Diagnosis, temporary: alternates a traced shadow fix on and off in one launch, to compare both at one place (see Details) |
+| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis, temporary: alternates a change to the traced shadows or the traced indirect light on and off in one launch, to compare both at one place (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -15017,26 +15017,36 @@ What the inventory must show with these scenarios:
   image. With `AURORA_DEMO_RT_WALK=1`, a still camera and a capture at
   frame 1100: green everywhere, a pale line along each shadow's edge, red
   only on the walking avatar's outline, magenta where its shadow falls.
-- **`AURORA_RT_AB=height|new|both|lift|glow|still|facing|twin|crease[,<seconds>]`** (`rt_shadows.rs`
-  `ab`; temporary, for the grid comparison of the fixes it switches, and
+- **`AURORA_RT_AB=<name>[+<name>…][,<seconds>|on|off]`** (`rt_shadows.rs` `ab`;
+  temporary, for the grid comparison of the changes it switches, and
   removed with it): the launch alternates between two states every
   `<seconds>` (5 by default), the first one first, so that one place is
-  seen with and without a fix in one session. `height`: the history of the
-  traced lights, bounced light and reflections read at the place found
-  through last frame's clip space (`rt_history.wgsl` `prev_pixel_through`),
-  then at the place found through the world position, as before. `new`: a
-  pixel whose surface was not on last frame's screen given further sun
-  rays (`UNCOVERED_RAYS`), then one ray. `both`: the two together. `lift`:
-  a traced ray started at the skin, then where the pose's wait puts it
-  (`AURORA_RT_LIFT`). `glow`: the three changes of #5720 to the traced
-  indirect light, then none of them; `still`, `facing` and `twin` one of
-  them alone (rt_gi.wgsl `still_there`, the facing test of `seen_before`,
-  `other_side`). `crease`: the bounced light brought up to full resolution
-  from the traced pixels of the same face (same depth and facing), then
-  by depth alone (rt_gi.wgsl `cs_gi_filter`). With `AURORA_RT_LIGHTS_DIAG`, a bar at the right
-  edge of the image is green in the first state and red in the second;
-  the `rt noise` line of `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2`
-  (`ab 0` without the alternation).
+  seen with and without a change in one session; several names joined by
+  `+` switch together; `on` in the place of `<seconds>` holds the first
+  state for the whole launch and `off` the second. The
+  traced shadows' names: `height`: the history of the traced lights,
+  bounced light and reflections read at the place found through last
+  frame's clip space (`rt_history.wgsl` `prev_pixel_through`), then at the
+  place found through the world position, as before. `new`: a pixel whose
+  surface was not on last frame's screen given further sun rays
+  (`UNCOVERED_RAYS`), then one ray. `both`: the two together. `lift`: a
+  traced ray started at the skin, then where the pose's wait puts it
+  (`AURORA_RT_LIFT`). The traced indirect light's names, each on in the
+  first state and off in the second whatever a launch without the
+  variable does: `facing` and `twin` (a launch has both): a hit takes the
+  screen's colour only from the face the view shows, met from its front
+  (rt_gi.wgsl `seen_before`), and a hit from behind on a one-sided face
+  brings no light (`other_side`). `still` (a launch does not have it): a
+  pick on an avatar is kept only while a face still stands where it met
+  one (`still_there`); on the grid it let go of picks on avatars that
+  stood in place (#5972). `glow`: those three together, #5720's. `crease`
+  (a launch does not have it): the bounced light brought up to full
+  resolution from the traced pixels of the same face, same depth and
+  facing, then by depth alone (`cs_gi_filter`). With
+  `AURORA_RT_LIGHTS_DIAG`, a bar at the right edge of the image is green
+  in the first state and red in the second; the `rt noise` line of
+  `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2` (`ab 0` without the
+  alternation).
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
   the viewer's own; a pass after the traced ones measures, on a pixel of
   four a frame, how far each light's value stands from the middle of its

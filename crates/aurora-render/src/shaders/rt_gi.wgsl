@@ -154,15 +154,17 @@ const PICK_RAYS: f32 = 20.0;
 // more grain.
 const LAMP_LAG: f32 = 0.03;
 const PICK_RAYS_MOVING: f32 = 8.0;
-// SCRATCH-AB: the parts of #5720 that `AURORA_RT_AB` leaves out in its
-// second half (`params.jitter_back.z`, rt_shadows.rs `ab_glow`).
-const AB_STILL: u32 = 1u;
-const AB_FACING: u32 = 2u;
-const AB_TWIN: u32 = 4u;
-// (not #5720's: the upsample's facing weight, `cs_gi_filter`)
-const AB_CREASE: u32 = 8u;
-fn ab_without(part: u32) -> bool {
-    return (u32(params.jitter_back.z) & part) != 0u;
+// SCRATCH-AB: the changes not proven on the grid yet, and whether this
+// frame runs with one (`params.jitter_back.z`, rt_shadows.rs `gi_parts`:
+// `AURORA_RT_AB` turns them on and off in one launch). #5720's three:
+// `still_there`, the facing test of `seen_before`, `other_side`; and the
+// facing weight of `cs_gi_filter`.
+const PART_STILL: u32 = 1u;
+const PART_FACING: u32 = 2u;
+const PART_TWIN: u32 = 4u;
+const PART_CREASE: u32 = 8u;
+fn part(which: u32) -> bool {
+    return (u32(params.jitter_back.z) & which) != 0u;
 }
 // The most frames the history averages at a pixel whose pick was on
 // something that has just moved away (`pick_left`).
@@ -486,7 +488,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     // avatar's own shadow, more at each frame where the view showed the
     // ground itself there (2026-12-03, grid report: a "heat" under the
     // feet). Such a hit is lit as one the view does not show.
-    if (!ab_without(AB_FACING) && (dot(n, dir) > 0.0 || abs(dot(n, there - p)) > 0.01 + 0.003 * eye_dist)) {
+    if (part(PART_FACING) && (dot(n, dir) > 0.0 || abs(dot(n, there - p)) > 0.01 + 0.003 * eye_dist)) {
         return out;
     }
     // Last frame showed `p` there only if its surface there was `p`, as its
@@ -1060,7 +1062,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
             one = before.light;
             facing = before.normal;
         } else {
-            if (behind && !two_sided(record) && !ab_without(AB_TWIN)) {
+            if (behind && !two_sided(record) && part(PART_TWIN)) {
                 let other = other_side(moving, origin, dir, t);
                 // no light: it counts as a ray and is never the pick
                 if (!other.found) {
@@ -1107,7 +1109,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
             let stored = textureLoad(prev_hit, q, 0);
             was = unpack_pick(stored, textureLoad(prev_pick, q, 0));
             was_moving = pick_moves(stored);
-            there = !was_moving || ab_without(AB_STILL) || (posed && still_there(origin, dist, was.hit));
+            there = !was_moving || !part(PART_STILL) || (posed && still_there(origin, dist, was.hit));
             left = !there;
         }
         // (a hit where the light changed kept the light it had: left; and so
@@ -1115,7 +1117,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
         if (q.x >= 0 && !light_changed(was.hit) && there) {
             // (what moves may have turned or passed into the shade: its
             // light is held for no longer than a moving surface's own)
-            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving || (was_moving && !ab_without(AB_STILL)));
+            let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving || (was_moving && part(PART_STILL)));
             was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
             let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
             sum += w;
@@ -1881,14 +1883,15 @@ fn gi_sky_pixel(id: vec3<u32>) -> u32 {
 // screen pixels of a workgroup take their 4 x 4 taps among 7 x 7 traced
 // pixels at most (5 x 5 at a step of 4), each read here by one invocation
 // in the place of up to sixteen. Each holds what the traced pixel at
-// `GiTile`'s place, clamped to the image, gives: the guide's distance, the
-// light, the sky's share and the reflection's. The same values in the same
-// order: the image is the same as with each tap read on its own.
+// `GiTile`'s place, clamped to the image, gives: the guide's distance and
+// normal, the light, the sky's share and the reflection's. The same values
+// in the same order: the image is the same as with each tap read on its
+// own.
 const GI_TILE: u32 = 8u;
 var<workgroup> gi_tile_dist: array<f32, 64>;
 var<workgroup> gi_tile_light: array<vec3<f32>, 64>;
 var<workgroup> gi_tile_sky: array<vec2<f32>, 64>;
-var<workgroup> gi_tile_normal: array<vec2<f32>, 64>;
+var<workgroup> gi_tile_normal: array<vec3<f32>, 64>;
 
 @compute @workgroup_size(8, 8)
 fn cs_gi_filter(
@@ -1904,7 +1907,7 @@ fn cs_gi_filter(
         let q = clamp(first + vec2<i32>(i32(local % GI_TILE), i32(local / GI_TILE)), vec2<i32>(0), last);
         let guide = textureLoad(gi_guide, q, 0);
         gi_tile_dist[local] = guide.z;
-        gi_tile_normal[local] = guide.xy;
+        gi_tile_normal[local] = unpack_normal(guide.xy);
         gi_tile_light[local] = textureLoad(gi_color, q, 0).rgb;
         gi_tile_sky[local] = textureLoad(sky_tex, q, 0).rg;
     }
@@ -1922,8 +1925,11 @@ fn cs_gi_filter(
         return;
     }
     let dist = distance(unproject(pixel, depth), params.camera.xyz);
-    let n = smooth_normal(pixel, normal_at(pixel, depth));
-    let creases = !ab_without(AB_CREASE);
+    let creases = part(PART_CREASE);
+    var n = vec3<f32>(0.0);
+    if (creases) {
+        n = smooth_normal(pixel, normal_at(pixel, depth));
+    }
     // a half resolution pixel is the first of its 2×2
     let centre = vec2<f32>(pixel) * params.grid.y;
     let base = vec2<i32>(floor(centre));
@@ -1954,8 +1960,10 @@ fn cs_gi_filter(
             let w_space = exp(-dot(off, off));
             let w_depth = exp(-abs(qd - dist) / (0.01 + 0.02 * dist));
             let w_any = w_space * w_depth;
-            let facing = max(dot(n, unpack_normal(gi_tile_normal[k])), 0.0);
-            let w = select(w_any, w_any * pow(facing, 16.0), creases);
+            var w = w_any;
+            if (creases) {
+                w *= pow(max(dot(n, gi_tile_normal[k]), 0.0), 16.0);
+            }
             sum += gi_tile_light[k] * w;
             sky_sum += gi_tile_sky[k] * w;
             weight += w;

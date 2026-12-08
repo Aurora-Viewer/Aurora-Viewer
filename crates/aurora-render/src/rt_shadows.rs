@@ -2794,35 +2794,41 @@ const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 /// shadows' history: the view drawn over the image (rt_lights_debug.rs
 /// `SUN`, `LAMPS`) and the seconds it stays on then off (0: always on),
 /// None without it.
-// SCRATCH-AB: AURORA_RT_AB=height|new|both[,seconds] alternates the fixes on
-// and off (the first half on). None without it.
+// SCRATCH-AB: AURORA_RT_AB=<name>[+<name>...][,seconds|on|off] alternates what it
+// names between two states (the first one first). None without it, or with
+// a name it does not know.
 fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
     static AB: std::sync::OnceLock<Option<(bool, bool, f32, std::time::Instant)>> = std::sync::OnceLock::new();
     *AB.get_or_init(|| {
         let asked = std::env::var("AURORA_RT_AB").ok()?;
-        let mut parts = asked.split(',');
-        let (height, new) = match parts.next()?.trim() {
-            "height" => (true, false),
-            "new" => (false, true),
-            "both" => (true, true),
-            // (the ray's start alone: `ab_lift`; #5720's glow parts alone:
-            // `ab_glow`)
-            "lift" | "glow" | "still" | "facing" | "twin" | "crease" => (false, false),
-            _ => return None,
+        let mut fields = asked.split(',');
+        let names: Vec<&str> = fields.next()?.split('+').map(str::trim).collect();
+        if !names
+            .iter()
+            .all(|n| matches!(*n, "height" | "new" | "both" | "lift") || ab_part(n) != 0)
+        {
+            return None;
+        }
+        let height = names.iter().any(|n| matches!(*n, "height" | "both"));
+        let new = names.iter().any(|n| matches!(*n, "new" | "both"));
+        // (`on` and `off` hold the first state and the second: no turn of
+        // the clock ends the one, every moment is in the other)
+        let seconds = match fields.next().map(str::trim) {
+            Some("on") => f32::INFINITY,
+            Some("off") => f32::NEG_INFINITY,
+            given => given
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(5.0),
         };
-        let seconds = parts
-            .next()
-            .and_then(|s| s.trim().parse::<f32>().ok())
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or(5.0);
-        log::info!("rt ab: height {height}, new {new}, {seconds} s each half");
+        log::info!("rt ab: {}, {seconds} s each half", names.join(" + "));
         Some((height, new, seconds, std::time::Instant::now()))
     })
 }
 
-// SCRATCH-AB: whether the alternation is in its "fixes off" half.
+// SCRATCH-AB: whether the alternation is in its second half.
 fn ab_is_off() -> Option<bool> {
-    ab().map(|(_, _, seconds, since)| (since.elapsed().as_secs_f32() / seconds) as u64 % 2 == 1)
+    ab().map(|(_, _, seconds, since)| seconds == f32::NEG_INFINITY || (since.elapsed().as_secs_f32() / seconds) as u64 % 2 == 1)
 }
 
 // SCRATCH-AB: with `lift`, whether the alternation is in its second half
@@ -2831,27 +2837,51 @@ fn ab_lift() -> Option<bool> {
     if ab_named("lift") { ab_is_off() } else { None }
 }
 
-// SCRATCH-AB: the parts of #5720, and the upsample's facing weight
-// (rt_gi.wgsl `AB_*`), the alternation
-// leaves out in its second half, 0 in its first or with another mode.
-fn ab_glow() -> u32 {
-    if ab_is_off() != Some(true) {
-        return 0;
-    }
-    let asked = std::env::var("AURORA_RT_AB").unwrap_or_default();
-    match asked.split(',').next().map(str::trim) {
-        Some("glow") => 7,
-        Some("still") => 1,
-        Some("facing") => 2,
-        Some("twin") => 4,
-        Some("crease") => 8,
+// SCRATCH-AB: the changes to the traced indirect light that are not proven
+// on the grid yet, each a bit rt_gi.wgsl reads (`PART_*`, `part`). `still`,
+// `facing` and `twin` are #5720's three, which #5972 took out: `still` let
+// go of picks on avatars standing in place there, so a launch runs without
+// it; `crease` is the upsample's facing weight, not measured yet.
+const PART_STILL: u32 = 1;
+const PART_FACING: u32 = 2;
+const PART_TWIN: u32 = 4;
+const PART_CREASE: u32 = 8;
+const PARTS_DEFAULT: u32 = PART_FACING | PART_TWIN;
+
+// SCRATCH-AB: the parts `name` stands for in `AURORA_RT_AB`, 0 for none.
+fn ab_part(name: &str) -> u32 {
+    match name {
+        "glow" => PART_STILL | PART_FACING | PART_TWIN,
+        "still" => PART_STILL,
+        "facing" => PART_FACING,
+        "twin" => PART_TWIN,
+        "crease" => PART_CREASE,
         _ => 0,
     }
 }
 
-// SCRATCH-AB: whether the alternation asked for is `name`.
+// SCRATCH-AB: the parts a frame runs with: those `AURORA_RT_AB` names
+// (`asked`, its first field) are on in the alternation's first half and off
+// in its second, the others as a launch without it has them.
+fn gi_parts_of(asked: Option<&str>, first_half: bool) -> u32 {
+    let named = asked.map_or(0, |names| names.split('+').fold(0, |all, n| all | ab_part(n.trim())));
+    if first_half {
+        PARTS_DEFAULT | named
+    } else {
+        PARTS_DEFAULT & !named
+    }
+}
+
+// SCRATCH-AB: the parts this frame runs with (`gi_parts_of`).
+fn gi_parts() -> u32 {
+    let asked = ab().and_then(|_| std::env::var("AURORA_RT_AB").ok());
+    gi_parts_of(asked.as_deref().and_then(|v| v.split(',').next()), ab_is_off() != Some(true))
+}
+
+// SCRATCH-AB: whether the alternation asked for names `name`.
 fn ab_named(name: &str) -> bool {
-    std::env::var("AURORA_RT_AB").is_ok_and(|v| v.split(',').next().map(str::trim) == Some(name))
+    ab().is_some()
+        && std::env::var("AURORA_RT_AB").is_ok_and(|v| v.split(',').next().is_some_and(|l| l.split('+').any(|n| n.trim() == name)))
 }
 
 // SCRATCH-AB: (the old history place, no uncovered rays) for this frame.
@@ -3525,8 +3555,9 @@ const UNCOVERED_BUDGET: f32 = 350.0;
 /// The most a pixel sends (rt_lights.wgsl `UNCOVERED_RAYS`).
 const UNCOVERED_RAYS: u32 = 7;
 
-/// The further rays to the sun from a pixel with no history in a frame that
-/// has one (rt_lights.wgsl `cs_lights_reuse`): `UNCOVERED_RAYS`, and fewer
+/// The further rays a pixel with no history in a frame that has one asks
+/// the sun for (rt_lights.wgsl `cs_lights_reuse`; what it sends is what
+/// the frame's rays leave it, `sun_uncovered_count`): `UNCOVERED_RAYS`, and fewer
 /// once the view's own turn uncovers more of the screen than
 /// `UNCOVERED_BUDGET` pays for at that count, down to none in a fast turn
 /// (which shows no speck: nothing stays a frame). `reproj` is the lights'
@@ -7291,10 +7322,10 @@ impl RtShadows {
                 g.prev_jitter,
             )
             .to_cols_array_2d(),
-            // SCRATCH-AB: z the #5720 parts left out (`ab_glow`), w 1 for
-            // the history's old place
+            // SCRATCH-AB: z the parts this frame runs with (`gi_parts`), w 1
+            // for the history's old place
             jitter_back: jitter_pixels(g.prev_jitter - light.jitter, (w, h))
-                .extend(ab_glow() as f32)
+                .extend(gi_parts() as f32)
                 .extend(if ab_off().0 { 1.0 } else { 0.0 })
                 .to_array(),
             fibers,
@@ -8415,6 +8446,35 @@ mod tests {
         ] {
             assert!(rt.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
+    }
+
+    // SCRATCH-AB: the parts' bits are rt_gi.wgsl's, a launch runs with the
+    // two that held and without the two that are not proven, and a name of
+    // `AURORA_RT_AB` turns its parts on then off whatever a launch does.
+    #[test]
+    fn rt_gi_parts_follow_the_alternation() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        for (name, value) in [
+            ("PART_STILL", PART_STILL),
+            ("PART_FACING", PART_FACING),
+            ("PART_TWIN", PART_TWIN),
+            ("PART_CREASE", PART_CREASE),
+        ] {
+            assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+        assert_eq!(gi_parts_of(None, true), PART_FACING | PART_TWIN);
+        assert_eq!(gi_parts_of(None, false), PART_FACING | PART_TWIN);
+        // a part a launch leaves out: on, then out again
+        assert_eq!(gi_parts_of(Some("still"), true), PART_STILL | PART_FACING | PART_TWIN);
+        assert_eq!(gi_parts_of(Some("still"), false), PART_FACING | PART_TWIN);
+        // a part a launch has: kept, then out
+        assert_eq!(gi_parts_of(Some("twin"), true), PART_FACING | PART_TWIN);
+        assert_eq!(gi_parts_of(Some("twin"), false), PART_FACING);
+        assert_eq!(gi_parts_of(Some("glow"), false), 0);
+        assert_eq!(gi_parts_of(Some("twin + crease"), true), PART_FACING | PART_TWIN | PART_CREASE);
+        assert_eq!(gi_parts_of(Some("twin + crease"), false), PART_FACING);
+        // (the shadows' own names switch none of them)
+        assert_eq!(gi_parts_of(Some("both"), false), PART_FACING | PART_TWIN);
     }
 
     /// A pick let go with no weight is stored as `-LEFT_WEIGHT` in a 16-bit
@@ -10984,6 +11044,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(lights.contains("if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {"));
         assert!(lights.contains("let each = min(rays / max(asked, 1.0), f32(SHARP_RAYS));"));
         assert!(lights.contains("return u32(each + turn);"));
+        // a pixel the view uncovered takes its rays out of the same count,
+        // as the pixels its rays would be the three of (`sun_uncovered_count`)
+        assert!(lights.contains("let asks = (most + SHARP_RAYS - 1u) / SHARP_RAYS;"));
+        assert!(lights.contains("let nth = f32(atomicAdd(&sun_asks[half + slot], asks));"));
+        assert!(lights.contains("let share = min(rays / max(asked, 1.0), f32(SHARP_RAYS)) * f32(asks);"));
+        assert!(lights.contains("return min(u32(share + turn), most);"));
+        assert!(lights.contains("let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));"));
         // what a share's pixels send over many frames, `asked` of them
         // having asked last frame and `now` asking this one
         let sent = |rays: f32, asked: u32, now: u32| {
@@ -11009,6 +11076,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for asked in [0, 1, 7, 300, 521, 1562, 6250, 25_000] {
             for now in [0, 1, 300, 1562, 6250, 25_000] {
                 assert!(sent(rays, asked, now) <= 2.0 * rays + slack, "{asked} {now}");
+            }
+        }
+        // uncovered pixels: `now` of them each asking for `UNCOVERED_RAYS`,
+        // counted as three pixels each, among `asked` asks of last frame
+        let uncovered = |rays: f32, asked: u32, now: u32| {
+            let most = SHARP_RAYS as f32;
+            let asks = UNCOVERED_RAYS.div_ceil(SHARP_RAYS) as f32;
+            let served = (now as f32).min((2.0 * (asked as f32).max(rays / most) / asks).ceil());
+            served * ((rays / (asked as f32).max(1.0)).min(most) * asks).min(UNCOVERED_RAYS as f32)
+        };
+        // few uncovered: their seven each; many: the frame's rays, shared
+        assert_eq!(uncovered(rays, 30, 10), 70.0);
+        assert!((uncovered(rays, 6249, 2083) - rays).abs() < 1.0);
+        for asked in [0, 1, 7, 300, 521, 1562, 6250, 25_000] {
+            for now in [0, 1, 300, 1562, 6250, 25_000] {
+                assert!(uncovered(rays, asked, now) <= 2.0 * rays + UNCOVERED_RAYS as f32, "{asked} {now}");
             }
         }
         // the frame's rays follow the view's pixels and the quality's count

@@ -156,8 +156,9 @@ const MAX_LIGHTS: u32 = 64u;
 // Rays a pixel traces on a frame with no history (cs_lights).
 const RESET_RAYS: u32 = 8u;
 // The further rays to the sun from a pixel the view just uncovered, at
-// most (`cs_lights_reuse`; rt_shadows.rs `uncovered_rays` sends fewer while
-// the view turns fast), and the frames its history then counts at most:
+// most (`cs_lights_reuse`; rt_shadows.rs `uncovered_rays` asks for fewer
+// while the view turns fast, and the frame's rays may leave it fewer:
+// `sun_uncovered_count`), and the frames its history then counts at most:
 // rt_denoise.wgsl's `SHORT_HISTORY`, from which a history's own value tells
 // its noise.
 const UNCOVERED_RAYS: u32 = 7u;
@@ -1025,6 +1026,32 @@ fn sun_more_count(id: vec2<u32>) -> u32 {
     return u32(each + turn);
 }
 
+// How many of the `most` further rays it asks for a pixel the view just
+// uncovered sends to the sun: they come out of the frame's rays as the
+// sharp edges' do (`sun_more_count`), where the pixel counts as the pixels
+// its rays would be the `SHARP_RAYS` of. An arm that moves on, a crowd
+// that dances: what the view uncovers follows the place as thin shadows do,
+// and its rays keep to the same count.
+fn sun_uncovered_count(id: vec2<u32>, most: u32) -> u32 {
+    let rays = params.tuning.y;
+    if (rays <= 0.0 || most == 0u) {
+        return 0u;
+    }
+    let tile = id / 8u;
+    let slot = (tile.x * 7u + tile.y * 13u) % SUN_ASK_SLOTS;
+    let frame = u32(params.mode.z);
+    let half = (frame & 1u) * SUN_ASK_SLOTS;
+    let asks = (most + SHARP_RAYS - 1u) / SHARP_RAYS;
+    let asked = f32(atomicLoad(&sun_asks[SUN_ASK_SLOTS - half + slot]));
+    let nth = f32(atomicAdd(&sun_asks[half + slot], asks));
+    if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {
+        return 0u;
+    }
+    let share = min(rays / max(asked, 1.0), f32(SHARP_RAYS)) * f32(asks);
+    let turn = fract(ign(vec2<f32>(id) + vec2<f32>(71.0, 3.0)) + f32(frame % 4096u) * 0.6180339887);
+    return min(u32(share + turn), most);
+}
+
 // `count` more rays to the sun from the pixel (`SHARP_RAYS` at most), each
 // from another point of its footprint (rt_view.wgsl `footprint`) and to
 // another point of the sun's disc, others again at each frame (R2's
@@ -1698,17 +1725,21 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         // half a second to go (2026-12-06, grid report). It sends the rays
         // those frames would have, and counts them as frames, up to
         // `UNCOVERED_FRAMES`: its next ray then weighs as one of several.
-        let count = min(uncovered_asked(), UNCOVERED_RAYS);
-        var near = PENUMBRA_UNKNOWN;
-        let more = sun_more(id.xy, pixel, depth, dist, count, &near, &haste);
-        moving = haste > HASTE_MOVING;
-        kept_moving = select(0.0, MOVING_KEPT, moving);
-        sun_now = (sun_now + more.w) / (1.0 + f32(count));
-        sun = sun_now;
-        sun_frames = min(1.0 + f32(count), UNCOVERED_FRAMES);
-        glass = vec4<f32>((glass.rgb + more.rgb) / (1.0 + f32(count)), sun_now);
-        sharp = sharp && !moving;
-        note_rays = 1.0 + f32(count);
+        // (as many as the frame's rays leave it, `sun_uncovered_count`:
+        // none, and the place is as any with no history)
+        let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));
+        if (count > 0u) {
+            var near = PENUMBRA_UNKNOWN;
+            let more = sun_more(id.xy, pixel, depth, dist, count, &near, &haste);
+            moving = haste > HASTE_MOVING;
+            kept_moving = select(0.0, MOVING_KEPT, moving);
+            sun_now = (sun_now + more.w) / (1.0 + f32(count));
+            sun = sun_now;
+            sun_frames = min(1.0 + f32(count), UNCOVERED_FRAMES);
+            glass = vec4<f32>((glass.rgb + more.rgb) / (1.0 + f32(count)), sun_now);
+            sharp = sharp && !moving;
+            note_rays = 1.0 + f32(count);
+        }
     }
     lamp_kept = select(lamp_kept, LAMP_MOVING_KEPT, lamp_most < LAMP_FAST);
     textureStore(out_share, pixel, vec4<f32>(share, sun, sun_frames_kept(sun_frames, sharp, run, kept_moving), share_frames_kept(frames, lamp_kept)));
