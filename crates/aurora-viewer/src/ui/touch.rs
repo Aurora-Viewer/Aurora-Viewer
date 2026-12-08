@@ -174,7 +174,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, s: &State, work: Rect) -> Shown {
 }
 
 /// The stick: its ring where the thumb landed (or where it waits, dimmer),
-/// the four directions, and the knob under the thumb, lit while it runs.
+/// the four directions, and the knob under the thumb; while it runs, the
+/// knob, the rim and the arrow ahead are lit.
 fn stick(painter: &egui::Painter, p: &Palette, s: &State, work: Rect) {
     let (center, knob, held) = match s.stick {
         Some((origin, at)) => {
@@ -194,15 +195,23 @@ fn stick(painter: &egui::Painter, p: &Palette, s: &State, work: Rect) {
     };
     let dim = if held { 1.0 } else { 0.4 };
     painter.circle_filled(center, STICK_RADIUS, p.bar.gamma_multiply(0.55 * dim));
-    painter.circle_stroke(center, STICK_RADIUS - 0.5, egui::Stroke::new(1.0, p.raised.gamma_multiply(dim)));
+    // the run shows on the rim and the arrow ahead too: the knob, lit as
+    // well, is under the thumb (and an iPad has no haptics to tell it)
+    let rim = if s.running {
+        egui::Stroke::new(3.0, p.violet)
+    } else {
+        egui::Stroke::new(1.0, p.raised.gamma_multiply(dim))
+    };
+    painter.circle_stroke(center, STICK_RADIUS - rim.width / 2.0, rim);
     for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
         let d = Vec2::new(dx, dy);
+        let ahead = s.running && dy < 0.0;
         let tip = center + d * (STICK_RADIUS - 7.0);
         let base = center + d * (STICK_RADIUS - 14.0);
         let side = Vec2::new(-d.y, d.x) * 5.0;
         painter.add(egui::Shape::convex_polygon(
             vec![tip, base + side, base - side],
-            p.muted.gamma_multiply(dim),
+            if ahead { p.violet_light } else { p.muted.gamma_multiply(dim) },
             egui::Stroke::NONE,
         ));
     }

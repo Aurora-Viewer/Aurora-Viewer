@@ -158,6 +158,12 @@ pub fn steps(spec: &str, frame: u64, size: (f32, f32), thumb: (f32, f32), travel
             )),
             _ => {}
         },
+        "stick-run" => match frame {
+            600 => out.push(Step::Down(7, thumb.0, thumb.1)),
+            601..=615 => out.push(Step::Move(7, thumb.0, thumb.1 - ramp(frame, 600, 615, 0.0, 1.2) * travel)),
+            640 => out.push(Step::Log),
+            _ => {}
+        },
         "fly" => match frame {
             600 | 760 => out.push(Step::Press(1, Button::Fly)),
             603 | 763 => out.push(Step::Up(1)),
@@ -233,6 +239,28 @@ mod tests {
             }
             assert!(down.is_empty(), "{spec}: fingers left down: {down:?}");
         }
+    }
+
+    #[test]
+    fn stick_run_holds_the_thumb_past_the_rim_ahead() {
+        let steps = all("stick-run", 0..=1400);
+        assert!(!steps.iter().any(|(_, s)| matches!(s, Step::Up(_))));
+        let downs: Vec<_> = steps
+            .iter()
+            .filter_map(|(_, s)| match *s {
+                Step::Down(_, x, y) => Some((x, y)),
+                _ => None,
+            })
+            .collect();
+        let (_, last) = steps
+            .iter()
+            .rev()
+            .find(|(_, s)| matches!(s, Step::Move(..)))
+            .expect("the thumb moves");
+        let Step::Move(_, x, y) = *last else { unreachable!() };
+        assert_eq!(downs.len(), 1);
+        assert_eq!(x, downs[0].0, "straight ahead");
+        assert!(y < downs[0].1, "forward is up the screen");
     }
 
     #[test]
