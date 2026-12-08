@@ -9,7 +9,7 @@
 //! break the sun into glints.
 
 use crate::pipeline_cache::CachedPipelines;
-use crate::water_fft::{FINE_N, FINE_TILE, OCEAN_TILES, OceanMaps};
+use crate::water_fft::{FINE_N, FINE_TILE, FineSpectrum, OCEAN_TILES, OceanMaps};
 
 /// Map layers: per cascade its displacement and its slopes. (The foam the
 /// crests leave is the CPU's alone, `water_fft::Ocean::linger`: a fifth
@@ -246,7 +246,7 @@ impl OceanGpu {
     /// it was laid out again, and their time, chop, scale and wind. Without
     /// a spectrum nothing runs and the surface keeps the CPU's maps alone.
     pub fn prepare(&mut self, queue: &wgpu::Queue, maps: &OceanMaps) {
-        let Some(fine) = maps.fine.as_ref().filter(|f| f.texels.len() == 2 * FINE_N * FINE_N) else {
+        let Some(fine) = valid_spectrum(maps) else {
             self.ready = false;
             return;
         };
@@ -305,6 +305,10 @@ impl OceanGpu {
             pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 1);
         }
     }
+}
+
+pub(crate) fn valid_spectrum(maps: &OceanMaps) -> Option<&FineSpectrum> {
+    maps.fine.as_deref().filter(|f| f.texels.len() == 2 * FINE_N * FINE_N)
 }
 
 /// What the frame groups bind in place of the maps until the waves are first
