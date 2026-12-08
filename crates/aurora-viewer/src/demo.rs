@@ -42,11 +42,11 @@ pub mod parcel_env;
 pub mod parcel_visibility;
 #[path = "demo_pointing.rs"]
 pub mod pointing;
-#[path = "demo_pose_stand.rs"]
-pub mod pose_stand;
 /// A demo friend's pokes, and pokes back to ours (AURORA_DEMO_POKE).
 #[path = "demo_poke.rs"]
 pub mod poke;
+#[path = "demo_pose_stand.rs"]
+pub mod pose_stand;
 #[path = "demo_poser.rs"]
 pub mod poser;
 #[path = "demo_vehicle.rs"]
